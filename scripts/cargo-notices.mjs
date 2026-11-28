@@ -7,6 +7,11 @@ const noticeName = /^(?:licen[cs]es?|copying|notice|copyright|unlicense)(?:$|[._
 const archiveComponent = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}$/;
 const allocatorLicenseSha256 = 'c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const upstreamRoot = new URL('../docs/licenses/cargo/', import.meta.url);
+
+function hasLicense(notices) {
+  return notices.some(item => item.bytes.length > 0 && !/^notice(?:$|[._-])/i.test(item.name));
+}
 
 export function resolvedExternalCrates(metadata) {
   const resolved = new Set(metadata.resolve.nodes.map(node => node.id));
@@ -64,6 +69,7 @@ export async function writeCargoNotices(metadata, staging, { docker = false } = 
   const crates = resolvedExternalCrates(metadata);
   if (crates.length === 0) throw new Error('Cargo metadata does not identify any resolved external crate');
   const records = docker ? dockerNotices(crates) : await Promise.all(crates.map(nativeNotices));
+  const upstream = JSON.parse(await readFile(new URL('upstream-notices.json', upstreamRoot), 'utf8'));
   const directories = new Map();
   const index = [];
   for (const [position, crate] of crates.entries()) {
@@ -74,7 +80,19 @@ export async function writeCargoNotices(metadata, staging, { docker = false } = 
       const license = records[sibling]?.find(item => item.name === 'LICENSE' && digest(item.bytes) === allocatorLicenseSha256);
       if (license) notices = [license];
     }
-    if (!notices.some(item => item.bytes.length > 0 && !/^notice(?:$|[._-])/i.test(item.name))) {
+    if (!hasLicense(notices) && Object.hasOwn(upstream, crate.name + '@' + crate.version)) {
+      const supplemental = await Promise.all(upstream[crate.name + '@' + crate.version].map(async ({ name, sha256 }) => {
+        if (!noticeName.test(name) || !archiveComponent.test(name) || !/^[a-f0-9]{64}$/.test(sha256)) {
+          throw new Error('Invalid pinned upstream notice for ' + crate.name + '@' + crate.version);
+        }
+        const bytes = await readFile(new URL('upstream/' + sha256 + '.txt', upstreamRoot));
+        if (digest(bytes) !== sha256) throw new Error('Pinned upstream notice changed: ' + crate.name + '@' + crate.version + '/' + name);
+        return { name, bytes };
+      }));
+      const supplied = new Set(notices.map(item => item.name.toLowerCase()));
+      notices = [...notices, ...supplemental.filter(item => !supplied.has(item.name.toLowerCase()))];
+    }
+    if (!hasLicense(notices)) {
       throw new Error('No distributable Rust notice found for ' + crate.name + '@' + crate.version);
     }
     const versionPath = crate.version.replace('+', '_');

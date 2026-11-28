@@ -1,4 +1,4 @@
-import { chromeCommand, operationNotice, expectNoticeDetail } from './chrome-command.mjs';
+import { chromeCommand, operationNotice, expectNoticeDetail, openSpaceNode } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -109,11 +109,17 @@ try {
   const images = (await page.evaluate(() => {
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d');
-    return [[64, 36, 'jpeg'], [33, 21, 'jpeg'], [19, 11, 'png']].map(([width, height, format]) => {
+    const variants = [[64, 36, 'jpeg'], [33, 21, 'jpeg'],
+      ...Array.from({ length: 24 }, () => [19, 11, 'png'])];
+    return variants.map(([width, height, format], index) => {
       canvas.width = width;
       canvas.height = height;
       context.fillStyle = '#345bab';
       context.fillRect(0, 0, width, height);
+      if (format === 'png') {
+        context.fillStyle = 'rgb(' + index + ', 0, 0)';
+        context.fillRect(0, 0, 1, 1);
+      }
       return canvas.toDataURL('image/' + format).split(',')[1];
     });
   })).map(bytes => Buffer.from(bytes, 'base64'));
@@ -125,7 +131,7 @@ try {
     writeFile(camera, jpegWithExif(images[0], cameraExif())),
     writeFile(replacement, images[1]),
     writeFile(damaged, jpegWithExif(images[0], Buffer.from('Unreadable fixture block'))),
-    ...tiles.map(file => writeFile(file, images[2])),
+    ...tiles.map((file, index) => writeFile(file, images[index + 2])),
   ]);
 
   const view = () => page.evaluate(() => window.forge.project.view()).then(reply => reply.value);
@@ -192,7 +198,7 @@ try {
   await expect(card(metadata.id).locator('.metadata-hero-name')).toHaveText('camera.jpg');
   await expect(card(metadata.id).locator('.metadata-hero-media img')).toBeVisible();
 
-  await card(file.id).dblclick();
+  await openSpaceNode(page, card(file.id));
   await choose([replacement]);
   await page.getByRole('button', { name: 'Replace file', exact: true }).click();
   await expect(operationNotice(page, 'Replace file', 'success')).toBeVisible();
@@ -228,7 +234,7 @@ try {
   const metadata2 = collection.space.nodes.find(node => node.content.typeId === 'forge.metadata' && node.id !== metadata.id);
   const target2 = { projectId: target.projectId, targetId: metadata2.id };
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
-  await card(gallery.id).dblclick();
+  await openSpaceNode(page, card(gallery.id));
   await choose([camera, damaged, ...tiles]);
   await page.getByRole('button', { name: 'Import media', exact: true }).click();
   await imported(26);
@@ -243,7 +249,7 @@ try {
   const full = (await status(target2)).latest;
   assert.equal(full.itemCount, 26);
   assert.equal(full.collection.formats.PNG, 24);
-  assert.equal(full.collection.duplicateCount, 24);
+  assert.equal(full.collection.duplicateCount, 0);
   assert.equal(full.collection.gpsCount, 1);
   await fields().getByRole('button', { name: 'Collection', exact: true }).click();
   await expect(result().getByRole('region', { name: 'Collection overview' })).toBeVisible();
@@ -270,7 +276,7 @@ try {
   await page.getByRole('region', { name: 'Recent projects' }).getByRole('button', { name: 'Metadata qualification' }).click();
   await expect(page.getByText('4 objects · 2 links')).toBeVisible();
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
-  await card(metadata2.id).dblclick();
+  await openSpaceNode(page, card(metadata2.id));
   await expect(controls()).toBeVisible();
   await expect.poll(async () => (await status(target2)).state, { timeout: 30_000 }).toBe('current');
   await expect(result().getByRole('heading', { name: '26 files' })).toBeVisible();
@@ -334,7 +340,7 @@ try {
   const liveNode = liveSpace.nodes.find(node => node.content.typeId === 'forge.metadata' && ![metadata.id, metadata2.id].includes(node.id));
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
   await connect(directory.id + ':files', liveNode.id + ':files', 'Directory · files → Metadata · files');
-  await card(liveNode.id).dblclick();
+  await openSpaceNode(page, card(liveNode.id));
   await expect(fields().locator('.metadata-hero-name')).toHaveText('live.json');
   await expect(result().getByRole('navigation', { name: 'Metadata files' })).toHaveCount(0);
   await fields().getByRole('button', { name: 'Data', exact: true }).click();
@@ -367,7 +373,7 @@ try {
   await expect(controls()).toHaveCount(0);
 
   await writeFile(path.join(project, 'sample.pdf'), previewPdf());
-  await card(liveNode.id).dblclick();
+  await openSpaceNode(page, card(liveNode.id));
   const liveFiles = result().getByRole('navigation', { name: 'Metadata files' });
   await liveFiles.getByRole('button', { name: 'sample.pdf', exact: true }).click({ timeout: 20_000 });
   const pdfThumbnail = fields().getByRole('img', { name: 'First page preview', exact: true });

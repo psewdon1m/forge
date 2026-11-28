@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { ArrowLeft, ChevronRight, Plus, Redo2, Undo2, X } from 'lucide-react';
 
 export type Command = {
@@ -110,7 +110,7 @@ export function CommandMenus({ menus, onOpenChange }: { menus: Menu[]; onOpenCha
     return Array.from(panel.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []);
   }
   const isOpen = Boolean(open);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isOpen) return;
     onOpenChange?.(true);
     return () => onOpenChange?.(false);

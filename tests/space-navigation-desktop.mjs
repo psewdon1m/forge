@@ -214,7 +214,7 @@ try {
   await app.evaluate(({ dialog }) => {
     dialog.showOpenDialog = () => new Promise(resolve => { globalThis.completeImportPicker = resolve; });
   });
-  await clickCanvas(380, 150, 'right');
+  await clickCanvas(24, 24, 'right');
   await menu('Space actions').getByRole('menuitem', { name: 'Import files', exact: true }).click();
   await expect.poll(() => app.evaluate(() => typeof globalThis.completeImportPicker)).toBe('function');
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());

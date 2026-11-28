@@ -1,4 +1,4 @@
-import { chromeCommand } from './chrome-command.mjs';
+import { chromeCommand, openSpaceNode } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { link, mkdir, mkdtemp, readFile, rename, stat, symlink, utimes, writeFile } from 'node:fs/promises';
@@ -120,7 +120,7 @@ try {
   assert.ok(!names.some(name => /outside|linked-text|hidden|\.forge/.test(name)));
   assert.ok(firstPage.items.every(item => item.sha256 === null));
 
-  await card(meta.targetId).dblclick();
+  await openSpaceNode(page, card(meta.targetId));
   await expect.poll(async () => (await api('metadataStatus', meta)).value?.state).toBe('current');
   await expect(metadata().getByText('2 entries unavailable in the source.', { exact: true })).toBeVisible();
   const oldMeta = (await api('metadataStatus', meta)).value.latest;
@@ -185,7 +185,7 @@ try {
   const previousFiles = (await api('linkedAssets', { ...meta, linkId: metaLink, offset: 0, limit: 2 })).value;
   await expect(preview.getByText('materials', { exact: true })).toBeVisible();
   await expect(preview.getByText('references', { exact: true })).toBeVisible();
-  await card(directory).dblclick();
+  await openSpaceNode(page, card(directory));
   await expect(folderButton('Project root')).toHaveCSS('color', 'rgb(34, 103, 59)');
   await directoryCommand('materials', 'Exclude from indexing');
   await expect(folderButton('materials')).toHaveCSS('color', 'rgb(164, 43, 50)');
@@ -204,7 +204,7 @@ try {
     ...meta, linkId: metaLink, sourceRevision: previousFiles.sourceRevision, offset: 0, limit: 2,
   })).error.code, 'SOURCE_CHANGED');
 
-  await card(directory).dblclick();
+  await openSpaceNode(page, card(directory));
   const folder = folderButton('materials');
   await directoryCommand('materials', 'Include in indexing');
   await expect(folder).not.toHaveAttribute('data-excluded', 'true');
@@ -219,7 +219,7 @@ try {
   assert.equal((await metric('fileCount')).value.text, '0');
   assert.equal((await metric('folderSize')).value.text, '0');
   assert.equal((await api('linkedAssets', { ...meta, linkId: metaLink, offset: 0, limit: 10 })).value.total, 0);
-  await card(directory).dblclick();
+  await openSpaceNode(page, card(directory));
   await directoryCommand('materials', 'Include in indexing');
   await expect(folder).toHaveCSS('color', 'rgb(34, 103, 59)');
   await back();

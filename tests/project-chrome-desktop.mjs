@@ -68,11 +68,16 @@ try {
       return Math.round(edge === 'left' ? screen : window.innerWidth - screen);
     };
     const project = control === '.add-project' ? glyphInset('.add-project svg', 'left') : left(control);
-    return {
-      left: [project, ...['.window-title .brand-mark', '.command-menus', '.tools', '.statusbar > :first-child'].map(left)],
-      right: [glyphInset('.zoom button:last-child svg', 'right'), ...['.command-actions', '.space-minimap'].map(right)],
-    };
-  }, firstTabControl).then(gutters => assert.deepEqual(gutters, { left: [18, 18, 18, 18, 18], right: [18, 18, 18] }));
+    const leftGutters = [project, left('.window-title .brand-mark'), left('.command-menus')];
+    const rightGutters = [];
+    if (control === '.project-tab') {
+      leftGutters.push(left('.tools'), left('.statusbar > :first-child'));
+      rightGutters.push(right('.command-actions'), glyphInset('.zoom button:last-child svg', 'right'), right('.space-minimap'));
+    }
+    return { left: leftGutters, right: rightGutters };
+  }, firstTabControl).then(gutters => assert.deepEqual(gutters, firstTabControl === '.project-tab'
+    ? { left: [18, 18, 18, 18, 18], right: [18, 18, 18] }
+    : { left: [18, 18, 18], right: [] }));
 
   await expect(page.locator('.workspace-header, .titlebar, .react-flow__background')).toHaveCount(0);
   await assertWindowGutters('.add-project');
@@ -83,9 +88,10 @@ try {
   }
   await page.getByRole('menuitem', { name: 'New Project', exact: true }).press('Escape');
   await expect(page.getByRole('button', { name: 'File', exact: true })).toBeFocused();
+  await expect(page.getByRole('menu', { name: 'File', exact: true })).toHaveCount(0);
   await assert.rejects(readdir(first), { code: 'ENOENT' });
   await create('First project', async () => {
-    await page.keyboard.press('Control+Shift+n');
+    await page.getByRole('button', { name: 'File', exact: true }).press('Control+Shift+KeyN');
     await expect(active('Untitled')).toHaveAttribute('aria-current', 'page');
     await page.getByRole('button', { name: 'New project', exact: true }).click();
     await expect(active('Untitled1')).toHaveAttribute('aria-current', 'page');

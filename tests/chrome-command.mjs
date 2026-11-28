@@ -27,6 +27,12 @@ export async function chromeCommand(page, menu, command) {
   await page.getByRole('menu', { name: menu, exact: true }).getByRole('menuitem', { name: command, exact: true }).click();
 }
 
+export async function openSpaceNode(page, node) {
+  await expect(page.getByLabel('Space canvas', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Import files', exact: true })).toBeEnabled();
+  await node.press('Enter');
+}
+
 export function operationNotice(page, action, outcome) {
   const selector = '.operation-notice[data-action=' + JSON.stringify(action) + ']';
   return page.locator(selector + '[data-outcome=' + JSON.stringify(outcome) + ']');

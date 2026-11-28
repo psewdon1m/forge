@@ -40,7 +40,7 @@ export async function completeStartup(challenge, window, coreExecutable) {
   const client = new CoreClient(coreExecutable);
   try {
     const renderedVersion = await window.webContents.executeJavaScript(`new Promise(resolve => {
-      const shown = () => document.querySelector('.version')?.textContent;
+      const shown = () => document.querySelector('.window-product')?.textContent;
       const observer = new MutationObserver(() => {
         if (shown()) { observer.disconnect(); resolve(shown()); }
       });
@@ -48,7 +48,7 @@ export async function completeStartup(challenge, window, coreExecutable) {
       else observer.observe(document.body, { childList: true, subtree: true });
       setTimeout(() => { observer.disconnect(); resolve(null); }, 8000);
     })`);
-    if (renderedVersion !== challenge.version + ' · Stable') throw new Error('Forge UI did not render');
+    if (renderedVersion !== 'Forge ' + challenge.version) throw new Error('Forge UI did not render');
     const opened = await client.request({ kind: 'open', directory: challenge.directory, expectedProjectId: challenge.projectId });
     if (!opened.ok || opened.value.space.projectId !== challenge.projectId || opened.value.revision !== 0 ||
         !(await client.request({ kind: 'verifyProjectIntegrity' })).ok || !(await client.request({ kind: 'close' })).ok) {

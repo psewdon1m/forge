@@ -9,3 +9,4 @@
 *.jpg binary
 *.webm binary
 *.mp4 binary
+docs/licenses/cargo/upstream/*.txt -text -diff
