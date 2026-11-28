@@ -260,9 +260,16 @@ try {
   await app.evaluate((_, uri) => globalThis.forgeTestClipboardFiles(uri), pathToFileURL(file).href);
   const pastePoint = await canvas.evaluate(element => {
     const bounds = element.getBoundingClientRect();
-    const candidates = [[400, 570], [365, 525], [360, 560], [420, 535], [480, 545], [320, 500]];
-    return candidates.find(([x, y]) =>
-      document.elementFromPoint(bounds.left + x, bounds.top + y)?.classList.contains('react-flow__pane'));
+    const maxX = Math.min(500, bounds.width - 390);
+    const maxY = Math.min(520, bounds.height - 180);
+    for (let y = maxY; y >= 340; y -= 20) {
+      for (let x = maxX; x >= 280; x -= 20) {
+        if (document.elementFromPoint(bounds.left + x, bounds.top + y)?.classList.contains('react-flow__pane')) {
+          return [x, y];
+        }
+      }
+    }
+    return null;
   });
   assert.ok(pastePoint, 'Choose an empty Space location for the clipboard file');
   await menuAt(...pastePoint, 'Paste');
@@ -275,6 +282,11 @@ try {
   await button('Reset view').click();
   if (await snap.getAttribute('aria-pressed') === 'true') await snap.click();
   await clipboard('Keep clipboard unchanged');
+  const cardBoundsInViewport = locator => locator.evaluate(element => {
+    const card = element.getBoundingClientRect();
+    const viewport = element.closest('.react-flow__viewport').getBoundingClientRect();
+    return { x: card.left - viewport.left, y: card.top - viewport.top, width: card.width, height: card.height };
+  });
   for (const [element, dx, dy] of [
     [note('Outside selection').getByText('Outside selection'), 145, 112],
     [canvas.getByText('Copied file.txt', { exact: true }), 250, -48],
@@ -285,7 +297,7 @@ try {
     const wrapper = canvas.locator('.react-flow__node[data-id="' + id + '"]');
     const original = before.nodes.find(node => node.id === id);
     const body = await element.boundingBox();
-    const originalPosition = await wrapper.boundingBox();
+    const originalPosition = await cardBoundsInViewport(wrapper);
     assert(original && body && originalPosition);
     const x = body.x + body.width / 2;
     const y = body.y + body.height / 2;
@@ -294,7 +306,7 @@ try {
     await page.mouse.down();
     await page.mouse.move(x + dx, y + dy, { steps: 8 });
     await expect(canvas.locator('.canvas-copy-preview')).toBeVisible();
-    assert.deepEqual(await wrapper.boundingBox(), originalPosition);
+    assert.deepEqual(await cardBoundsInViewport(wrapper), originalPosition);
     await page.mouse.up();
     await page.keyboard.up('Control');
     await expect.poll(async () => (await state()).nodes.length).toBe(before.nodes.length + 1);
