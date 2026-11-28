@@ -81,7 +81,8 @@ type CardData = { kind: CardKind; title: string; description: string; color?: Sp
 type AddKind = ScopeKind | WorkflowKind | 'calendar' | 'sources' | 'note' | 'checklist' | 'directory' | 'gallery' | 'dataset' | 'scheme' | 'site' | 'research' | 'intelligent' | 'editor' | 'git' | AnalysisKind;
 type CardNode = Node<CardData, 'card' | 'groupFrame'>;
 type Destination = 'Welcome' | 'Projects' | 'Space' | 'Settings' | 'Logs' | 'Documentation';
-type SpaceMenu = { mode: 'context' | 'objects' | 'selection'; screen: ProjectPosition; targetId?: string }
+type SpaceMenu = { mode: 'context' | 'objects'; screen: ProjectPosition }
+  | { mode: 'selection'; screen: ProjectPosition; targetId?: string; selectionIds: string[] }
   | { mode: 'color'; screen: ProjectPosition; targetId: string }
   | { mode: 'link'; screen: ProjectPosition; linkId: string }
   | { mode: 'compatible'; screen: ProjectPosition; port: LinkPort; direction: 'source' | 'target' };
@@ -1554,10 +1555,10 @@ function Workspace() {
     return nodes.filter(node => ids.has(node.id) || Boolean(node.data.groupId && ids.has(node.data.groupId)));
   }
 
-  function deleteSelection() {
-    if (!selection.length || pendingWrites > 0 || working) return;
+  function deleteSelection(ids = selection.map(node => node.id)) {
+    if (!ids.length || pendingWrites > 0 || working) return;
     setLinkPanel(false);
-    void deleteNodes(selection.map(node => node.id));
+    void deleteNodes(ids);
   }
 
   async function deleteNodes(ids: string[]) {
@@ -1639,11 +1640,11 @@ function Workspace() {
     return { nodes: copied, groups, links };
   }
 
-  async function copySelection() {
+  async function copySelection(selectionIds = selection.map(node => node.id)) {
     const api = window.forge?.project;
-    if (!api || !selection.length || pendingWrites > 0 || working) return;
+    if (!api || !selectionIds.length || pendingWrites > 0 || working) return;
     const copyingProject = projectId.current;
-    const ids = new Set(selection.map(node => node.id));
+    const ids = new Set(selectionIds);
     try {
       const reply = await api.view();
       if (!reply.ok || reply.value.space.projectId !== copyingProject || projectId.current !== copyingProject || workingProject.current) {
@@ -1666,9 +1667,11 @@ function Workspace() {
     }
   }
 
-  async function cutSelection() {
+  async function cutSelection(ids = selection.map(node => node.id)) {
     const copyingProject = projectId.current;
-    if (await copySelection() && projectId.current === copyingProject && !workingProject.current && !preparingProject.current) deleteSelection();
+    if (await copySelection(ids) && projectId.current === copyingProject && !workingProject.current && !preparingProject.current) {
+      deleteSelection(ids);
+    }
   }
 
   function publicAddress(value: string) {
@@ -1969,7 +1972,12 @@ function Workspace() {
     const bounds = canvasElement.current?.getBoundingClientRect();
     if (!bounds || workingProject.current || activeImport.current) return;
     const point = screen ?? spacePointer.current ?? { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
-    setSpaceMenu({ mode, screen: point, targetId });
+    if (mode === 'selection') {
+      const selectionIds = targetId && !selection.some(node => node.id === targetId) ? [targetId] : selection.map(node => node.id);
+      setSpaceMenu({ mode, screen: point, targetId, selectionIds });
+    } else {
+      setSpaceMenu({ mode, screen: point });
+    }
   }
 
   async function performWindowAction(action: Parameters<NonNullable<Window['forge']>['windowAction']>[0]) {
@@ -2609,9 +2617,12 @@ function Workspace() {
       { label: 'Rename group', icon: <FileText size={15} />, disabled: !canEditGraph, run: () => editGroupName(selectedGroup) },
       { label: 'Ungroup', icon: <Square size={15} />, disabled: !canEditGraph, run: changeSelectionGroup },
     ] : []),
-    { label: 'Copy', icon: <Copy size={15} />, shortcut: hotkeys.label('copy'), disabled: !canEditGraph, run: () => void copySelection() },
-    { label: 'Cut', icon: <Scissors size={15} />, shortcut: hotkeys.label('cut'), disabled: !canEditGraph, run: () => void cutSelection() },
-    { label: 'Delete', icon: <Trash2 size={15} />, shortcut: hotkeys.label('delete'), disabled: !canEditGraph, run: deleteSelection },
+    { label: 'Copy', icon: <Copy size={15} />, shortcut: hotkeys.label('copy'), disabled: !canEditGraph,
+      run: () => void copySelection(spaceMenu.selectionIds) },
+    { label: 'Cut', icon: <Scissors size={15} />, shortcut: hotkeys.label('cut'), disabled: !canEditGraph,
+      run: () => void cutSelection(spaceMenu.selectionIds) },
+    { label: 'Delete', icon: <Trash2 size={15} />, shortcut: hotkeys.label('delete'), disabled: !canEditGraph,
+      run: () => deleteSelection(spaceMenu.selectionIds) },
   ] : spaceMenu?.mode === 'compatible' ? compatibleObjects(spaceMenu) : spaceMenu ? [
     { label: 'Add note', icon: <Plus size={15} />, disabled: projectLocked || pendingWrites > 0, run: () => addObject('note', spaceMenu.screen) },
     ...(spaceMenu.mode === 'context' ? [
@@ -2962,7 +2973,8 @@ function Workspace() {
             }}
             onNodeContextMenu={(event, node) => {
               event.preventDefault();
-              if (!node.selected) setNodes(current => current.map(item => ({
+              event.stopPropagation();
+              if (!selection.some(item => item.id === node.id)) setNodes(current => current.map(item => ({
                 ...item, selected: item.id === node.id,
               })));
               showSpaceMenu('selection', { x: event.clientX, y: event.clientY }, node.id);

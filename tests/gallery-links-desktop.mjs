@@ -279,6 +279,7 @@ try {
   await page.mouse.click(galleryPoint.x, galleryPoint.y, { button: 'right' });
   await page.getByRole('menu', { name: 'Object actions' }).getByRole('menuitem', { name: 'Delete', exact: true }).click();
   await expect(page.getByText('3 objects · 1 links')).toBeVisible();
+  await expect(card(gallery.id)).toHaveCount(0);
   await expect(paletteInput()).toHaveAttribute('data-connected', 'false');
   await expect(page.getByRole('region', { name: 'Confirm archive' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
