@@ -257,6 +257,9 @@ try {
   await resize(95);
   await expect(rows).toHaveCount(total);
   await expect(more).toHaveCount(0);
+  await page.getByRole('button', { name: 'Fit all', exact: true }).click();
+  await expect(corner).toBeInViewport();
+  await corner.hover();
   await resize(-185);
   await expect(rows).toHaveCount(8);
   await expect(more).toHaveText('+' + (total - 8) + ' more');
