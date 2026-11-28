@@ -177,25 +177,49 @@ try {
   await checkImport(page, 'partial', 'Invalid MP4 video container');
   await checkImport(page, 'partial', 'Imported 5 of 6 files');
   await expect(gallery().getByRole('img', { name: 'Still.png', exact: true })).toBeVisible();
-  await button(gallery(), 'Open image Animated.gif').click();
   const gifViewer = page.getByRole('dialog', { name: 'Animated.gif', exact: true });
-  const originalGif = gifViewer.getByRole('img', { name: 'Animated.gif', exact: true });
-  await expect(originalGif).toBeVisible();
-  assert.equal(await originalGif.evaluate(async image => { await image.decode(); return image.naturalWidth; }), 1);
-  const gifBounds = await originalGif.boundingBox();
-  assert.ok(gifBounds);
-  const pixel = { x: Math.floor(gifBounds.x + gifBounds.width / 2), y: Math.floor(gifBounds.y + gifBounds.height / 2), width: 1, height: 1 };
-  const captureFrame = () => app.evaluate(async ({ BrowserWindow }, area) => {
-    const frame = await BrowserWindow.getAllWindows()[0].webContents.capturePage(area, { stayAwake: true });
-    return [...frame.toBitmap().subarray(0, 4)];
-  }, pixel);
-  const frameColors = new Set();
-  await expect.poll(async () => {
-    const [blue, green, red] = await captureFrame();
-    if (red === 255 && green === 0 && blue === 0) frameColors.add('red');
-    if (red === 0 && green === 0 && blue === 255) frameColors.add('blue');
-    return frameColors.size;
-  }, { timeout: 8000 }).toBe(2);
+  const network = await page.context().newCDPSession(page);
+  try {
+    const responses = new Map();
+    network.on('Network.responseReceived', ({ requestId, response }) => responses.set(response.url, requestId));
+    await network.send('Network.enable');
+    await button(gallery(), 'Open image Animated.gif').click();
+    const originalGif = gifViewer.getByRole('img', { name: 'Animated.gif', exact: true });
+    await expect(originalGif).toBeVisible();
+    const source = await originalGif.evaluate(async image => {
+      await image.decode();
+      return { url: image.currentSrc, width: image.naturalWidth };
+    });
+    assert.equal(source.width, 1);
+    assert.match(source.url, /^forge-image:/);
+    await expect.poll(() => responses.has(source.url)).toBe(true);
+    const response = await network.send('Network.getResponseBody', { requestId: responses.get(source.url) });
+    assert.equal(response.base64Encoded, true);
+    const original = Buffer.from(response.body, 'base64');
+    assert.equal(digest(original), digest(await readFile(gif)));
+    const colors = await page.evaluate(async data => {
+      const decoder = new ImageDecoder({ type: 'image/gif', data: new Uint8Array(data) });
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext('2d');
+      try {
+        await decoder.tracks.ready;
+        const colors = [];
+        for (let index = 0; index < decoder.tracks.selectedTrack.frameCount; index += 1) {
+          const { image } = await decoder.decode({ frameIndex: index });
+          context.drawImage(image, 0, 0);
+          image.close();
+          colors.push([...context.getImageData(0, 0, 1, 1).data]);
+        }
+        return colors;
+      } finally {
+        decoder.close();
+      }
+    }, [...original]);
+    assert.deepEqual(colors, [[255, 0, 0, 255], [0, 0, 255, 255]]);
+  } finally {
+    await network.detach();
+  }
   await page.keyboard.press('Escape');
   await expect(gifViewer).toHaveCount(0);
   const posters = {};

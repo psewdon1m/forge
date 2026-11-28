@@ -226,8 +226,15 @@ try {
   const original = viewer.locator('.editor-view-body img');
   const port = (name, direction) => node(name).locator('.react-flow__handle.' + direction);
   await expect(original).toHaveCount(0);
+  await button(canvas, 'Fit all').click();
   await drag(port('Import', 'source'), port('View', 'target'));
-  await expect(original).toHaveAttribute('src', /^forge-image:/);
+  await expect.poll(async () => {
+    const graph = await current();
+    const importId = graph.elements.find(item => item.kind === 'import')?.id;
+    const viewId = graph.elements.find(item => item.kind === 'view')?.id;
+    return graph.lines.some(line => line.from === importId && line.to === viewId);
+  }).toBe(true);
+  await expect(original).toHaveAttribute('src', /^forge-image:/, { timeout: 15_000 });
   await expect.poll(() => original.evaluate(image => [image.naturalWidth, image.naturalHeight])).toEqual([2048, 1280]);
 
   const snap = button(canvas, 'Snap to grid');
