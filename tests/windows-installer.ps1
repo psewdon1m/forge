@@ -21,7 +21,8 @@ if ((Test-Path -LiteralPath $uninstall) -or (Test-Path -LiteralPath $desktop)) {
 }
 
 $fixtureId = [Guid]::NewGuid().ToString('N').Substring(0, 8)
-$fixture = Join-Path $env:TEMP "Forge-Wizard-$fixtureId"
+# TEMP may be an 8.3 path on Windows runners. Shell links report the long path.
+$fixture = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "Forge-Wizard-$fixtureId"
 $destination = if ($PreviousDelivery) {
     Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Forge'
 } else {

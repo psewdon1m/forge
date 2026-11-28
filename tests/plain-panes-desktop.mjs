@@ -1,3 +1,4 @@
+import { chromeCommand, operationNotice, expectNoticeDetail } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
@@ -10,16 +11,17 @@ const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const evidence = path.join(root, '.local', 'qualification');
 await mkdir(evidence, { recursive: true });
 const run = await mkdtemp(path.join(evidence, 'plain-panes-'));
-const project = path.join(run, 'Project');
-await mkdir(project);
+const project = path.join(run, 'Comparison desk');
 const app = await _electron.launch({ executablePath, args: [root], timeout: 25_000, env: {
   ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile'),
 } });
 
 try {
-  await app.evaluate(({ dialog }, filePath) => {
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
-  }, project);
+  await app.evaluate(({ dialog }, locations) => {
+    dialog.showOpenDialog = async (_owner, options) => ({
+      canceled: false, filePaths: [options.title === 'Choose where to create the project folder' ? locations.parent : locations.project],
+    });
+  }, { parent: run, project: project });
   const page = await app.firstWindow();
   page.setDefaultTimeout(12_000);
   const button = (group, name) => group.getByRole('button', { name, exact: true });
@@ -40,14 +42,51 @@ try {
     await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size), [width, height]);
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width);
   };
-  const visiblePanes = () => page.evaluate(() => [...document.querySelectorAll('.plain-columns > .plain:not([hidden])')].map(pane => {
-    const bounds = pane.getBoundingClientRect();
-    return { heading: pane.querySelector('h2')?.textContent, left: bounds.left, top: bounds.top, right: bounds.right,
-      width: bounds.width, height: bounds.height };
-  }));
+  const canvasCard = id => page.locator(`.react-flow__node[data-id="${id}"]`);
+  const back = () => button(page.locator('.plain-header'), 'Back');
+  const canvas = page.getByLabel('Space canvas', { exact: true });
+  const camera = () => canvas.locator('.react-flow__viewport').evaluate(element => element.style.transform);
+  const nextPaint = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const wheelOver = async (target, distance, modifier) => {
+    const position = await target.boundingBox();
+    assert.ok(position);
+    await page.mouse.move(position.x + position.width / 2, position.y + position.height / 2);
+    if (modifier) await page.keyboard.down(modifier);
+    try { await page.mouse.wheel(0, distance); }
+    finally { if (modifier) await page.keyboard.up(modifier); }
+  };
+  const wheelOnHeader = (distance, modifier) => wheelOver(back(), distance, modifier);
+  const fit = () => button(page, 'Fit all').click();
+  const leaveAndCheckView = async leave => {
+    const before = await camera();
+    await leave();
+    await expect(canvas).toBeVisible();
+    await nextPaint();
+    await expect.poll(camera).toBe(before);
+  };
+  const open = async (id, name) => {
+    const card = canvasCard(id);
+    await fit();
+    await button(page, 'Zoom out').click();
+    await card.press('Enter');
+    const pane = page.getByRole('region', { name, exact: true });
+    const header = pane.locator('.plain-header');
+    await expect(header.getByRole('heading', { name, exact: true })).toBeFocused();
+    await expect(back()).toBeVisible();
+    await expect(page.getByLabel('Open beside', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('group', { name: 'Shown panel', exact: true })).toHaveCount(0);
+    await expect(page.locator('.plain-workbench')).toHaveCount(1);
+    const [buttonBounds, headingBounds, contentBounds] = await Promise.all([
+      back().boundingBox(), header.getByRole('heading').boundingBox(), pane.locator('.plain-content').boundingBox(),
+    ]);
+    assert.ok(buttonBounds && headingBounds && contentBounds);
+    assert.ok(buttonBounds.x < headingBounds.x && buttonBounds.y + buttonBounds.height <= contentBounds.y);
+    assert.ok(Math.abs(buttonBounds.y + buttonBounds.height / 2 - headingBounds.y - headingBounds.height / 2) <= 1);
+    return pane;
+  };
 
   await resize(1440);
-  await button(page, 'Projects').click();
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Comparison desk');
   await button(page, 'Create project').click();
   await expect(page.getByRole('heading', { name: 'Comparison desk', exact: true })).toBeVisible();
@@ -56,94 +95,70 @@ try {
     rows: Array.from({ length: 55 }, (_, index) => ({ id: randomUUID(), cells: [`${index < 40 ? 'alpha' : 'beta'}-${index + 1}`, String(index + 1)] })) }, 350);
   const site = await add('site', 'Reference site', { reference: null }, 640);
   const galleryA = await add('gallery', 'Selected plates', { items: [] }, 924);
-  const galleryB = await add('gallery', 'Other plates', { items: [] }, 1196);
+  const galleryB = await add('gallery', 'Other plates', { items: [] }, 3200);
   await edit({ kind: 'editResearch', id: research, action: { kind: 'manual', sourceId: null, title: 'Field observation', text: 'Original fixture exposure.' } });
   const oldSource = JSON.parse((await view()).space.nodes.find(node => node.id === research).content.payload).sources[0];
   await edit({ kind: 'editResearch', id: research, action: { kind: 'manual', sourceId: oldSource.id, title: 'Field observation', text: 'Revised fixture exposure.' } });
 
-  await button(page, 'Projects').click();
+  await chromeCommand(page, 'File', 'Projects');
   await button(page, 'Open project').click();
-  const canvasCard = page.locator(`.react-flow__node[data-id="${research}"]`);
-  await canvasCard.dblclick();
-  const left = page.getByRole('region', { name: 'Lighting evidence', exact: true });
-  const right = page.getByRole('region', { name: 'Measurements', exact: true });
-  const researchHeading = left.getByRole('heading', { name: 'Lighting evidence', exact: true });
-  const datasetHeading = right.getByRole('heading', { name: 'Measurements', exact: true });
-  await expect(researchHeading).toBeFocused();
-  await left.getByLabel('Saved source version').selectOption(oldSource.activeRevision);
-  await left.getByLabel('Search saved sources').fill('Original fixture');
-  await page.getByLabel('Open beside', { exact: true }).selectOption(dataset);
-  await expect(datasetHeading).toBeFocused();
-  await expect(left).toBeVisible();
-  await expect(right).toBeVisible();
-  const wide = await visiblePanes();
-  assert.equal(wide.length, 2);
-  assert.ok(wide.every(bounds => bounds.width > 600 && bounds.height > 420));
-  assert.equal(wide[0].top, wide[1].top);
-  assert.ok(wide[0].right <= wide[1].left && wide[1].right <= 1440);
-
-  await right.getByLabel('Filter rows').fill('alpha');
-  await button(right, 'Apply filter').click();
-  await expect(right.getByText('1–25 of 40', { exact: true })).toBeVisible();
-  await button(right, 'Next rows').click();
-  await expect(right.getByText('26–40 of 40', { exact: true })).toBeVisible();
+  const researchPane = await open(research, 'Lighting evidence');
+  const wide = await researchPane.boundingBox();
+  assert.ok(wide && wide.width === 1440 && wide.height > 420);
+  await researchPane.getByLabel('Saved source version').selectOption(oldSource.activeRevision);
+  await expect(researchPane.getByLabel('Saved source text')).toHaveValue('Original fixture exposure.');
+  await button(researchPane, 'Add manual source').click();
+  await researchPane.getByLabel('Source title').fill('Second study');
+  const researchDraft = researchPane.getByRole('textbox', { name: 'Source text', exact: true });
+  await researchDraft.fill('Draft kept when the window resizes.');
+  await wheelOnHeader(120, 'AltLeft');
+  await expectNoticeDetail(page, 'Leave editor', 'warning', 'Save or discard changes in Lighting evidence before leaving.');
   await resize(760, 700);
-  const switches = page.getByRole('group', { name: 'Shown panel', exact: true });
-  await expect(switches).toBeVisible();
-  await expect(button(switches, 'Show Measurements')).toHaveAttribute('aria-pressed', 'true');
-  await expect(right).toBeVisible();
-  await expect(left).toBeHidden();
-  const narrow = await visiblePanes();
-  assert.deepEqual(narrow.map(bounds => bounds.heading), ['Measurements']);
-  assert.ok(narrow[0].width <= 760 && narrow[0].height > 350);
+  await expect(researchDraft).toHaveValue('Draft kept when the window resizes.');
+  const narrow = await researchPane.boundingBox();
+  assert.ok(narrow && narrow.width === 760 && narrow.height > 350);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 760);
+  const originalBackBounds = await back().boundingBox();
+  await researchPane.locator('.plain-content').evaluate(node => { node.scrollTop = node.scrollHeight; });
+  assert.deepEqual(await back().boundingBox(), originalBackBounds);
+  await button(researchPane, 'Save source version').click();
+  await expect(researchPane.getByRole('textbox', { name: 'Source title', exact: true })).toHaveCount(0);
+  await leaveAndCheckView(() => back().click());
+  await expect(canvasCard(research)).toBeFocused();
 
-  await button(switches, 'Show Lighting evidence').press('Enter');
-  await expect(researchHeading).toBeFocused();
-  await expect(left.getByLabel('Search saved sources')).toHaveValue('Original fixture');
-  await expect(left.getByLabel('Saved source version')).toHaveValue(oldSource.activeRevision);
-  await expect(left.getByLabel('Saved source text')).toHaveValue('Original fixture exposure.');
-  await button(left, 'Add manual source').click();
-  await left.getByLabel('Source title').fill('Second study');
-  const researchDraft = left.getByRole('textbox', { name: 'Source text', exact: true });
-  await researchDraft.fill('Draft kept through the panel change.');
-  await button(switches, 'Show Measurements').click();
-  await expect(right.getByLabel('Filter rows')).toHaveValue('alpha');
-  await expect(right.getByText('26–40 of 40', { exact: true })).toBeVisible();
-  await button(right, 'Edit row 26 column 2 Exposure').click();
-  const datasetDraft = right.getByLabel('Value for row 26, column 2');
+  const datasetPane = await open(dataset, 'Measurements');
+  const rows = datasetPane.getByRole('grid', { name: 'Dataset cells', exact: true });
+  const rowsBounds = await rows.boundingBox();
+  assert.ok(rowsBounds);
+  await page.mouse.move(rowsBounds.x + rowsBounds.width / 2, rowsBounds.y + 80);
+  await page.mouse.wheel(0, 150);
+  await expect.poll(() => rows.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+  await expect(datasetPane).toBeVisible();
+  await rows.press('Control+End');
+  await expect(datasetPane.getByLabel('Selected cell')).toHaveText('B56');
+  await rows.press('F2');
+  const datasetDraft = datasetPane.getByLabel('Edit B56');
   await datasetDraft.fill('26.75');
-  await button(page, 'Back to Space').click();
-  await expect(page.getByText('Save or discard changes in Lighting evidence before leaving.', { exact: true })).toBeVisible();
-  await button(right, 'Close Measurements').click();
-  await expect(page.getByText('Save or discard changes in Measurements before leaving.', { exact: true })).toBeVisible();
+  await back().click();
+  await expectNoticeDetail(page, 'Leave editor', 'warning', 'Save or discard changes in Measurements before leaving.');
   await expect(datasetDraft).toHaveValue('26.75');
 
   await resize(1440);
-  await expect(switches).toBeHidden();
   await expect(datasetDraft).toHaveValue('26.75');
-  await expect(researchDraft).toHaveValue('Draft kept through the panel change.');
-  await button(left, 'Save source version').click();
-  await expect(left.getByRole('textbox', { name: 'Source title', exact: true })).toHaveCount(0);
-  await expect(datasetDraft).toHaveValue('26.75');
-  await button(left, 'Close Lighting evidence').click();
-  await expect(left).toBeHidden();
-  await expect(right).toBeVisible();
-  await expect(datasetHeading).toBeFocused();
-  await expect(datasetDraft).toHaveValue('26.75');
-  await button(right, 'Save cell').click();
+  await datasetDraft.press('Enter');
   await expect(datasetDraft).toHaveCount(0);
   const state = await view();
   const materials = JSON.parse(state.space.nodes.find(node => node.id === research).content.payload);
   const table = JSON.parse(state.space.nodes.find(node => node.id === dataset).content.payload);
   assert.ok(materials.sources.some(source => source.versions[0].title === 'Second study'));
-  assert.equal(table.rows[25].cells[1], '26.75');
+  assert.equal(table.workbook.sheets[0].rows[54].cells[1], '26.75');
+  await leaveAndCheckView(() => back().press('Escape'));
+  await expect(canvasCard(dataset)).toBeFocused();
 
-  await page.getByLabel('Open beside', { exact: true }).selectOption(site);
-  const sitePanel = page.getByRole('region', { name: 'Reference site', exact: true });
+  const sitePanel = await open(site, 'Reference site');
   await expect(sitePanel).toBeVisible();
   await sitePanel.getByLabel('HTTPS address').fill('https://127.0.0.1:1/');
-  await button(sitePanel, 'Go').click();
+  await button(sitePanel, 'Open address').click();
   const native = () => app.evaluate(({ BrowserWindow }) => {
     const window = BrowserWindow.getAllWindows()[0];
     const browser = window.contentView.children.find(item => item.webContents && item.webContents !== window.webContents);
@@ -151,22 +166,43 @@ try {
   });
   await expect.poll(native).toMatchObject({ visible: true });
   const siteBounds = (await native()).bounds;
-  assert.ok(siteBounds.x >= 720 && siteBounds.x + siteBounds.width <= 1440);
+  const siteHeader = await sitePanel.locator('.plain-header').boundingBox();
+  assert.ok(siteHeader && siteBounds.y >= siteHeader.y + siteHeader.height);
+  assert.ok(siteBounds.x >= 0 && siteBounds.width > 1200 && siteBounds.x + siteBounds.width <= 1440);
   await resize(760, 700);
-  await button(switches, 'Show Measurements').click();
-  await expect(right).toBeVisible();
-  await expect(sitePanel).toBeHidden();
+  await expect.poll(async () => {
+    const view = await native();
+    return view?.visible && view.bounds.width > 600 && view.bounds.x + view.bounds.width <= 760;
+  }).toBe(true);
+  await button(page, 'File').click();
   await expect.poll(native).toMatchObject({ visible: false });
-  await button(switches, 'Show Reference site').click();
+  await page.keyboard.press('Escape');
   await expect.poll(native).toMatchObject({ visible: true });
-  await button(sitePanel, 'Close Reference site').click();
-  await expect.poll(native).toBeNull();
-  await expect(right).toBeVisible();
-  await button(page, 'Back to Space').click();
-  await expect(canvasCard).toBeVisible();
-  await expect.poll(() => canvasCard.evaluate(node => ({ focus: node.contains(document.activeElement),
-    actual: document.activeElement?.getAttribute('data-id') ?? document.activeElement?.tagName, expected: node.getAttribute('data-id'),
-  }))).toMatchObject({ focus: true, expected: research });
+  await wheelOnHeader(120);
+  await nextPaint();
+  await expect(sitePanel).toBeVisible();
+  await wheelOnHeader(-120, 'AltLeft');
+  await wheelOnHeader(120, 'AltRight');
+  await wheelOnHeader(120, 'Control');
+  await nextPaint();
+  await expect(sitePanel).toBeVisible();
+  await leaveAndCheckView(() => wheelOnHeader(120, 'AltLeft'));
+  await expect.poll(async () => Boolean((await native())?.visible)).toBe(false);
+  await expect(canvasCard(site)).toBeFocused();
+
+  const nativeSite = await open(site, 'Reference site');
+  await nativeSite.getByLabel('HTTPS address').fill('https://127.0.0.1:1/');
+  await button(nativeSite, 'Open address').click();
+  await expect.poll(native).toMatchObject({ visible: true });
+  await leaveAndCheckView(() => app.evaluate(({ BrowserWindow }) => {
+    const window = BrowserWindow.getAllWindows()[0];
+    const site = window.contentView.children.find(item => item.webContents && item.webContents !== window.webContents);
+    site.webContents.focus();
+    site.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    site.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+  }));
+  await expect.poll(async () => Boolean((await native())?.visible)).toBe(false);
+  await expect(canvasCard(site)).toBeFocused();
 
   await resize(1440);
   const plate = path.join(run, 'plate.png');
@@ -180,10 +216,8 @@ try {
     return canvas.toDataURL('image/png').split(',')[1];
   });
   await writeFile(plate, Buffer.from(png, 'base64'));
-  await page.locator(`.react-flow__node[data-id="${galleryA}"]`).dblclick();
-  await page.getByLabel('Open beside', { exact: true }).selectOption(galleryB);
-  await expect(page.getByRole('heading', { name: 'Other plates', exact: true })).toBeFocused();
-  const zone = page.getByRole('region', { name: 'Selected plates', exact: true }).getByRole('region', { name: 'Gallery', exact: true });
+  const galleryPane = await open(galleryA, 'Selected plates');
+  const zone = galleryPane.getByRole('region', { name: 'Gallery media', exact: true });
   const bounds = await zone.boundingBox();
   assert.ok(bounds);
   const point = { x: Math.floor(bounds.x + 18), y: Math.floor(bounds.y + 26) };
@@ -191,16 +225,43 @@ try {
   try {
     const data = { items: [], files: [plate], dragOperationsMask: 1 };
     for (const type of ['dragEnter', 'dragOver', 'drop']) await cdp.send('Input.dispatchDragEvent', { type, ...point, data });
-    await expect(page.getByText('Imported 1 of 1 files', { exact: true })).toBeVisible();
+    await expect(operationNotice(page, 'Import', 'success')).toBeVisible();
   } finally { await cdp.detach(); }
   const afterDrop = await view();
   const items = id => JSON.parse(afterDrop.space.nodes.find(node => node.id === id).content.payload).items;
   assert.equal(items(galleryA).length, 1);
   assert.equal(items(galleryB).length, 0);
+  await button(galleryPane, 'Open image plate.png').click();
+  const fullImage = page.getByRole('dialog', { name: 'plate.png', exact: true });
+  await expect(fullImage).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(fullImage).toHaveCount(0);
+  await expect(galleryPane).toBeVisible();
+  const galleryContent = galleryPane.locator('.plain-content');
+  await expect.poll(() => galleryContent.evaluate(element => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
+  await wheelOver(galleryContent, 120);
+  await expect.poll(() => galleryContent.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+  await expect(galleryPane).toBeVisible();
+  await leaveAndCheckView(() => wheelOver(galleryContent, 120, 'AltLeft'));
+  await fit();
+  await expect(canvasCard(galleryB)).toBeInViewport();
+  await open(galleryA, 'Selected plates');
+  await leaveAndCheckView(() => chromeCommand(page, 'View', 'Space'));
+  await open(galleryA, 'Selected plates');
+  await leaveAndCheckView(async () => {
+    await chromeCommand(page, 'File', 'Settings');
+    await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+    await button(page, 'Back to Space').click();
+  });
+  await open(galleryA, 'Selected plates');
+  await page.evaluate(() => document.activeElement.blur());
+  assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
+  await leaveAndCheckView(() => page.keyboard.press('Escape'));
 
   await writeFile(path.join(run, 'observations.json'), JSON.stringify({ outcome: 'PASS', wide, narrow,
-    independentSelectionAndFilter: true, draftsSurvivedSwitchAndResize: true, protectedClosingDirtyPanel: true,
-    sameLevelAndNoOverlap: true, savingOneKeptOtherDraft: true, closingOnePromotedOther: true,
-    independentWritesVerified: true, keyboardFocus: true, siteViewScopedAndHidden: true, siteBounds, galleryDropTargeted: true }, null, 2) + '\n');
-  console.log('Plain pane layout, state and Site bounds PASS. Evidence: ' + run);
+    commonHeader: true, fixedBack: true, onePane: true, draftSurvivedResize: true, protectedClosingDirtyPanel: true,
+    keyboardFocus: true, siteViewScopedAndHidden: true, siteBounds, galleryDropTargeted: true,
+    escapeFromNativeSite: true, escapeFromDocumentBody: true, escapeRespectsGalleryViewer: true, escapeKeepsDirtyDraft: true,
+    leftAltWheelExitAndNormalScrolling: true, viewportRestoredOnBackEscapeWheelAndMenu: true, viewportRestoredAfterSettings: true }, null, 2) + '\n');
+  console.log('Plain layout, navigation and Site bounds PASS. Evidence: ' + run);
 } finally { await app.close(); }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { SettingsState } from './project-api';
+import type { HardwareAcceleration, SettingsState } from './project-api';
+import { setScopeAcceleration } from './scope-gpu';
 
 export function useSettings() {
   const api = window.forge?.project;
@@ -57,4 +58,43 @@ export function useSettings() {
     canToggle: !api || Boolean(state) && !busy,
     toggleSnap, message, refresh, adopt, busy,
   };
+}
+
+export function useHardwareAcceleration() {
+  const api = window.forge?.project;
+  const [value, setValue] = useState<HardwareAcceleration>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  function apply(state: HardwareAcceleration) {
+    setScopeAcceleration(state.enabled);
+    setValue(state);
+    setError('');
+  }
+
+  useEffect(() => {
+    if (!api) return;
+    let current = true;
+    void api.readHardwareAcceleration().then(reply => {
+      if (!current) return;
+      if (reply.ok) apply(reply.value);
+      else setError(reply.error.message);
+    }).catch(() => { if (current) setError('Could not read the hardware acceleration setting.'); });
+    return () => { current = false; };
+  }, [api]);
+
+  async function update(enabled: boolean) {
+    if (!api || busy) return;
+    setBusy(true);
+    try {
+      const reply = await api.saveHardwareAcceleration(enabled);
+      if (reply.ok) apply(reply.value);
+      else setError(reply.error.message);
+    } catch {
+      setError('Could not save the hardware acceleration setting.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { value, busy, error, update };
 }

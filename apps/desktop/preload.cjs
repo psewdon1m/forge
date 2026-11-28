@@ -10,15 +10,23 @@ function onFileDrop(listener) {
     if (!event.isTrusted || !(event.target instanceof Element)) return;
     const zone = event.target.closest('[data-forge-file-drop]');
     if (!zone) return;
-    const galleryId = zone.getAttribute('data-forge-file-drop') || undefined;
+    const targetId = zone.getAttribute('data-forge-file-drop') || undefined;
+    const cell = zone.hasAttribute('data-forge-dataset-sheet') ? {
+      nodeId: targetId,
+      sheet: Number(zone.getAttribute('data-forge-dataset-sheet')),
+      row: Number(zone.getAttribute('data-forge-dataset-row')),
+      column: Number(zone.getAttribute('data-forge-dataset-column')),
+    } : undefined;
+    const target = cell ? { datasetCell: cell } : { galleryId: targetId };
     const { clientX, clientY } = event;
     const files = event.dataTransfer.files;
     try {
-      if (files.length === 0 || files.length > 50) throw new Error('Invalid file count');
+      if (files.length === 0 || files.length > (cell ? 1 : 50)) throw new Error('Invalid file count');
       const paths = Array.from(files, file => webUtils.getPathForFile(file));
-      listener({ clientX, clientY, galleryId, reply: await ipcRenderer.invoke('forge:project:register-drop', paths) });
+      listener({ clientX, clientY, ...target, reply: await ipcRenderer.invoke('forge:project:register-drop', paths) });
     } catch {
-      listener({ clientX, clientY, galleryId, reply: { ok: false, error: { code: 'INVALID_INPUT', message: 'Drop between 1 and 50 local files.' } } });
+      listener({ clientX, clientY, ...target, reply: { ok: false, error: { code: 'INVALID_INPUT',
+        message: cell ? 'Drop one local file into a cell.' : 'Drop between 1 and 50 local files.' } } });
     }
   };
   globalThis.addEventListener('dragover', dragover);
@@ -35,7 +43,7 @@ function buildValue(name) {
 }
 
 contextBridge.exposeInMainWorld('forge', {
-  build: { version: buildValue('version'), channel: buildValue('channel'), managed: buildValue('managed') === 'true' },
+  build: { version: buildValue('version'), channel: buildValue('channel'), managed: buildValue('managed') === 'true', user: buildValue('user') },
   uninstall: () => ipcRenderer.invoke('forge:project:uninstall'),
   updates: {
     status: () => ipcRenderer.invoke('forge:project:update-status'),
@@ -49,18 +57,43 @@ contextBridge.exposeInMainWorld('forge', {
       return () => ipcRenderer.removeListener('forge:updates:restarted', handler);
     },
   },
+  windowAction: action => ipcRenderer.invoke('forge:project:window-action', action),
+  setGalleryImageFullscreen: active => ipcRenderer.invoke('forge:project:gallery-image-fullscreen', active),
+  onCloseRequested: listener => {
+    const handler = (_event, action, requestId) => {
+      if (action !== 'close' && action !== 'quit') return;
+      listener(action);
+      if (action === 'quit' && typeof requestId === 'string') {
+        ipcRenderer.send('forge:window:quit-acknowledged', requestId);
+      }
+    };
+    ipcRenderer.on('forge:window:close-request', handler);
+    return () => ipcRenderer.removeListener('forge:window:close-request', handler);
+  },
   project: {
     create: title => ipcRenderer.invoke('forge:project:create', title),
+    createDraft: () => ipcRenderer.invoke('forge:project:create-draft'),
+    drafts: () => ipcRenderer.invoke('forge:project:drafts'),
+    openDraft: id => ipcRenderer.invoke('forge:project:open-draft', id),
+    discardDraft: id => ipcRenderer.invoke('forge:project:discard-draft', id),
     open: () => ipcRenderer.invoke('forge:project:open'),
     recent: () => ipcRenderer.invoke('forge:project:recent'),
     openRecent: id => ipcRenderer.invoke('forge:project:open-recent', id),
+    removeRecent: input => ipcRenderer.invoke('forge:project:remove-recent', input),
+    activate: id => ipcRenderer.invoke('forge:project:activate', id),
+    saveAs: input => ipcRenderer.invoke('forge:project:save-as', input),
+    merge: input => ipcRenderer.invoke('forge:project:merge', input),
     close: () => ipcRenderer.invoke('forge:project:close'),
-    archive: id => ipcRenderer.invoke('forge:project:archive', id),
+    resources: input => ipcRenderer.invoke('forge:project:resources', input),
     view: () => ipcRenderer.invoke('forge:project:view'),
+    archive: input => ipcRenderer.invoke('forge:project:archive', input),
+    restoreArchive: () => ipcRenderer.invoke('forge:project:archive-restore'),
     exportBackup: input => ipcRenderer.invoke('forge:project:backup-export', input),
     inspectBackup: () => ipcRenderer.invoke('forge:project:backup-inspect'),
     restoreBackup: token => ipcRenderer.invoke('forge:project:backup-restore', token),
     readSettings: () => ipcRenderer.invoke('forge:project:settings-read'),
+    readHardwareAcceleration: () => ipcRenderer.invoke('forge:project:hardware-acceleration-read'),
+    saveHardwareAcceleration: enabled => ipcRenderer.invoke('forge:project:hardware-acceleration-save', enabled),
     saveSettings: input => ipcRenderer.invoke('forge:project:settings-save', input),
     exportSettingsBackup: () => ipcRenderer.invoke('forge:project:settings-backup-export'),
     inspectSettingsBackup: () => ipcRenderer.invoke('forge:project:settings-backup-inspect'),
@@ -72,15 +105,30 @@ contextBridge.exposeInMainWorld('forge', {
       ipcRenderer.on('forge:diagnostics:health', handler);
       return () => ipcRenderer.removeListener('forge:diagnostics:health', handler);
     },
+    chooseExportPath: input => ipcRenderer.invoke('forge:project:choose-export-path', input),
+    runWorkflow: input => ipcRenderer.invoke('forge:project:workflow-run', input),
+    onWorkflow: listener => {
+      const handler = (_event, value) => listener(value);
+      ipcRenderer.on('forge:project:workflow-event', handler);
+      return () => ipcRenderer.removeListener('forge:project:workflow-event', handler);
+    },
     apply: request => ipcRenderer.invoke('forge:project:apply', request),
+    clipboardRead: projectId => ipcRenderer.invoke('forge:project:clipboard-read', { projectId }),
+    clipboardWrite: (projectId, text) => ipcRenderer.invoke('forge:project:clipboard-write', { projectId, text }),
+    datasetClipboardWrite: (projectId, text) => ipcRenderer.invoke('forge:project:dataset-clipboard-write', { projectId, text }),
     saveViewport: input => ipcRenderer.invoke('forge:project:viewport', input),
+    plainViewport: input => ipcRenderer.invoke('forge:project:plain-viewport', input),
     history: before => ipcRenderer.invoke('forge:project:history', before),
     importAssets: input => ipcRenderer.invoke('forge:project:import-assets', input),
     galleryPage: input => ipcRenderer.invoke('forge:project:gallery-page', input),
     galleryPreview: input => ipcRenderer.invoke('forge:project:gallery-preview', input),
+    galleryOpenImage: input => ipcRenderer.invoke('forge:project:gallery-open-image', input),
     videoOpen: input => ipcRenderer.invoke('forge:project:video-open', input),
     videoRelease: src => ipcRenderer.invoke('forge:project:video-release', src),
     linkedAssets: input => ipcRenderer.invoke('forge:project:linked-assets', input),
+    converterFormats: input => ipcRenderer.invoke('forge:project:converter-formats', input),
+    documentaryFiles: input => ipcRenderer.invoke('forge:project:documentary-files', input),
+    documentaryPreview: input => ipcRenderer.invoke('forge:project:documentary-preview', input),
     linkedText: input => ipcRenderer.invoke('forge:project:linked-text', input),
     researchStatus: input => ipcRenderer.invoke('forge:project:research-status', input),
     modelReview: input => ipcRenderer.invoke('forge:project:model-review', input),
@@ -98,10 +146,16 @@ contextBridge.exposeInMainWorld('forge', {
     datasetRead: input => ipcRenderer.invoke('forge:project:dataset-read', input),
     datasetPreview: input => ipcRenderer.invoke('forge:project:dataset-preview', input),
     datasetPage: input => ipcRenderer.invoke('forge:project:dataset-page', input),
+    datasetWorkbook: input => ipcRenderer.invoke('forge:project:dataset-workbook', input),
+    linkedDataset: input => ipcRenderer.invoke('forge:project:linked-dataset', input),
+    exportWorkbook: input => ipcRenderer.invoke('forge:project:export-workbook', input),
+    datasetAttachmentPreview: input => ipcRenderer.invoke('forge:project:dataset-attachment-preview', input),
+    openDatasetAttachment: input => ipcRenderer.invoke('forge:project:open-dataset-attachment', input),
     datasetExport: input => ipcRenderer.invoke('forge:project:dataset-export', input),
     schemeRead: input => ipcRenderer.invoke('forge:project:scheme-read', input),
     schemeGraph: input => ipcRenderer.invoke('forge:project:scheme-graph', input),
     schemeExport: input => ipcRenderer.invoke('forge:project:scheme-export', input),
+    sitePreview: input => ipcRenderer.invoke('forge:project:site-preview', input),
     siteAttach: input => ipcRenderer.invoke('forge:project:site-attach', input),
     siteDetach: lease => ipcRenderer.invoke('forge:project:site-detach', lease),
     siteBounds: input => ipcRenderer.invoke('forge:project:site-bounds', input),
@@ -110,6 +164,16 @@ contextBridge.exposeInMainWorld('forge', {
       const handler = (_event, value) => listener(value);
       ipcRenderer.on('forge:site:state', handler);
       return () => ipcRenderer.removeListener('forge:site:state', handler);
+    },
+    onSiteEscape: listener => {
+      const handler = (_event, lease) => listener(lease);
+      ipcRenderer.on('forge:site:escape', handler);
+      return () => ipcRenderer.removeListener('forge:site:escape', handler);
+    },
+    onSiteWheelBack: listener => {
+      const handler = (_event, lease) => listener(lease);
+      ipcRenderer.on('forge:site:wheel-back', handler);
+      return () => ipcRenderer.removeListener('forge:site:wheel-back', handler);
     },
     runPalette: input => ipcRenderer.invoke('forge:project:run-palette', input),
     cancelAnalysis: input => ipcRenderer.invoke('forge:project:cancel-analysis', input),
@@ -120,8 +184,12 @@ contextBridge.exposeInMainWorld('forge', {
     metadataStatus: input => ipcRenderer.invoke('forge:project:metadata-status', input),
     metadataHistory: input => ipcRenderer.invoke('forge:project:metadata-history', input),
     metadataFiles: input => ipcRenderer.invoke('forge:project:metadata-files', input),
+    metadataPreview: input => ipcRenderer.invoke('forge:project:metadata-preview', input),
     metadataLocation: input => ipcRenderer.invoke('forge:project:metadata-location', input),
     comparisonChoices: input => ipcRenderer.invoke('forge:project:comparison-choices', input),
+    comparisonMedia: input => ipcRenderer.invoke('forge:project:comparison-media', input),
+    comparisonThumbnail: input => ipcRenderer.invoke('forge:project:comparison-thumbnail', input),
+    comparisonMediaOpen: input => ipcRenderer.invoke('forge:project:comparison-media-open', input),
     runComparison: input => ipcRenderer.invoke('forge:project:run-comparison', input),
     editorPreview: input => ipcRenderer.invoke('forge:project:editor-preview', input),
     editorExport: input => ipcRenderer.invoke('forge:project:editor-export', input),
@@ -136,14 +204,32 @@ contextBridge.exposeInMainWorld('forge', {
       return () => ipcRenderer.removeListener('forge:project:import-progress', handler);
     },
     directoryList: input => ipcRenderer.invoke('forge:project:directory-list', input),
+    onDirectoryChanged: listener => {
+      const handler = (_event, projectId) => listener(projectId);
+      ipcRenderer.on('forge:project:directory-changed', handler);
+      return () => ipcRenderer.removeListener('forge:project:directory-changed', handler);
+    },
+    directorySelectionVersion: input => ipcRenderer.invoke('forge:project:directory-selection-version', input),
+    directoryPreview: input => ipcRenderer.invoke('forge:project:directory-preview', input),
+    directoryVideoOpen: input => ipcRenderer.invoke('forge:project:directory-video-open', input),
     gitBind: input => ipcRenderer.invoke('forge:project:git-bind', input),
     gitUnbind: input => ipcRenderer.invoke('forge:project:git-unbind', input),
     gitRead: input => ipcRenderer.invoke('forge:project:git-read', input),
     gitDiff: input => ipcRenderer.invoke('forge:project:git-diff', input),
     gitMutate: input => ipcRenderer.invoke('forge:project:git-mutate', input),
     changeDirectory: input => ipcRenderer.invoke('forge:project:directory-change', input),
+    pipelineScopePixels: input => ipcRenderer.invoke('forge:project:pipeline-scope-pixels', input),
+    scopePixels: input => ipcRenderer.invoke('forge:project:scope-pixels', input),
     previewAsset: input => ipcRenderer.invoke('forge:project:preview-asset', input),
     openAsset: input => ipcRenderer.invoke('forge:project:open-asset', input),
+    editorOpenImage: input => ipcRenderer.invoke('forge:project:editor-open-image', input),
+    runPipelineBatch: input => ipcRenderer.invoke('forge:project:pipeline-batch', input),
+    pipelineSourceInfo: input => ipcRenderer.invoke('forge:project:pipeline-source-info', input),
+    editorOpenCanvasImage: input => ipcRenderer.invoke('forge:project:editor-open-canvas-image', input),
+    editorImageDimensions: input => ipcRenderer.invoke('forge:project:editor-image-dimensions', input),
+    editorFonts: input => ipcRenderer.invoke('forge:project:editor-fonts', input),
+    editorCorrectorScopes: input => ipcRenderer.invoke('forge:project:editor-corrector-scopes', input),
+    editorCurvesInput: input => ipcRenderer.invoke('forge:project:editor-curves-input', input),
     releaseImage: src => ipcRenderer.invoke('forge:project:release-image', src),
     documentEditState: input => ipcRenderer.invoke('forge:project:document-edit-state', input),
     openEditCopy: input => ipcRenderer.invoke('forge:project:open-edit-copy', input),

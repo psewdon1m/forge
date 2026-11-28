@@ -1,253 +1,251 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import executablePath from 'electron';
 import { _electron, expect } from '@playwright/test';
+import { chromeCommand, expectNoticeDetail } from './chrome-command.mjs';
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const parent = path.join(root, '.local', 'qualification');
 await mkdir(parent, { recursive: true });
-const run = await mkdtemp(path.join(parent, 'comparison-'));
-const project = path.join(run, 'Project');
-const profile = path.join(run, 'Profile');
-await mkdir(project);
+const run = await mkdtemp(path.join(parent, 'comparison-media-'));
+const app = await _electron.launch({ executablePath, args: [root], env: {
+  ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile'),
+} });
 
-async function launch() {
-  const app = await _electron.launch({
-    executablePath, args: [root],
-    env: { ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: profile },
-  });
-  await app.evaluate(({ dialog }, directory) => {
-    globalThis.comparisonPicker = [];
-    dialog.showOpenDialog = async (_owner, options) => ({
-      canceled: false, filePaths: options.properties.includes('openDirectory') ? [directory] : globalThis.comparisonPicker,
-    });
-  }, project);
-  return app;
-}
-
-let app = await launch();
 try {
-  let page = await app.firstWindow();
-  const plates = (await page.evaluate(() => {
+  await app.evaluate(({ dialog }, folder) => {
+    globalThis.comparisonPicker = [];
+    dialog.showOpenDialog = async (_owner, options) =>
+      ({ canceled: false, filePaths: options.properties.includes('openDirectory') ? [folder] : globalThis.comparisonPicker });
+  }, run);
+  const page = await app.firstWindow();
+  const button = (area, name) => area.getByRole('button', { name, exact: true });
+  const card = id => page.locator(`.react-flow__node[data-id="${id}"]`);
+  const back = () => button(page, 'Back').click();
+  const invoke = (method, input) => page.evaluate(([method, input]) => window.forge.project[method](input), [method, input]);
+  const value = reply => { assert.equal(reply.ok, true, JSON.stringify(reply.error)); return reply.value; };
+  const view = () => invoke('view').then(value);
+  const plane = () => page.getByRole('region', { name: 'Comparison', exact: true });
+  const menu = () => page.getByRole('region', { name: 'Data Links', exact: true });
+  const fit = () => button(page, 'Fit all').click();
+  const make = name => chromeCommand(page, 'Add object', 'Add ' + name);
+  const apply = async change => {
+    const state = await view();
+    return invoke('apply', { projectId: state.space.projectId, baseRevision: state.revision, operationId: randomUUID(), change });
+  };
+  const open = async id => { await fit(); await card(id).press('Enter'); };
+  const pick = files => app.evaluate((_electron, files) => { globalThis.comparisonPicker = files; }, files);
+  const importFiles = async (names, inside) => {
+    await pick(names.map(name => path.join(run, name)));
+    await button(page, inside ? 'Import media' : 'Import files').click();
+    await expectNoticeDetail(page, 'Import', 'success', `Imported ${names.length} of ${names.length} files.`);
+  };
+
+  const plates = await page.evaluate(() => ['#c11', '#26d', '#29875a'].map(color => {
     const canvas = document.createElement('canvas');
+    canvas.width = 90;
+    canvas.height = 54;
     const context = canvas.getContext('2d');
-    return [[60, 40, '#ff0000', 'png'], [32, 52, '#0000ff', 'jpeg'], [18, 16, '#6fa999', 'png']]
-      .map(([width, height, color, format]) => {
-        canvas.width = width;
-        canvas.height = height;
-        context.fillStyle = color;
-        context.fillRect(0, 0, width, height);
-        return canvas.toDataURL('image/' + format).split(',')[1];
-      });
-  })).map(bytes => Buffer.from(bytes, 'base64'));
-  const unchanged = Array.from({ length: 62 }, (_, index) => 'unchanged ' + (index + 1));
-  const leftText = path.join(run, 'draft.txt');
-  const rightText = path.join(run, 'revision.md');
-  const replacement = path.join(run, 'next-draft.txt');
-  const red = path.join(run, 'red.png');
-  const blue = path.join(run, 'blue.jpg');
-  const tiles = Array.from({ length: 23 }, (_, index) => path.join(run, 'tile-' + (index + 1) + '.png'));
+    context.fillStyle = color;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL().split(',')[1];
+  }));
+  const names = ['A.png', 'B.png', 'C.png'];
+  const clip = await readFile(path.join(root, 'tests', 'fixtures', 'gallery-video', 'swatches-h264.mp4'));
+  const quickTime = Buffer.from(clip);
+  const ftyp = quickTime.readUInt32BE(0);
+  quickTime.write('qt  ', 8, 'ascii');
+  for (let offset = 16; offset < ftyp; offset += 4) quickTime.write('qt  ', offset, 'ascii');
   await Promise.all([
-    writeFile(leftText, ['header', 'old text', ...unchanged, 'last'].join('\r\n')),
-    writeFile(rightText, ['header', 'new text', ...unchanged, 'last', ''].join('\n')),
-    writeFile(replacement, ['header', 'new text', 'Inserted after replacement', ...unchanged, 'last', ''].join('\n')),
-    writeFile(red, plates[0]), writeFile(blue, plates[1]), ...tiles.map(file => writeFile(file, plates[2])),
+    ...names.map((name, i) => writeFile(path.join(run, name), Buffer.from(plates[i], 'base64'))),
+    writeFile(path.join(run, 'notes.txt'), 'A text fixture.'),
+    writeFile(path.join(run, 'One.mp4'), clip),
+    writeFile(path.join(run, 'Two.mov'), quickTime),
   ]);
 
-  const view = () => page.evaluate(() => window.forge.project.view()).then(reply => reply.value);
-  const card = id => page.locator('.react-flow__node[data-id="' + id + '"]');
-  const back = () => page.getByRole('button', { name: 'Back to Space', exact: true }).click();
-  const compare = () => page.getByRole('region', { name: 'Comparison analysis', exact: true });
-  const result = () => page.getByRole('region', { name: 'Comparison result', exact: true });
-  const choose = files => app.evaluate((_electron, files) => { globalThis.comparisonPicker = files; }, files);
-  const status = input => page.evaluate(input => window.forge.project.comparisonStatus(input), input).then(reply => reply.value);
-  const history = input => page.evaluate(input => window.forge.project.comparisonHistory(input), input).then(reply => reply.value);
-  const choices = input => page.evaluate(input => window.forge.project.comparisonChoices(input), {
-    ...input, offset: input.offset ?? 0, limit: input.limit ?? 100,
-  }).then(reply => reply.value);
-  async function connect(source, target, label) {
-    await page.getByRole('button', { name: 'Links', exact: true }).click();
-    const links = page.getByRole('region', { name: 'Data Links' });
-    await links.getByLabel('Source port').selectOption(source);
-    await links.getByLabel('Target port').selectOption(target);
-    await links.getByRole('button', { name: 'Connect', exact: true }).press('Enter');
-    await expect(links.getByText(label, { exact: true })).toBeVisible();
-    await links.getByRole('button', { name: 'Close links' }).click();
-  }
-  async function selectPair(leftLink, left, rightLink, right) {
-    await compare().getByLabel('Left source').selectOption(leftLink);
-    await compare().getByLabel('Left item').selectOption({ label: left });
-    await compare().getByLabel('Right source').selectOption(rightLink);
-    await compare().getByLabel('Right item').selectOption({ label: right });
-  }
-  async function imported(number) {
-    await expect(page.getByText('Imported ' + number + ' of ' + number + ' files')).toBeVisible();
-    await page.getByRole('button', { name: 'Dismiss import results' }).click();
-  }
-
-  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Comparison qualification');
-  await page.getByRole('button', { name: 'Create project', exact: true }).click();
-  await choose([leftText, rightText]);
-  await page.getByRole('button', { name: 'Import files', exact: true }).click();
-  await imported(2);
-  await page.getByLabel('Add analysis').selectOption('comparison');
-  await expect(page.getByText('3 objects · 0 links')).toBeVisible();
-  const created = await view();
-  const comparison = created.space.nodes.find(node => node.content.typeId === 'forge.comparison');
-  const left = created.space.nodes.find(node => node.label === 'draft.txt');
-  const right = created.space.nodes.find(node => node.label === 'revision.md');
-  const target = { projectId: created.space.projectId, targetId: comparison.id };
-  await page.getByRole('button', { name: 'Fit all', exact: true }).click();
-  await connect(left.id + ':text', comparison.id + ':sources', 'draft.txt · text → Comparison · sources');
-  await connect(right.id + ':files', comparison.id + ':sources', 'revision.md · files → Comparison · sources');
-  const linked = await view();
-  const linkLeft = linked.space.links.find(link => link.source.nodeId === left.id).id;
-  const linkRight = linked.space.links.find(link => link.source.nodeId === right.id).id;
-  await card(comparison.id).dblclick();
-  await selectPair(linkLeft, 'draft.txt', linkRight, 'revision.md');
-  await compare().getByRole('button', { name: 'Calculate', exact: true }).click();
-  await expect(compare().getByText('Current', { exact: true })).toBeVisible();
-  const first = (await status(target)).latest;
-  assert.deepEqual([first.mode, first.added, first.removed, first.rows], ['text', 2, 2, 67]);
-  assert.deepEqual(first.pair.map(item => item.choice.asset.versionId), [left.content.asset.versionId, right.content.asset.versionId]);
-  const diff = result().getByRole('region', { name: 'Text comparison' });
-  await expect(diff.getByRole('row').filter({ hasText: 'old text' })).toHaveClass('diff-removed');
-  await expect(diff.getByRole('row').filter({ hasText: 'new text' })).toHaveClass('diff-added');
-  await diff.getByRole('button', { name: 'Next diff rows' }).click();
-  await expect(diff.getByText('No final newline', { exact: true })).toBeVisible();
-  const pageOne = await page.evaluate(input => window.forge.project.comparisonLines(input), {
-    ...target, resultId: first.id, offset: 0, limit: 3,
-  });
-  assert.deepEqual(pageOne.value.lines.map(line => [line.kind, line.leftLine, line.rightLine]), [
-    ['context', 1, 1], ['removed', 2, null], ['added', null, 2],
-  ]);
+  await button(page, 'Create project').click();
+  await importFiles([...names, 'notes.txt', 'One.mp4']);
+  await make('Comparison');
+  await make('Gallery');
+  const state = await view();
+  const projectId = state.space.projectId;
+  const node = name => state.space.nodes.find(entry => entry.label === name).id;
+  const targetId = node('Comparison');
+  const gallery = node('Gallery');
+  const cardPreview = card(targetId).getByLabel('Comparison preview');
+  const connect = async (from, port, label) => {
+    await chromeCommand(page, 'View', 'Data Links…');
+    await menu().getByLabel('Source port').selectOption(from + ':' + port);
+    await menu().getByLabel('Target port').selectOption(targetId + ':sources');
+    await button(menu(), 'Connect').press('Enter');
+    await expect(menu().getByText(label + ' → Comparison · Media', { exact: true })).toBeVisible();
+    await button(menu(), 'Close links').click();
+  };
+  await chromeCommand(page, 'View', 'Data Links…');
+  await menu().getByLabel('Source port').selectOption(node('notes.txt') + ':files');
+  await expect(menu().getByLabel('Target port').locator(`option[value="${targetId}:sources"]`)).toHaveCount(0);
+  await button(menu(), 'Close links').click();
+  const rejected = await apply({ kind: 'connect', id: randomUUID(), source: { nodeId: node('notes.txt'), portId: 'files' },
+    target: { nodeId: targetId, portId: 'sources' } });
+  assert.equal(rejected.error.code, 'LINK_INCOMPATIBLE');
+
+  await connect(node('A.png'), 'files', 'A.png · files');
+  await open(targetId);
+  await expect(plane().getByText('Connect at least two media files or a Gallery.')).toBeVisible();
+  await back();
+  await connect(node('B.png'), 'files', 'B.png · files');
+  await connect(node('C.png'), 'images', 'C.png · images');
+  await connect(node('One.mp4'), 'files', 'One.mp4 · files');
+  await open(targetId);
+  const files = plane().getByRole('navigation', { name: 'Comparison files' });
+  const stage = plane().locator('.comparison-stage');
+  const mode = name => button(plane().getByRole('group', { name: 'Comparison mode' }), name);
+  const zoom = () => button(plane(), 'Fit all');
+  async function zoomMedia(delta) {
+    const bounds = await stage.boundingBox();
+    await page.mouse.move(bounds.x + bounds.width * .16, bounds.y + bounds.height * .45);
+    await page.mouse.wheel(0, delta);
+  }
+  const layerTransforms = (surface, element = 'img') => surface.locator('.comparison-layer ' + element).evaluateAll(elements =>
+    elements.map(media => {
+      const { a, e, f } = new DOMMatrixReadOnly(getComputedStyle(media).transform);
+      return { scale: a, x: e, y: f };
+    }));
+  const resetWithSpace = async () => {
+    await page.keyboard.press('Space');
+    await page.keyboard.press('Space');
+    await expect(zoom()).toHaveText('100%');
+  };
+  await expect(stage.getByRole('img', { name: 'A · A.png' })).toBeVisible();
+  await expect(stage.getByRole('img', { name: 'B · B.png' })).toBeVisible();
+  await expect(stage).toHaveAttribute('data-mode', 'sideBySide');
+  await expect(stage).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(mode('Side by side')).toHaveCSS('text-decoration-line', 'underline');
+  await expect(mode('Side by side')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  const slotA = await button(files, 'Choose file A').boundingBox();
+  const slotB = await button(files, 'Choose file B').boundingBox();
+  assert.equal(slotA.y, slotB.y);
+  assert.ok(slotA.x + slotA.width <= slotB.x);
+  for (const name of ['A.png', 'B.png']) {
+    await expect(button(files, name)).toHaveCSS('border-top-color', 'rgb(35, 96, 68)');
+    await expect(button(files, name)).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  }
+  await expect(zoom()).toHaveText('100%');
+  await zoomMedia(-460);
+  await expect(zoom()).not.toHaveText('100%');
+  await expect.poll(async () => {
+    const [a, b] = await layerTransforms(stage);
+    return a.scale > 2 && a.scale === b.scale && a.x > 0 && Math.abs(a.x - b.x) < 1;
+  }).toBe(true);
+  const [beforeDrag] = await layerTransforms(stage);
+  await page.mouse.down();
+  const zoomedStage = await stage.boundingBox();
+  await page.mouse.move(zoomedStage.x + zoomedStage.width * .24, zoomedStage.y + zoomedStage.height * .45);
+  await page.mouse.up();
+  await expect.poll(async () => (await layerTransforms(stage))[0].x).toBeGreaterThan(beforeDrag.x + 5);
+  await resetWithSpace();
+  await expect.poll(async () => (await layerTransforms(stage)).every(item => item.scale === 1 && !item.x && !item.y)).toBe(true);
+  await button(files, 'One.mp4').click();
+  await expect(plane().getByText('Choose two images or two videos.')).toBeVisible();
+  await button(files, 'Choose file A').click();
+  await button(files, 'C.png').click();
+  await expect(stage.getByRole('img', { name: 'A · C.png' })).toBeVisible();
+  await expect(stage.getByRole('img', { name: 'B · A.png' })).toBeVisible();
+
+  await mode('Horizontal split').click();
+  const horizontal = plane().getByRole('slider', { name: 'Horizontal divider' });
+  await horizontal.press('Shift+ArrowDown');
+  await expect(horizontal).toHaveAttribute('aria-valuenow', '60');
+  await mode('Vertical split').click();
+  const vertical = plane().getByRole('slider', { name: 'Vertical divider' });
+  const divider = await vertical.boundingBox();
+  const area = await stage.boundingBox();
+  await page.mouse.move(divider.x + divider.width / 2, divider.y + divider.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(area.x + area.width * .28, area.y + area.height / 2);
+  await page.mouse.up();
+  await expect(vertical).toHaveAttribute('aria-valuenow', '28');
+  await mode('Opacity').click();
+  const slider = plane().getByRole('slider', { name: 'Top file opacity' });
+  await slider.press('Home');
+  for (let i = 0; i < 3; i++) await slider.press('ArrowRight');
+  await expect(stage.locator('.comparison-layer-b')).toHaveCSS('opacity', '0.03');
+  for (let i = 0; i < 4; i++) await zoomMedia(-1200);
+  await expect(zoom()).toHaveText('6400%');
+  await back();
+  await fit();
+  await expect(cardPreview.locator('.comparison-stage')).toHaveAttribute('data-mode', 'opacity');
+  await expect(cardPreview.locator('.comparison-layer-b')).toHaveCSS('opacity', '0.03');
+  await expect(cardPreview.getByRole('img', { name: 'A · C.png' })).toBeVisible();
+  await expect.poll(async () => (await layerTransforms(cardPreview)).every(item => item.scale === 64)).toBe(true);
+  await expect(cardPreview.getByRole('slider')).toHaveCount(0);
+  await expect(card(targetId).locator('.react-flow__handle.source')).toHaveCount(0);
+  await open(targetId);
+  await expect(zoom()).toHaveText('6400%');
+  await zoom().click();
+  await expect(zoom()).toHaveText('100%');
   await back();
 
-  await card(left.id).dblclick();
-  await choose([replacement]);
-  await page.getByRole('button', { name: 'Replace file', exact: true }).click();
-  await expect(page.getByText('File replaced', { exact: true })).toBeVisible();
+  await open(gallery);
+  await importFiles(['A.png', 'One.mp4', 'Two.mov'], true);
   await back();
-  await card(comparison.id).dblclick();
-  await expect(compare().getByText('Stale', { exact: true })).toBeVisible();
-  await expect(diff.getByText('old text', { exact: true })).toBeVisible();
-  await selectPair(linkLeft, 'next-draft.txt', linkRight, 'revision.md');
-  await compare().getByRole('button', { name: 'Recalculate' }).click();
-  await expect(compare().getByText('Current', { exact: true })).toBeVisible();
-  await expect(diff.getByText('Inserted after replacement', { exact: true })).toBeVisible();
-  const second = (await status(target)).latest;
-  assert.notEqual(second.pair[0].choice.asset.versionId, first.pair[0].choice.asset.versionId);
-  await compare().getByRole('button', { name: 'Result history' }).click();
-  const historyUI = compare().getByRole('region', { name: 'Comparison history' });
-  await expect(historyUI.getByRole('button', { name: 'View result' })).toHaveCount(2);
-  await historyUI.getByRole('button', { name: 'View result' }).last().click();
-  await expect(compare().getByText('Historical result', { exact: true })).toBeVisible();
-  await expect(diff.getByText('old text', { exact: true })).toBeVisible();
-  await back();
-
-  await page.getByRole('button', { name: 'Add Gallery' }).click();
-  await expect(page.getByText('4 objects · 2 links')).toBeVisible();
-  await page.getByLabel('Add analysis').selectOption('comparison');
-  await expect(page.getByText('5 objects · 2 links')).toBeVisible();
-  const createdGallery = await view();
-  const gallery = createdGallery.space.nodes.find(node => node.content.typeId === 'forge.gallery');
-  const imageCompare = createdGallery.space.nodes.find(node => node.content.typeId === 'forge.comparison' && node.id !== comparison.id);
-  const imageTarget = { projectId: target.projectId, targetId: imageCompare.id };
-  await page.getByRole('button', { name: 'Fit all', exact: true }).click();
-  await card(gallery.id).dblclick();
-  await choose([red, ...tiles, blue]);
-  await page.getByRole('button', { name: 'Import media', exact: true }).click();
-  await imported(25);
-  await back();
-  await connect(gallery.id + ':images', imageCompare.id + ':sources', 'Gallery · images → Comparison · sources');
-  await connect(right.id + ':text', imageCompare.id + ':sources', 'revision.md · text → Comparison · sources');
-  const imageView = await view();
-  const galleryLink = imageView.space.links.find(link => link.source.nodeId === gallery.id).id;
-  const textLink = imageView.space.links.find(link => link.source.nodeId === right.id && link.target.nodeId === imageCompare.id).id;
-  const galleryChoices = await choices({ ...imageTarget, linkId: galleryLink });
-  const textChoices = await choices({ ...imageTarget, linkId: textLink });
-  const selectedVersion = (name, options) => options.items.find(item => item.name === name).asset.versionId;
-  await card(imageCompare.id).dblclick();
-  await selectPair(galleryLink, 'red.png', textLink, 'revision.md');
-  await expect(compare().getByText('Choose two text sources (note, TXT, Markdown, DOCX or PDF), or two images.', { exact: true })).toBeVisible();
-  await expect(compare().getByRole('button', { name: 'Calculate' })).toBeDisabled();
-  const mixed = await page.evaluate(input => window.forge.project.runComparison(input), {
-    ...imageTarget, operationId: randomUUID(), baseRevision: imageView.revision,
-    left: { linkId: galleryLink, sourceRevision: galleryChoices.sourceRevision, versionId: selectedVersion('red.png', galleryChoices) },
-    right: { linkId: textLink, sourceRevision: textChoices.sourceRevision, versionId: selectedVersion('revision.md', textChoices) },
+  await connect(gallery, 'images', 'Gallery · images');
+  const links = (await view()).space.links.filter(link => link.target.nodeId === targetId);
+  for (const link of links.filter(link => link.source.nodeId !== gallery)) value(await apply({ kind: 'disconnect', id: link.id }));
+  await chromeCommand(page, 'File', 'Revert to Saved Project…');
+  await open(targetId);
+  await expect(button(files, 'Two.mov')).toBeVisible();
+  await expect(button(files, 'C.png')).toHaveCount(0);
+  await mode('Side by side').click();
+  await expect(stage.locator('video')).toHaveCount(2, { timeout: 20_000 });
+  await expect(button(plane(), 'Play comparison')).toBeEnabled({ timeout: 20_000 });
+  await button(plane(), 'Play comparison').click();
+  const clock = () => stage.locator('video').evaluateAll(elements => elements.map(video => video.currentTime));
+  await zoomMedia(-450);
+  await expect.poll(async () => (await layerTransforms(stage, 'video')).every(item => item.scale > 2)).toBe(true);
+  await expect.poll(async () => Math.min(...await clock())).toBeGreaterThan(.08);
+  await expect.poll(async () => Math.abs((await clock())[0] - (await clock())[1])).toBeLessThan(.2);
+  await plane().locator('.comparison-playback button').evaluate(control => {
+    if (control.getAttribute('aria-label') === 'Pause comparison') control.click();
   });
-  assert.equal(mixed.error.code, 'COMPARISON_UNSUPPORTED');
-  await compare().getByLabel('Right source').selectOption(galleryLink);
-  await compare().getByLabel('Right item').selectOption({ label: 'red.png' });
-  await expect(compare().getByText('Choose two different items to compare.', { exact: true })).toBeVisible();
-  await compare().getByRole('button', { name: 'Next right items' }).click();
-  await compare().getByLabel('Right item').selectOption({ label: 'blue.jpg' });
-  await compare().getByRole('button', { name: 'Calculate' }).click();
-  await expect(compare().getByText('Current', { exact: true })).toBeVisible();
-  const photos = (await status(imageTarget)).latest;
-  assert.equal(photos.mode, 'images');
-  assert.deepEqual(photos.pixelComparison, { state: 'dimensionsDiffer' });
-  await expect(result().getByText('The images have different dimensions. They are shown side by side.')).toBeVisible();
-  assert.deepEqual(photos.pair.map(item => item.choice.name), ['red.png', 'blue.jpg']);
-  assert.deepEqual(photos.pair.map(item => item.choice.asset.versionId), [
-    selectedVersion('red.png', galleryChoices), selectedVersion('blue.jpg', galleryChoices),
-  ]);
-  const images = result().getByRole('region', { name: 'Image comparison' });
-  await expect(images.getByRole('img', { name: 'red.png' })).toBeVisible();
-  await expect(images.getByRole('img', { name: 'blue.jpg' })).toBeVisible();
-  await images.scrollIntoViewIfNeeded();
-  await page.evaluate(async () => {
-    await document.fonts.ready;
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  });
-  const screenshot = await app.evaluate(async ({ BrowserWindow }) => {
-    const image = await BrowserWindow.getAllWindows()[0].webContents.capturePage(undefined, { stayHidden: true, stayAwake: true });
-    const pixels = image.toBitmap();
-    let red = false;
-    let blue = false;
-    for (let offset = 0; offset < pixels.length; offset += 4) {
-      const [b, g, r] = pixels.subarray(offset, offset + 3);
-      red ||= r > 240 && g < 16 && b < 16;
-      blue ||= b > 240 && r < 16 && g < 16;
+  await stage.focus();
+  await resetWithSpace();
+  await plane().getByRole('slider', { name: 'Comparison playback position' }).press('Home');
+  await expect.poll(async () => Math.max(...await clock())).toBeLessThan(.1);
+  await back();
+  await fit();
+  await expect(cardPreview.locator('video')).toHaveCount(2, { timeout: 20_000 });
+  await expect.poll(() => cardPreview.locator('video').evaluateAll(elements =>
+    elements.every(video => video.muted && !video.controls && !video.paused)), { timeout: 20_000 }).toBe(true);
+  const collection = links.find(link => link.source.nodeId === gallery);
+  const catalog = value(await invoke('comparisonMedia', { projectId, targetId, linkId: collection.id }));
+  assert.deepEqual(catalog.items.map(item => item.format), ['png', 'mp4', 'mov']);
+  if (process.env.FORGE_MEDIA_FFMPEG) {
+    for (const [extension, codec] of [['mov', 'prores_ks'], ['mkv', 'libvpx-vp9']]) {
+      execFileSync(process.env.FORGE_MEDIA_FFMPEG, ['-hide_banner', '-loglevel', 'error', '-threads', '1',
+        '-i', path.join(run, 'One.mp4'), '-an', '-c:v', codec, '-threads', '1', path.join(run, 'Alternative.' + extension)],
+      { windowsHide: true });
     }
-    if (!red || !blue) throw new Error('The captured Comparison should show both images');
-    return image.toPNG().toString('base64');
-  });
-  await writeFile(path.join(run, 'comparison.png'), Buffer.from(screenshot, 'base64'));
-  await back();
-  await card(gallery.id).dblclick();
-  await page.getByRole('button', { name: 'Next items' }).click();
-  await page.getByRole('button', { name: 'Remove blue.jpg' }).click();
-  await expect(page.getByText('1–24 of 24 media items')).toBeVisible();
-  await back();
-  await card(imageCompare.id).dblclick();
-  await expect(compare().getByText('Stale', { exact: true })).toBeVisible();
-  await expect(images.getByRole('img', { name: 'red.png' })).toBeVisible();
-  await expect(images.getByRole('img', { name: 'blue.jpg' })).toHaveCount(0);
-  await expect(images.getByText('The selected version is outside the connected files')).toBeVisible();
-
-  await app.close();
-  app = await launch();
-  page = await app.firstWindow();
-  await page.getByRole('button', { name: 'Projects', exact: true }).click();
-  await page.getByRole('region', { name: 'Recent projects' }).getByRole('button', { name: 'Comparison qualification' }).click();
-  await expect(page.getByText('5 objects · 4 links')).toBeVisible();
-  assert.deepEqual((await status(target)).latest, second);
-  assert.equal((await history(target)).length, 2);
-  assert.equal((await status(imageTarget)).state, 'stale');
-  assert.deepEqual((await history(imageTarget))[0].summary, photos);
-  await writeFile(path.join(run, 'observations.json'), JSON.stringify({
-    platform: process.platform, textAndFilePorts: true, lineCounts: { added: first.added, removed: first.removed, rows: first.rows },
-    textPagedAndFinalNewlinePreserved: true, mixedPairDeniedInUiAndCore: true, duplicateVersionDenied: true,
-    gallerySize: galleryChoices.total, pairFromDifferentGalleryPages: true, selectedVersions: photos.pair.map(item => item.choice.asset.versionId),
-    correctImagePreviewsRendered: true, removedImageAccessRevoked: true, staleTextAndImageResultsRetained: true,
-    historyAndRestartPreserved: true, textResultDigest: second.resultDigest, imageResultDigest: photos.resultDigest,
-  }, null, 2) + '\n');
-  console.log('Comparison Windows desktop PASS. Evidence: ' + run);
+    await open(gallery);
+    await importFiles(['Alternative.mov', 'Alternative.mkv'], true);
+    await back();
+    await open(targetId);
+    await button(files, 'Choose file A').click();
+    await button(files, 'Alternative.mov').click();
+    await button(files, 'Alternative.mkv').click();
+    await expect(button(plane(), 'Play comparison')).toBeEnabled({ timeout: 25_000 });
+    await expect(stage.getByLabel('A · Alternative.mov', { exact: true }).locator('video')).toBeVisible();
+    await expect(stage.getByLabel('B · Alternative.mkv', { exact: true }).locator('video')).toBeVisible();
+    await button(plane(), 'Play comparison').click();
+    await expect.poll(async () => Math.min(...await clock())).toBeGreaterThan(.08);
+  }
+  console.log('Comparison media, input changes, layouts and live video PASS:', run);
 } finally {
   await app.close();
 }

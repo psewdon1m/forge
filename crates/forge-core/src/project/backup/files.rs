@@ -21,53 +21,37 @@ pub(super) fn valid_relative(value: &str) -> bool {
     if value.is_empty() || value.len() > 8192 || value.split('/').count() > 33 {
         return false;
     }
-    value.split('/').all(|part| {
-        let stem = part
-            .split('.')
-            .next()
-            .unwrap_or_default()
-            .trim_end_matches(' ')
-            .to_ascii_uppercase();
-        let reserved = matches!(
-            stem.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-        ) || ["COM", "LPT"].iter().any(|prefix| {
-            stem.strip_prefix(prefix).is_some_and(|suffix| {
-                matches!(
-                    suffix,
-                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                )
-            })
-        });
-        !part.trim().is_empty()
-            && !part.ends_with(['.', ' '])
-            && part.encode_utf16().count() <= 240
-            && !part.contains(['\\', ':', '*', '?', '"', '<', '>', '|'])
-            && !part.chars().any(char::is_control)
-            && !reserved
-    })
+    value.split('/').all(|part| valid_component(part, 240))
+}
+
+pub(super) fn valid_component(part: &str, max_units: usize) -> bool {
+    let stem = part
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    let reserved = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(prefix).is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    });
+    !part.trim().is_empty()
+        && !part.ends_with(['.', ' '])
+        && part.encode_utf16().count() <= max_units
+        && !part.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        && !part.chars().any(char::is_control)
+        && !reserved
 }
 
 pub(super) fn excluded_component(value: &str) -> bool {
-    let name = value.to_ascii_lowercase();
-    matches!(
-        name.as_str(),
-        ".forge"
-            | ".git"
-            | ".ssh"
-            | ".aws"
-            | ".gnupg"
-            | ".cache"
-            | "node_modules"
-            | "__pycache__"
-            | "id_rsa"
-            | "id_ed25519"
-            | ".env"
-    ) || name.starts_with(".env.")
-        || name.starts_with(".forge-backup-")
-        || [".key", ".pem", ".pfx", ".p12"]
-            .iter()
-            .any(|suffix| name.ends_with(suffix))
+    crate::assets::skipped_working_component(value)
 }
 
 pub(super) fn working_path(value: &str) -> bool {
@@ -80,6 +64,12 @@ pub(super) fn working_path(value: &str) -> bool {
 }
 
 pub(super) fn open_regular(dir: &Dir, name: &str) -> Result<SafeFile> {
+    let file = open_nofollow(dir, name)?;
+    fingerprint(&file)?;
+    Ok(file)
+}
+
+pub(super) fn open_nofollow(dir: &Dir, name: &str) -> Result<SafeFile> {
     let mut options = SafeOptions::new();
     options.read(true).follow(FollowSymlinks::No);
     #[cfg(unix)]
@@ -93,9 +83,7 @@ pub(super) fn open_regular(dir: &Dir, name: &str) -> Result<SafeFile> {
         use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
         options.share_mode(FILE_SHARE_READ);
     }
-    let file = dir.open_with(name, &options)?;
-    fingerprint(&file)?;
-    Ok(file)
+    Ok(dir.open_with(name, &options)?)
 }
 
 pub(super) fn fingerprint(file: &SafeFile) -> Result<(u64, String)> {
@@ -105,29 +93,49 @@ pub(super) fn fingerprint(file: &SafeFile) -> Result<(u64, String)> {
     }
     #[cfg(unix)]
     {
-        use cap_std::fs::MetadataExt;
-        let meta = file.metadata()?;
-        if !meta.is_file() || meta.nlink() != 1 {
-            return Err(boundary(
-                "Linked and special files are outside backup scope",
-            ));
-        }
-        Ok((
-            meta.len(),
-            format!(
-                "{}:{}:{}:{}:{}:{}",
-                meta.dev(),
-                meta.ino(),
-                meta.mtime(),
-                meta.mtime_nsec(),
-                meta.ctime(),
-                meta.ctime_nsec()
-            ),
-        ))
+        fingerprint_unix(file, false)
     }
 }
 
-pub(super) fn inventory(root: &Dir, assets: &[AssetRef]) -> Result<Inventory> {
+pub(super) fn fingerprint_archive_member(file: &SafeFile) -> Result<(u64, String)> {
+    #[cfg(windows)]
+    {
+        crate::directory::fingerprint_archive_member(file)
+    }
+    #[cfg(unix)]
+    {
+        fingerprint_unix(file, true)
+    }
+}
+
+#[cfg(unix)]
+fn fingerprint_unix(file: &SafeFile, allow_hard_links: bool) -> Result<(u64, String)> {
+    use cap_std::fs::MetadataExt;
+    let meta = file.metadata()?;
+    if !meta.is_file() || (!allow_hard_links && meta.nlink() != 1) {
+        return Err(boundary(
+            "Linked and special files are outside backup scope",
+        ));
+    }
+    Ok((
+        meta.len(),
+        format!(
+            "{}:{}:{}:{}:{}:{}",
+            meta.dev(),
+            meta.ino(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        ),
+    ))
+}
+
+pub(super) fn inventory(
+    root: &Dir,
+    assets: &[AssetRef],
+    locations: &crate::assets::AssetLocations,
+) -> Result<Inventory> {
     let mut output = Inventory {
         files: vec![],
         directories: vec![],
@@ -135,17 +143,21 @@ pub(super) fn inventory(root: &Dir, assets: &[AssetRef]) -> Result<Inventory> {
     };
     let mut names = std::collections::HashSet::new();
     collect(root, "", 0, &mut output, &mut names)?;
-    if !assets.is_empty() {
-        let dir = root.open_dir_nofollow("assets")?;
-        for asset in assets {
-            let name = blob_name(asset);
-            let file = open_regular(&dir, &name)?;
+    let mut registered = std::collections::HashSet::new();
+    for asset in assets {
+        let path = locations.path(asset);
+        if let Some(name) = path.strip_prefix("assets/") {
+            if !registered.insert(path.clone()) {
+                continue;
+            }
+            let dir = root.open_dir_nofollow("assets")?;
+            let file = open_regular(&dir, name)?;
             let (bytes, finger) = fingerprint(&file)?;
             if bytes != asset.bytes {
                 return Err(Error::AssetIntegrity);
             }
             output.files.push(FileMember {
-                path: format!("assets/{name}"),
+                path,
                 bytes,
                 fingerprint: finger,
             });
@@ -175,6 +187,10 @@ fn collect(
             .into_string()
             .map_err(|_| boundary("A project filename cannot be represented as UTF-8"))?;
         if prefix.is_empty() && name.eq_ignore_ascii_case("assets") {
+            continue;
+        }
+        if prefix.is_empty() && name.eq_ignore_ascii_case(".archive") {
+            output.excluded += 1;
             continue;
         }
         if excluded_component(&name) {
@@ -244,10 +260,6 @@ pub(super) fn read_member(root: &Dir, entry: &FileMember, output: &mut impl Writ
         return Err(workspace_changed());
     }
     Ok(())
-}
-
-pub(super) fn blob_name(asset: &AssetRef) -> String {
-    format!("asset-{}.{}", asset.version_id, asset.format.suffix())
 }
 
 pub(super) fn absolute_destination(destination: &Path) -> Result<PathBuf> {

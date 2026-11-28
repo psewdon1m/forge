@@ -1,3 +1,4 @@
+import { chromeCommand, operationNotice } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
@@ -11,10 +12,9 @@ const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const parent = path.join(root, '.local', 'qualification');
 await mkdir(parent, { recursive: true });
 const run = await mkdtemp(path.join(parent, 'intelligent-ui-'));
-const project = path.join(run, 'Project');
+const project = path.join(run, 'Lighting review');
 const archive = path.join(run, 'model-project.zip');
 const image = path.join(run, 'plate.png');
-await mkdir(project);
 
 const conversations = [];
 const providerAnswer = '<img src=x> Verified fixture response';
@@ -71,12 +71,13 @@ async function edit(page, change) {
 const readPayload = (view, id) => JSON.parse(view.space.nodes.find(node => node.id === id).content.payload);
 async function openProject(app, page, directory) {
   await picker(app, [directory]);
-  await button(page, 'Projects').click();
+  await chromeCommand(page, 'File', 'Projects');
   await button(page, 'Open project').click();
   await expect(page.getByRole('heading', { name: 'Lighting review', exact: true })).toBeVisible();
 }
 async function openIntelligent(page, id) {
-  await button(page, 'Fit all').click();
+  // The large-context fixture can dominate Fit all even though the target is next to the origin.
+  await chromeCommand(page, 'View', 'Reset view');
   await page.locator(`.react-flow__node[data-id="${id}"]`).dblclick();
   const panel = page.getByRole('region', { name: 'Intelligent context' });
   await expect(panel).toBeVisible();
@@ -88,11 +89,11 @@ try {
   app = await launch('Original profile');
   let page = await app.firstWindow();
   page.setDefaultTimeout(12_000);
-  await picker(app, [project]);
-  await button(page, 'Projects').click();
+  await picker(app, [run]);
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Lighting review');
   await button(page, 'Create project').click();
-  await button(page, 'Add Intelligent').click();
+  await chromeCommand(page, 'Add object', 'Add Intelligent');
   const initial = await view(page);
   const projectId = initial.space.projectId;
   const targetId = initial.space.nodes.find(node => node.content.typeId === 'forge.intelligent').id;
@@ -105,7 +106,7 @@ try {
   await writeFile(image, Buffer.from(png, 'base64'));
   await picker(app, [image]);
   await button(page, 'Import files').click();
-  await expect(page.getByText('Imported 1 of 1 files')).toBeVisible();
+  await expect(operationNotice(page, 'Import', 'success')).toBeVisible();
   const plate = (await view(page)).space.nodes.find(node => node.content.asset?.format === 'png').content.asset;
 
   let index = 1;
@@ -205,6 +206,22 @@ try {
   const captured = value(await call(page, 'modelReview', { ...reviewRequest,
     selections: [{ ...links.research, pick: { kind: 'research', sourceIds: [capturedSite.id] } }] }));
   assert.equal(captured.requiresSiteApproval, true);
+  const relay = await add('Specification note', { kind: 'note', text: 'Lamp specification' });
+  await connect(site, 'quote', relay, 'text');
+  const relayContext = await connect(relay, 'text', targetId, 'context');
+  const relaySource = await connect(relay, 'text', research, 'sources');
+  await edit(page, { kind: 'editResearch', id: research, action: { kind: 'capture', linkId: relaySource, assetId: null } });
+  const capturedRelay = readPayload(await view(page), research).sources.find(source => source.origin.linkId === relaySource);
+  for (const selection of [
+    { linkId: relayContext, nodeId: relay, pick: { kind: 'text' } },
+    { ...links.research, pick: { kind: 'research', sourceIds: [capturedRelay.id] } },
+  ]) {
+    const relayed = value(await call(page, 'modelReview', { ...reviewRequest, selections: [selection] }));
+    assert.equal(relayed.materials[0].text, 'Lamp specification\nRated at 40 watts.');
+    assert.equal(relayed.requiresSiteApproval, true);
+    const blocked = await call(page, 'modelSend', { ...target, planId: relayed.id, approveSite: false });
+    assert.equal(blocked.error.code, 'MODEL_SITE_APPROVAL');
+  }
   await edit(page, { kind: 'disconnect', id: upstreamSite });
   assert.equal((await call(page, 'modelSend', { ...target, planId: captured.id, approveSite: true })).error.code, 'SOURCE_NOT_FOUND');
   assert.equal(conversations.length, 1);
@@ -245,7 +262,7 @@ try {
   await writeFile(path.join(run, 'observations.json'), JSON.stringify({ outcome: 'PASS', sources: savedResult.materials.length,
     provider: sent.provider, model: sent.model, approvedRequestDigest: sent.digest,
     archiveSha256: createHash('sha256').update(await readFile(archive)).digest('hex'),
-    galleryPalette: true, researchCitation: true, datasetSelection: true, separateSiteConsent: true,
+    galleryPalette: true, researchCitation: true, datasetSelection: true, separateSiteConsent: true, forwardedSiteConsent: true,
     stableIdentityAfterRename: true, literalInertContext: true, protectedAndRevokedBlocked: true, quotaEnforced: true,
     cancelAbortedLoopback: true, refusalKeptSavedResult: true, toolsResponseRejected: true, restoredProvenance: true }, null, 2) + '\n');
   console.log('Intelligent context, provider and restore PASS. Evidence: ' + run);

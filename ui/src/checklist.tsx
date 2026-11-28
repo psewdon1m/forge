@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
-import type { ChecklistData, ChecklistGroup, ChecklistItem } from './project-api';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { GripVertical } from 'lucide-react';
+import type { ChecklistItem } from './project-api';
 
 export const checklistType = 'forge.checklist';
 
@@ -7,112 +8,134 @@ export function checklistSummary(items: ChecklistItem[]) {
   return items.filter(item => item.done).length + ' of ' + items.length + ' complete';
 }
 
-export function Checklist({ items, groups, busy, onChange }: {
+type ChecklistItems = {
   items: ChecklistItem[];
-  groups: ChecklistGroup[];
   busy: boolean;
-  onChange: (data: ChecklistData, afterSave?: () => void) => void;
+  onChange: (items: ChecklistItem[], afterSave?: () => void) => void;
+};
+
+function TaskCheckbox({ item, items, busy, onChange }: ChecklistItems & { item: ChecklistItem }) {
+  return <input type="checkbox" className="checklist-checkbox nodrag nopan nokey" aria-label={item.label}
+    checked={item.done} aria-disabled={busy || undefined}
+    onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
+    onChange={event => {
+      if (busy) return;
+      const done = event.currentTarget.checked;
+      onChange(items.map(task => task.id === item.id ? { ...task, done } : task));
+    }} />;
+}
+
+export function ChecklistPreview({ items, busy, onChange }: ChecklistItems) {
+  return <>
+    <span>{checklistSummary(items)}</span>
+    {items.length > 0 && <ul className="checklist-preview" aria-label="Checklist preview">
+      {items.map(item => <li key={item.id}>
+        <TaskCheckbox item={item} items={items} busy={busy} onChange={onChange} />
+        <span>{item.label}</span>
+      </li>)}
+    </ul>}
+  </>;
+}
+
+export function Checklist({ items, busy, ready, label, onDraftChange, onAdd, onChange }: ChecklistItems & {
+  ready: boolean;
+  label: string;
+  onDraftChange: (label: string) => void;
+  onAdd: () => void;
 }) {
-  const [label, setLabel] = useState('');
-  const [groupName, setGroupName] = useState('');
   const taskRows = useRef(new Map<string, HTMLLIElement>());
   const restoreFocus = useRef<string | undefined>(undefined);
+  const newTask = useRef<HTMLInputElement>(null);
+  const focused = useRef(false);
+  const dragged = useRef<string | undefined>(undefined);
+  const [dropTarget, setDropTarget] = useState<{ id: string; after: boolean }>();
 
-  useEffect(() => {
-    if (!busy && restoreFocus.current) {
-      taskRows.current.get(restoreFocus.current)?.focus();
+  useLayoutEffect(() => {
+    if (!ready || focused.current) return;
+    newTask.current?.focus({ preventScroll: true });
+    focused.current = true;
+  }, [ready]);
+  useLayoutEffect(() => {
+    const task = restoreFocus.current;
+    if (!ready || busy || !task) return;
+    const frame = requestAnimationFrame(() => {
+      taskRows.current.get(task)?.focus({ preventScroll: true });
       restoreFocus.current = undefined;
-    }
-  }, [items, busy]);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [items, busy, ready]);
 
-  function move(task: ChecklistItem, peers: ChecklistItem[], index: number, step: -1 | 1) {
-    const neighbor = peers[index + step];
-    if (busy || !neighbor) return;
-    const moved = [...items];
-    const from = moved.findIndex(item => item.id === task.id);
-    const to = moved.findIndex(item => item.id === neighbor.id);
-    [moved[from], moved[to]] = [moved[to], moved[from]];
-    onChange({ groups, items: moved }, () => { restoreFocus.current = task.id; });
+  function move(id: string, neighborId: string, after: boolean) {
+    if (busy || id === neighborId) return;
+    const item = items.find(candidate => candidate.id === id);
+    if (!item) return;
+    const moved = items.filter(candidate => candidate.id !== id);
+    const destination = moved.findIndex(candidate => candidate.id === neighborId);
+    if (destination < 0) return;
+    moved.splice(destination + Number(after), 0, item);
+    if (moved.every((candidate, index) => candidate === items[index])) return;
+    onChange(moved, () => { restoreFocus.current = item.id; });
   }
 
-  function tasks(groupId?: string) {
-    const peers = items.filter(item => item.groupId === groupId);
-    if (peers.length === 0) return null;
-    return <ul className="project-list checklist-list">
-      {peers.map((item, index) => <li key={item.id} tabIndex={0} ref={node => {
+  function clearDrag() {
+    dragged.current = undefined;
+    setDropTarget(undefined);
+  }
+
+  return <section className="checklist" aria-label="Checklist tasks">
+    <span>{checklistSummary(items)}</span>
+    {items.length > 0 && <ul className="project-list checklist-list">
+      {items.map((item, index) => <li key={item.id} tabIndex={0} ref={node => {
         if (node) taskRows.current.set(item.id, node);
         else taskRows.current.delete(item.id);
-      }} onKeyDown={event => {
-        if (!event.altKey || event.target instanceof HTMLSelectElement) return;
-        const step = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
-        if (step) {
-          event.preventDefault();
-          move(item, peers, index, step);
-        }
+      }} data-drop={dropTarget?.id === item.id ? (dropTarget.after ? 'after' : 'before') : undefined} onKeyDown={event => {
+        if (!event.altKey) return;
+        if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+        event.preventDefault();
+        const after = event.key === 'ArrowDown';
+        const neighbor = items[index + (after ? 1 : -1)];
+        if (neighbor) move(item.id, neighbor.id, after);
+      }} onDragOver={event => {
+        if (!dragged.current || busy) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'move';
+        const bounds = event.currentTarget.getBoundingClientRect();
+        const after = event.clientY >= bounds.top + bounds.height / 2;
+        setDropTarget(previous => previous?.id === item.id && previous.after === after ? previous : { id: item.id, after });
+      }} onDragLeave={event => {
+        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+        setDropTarget(previous => previous?.id === item.id ? undefined : previous);
+      }} onDrop={event => {
+        const id = dragged.current;
+        if (!id || busy) return;
+        event.preventDefault();
+        const bounds = event.currentTarget.getBoundingClientRect();
+        move(id, item.id, event.clientY >= bounds.top + bounds.height / 2);
+        clearDrag();
       }}>
-        <div>
-          <label>
-            <input type="checkbox" checked={item.done} disabled={busy} onChange={event => {
-              const done = event.currentTarget.checked;
-              onChange({ groups, items: items.map(task => task.id === item.id ? { ...task, done } : task) });
-            }} />
-            {item.label}
-          </label>
+        <span className="checklist-grip" draggable={!busy} title="Drag to reorder" onDragStart={event => {
+          dragged.current = item.id;
+          event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData('text/plain', item.id);
+          event.dataTransfer.setDragImage(event.currentTarget.closest('li') ?? event.currentTarget, 0, 0);
+        }} onDragEnd={clearDrag}><GripVertical size={15} aria-hidden /></span>
+        <div className="checklist-task">
+          <label><TaskCheckbox item={item} items={items} busy={busy} onChange={onChange} />{item.label}</label>
           {item.done && <small className="checklist-completion">
             {item.completion
               ? <>Completed <time dateTime={item.completion.occurredAt}>{new Date(item.completion.occurredAt).toLocaleString()}</time> · revision {item.completion.revision}</>
               : 'Completed · time unavailable'}
           </small>}
         </div>
-        <div className="file-actions">
-          {groups.length > 0 && <select aria-label={'Group for ' + item.label} value={item.groupId ?? ''} disabled={busy}
-            onChange={event => {
-              const groupId = event.currentTarget.value || undefined;
-              onChange({ groups, items: items.map(task => task.id === item.id ? { ...task, groupId } : task) },
-                () => { restoreFocus.current = item.id; });
-            }}>
-            <option value="">Ungrouped</option>
-            {groups.map(group => <option key={group.id} value={group.id}>{group.label}</option>)}
-          </select>}
-          <button disabled={busy || index === 0} onClick={() => move(item, peers, index, -1)} aria-label={'Move up ' + item.label}>Up</button>
-          <button disabled={busy || index + 1 === peers.length} onClick={() => move(item, peers, index, 1)} aria-label={'Move down ' + item.label}>Down</button>
-          <button disabled={busy} onClick={() => onChange({ groups, items: items.filter(task => task.id !== item.id) })} aria-label={'Remove ' + item.label}>Remove</button>
-        </div>
+        <button disabled={busy} onClick={() => onChange(items.filter(task => task.id !== item.id))} aria-label={'Remove ' + item.label}>Remove</button>
       </li>)}
-    </ul>;
-  }
-
-  return <section className="panel checklist" aria-label="Checklist tasks">
-    <p>{checklistSummary(items)}</p>
-    {groups.length > 0 && items.some(item => !item.groupId) && <h3>Ungrouped</h3>}
-    {tasks()}
-    {groups.map(group => <section key={group.id} className="checklist-group" aria-label={group.label}>
-      <div className="checklist-group-heading">
-        <h3>{group.label}</h3>
-        <button disabled={busy} aria-label={'Remove group ' + group.label} onClick={() => {
-          onChange({
-            groups: groups.filter(other => other.id !== group.id),
-            items: items.map(item => item.groupId === group.id ? { ...item, groupId: undefined } : item),
-          });
-        }}>Remove group</button>
-      </div>
-      {tasks(group.id)}
-    </section>)}
+    </ul>}
     <form onSubmit={event => {
       event.preventDefault();
-      if (!label.trim() || items.length >= 100 || busy) return;
-      onChange({ groups, items: [...items, { id: crypto.randomUUID(), label: label.trim(), done: false }] }, () => setLabel(''));
+      if (label.trim() && items.length < 100 && !busy) onAdd();
     }}>
-      <label>New task<input value={label} maxLength={240} onChange={event => setLabel(event.currentTarget.value)} /></label>
+      <label>New task<input ref={newTask} value={label} maxLength={240} readOnly={busy} onChange={event => onDraftChange(event.currentTarget.value)} /></label>
       <button className="primary" disabled={busy || !label.trim() || items.length >= 100}>Add task</button>
-    </form>
-    <form onSubmit={event => {
-      event.preventDefault();
-      if (!groupName.trim() || groups.length >= 20 || busy) return;
-      onChange({ items, groups: [...groups, { id: crypto.randomUUID(), label: groupName.trim() }] }, () => setGroupName(''));
-    }}>
-      <label>New group<input value={groupName} maxLength={240} onChange={event => setGroupName(event.currentTarget.value)} /></label>
-      <button disabled={busy || !groupName.trim() || groups.length >= 20}>Add group</button>
     </form>
   </section>;
 }

@@ -71,7 +71,7 @@ export function AssetTextEditor({ selection, busy, onDirtyChange, onClose, onSav
     {file.mixedEndings && <p>Saving converts mixed line endings to LF.</p>}
     {invalid && <p role="alert">{invalid}</p>}
     <div className="file-actions">
-      <button className="primary" disabled={busy || !changed || !!invalid}>Save text</button>
+      <button className="primary" data-project-save disabled={busy || !changed || !!invalid}>Save text</button>
       <button type="button" disabled={busy} onClick={onClose}>{changed ? 'Discard changes' : 'Close editor'}</button>
     </div>
   </form>;

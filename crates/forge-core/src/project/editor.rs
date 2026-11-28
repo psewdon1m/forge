@@ -1,12 +1,134 @@
 use image::{DynamicImage, RgbaImage};
+mod canvas;
+pub(super) use canvas::{first_pipeline_asset, output_asset};
 
 use super::*;
 use crate::{
     assets::encode_image_preview,
     editor::{
-        self, Document, Graph, MAX_EXPORTS, MAX_INPUT_BYTES, OutputFormat, Recipe, Selection,
+        self, Document, Generator, Graph, MAX_EXPORTS, MAX_INPUT_BYTES, OutputFormat, Recipe,
+        Selection, Transform,
     },
 };
+
+const MAX_TRANSFORMS: usize = 16;
+
+#[derive(Serialize)]
+enum RenderSource {
+    Asset(AssetRef),
+    Raw {
+        asset: AssetRef,
+        settings: editor::RawDevelop,
+    },
+    ExrPass {
+        asset: AssetRef,
+        pass: String,
+    },
+    Generator(Generator),
+    Text {
+        frame: editor::Frame,
+        settings: editor::Text,
+    },
+    ShapeMask {
+        frame: editor::Frame,
+        settings: editor::ShapeMask,
+    },
+}
+
+impl RenderSource {
+    fn is_float(&self) -> bool {
+        matches!(self, Self::Raw { .. } | Self::ExrPass { .. })
+    }
+
+    fn pixels(&self, db: &Connection, root: &Dir) -> Result<RgbaImage> {
+        match self {
+            Self::Asset(asset) => AssetStore::open(root, db, false)?.editor_pixels(asset),
+            Self::Raw { .. } | Self::ExrPass { .. } => {
+                Err(Error::Invalid("Use the float Pipeline render"))
+            }
+            Self::Generator(generator) => generator.pixels(),
+            Self::Text { frame, settings } => settings.pixels(*frame),
+            Self::ShapeMask { frame, settings } => settings.pixels(*frame),
+        }
+    }
+}
+
+fn validate_transforms(transforms: &[Transform]) -> Result<()> {
+    if transforms.len() > MAX_TRANSFORMS {
+        return Err(Error::Invalid(
+            "A path supports up to sixteen Transform nodes",
+        ));
+    }
+    for transform in transforms {
+        transform.validate()?;
+    }
+    Ok(())
+}
+
+fn render_key(source: &RenderSource, transforms: &[Transform]) -> Result<Uuid> {
+    Ok(render_version(&encode(&(
+        "editor-transform-v1",
+        source,
+        transforms,
+    ))?))
+}
+
+fn render_version(key: &[u8]) -> Uuid {
+    let hash = Sha256::digest(key);
+    let mut uuid = [0u8; 16];
+    uuid.copy_from_slice(&hash[..16]);
+    uuid[6] = (uuid[6] & 0x0f) | 0x80;
+    uuid[8] = (uuid[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(uuid)
+}
+
+fn cache_png(
+    db: &Connection,
+    root: &Dir,
+    version: Uuid,
+    name: &str,
+    render: impl FnOnce() -> Result<Vec<u8>>,
+) -> Result<AssetRef> {
+    let existing: Option<String> = db
+        .query_row(ASSET_METADATA_QUERY, [version.to_string()], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    if let Some(existing) = existing {
+        return Ok(serde_json::from_str(&existing)?);
+    }
+    if !db.is_autocommit() {
+        return Err(Error::Link(
+            "EDITOR_RENDER",
+            "Retry when the Editor output is ready",
+        ));
+    }
+    let png = render()?;
+    let store = AssetStore::open(root, db, true)?;
+    store.recover(db)?;
+    let asset = store.prepare_editor_render(db, version, name, &png)?;
+    let result = (|| {
+        let tx = db.unchecked_transaction()?;
+        record_asset_version(&tx, &asset)?;
+        tx.commit()?;
+        Ok(asset)
+    })();
+    if result.is_err() {
+        store.recover(db)?;
+    }
+    result
+}
+
+fn editor_input(space: &Space, id: Uuid) -> Option<&Node> {
+    let link = space
+        .links
+        .iter()
+        .find(|link| link.target.node_id == id && link.target.port_id == editor::INPUT_PORT)?;
+    space
+        .nodes
+        .iter()
+        .find(|node| node.id == link.source.node_id)
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -47,6 +169,7 @@ fn node(space: &Space, id: Uuid) -> Result<&Node> {
 
 fn recipe(
     db: &Connection,
+    root: &Dir,
     space: &Space,
     id: Uuid,
     saved: &Document,
@@ -55,7 +178,7 @@ fn recipe(
 ) -> Result<Recipe> {
     let source = if let Some(selection) = selection {
         let (provider, link) = linked_source(space, id, selection.link_id)?;
-        let collection = ManagedCollection::from_link(db, provider, link)?;
+        let collection = ManagedCollection::from_link(db, root, space, provider, link)?;
         check_source_revision(&collection.revision(), Some(&selection.source_revision))?;
         collection
             .version(db, selection.version_id)?
@@ -78,13 +201,22 @@ fn recipe(
 
 pub(super) fn apply(
     db: &Connection,
+    root: &Dir,
     space: &mut Space,
     id: Uuid,
     selection: Option<Selection>,
     graph: Graph,
 ) -> Result<()> {
     let mut doc = Document::from_content(&node(space, id)?.content)?;
-    doc.recipe = Some(recipe(db, space, id, &doc, selection.as_ref(), graph)?);
+    doc.recipe = Some(recipe(
+        db,
+        root,
+        &resolved_space(space),
+        id,
+        &doc,
+        selection.as_ref(),
+        graph,
+    )?);
     set_document(space, id, &doc)
 }
 
@@ -95,6 +227,71 @@ fn set_document(space: &mut Space, id: Uuid, doc: &Document) -> Result<()> {
         .find(|node| node.id == id)
         .ok_or(Error::Invalid("Open an Editor card in this project"))?;
     doc.save(&mut target.content)
+}
+
+pub(super) fn save_canvas(space: &mut Space, id: Uuid, canvas: scheme::Document) -> Result<()> {
+    let mut doc = Document::from_content(&node(space, id)?.content)?;
+    doc.canvas = Some(canvas);
+    doc.generated = None;
+    set_document(space, id, &doc)?;
+    space.validate()
+}
+
+impl Project {
+    pub fn pipeline_source_info(
+        &self,
+        node_id: Uuid,
+        version_id: Uuid,
+    ) -> Result<serde_json::Value> {
+        let asset = self.asset_details(node_id, version_id)?;
+        let store = AssetStore::open(&self.root, &self.connection, false)?;
+        match asset.format {
+            AssetFormat::Raw => Ok(serde_json::json!({"raw": store.raw_profile(&asset)?})),
+            AssetFormat::Exr => Ok(serde_json::json!({"exr": store.exr_catalog(&asset)?})),
+            _ => Ok(serde_json::json!({})),
+        }
+    }
+
+    pub fn editor_image_dimensions(&self, node_id: Uuid, version_id: Uuid) -> Result<[u32; 2]> {
+        let asset = self.asset_details(node_id, version_id)?;
+        if !editor::accepts_format(asset.format) {
+            return Err(Error::AssetUnavailable);
+        }
+        AssetStore::open(&self.root, &self.connection, false)?.editor_dimensions(&asset)
+    }
+
+    pub(super) fn warm_editor_source(&self, request: &EditRequest) -> Result<()> {
+        let (source, selection) = match &request.change {
+            Change::Connect { source, target, .. }
+                if source.port_id == editor::OUTPUT_PORT && target.port_id == "files" =>
+            {
+                (Some(source.node_id), None)
+            }
+            Change::EditEditor {
+                id,
+                selection: Some(selection),
+                ..
+            } => (None, Some((*id, selection.link_id))),
+            _ => return Ok(()),
+        };
+        let (space, revision, _) = self.read_data_head()?;
+        if revision != request.base_revision {
+            return Ok(());
+        }
+        let source = source
+            .and_then(|id| space.nodes.iter().find(|node| node.id == id))
+            .or_else(|| {
+                selection.and_then(|(id, link)| {
+                    linked_source(&space, id, link).ok().map(|(node, _)| node)
+                })
+            });
+        if let Some(node) = source
+            && matches!(&node.content, Content::Portal { type_id, .. } if type_id == editor::TYPE_ID)
+        {
+            output_asset(&self.connection, &self.root, &space, node.id)?;
+        }
+        Ok(())
+    }
 }
 
 fn render(
@@ -146,20 +343,22 @@ impl Project {
             return Err(Error::Invalid("Provide a valid preview operation ID"));
         }
         observe(AnalysisPhase::Working)?;
-        let (space, revision, _) = self.read_head()?;
+        let (space, revision, _) = self.read_data_head()?;
         if revision != request.base_revision {
             return Err(Error::StaleRevision { current: revision });
         }
         let doc = Document::from_content(&node(&space, request.target_id)?.content)?;
         let recipe = recipe(
             &self.connection,
+            &self.root,
             &space,
             request.target_id,
             &doc,
             request.selection.as_ref(),
             request.graph.clone(),
         )?;
-        let store = AssetStore::open(&self.root, false).map_err(|_| Error::AssetIntegrity)?;
+        let store = AssetStore::open(&self.root, &self.connection, false)
+            .map_err(|_| Error::AssetIntegrity)?;
         let pixels = render(&store, &recipe, || observe(AnalysisPhase::Working))?;
         let (width, height) = pixels.dimensions();
         let image = encode_image_preview(DynamicImage::ImageRgba8(pixels))?;
@@ -229,7 +428,8 @@ impl Project {
         .ok_or(Error::Invalid(
             "Save a recipe or choose an available export",
         ))?;
-        let store = AssetStore::open(&self.root, false).map_err(|_| Error::AssetIntegrity)?;
+        let store = AssetStore::open(&self.root, &self.connection, false)
+            .map_err(|_| Error::AssetIntegrity)?;
         store.recover(&self.connection)?;
         let pixels = render(&store, &recipe, || observe(AnalysisPhase::Working))?;
         let bytes =
@@ -253,6 +453,8 @@ impl Project {
                 id: node_id,
                 label: asset.name.clone(),
                 position,
+                size: None,
+                color: None,
                 content: Content::Asset {
                     asset: asset.clone(),
                 },

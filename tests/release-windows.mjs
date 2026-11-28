@@ -1,3 +1,4 @@
+import { chromeCommand, operationNotice } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync } from 'node:crypto';
@@ -62,8 +63,8 @@ const bootstrap = path.join(delivery, bootstrapName(workspaceVersion));
 const setup = candidate ? path.join(binaries, 'forge-launcher.exe') : bootstrap;
 const helper = path.join(binaries, 'forge-update-helper.exe');
 let localUser = path.join(run, 'Local user');
-const project = path.join(run, 'Project');
-await Promise.all([mkdir(localUser), mkdir(project)]);
+const project = path.join(run, 'Installed Forge smoke');
+await mkdir(localUser);
 
 const privateKey = generateKeyPairSync('ed25519').privateKey;
 const nextKey = generateKeyPairSync('ed25519').privateKey;
@@ -573,9 +574,9 @@ async function exerciseManualRollback({ current, env, originalSettings, backup, 
     await app.evaluate(({ dialog }, filePath) => {
       dialog.showSaveDialog = async () => ({ canceled: false, filePath });
     }, archivePath);
-    await window.getByRole('button', { name: 'Logs', exact: true }).click();
+    await chromeCommand(window, 'File', 'Logs');
     await window.getByRole('button', { name: 'Download archived logs' }).click();
-    await expect(window.getByRole('status').filter({ hasText: 'Diagnostics archive saved.' })).toBeVisible();
+    await expect(operationNotice(window, 'Export logs', 'success')).toBeVisible();
     const read = name => checked('tar.exe', ['-xOf', archivePath, name]);
     const diagnostics = JSON.parse(read('manifest.json'));
     assert.equal(diagnostics.sourceVersion, current.version);
@@ -604,7 +605,7 @@ async function exerciseManualRollback({ current, env, originalSettings, backup, 
     };
   }
   await openDialog(project);
-  await window.getByRole('button', { name: 'Projects', exact: true }).click();
+  await chromeCommand(window, 'File', 'Projects');
   await window.getByRole('button', { name: 'Open project', exact: true }).click();
   await expect(window.getByRole('heading', { name: 'Installed Forge smoke' })).toBeVisible();
   if (video.length) await verifyProjectVideo(window, video);
@@ -615,7 +616,7 @@ async function exerciseManualRollback({ current, env, originalSettings, backup, 
   assert.equal(changed.ok, true);
   assert.notDeepEqual(changed.value.preferences, originalSettings.preferences);
 
-  await window.getByRole('button', { name: 'Settings', exact: true }).click();
+  await chromeCommand(window, 'File', 'Settings');
   let panel = window.getByRole('region', { name: 'Updates', exact: true });
   const rollbackButton = () => panel.getByRole('button', { name: `Roll back to ${active.version}`, exact: true });
   const confirmation = () => window.getByRole('dialog', { name: `Roll back to Forge ${active.version}?` });
@@ -634,7 +635,7 @@ async function exerciseManualRollback({ current, env, originalSettings, backup, 
     dialog.showSaveDialog = async () => ({ canceled: false, filePath: selected });
   }, unrelated);
   await window.getByRole('button', { name: 'Export project', exact: true }).click();
-  await expect(window.getByText(/Exported and verified revision/)).toBeVisible();
+  await expect(operationNotice(window, 'Export project', 'success')).toBeVisible();
   const tampered = path.join(run, 'tampered-update-backup.zip');
   const bytes = await readFile(backup);
   bytes[0] ^= 1;
@@ -676,7 +677,7 @@ async function exerciseManualRollback({ current, env, originalSettings, backup, 
 
   window = await reopenFixture(current, env);
   assert.deepEqual(await settingsIn(window), changed.value);
-  await window.getByRole('button', { name: 'Settings', exact: true }).click();
+  await chromeCommand(window, 'File', 'Settings');
   panel = window.getByRole('region', { name: 'Updates', exact: true });
   await expect(panel.getByText('The previous version could not start. The update remains installed.')).toBeVisible();
   let rollbackWait;
@@ -684,7 +685,7 @@ async function exerciseManualRollback({ current, env, originalSettings, backup, 
     const interrupt = async checkpoint => {
       await app.close();
       window = await reopenFixture(current, { ...env, FORGE_TEST_MANUAL_ROLLBACK_EXIT: checkpoint });
-      await window.getByRole('button', { name: 'Settings', exact: true }).click();
+      await chromeCommand(window, 'File', 'Settings');
       panel = window.getByRole('region', { name: 'Updates', exact: true });
       const exited = once(originalProcess, 'exit', { signal: AbortSignal.timeout(80_000) });
       await runPicker(backup);
@@ -722,13 +723,13 @@ async function exerciseManualRollback({ current, env, originalSettings, backup, 
   const restored = await settingsIn(window);
   assert.deepEqual(restored.preferences, originalSettings.preferences);
   assert.equal(restored.revision, changed.value.revision + 1);
-  await window.getByRole('button', { name: 'Settings', exact: true }).click();
+  await chromeCommand(window, 'File', 'Settings');
   panel = window.getByRole('region', { name: 'Updates', exact: true });
   await expect(panel.getByText('Rollback complete', { exact: true })).toBeVisible();
   await writeFile(path.join(run, 'updates-rollback-panel.txt'), await panel.ariaSnapshot({ timeout: 5_000 }) + '\n');
   if (video.length) {
     await openDialog(project);
-    await window.getByRole('button', { name: 'Projects', exact: true }).click();
+    await chromeCommand(window, 'File', 'Projects');
     await window.getByRole('button', { name: 'Open project', exact: true }).click();
     await expect(window.getByRole('heading', { name: 'Installed Forge smoke' })).toBeVisible();
     await verifyProjectVideo(window, video);
@@ -774,19 +775,20 @@ try {
     });
     session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] },
       (_details, callback) => callback({ cancel: true }));
-  }, { dir: project, videoFiles });
+  }, { dir: run, videoFiles });
   const window = await hideFixtureWindow();
   await expect(window.locator('.version')).toHaveText(active.version + ' · Stable');
-  await window.getByRole('button', { name: 'Projects', exact: true }).click();
+  await chromeCommand(window, 'File', 'Projects');
   await window.getByLabel('Project name').fill('Installed Forge smoke');
   await window.getByRole('button', { name: 'Create project', exact: true }).click();
   await expect(window.getByRole('heading', { name: 'Installed Forge smoke' })).toBeVisible();
   await window.getByRole('button', { name: 'Add note', exact: true }).click();
+  await window.getByLabel('Note text').fill('Installed test note');
+  await window.getByLabel('Note text').press('Control+s');
   await expect(window.getByText('1 objects · 0 links')).toBeVisible();
   if (video.length) {
     await window.getByRole('button', { name: 'Import files', exact: true }).click();
-    await expect(window.getByText('Imported 2 of 2 files')).toBeVisible();
-    await window.getByRole('button', { name: 'Dismiss import results' }).click();
+    await expect(operationNotice(window, 'Import', 'success')).toBeVisible();
     await verifyProjectVideo(window, video);
   }
   const check = await app.evaluate(({ app }) => ({
@@ -797,7 +799,7 @@ try {
   const discovery = {};
   if (!candidate) {
     if (channel) assert.equal(channel.requests.length, 0);
-    await window.getByRole('button', { name: 'Settings', exact: true }).click();
+    await chromeCommand(window, 'File', 'Settings');
     const updates = window.getByRole('region', { name: 'Updates', exact: true });
     const button = updates.getByRole('button', { name: 'Check for updates' });
     await expect(updates.getByText('Ready to check', { exact: true })).toBeVisible();
@@ -1074,8 +1076,8 @@ try {
         await app.evaluate(({ dialog }, selected) => {
           dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selected] });
         }, backup);
-        await window.getByRole('button', { name: 'Space', exact: true }).click();
-        await window.getByRole('button', { name: 'Settings', exact: true }).click();
+        await chromeCommand(window, 'View', 'Space');
+        await chromeCommand(window, 'File', 'Settings');
         await updates.getByRole('button', { name: 'Continue installation', exact: true }).click();
         discovery.localUpdate = { unchangedOnInvalidInputs: true, downloadedFromNetwork: false, stagedThenContinuedFromSettings: true };
       } else {
@@ -1205,7 +1207,7 @@ try {
         return { response: confirmations++ === 0 ? 0 : 1 };
       };
     });
-    await window.getByRole('button', { name: 'Settings', exact: true }).click();
+    await chromeCommand(window, 'File', 'Settings');
     const remove = window.getByRole('button', { name: 'Uninstall Forge', exact: true });
     await remove.click();
     await expect(remove).toBeEnabled();

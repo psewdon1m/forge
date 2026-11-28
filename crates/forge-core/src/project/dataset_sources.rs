@@ -1,0 +1,159 @@
+use super::*;
+use crate::{checklist::Checklist, data_links::DataType};
+
+pub(super) fn live_sources(space: &Space, target: Uuid) -> impl Iterator<Item = &DataLink> {
+    space.links.iter().filter(move |link| {
+        link.target.node_id == target
+            && link.target.port_id == "data"
+            && matches!(
+                link.data_type,
+                DataType::ColorPalette
+                    | DataType::ChecklistCompletionRecords
+                    | DataType::CalendarRecords
+                    | DataType::MetadataCollection
+            )
+    })
+}
+
+impl Project {
+    pub(super) fn dataset_output(
+        &self,
+        space: &Space,
+        node: &Node,
+    ) -> Result<(String, dataset::Workbook)> {
+        let mut workbook = dataset::Workbook::from_content(&node.content)?;
+        let editable_count = workbook.sheets.len();
+        for link in live_sources(space, node.id) {
+            match link.data_type {
+                DataType::ColorPalette => {
+                    let (source, _) = linked_source(space, node.id, link.id)?;
+                    let status = self.palette_status_at(space, source.id)?;
+                    let colors = status
+                        .latest
+                        .as_ref()
+                        .filter(|_| status.state == "current")
+                        .map_or(&[][..], |summary| summary.aggregate.as_slice());
+                    workbook.append_palette(&source.label, colors)?;
+                }
+                DataType::ChecklistCompletionRecords => {
+                    let (source, _) = linked_source(space, node.id, link.id)?;
+                    workbook
+                        .append_checklist(&source.label, Checklist::from_content(&source.content)?);
+                }
+                DataType::CalendarRecords => {
+                    let (source, _) = linked_source(space, node.id, link.id)?;
+                    let Content::Portal { payload, .. } = &source.content else {
+                        unreachable!()
+                    };
+                    workbook.append_calendar(
+                        &source.label,
+                        crate::calendar::Calendar::entries_for_output(space, source.id, payload)?,
+                    );
+                }
+                DataType::MetadataCollection => {
+                    let (source, _) = linked_source(space, node.id, link.id)?;
+                    workbook.append_metadata(&source.label, self.metadata_table(space, source.id)?);
+                }
+                _ => {}
+            }
+        }
+        let revision = if workbook.sheets.len() == editable_count {
+            digest(Dataset::payload(&node.content)?.as_bytes())
+        } else {
+            digest(&encode(&workbook)?)
+        };
+        Ok((revision, workbook))
+    }
+}
+
+pub(super) fn file_sheet_sources(
+    db: &Connection,
+    space: &Space,
+    target: Option<Uuid>,
+) -> Result<BTreeMap<Uuid, BTreeMap<usize, Uuid>>> {
+    let mut sources = BTreeMap::<Uuid, Vec<Uuid>>::new();
+    for link in space.links.iter().filter(|link| {
+        link.data_type == DataType::TableSource
+            && link.target.port_id == "data"
+            && target.is_none_or(|id| link.target.node_id == id)
+    }) {
+        let source = space
+            .nodes
+            .iter()
+            .find(|node| node.id == link.source.node_id);
+        if matches!(source.map(|node| &node.content), Some(Content::Asset { asset }) if asset.format.is_table())
+        {
+            sources
+                .entry(link.target.node_id)
+                .or_default()
+                .push(link.id);
+        }
+    }
+    let mut result = BTreeMap::new();
+    for (node_id, links) in sources {
+        let Some(node) = space.nodes.iter().find(|node| node.id == node_id) else {
+            continue;
+        };
+        if Dataset::payload(&node.content).is_err() {
+            continue;
+        }
+        let workbook = dataset::Workbook::from_content(&node.content)?;
+        let mut sheet_links = BTreeMap::new();
+        for link in links {
+            let indices: Vec<_> = workbook.file_sheet_indices(link).collect();
+            if indices.is_empty() {
+                for index in legacy_file_sheets(db, space.project_id, node_id, link, &workbook)? {
+                    sheet_links.entry(index).or_insert(link);
+                }
+            } else {
+                sheet_links.extend(indices.into_iter().map(|index| (index, link)));
+            }
+        }
+        if !sheet_links.is_empty() {
+            result.insert(node_id, sheet_links);
+        }
+    }
+    Ok(result)
+}
+
+fn legacy_file_sheets(
+    db: &Connection,
+    project: Uuid,
+    node: Uuid,
+    link: Uuid,
+    workbook: &dataset::Workbook,
+) -> Result<Vec<usize>> {
+    // Before worksheets stored their link ID, a file connection copied sheets in the same revision.
+    let created: Option<i64> = db
+        .query_row(
+            "SELECT revision FROM revisions WHERE reason = 'connect'
+         AND instr(CAST(snapshot AS TEXT), ?1) > 0 ORDER BY revision LIMIT 1",
+            [format!(r#""id":"{link}""#)],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(created) = created.filter(|revision| *revision > 0) else {
+        return Ok(Vec::new());
+    };
+    let after = read_snapshot(db, project, created)?;
+    if !after
+        .links
+        .iter()
+        .any(|candidate| candidate.id == link && candidate.target.node_id == node)
+    {
+        return Ok(Vec::new());
+    }
+    let before = read_snapshot(db, project, created - 1)?;
+    if before.links.iter().any(|candidate| candidate.id == link) {
+        return Ok(Vec::new());
+    }
+    let (Some(before), Some(after)) = (
+        before.nodes.iter().find(|candidate| candidate.id == node),
+        after.nodes.iter().find(|candidate| candidate.id == node),
+    ) else {
+        return Ok(Vec::new());
+    };
+    let before = dataset::Workbook::from_content(&before.content)?;
+    let after = dataset::Workbook::from_content(&after.content)?;
+    Ok(workbook.legacy_file_sheet_indices(&before, &after))
+}

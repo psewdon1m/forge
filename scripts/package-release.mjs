@@ -1,10 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeCargoNotices } from './cargo-notices.mjs';
+import { stageXray } from './stage-xray.mjs';
+import { xrayRelease, xraySource } from '../apps/desktop/xray-release.mjs';
 import { bootstrapName, canonical, commitFormat, fileDigest, packageName, stableVersion } from './release-format.mjs';
+import { applyWindowsMetadata, electronRuntimeFiles } from './windows-metadata.mjs';
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const [commitSha, outputArg, toolchain] = process.argv.slice(2);
@@ -16,7 +19,9 @@ const output = path.resolve(outputArg);
 const readJson = async file => JSON.parse(await readFile(file, 'utf8'));
 const pkg = await readJson(path.join(root, 'package.json'));
 const lock = await readJson(path.join(root, 'package-lock.json'));
-const runtimeNpmPackages = Object.entries(lock.packages).filter(([entry, item]) => entry && !item.dev && item.version);
+// PDF.js uses browser canvas in the renderer. Its optional Node canvas bindings are absent from dist.
+const runtimeNpmPackages = Object.entries(lock.packages).filter(([entry, item]) =>
+  entry && !item.dev && item.version && !(item.optional && entry.startsWith('node_modules/@napi-rs/canvas')));
 const version = pkg.version;
 const electronVersion = pkg.devDependencies.electron;
 const anchor = process.env.FORGE_RELEASE_PUBLIC_KEY_HEX;
@@ -39,39 +44,8 @@ const staging = await mkdtemp(path.join(output, '.forge-package-'));
 const app = path.join(staging, 'resources', 'app');
 const bundle = packageName(version);
 const bootstrap = bootstrapName(version);
-const icon = path.join(root, 'apps', 'desktop', 'anvil.ico');
-const runtimeFiles = [
-  'chrome_100_percent.pak', 'chrome_200_percent.pak', 'd3dcompiler_47.dll', 'dxcompiler.dll', 'ffmpeg.dll', 'icudtl.dat',
-  'LICENSE', 'LICENSES.chromium.html', 'resources.pak', 'snapshot_blob.bin', 'v8_context_snapshot.bin', 'version',
-  'vk_swiftshader_icd.json', 'vk_swiftshader.dll', 'vulkan-1.dll', 'locales',
-];
-
 async function writeJson(file, value) {
   await writeFile(file, canonical(value), { flag: 'wx' });
-}
-
-async function applyWindowsMetadata(executables) {
-  const editorVersion = '2.0.0';
-  const sha256 = '3e7801db1a5edbec91b49a24a094aad776cb4515488ea5a4ca2289c400eade2a';
-  const editor = path.join(binaries, 'rcedit-x64-' + editorVersion + '.exe');
-  if (!await stat(editor).catch(error => {
-    if (error.code !== 'ENOENT') throw error;
-  })) {
-    const response = await fetch('https://github.com/electron/rcedit/releases/download/v' + editorVersion + '/rcedit-x64.exe', {
-      signal: AbortSignal.timeout(45_000),
-    });
-    if (!response.ok) throw new Error('Could not download the Windows resource editor');
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (createHash('sha256').update(bytes).digest('hex') !== sha256) throw new Error('Windows resource editor digest mismatch');
-    await writeFile(editor, bytes, { flag: 'wx' });
-  }
-  if (await fileDigest(editor) !== sha256) throw new Error('Installed Windows resource editor digest mismatch');
-  for (const executable of executables) {
-    execFileSync(editor, [executable, '--set-icon', icon, '--set-file-version', version,
-      '--set-product-version', version, '--set-version-string', 'ProductName', 'Forge'], {
-      windowsHide: true, stdio: 'inherit',
-    });
-  }
 }
 
 async function copyNpmNotices() {
@@ -87,6 +61,16 @@ async function copyNpmNotices() {
     await mkdir(destination, { recursive: true });
     for (const file of [...licenses, ...notices]) {
       await cp(path.join(installedPackage, file.name), path.join(destination, file.name), { errorOnExist: true, force: false });
+    }
+    if (entry === 'node_modules/pdfjs-dist') {
+      for (const [directory, names] of Object.entries({
+        cmaps: ['LICENSE'],
+        standard_fonts: ['LICENSE_FOXIT', 'LICENSE_LIBERATION'],
+        wasm: ['LICENSE_JBIG2', 'LICENSE_PDFJS_JBIG2', 'LICENSE_OPENJPEG', 'LICENSE_PDFJS_OPENJPEG'],
+      })) {
+        await mkdir(path.join(destination, directory));
+        for (const name of names) await cp(path.join(installedPackage, directory, name), path.join(destination, directory, name));
+      }
     }
   }
 }
@@ -112,15 +96,31 @@ function components(cargoNotices) {
   track({ type: 'framework', 'bom-ref': purl, name: 'Electron', version: electronVersion, purl,
     licenses: [{ license: { id: 'MIT' } }], properties: [{ name: 'forge:bundled-notices', value: 'LICENSES.chromium.html' }],
   });
+  const xrayPurl = 'pkg:generic/xray-core@' + xrayRelease.version;
+  track({ type: 'application', 'bom-ref': xrayPurl, name: 'Xray-core', version: xrayRelease.version, purl: xrayPurl,
+    licenses: [{ license: { id: 'MPL-2.0' } }],
+    hashes: [{ alg: 'SHA-256', content: xrayRelease.executableSha256 }],
+    externalReferences: [{ type: 'vcs', url: xraySource }],
+    properties: [{ name: 'forge:bundled-notices', value: 'notices/xray' }],
+  });
   return [...result.keys()].sort().map(key => result.get(key));
 }
 
 try {
   await mkdir(path.join(staging, 'resources', 'bin'), { recursive: true });
   await mkdir(app);
+  const xray = await stageXray();
+  const xrayNotices = path.join(staging, 'notices', 'xray');
+  const xrayRuntime = path.join(staging, 'resources', 'bin', 'xray');
+  await Promise.all([mkdir(xrayNotices, { recursive: true }), mkdir(xrayRuntime)]);
+  await Promise.all([
+    cp(path.join(xray, 'xray.exe'), path.join(xrayRuntime, 'xray.exe')),
+    cp(path.join(xray, 'LICENSE'), path.join(xrayNotices, 'LICENSE')),
+    writeFile(path.join(xrayNotices, 'SOURCE.txt'), 'Xray-core ' + xrayRelease.version + '\nSource code: ' + xraySource + '\n', { flag: 'wx' }),
+  ]);
   const cargoNotices = await writeCargoNotices(rustMetadata, staging, { docker: toolchain === '--docker' });
   await copyNpmNotices();
-  for (const relative of runtimeFiles) {
+  for (const relative of electronRuntimeFiles) {
     await cp(path.join(runtime, relative), path.join(staging, relative), { recursive: relative === 'locales', errorOnExist: true, force: false });
   }
   await Promise.all([
@@ -140,7 +140,12 @@ try {
   });
   await writeJson(path.join(staging, 'forge-package.json'), { product: 'forge', platform: 'windows-x64', version, commitSha, electronVersion });
   await cp(path.join(binaries, 'forge-launcher.exe'), path.join(output, bootstrap));
-  await applyWindowsMetadata([path.join(staging, 'Forge.exe'), path.join(output, bootstrap)]);
+  await applyWindowsMetadata(version, {
+    desktop: path.join(staging, 'Forge.exe'),
+    core: path.join(staging, 'resources', 'bin', 'forge-core.exe'),
+    updater: path.join(staging, 'forge-update-helper.exe'),
+    launcher: path.join(output, bootstrap),
+  });
   execFileSync(helper, ['pack', staging, path.join(output, bundle)], { windowsHide: true, stdio: 'inherit' });
   const releaseNotes = await readFile(path.join(root, 'docs', 'releases', version + '.md'), 'utf8');
   await writeFile(path.join(output, 'release-notes.md'), releaseNotes.replaceAll('\r\n', '\n'), { flag: 'wx' });
@@ -162,7 +167,7 @@ try {
       materials: await Promise.all(['Cargo.lock', 'package-lock.json'].map(async name => ({
         name, sha256: await fileDigest(path.join(root, name)),
       }))),
-      runtime: { platform: 'windows-x64', electronVersion, node: process.versions.node },
+      runtime: { platform: 'windows-x64', electronVersion, node: process.versions.node, xrayVersion: xrayRelease.version },
     },
   });
   subjects.push({ name: 'forge-build-provenance.json', digest: { sha256: await fileDigest(path.join(output, 'forge-build-provenance.json')) } });

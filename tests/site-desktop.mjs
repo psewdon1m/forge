@@ -1,27 +1,107 @@
+import { chromeCommand } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { createHash, X509Certificate } from 'node:crypto';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash, randomUUID, X509Certificate } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
+import { createConnection, createServer as reservePort } from 'node:net';
 import { once } from 'node:events';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import executablePath from 'electron';
 import { _electron, expect } from '@playwright/test';
+import { stageXray } from '../scripts/stage-xray.mjs';
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const parent = path.join(root, '.local', 'qualification');
 await mkdir(parent, { recursive: true });
 const run = await mkdtemp(path.join(parent, 'site-ui-'));
-const project = path.join(run, 'Project');
 const savedDownload = path.join(run, 'lighting.txt');
+const xray = process.platform === 'win32' && process.arch === 'x64' ? path.join(await stageXray(), 'xray.exe') : undefined;
+const proxies = [];
+let firstProxy;
+let secondProxy;
+async function fixtureVlessProxy(clientAddress) {
+  const temporary = reservePort();
+  temporary.listen(0, '127.0.0.1');
+  await once(temporary, 'listening');
+  const { port } = temporary.address();
+  await new Promise(resolve => temporary.close(resolve));
+  const proxyId = randomUUID();
+  const access = path.join(run, 'vless-' + proxyId + '.log');
+  const proxyServer = spawn(xray, ['run', '-config=stdin:', '-format=json'], { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+  proxies.push({ process: proxyServer, id: proxyId });
+  proxyServer.stdin.end(JSON.stringify({
+    log: { access, loglevel: 'info' },
+    inbounds: [{ listen: '127.0.0.1', port, protocol: 'vless', settings: { clients: [{ id: proxyId }], decryption: 'none' } }],
+    outbounds: [{ protocol: 'freedom', sendThrough: clientAddress, settings: { finalRules: [
+      { action: 'allow', network: 'tcp', port: server.address().port, ip: ['127.0.0.1/32'] },
+      { action: 'block', blockDelay: '0' },
+    ] } }],
+  }));
+  await expect.poll(() => new Promise(resolve => {
+    const socket = createConnection({ host: '127.0.0.1', port });
+    const result = value => { socket.destroy(); resolve(value); };
+    socket.once('connect', () => result(true));
+    socket.once('error', () => result(false));
+  })).toBe(true);
+  return { process: proxyServer, access,
+    link: 'vless://' + proxyId + '@127.0.0.1:' + port + '?type=tcp&encryption=none&security=none' };
+}
+async function resolvedProxy(app) {
+  return app.evaluate(({ BrowserWindow }) => {
+    const main = BrowserWindow.getAllWindows().find(item => !item.getParentWindow());
+    const guest = main.contentView.children.find(child => child.webContents && child.webContents !== main.webContents && child.getVisible());
+    return guest?.webContents.session.resolveProxy(guest.webContents.getURL()) ?? 'No guest';
+  });
+}
+const resolvedDefaultProxy = (app, address) => app.evaluate(({ session }, url) => session.defaultSession.resolveProxy(url), address);
+
+async function connectProxy(page, link) {
+  const panel = button(page, 'VLESS proxy');
+  if (await panel.getAttribute('aria-expanded') !== 'true') await panel.click();
+  await page.getByLabel('VLESS link').fill(link);
+  await button(page, 'Connect').click();
+}
+
+const clientAddress = app => native(app, 'document.querySelector("#client-address")?.textContent ?? null');
+
+async function stopFixtureClient(app, route) {
+  const address = route.match(/^SOCKS5 (127\.0\.0\.1:\d+)$/)?.[1];
+  assert(address, 'The active Site must have its own local SOCKS listener');
+  const sockets = execFileSync('netstat.exe', ['-ano', '-p', 'TCP'], { encoding: 'utf8', windowsHide: true, timeout: 10_000 });
+  const rows = sockets.split(/\r?\n/).map(line => line.trim().split(/\s+/));
+  const pid = Number(rows.find(([protocol, local, remote]) => protocol === 'TCP' && local === address && remote === '0.0.0.0:0')?.at(-1));
+  assert(Number.isSafeInteger(pid) && pid > 0, 'The fixture listener must have a process ID');
+  const lookup = `Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' | Select-Object ParentProcessId,ExecutablePath | ConvertTo-Json -Compress`;
+  const owner = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', lookup], {
+    encoding: 'utf8', windowsHide: true, timeout: 10_000,
+  }));
+  assert.equal(owner.ParentProcessId, await app.evaluate(() => process.pid));
+  assert.equal(path.relative(xray, owner.ExecutablePath), '');
+  process.kill(pid);
+}
+
+function probeSiteSession(app, storagePath, address) {
+  return app.evaluate(async ({ BrowserWindow }, { storagePath, address }) => {
+    const main = BrowserWindow.getAllWindows().find(item => !item.getParentWindow());
+    const guest = main.contentView.children.find(child => child.webContents?.session.storagePath === storagePath);
+    if (!guest) throw new Error('The test Site browser is absent.');
+    try {
+      const response = await guest.webContents.session.fetch(address, { signal: AbortSignal.timeout(5000) });
+      return { source: response.headers.get('X-Fixture-Client'), prefetch: response.headers.get('X-DNS-Prefetch-Control') };
+    } catch {
+      return null;
+    }
+  }, { storagePath, address });
+}
 const archive = path.join(run, 'Lighting.zip');
 const useLongProfile = process.argv.includes('--long-profile');
 const profileName = useLongProfile
   ? 'Profile'.padEnd(174 - run.length - 1, 'p')
   : 'Profile';
 const profileDirectory = path.join(run, profileName);
-await Promise.all([mkdir(project), mkdir(profileDirectory)]);
+await mkdir(profileDirectory);
 const chromeScreenshot = path.join(run, 'site-chrome.png');
 const pageScreenshot = path.join(run, 'site-page.png');
 const keyPath = path.join(run, 'fixture-key.pem');
@@ -35,13 +115,17 @@ await Promise.all([unlink(keyPath), unlink(certPath)]);
 const fingerprint = new X509Certificate(cert).fingerprint256;
 const lighting = 'Fixture light settings.\n';
 let requestCount = 0;
+const routes = new Map();
 const server = createServer({ key, cert }, (request, response) => {
   const route = new URL(request.url, 'https://127.0.0.1').pathname;
+  routes.set(route, (routes.get(route) ?? 0) + 1);
   response.setHeader('Cache-Control', 'no-store');
+  response.setHeader('X-Fixture-Client', request.socket.remoteAddress);
+  response.setHeader('X-DNS-Prefetch-Control', 'on');
   if (route === '/sign-in') {
     response.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
-      'Set-Cookie': 'lighting_session=signed-in; Max-Age=86400; HttpOnly; Secure; SameSite=Lax; Path=/',
+      'Set-Cookie': 'lighting_session=signed-in; HttpOnly; Secure; SameSite=Lax; Path=/',
     });
     return response.end('<!doctype html><title>Lighting sign-in</title><h1>Signed in through the window</h1>');
   }
@@ -70,7 +154,8 @@ const server = createServer({ key, cert }, (request, response) => {
   const account = request.headers.cookie?.includes('lighting_session=signed-in') ? 'Signed in' : 'Guest';
   response.setHeader('Content-Type', 'text/html; charset=utf-8');
   response.end('<!doctype html><title>Studio lighting</title><h1>Studio lighting</h1><p id="account">' + account +
-    '</p><a href="/reference">Reference page</a> <a target="_blank" href="/sign-in">Sign in separately</a> ' +
+    '</p><span id="client-address">' + request.socket.remoteAddress + '</span> ' +
+    '<a href="/reference">Reference page</a> <a target="_blank" href="/sign-in">Sign in separately</a> ' +
     '<a href="/download">Download lighting notes</a> <a href="/oversize">Large file</a> ' +
     '<a href="/chunked">Unknown-length file</a> <a href="/redirect">Insecure redirect</a>');
 });
@@ -79,7 +164,6 @@ await once(server, 'listening');
 const origin = 'https://127.0.0.1:' + server.address().port;
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 const invoke = (page, name, data) => page.evaluate(([name, data]) => window.forge.project[name](data), [name, data]);
-const quote = 'Use a soft key light from the left.\nПроверить баланс белого.';
 function value(reply) {
   assert.equal(reply.ok, true, JSON.stringify(reply.error));
   return reply.value;
@@ -96,18 +180,12 @@ async function launch() {
   });
   await app.evaluate(({ dialog }, paths) => {
     globalThis.forgeSiteDestination = paths.savedDownload;
-    globalThis.forgeSiteBrowse = paths.project;
-    globalThis.forgeSiteConfirm = 1;
+    globalThis.forgeSiteBrowse = paths.parent;
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [globalThis.forgeSiteBrowse] });
     dialog.showSaveDialog = async () => globalThis.forgeSiteDestination
       ? ({ canceled: false, filePath: globalThis.forgeSiteDestination })
       : ({ canceled: true });
-    dialog.showMessageBox = async (_window, options) => {
-      assertDialog(options.defaultId === 0 && options.cancelId === 0 && options.buttons[0] === 'Cancel');
-      return { response: globalThis.forgeSiteConfirm };
-    };
-    function assertDialog(valid) { if (!valid) throw new Error('Clear must default to cancellation'); }
-  }, { project, savedDownload });
+  }, { parent: run, savedDownload });
   (await app.firstWindow()).setDefaultTimeout(8_000);
   return app;
 }
@@ -115,7 +193,7 @@ async function launch() {
 function native(app, expression, userGesture = false) {
   return app.evaluate(async ({ BrowserWindow }, { expression, userGesture }) => {
     const window = BrowserWindow.getAllWindows().find(item => !item.getParentWindow());
-    const browser = window.contentView.children.find(child => child.webContents && child.webContents !== window.webContents);
+    const browser = window.contentView.children.find(child => child.webContents && child.webContents !== window.webContents && child.getVisible());
     return browser?.webContents.executeJavaScript(expression, userGesture) ?? null;
   }, { expression, userGesture });
 }
@@ -123,7 +201,7 @@ function native(app, expression, userGesture = false) {
 const account = app => native(app, 'document.querySelector("#account")?.textContent ?? null');
 const siteStorage = app => app.evaluate(({ BrowserWindow }) => {
   const window = BrowserWindow.getAllWindows().find(item => !item.getParentWindow());
-  const browser = window.contentView.children.find(child => child.webContents && child.webContents !== window.webContents);
+  const browser = window.contentView.children.find(child => child.webContents && child.webContents !== window.webContents && child.getVisible());
   return browser.webContents.session.storagePath;
 });
 
@@ -134,7 +212,27 @@ async function clickLink(app, href) {
 
 async function go(page, address) {
   await page.getByRole('textbox', { name: 'HTTPS address' }).fill(address);
-  await button(page, 'Go').click();
+  await button(page, 'Open address').click();
+}
+
+async function siteWheel(app, side, deltaY) {
+  await app.evaluate(async ({ BrowserWindow }, { side, deltaY }) => {
+    const window = BrowserWindow.getAllWindows().find(item => !item.getParentWindow());
+    const guest = window.contentView.children.find(child => child.webContents && child.webContents !== window.webContents && child.getVisible()).webContents;
+    guest.focus();
+    const driver = guest.debugger;
+    const key = { key: 'Alt', code: 'Alt' + side, location: side === 'Left' ? 1 : 2, windowsVirtualKeyCode: 18 };
+    driver.attach('1.3');
+    try {
+      await driver.sendCommand('Input.dispatchKeyEvent', { ...key, type: 'rawKeyDown', modifiers: 1 });
+      await driver.sendCommand('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 70, y: 70, deltaX: 0, deltaY, modifiers: 1 });
+    } finally {
+      if (!guest.isDestroyed() && driver.isAttached()) {
+        await driver.sendCommand('Input.dispatchKeyEvent', { ...key, type: 'keyUp' }).catch(() => {});
+        if (driver.isAttached()) driver.detach();
+      }
+    }
+  }, { side, deltaY });
 }
 
 async function openExisting(page, id) {
@@ -150,7 +248,7 @@ async function capture(app, page) {
   });
   const captures = await app.evaluate(async ({ BrowserWindow }) => {
     const window = BrowserWindow.getAllWindows().find(item => !item.getParentWindow());
-    const browser = window.contentView.children.find(child => child.webContents && child.webContents !== window.webContents);
+    const browser = window.contentView.children.find(child => child.webContents && child.webContents !== window.webContents && child.getVisible());
     const results = await Promise.all([window.webContents, browser.webContents].map(contents =>
       contents.capturePage(undefined, { stayHidden: true, stayAwake: true })));
     if (results.some(image => image.isEmpty())) throw new Error('Site capture is empty');
@@ -167,24 +265,33 @@ let projectId;
 try {
   app = await launch();
   let page = await app.firstWindow();
-  await button(page, 'Projects').click();
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Studio lighting reference');
   await button(page, 'Create project').click();
-  await button(page, 'Add Site').click();
+  await chromeCommand(page, 'Add object', 'Add Site');
   ({ space: { projectId, nodes: [{ id: firstId, content: { plainId: firstPlainId } }] } } = await view(page));
   assert.equal(await account(app), null);
-  await button(page, 'Open Site').click();
+  await page.locator('.react-flow__node[data-id="' + firstId + '"]').dblclick();
   await go(page, origin + '/?source=fixture#dev-only');
   await expect.poll(() => account(app)).toBe('Guest');
   assert.deepEqual(await native(app, '({require: typeof require, process: typeof process, bridge: typeof window.forge})'),
     { require: 'undefined', process: 'undefined', bridge: 'undefined' });
+  await siteWheel(app, 'Right', 120);
+  await siteWheel(app, 'Left', -120);
+  await expect.poll(() => account(app)).toBe('Guest');
+  await siteWheel(app, 'Left', 120);
+  await expect(page.getByLabel('Space canvas', { exact: true })).toBeVisible();
+  await expect.poll(() => account(app)).toBeNull();
+  await openExisting(page, firstId);
+  await go(page, origin + '/?source=fixture#dev-only');
+  await expect.poll(() => account(app)).toBe('Guest');
 
   await clickLink(app, '/reference');
   const address = page.getByRole('textbox', { name: 'HTTPS address' });
   await expect(address).toHaveValue(origin + '/reference');
-  await button(page, 'Back').click();
+  await button(page, 'Previous page').click();
   await expect(address).toHaveValue(origin + '/?source=fixture#dev-only');
-  await button(page, 'Forward').click();
+  await button(page, 'Next page').click();
   await expect(address).toHaveValue(origin + '/reference');
   const beforeReload = requestCount;
   await button(page, 'Reload').click();
@@ -236,30 +343,93 @@ try {
 
   await go(page, origin + '/reference?token=synthetic-do-not-store#private');
   await expect(address).toHaveValue(origin + '/reference?token=synthetic-do-not-store#private');
-  await button(page, 'Capture current page').click();
-  const preview = page.getByRole('region', { name: 'Reference preview' });
-  await expect(preview.getByText(origin + '/reference', { exact: true })).toBeVisible();
-  await preview.getByLabel('Manual quote').fill(quote);
-  await button(page, 'Back to Space').click();
-  await expect(page.getByText(/Save or discard the file changes/)).toBeVisible();
-  await button(page, 'Save reference').click();
-  await expect(page.getByText('Site reference saved.', { exact: true })).toBeVisible();
-  const reference = { url: origin + '/reference', title: 'Studio lighting', quote };
-  const stored = (await view(page)).space.nodes.find(node => node.id === firstId).content.payload;
-  assert.deepEqual(JSON.parse(stored), { reference });
-  assert.doesNotMatch(stored, /token|private|lighting_session/);
-  await go(page, reference.url);
+  await expect(button(page, 'Capture current page')).toHaveCount(0);
+  const siteData = async () => JSON.parse((await view(page)).space.nodes.find(node => node.id === firstId).content.payload);
+  await expect.poll(siteData).toEqual({ reference: null, url: origin + '/reference' });
+  assert.doesNotMatch(JSON.stringify(await siteData()), /token|private|lighting_session/);
   await expect(page.getByText('Page loaded.', { exact: true })).toBeVisible();
   const firstStore = await siteStorage(app);
+  await button(page, 'Mute Site').click();
+  await expect(button(page, 'Unmute Site')).toBeVisible();
+  await button(page, 'Unmute Site').click();
+  await expect(button(page, 'Mute Site')).toBeVisible();
+
+  await native(app, `(async () => {
+    document.body.style.margin = 0;
+    const canvas = document.createElement('canvas');
+    canvas.width = 320; canvas.height = 180;
+    const context = canvas.getContext('2d');
+    let hue = 0;
+    function frame() {
+      context.fillStyle = 'hsl(' + hue++ * 11 + ' 100% 50%)';
+      context.fillRect(0, 0, 320, 180);
+      requestAnimationFrame(frame);
+    }
+    frame();
+    const video = document.createElement('video');
+    video.id = 'live';
+    video.style.width = '100vw';
+    video.srcObject = canvas.captureStream(24);
+    document.body.replaceChildren(video);
+    await video.play();
+  })()`, true);
+  const viewId = await app.evaluate(({ BrowserWindow }) => {
+    const main = BrowserWindow.getAllWindows().find(item => !item.getParentWindow());
+    return main.contentView.children.find(child => child.webContents && child.webContents !== main.webContents && child.getVisible()).webContents.id;
+  });
+  assert.equal(await app.evaluate(({ webContents }, id) => webContents.fromId(id).isAudioMuted(), viewId), false);
   await capture(app, page);
-  await button(page, 'Back to Space').click();
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(window => !window.getParentWindow()).showInactive());
+  await button(page, 'Back').click();
   await expect.poll(() => account(app)).toBe(null);
-  await expect(page.getByText(/Studio lighting · .* · Reference saved/)).toBeVisible();
-  await button(page, 'Add Site').click();
+  const card = page.locator('.react-flow__node[data-id="' + firstId + '"]');
+  const live = card.locator('.site-card-preview img');
+  await expect(live).toBeVisible();
+  const firstFrame = await live.getAttribute('src');
+  await expect(live).not.toHaveAttribute('src', firstFrame);
+  assert.ok(await app.evaluate(({ webContents }, id) => webContents.fromId(id).isAudioMuted(), viewId));
+  await openExisting(page, firstId);
+  await expect.poll(() => native(app, 'document.querySelector("#live")?.currentTime ?? 0')).toBeGreaterThan(0);
+  await expect(button(page, 'Mute Site')).toBeVisible();
+  await button(page, 'Mute Site').click();
+  await button(page, 'Reload').click();
+  await expect.poll(() => account(app)).toBe('Signed in');
+  const defaultRoute = await resolvedDefaultProxy(app, origin);
+  let firstRoute;
+  if (xray) {
+    firstProxy = await fixtureVlessProxy('127.0.0.2');
+    const beforeProxy = requestCount;
+    await connectProxy(page, firstProxy.link);
+    await expect(button(page, 'VLESS proxy')).toHaveAttribute('data-connected', 'true');
+    await expect.poll(() => resolvedProxy(app)).toMatch(/^SOCKS5 127\.0\.0\.1:/);
+    firstRoute = await resolvedProxy(app);
+    await expect.poll(() => requestCount).toBeGreaterThan(beforeProxy);
+    await expect.poll(async () => readFile(firstProxy.access, 'utf8').catch(() => ''))
+      .toContain('accepted tcp:127.0.0.1:' + server.address().port);
+    await expect.poll(() => account(app)).toBe('Signed in');
+    await expect.poll(() => clientAddress(app)).toBe('127.0.0.2');
+  }
+  await button(page, 'Back').click();
+  await expect(card.locator('.card-output-label')).toHaveText('URL');
+  await chromeCommand(page, 'Add object', 'Add Site');
   secondId = (await view(page)).space.nodes.find(node => node.id !== firstId).id;
-  await button(page, 'Open Site').click();
+  await page.locator('.react-flow__node[data-id="' + secondId + '"]').dblclick();
   await go(page, origin + '/');
   await expect.poll(() => account(app)).toBe('Guest');
+  if (xray) {
+    assert.equal(await resolvedProxy(app), defaultRoute);
+    assert.equal(await clientAddress(app), '127.0.0.1');
+    secondProxy = await fixtureVlessProxy('127.0.0.3');
+    await connectProxy(page, secondProxy.link);
+    await expect(button(page, 'VLESS proxy')).toHaveAttribute('data-connected', 'true');
+    await expect.poll(() => clientAddress(app)).toBe('127.0.0.3');
+    const secondRoute = await resolvedProxy(app);
+    assert.match(secondRoute, /^SOCKS5 127\.0\.0\.1:/);
+    assert.notEqual(secondRoute, firstRoute);
+    assert.equal(await resolvedDefaultProxy(app, origin), defaultRoute);
+    assert.deepEqual(await probeSiteSession(app, firstStore, origin + '/probe-first'), { source: '127.0.0.2', prefetch: 'off' });
+    assert.deepEqual(await probeSiteSession(app, await siteStorage(app), origin + '/probe-second'), { source: '127.0.0.3', prefetch: 'off' });
+  }
   await clickLink(app, '/sign-in');
   await button(page, 'Open sign-in window').click();
   await expect.poll(() => app.evaluate(async ({ BrowserWindow }) => {
@@ -268,6 +438,21 @@ try {
   })).toBe('Signed in through the window');
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(window => window.getParentWindow()).close());
   await expect(page.getByText(/Sign-in window closed/)).toBeVisible();
+  if (xray) {
+    const secondStore = await siteStorage(app);
+    const exit = once(secondProxy.process, 'exit');
+    secondProxy.process.kill();
+    await exit;
+    assert.equal(await probeSiteSession(app, secondStore, origin + '/must-not-fall-back'), null);
+    assert.equal(routes.get('/must-not-fall-back'), undefined);
+    await stopFixtureClient(app, await resolvedProxy(app));
+    await expect(page.getByRole('alert').filter({ hasText: 'Xray stopped. Site access is blocked.' })).toBeVisible();
+    await go(page, origin + '/must-not-load-after-xray-exit');
+    assert.equal(routes.get('/must-not-load-after-xray-exit'), undefined);
+    assert.equal(await account(app), null);
+    assert.deepEqual(await probeSiteSession(app, firstStore, origin + '/first-still-routed'), { source: '127.0.0.2', prefetch: 'off' });
+    assert.equal(await resolvedDefaultProxy(app, origin), defaultRoute);
+  }
   await app.close();
 
   const legacyStore = path.join(profileDirectory, 'Partitions', 'forge-site-' + projectId + '-' + firstPlainId);
@@ -280,27 +465,60 @@ try {
 
   app = await launch();
   page = await app.firstWindow();
-  await button(page, 'Projects').click();
+  await chromeCommand(page, 'File', 'Projects');
   await button(page, 'Studio lighting reference').click();
   await openExisting(page, firstId);
   await expect.poll(() => account(app)).toBe('Signed in');
   assert.equal(await siteStorage(app), firstStore);
   if (useLongProfile) await assert.rejects(stat(legacyStore), { code: 'ENOENT' });
-  await page.getByText('Saved reference', { exact: true }).click();
-  await expect(page.getByText('Проверить баланс белого.', { exact: false })).toBeVisible();
-  await app.evaluate(() => { globalThis.forgeSiteConfirm = 0; });
+  await expect(button(page, 'Unmute Site')).toBeVisible();
+  if (xray) {
+    await expect(button(page, 'VLESS proxy')).toHaveAttribute('data-connected', 'true');
+    await button(page, 'VLESS proxy').click();
+    await button(page, 'Disconnect').click();
+    await expect(button(page, 'Disconnect')).toBeDisabled();
+    await expect.poll(() => resolvedProxy(app)).not.toMatch(/^SOCKS5 127\.0\.0\.1:/);
+    await expect.poll(() => account(app)).toBe('Signed in');
+  }
+  const clear = page.getByRole('dialog', { name: 'Clear data for this Site?' });
   await button(page, 'Clear site data').click();
-  assert.equal(await account(app), 'Signed in');
-  await app.evaluate(() => { globalThis.forgeSiteConfirm = 1; });
+  await expect(clear).toBeVisible();
+  await expect(button(clear, 'Cancel')).toBeFocused();
+  await expect.poll(() => account(app)).toBeNull();
+  await page.keyboard.press('Escape');
+  await expect(clear).toHaveCount(0);
+  await expect.poll(() => account(app)).toBe('Signed in');
   await button(page, 'Clear site data').click();
+  await button(clear, 'Cancel').click();
+  await expect.poll(() => account(app)).toBe('Signed in');
+  await button(page, 'Clear site data').click();
+  await button(clear, 'Clear site data').click();
   await expect(page.getByText(/Site data cleared/)).toBeVisible();
   assert.equal(await account(app), null);
   await go(page, origin + '/');
   await expect.poll(() => account(app)).toBe('Guest');
-  await button(page, 'Back to Space').click();
+  await button(page, 'Back').click();
   await openExisting(page, secondId);
+  if (xray) {
+    await expect(page.getByRole('alert').filter({ hasText: 'Site access is blocked' })).toBeVisible();
+    await go(page, origin + '/must-not-load-after-restart');
+    assert.equal(routes.get('/must-not-load-after-restart'), undefined);
+    assert.equal(await account(app), null);
+    await button(page, 'VLESS proxy').click();
+    await button(page, 'Disconnect').click();
+    await expect(button(page, 'Disconnect')).toBeDisabled();
+    await expect.poll(() => clientAddress(app)).toBe('127.0.0.1');
+  }
   await go(page, origin + '/');
   await expect.poll(() => account(app)).toBe('Signed in');
+  if (xray) {
+    await connectProxy(page, 'vless://unusable');
+    await expect(page.getByRole('alert').filter({ hasText: 'This VLESS link needs a UUID, server and port.' })).toBeVisible();
+    await go(page, origin + '/must-not-load-after-invalid-link');
+    assert.equal(routes.get('/must-not-load-after-invalid-link'), undefined);
+    await button(page, 'Disconnect').click();
+    await expect.poll(() => account(app)).toBe('Signed in');
+  }
   const offline = createServer({ key, cert });
   offline.listen(0, '127.0.0.1');
   await once(offline, 'listening');
@@ -309,7 +527,7 @@ try {
   await go(page, offlineAddress);
   await expect(page.getByRole('alert').filter({ hasText: 'Site is unreachable' })).toBeVisible();
 
-  await button(page, 'Back to Space').click();
+  await button(page, 'Back').click();
   await app.evaluate((_electron, file) => { globalThis.forgeSiteDestination = file; }, archive);
   const current = await view(page);
   value(await invoke(page, 'exportBackup', { projectId, baseRevision: current.revision }));
@@ -319,8 +537,8 @@ try {
   const { projectId: restoredId, folder } = value(await invoke(page, 'restoreBackup', token));
   assert.notEqual(restoredId, projectId);
   const restored = value(await invoke(page, 'openRecent', restoredId));
-  assert.deepEqual(JSON.parse(restored.space.nodes.find(node => node.id === firstId).content.payload), { reference });
-  await button(page, 'Projects').click();
+  assert.deepEqual(JSON.parse(restored.space.nodes.find(node => node.id === firstId).content.payload), { reference: null, url: origin + '/' });
+  await chromeCommand(page, 'File', 'Projects');
   await app.evaluate((_electron, dir) => { globalThis.forgeSiteBrowse = dir; }, path.join(run, folder));
   await button(page, 'Open project').click();
   assert.equal((await view(page)).space.projectId, restoredId);
@@ -329,17 +547,30 @@ try {
   await expect.poll(() => account(app)).toBe('Guest');
   const archiveBytes = await readFile(archive);
   assert.doesNotMatch(archiveBytes.toString('latin1'), /lighting_session|synthetic-do-not-store/);
+  for (const proxy of proxies) assert.ok(!archiveBytes.includes(proxy.id));
+  const targetId = randomUUID();
+  const linkId = randomUUID();
+  async function apply(change) {
+    value(await invoke(page, 'apply', {
+      projectId: restoredId, baseRevision: (await view(page)).revision, operationId: randomUUID(), change,
+    }));
+  }
+  await apply({ kind: 'add', node: { id: targetId, label: 'URL reader', position: { x: 0, y: 0 }, content: { kind: 'note', text: '' } } });
+  await apply({ kind: 'connect', id: linkId, source: { nodeId: firstId, portId: 'url' }, target: { nodeId: targetId, portId: 'text' } });
+  const linked = value(await invoke(page, 'linkedText', { projectId: restoredId, targetId, linkId }));
+  assert.equal(linked.text, origin + '/');
   console.log(JSON.stringify({
     outcome: 'PASS', run, profilePathLength: profileDirectory.length, migratedLongProfile: useLongProfile,
     chromeScreenshot, pageScreenshot,
-    nativeViewMountedOnlyInPlain: true,
+    nativeViewMountedOnlyInPlain: true, leftAltWheelFromNativePage: true,
     backForwardReload: true, forbiddenRedirect: true, offlineAndExpiredVisible: true, approvedSignInWindow: true,
     profilesPersistAndClearIndividually: true, checkedDownloadBytesAndMark: true, refusedUnknownAndOversized: true,
-    canceledAndOccupiedDestinationPreserved: true, sanitizedReferenceRoundTrip: true, frameworkIsolated: true,
-    coreSha256: createHash('sha256').update(await readFile(path.join(root, '.local/bin/forge-core.exe'))).digest('hex'),
+    canceledAndOccupiedDestinationPreserved: true, sanitizedUrlRoundTrip: true, frameworkIsolated: true, liveMutedVideo: true, vless: Boolean(xray), independentVlessRoutes: Boolean(xray), failClosed: Boolean(xray),
+    coreSha256: createHash('sha256').update(await readFile(process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local/bin/forge-core.exe'))).digest('hex'),
   }, null, 2));
 } finally {
   if (app) await app.close();
+  for (const proxy of proxies) proxy.process.kill();
   server.closeAllConnections();
   await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 }

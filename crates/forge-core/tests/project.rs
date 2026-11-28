@@ -59,6 +59,8 @@ fn backup_restores_logical_history_and_files_under_a_new_project_id() {
         id: Uuid::new_v4(),
         label: "Brief".into(),
         position: Position { x: 10., y: 12. },
+        size: None,
+        color: None,
         content: Content::Note {
             text: "Keep this quote".into(),
         },
@@ -389,6 +391,8 @@ fn creation_is_local_and_reopen_preserves_state_and_viewport() {
         id: Uuid::new_v4(),
         label: "Brief".into(),
         position: Position { x: -8.0, y: 20.0 },
+        size: None,
+        color: None,
         content: Content::Note {
             text: "Light, main focus".into(),
         },
@@ -458,6 +462,8 @@ fn invalid_multi_object_move_cannot_persist_a_partial_revision() {
         id: Uuid::new_v4(),
         label: "Anchor".into(),
         position: Position { x: 0.0, y: 0.0 },
+        size: None,
+        color: None,
         content: Content::Note {
             text: String::new(),
         },
@@ -543,6 +549,8 @@ fn revision_restore_creates_a_new_revision_and_preserves_unknown_payload() {
         id: Uuid::new_v4(),
         label: "Unresolved".into(),
         position: Position { x: 0.0, y: 0.0 },
+        size: None,
+        color: None,
         content: Content::Portal {
             plain_id: Uuid::new_v4(),
             type_id: "future.module".into(),
@@ -567,7 +575,7 @@ fn revision_restore_creates_a_new_revision_and_preserves_unknown_payload() {
         Err(Error::Invalid(_))
     ));
     project
-        .apply(edit(1, Change::ArchiveNode { id: portal.id }))
+        .apply(edit(1, Change::DeleteNode { id: portal.id }))
         .unwrap();
     project
         .apply(edit(2, Change::RestoreRevision { revision: 1 }))
@@ -606,4 +614,498 @@ fn nonempty_folder_and_unreadable_state_fail_without_overwriting() {
         Project::open(&fixture.root),
         Err(Error::UnsupportedSchema(25))
     ));
+}
+
+#[test]
+fn junction_routes_original_data_to_multiple_targets_and_survives_history() {
+    let fixture = Fixture::new();
+    let mut project = Project::create(&fixture.root, "Wired".into()).unwrap();
+    let source = Uuid::new_v4();
+    let junction = Uuid::new_v4();
+    let branch = Uuid::new_v4();
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let note = |id, text: &str| Node {
+        id,
+        label: "Note".into(),
+        position: Position { x: 0.0, y: 0.0 },
+        size: None,
+        color: None,
+        content: Content::Note { text: text.into() },
+    };
+    let junction_node = |id, data_type: &str| Node {
+        id,
+        label: "Junction".into(),
+        position: Position { x: 70.0, y: 50.0 },
+        size: None,
+        color: None,
+        content: Content::Portal {
+            plain_id: Uuid::new_v4(),
+            type_id: "forge.junction".into(),
+            schema_version: 1,
+            payload: format!("\"{data_type}\""),
+        },
+    };
+    let port = |node_id, name: &str| forge_core::LinkPort {
+        node_id,
+        port_id: name.into(),
+    };
+    let mut apply = |change| {
+        let revision = project.view().unwrap().revision;
+        project.apply(edit(revision, change))
+    };
+    for node in [note(source, "Upstream"), note(first, ""), note(second, "")] {
+        apply(Change::Add { node }).unwrap();
+    }
+    let input = Uuid::new_v4();
+    apply(Change::AddConnected {
+        node: junction_node(junction, "TextContent"),
+        id: input,
+        source: port(source, "text"),
+        target: port(junction, "in"),
+    })
+    .unwrap();
+    apply(Change::AddConnected {
+        node: junction_node(branch, "TextContent"),
+        id: Uuid::new_v4(),
+        source: port(junction, "out"),
+        target: port(branch, "in"),
+    })
+    .unwrap();
+    let first_link = Uuid::new_v4();
+    let second_link = Uuid::new_v4();
+    for (id, from, to) in [(first_link, junction, first), (second_link, branch, second)] {
+        apply(Change::Connect {
+            id,
+            source: port(from, "out"),
+            target: port(to, "text"),
+        })
+        .unwrap();
+    }
+    assert!(matches!(
+        apply(Change::Connect {
+            id: Uuid::new_v4(),
+            source: port(branch, "out"),
+            target: port(junction, "in"),
+        }),
+        Err(Error::Link("LINK_CYCLE", _))
+    ));
+    let disconnected = Uuid::new_v4();
+    apply(Change::Add {
+        node: junction_node(disconnected, "Signal"),
+    })
+    .unwrap();
+    apply(Change::Connect {
+        id: Uuid::new_v4(),
+        source: port(branch, "out"),
+        target: port(disconnected, "in"),
+    })
+    .unwrap();
+    apply(Change::DeleteNode { id: disconnected }).unwrap();
+    let view = project.view().unwrap();
+    assert_eq!(view.space.links.len(), 4);
+    let routed = view.resolved_links.unwrap();
+    assert_eq!(routed.len(), 2);
+    assert!(
+        routed
+            .iter()
+            .all(|link| link.source == port(source, "text"))
+    );
+    for (target, link) in [(first, first_link), (second, second_link)] {
+        assert_eq!(
+            project.linked_text(target, link, None).unwrap().text,
+            "Upstream"
+        );
+    }
+    project
+        .apply(edit(view.revision, Change::Disconnect { id: input }))
+        .unwrap();
+    assert!(project.linked_text(second, second_link, None).is_err());
+    project
+        .apply(edit(view.revision + 1, Change::Undo))
+        .unwrap();
+    drop(project);
+    let reopened = Project::open(&fixture.root).unwrap();
+    assert_eq!(
+        reopened
+            .linked_text(second, second_link, None)
+            .unwrap()
+            .text,
+        "Upstream"
+    );
+}
+
+#[test]
+fn junction_retypes_all_compatible_branches_and_rejects_incompatible_replacements() {
+    let fixture = Fixture::new();
+    let mut project = Project::create(&fixture.root, "Media routes".into()).unwrap();
+    let picture = fixture.root.join("Still.png");
+    image::RgbImage::new(1, 1).save(&picture).unwrap();
+    let video = fixture.root.join("Clip.webm");
+    fs::write(
+        &video,
+        include_bytes!("../../../tests/fixtures/gallery-video/swatches-vp8.webm"),
+    )
+    .unwrap();
+    let text = fixture.root.join("Notes.txt");
+    fs::write(&text, "Notes").unwrap();
+    let imported = project
+        .import_assets(forge_core::ImportRequest {
+            operation_id: Uuid::new_v4(),
+            base_revision: 0,
+            paths: vec![picture, video, text],
+            position: Position { x: 0.0, y: 0.0 },
+        })
+        .unwrap();
+    let image_id = imported.items[0].node_id.unwrap();
+    let video_id = imported.items[1].node_id.unwrap();
+    let text_id = imported.items[2].node_id.unwrap();
+    let root = Uuid::new_v4();
+    let branch = Uuid::new_v4();
+    let vector = Uuid::new_v4();
+    let waveform = Uuid::new_v4();
+    let port = |node_id, name: &str| forge_core::LinkPort {
+        node_id,
+        port_id: name.into(),
+    };
+    let mut revision = imported.revision;
+    for (id, kind, payload) in [
+        (root, "forge.junction", "\"ImageCollection\""),
+        (branch, "forge.junction", "\"ImageCollection\""),
+        (vector, "forge.vectorscope", "{}"),
+        (waveform, "forge.waveform", "{}"),
+    ] {
+        let node = Node {
+            id,
+            label: kind.into(),
+            position: Position { x: 0.0, y: 0.0 },
+            size: None,
+            color: None,
+            content: Content::Portal {
+                plain_id: Uuid::new_v4(),
+                type_id: kind.into(),
+                schema_version: 1,
+                payload: payload.into(),
+            },
+        };
+        revision = project.apply(edit(revision, Change::Add { node })).unwrap();
+    }
+    let mut apply_link = |source, target| {
+        let revision = project.view().unwrap().revision;
+        project.apply(edit(
+            revision,
+            Change::Connect {
+                id: Uuid::new_v4(),
+                source,
+                target,
+            },
+        ))
+    };
+    apply_link(port(image_id, "images"), port(root, "in")).unwrap();
+    apply_link(port(root, "out"), port(branch, "in")).unwrap();
+    apply_link(port(root, "out"), port(vector, "media")).unwrap();
+    apply_link(port(branch, "out"), port(waveform, "media")).unwrap();
+    let previous = project.view().unwrap();
+    let replaced = project
+        .apply(edit(
+            previous.revision,
+            Change::Connect {
+                id: Uuid::new_v4(),
+                source: port(video_id, "files"),
+                target: port(root, "in"),
+            },
+        ))
+        .unwrap();
+    let current = project.view().unwrap();
+    let resolved = current.resolved_links.as_ref().unwrap();
+    assert_eq!(resolved.len(), 2);
+    assert!(
+        resolved
+            .iter()
+            .all(|link| link.source == port(video_id, "files")
+                && link.data_type == forge_core::DataType::FileCollection)
+    );
+    assert_eq!(
+        current
+            .space
+            .links
+            .iter()
+            .skip(1)
+            .map(|link| link.id)
+            .collect::<Vec<_>>(),
+        previous
+            .space
+            .links
+            .iter()
+            .skip(1)
+            .map(|link| link.id)
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(
+        project
+            .apply(edit(
+                replaced,
+                Change::Connect {
+                    id: Uuid::new_v4(),
+                    source: port(text_id, "files"),
+                    target: port(root, "in"),
+                }
+            ))
+            .unwrap_err()
+            .code(),
+        "LINK_INCOMPATIBLE",
+    );
+    assert_eq!(project.view().unwrap().space.links, current.space.links);
+    assert_eq!(project.view().unwrap().revision, replaced);
+    project.apply(edit(replaced, Change::Undo)).unwrap();
+    assert_eq!(project.view().unwrap().space.links, previous.space.links);
+}
+
+#[test]
+fn dataset_can_remove_its_last_local_sheet_when_a_live_source_remains() {
+    let fixture = Fixture::new();
+    let mut project = Project::create(&fixture.root, "Live worksheets".into()).unwrap();
+    let dataset = Uuid::new_v4();
+    let palette = Uuid::new_v4();
+    let link = Uuid::new_v4();
+    for (revision, id, kind, label) in [
+        (0, dataset, "forge.dataset", "Dataset"),
+        (1, palette, "forge.palette", "Palette"),
+    ] {
+        project
+            .apply(edit(
+                revision,
+                Change::Add {
+                    node: Node {
+                        id,
+                        label: label.into(),
+                        position: Position { x: 0.0, y: 0.0 },
+                        size: None,
+                        color: None,
+                        content: Content::Portal {
+                            type_id: kind.into(),
+                            plain_id: Uuid::new_v4(),
+                            schema_version: 1,
+                            payload: "{}".into(),
+                        },
+                    },
+                },
+            ))
+            .unwrap();
+    }
+    let remove = |revision| {
+        edit(
+            revision,
+            Change::EditDataset {
+                id: dataset,
+                edit: forge_core::dataset::WorkbookEdit::RemoveSheet { sheet: 0 },
+            },
+        )
+    };
+    assert!(matches!(project.apply(remove(2)), Err(Error::Invalid(_))));
+    let connect = || Change::Connect {
+        id: link,
+        source: forge_core::LinkPort {
+            node_id: palette,
+            port_id: "palette".into(),
+        },
+        target: forge_core::LinkPort {
+            node_id: dataset,
+            port_id: "data".into(),
+        },
+    };
+    let sheet_names = |project: &Project| {
+        let (_, workbook) = project.dataset_workbook(dataset).unwrap();
+        serde_json::to_value(workbook).unwrap()["sheets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|sheet| sheet["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    project.apply(edit(2, connect())).unwrap();
+    project.apply(remove(3)).unwrap();
+    assert_eq!(sheet_names(&project), ["Palette"]);
+    project.apply(edit(4, Change::Undo)).unwrap();
+    assert_eq!(sheet_names(&project), ["Sheet 1", "Palette"]);
+    project.apply(edit(5, Change::Redo)).unwrap();
+    assert_eq!(sheet_names(&project), ["Palette"]);
+    project
+        .apply(edit(6, Change::Disconnect { id: link }))
+        .unwrap();
+    drop(project);
+    let mut reopened = Project::open(&fixture.root).unwrap();
+    assert!(sheet_names(&reopened).is_empty());
+    reopened.apply(edit(7, connect())).unwrap();
+    assert_eq!(sheet_names(&reopened), ["Palette"]);
+}
+
+#[test]
+fn calendar_task_completion_survives_disconnecting_checklists_and_reopening() {
+    let fixture = Fixture::new();
+    let mut project = Project::create(&fixture.root, "Calendar task".into()).unwrap();
+    let calendar = Uuid::new_v4();
+    let dataset = Uuid::new_v4();
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let task = Uuid::new_v4();
+    let apply = |project: &mut Project, change| {
+        let revision = project.view().unwrap().revision;
+        project.apply(edit(revision, change)).unwrap();
+    };
+    let content = |project: &Project, id| {
+        let node = project
+            .view()
+            .unwrap()
+            .space
+            .nodes
+            .into_iter()
+            .find(|node| node.id == id)
+            .unwrap();
+        let Content::Portal { payload, .. } = node.content else {
+            panic!("Expected a portal");
+        };
+        serde_json::from_str::<serde_json::Value>(&payload).unwrap()
+    };
+    for (id, kind, payload) in [
+        (
+            calendar,
+            "forge.calendar",
+            serde_json::json!({
+                "entries": [{
+                    "id": task, "date": "2026-11-28", "label": "Send files",
+                    "color": "green", "task": true
+                }, {
+                    "id": Uuid::new_v4(), "date": "2026-11-27", "label": "Milestone",
+                    "color": "blue", "task": false
+                }]
+            }),
+        ),
+        (first, "forge.checklist", serde_json::json!({"items": []})),
+        (second, "forge.checklist", serde_json::json!({"items": []})),
+        (
+            dataset,
+            "forge.dataset",
+            serde_json::json!({"columns": [], "rows": []}),
+        ),
+    ] {
+        apply(
+            &mut project,
+            Change::Add {
+                node: Node {
+                    id,
+                    label: kind.into(),
+                    position: Position { x: 0.0, y: 0.0 },
+                    size: None,
+                    color: None,
+                    content: Content::Portal {
+                        type_id: kind.into(),
+                        plain_id: Uuid::new_v4(),
+                        schema_version: 1,
+                        payload: payload.to_string(),
+                    },
+                },
+            },
+        );
+    }
+    let connect = |project: &mut Project, target| {
+        let id = Uuid::new_v4();
+        apply(
+            project,
+            Change::Connect {
+                id,
+                source: forge_core::LinkPort {
+                    node_id: calendar,
+                    port_id: "tasks".into(),
+                },
+                target: forge_core::LinkPort {
+                    node_id: target,
+                    port_id: "tasks".into(),
+                },
+            },
+        );
+        id
+    };
+    let set_done = |project: &mut Project, id, done| {
+        apply(
+            project,
+            Change::EditChecklist {
+                id,
+                items: vec![forge_core::ChecklistItem {
+                    id: task,
+                    label: "Send files".into(),
+                    done,
+                    completion: None,
+                    group_id: None,
+                }],
+                groups: None,
+            },
+        );
+    };
+    apply(
+        &mut project,
+        Change::Connect {
+            id: Uuid::new_v4(),
+            source: forge_core::LinkPort {
+                node_id: calendar,
+                port_id: "data".into(),
+            },
+            target: forge_core::LinkPort {
+                node_id: dataset,
+                port_id: "data".into(),
+            },
+        },
+    );
+    let calendar_sheet = |project: &Project| {
+        let (_, workbook) = project.dataset_workbook(dataset).unwrap();
+        serde_json::to_value(workbook).unwrap()["sheets"][1].clone()
+    };
+    let sheet = calendar_sheet(&project);
+    assert_eq!(sheet["header"], true);
+    assert_eq!(sheet["columns"][4]["name"], "Status");
+    assert_eq!(sheet["columns"][5]["name"], "Completed at (UTC)");
+    assert_eq!(
+        sheet["rows"][0]["cells"],
+        serde_json::json!(["2026-11-27", "Milestone", "Mark", "blue", "", ""])
+    );
+    assert_eq!(sheet["rows"][1]["cells"][4], "Not done");
+    assert_eq!(sheet["rows"][1]["cells"][5], "");
+
+    let first_link = connect(&mut project, first);
+    let second_link = connect(&mut project, second);
+    set_done(&mut project, first, true);
+    let entry = content(&project, calendar)["entries"][0].clone();
+    assert_eq!(entry["done"], true);
+    let completion = &entry["completion"];
+    assert!(completion["occurredAt"].is_string());
+    let completed_sheet = calendar_sheet(&project);
+    assert_eq!(completed_sheet["rows"][1]["cells"][4], "Done");
+    assert_eq!(
+        completed_sheet["rows"][1]["cells"][5],
+        completion["occurredAt"]
+    );
+    assert_eq!(
+        &content(&project, second)["items"][0]["completion"],
+        completion
+    );
+
+    for id in [first_link, second_link] {
+        apply(&mut project, Change::Disconnect { id });
+    }
+    assert_eq!(content(&project, first)["items"], serde_json::json!([]));
+    drop(project);
+    let mut project = Project::open(&fixture.root).unwrap();
+    assert_eq!(content(&project, calendar)["entries"][0], entry);
+    assert_eq!(calendar_sheet(&project), completed_sheet);
+    connect(&mut project, second);
+    let checklist_item = content(&project, second)["items"][0].clone();
+    assert_eq!(checklist_item["done"], true);
+    assert_eq!(&checklist_item["completion"], completion);
+
+    set_done(&mut project, second, false);
+    assert_eq!(content(&project, calendar)["entries"][0]["done"], false);
+    assert!(content(&project, calendar)["entries"][0]["completion"].is_null());
+    connect(&mut project, first);
+    assert_eq!(content(&project, first)["items"][0]["done"], false);
+    assert_eq!(calendar_sheet(&project), sheet);
 }

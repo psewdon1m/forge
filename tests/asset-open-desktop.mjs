@@ -1,3 +1,4 @@
+import { chromeCommand, operationNotice } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, mkdtemp, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -10,10 +11,10 @@ const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const parent = path.join(root, '.local', 'qualification');
 await mkdir(parent, { recursive: true });
 const run = await mkdtemp(path.join(parent, 'asset-open-'));
-const directory = path.join(run, 'Project');
+const directory = path.join(run, 'Open fixture');
 const profile = path.join(run, 'Profile');
 const expired = path.join(profile, 'forge-open-StaLe0');
-await Promise.all([mkdir(directory), mkdir(expired, { recursive: true })]);
+await mkdir(expired, { recursive: true });
 const expiredPdf = path.join(expired, 'document.pdf');
 await writeFile(expiredPdf, 'Expired synthetic copy');
 await chmod(expiredPdf, 0o400);
@@ -49,9 +50,9 @@ try {
     };
     dialog.showOpenDialog = async (_window, options) => ({
       canceled: false,
-      filePaths: options.properties.includes('openDirectory') ? [paths.directory] : paths.inputs,
+      filePaths: options.properties.includes('openDirectory') ? [paths.parent] : paths.inputs,
     });
-  }, { directory, inputs: [image, document, jpeg, webp] });
+  }, { parent: run, inputs: [image, document, jpeg, webp] });
 
   const page = await app.firstWindow();
   const encoded = await page.evaluate(() => {
@@ -71,19 +72,18 @@ try {
   }
   await expect.poll(async () => (await readdir(profile)).includes('forge-open-StaLe0')).toBe(false);
   assert.equal(await readFile(unrelated, 'utf8'), 'Other file');
-  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Open fixture');
   await page.getByRole('button', { name: 'Create project' }).click();
   await page.getByRole('button', { name: 'Import files', exact: true }).click();
-  await expect(page.getByText('Imported 4 of 4 files')).toBeVisible();
-  await page.getByRole('button', { name: 'Dismiss import results' }).click();
+  await expect(operationNotice(page, 'Import', 'success')).toBeVisible();
   const projectState = (await page.evaluate(() => window.forge.project.view())).value;
   const imageNode = projectState.space.nodes.find(node => node.content.asset.format === 'png');
   const pdfNode = projectState.space.nodes.find(node => node.content.asset.format === 'pdf');
   const card = node => page.locator('.react-flow__node[data-id="' + node.id + '"]');
   const details = page.getByRole('region', { name: 'File details' });
   const openButton = details.getByRole('button', { name: 'Open file', exact: true });
-  const back = page.getByRole('button', { name: 'Back to Space', exact: true });
+  const back = page.getByRole('button', { name: 'Back', exact: true });
   const privateCopies = async () => (await readdir(profile)).filter(name => name.startsWith('forge-open-'));
 
   await card(imageNode).dblclick();

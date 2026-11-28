@@ -1,14 +1,25 @@
-import { app, BrowserWindow, WebContentsView, dialog, session } from 'electron';
+import { app, BrowserWindow, WebContentsView, session } from 'electron';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
-import { allowedSiteUrl, clearSiteSession, denySitePermissions, siteReference, siteViewOptions } from './site-policy.mjs';
+import { fileURLToPath } from 'node:url';
+import { allowedSiteUrl, clearSiteSession, denySitePermissions, guardSiteNetwork, publicSiteUrl, siteReference, siteViewOptions } from './site-policy.mjs';
 import { SiteDownloads } from './site-downloads.mjs';
+import { SiteProfileState } from './site-profile-state.mjs';
+import { startVless, vlessOutbound } from './site-vless.mjs';
+
+const blockedProxy = { mode: 'fixed_servers', proxyRules: 'socks5://127.0.0.1:1', proxyBypassRules: '<-loopback>' };
 
 const clearing = new Set();
 const externalError = 'Only HTTPS pages without embedded credentials can open in Site.';
+const siteInputPreload = fileURLToPath(new URL('./site-input-preload.cjs', import.meta.url));
+
+function sitePartition(projectId, plainId, anonymous) {
+  return (anonymous ? '' : 'persist:') + 'forge-site-' + projectId + '-' + plainId;
+}
 
 function openSiteSession(partition) {
+  if (!partition.startsWith('persist:')) return session.fromPartition(partition, { cache: false });
   if (process.platform !== 'win32') return session.fromPartition(partition);
   const sessionData = app.getPath('sessionData');
   const previous = path.join(sessionData, 'Partitions', partition.slice('persist:'.length));
@@ -31,12 +42,39 @@ function navigationFailure(code, description) {
   return 'The page could not load. Check the address or reload.';
 }
 
+export async function purgeSiteBrowser(projectId, plainId, anonymous, browser) {
+  const partition = sitePartition(projectId, plainId, anonymous);
+  clearing.add(partition);
+  try {
+    await browser?.close(true);
+    const profile = openSiteSession(partition);
+    await new SiteProfileState(profile).purge();
+    await clearSiteSession(profile);
+    await profile.clearCache();
+    await profile.cookies.flushStore();
+    await profile.setProxy({ mode: 'system' });
+  } finally {
+    clearing.delete(partition);
+  }
+}
+
 export class SiteBrowser {
   #window;
   #partition;
   #profile;
   #view;
-  #update;
+  #controls;
+  #local;
+  #frame;
+  #ready;
+  #muted = false;
+  #tunnel;
+  #proxyAbort;
+  #proxy = 'off';
+  #route;
+  #xrayExecutable;
+  #trackAlt;
+  #leftAltDown;
   #bounds;
   #popup;
   #candidate;
@@ -47,25 +85,54 @@ export class SiteBrowser {
     address: '', title: '', status: 'Enter an HTTPS address to open a page.', level: 'ready',
   };
 
-  constructor(window, { projectId, plainId, profileDirectory, configureTestCertificate, update }) {
+  constructor(window, { projectId, plainId, anonymous, profileDirectory, xrayExecutable, configureTestCertificate, trackAlt, leftAltDown, url }) {
     this.#window = window;
-    this.#partition = 'persist:forge-site-' + projectId + '-' + plainId;
+    this.#partition = sitePartition(projectId, plainId, anonymous);
     if (clearing.has(this.#partition)) throw new Error('Site is clearing');
     this.#profile = openSiteSession(this.#partition);
     denySitePermissions(this.#profile);
     configureTestCertificate?.(this.#profile);
-    this.#update = update;
+    this.#local = new SiteProfileState(this.#profile);
+    this.#xrayExecutable = xrayExecutable;
+    if (this.#local.proxyRequired) this.#route = null;
+    guardSiteNetwork(this.#profile, () => this.#route);
+    this.#state.address = allowedSiteUrl(url) ?? '';
+    this.#muted = this.#local.settings.muted === true;
+    this.#trackAlt = trackAlt;
+    this.#leftAltDown = leftAltDown;
     this.#downloads = new SiteDownloads(this.#profile, profileDirectory, () => this.#emit());
     window.on('resize', this.#layout);
-    this.#emit();
+    this.#ready = (async () => {
+      if (this.#local.proxyRequired) {
+        await this.#profile.setProxy(blockedProxy);
+        await this.#profile.closeAllConnections();
+      }
+      await this.#local.restore();
+      if (this.#closed) { this.#local.stop(); return; }
+      if (this.#local.proxyRequired && !this.#local.proxy) {
+        this.#proxy = 'error';
+        this.#report('error', 'The saved VLESS link could not be read. Set it again or disconnect.');
+      } else if (this.#local.proxy) {
+        await this.#configureProxy(this.#local.proxy, false);
+      } else {
+        await this.#profile.setProxy({ mode: 'system' });
+      }
+    })().catch(() => {
+      if (this.#local.proxyRequired) this.#proxy = 'error';
+      this.#report('error', 'The Site profile could not be fully restored.');
+    });
+    if (url) void this.navigate(url);
   }
 
   #emit() {
-    if (this.#closed) return;
+    if (this.#closed || !this.#controls) return;
     const contents = this.#view?.webContents;
     const history = contents?.navigationHistory;
-    this.#update({
+    this.#controls.update({
       ...this.#state,
+      publicUrl: publicSiteUrl(this.#state.address),
+      muted: this.#muted,
+      proxy: this.#proxy,
       canBack: history?.canGoBack() ?? false,
       canForward: history?.canGoForward() ?? false,
       hasPage: Boolean(this.#view),
@@ -84,13 +151,130 @@ export class SiteBrowser {
     const y = box && Math.max(0, box.y);
     const viewWidth = box && Math.min(width - x, box.x + box.width - x);
     const viewHeight = box && Math.min(height - y, box.y + box.height - y);
-    if (!box || viewWidth < 1 || viewHeight < 1) {
+    this.#syncAudio();
+    if (!this.#controls || !box || viewWidth < 1 || viewHeight < 1) {
       this.#view.setVisible(false);
       return;
     }
     this.#view.setBounds({ x, y, width: viewWidth, height: viewHeight });
     this.#view.setVisible(true);
   };
+
+  attach(controls) {
+    this.#controls = controls;
+    this.#downloads.acceptFrom(this.#view?.webContents);
+    this.#layout();
+    this.#emit();
+  }
+
+  detach() {
+    this.#controls = undefined;
+    this.#bounds = undefined;
+    this.#candidate = undefined;
+    this.#closePopup();
+    this.#downloads.acceptFrom(undefined);
+    this.#downloads.cancel();
+    this.#layout();
+    void this.#local.flush().catch(() => {});
+  }
+
+  #syncAudio() {
+    this.#view?.webContents.setAudioMuted(this.#muted || !this.#controls || !this.#bounds);
+    this.#popup?.webContents.setAudioMuted(this.#muted);
+  }
+
+  toggleMute() {
+    this.#local.save({ muted: !this.#muted });
+    this.#muted = !this.#muted;
+    this.#syncAudio();
+    this.#emit();
+  }
+
+  async preview() {
+    const contents = this.#view?.webContents;
+    if (!contents || this.#controls || this.#clearing || !this.#state.address || this.#window.isMinimized() ||
+        !this.#window.isVisible()) return null;
+    this.#frame ??= contents.capturePage(undefined, { stayHidden: true }).then(image => {
+      if (this.#closed || this.#view?.webContents !== contents || this.#controls || image.isEmpty()) return null;
+      const { width } = image.getSize();
+      const preview = width > 768 ? image.resize({ width: 768, quality: 'good' }) : image;
+      return 'data:image/jpeg;base64,' + preview.toJPEG(74).toString('base64');
+    }).catch(() => null).finally(() => { this.#frame = undefined; });
+    return this.#frame;
+  }
+
+  async setProxy(link) {
+    await this.#ready;
+    if (this.#closed || !this.#controls || this.#proxy === 'connecting') return false;
+    return this.#configureProxy(link);
+  }
+
+  async #configureProxy(link, save = true) {
+    const enabled = link !== null;
+    this.#route = null;
+    this.#proxy = 'connecting';
+    this.#candidate = undefined;
+    this.#closePopup();
+    this.#removeView();
+    this.#emit();
+    this.#proxyAbort?.abort();
+    const operation = new AbortController();
+    this.#proxyAbort = operation;
+    try {
+      if (save && enabled) {
+        try { vlessOutbound(link); }
+        catch (error) {
+          this.#local.save({ proxy: null, proxyRequired: true });
+          throw error;
+        }
+        this.#local.save({ proxy: link });
+      }
+      await this.#profile.setProxy(enabled ? blockedProxy : { mode: 'system' });
+      await this.#profile.closeAllConnections();
+      this.#tunnel?.close();
+      this.#tunnel = undefined;
+      operation.signal.throwIfAborted();
+      if (enabled) {
+        this.#tunnel = await startVless(this.#xrayExecutable, link, operation.signal, () => {
+          this.#route = null;
+          operation.abort();
+          void this.#profile.setProxy(blockedProxy).catch(() => {});
+          void this.#profile.closeAllConnections().catch(() => {});
+          this.#candidate = undefined;
+          this.#closePopup();
+          this.#removeView();
+          this.#proxy = 'error';
+          this.#report('error', 'Xray stopped. Site access is blocked. Reconnect VLESS or disconnect it explicitly.');
+        });
+        const { proxyRules, resolved } = this.#tunnel;
+        await this.#profile.setProxy({ ...blockedProxy, proxyRules });
+        if (await this.#profile.resolveProxy('https://127.0.0.1/') !== resolved) {
+          throw new Error('The browser did not apply the Site proxy.');
+        }
+      }
+      operation.signal.throwIfAborted();
+      if (save && !enabled) this.#local.save({ proxy: null });
+      this.#route = this.#tunnel?.resolved;
+      this.#proxy = enabled ? 'on' : 'off';
+      this.#report('ready', enabled ? 'This Site is restricted to its VLESS proxy.' : 'VLESS disconnected.');
+      if (save && this.#state.address) this.#load(this.#state.address);
+      return true;
+    } catch (error) {
+      operation.abort();
+      this.#tunnel?.close();
+      this.#tunnel = undefined;
+      if (!this.#closed) {
+        this.#route = null;
+        await this.#profile.setProxy(blockedProxy).catch(() => {});
+        await this.#profile.closeAllConnections().catch(() => {});
+        this.#proxy = 'error';
+        const reason = /^(?:Xray|The built-in Xray|The VLESS server|The browser did not|The operating system|Enter |This VLESS |This REALITY )/.test(error.message)
+          ? error.message : 'The VLESS settings could not be applied.';
+        this.#report('error', reason + ' Site access is blocked.');
+      }
+      return false;
+    }
+  }
 
   setBounds(bounds) {
     this.#bounds = bounds;
@@ -112,7 +296,7 @@ export class SiteBrowser {
     contents.on('will-redirect', check);
     contents.setWindowOpenHandler(({ url }) => {
       const candidate = allowedSiteUrl(url);
-      if (candidate && !popup && !this.#popup) {
+      if (candidate && this.#controls && !popup && !this.#popup) {
         this.#candidate = candidate;
         this.#report('ready', 'A sign-in or new page request is available.');
       } else {
@@ -124,14 +308,39 @@ export class SiteBrowser {
   }
 
   #makeView() {
-    const view = new WebContentsView(siteViewOptions(this.#profile));
+    const options = siteViewOptions(this.#profile);
+    options.webPreferences.preload = siteInputPreload;
+    options.webPreferences.backgroundThrottling = false;
+    const view = new WebContentsView(options);
     this.#view = view;
     const contents = view.webContents;
     const active = () => !this.#closed && this.#view === view;
+    let htmlFullscreen = false;
     view.setVisible(false);
+    view.setBounds({ x: 0, y: 0, width: 1024, height: 640 });
+    contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
+    this.#syncAudio();
     this.#window.contentView.addChildView(view);
     this.#protect(contents, false);
-    this.#downloads.acceptFrom(contents);
+    this.#downloads.acceptFrom(this.#controls ? contents : undefined);
+    contents.on('enter-html-full-screen', () => { htmlFullscreen = true; });
+    contents.on('leave-html-full-screen', () => { htmlFullscreen = false; });
+    contents.on('before-input-event', (event, input) => {
+      this.#trackAlt(input);
+      if (!active() || !view.getVisible() || this.#popup || htmlFullscreen ||
+        input.type !== 'keyDown' || input.key !== 'Escape' || input.isAutoRepeat || input.isComposing ||
+        input.control || input.alt || input.shift || input.meta) return;
+      event.preventDefault();
+      this.#controls?.onEscape();
+    });
+    let lastBackWheel = -Infinity;
+    contents.ipc.on('forge:site:wheel-input', (event, observedLeftAlt) => {
+      if (!active() || !view.getVisible() || this.#popup || htmlFullscreen || event.senderFrame !== contents.mainFrame ||
+        (observedLeftAlt !== true && !this.#leftAltDown())) return;
+      const now = performance.now();
+      if (now - lastBackWheel >= 160) this.#controls?.onWheelBack();
+      lastBackWheel = now;
+    });
     contents.on('did-start-navigation', event => {
       if (!active() || !event.isMainFrame || event.isSameDocument) return;
       this.#candidate = undefined;
@@ -157,7 +366,9 @@ export class SiteBrowser {
     });
     contents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
       if (!active() || !isMainFrame || code === -3) return;
-      this.#report('error', navigationFailure(code, description));
+      this.#report('error', this.#proxy === 'on' && !description.startsWith('ERR_CERT_')
+        ? 'The VLESS route could not load this page. Site access remains restricted to the proxy.'
+        : navigationFailure(code, description));
     });
     contents.on('did-stop-loading', () => {
       if (!active()) return;
@@ -173,14 +384,21 @@ export class SiteBrowser {
     return contents;
   }
 
-  navigate(address) {
-    if (this.#closed || this.#clearing) return;
+  async navigate(address) {
+    await this.#ready;
+    if (this.#closed || this.#clearing || this.#proxy === 'error' || this.#proxy === 'connecting') return;
+    this.#load(address);
+  }
+
+  #load(address) {
     const url = allowedSiteUrl(address);
     if (!url) {
       this.#report('error', externalError);
       return;
     }
     const contents = this.#view?.webContents ?? this.#makeView();
+    this.#state.address = url;
+    this.#report('loading', 'Loading page…');
     void contents.loadURL(url).catch(error => {
       if (!this.#closed && this.#view?.webContents === contents && this.#state.level === 'loading' && error.code !== 'ERR_ABORTED') {
         this.#report('error', navigationFailure(Number(error.errno), String(error.code ?? '')));
@@ -208,6 +426,8 @@ export class SiteBrowser {
       show: this.#window.isVisible(),
     });
     this.#popup = popup;
+    popup.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
+    this.#syncAudio();
     popup.removeMenu();
     this.#protect(popup.webContents, true);
     const setTitle = address => {
@@ -224,6 +444,7 @@ export class SiteBrowser {
     });
     popup.once('closed', () => {
       if (this.#popup !== popup) return;
+      void this.#local.flush().catch(() => {});
       this.#popup = undefined;
       this.#report('ready', 'Sign-in window closed. Reload the page to check the session.');
     });
@@ -236,12 +457,6 @@ export class SiteBrowser {
   discardLogin() {
     this.#candidate = undefined;
     this.#report('ready', 'Window request dismissed.');
-  }
-
-  reference() {
-    const contents = this.#view?.webContents;
-    if (!contents || this.#clearing || this.#state.level !== 'ready' || contents.isLoadingMainFrame()) return null;
-    return siteReference(contents.getURL(), contents.getTitle());
   }
 
   saveDownload() {
@@ -257,13 +472,7 @@ export class SiteBrowser {
   }
 
   async clear() {
-    if (this.#closed || this.#clearing) return false;
-    const response = await dialog.showMessageBox(this.#window, {
-      type: 'question', message: 'Clear data for this Site?',
-      detail: 'This removes its saved session and local website data. Sign in again to use the site.',
-      buttons: ['Cancel', 'Clear site data'], cancelId: 0, defaultId: 0, noLink: true,
-    });
-    if (response.response !== 1 || this.#closed || this.#clearing) return false;
+    if (this.#closed || this.#clearing || !this.#controls) return false;
     this.#clearing = true;
     clearing.add(this.#partition);
     this.#candidate = undefined;
@@ -273,6 +482,7 @@ export class SiteBrowser {
     this.#state = { address: '', title: '', status: 'Clearing site data…', level: 'loading' };
     this.#emit();
     try {
+      await this.#local.clearJournal();
       await clearSiteSession(this.#profile);
       this.#report('ready', 'Site data cleared. Open the address and sign in again.');
       return true;
@@ -282,6 +492,7 @@ export class SiteBrowser {
     } finally {
       this.#clearing = false;
       clearing.delete(this.#partition);
+      if (!this.#closed) this.#local.watch();
       this.#emit();
     }
   }
@@ -301,11 +512,25 @@ export class SiteBrowser {
     if (popup && !popup.isDestroyed()) popup.destroy();
   }
 
-  close() {
+  resourcePids() {
+    const page = this.#view?.webContents;
+    const login = this.#popup && !this.#popup.isDestroyed() ? this.#popup.webContents : undefined;
+    return [this.#tunnel?.pid, ...[page, login].flatMap(contents =>
+      contents && !contents.isDestroyed() ? [contents.getOSProcessId()] : [])];
+  }
+
+  close(purge = false) {
     this.#closed = true;
+    this.#route = null;
+    this.#proxyAbort?.abort();
+    this.#tunnel?.close();
+    if (purge) this.#local.stop();
+    const saved = purge ? this.#ready.then(() => this.#local.purge())
+      : this.#local.flush().catch(() => {}).finally(() => this.#local.stop());
     this.#window.off('resize', this.#layout);
     this.#downloads.close();
     this.#closePopup();
     this.#removeView();
+    return saved;
   }
 }

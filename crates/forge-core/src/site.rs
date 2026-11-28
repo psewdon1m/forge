@@ -9,6 +9,10 @@ pub(crate) const TYPE_ID: &str = "forge.site";
 #[serde(deny_unknown_fields)]
 pub struct Site {
     pub reference: Option<Reference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub anonymous: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -31,6 +35,20 @@ impl Site {
     }
 
     fn validate(&self) -> Result<()> {
+        if let Some(address) = &self.url {
+            let url = Url::parse(address).map_err(|_| Error::Invalid("Invalid Site URL"))?;
+            if address.len() > 4096
+                || url.as_str() != address
+                || url.scheme() != "https"
+                || !url.has_host()
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.fragment().is_some()
+                || url.query_pairs().any(|(key, _)| private_parameter(&key))
+            {
+                return Err(Error::Invalid("Site URLs require a public HTTPS address"));
+            }
+        }
         let Some(reference) = &self.reference else {
             return Ok(());
         };
@@ -83,6 +101,35 @@ impl Site {
         *payload = serde_json::to_string(&self)?;
         Ok(())
     }
+}
+
+fn private_parameter(key: &str) -> bool {
+    key.to_ascii_lowercase()
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .any(|part| {
+            matches!(
+                part,
+                "access"
+                    | "auth"
+                    | "authorization"
+                    | "bearer"
+                    | "code"
+                    | "credential"
+                    | "credentials"
+                    | "key"
+                    | "nonce"
+                    | "passwd"
+                    | "password"
+                    | "secret"
+                    | "session"
+                    | "sid"
+                    | "sig"
+                    | "signature"
+                    | "state"
+                    | "ticket"
+                    | "token"
+            )
+        })
 }
 
 #[cfg(test)]

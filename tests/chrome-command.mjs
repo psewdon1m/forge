@@ -1,0 +1,37 @@
+import { expect } from '@playwright/test';
+export function isolateClipboard(app) {
+  return app.evaluate(({ clipboard, ClipboardItem, nativeImage }) => {
+    let text = '';
+    let items = [];
+    clipboard.readText = async () => text;
+    clipboard.read = async () => items;
+    clipboard.writeText = async value => {
+      text = value;
+      items = [new ClipboardItem({ 'text/plain': new Blob([value], { type: 'text/plain' }) })];
+    };
+    globalThis.forgeTestClipboardImage = () => {
+      text = '';
+      const image = nativeImage.createFromBitmap(Buffer.alloc(32 * 32 * 4, 255), { width: 32, height: 32 });
+      items = [new ClipboardItem({ 'image/png': new Blob([image.toPNG()], { type: 'image/png' }) })];
+    };
+    globalThis.forgeTestClipboardFiles = uri => {
+      text = '';
+      items = [new ClipboardItem({ 'text/uri-list': new Blob([uri], { type: 'text/uri-list' }) })];
+    };
+  });
+}
+
+export async function chromeCommand(page, menu, command) {
+  const trigger = page.getByRole('button', { name: menu, exact: true });
+  if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click();
+  await page.getByRole('menu', { name: menu, exact: true }).getByRole('menuitem', { name: command, exact: true }).click();
+}
+
+export function operationNotice(page, action, outcome) {
+  const selector = '.operation-notice[data-action=' + JSON.stringify(action) + ']';
+  return page.locator(selector + '[data-outcome=' + JSON.stringify(outcome) + ']');
+}
+
+export async function expectNoticeDetail(page, action, outcome, detail) {
+  await expect(operationNotice(page, action, outcome)).toHaveAttribute('title', new RegExp(RegExp.escape(detail)));
+}

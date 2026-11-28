@@ -1,3 +1,5 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
+use image::{DynamicImage, RgbaImage};
 use serde::{Deserialize, Serialize};
 
 use super::*;
@@ -12,7 +14,7 @@ mod metadata;
 mod records;
 mod text_diff;
 
-pub use self::comparison::{ComparisonRequest, ComparisonSide};
+pub use self::comparison::{ComparisonMediaSelection, ComparisonRequest, ComparisonSide};
 pub use self::metadata::{MetadataRequest, MetadataSummary};
 use self::records::{AnalysisKind, AnalysisRecords};
 
@@ -23,6 +25,41 @@ pub struct PaletteRequest {
     pub base_revision: i64,
     pub target_id: Uuid,
     pub colors: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<PaletteFrame>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PaletteFrame {
+    pub version_id: Uuid,
+    pub time_us: u64,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: String,
+}
+
+impl PaletteFrame {
+    fn image(&self, asset: &AssetRef) -> Result<DynamicImage> {
+        if self.version_id != asset.version_id {
+            return Err(Error::Link("SOURCE_CHANGED", "The connected video changed"));
+        }
+        let invalid = || Error::Invalid("Invalid video frame pixels");
+        if !(1..=256).contains(&self.width) || !(1..=256).contains(&self.height) {
+            return Err(invalid());
+        }
+        let expected = (self.width * self.height * 4) as usize;
+        if self.rgba.len() != expected.div_ceil(3) * 4 {
+            return Err(invalid());
+        }
+        let bytes = STANDARD.decode(&self.rgba).map_err(|_| invalid())?;
+        if bytes.len() != expected {
+            return Err(invalid());
+        }
+        RgbaImage::from_raw(self.width, self.height, bytes)
+            .map(DynamicImage::ImageRgba8)
+            .ok_or_else(invalid)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,9 +115,11 @@ pub struct PaletteSummary {
     #[serde(flatten)]
     provenance: Provenance,
     colors: u8,
-    aggregate: Vec<Swatch>,
+    pub(super) aggregate: Vec<Swatch>,
     item_count: usize,
     transparent_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    frame_time_us: Option<u64>,
     #[serde(default, skip_serializing_if = "super::sources::is_zero")]
     skipped_videos: usize,
 }
@@ -96,6 +135,8 @@ struct PaletteFile {
 struct PaletteResult {
     aggregate: Vec<Swatch>,
     files: Vec<PaletteFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    frame_time_us: Option<u64>,
     #[serde(default, skip_serializing_if = "super::sources::is_zero")]
     skipped_videos: usize,
 }
@@ -140,26 +181,6 @@ impl PaletteSummary {
     }
 }
 
-fn source_status<T>(
-    db: &Connection,
-    input: Result<AnalysisSource>,
-    latest: Option<T>,
-    origin: impl Fn(&T) -> &Provenance,
-    algorithm: &str,
-    connect_message: &str,
-) -> Result<AnalysisStatus<T>> {
-    analysis_status(
-        db,
-        input,
-        latest,
-        |source, record| {
-            let provenance = origin(record);
-            &provenance.source == source && provenance.algorithm == algorithm
-        },
-        connect_message,
-    )
-}
-
 fn analysis_status<T, S>(
     db: &Connection,
     input: Result<S>,
@@ -195,9 +216,9 @@ impl Project {
         request: &PaletteRequest,
         mut observe: impl FnMut(AnalysisPhase) -> Result<()>,
     ) -> Result<PaletteSummary> {
-        if request.operation_id.is_nil() || !matches!(request.colors, 4 | 8 | 16) {
+        if request.operation_id.is_nil() || !palette::valid_color_count(request.colors) {
             return Err(Error::Invalid(
-                "Choose 4, 8 or 16 colors and a valid operation ID",
+                "Choose an even number of colors from 2 to 20 and a valid operation ID",
             ));
         }
         let records =
@@ -207,25 +228,44 @@ impl Project {
             return Ok(summary);
         }
         observe(AnalysisPhase::Working)?;
-        let (space, revision, _) = self.read_head()?;
+        let (space, revision, _) = self.read_data_head()?;
         if revision != request.base_revision {
             return Err(Error::StaleRevision { current: revision });
         }
         let input = AnalysisInput::resolve(self, &space, request.target_id, AnalysisKind::Palette)?;
+        if palette_colors(&space, request.target_id).is_some_and(|colors| colors != request.colors)
+        {
+            return Err(Error::Invalid("The Palette color count changed"));
+        }
         let collection = input.assets(&self.connection)?;
+        let mut frame_pixels = match (input.video_asset(), &request.frame) {
+            (Some(asset), Some(frame)) => Some(frame.image(asset)?),
+            (Some(_), None) => return Err(Error::Invalid("Choose a frame in the connected video")),
+            (None, Some(_)) => {
+                return Err(Error::Invalid("Connect one video file for frame analysis"));
+            }
+            (None, None) => None,
+        };
+        let frame_time_us = request.frame.as_ref().map(|frame| frame.time_us);
         let skipped_videos = match &input.collection {
             LinkedCollection::Managed(collection) => collection.skipped_videos(),
-            LinkedCollection::Directory(_) => 0,
+            LinkedCollection::Directory(..) => 0,
         };
         let mut combined = Histogram::default();
         let mut files = Vec::with_capacity(collection.len());
         let mut transparent_count = 0;
         if !collection.is_empty() {
-            let store = AssetStore::open(&self.root, false).map_err(|_| Error::AssetIntegrity)?;
+            let store = AssetStore::open(&self.root, &self.connection, false)
+                .map_err(|_| Error::AssetIntegrity)?;
             let mut checkpoint = || observe(AnalysisPhase::Working);
             for asset in collection {
                 checkpoint()?;
-                let (image, profile) = store.analysis_image(&asset, &mut checkpoint)?;
+                let (image, profile) = if let Some(image) = frame_pixels.take() {
+                    store.check_blob(&asset)?;
+                    (image, palette::ColorSource::Png(palette::PngColor::Srgb))
+                } else {
+                    store.analysis_image(&asset, &mut checkpoint)?
+                };
                 let swatches = palette::image_palette(
                     image,
                     &profile,
@@ -242,6 +282,7 @@ impl Project {
         let result = PaletteResult {
             aggregate: combined.colors(request.colors),
             files,
+            frame_time_us,
             skipped_videos,
         };
         let encoded = encode(&result)?;
@@ -258,6 +299,7 @@ impl Project {
             item_count: result.files.len(),
             aggregate: result.aggregate,
             transparent_count,
+            frame_time_us,
             skipped_videos,
         };
         records.commit(
@@ -271,20 +313,35 @@ impl Project {
     }
 
     pub fn palette_status(&self, target_id: Uuid) -> Result<PaletteStatus> {
-        let (space, _, _) = self.read_head()?;
+        let (space, _, _) = self.read_data_head()?;
+        self.palette_status_at(&space, target_id)
+    }
+
+    pub(super) fn palette_status_at(
+        &self,
+        space: &Space,
+        target_id: Uuid,
+    ) -> Result<PaletteStatus> {
         let kind = AnalysisKind::Palette;
-        kind.check_target(&space, target_id)?;
+        kind.check_target(space, target_id)?;
         let latest =
             AnalysisRecords::new(&self.connection, kind, target_id).latest::<PaletteSummary>()?;
-        let input = AnalysisInput::resolve(self, &space, target_id, kind)
-            .and_then(|input| input.check_available(self));
-        source_status(
+        let input = AnalysisInput::resolve(self, space, target_id, kind).and_then(|input| {
+            let video = input.video_asset().is_some();
+            Ok((input.check_available(self)?, video))
+        });
+        let colors = palette_colors(space, target_id);
+        analysis_status(
             &self.connection,
             input,
             latest,
-            |record| &record.provenance,
-            palette::ALGORITHM,
-            "Connect an image or Gallery in Space.",
+            |(source, video), record| {
+                &record.provenance.source == source
+                    && *video == record.frame_time_us.is_some()
+                    && record.provenance.algorithm == palette::ALGORITHM
+                    && colors.is_none_or(|colors| colors == record.colors)
+            },
+            "Connect an image, video, or Gallery in Space.",
         )
     }
 
@@ -293,7 +350,7 @@ impl Project {
         target_id: Uuid,
         before: Option<i64>,
     ) -> Result<Vec<AnalysisHistoryItem<PaletteSummary>>> {
-        let (space, _, _) = self.read_head()?;
+        let (space, _, _) = self.read_data_head()?;
         let kind = AnalysisKind::Palette;
         kind.check_target(&space, target_id)?;
         AnalysisRecords::new(&self.connection, kind, target_id).history(before)
@@ -306,7 +363,7 @@ impl Project {
         offset: usize,
         limit: usize,
     ) -> Result<PalettePage> {
-        let (space, _, _) = self.read_head()?;
+        let (space, _, _) = self.read_data_head()?;
         let kind = AnalysisKind::Palette;
         kind.check_target(&space, target_id)?;
         let result: PaletteResult =
@@ -335,6 +392,14 @@ fn database_time(db: &Connection) -> Result<String> {
     )
 }
 
+fn palette_colors(space: &Space, target_id: Uuid) -> Option<u8> {
+    space
+        .nodes
+        .iter()
+        .find(|node| node.id == target_id)
+        .and_then(|node| palette::configured_colors(&node.content))
+}
+
 struct AnalysisInput<'a> {
     source: AnalysisSource,
     collection: LinkedCollection<'a>,
@@ -357,7 +422,7 @@ impl<'a> AnalysisInput<'a> {
                 "The connected file source is unavailable",
             ))?;
         let (node, link) = linked_source(space, target, link.id)?;
-        let collection = LinkedCollection::from_link(project, node, link)?;
+        let collection = LinkedCollection::from_link(project, space, node, link)?;
         let source = AnalysisSource {
             link_id: link.id,
             node_id: node.id,
@@ -371,9 +436,18 @@ impl<'a> AnalysisInput<'a> {
     fn assets(&self, db: &Connection) -> Result<Vec<AssetRef>> {
         match &self.collection {
             LinkedCollection::Managed(collection) => collection.assets(db, 0..collection.len()),
-            LinkedCollection::Directory(_) => {
+            LinkedCollection::Directory(..) => {
                 Err(Error::Invalid("Palette requires a managed image source"))
             }
+        }
+    }
+
+    fn video_asset(&self) -> Option<&AssetRef> {
+        match &self.collection {
+            LinkedCollection::Managed(ManagedCollection::File(asset)) if is_video(asset.format) => {
+                Some(asset)
+            }
+            _ => None,
         }
     }
 
@@ -381,8 +455,8 @@ impl<'a> AnalysisInput<'a> {
         if let LinkedCollection::Managed(collection) = &self.collection
             && collection.len() != 0
         {
-            let store =
-                AssetStore::open(&project.root, false).map_err(|_| Error::AssetIntegrity)?;
+            let store = AssetStore::open(&project.root, &project.connection, false)
+                .map_err(|_| Error::AssetIntegrity)?;
             for asset in self.assets(&project.connection)? {
                 store.check_blob(&asset)?;
             }

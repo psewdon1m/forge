@@ -1,3 +1,4 @@
+import { chromeCommand, operationNotice, expectNoticeDetail } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
@@ -11,9 +12,9 @@ const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const parent = path.join(root, '.local', 'qualification');
 await mkdir(parent, { recursive: true });
 const run = await mkdtemp(path.join(parent, 'import-'));
-const project = path.join(run, 'Project');
+const project = path.join(run, 'Asset fixture');
 const inputs = path.join(run, 'Inputs');
-await Promise.all([mkdir(project), mkdir(inputs)]);
+await mkdir(inputs);
 const first = path.join(inputs, 'first');
 const second = path.join(inputs, 'second');
 await Promise.all([mkdir(first), mkdir(second)]);
@@ -28,10 +29,10 @@ await Promise.all([writeFile(a, 'Привет\n'), writeFile(b, 'Different bytes
 async function pick(app, filePaths) {
   await app.evaluate(({ dialog }, data) => {
     dialog.showOpenDialog = async (_window, options) => {
-      if (options?.properties?.includes('openDirectory')) return { canceled: false, filePaths: [data.project] };
+      if (options?.properties?.includes('openDirectory')) return { canceled: false, filePaths: [options.title === 'Choose where to create the project folder' ? data.parent : data.project] };
       return { canceled: !data.filePaths.length, filePaths: data.filePaths };
     };
-  }, { project, filePaths });
+  }, { project, parent: run, filePaths });
 }
 
 async function launch() {
@@ -60,21 +61,24 @@ let app = await launch();
 try {
   await pick(app, []);
   let page = await app.firstWindow();
-  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Asset fixture');
   await page.getByRole('button', { name: 'Create project' }).click();
   await expect(page.getByRole('heading', { name: 'Asset fixture' })).toBeVisible();
   const importButton = page.getByRole('button', { name: 'Import files', exact: true });
   await importButton.click();
-  await expect(page.getByText('Import canceled')).toBeVisible();
+  await expect(importButton).toBeEnabled();
+  await expect(operationNotice(page, 'Import', 'success')).toHaveCount(0);
   assert.equal((await page.evaluate(() => window.forge.project.view())).value.revision, 0);
 
   await pick(app, [a, invalid, b]);
   await importButton.click();
-  await expect(page.getByText('Imported 2 of 3 files')).toBeVisible();
-  const report = page.getByRole('region', { name: 'Import results' });
-  await expect(report.getByText('requirements.txt', { exact: true })).toHaveCount(2);
-  await expect(report.getByText('Image data does not match the extension')).toBeVisible();
+  await expectNoticeDetail(page, 'Import', 'partial', 'Imported 2 of 3 files.');
+  const report = operationNotice(page, 'Import', 'partial');
+  await expect(report).toHaveText('Import error');
+  assert.equal(await report.locator('strong').evaluate(result => getComputedStyle(result).color), 'rgb(166, 29, 36)');
+  await expectNoticeDetail(page, 'Import', 'partial', 'Image data does not match the extension');
+  assert.equal((await report.getAttribute('title')).match(/requirements\.txt: Imported/g)?.length, 2);
   const beforeRestart = await page.evaluate(() => window.forge.project.view());
   assert.equal(beforeRestart.value.revision, 1);
   const assets = beforeRestart.value.space.nodes.map(node => node.content.asset);
@@ -86,7 +90,6 @@ try {
     assert.deepEqual(await readFile(path.join(project, 'assets', 'asset-' + assets[index].versionId + '.txt')), bytes);
   }
   assert.deepEqual(await readdir(path.join(project, '.forge', 'staging')), []);
-  await page.getByRole('button', { name: 'Dismiss import results' }).click();
   const cardSelector = '.react-flow__node[data-id="' + beforeRestart.value.space.nodes[0].id + '"]';
   let card = page.locator(cardSelector);
   await card.dblclick();
@@ -113,7 +116,7 @@ try {
   card = page.locator(cardSelector);
   details = page.getByRole('region', { name: 'File details' });
   download = details.getByRole('button', { name: 'Download original' });
-  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByRole('region', { name: 'Recent projects' }).getByRole('button', { name: 'Asset fixture' }).click();
   await expect(page.getByText('2 objects · 0 links')).toBeVisible();
   assert.deepEqual((await page.evaluate(() => window.forge.project.view())).value.space, beforeRestart.value.space);
@@ -123,19 +126,18 @@ try {
     for (const type of ['dragEnter', 'dragOver', 'drop']) {
       await cdp.send('Input.dispatchDragEvent', { type, x: 550, y: 320, data });
     }
-    await expect(page.getByText('Imported 2 of 2 files')).toBeVisible();
+    await expect(operationNotice(page, 'Import', 'success')).toBeVisible();
     const state = await page.evaluate(() => window.forge.project.view());
     assert.equal(state.value.revision, 2);
     assert.equal(state.value.space.nodes.find(node => node.label === 'dropped.md')?.content.asset.format, 'md');
     const imageCard = state.value.space.nodes.find(node => node.content.asset.format === 'png');
     assert.ok(imageCard);
-    await page.getByRole('button', { name: 'Dismiss import results' }).click();
     await page.getByRole('button', { name: 'Fit all', exact: true }).click();
     await page.locator('.react-flow__node[data-id="' + imageCard.id + '"]').dblclick();
     const preview = details.getByRole('img', { name: imageCard.label });
     await expect(preview).toBeVisible();
     await expect.poll(() => preview.evaluate(image => Math.max(image.naturalWidth, image.naturalHeight))).toBe(512);
-    await page.getByRole('button', { name: 'Back to Space' }).click();
+    await page.getByRole('button', { name: 'Back' }).click();
   } finally {
     await cdp.detach();
   }
@@ -146,14 +148,15 @@ try {
   const replace = details.getByRole('button', { name: 'Replace file' });
   await pick(app, []);
   await replace.click();
-  await expect(page.getByText('Replacement canceled')).toBeVisible();
+  await expect(replace).toBeEnabled();
+  await expect(operationNotice(page, 'Replace file', 'success')).toHaveCount(0);
   await pick(app, [image]);
   await replace.click();
-  await expect(page.getByText('Replacement failed · Choose a replacement with the original format')).toBeVisible();
+  await expectNoticeDetail(page, 'Replace file', 'failed', 'Choose a replacement with the original format');
   assert.equal((await page.evaluate(() => window.forge.project.view())).value.revision, 2);
   await pick(app, [replacementFile]);
   await replace.click();
-  await expect(page.getByText('File replaced', { exact: true })).toBeVisible();
+  await expect(operationNotice(page, 'Replace file', 'success')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'updated.txt' })).toBeFocused();
   await expect(details.getByLabel('Text preview')).toContainText('Revised requirements');
   const replaced = (await page.evaluate(() => window.forge.project.view())).value;
@@ -163,7 +166,7 @@ try {
   assert.equal(updated.content.asset.assetId, assets[0].assetId);
   assert.notEqual(updated.content.asset.versionId, assets[0].versionId);
   assert.deepEqual(await readFile(originalBlob), await readFile(a));
-  await page.getByRole('button', { name: 'Back to Space' }).click();
+  await page.getByRole('button', { name: 'Back' }).click();
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(card.getByText('requirements.txt')).toBeVisible();
   const restored = (await page.evaluate(() => window.forge.project.view())).value;
@@ -171,7 +174,7 @@ try {
   assert.deepEqual(restored.space.nodes[0].content.asset, assets[0]);
   await card.dblclick();
   await expect(details.getByLabel('Text preview')).toContainText('Привет');
-  await page.getByRole('button', { name: 'Back to Space' }).click();
+  await page.getByRole('button', { name: 'Back' }).click();
   const changed = await readFile(originalBlob);
   changed[changed.length - 1] = 0x20;
   await writeFile(originalBlob, changed);
@@ -185,7 +188,7 @@ try {
   await assert.rejects(readFile(rejected), error => error.code === 'ENOENT');
   assert.equal((await readdir(run)).filter(name => name.startsWith('.forge-export-')).length, 0);
   assert.equal((await page.evaluate(() => window.forge.project.view())).value.revision, 4);
-  await page.getByRole('button', { name: 'Back to Space' }).click();
+  await page.getByRole('button', { name: 'Back' }).click();
   const markdown = restored.space.nodes.find(node => node.label === 'dropped.md');
   assert.ok(markdown);
   const markdownCard = page.locator('.react-flow__node[data-id="' + markdown.id + '"]');
@@ -200,22 +203,22 @@ try {
   await expect(saveText).toBeDisabled();
   const newText = '# Привет 𐍈\nSecond line\n';
   await field.fill(newText);
-  await page.getByRole('button', { name: 'Projects', exact: true }).click();
-  await expect(page.getByText('Save or discard the file changes before leaving.')).toBeVisible();
+  await chromeCommand(page, 'File', 'Projects');
+  await expectNoticeDetail(page, 'Leave editor', 'warning', 'Save or discard the file changes before leaving.');
   await expect(field).toHaveValue(newText);
 
   const writer = new DatabaseSync(path.join(project, '.forge', 'workspace.sqlite'));
   try {
     writer.exec('BEGIN IMMEDIATE');
     await saveText.click();
-    await expect(page.getByText('Text save failed · PROJECT_IO_ERROR')).toBeVisible({ timeout: 7_000 });
+    await expectNoticeDetail(page, 'Save text', 'failed', 'PROJECT_IO_ERROR');
     await expect(field).toHaveValue(newText);
     assert.equal((await page.evaluate(() => window.forge.project.view())).value.revision, 4);
   } finally {
     writer.close();
   }
   await saveText.click();
-  await expect(page.getByText('Text saved', { exact: true })).toBeVisible();
+  await expect(operationNotice(page, 'Save text', 'success')).toBeVisible();
   await expect(details.getByLabel('Text preview')).toContainText('# Привет 𐍈');
   const afterEdit = (await page.evaluate(() => window.forge.project.view())).value;
   assert.equal(afterEdit.revision, 5);

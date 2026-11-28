@@ -1,3 +1,4 @@
+import { chromeCommand, expectNoticeDetail } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
@@ -10,10 +11,9 @@ const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const parent = path.join(root, '.local', 'qualification');
 await mkdir(parent, { recursive: true });
 const run = await mkdtemp(path.join(parent, 'backup-ui-'));
-const source = path.join(run, 'Source');
+const source = path.join(run, 'Backup test project');
 const archive = path.join(run, 'fixture.zip');
 const damaged = path.join(run, 'damaged.zip');
-await mkdir(source);
 
 async function launch(profile) {
   const app = await _electron.launch({
@@ -23,17 +23,11 @@ async function launch(profile) {
   await app.evaluate(({ dialog }, paths) => {
     const { source, archive, run } = paths;
     globalThis.backupPicker = archive;
-    globalThis.archiveResponse = 0;
     dialog.showSaveDialog = async () => ({ canceled: false, filePath: archive });
     dialog.showOpenDialog = async (_owner, request) => ({ canceled: false, filePaths: [
-      request.title.startsWith('Choose a parent') ? run : request.properties.includes('openFile') ? globalThis.backupPicker : source,
+      request.title.startsWith('Choose a parent') ? run : request.properties.includes('openFile') ? globalThis.backupPicker
+        : request.title === 'Choose where to create the project folder' ? run : source,
     ] });
-    dialog.showMessageBox = async (_owner, request) => {
-      if (request.defaultId !== 0 || request.cancelId !== 0 || request.buttons[0] !== 'Cancel') {
-        throw new Error('Archive project must default to cancellation');
-      }
-      return { response: globalThis.archiveResponse };
-    };
   }, { source, archive, run });
   return app;
 }
@@ -48,7 +42,7 @@ let app = await launch('Source profile');
 const quote = 'Keep this explicit quote in the recovery fixture.';
 try {
   const page = await app.firstWindow();
-  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Backup test project');
   await page.getByRole('button', { name: 'Create project' }).click();
   await expect(page.getByRole('heading', { name: 'Backup test project' })).toBeVisible();
@@ -68,32 +62,25 @@ try {
   await app.close();
   app = await launch('Source profile');
   const reopened = await app.firstWindow();
-  await reopened.getByRole('button', { name: 'Projects', exact: true }).click();
+  await chromeCommand(reopened, 'File', 'Projects');
   await reopened.getByRole('button', { name: 'Backup test project' }).click();
   await expect(reopened.getByRole('heading', { name: 'Backup test project' })).toBeVisible();
   original = value(await reopened.evaluate(() => window.forge.project.view()));
   originalHistory = value(await reopened.evaluate(() => window.forge.project.history()));
-  await reopened.getByRole('button', { name: 'Settings', exact: true }).click();
-  await reopened.getByRole('button', { name: 'Export project' }).click();
-  await expect(reopened.getByRole('status').filter({ hasText: 'Exported and verified revision 1' })).toBeVisible();
-  await reopened.getByRole('button', { name: 'Projects', exact: true }).click();
-  const cancel = value(await reopened.evaluate(id => window.forge.project.archive(id), original.space.projectId));
-  assert.equal(cancel, false);
-  await expect(reopened.getByRole('button', { name: 'Backup test project' })).toBeVisible();
-  await app.evaluate(() => { globalThis.archiveResponse = 1; });
-  await reopened.getByRole('button', { name: 'Archive project' }).click();
-  await expect(reopened.getByRole('alert')).toHaveText('Project archived. Use Open project to reopen its folder.');
-  await expect(reopened.getByRole('button', { name: 'Backup test project' })).toHaveCount(0);
-  assert.deepEqual(value(await reopened.evaluate(() => window.forge.project.recent())), []);
+  await chromeCommand(reopened, 'File', 'Settings');
+  await reopened.getByRole('button', { name: 'Export project', exact: true }).click();
+  await expectNoticeDetail(reopened, 'Export project', 'success', 'Exported and verified revision 1');
+  await chromeCommand(reopened, 'File', 'Close Project');
+  await expect(reopened.getByRole('heading', { name: 'No project', exact: true })).toBeVisible();
   assert.equal((await reopened.evaluate(() => window.forge.project.view())).ok, false);
   await app.close();
   app = await launch('Source profile');
-  const archivedPage = await app.firstWindow();
-  await archivedPage.getByRole('button', { name: 'Projects', exact: true }).click();
-  assert.deepEqual(value(await archivedPage.evaluate(() => window.forge.project.recent())), []);
-  await archivedPage.getByRole('button', { name: 'Open project', exact: true }).click();
-  await expect(archivedPage.getByRole('heading', { name: 'Backup test project' })).toBeVisible();
-  assert.deepEqual(value(await archivedPage.evaluate(() => window.forge.project.view())), original);
+  const recentPage = await app.firstWindow();
+  await chromeCommand(recentPage, 'File', 'Projects');
+  await expect(recentPage.getByRole('button', { name: 'Archive project', exact: true })).toHaveCount(0);
+  await recentPage.getByRole('region', { name: 'Recent projects' }).getByRole('button', { name: 'Backup test project' }).click();
+  await expect(recentPage.getByRole('heading', { name: 'Backup test project' })).toBeVisible();
+  assert.deepEqual(value(await recentPage.evaluate(() => window.forge.project.view())), original);
 } finally {
   await app.close();
 }
@@ -107,18 +94,18 @@ let restored;
 let restoredFolder;
 try {
   const page = await app.firstWindow();
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Export project' })).toBeDisabled();
+  await chromeCommand(page, 'File', 'Settings');
+  await expect(page.getByRole('button', { name: 'Export project', exact: true })).toBeDisabled();
   await app.evaluate((_, file) => { globalThis.backupPicker = file; }, damaged);
-  await page.getByRole('button', { name: 'Inspect archive' }).click();
-  await expect(page.getByRole('alert')).toContainText('ZIP');
+  await page.getByRole('button', { name: 'Inspect archive', exact: true }).click();
+  await expectNoticeDetail(page, 'Inspect archive', 'failed', 'ZIP');
   await expect(page.getByRole('button', { name: 'Restore as copy' })).toHaveCount(0);
   await app.evaluate((_, file) => { globalThis.backupPicker = file; }, archive);
-  await page.getByRole('button', { name: 'Inspect archive' }).click();
+  await page.getByRole('button', { name: 'Inspect archive', exact: true }).click();
   await expect(page.getByText('Revision 1 · 1 files · 2 revisions · 0 analyses')).toBeVisible();
   await page.getByRole('button', { name: 'Restore as copy' }).click();
-  await expect(page.getByRole('status').filter({ hasText: 'Open the copy from Projects.' })).toBeVisible();
-  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  await expectNoticeDetail(page, 'Restore project', 'success', 'Open the copy from Projects.');
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByRole('button', { name: 'Backup test project' }).click();
   await expect(page.getByRole('heading', { name: 'Backup test project' })).toBeVisible();
   restored = value(await page.evaluate(() => window.forge.project.view()));
@@ -137,4 +124,4 @@ try {
 } finally {
   await app.close();
 }
-console.log(JSON.stringify({ outcome: 'PASS', run, archive, archiveSha256, restoredFolder, sourceProjectId: original.space.projectId, restoredProjectId: restored.space.projectId, revision: original.revision, originalPreserved: true, restoredInCleanProfile: true, corruptArchiveRejected: true, secretExcluded: true, archiveConfirmationAndReopen: true }, null, 2));
+console.log(JSON.stringify({ outcome: 'PASS', run, archive, archiveSha256, restoredFolder, sourceProjectId: original.space.projectId, restoredProjectId: restored.space.projectId, revision: original.revision, originalPreserved: true, restoredInCleanProfile: true, corruptArchiveRejected: true, secretExcluded: true, closeAndReopen: true }, null, 2));

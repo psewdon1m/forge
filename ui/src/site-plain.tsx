@@ -1,39 +1,48 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { SiteBounds, SiteCommand, SiteData, SiteReference, SiteState } from './project-api';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
+import { ArrowLeft, ArrowRight, Flame, Network, Search, Volume2, VolumeX } from 'lucide-react';
+import type { SiteBounds, SiteCommand, SiteState } from './project-api';
+import { ProjectDialog } from './project-chrome';
 
 type Props = {
   projectId: string;
   nodeId: string;
-  saved: SiteReference | null;
+  savedUrl: string;
   busy: boolean;
   visible: boolean;
-  onDirty: (value: boolean) => void;
-  onSave: (data: SiteData, finished: () => void) => void;
+  onEscape: () => void;
+  onWheelBack: () => void;
+  onSaveUrl: (url: string) => void;
 };
 
 function clippedBounds(host: HTMLElement): SiteBounds | null {
   const stage = host.getBoundingClientRect();
   const container = host.closest('.site-shell')?.getBoundingClientRect();
   if (!container) return null;
-  const x = Math.ceil(Math.max(0, container.left, stage.left + 1));
-  const y = Math.ceil(Math.max(0, container.top, stage.top + 1));
-  const width = Math.floor(Math.min(window.innerWidth, container.right, stage.right - 1)) - x;
-  const height = Math.floor(Math.min(window.innerHeight, container.bottom, stage.bottom - 1)) - y;
+  const x = Math.ceil(Math.max(0, container.left, stage.left));
+  const y = Math.ceil(Math.max(0, container.top, stage.top));
+  const width = Math.floor(Math.min(window.innerWidth, container.right, stage.right)) - x;
+  const height = Math.floor(Math.min(window.innerHeight, container.bottom, stage.bottom)) - y;
   return width > 0 && height > 0 ? { x, y, width, height } : null;
 }
 
-export default function SitePlain({ projectId, nodeId, saved, busy, visible, onDirty, onSave }: Props) {
+export default function SitePlain({ projectId, nodeId, savedUrl, busy, visible, onEscape, onWheelBack, onSaveUrl }: Props) {
   const api = window.forge?.project;
   const [lease] = useState(() => crypto.randomUUID());
   const [connected, setConnected] = useState(false);
   const [state, setState] = useState<SiteState>();
-  const [address, setAddress] = useState(saved?.url ?? '');
+  const [address, setAddress] = useState(savedUrl);
   const [error, setError] = useState('');
-  const [preview, setPreview] = useState<SiteReference>();
-  const [notice, setNotice] = useState('');
+  const [proxyOpen, setProxyOpen] = useState(false);
+  const [proxyLink, setProxyLink] = useState('');
+  const [proxyBusy, setProxyBusy] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
   const stage = useRef<HTMLDivElement>(null);
-  const lastAddress = useRef(saved?.url ?? '');
+  const lastAddress = useRef(savedUrl);
+  const publishedUrl = useRef(savedUrl);
   const lastBounds = useRef('');
+  const backOnEscape = useEffectEvent(onEscape);
+  const backOnWheel = useEffectEvent(onWheelBack);
+  const saveUrl = useEffectEvent(onSaveUrl);
 
   useEffect(() => {
     if (!api) return;
@@ -47,6 +56,17 @@ export default function SitePlain({ projectId, nodeId, saved, busy, visible, onD
         setAddress(next);
       }
       if (!next) lastAddress.current = '';
+      const publicUrl = event.state.publicUrl;
+      if (publicUrl && publicUrl !== publishedUrl.current) {
+        publishedUrl.current = publicUrl;
+        saveUrl(publicUrl);
+      }
+    });
+    const unsubscribeEscape = api.onSiteEscape?.(eventLease => {
+      if (mounted && eventLease === lease) backOnEscape();
+    });
+    const unsubscribeWheel = api.onSiteWheelBack(eventLease => {
+      if (mounted && eventLease === lease) backOnWheel();
     });
     void api.siteAttach({ projectId, nodeId, lease }).then(reply => {
       if (!mounted) return;
@@ -56,6 +76,8 @@ export default function SitePlain({ projectId, nodeId, saved, busy, visible, onD
     return () => {
       mounted = false;
       unsubscribe();
+      unsubscribeEscape?.();
+      unsubscribeWheel();
       void api.siteDetach(lease).catch(() => {});
     };
   }, [api, lease, nodeId, projectId]);
@@ -64,7 +86,8 @@ export default function SitePlain({ projectId, nodeId, saved, busy, visible, onD
     const host = stage.current;
     if (!api || !host || !connected) return;
     const publishBounds = () => {
-      const bounds = visible ? clippedBounds(host) : null;
+      // The embedded browser is a native view above the Forge renderer.
+      const bounds = visible && !confirmClear ? clippedBounds(host) : null;
       const serialized = JSON.stringify(bounds);
       if (serialized === lastBounds.current) return;
       lastBounds.current = serialized;
@@ -82,34 +105,30 @@ export default function SitePlain({ projectId, nodeId, saved, busy, visible, onD
       window.removeEventListener('scroll', publishBounds, true);
       window.removeEventListener('resize', publishBounds);
     };
-  }, [api, lease, connected, visible]);
-
-  useEffect(() => { onDirty(Boolean(preview)); }, [preview, onDirty]);
-  useEffect(() => () => onDirty(false), [onDirty]);
+  }, [api, lease, connected, visible, confirmClear]);
 
   async function run(command: SiteCommand) {
     if (!api || !connected) return;
     setError('');
-    setNotice('');
     try {
       const reply = await api.siteCommand({ lease, ...command });
       if (!reply.ok) setError(reply.error.message);
-      else if (typeof reply.value !== 'boolean') {
-        const page = reply.value;
-        setPreview({ ...page, quote: saved?.url === page.url ? saved.quote : '' });
-      }
+      return reply.ok && reply.value;
     } catch {
       setError('The Site browser could not complete the action.');
     }
   }
 
   const locked = !connected || Boolean(state?.clearing || state?.loginOpen) || busy;
+  const networking = proxyBusy || state?.proxy === 'connecting';
   const download = state?.download;
   const displayStatus = error || state?.status || 'Opening Site…';
   return <div className="site-panel" aria-label="Site controls">
     <div className="site-toolbar">
-      <button disabled={locked || !state?.canBack} onClick={() => { void run({ action: 'back' }); }}>Back</button>
-      <button disabled={locked || !state?.canForward} onClick={() => { void run({ action: 'forward' }); }}>Forward</button>
+      <button aria-label="Previous page" title="Previous page" disabled={locked || !state?.canBack}
+        onClick={() => { void run({ action: 'back' }); }}><ArrowLeft size={15} aria-hidden /></button>
+      <button aria-label="Next page" title="Next page" disabled={locked || !state?.canForward}
+        onClick={() => { void run({ action: 'forward' }); }}><ArrowRight size={15} aria-hidden /></button>
       <button disabled={locked || !state?.hasPage} onClick={() => { void run({ action: 'reload' }); }}>Reload</button>
       <form className="site-location" onSubmit={event => {
         event.preventDefault();
@@ -118,12 +137,34 @@ export default function SitePlain({ projectId, nodeId, saved, busy, visible, onD
         <input type="text" aria-label="HTTPS address" placeholder="https://example.com/" spellCheck={false}
           autoComplete="off" value={address} disabled={locked}
           maxLength={4096} onChange={event => setAddress(event.currentTarget.value)} />
-        <button className="primary" disabled={locked || !address.trim()}>Go</button>
+        <button className="primary" aria-label="Open address" title="Open address" disabled={locked || networking || !address.trim()}>
+          <Search size={16} aria-hidden />
+        </button>
       </form>
-      <button disabled={locked || !state?.address || state.level !== 'ready' || Boolean(preview)}
-        onClick={() => { void run({ action: 'reference' }); }}>Capture current page</button>
-      <button disabled={locked || Boolean(preview)} onClick={() => { void run({ action: 'clear' }); }}>Clear site data</button>
+      <button type="button" aria-label={state?.muted ? 'Unmute Site' : 'Mute Site'} title={state?.muted ? 'Unmute Site' : 'Mute Site'}
+        disabled={locked} onClick={() => { void run({ action: 'mute' }); }}>
+        {state?.muted ? <VolumeX size={17} aria-hidden /> : <Volume2 size={17} aria-hidden />}
+      </button>
+      <button type="button" aria-label="VLESS proxy" title="VLESS proxy" aria-expanded={proxyOpen}
+        data-connected={state?.proxy === 'on' || undefined} disabled={!connected}
+        onClick={() => setProxyOpen(open => !open)}><Network size={17} aria-hidden /></button>
+      <button type="button" aria-label="Clear site data" title="Clear site data" disabled={locked || networking}
+        onClick={() => setConfirmClear(true)}><Flame size={17} aria-hidden /></button>
     </div>
+    {proxyOpen && <form className="site-proxy" aria-label="VLESS connection" onSubmit={event => {
+      event.preventDefault();
+      if (!proxyLink.trim() || locked || networking) return;
+      setProxyBusy(true);
+      void run({ action: 'set-proxy', link: proxyLink.trim() }).then(ok => { if (ok) setProxyLink(''); })
+        .finally(() => setProxyBusy(false));
+    }}>
+      <input type="password" aria-label="VLESS link" placeholder="vless://" autoComplete="off" spellCheck={false}
+        maxLength={8192} value={proxyLink} disabled={locked || networking}
+        onChange={event => setProxyLink(event.currentTarget.value)} />
+      <button disabled={locked || networking || !proxyLink.trim()}>Connect</button>
+      <button type="button" disabled={locked || networking || !state?.proxy || state.proxy === 'off'}
+        onClick={() => { void run({ action: 'disable-proxy' }); }}>Disconnect</button>
+    </form>}
     <p className="site-status" role={error || state?.level === 'error' ? 'alert' : 'status'}>
       {displayStatus}
     </p>
@@ -142,33 +183,17 @@ export default function SitePlain({ projectId, nodeId, saved, busy, visible, onD
       {['saved', 'canceled', 'error'].includes(download.phase) &&
         <button disabled={locked} onClick={() => { void run({ action: 'dismiss-download' }); }}>Dismiss download status</button>}
     </div>}
-    {preview && <section className="site-reference" aria-label="Reference preview">
-      <div className="site-reference-fields">
-        <div><strong>{preview.title}</strong><code>{preview.url}</code></div>
-        <label>Manual quote<textarea value={preview.quote} disabled={busy} rows={2} onChange={event => {
-          const quote = event.currentTarget.value;
-          if (new TextEncoder().encode(quote).length <= 16 * 1024) setPreview({ ...preview, quote });
-          else setError('A quote can contain up to 16 KiB of UTF-8 text.');
-        }} /></label>
-      </div>
-      <div className="file-actions">
-        <button className="primary" disabled={busy} onClick={() => {
-          onSave({ reference: preview }, () => {
-            setPreview(undefined);
-            setError('');
-            setNotice('Site reference saved.');
-          });
-        }}>Save reference</button>
-        <button disabled={busy} onClick={() => { setPreview(undefined); setError(''); }}>Discard reference draft</button>
-      </div>
-    </section>}
-    {notice && <p className="site-status" role="status">{notice}</p>}
     <div className="site-stage" aria-label="Website view" role="region" ref={stage} />
-    {saved && <details className="site-saved-reference">
-      <summary>Saved reference</summary>
-      <strong>{saved.title}</strong>
-      <code>{saved.url}</code>
-      {saved.quote && <blockquote>{saved.quote}</blockquote>}
-    </details>}
+    {confirmClear && <ProjectDialog title="Clear data for this Site?"
+      description="This removes the saved session and local website data for this Site. You’ll need to sign in again."
+      onClose={() => setConfirmClear(false)}>
+      <div className="dialog-actions">
+        <button type="button" autoFocus onClick={() => setConfirmClear(false)}>Cancel</button>
+        <button type="button" className="primary" disabled={locked || networking} onClick={() => {
+          void run({ action: 'clear' });
+          setConfirmClear(false);
+        }}>Clear site data</button>
+      </div>
+    </ProjectDialog>}
   </div>;
 }

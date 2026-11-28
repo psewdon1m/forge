@@ -3,7 +3,7 @@ import { CoreClient } from './core-client.mjs';
 
 const maxQueued = 64;
 const actions = new Set([
-  'create', 'open', 'open-recent', 'close', 'archive', 'apply', 'import-assets', 'directory-change',
+  'create', 'open', 'open-recent', 'close', 'archive-restore', 'apply', 'import-assets', 'directory-change',
   'edit-text-asset', 'replace-asset', 'open-edit-copy', 'import-edit-copy', 'discard-edit-copy',
   'open-asset', 'download-asset', 'run-palette', 'run-metadata', 'run-comparison',
   'backup-export', 'backup-inspect', 'backup-restore', 'logs-export',
@@ -16,13 +16,13 @@ const appActions = new Set([
   'settings-backup-export', 'settings-backup-inspect', 'settings-backup-restore',
 ]);
 const cancelWithNull = new Set([
-  'create', 'open', 'backup-export', 'backup-inspect', 'backup-restore',
+  'create', 'open', 'archive-restore', 'backup-export', 'backup-inspect', 'backup-restore',
   'dataset-read',
   'scheme-read',
   'replace-asset', 'open-edit-copy', 'import-edit-copy', 'logs-export',
   'settings-backup-export', 'settings-backup-inspect', 'settings-backup-restore',
 ]);
-const cancelWithFalse = new Set(['archive', 'directory-change', 'download-asset', 'discard-edit-copy', 'dataset-export', 'scheme-export']);
+const cancelWithFalse = new Set(['directory-change', 'download-asset', 'discard-edit-copy', 'dataset-export', 'scheme-export']);
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 export const logsUnavailable = { ok: false, error: { code: 'LOGS_UNAVAILABLE', message: 'Forge diagnostics are unavailable.' } };

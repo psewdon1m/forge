@@ -1,0 +1,210 @@
+use std::{
+    fs::File as StdFile,
+    io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom},
+    time::Duration,
+};
+
+use cap_std::fs::File;
+use image::DynamicImage;
+use serde::de::IgnoredAny;
+
+use crate::{
+    Error, Result,
+    local_tool::{Scratch, executable, run_raw},
+};
+
+use super::{AssetFormat, MAX_PIXELS, decode_image};
+
+pub(super) fn validate(file: &mut File, format: AssetFormat) -> Result<()> {
+    use AssetFormat::*;
+    let mut header = Vec::new();
+    (&mut *file).take(4096).read_to_end(&mut header)?;
+    let valid = match format {
+        Heic => has_brand(
+            &header,
+            &[
+                b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs", b"mif1",
+                b"msf1",
+            ],
+        ),
+        Psd => return psd_dimensions(&header).map(|_| ()),
+        Mp3 => header.starts_with(b"ID3") || frame_sync(&header, 0xe6, 0xe2),
+        Flac => header.starts_with(b"fLaC") || id3_payload(file, &header)?.starts_with(b"fLaC"),
+        Aac => header.starts_with(b"ADIF") || frame_sync(&header, 0xf6, 0xf0),
+        M4a => header.get(4..8) == Some(b"ftyp") && header.len() >= 16,
+        Odt => {
+            file.rewind()?;
+            return odt(file);
+        }
+        Zip => [b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"]
+            .iter()
+            .any(|magic| header.starts_with(*magic)),
+        SevenZip => header.starts_with(b"7z\xbc\xaf\x27\x1c"),
+        Rar => {
+            header.starts_with(b"Rar!\x1a\x07\x00") || header.starts_with(b"Rar!\x1a\x07\x01\x00")
+        }
+        Json => {
+            file.rewind()?;
+            let mut reader = BufReader::new(file);
+            if reader.fill_buf()?.starts_with(b"\xef\xbb\xbf") {
+                reader.consume(3);
+            }
+            return serde_json::from_reader::<_, IgnoredAny>(reader)
+                .map(|_| ())
+                .map_err(|_| Error::Invalid("Invalid JSON document"));
+        }
+        Exe | Dll => portable_executable(file, &header)?,
+        Ttf => header.starts_with(b"\0\x01\0\0") || header.starts_with(b"true"),
+        Otf => header.starts_with(b"OTTO"),
+        Ttc => header.starts_with(b"ttcf"),
+        Woff => header.starts_with(b"wOFF"),
+        Woff2 => header.starts_with(b"wOF2"),
+        _ => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(Error::Invalid("File data does not match the extension"))
+    }
+}
+
+fn has_brand(header: &[u8], brands: &[&[u8; 4]]) -> bool {
+    let Some(size) = header
+        .get(..4)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(u32::from_be_bytes)
+    else {
+        return false;
+    };
+    header.get(4..8) == Some(b"ftyp")
+        && header.get(8..size as usize).is_some_and(|data| {
+            data.len() >= 8
+                && data.chunks_exact(4).enumerate().any(|(index, brand)| {
+                    index != 1 && brands.iter().any(|candidate| *candidate == brand)
+                })
+        })
+}
+
+fn frame_sync(header: &[u8], mask: u8, bits: u8) -> bool {
+    header
+        .get(..2)
+        .is_some_and(|frame| frame[0] == 0xff && frame[1] & mask == bits)
+}
+
+fn id3_payload(file: &mut File, header: &[u8]) -> Result<[u8; 4]> {
+    let mut magic = [0; 4];
+    if let Some(size) = header.strip_prefix(b"ID3").and_then(|tag| tag.get(3..7))
+        && size.iter().all(|byte| *byte < 128)
+    {
+        let bytes = size
+            .iter()
+            .fold(0u64, |sum, byte| (sum << 7) | u64::from(*byte));
+        let footer = if header[5] & 0x10 != 0 { 10 } else { 0 };
+        file.seek(SeekFrom::Start(10 + bytes + footer))?;
+        let _ = file.read_exact(&mut magic);
+    }
+    Ok(magic)
+}
+
+fn odt(file: &mut File) -> Result<()> {
+    let invalid = || Error::Invalid("Invalid OpenDocument text package");
+    let mut zip = zip::ZipArchive::new(file).map_err(|_| invalid())?;
+    if zip.index_for_name("content.xml").is_none() {
+        return Err(invalid());
+    }
+    let mut mime = Vec::new();
+    zip.by_name("mimetype")
+        .map_err(|_| invalid())?
+        .take(128)
+        .read_to_end(&mut mime)?;
+    if mime == b"application/vnd.oasis.opendocument.text" {
+        Ok(())
+    } else {
+        Err(invalid())
+    }
+}
+
+fn portable_executable(file: &mut File, header: &[u8]) -> Result<bool> {
+    if !header.starts_with(b"MZ") || header.len() < 64 {
+        return Ok(false);
+    }
+    let offset = u64::from(u32::from_le_bytes(
+        header[60..64].try_into().expect("PE offset"),
+    ));
+    if offset < 64 || offset + 24 > file.metadata()?.len() {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::Start(offset))?;
+    let mut signature = [0; 4];
+    file.read_exact(&mut signature)?;
+    Ok(&signature == b"PE\0\0")
+}
+
+pub(super) fn psd_dimensions(header: &[u8]) -> Result<(u32, u32)> {
+    if header.len() < 26 || !header.starts_with(b"8BPS\0\x01") {
+        return Err(Error::Invalid("Invalid Photoshop image header"));
+    }
+    let height = u32::from_be_bytes(header[14..18].try_into().expect("PSD height"));
+    let width = u32::from_be_bytes(header[18..22].try_into().expect("PSD width"));
+    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_PIXELS {
+        return Err(Error::Invalid("Image exceeds the 40 megapixel limit"));
+    }
+    Ok((width, height))
+}
+
+pub(super) fn decode(bytes: &[u8], format: AssetFormat, edge: u32) -> Result<DynamicImage> {
+    let program = executable("FORGE_MEDIA_FFMPEG", "ffmpeg").ok_or(Error::Invalid(
+        "FFmpeg is required to preview HEIC and PSD images",
+    ))?;
+    let input_format = if format == AssetFormat::Psd {
+        "psd_pipe"
+    } else {
+        "mov"
+    };
+    let filter =
+        format!("scale=w='min(iw,{edge})':h='min(ih,{edge})':force_original_aspect_ratio=decrease");
+    let scratch = Scratch::new(format.suffix(), bytes)?;
+    let args = [
+        "-hide_banner",
+        "-v",
+        "error",
+        "-nostdin",
+        "-max_alloc",
+        "134217728",
+        "-filter_threads",
+        "1",
+        "-protocol_whitelist",
+        "fd,pipe",
+        "-f",
+        input_format,
+        "-threads",
+        "2",
+        "-max_pixels",
+        "40000000",
+        "-i",
+        "fd:",
+        "-frames:v",
+        "1",
+        "-vf",
+        &filter,
+        "-threads",
+        "1",
+        "-pix_fmt",
+        "rgba",
+        "-c:v",
+        "png",
+        "-f",
+        "image2pipe",
+        "pipe:1",
+    ];
+    let png = run_raw(
+        &program,
+        &scratch.directory,
+        &args,
+        StdFile::open(&scratch.file)?.into(),
+        (Duration::from_secs(12), 32 * 1024 * 1024),
+        &mut || Ok(()),
+    )?
+    .ok_or(Error::Invalid("The HEIC or PSD image could not be decoded"))?;
+    decode_image(Cursor::new(png), AssetFormat::Png)
+}

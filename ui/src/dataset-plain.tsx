@@ -1,19 +1,21 @@
 import { useEffect, useState } from 'react';
+import { ArrowDownToLine, ArrowUpFromLine, Plus, X } from 'lucide-react';
+import { DatasetGrid } from './dataset-grid';
+import { useDatasetActiveSheet } from './dataset-active-sheet';
+import { ProjectDialog } from './project-chrome';
 import type {
-  DatasetChange, DatasetDelimiter, DatasetFile, DatasetKind, DatasetOptions, DatasetPage,
-  DatasetPreview, DatasetQuery,
+  DatasetAttachmentSource, DatasetCellAddress, DatasetDelimiter, DatasetFile, DatasetKind, DatasetOptions, DatasetPreview,
+  DatasetTextFile, DatasetWorkbook, DatasetWorkbookEdit,
 } from './project-api';
 
-const pageSize = 25;
-const inputLimit = 512 * 1024;
 const kinds: { id: DatasetKind; label: string }[] = [
   { id: 'string', label: 'String' }, { id: 'number', label: 'Number' },
   { id: 'boolean', label: 'Boolean' }, { id: 'date', label: 'Date' },
 ];
-type Save = (change: DatasetChange, done: () => void) => void;
+type Save = (edit: DatasetWorkbookEdit, done?: () => void) => void;
 
 function DatasetImport({ projectId, file, replacing, busy, onSave, onCancel }: {
-  projectId: string; file: DatasetFile; replacing: boolean; busy: boolean; onSave: Save; onCancel: () => void;
+  projectId: string; file: DatasetTextFile; replacing: boolean; busy: boolean; onSave: Save; onCancel: () => void;
 }) {
   const [options, setOptions] = useState<DatasetOptions>({ delimiter: file.delimiter, header: true, types: [] });
   const [result, setResult] = useState<{ options: DatasetOptions; preview?: DatasetPreview; error?: string }>();
@@ -72,169 +74,177 @@ function DatasetImport({ projectId, file, replacing, busy, onSave, onCancel }: {
     </>}
     <div className="file-actions">
       <button className="primary" disabled={busy || !allowed} onClick={() =>
-        onSave({ kind: 'importDataset', text: file.text, options }, onCancel)}>{replacing ? 'Replace table' : 'Import table'}</button>
+        onSave({ kind: 'importText', title: file.name.replace(/\.(csv|tsv)$/i, ''), text: file.text, options }, onCancel)}>{replacing ? 'Replace table' : 'Import table'}</button>
       <button disabled={busy} onClick={onCancel}>Cancel preview</button>
     </div>
   </section>;
 }
 
-export function DatasetPlain({ projectId, nodeId, revision, busy, onSave, onDirty }: {
-  projectId: string; nodeId: string; revision: number; busy: boolean; onSave: Save; onDirty: (dirty: boolean) => void;
+export function DatasetPlain({ projectId, nodeId, workbook, editableSheetCount, sheetSources, busy, onSave, onDirty, onAttach }: {
+  projectId: string; nodeId: string; workbook: DatasetWorkbook; editableSheetCount: number; sheetSources?: Record<number, string>; busy: boolean; onSave: Save; onDirty: (dirty: boolean) => void;
+  onAttach: (cell: DatasetCellAddress, source?: DatasetAttachmentSource) => void;
 }) {
   const api = window.forge?.project;
-  const [source, setSource] = useState<{ id: string; file: DatasetFile }>();
-  const [paste, setPaste] = useState<string>();
-  const [page, setPage] = useState<DatasetPage>();
-  const [query, setQuery] = useState<DatasetQuery>({ offset: 0, limit: pageSize });
-  const [filter, setFilter] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [sheetCountBeforeAdd, setSheetCountBeforeAdd] = useState<number>();
+  const [zoom, setZoom] = useState(1);
+  const [removeSheetIndex, setRemoveSheetIndex] = useState<number>();
+  const [selected, setSelected] = useState({ row: 0, column: 0 });
+  const [title, setTitle] = useState<string>();
+  const [source, setSource] = useState<DatasetFile>();
   const [fileBusy, setFileBusy] = useState(false);
-  const [pageError, setPageError] = useState('');
-  const [notice, setNotice] = useState<{ text: string; error?: true }>();
-  const [draft, setDraft] = useState<{ rowId: string; ordinal: number; column: number; raw: string }>();
+  const [cellDirty, setCellDirty] = useState(false);
+  const [issue, setIssue] = useState<string>();
+  const { index: sheetIndex, sheet, select: selectSheet } = useDatasetActiveSheet(projectId, nodeId, workbook, editableSheetCount);
+  const renameDirty = title !== undefined && title !== workbook.title;
+  const locked = busy || fileBusy || !api;
+  const populated = workbook.sheets.some(sheet => sheet.columns.length);
+  const hasSavedData = workbook.sheets.slice(0, editableSheetCount).some(sheet => sheet.columns.length);
+  const readOnly = sheetIndex >= editableSheetCount;
+  const linkedSheet = (index: number) => index >= editableSheetCount || Boolean(sheetSources?.[index]);
+  const canRemove = (index: number) => !locked && !cellDirty && workbook.sheets.length > 1 && !linkedSheet(index);
 
-  useEffect(() => {
-    onDirty(Boolean(draft || source) || paste !== undefined);
-  }, [draft, onDirty, paste, source]);
-
+  useEffect(() => onDirty(cellDirty || renameDirty), [cellDirty, onDirty, renameDirty]);
   useEffect(() => () => onDirty(false), [onDirty]);
-
   useEffect(() => {
-    if (!api) return;
-    let active = true;
-    setLoading(true);
-    setPageError('');
-    api.datasetPage({ projectId, nodeId, query }).then(reply => {
-      if (!active) return;
-      if (reply.ok) setPage(reply.value);
-      else setPageError(reply.error.message);
-    }).catch(() => { if (active) setPageError('Could not read this Dataset.'); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [api, nodeId, projectId, query, revision]);
+    if (sheetCountBeforeAdd !== undefined && editableSheetCount > sheetCountBeforeAdd) {
+      selectSheet(workbook.sheets[editableSheetCount - 1]?.name);
+      setSelected({ row: 0, column: 0 });
+      setSheetCountBeforeAdd(undefined);
+    }
+  }, [editableSheetCount, sheetCountBeforeAdd, selectSheet, workbook.sheets]);
 
-  function resetPage() {
-    setQuery({ offset: 0, limit: pageSize, filter: query.filter, sort: query.sort });
+  function chooseSheet(index: number) {
+    selectSheet(workbook.sheets[index]?.name);
+    setSelected({ row: 0, column: 0 });
+  }
+
+  function report(text: string) {
+    setIssue(text);
+  }
+
+  function saveTitle() {
+    if (locked) return;
+    const name = title?.trim() || 'Untitled';
+    if (renameDirty && name !== workbook.title) onSave({ kind: 'rename', title: name }, () => setTitle(undefined));
+    else setTitle(undefined);
   }
 
   async function readFile() {
-    if (!api) return;
+    if (!api || locked) return;
     setFileBusy(true);
-    setNotice(undefined);
+    setIssue(undefined);
     try {
       const reply = await api.datasetRead({ projectId });
-      if (!reply.ok) setNotice({ error: true, text: reply.error.message });
-      else if (reply.value) {
-        setSource({ file: reply.value, id: crypto.randomUUID() }); setPaste(undefined);
-      }
-    } catch { setNotice({ error: true, text: 'Could not read the selected table.' }); }
+      if (!reply.ok) report(reply.error.message);
+      else if (reply.value) setSource(reply.value);
+    } catch { report('Could not read the selected table.'); }
     finally { setFileBusy(false); }
   }
 
-  async function exportFile(delimiter: DatasetDelimiter) {
-    if (!api || !page) return;
+  async function exportFile() {
+    if (!api || locked || !sheet) return;
     setFileBusy(true);
-    setNotice(undefined);
+    setIssue(undefined);
     try {
-      const reply = await api.datasetExport({ projectId, nodeId, sourceRevision: page.sourceRevision, delimiter });
-      if (!reply.ok) setNotice({ error: true, text: reply.error.message });
-      else if (reply.value) setNotice({ text: delimiter === 'comma' ? 'CSV saved in safe-text mode.' : 'TSV saved in safe-text mode.' });
-    } catch { setNotice({ error: true, text: 'Could not export the table.' }); }
+      const current = await api.datasetWorkbook({ projectId, nodeId });
+      if (!current.ok) { report(current.error.message); return; }
+      const exportIndex = current.value.workbook.sheets.findIndex(tab => tab.name === sheet.name);
+      if (exportIndex < 0) { report('The selected worksheet changed.'); return; }
+      const reply = await api.exportWorkbook({ projectId, nodeId, sheet: exportIndex,
+        sourceRevision: current.value.sourceRevision, title: current.value.workbook.title });
+      if (!reply.ok) report(reply.error.message);
+    } catch { report('Could not export the table.'); }
     finally { setFileBusy(false); }
   }
 
-  const locked = busy || fileBusy || !api;
-  const tableReady = Boolean(page?.columns.length && !loading && !pageError);
-  const selectDraft = (row: DatasetPage['rows'][number], column: number) => {
-    setDraft({ rowId: row.id, ordinal: row.ordinal, column, raw: row.cells[column].raw });
-  };
-  return <section className="panel dataset-panel" aria-label="Dataset table">
-    <div className="file-actions">
-      <button disabled={locked || Boolean(draft)} onClick={() => { void readFile(); }}>Open CSV or TSV</button>
-      <button disabled={locked || Boolean(draft)} onClick={() => { setPaste(''); setSource(undefined); setNotice(undefined); }}>Paste table</button>
-      <button disabled={locked || !tableReady} onClick={() => { void exportFile('comma'); }}>Export CSV</button>
-      <button disabled={locked || !tableReady} onClick={() => { void exportFile('tab'); }}>Export TSV</button>
-    </div>
-    {notice && <p role={notice.error ? 'alert' : 'status'}>{notice.text}</p>}
-    {paste !== undefined && <form className="dataset-import" onSubmit={event => {
-      event.preventDefault();
-      if (!paste || locked) return;
-      setSource({ file: { name: 'Pasted table', text: paste, delimiter: 'tab' }, id: crypto.randomUUID() });
-      setPaste(undefined);
-    }}>
-      <label>Tabular text<textarea value={paste} onChange={event => {
-        const text = event.currentTarget.value;
-        if (new TextEncoder().encode(text).length > inputLimit) {
-          setNotice({ error: true, text: 'Pasted tables are limited to 512 KiB.' });
-        } else {
-          setPaste(text);
-          setNotice(undefined);
-        }
-      }} /></label>
-      <div className="file-actions">
-        <button disabled={locked || !paste}>Preview pasted table</button>
-        <button type="button" onClick={() => setPaste(undefined)}>Cancel paste</button>
-      </div>
-    </form>}
-    {source && <DatasetImport key={source.id} projectId={projectId} file={source.file}
-      replacing={Boolean(page?.columns.length)} busy={locked}
-      onCancel={() => setSource(undefined)}
-      onSave={(change, done) => onSave(change, () => {
-        setFilter(''); setQuery({ offset: 0, limit: pageSize }); done();
-      })} />}
-    {loading && <p role="status">Loading rows…</p>}
-    {pageError && <p role="alert">{pageError} <button onClick={resetPage}>Reload rows</button></p>}
-    {tableReady && page && <>
-      <form className="file-actions dataset-controls" onSubmit={event => {
-        event.preventDefault(); setQuery({ offset: 0, limit: pageSize, filter, sort: query.sort });
-      }}>
-        <label>Filter rows <input value={filter} maxLength={240} onChange={event => setFilter(event.currentTarget.value)} /></label>
-        <button disabled={locked || Boolean(draft)}>Apply filter</button>
-        {query.filter && <button type="button" onClick={() => {
-          setFilter(''); setQuery({ offset: 0, limit: pageSize, sort: query.sort });
-        }}>Clear filter</button>}
-        {query.sort && <button type="button" onClick={() => setQuery({ offset: 0, limit: pageSize, filter: query.filter })}>Clear sort</button>}
+  function importTable(edit: DatasetWorkbookEdit, done?: () => void) {
+    onSave(edit, () => {
+      selectSheet();
+      setSelected({ row: 0, column: 0 });
+      setSource(undefined);
+      done?.();
+    });
+  }
+
+  function removeSheet(index: number) {
+    if (!canRemove(index)) return;
+    onSave({ kind: 'removeSheet', sheet: index }, () => {
+      setRemoveSheetIndex(undefined);
+      if (index === sheetIndex) chooseSheet(index + 1 < workbook.sheets.length ? index + 1 : index - 1);
+    });
+  }
+
+  return <section className="dataset-plain" aria-label="Dataset table">
+    <div className="dataset-toolbar">
+      <form onSubmit={event => { event.preventDefault(); saveTitle(); }}>
+        <input aria-label="Table name" value={title ?? workbook.title} maxLength={240} readOnly={locked}
+          onChange={event => setTitle(event.currentTarget.value)} onBlur={saveTitle}
+          onKeyDown={event => {
+            if (event.key === 'Escape' && title !== undefined) {
+              event.preventDefault();
+              event.stopPropagation();
+              setTitle(undefined);
+            }
+          }} />
+        {renameDirty && <button type="submit" className="dataset-cell-commit" tabIndex={-1} data-project-save aria-label="Save table name" />}
       </form>
-      <div className="dataset-scroll" tabIndex={0} aria-label="Dataset rows">
-        <table className="dataset-table">
-          <thead><tr><th scope="col">Row</th>{page.columns.map((column, index) => <th scope="col" key={index}
-            aria-sort={query.sort?.column === index ? (query.sort.descending ? 'descending' : 'ascending') : undefined}>
-            <button disabled={locked || Boolean(draft)} aria-label={'Sort column ' + (index + 1) + ' ' + column.name}
-              onClick={() => setQuery({ offset: 0, limit: pageSize, filter: query.filter,
-                sort: { column: index, descending: query.sort?.column === index && !query.sort.descending } })}>
-              {column.name}{query.sort?.column === index ? (query.sort.descending ? ' ↓' : ' ↑') : ''}
-            </button>
-            <small>{kinds.find(kind => kind.id === column.kind)?.label}</small>
-          </th>)}</tr></thead>
-          <tbody>{page.rows.map(row => <tr key={row.id}><th scope="row">{row.ordinal}</th>{row.cells.map((cell, index) =>
-            <td key={index}><button disabled={locked || Boolean(source) || Boolean(draft)}
-              aria-label={'Edit row ' + row.ordinal + ' column ' + (index + 1) + ' ' + page.columns[index].name}
-              onClick={() => selectDraft(row, index)}>{cell.raw || '—'}</button></td>)}</tr>)}</tbody>
-        </table>
+      <button type="button" disabled={locked || cellDirty} onClick={() => { void readFile(); }}>
+        <ArrowDownToLine size={15} aria-hidden /> Import
+      </button>
+      <button type="button" disabled={locked || cellDirty || !populated} onClick={() => { void exportFile(); }}>
+        <ArrowUpFromLine size={15} aria-hidden /> Export
+      </button>
+    </div>
+    {issue && <p className="dataset-status" role="alert">{issue}</p>}
+    {sheet ? <DatasetGrid key={sheet.name} projectId={projectId} nodeId={nodeId} sheetIndex={sheetIndex} sheet={sheet} busy={locked} readOnly={readOnly}
+      zoom={zoom} onZoom={setZoom}
+      selected={selected} onSelect={setSelected} onDirty={setCellDirty} onError={report} onEdit={onSave} onAttach={onAttach}
+      onSheetStep={step => {
+        const next = sheetIndex + step;
+        if (locked || next < 0 || next >= workbook.sheets.length) return;
+        chooseSheet(next);
+        requestAnimationFrame(() => document.querySelector<HTMLElement>('.dataset-grid-scroll')?.focus());
+      }} /> : <div className="dataset-empty">No worksheets</div>}
+    <div className="dataset-sheets" aria-label="Worksheets" role="group">
+      {workbook.sheets.map((tab, index) => <div className="dataset-sheet-tab" key={tab.name} data-active={index === sheetIndex}>
+        <button type="button" aria-pressed={index === sheetIndex}
+          disabled={locked || cellDirty} title={linkedSheet(index) ? 'Linked worksheet' : undefined}
+          onClick={() => chooseSheet(index)}>{tab.name}</button>
+        {!linkedSheet(index) && <button type="button" aria-label={'Close ' + tab.name} title={'Close ' + tab.name}
+          disabled={!canRemove(index)}
+          onClick={() => {
+            const hasData = (tab.header && tab.columns.some(column => column.name !== '')) ||
+              tab.rows.some(row => row.cells.some(value => value !== '')) || Boolean(tab.attachments?.length);
+            if (hasData) setRemoveSheetIndex(index);
+            else removeSheet(index);
+          }}><X size={13} aria-hidden /></button>}
+      </div>)}
+      <button type="button" aria-label="Add worksheet" disabled={locked || cellDirty || editableSheetCount >= 16}
+        onClick={() => onSave({ kind: 'addSheet' }, () => setSheetCountBeforeAdd(editableSheetCount))}>
+        <Plus size={15} aria-hidden />
+      </button>
+    </div>
+    {removeSheetIndex !== undefined && workbook.sheets[removeSheetIndex] && <ProjectDialog title="Remove worksheet"
+      onClose={() => { if (!locked) setRemoveSheetIndex(undefined); }}>
+      <p>Remove {workbook.sheets[removeSheetIndex].name} and its contents from this workbook?</p>
+      <div className="dialog-actions">
+        <button type="button" disabled={locked} onClick={() => setRemoveSheetIndex(undefined)}>Cancel</button>
+        <button type="button" className="primary" disabled={!canRemove(removeSheetIndex)} onClick={() => removeSheet(removeSheetIndex)}>Remove sheet</button>
       </div>
-      <div className="file-actions">
-        <button disabled={locked || !query.offset || Boolean(draft)} onClick={() => setQuery({
-          ...query, sourceRevision: page.sourceRevision, offset: Math.max(0, query.offset - pageSize),
-        })}>Previous rows</button>
-        <span>{page.total ? (query.offset + 1) + '–' + (query.offset + page.rows.length) + ' of ' + page.total : 'No matching rows'}</span>
-        <button disabled={locked || page.nextOffset === null || Boolean(draft)} onClick={() => {
-          if (page.nextOffset !== null) setQuery({ ...query, sourceRevision: page.sourceRevision, offset: page.nextOffset });
-        }}>Next rows</button>
-      </div>
-    </>}
-    {draft && <form className="dataset-import" onSubmit={event => {
-      event.preventDefault();
-      onSave({ kind: 'editDatasetCell', rowId: draft.rowId, column: draft.column, raw: draft.raw }, () => {
-        setDraft(undefined); resetPage();
-      });
-    }}>
-      <label>{'Value for row ' + draft.ordinal + ', column ' + (draft.column + 1)}
-        <textarea autoFocus value={draft.raw} onChange={event => setDraft({ ...draft, raw: event.currentTarget.value })} /></label>
-      <div className="file-actions">
-        <button className="primary" disabled={locked || new TextEncoder().encode(draft.raw).length > 4096}>Save cell</button>
-        <button type="button" disabled={busy} onClick={() => setDraft(undefined)}>Cancel edit</button>
-      </div>
-    </form>}
-    {!loading && !tableReady && !pageError && !source && paste === undefined && <p>Open a file or paste tabular text to add rows.</p>}
+    </ProjectDialog>}
+    {source && <ProjectDialog title="Import table" onClose={() => { if (!busy) setSource(undefined); }}>
+      {'workbook' in source ? <>
+        <p>{source.name}</p>
+        <p>{source.workbook.sheets.map(sheet => sheet.name).join(', ')}</p>
+        <div className="dialog-actions">
+          <button type="button" disabled={busy} onClick={() => setSource(undefined)}>Cancel</button>
+          <button type="button" className="primary" disabled={busy}
+            onClick={() => importTable({ kind: 'replace', workbook: source.workbook })}>
+            {hasSavedData ? 'Replace workbook' : 'Import workbook'}
+          </button>
+        </div>
+      </> : <DatasetImport projectId={projectId} file={source} replacing={hasSavedData} busy={locked}
+        onSave={importTable} onCancel={() => setSource(undefined)} />}
+    </ProjectDialog>}
   </section>;
 }

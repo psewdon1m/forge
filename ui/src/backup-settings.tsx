@@ -1,67 +1,69 @@
 import { useState } from 'react';
 import { Archive, ArrowDownToLine, FolderOpen } from 'lucide-react';
+import type { Notify } from './notifications';
 import type { BackupInfo, Reply, SettingsBackupInfo, SettingsState } from './project-api';
 
 type Selection =
   | { scope: 'project'; token: string; info: BackupInfo }
   | { scope: 'settings'; token: string; info: SettingsBackupInfo };
-type Operation = 'Exporting' | 'Inspecting' | 'Restoring';
 
-export function BackupSettings({ project, disabled, onSettingsRestored }: {
+export function BackupSettings({ project, disabled, onSettingsRestored, notify }: {
   project?: { projectId: string; baseRevision: number };
   disabled: boolean;
   onSettingsRestored: (state: SettingsState) => void;
+  notify: Notify;
 }) {
   const api = window.forge?.project;
   const [selection, setSelection] = useState<Selection>();
-  const [operation, setOperation] = useState<Operation>();
-  const [notice, setNotice] = useState<{ message: string; error?: true }>();
-  const locked = disabled || operation !== undefined || !api;
+  const [running, setRunning] = useState(false);
+  const locked = disabled || running || !api;
 
-  async function run<T>(name: Operation, request: () => Promise<Reply<T | null>>, receive: (value: T, warning?: string) => void) {
-    setOperation(name);
-    setNotice(undefined);
+  async function run<T>(action: string, request: () => Promise<Reply<T | null>>,
+    receive: (value: T, warning?: string) => string | void) {
+    setRunning(true);
+    notify(action, 'running');
     try {
       const reply = await request();
       if (!reply.ok) {
-        setNotice({ message: reply.error.message, error: true });
-        if (name === 'Restoring' && selection?.scope === 'settings') setSelection(undefined);
+        notify(action, 'failed', reply.error.message);
+        if (action === 'Restore settings' && selection?.scope === 'settings') setSelection(undefined);
       } else if (reply.value !== null) {
-        receive(reply.value, reply.warning);
-      }
+        const detail = receive(reply.value, reply.warning);
+        notify(action, reply.warning ? 'warning' : 'success', detail || reply.warning);
+      } else notify(action, 'canceled');
     } catch {
-      setNotice({ message: 'Could not confirm the backup operation.', error: true });
+      notify(action, 'failed', 'Could not confirm the backup operation.');
     } finally {
-      setOperation(undefined);
+      setRunning(false);
     }
   }
 
   const info = selection?.scope === 'project' ? selection.info : undefined;
-  return <section className="panel backup-settings" aria-labelledby="backup-heading" aria-busy={operation !== undefined}>
+  return <section className="panel backup-settings" aria-labelledby="backup-heading" aria-busy={running}>
     <h2 id="backup-heading"><Archive size={17} aria-hidden /> Backup</h2>
     <p>{project ? 'Save a copy of this project and its history.' : 'Open a project to export it. You can inspect and restore an archive here.'}</p>
     <div className="backup-actions">
       <button id="export-project-backup" disabled={locked || !project} onClick={() => {
-        if (api && project) void run('Exporting', () => api.exportBackup(project), value => {
-          setNotice({ message: `Exported and verified revision ${value.revision} of ${value.title}.` });
+        if (api && project) void run('Export project', () => api.exportBackup(project), value => {
+          return `Exported and verified revision ${value.revision} of ${value.title}.`;
         });
       }}><ArrowDownToLine size={15} aria-hidden /> Export project</button>
       <button disabled={locked} onClick={() => {
         setSelection(undefined);
-        if (api) void run('Inspecting', api.inspectBackup, value => setSelection({ scope: 'project', ...value }));
+        if (api) void run('Inspect archive', api.inspectBackup, value => setSelection({ scope: 'project', ...value }));
       }}><FolderOpen size={15} aria-hidden /> Inspect archive</button>
     </div>
     <div className="backup-inspection">
       <h3>Application settings</h3>
       <div className="backup-actions">
         <button disabled={locked} onClick={() => {
-          if (api) void run('Exporting', api.exportSettingsBackup, value => {
-            setNotice({ message: 'Settings archive saved as ' + value.name + '.' });
+          if (api) void run('Export settings', api.exportSettingsBackup, value => {
+            return 'Settings archive saved as ' + value.name + '.';
           });
         }}><ArrowDownToLine size={15} aria-hidden /> Export settings</button>
         <button disabled={locked} onClick={() => {
           setSelection(undefined);
-          if (api) void run('Inspecting', api.inspectSettingsBackup, value => setSelection({ scope: 'settings', ...value }));
+          if (api) void run('Inspect settings archive', api.inspectSettingsBackup, value => setSelection({ scope: 'settings', ...value }));
         }}><FolderOpen size={15} aria-hidden /> Inspect settings archive</button>
       </div>
     </div>
@@ -70,9 +72,9 @@ export function BackupSettings({ project, disabled, onSettingsRestored }: {
       <p>Revision {info.revision} · {info.files} files · {info.revisions} revisions · {info.analyses} analyses</p>
       <ArchiveDetails info={info} />
       <button disabled={locked} onClick={() => {
-        if (api) void run('Restoring', () => api.restoreBackup(selection.token), (value, warning) => {
+        if (api) void run('Restore project', () => api.restoreBackup(selection.token), (value, warning) => {
           setSelection(undefined);
-          setNotice({ message: [`Created ${value.folder} in the selected folder.`, warning || 'Open the copy from Projects.'].join(' ') });
+          return [`Created ${value.folder} in the selected folder.`, warning || 'Open the copy from Projects.'].join(' ');
         });
       }}>Restore as copy</button>
     </div>}
@@ -81,15 +83,13 @@ export function BackupSettings({ project, disabled, onSettingsRestored }: {
       <p>Settings schema {selection.info.schemaVersion} · Snap to grid {selection.info.snapToGrid ? 'on' : 'off'}</p>
       <ArchiveDetails info={selection.info} />
       <button disabled={locked} onClick={() => {
-        if (api) void run('Restoring', () => api.restoreSettingsBackup(selection.token), value => {
+        if (api) void run('Restore settings', () => api.restoreSettingsBackup(selection.token), value => {
           setSelection(undefined);
           onSettingsRestored(value);
-          setNotice({ message: 'Application settings restored.' });
+          return 'Application settings restored.';
         });
       }}>Restore settings</button>
     </div>}
-    {operation && <p role="status">{operation}…</p>}
-    {notice && <p role={notice.error ? 'alert' : 'status'}>{notice.message}</p>}
   </section>;
 }
 

@@ -3,6 +3,7 @@ import type { AssetPreview, AssetRef } from './project-api';
 import { AssetTextEditor } from './asset-text-editor';
 import { DocumentEditActions } from './document-edit-actions';
 import { VideoPlayer, videoFormat } from './video-player';
+import { visualPreview } from './vector-preview';
 
 type Props = {
   projectId: string;
@@ -42,17 +43,19 @@ export function AssetDetails({ projectId, nodeId, asset, description, busy, visi
   }, []);
 
   useEffect(() => {
-    let current = true;
     const api = window.forge?.project;
     if (!api) return;
-    void api.previewAsset({ projectId, nodeId, versionId }).then(result => {
-      if (!current) return;
-      if (result.ok) setPreview(result.value);
-      else setPreviewError(result.error.message);
+    const controller = new AbortController();
+    const { signal } = controller;
+    void api.previewAsset({ projectId, nodeId, versionId }).then(async result => {
+      if (signal.aborted) return;
+      if (!result.ok) { setPreviewError(result.error.message); return; }
+      const src = await visualPreview(result.value, signal, 1024);
+      if (!signal.aborted) setPreview(src ? { kind: 'image', src } : result.value);
     }).catch(() => {
-      if (current) setPreviewError('File preview is unavailable');
+      if (!signal.aborted) setPreviewError('File preview is unavailable');
     });
-    return () => { current = false; };
+    return () => controller.abort();
   }, [projectId, nodeId, versionId]);
 
   async function downloadOriginal() {
@@ -114,7 +117,7 @@ export function AssetDetails({ projectId, nodeId, asset, description, busy, visi
       <pre className="file-text-preview" aria-label="Text preview" tabIndex={0}>{preview.text}</pre>
       {preview.truncated && <p>Showing the first 64 KiB of text</p>}
     </>}
-    {preview?.kind === 'document' && <p>File integrity verified</p>}
+    {preview?.kind === 'document' && <p>{asset.format === 'eps' ? 'EPS preview needs Ghostscript or embedded TIFF artwork.' : 'File integrity verified'}</p>}
     {showVideo && visible && videoFormat(asset.format) && <VideoPlayer projectId={projectId} nodeId={nodeId} versionId={versionId}
       format={asset.format} name={asset.name} onClose={() => setShowVideo(false)} />}
     {fullImage && <section className="full-image" aria-label="Full-size image">
@@ -131,7 +134,7 @@ export function AssetDetails({ projectId, nodeId, asset, description, busy, visi
     </section>}
     <div className="file-actions">
       {videoFormat(asset.format) && !showVideo && <button disabled={busy || !!previewError} onClick={() => setShowVideo(true)}>Open video</button>}
-      {!fullImage && <button ref={openButton} disabled={busy || opening || download.busy || editing}
+      {!fullImage && asset.format !== 'exe' && asset.format !== 'dll' && <button ref={openButton} disabled={busy || opening || download.busy || editing}
         onClick={() => { void openOriginal(); }}>{opening ? 'Opening…' : 'Open file'}</button>}
       <button disabled={busy || opening || download.busy} onClick={() => { void downloadOriginal(); }}>Download original</button>
       <button disabled={busy || opening || download.busy || editing} onClick={() => onReplace(nodeId, versionId)}>Replace file</button>

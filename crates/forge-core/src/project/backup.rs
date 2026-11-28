@@ -7,6 +7,8 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, result::ZipResult, write::Si
 
 use super::*;
 
+mod archive;
+mod draft;
 mod files;
 mod records;
 mod settings;
@@ -155,6 +157,7 @@ struct ProjectSnapshot<'a> {
     read: rusqlite::Transaction<'a>,
     data: ProjectData,
     assets: Vec<AssetRef>,
+    locations: crate::assets::AssetLocations,
     tree: files::Inventory,
     raw: u64,
 }
@@ -184,7 +187,16 @@ impl<'a> ProjectSnapshot<'a> {
         };
         records::health(&read, project.project_id, &project)?;
         let assets = records::assets(&read)?;
-        let tree = files::inventory(&project_ref.root, &assets)?;
+        let locations = crate::assets::AssetLocations::load(&read)?;
+        let tree = files::inventory(&project_ref.root, &assets, &locations)?;
+        if tree.files.len()
+            + tree.directories.len()
+            + FIXED_MEMBERS
+            + usize::from(!locations.is_empty())
+            > MAX_MEMBERS
+        {
+            return Err(archive_limit("Project tree exceeds the backup entry limit"));
+        }
         let raw = tree.files.iter().try_fold(0u64, |sum, file| {
             sum.checked_add(file.bytes)
                 .filter(|sum| *sum <= byte_limit)
@@ -195,22 +207,30 @@ impl<'a> ProjectSnapshot<'a> {
             read,
             data: project,
             assets,
+            locations,
             tree,
             raw,
         })
     }
 
     fn write<W: Write + Seek>(&self, builder: &mut Builder<'_, W>, prefix: &str) -> Result<()> {
-        let expected = self
-            .assets
-            .iter()
-            .map(|asset| (format!("assets/{}", files::blob_name(asset)), asset))
-            .collect::<BTreeMap<_, _>>();
+        let mut expected = BTreeMap::new();
+        for asset in &self.assets {
+            let path = self.locations.path(asset);
+            if expected.insert(path, asset).is_some_and(|same: &AssetRef| {
+                same.bytes != asset.bytes || same.sha256 != asset.sha256
+            }) {
+                return Err(Error::AssetIntegrity);
+            }
+        }
         builder.write(&format!("{prefix}{PROJECT}"), |writer| {
             serde_json::to_writer(writer, &self.data)?;
             Ok(None)
         })?;
-        for table in records::TABLES {
+        for table in records::TABLES
+            .iter()
+            .chain(std::iter::once(&records::LOCATIONS).filter(|_| !self.locations.is_empty()))
+        {
             builder.write(&format!("{prefix}{}", table.name), |writer| {
                 records::dump(&self.read, table, writer).map(Some)
             })?;
@@ -229,17 +249,20 @@ impl<'a> ProjectSnapshot<'a> {
                 Ok(None)
             })?;
             if expected
-                .get(&file.path)
-                .is_some_and(|asset| asset.sha256 != member.sha256)
+                .remove(&file.path)
+                .is_some_and(|asset| asset.sha256 != member.sha256 || asset.bytes != member.bytes)
             {
                 return Err(Error::AssetIntegrity);
             }
+        }
+        if !expected.is_empty() {
+            return Err(Error::AssetIntegrity);
         }
         Ok(())
     }
 
     fn verify_tree(&self) -> Result<()> {
-        if files::inventory(&self.project.root, &self.assets)? != self.tree {
+        if files::inventory(&self.project.root, &self.assets, &self.locations)? != self.tree {
             return Err(workspace_changed());
         }
         Ok(())
@@ -380,8 +403,13 @@ fn materialize_project<R: Read + Seek>(
     db.execute_batch(include_str!("../schema-assets-v1.sql"))?;
     db.execute_batch(include_str!("../schema-analyses-v1.sql"))?;
     let transaction = db.transaction()?;
-    for table in records::TABLES {
-        let expected = &payload.members[table.name];
+    for table in records::TABLES
+        .iter()
+        .chain(std::iter::once(&records::LOCATIONS))
+    {
+        let Some(expected) = payload.members.get(table.name) else {
+            continue;
+        };
         let input = zip_result(zip.by_name(&format!("{prefix}{}", table.name)))?;
         let mut measured = MeasureRead::new(input, expected.bytes);
         let count = records::lines(&mut measured, |line| {
@@ -405,7 +433,8 @@ fn materialize_project<R: Read + Seek>(
         params![payload.project.revision, encode(&payload.project.viewport)?],
     )?;
     let assets = records::assets(&transaction)?;
-    verify_registered_members(&assets, &payload.members)?;
+    let locations = crate::assets::AssetLocations::load(&transaction)?;
+    verify_registered_members(&assets, &locations, &payload.members)?;
     transaction.commit()?;
     db.close().map_err(|(_, error)| error)?;
 
@@ -451,8 +480,18 @@ fn materialize_project<R: Read + Seek>(
     let space = records::health(&db, project_id, &payload.project)?;
     let revision = payload.project.revision;
     let navigation = navigation_for(&db, revision)?;
+    let data = resolved_space(&space);
+    let dataset_sheet_sources = super::dataset_sources::file_sheet_sources(&db, &data, None)?;
+    let resolved_links = match data {
+        Cow::Owned(data) => Some(data.links),
+        Cow::Borrowed(_) => None,
+    };
     db.close().map_err(|(_, error)| error)?;
     Ok(ProjectView {
+        editor_outputs: BTreeMap::new(),
+        pipeline_inputs: BTreeMap::new(),
+        dataset_sheet_sources,
+        resolved_links,
         space,
         revision,
         viewport: payload.project.viewport,
@@ -463,17 +502,20 @@ fn materialize_project<R: Read + Seek>(
 
 fn verify_registered_members(
     assets: &[AssetRef],
+    locations: &crate::assets::AssetLocations,
     members: &BTreeMap<String, Member>,
 ) -> Result<()> {
     let registered_count = members
         .keys()
         .filter(|name| name.starts_with("files/assets/"))
         .count();
-    if registered_count != assets.len() {
-        return Err(invalid_archive("Registered files and asset members differ"));
-    }
+    let mut registered = HashSet::new();
     for asset in assets {
-        let name = format!("files/assets/{}", files::blob_name(asset));
+        let path = locations.path(asset);
+        if path.starts_with("assets/") {
+            registered.insert(path.clone());
+        }
+        let name = format!("files/{path}");
         if !members
             .get(&name)
             .is_some_and(|member| member.bytes == asset.bytes && member.sha256 == asset.sha256)
@@ -482,6 +524,9 @@ fn verify_registered_members(
                 "An asset member differs from its registered version",
             ));
         }
+    }
+    if registered_count != registered.len() {
+        return Err(invalid_archive("Registered files and asset members differ"));
     }
     Ok(())
 }
@@ -700,7 +745,7 @@ fn inspect_project<R: Read + Seek>(
                 folders.push(folder);
                 Ok(())
             })?)
-        } else if let Some(table) = records::TABLES.iter().find(|table| table.name == name) {
+        } else if let Some(table) = records::table(name) {
             Some(records::lines(&mut checked, |line| {
                 records::validate_record(table, line, source_project_id, None)?;
                 Ok(())
@@ -764,7 +809,7 @@ fn validate_paths(folders: &[String], members: &BTreeMap<String, Member>) -> Res
 
 fn allowed_name(name: &str) -> bool {
     matches!(name, MANIFEST | PROJECT | FOLDERS)
-        || records::TABLES.iter().any(|table| table.name == name)
+        || records::table(name).is_some()
         || name.strip_prefix("files/").is_some_and(|path| {
             if let Some(blob) = path.strip_prefix("assets/") {
                 files::valid_relative(blob)
@@ -779,6 +824,7 @@ fn allowed_name(name: &str) -> bool {
                                     "png"
                                         | "jpeg"
                                         | "webp"
+                                        | "gif"
                                         | "txt"
                                         | "md"
                                         | "pdf"
@@ -786,6 +832,7 @@ fn allowed_name(name: &str) -> bool {
                                         | "wav"
                                         | "webm"
                                         | "mp4"
+                                        | "mov"
                                 )
                         })
             } else {

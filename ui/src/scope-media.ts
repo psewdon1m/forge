@@ -1,0 +1,133 @@
+import type { AssetRef, AssetSelection } from './project-api';
+
+export type ScopeSource = AssetSelection & { asset: AssetRef };
+export type ScopeBufferSource = { key: string; family: string; name: string; read: () => Promise<ScopeFrame> };
+type ScopePixelsReply = ReturnType<NonNullable<Window['forge']>['project']['scopePixels']>;
+
+export async function loadScopePixels(request: ScopePixelsReply): Promise<ScopeFrame> {
+  const reply = await request;
+  if (!reply.ok) throw new Error(reply.error.message);
+  const { src } = reply.value;
+  try {
+    const response = await fetch(src);
+    if (!response.ok) throw new Error('The source pixels are unavailable.');
+    const buffer = await response.arrayBuffer();
+    if (buffer.byteLength < 8) throw new Error('The source pixels are incomplete.');
+    const header = new DataView(buffer, 0, 8);
+    const width = header.getUint32(0, true);
+    const height = header.getUint32(4, true);
+    if (!width || !height || buffer.byteLength !== 8 + width * height * 4) {
+      throw new Error('The source pixel dimensions are invalid.');
+    }
+    return { pixels: new ImageData(new Uint8ClampedArray(buffer, 8), width, height) };
+  } finally {
+    void window.forge?.project.releaseImage(src).catch(() => {});
+  }
+}
+export type ScopeFrame = {
+  pixels: ImageData;
+  time?: number;
+};
+
+type ScopeMedia = { frame?: ScopeFrame; error?: string };
+type Entry = {
+  value?: ScopeMedia;
+  pending?: Promise<void>;
+  playerFrame?: boolean;
+  listeners: Set<() => void>;
+};
+
+const entries = new Map<string, Entry>();
+let videoSources = new Set<string>();
+
+export function scopeMediaKey({ projectId, versionId }: AssetSelection) {
+  return projectId + ':' + versionId;
+}
+
+export function updateScopeVideoSources(sources: Iterable<ScopeSource>) {
+  videoSources = new Set(Array.from(sources)
+    .filter(source => ['mp4', 'mov', 'webm', 'mkv'].includes(source.asset.format))
+    .map(scopeMediaKey));
+  for (const [key, entry] of entries) removeUnused(key, entry);
+}
+
+function removeUnused(key: string, entry: Entry) {
+  if (!entry.listeners.size && !entry.pending && !videoSources.has(key)) entries.delete(key);
+}
+
+export function tracksScopeVideo(key: string) {
+  return videoSources.has(key);
+}
+
+export function getScopeMedia(key: string) {
+  return entries.get(key)?.value;
+}
+
+function mediaEntry(key: string) {
+  const existing = entries.get(key);
+  if (existing) return existing;
+  const entry: Entry = { listeners: new Set() };
+  entries.set(key, entry);
+  return entry;
+}
+
+export function subscribeScopeMedia(key: string, listener: () => void) {
+  const entry = mediaEntry(key);
+  entry.listeners.add(listener);
+  return () => {
+    entry.listeners.delete(listener);
+    removeUnused(key, entry);
+  };
+}
+
+function publish(entry: Entry, value: ScopeMedia) {
+  entry.value = value;
+  for (const listener of entry.listeners) listener();
+}
+
+export function readScopeMedia(key: string, decode: () => Promise<ScopeFrame>) {
+  const entry = mediaEntry(key);
+  if (entry.value?.frame || entry.pending) return;
+  entry.pending = decode().then(frame => {
+    if (!entry.value?.frame) publish(entry, { frame });
+  }, error => {
+    if (!entry.value?.frame) publish(entry, {
+      error: error instanceof Error ? error.message : 'The source could not be read.',
+    });
+  }).finally(() => {
+    entry.pending = undefined;
+    removeUnused(key, entry);
+  });
+}
+
+export function videoFrameTime(time: number) {
+  const milliseconds = Math.round(time * 1000);
+  const minutes = Math.floor(milliseconds / 60_000);
+  const seconds = (Math.floor(milliseconds / 1000) % 60).toString().padStart(2, '0');
+  return minutes + ':' + seconds + '.' + (milliseconds % 1000).toString().padStart(3, '0');
+}
+
+export function sampleScopeFrame(canvas: HTMLCanvasElement, source: CanvasImageSource, width: number, height: number) {
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context) throw new Error('The source could not be sampled.');
+  context.clearRect(0, 0, width, height);
+  context.imageSmoothingEnabled = false;
+  context.drawImage(source, 0, 0);
+  return context.getImageData(0, 0, width, height, { colorSpace: 'srgb' });
+}
+
+export function publishScopeVideoFrame(key: string, canvas: HTMLCanvasElement, video: HTMLVideoElement, time: number) {
+  if (!tracksScopeVideo(key) || video.seeking || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA ||
+    !video.videoWidth || !video.videoHeight || !Number.isFinite(time)) return;
+  const entry = mediaEntry(key);
+  if (entry.playerFrame && entry.value?.frame?.time === time) return;
+  try {
+    const pixels = sampleScopeFrame(canvas, video, video.videoWidth, video.videoHeight);
+    entry.playerFrame = true;
+    publish(entry, { frame: { pixels, time } });
+  } catch {
+    if (!entry.value?.frame) publish(entry, { error: 'The displayed video frame could not be sampled.' });
+  }
+}

@@ -131,6 +131,8 @@ pub(crate) struct Version {
 pub(crate) enum Material {
     Text {
         text: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        includes_site_quote: bool,
     },
     Site {
         reference: site::Reference,
@@ -200,7 +202,10 @@ pub type PdfExtractor = fn(&[u8]) -> Result<String>;
 impl Material {
     pub fn upstream_revision(&self) -> Result<String> {
         match self {
-            Self::Text { text } => text_revision(text),
+            Self::Text {
+                text,
+                includes_site_quote,
+            } => text_revision(text, *includes_site_quote),
             Self::Site { reference } => site_revision(reference),
             Self::File { asset, .. } | Self::Pdf { asset, .. } | Self::Audio { asset, .. } => {
                 file_revision(asset)
@@ -210,7 +215,7 @@ impl Material {
 
     pub fn text(&self) -> Option<Cow<'_, str>> {
         match self {
-            Self::Text { text } | Self::Pdf { text, .. } => Some(Cow::Borrowed(text)),
+            Self::Text { text, .. } | Self::Pdf { text, .. } => Some(Cow::Borrowed(text)),
             Self::Site { reference } => Some(Cow::Borrowed(&reference.quote)),
             Self::File { text, .. } => text.as_deref().map(Cow::Borrowed),
             Self::Audio { segments, .. } if !segments.is_empty() => Some(Cow::Owned(
@@ -352,8 +357,13 @@ pub(crate) fn fingerprint(value: &impl Serialize) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
 }
 
-pub(crate) fn text_revision(text: &str) -> Result<String> {
-    fingerprint(&("text", text))
+pub(crate) fn text_revision(text: &str, includes_site_quote: bool) -> Result<String> {
+    let kind = if includes_site_quote {
+        "text-with-site-quote"
+    } else {
+        "text"
+    };
+    fingerprint(&(kind, text))
 }
 
 pub(crate) fn site_revision(reference: &site::Reference) -> Result<String> {
@@ -568,7 +578,17 @@ impl Document {
                     ));
                 }
                 let expected_upstream = match source.origin {
-                    Origin::Manual if matches!(version.material, Material::Text { .. }) => None,
+                    Origin::Manual
+                        if matches!(
+                            version.material,
+                            Material::Text {
+                                includes_site_quote: false,
+                                ..
+                            }
+                        ) =>
+                    {
+                        None
+                    }
                     Origin::Linked { asset_id, .. }
                         if asset_id.is_none()
                             || version.material.asset().map(|asset| asset.asset_id) == asset_id =>

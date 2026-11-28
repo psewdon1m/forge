@@ -14,9 +14,10 @@ use forge_core::diagnostics::{Cursor, Diagnostics, Observation, UpdateArchiveCon
 use forge_core::git;
 use forge_core::settings::{Preferences, ProfileSettings};
 use forge_core::{
-    AnalysisPhase, ComparisonRequest, ComparisonSide, DirectoryChange, EditRequest,
-    EditTextAssetRequest, EditorExportRequest, EditorPreviewRequest, Error, ImportProgress,
-    ImportRequest, MetadataRequest, PaletteRequest, Project, ReplaceAssetRequest, Result, Viewport,
+    AnalysisPhase, ClipboardAttachment, ComparisonMediaSelection, ComparisonRequest,
+    ComparisonSide, DirectoryChange, DirectorySelection, EditRequest, EditTextAssetRequest,
+    EditorExportRequest, EditorPreviewRequest, Error, ImportProgress, ImportRequest,
+    MetadataRequest, PaletteRequest, Project, ReplaceAssetRequest, Result, Viewport,
     create_settings_backup, inspect_settings_backup, read_settings_backup,
 };
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,8 @@ use uuid::Uuid;
 #[cfg(windows)]
 mod open_with;
 mod pdf_worker;
+#[cfg(windows)]
+mod project_usage;
 
 const MAX_LINE: usize = 2 * 1024 * 1024;
 const RUNNING: u8 = 0;
@@ -68,6 +71,9 @@ struct Incoming {
     deny_unknown_fields
 )]
 enum Command {
+    SetHardwareAcceleration {
+        enabled: bool,
+    },
     SettingsOpen {
         profile: PathBuf,
     },
@@ -105,16 +111,37 @@ enum Command {
         directory: PathBuf,
         title: String,
     },
+    CreateIn {
+        parent: PathBuf,
+        title: String,
+    },
     Open {
         directory: PathBuf,
         expected_project_id: Option<Uuid>,
     },
+    DeleteProject {
+        directory: PathBuf,
+        expected_project_id: Uuid,
+    },
     Close,
     View,
+    PublishDraft {
+        parent: PathBuf,
+        title: String,
+        base_revision: i64,
+    },
     VerifyProjectIntegrity,
+    CompactAssets,
     CreateBackup {
         destination: PathBuf,
         base_revision: i64,
+    },
+    ArchiveProject {
+        base_revision: i64,
+    },
+    RestoreArchive {
+        path: PathBuf,
+        destination: PathBuf,
     },
     InspectBackup {
         path: PathBuf,
@@ -127,6 +154,21 @@ enum Command {
     DirectoryList {
         node_id: Uuid,
         folder: Vec<String>,
+        #[serde(default)]
+        metadata_only: bool,
+    },
+    DirectorySelectionVersion {
+        node_id: Uuid,
+        entry: DirectorySelection,
+    },
+    DirectoryPreview {
+        node_id: Uuid,
+        entry: DirectorySelection,
+    },
+    ExportDirectoryVideo {
+        node_id: Uuid,
+        entry: DirectorySelection,
+        destination: PathBuf,
     },
     DirectoryChange {
         node_id: Uuid,
@@ -156,22 +198,62 @@ enum Command {
     Apply {
         request: EditRequest,
     },
+    ClipboardAssets {
+        ids: Vec<Uuid>,
+    },
+    WorkflowZip {
+        paths: Vec<(String, PathBuf)>,
+        destination: PathBuf,
+        level: u8,
+    },
+    ExportLinkedWorkflowFile {
+        target_id: Uuid,
+        link_id: Uuid,
+        source_revision: String,
+        version_id: Uuid,
+        destination: PathBuf,
+    },
+    PublishWorkflow {
+        id: Uuid,
+        operation_id: Uuid,
+        base_revision: i64,
+        paths: Vec<PathBuf>,
+        archive_name: Option<String>,
+    },
+    ExportClipboardAsset {
+        version_id: Uuid,
+        destination: PathBuf,
+    },
+    PasteClipboard {
+        request: EditRequest,
+        attachments: Vec<ClipboardAttachment>,
+    },
     ImportAssets {
         request: ImportRequest,
         gallery_id: Option<Uuid>,
+        dataset_cell: Option<forge_core::dataset::CellAddress>,
     },
     GalleryPage {
         node_id: Uuid,
         source_revision: Option<String>,
         offset: usize,
         limit: usize,
+        #[serde(default)]
+        include_image_dimensions: bool,
     },
     GalleryPreview {
         node_id: Uuid,
         source_revision: String,
         version_id: Uuid,
+        thumbnail_edge: Option<u32>,
     },
     ExportGalleryVideo {
+        node_id: Uuid,
+        source_revision: String,
+        version_id: Uuid,
+        destination: PathBuf,
+    },
+    ExportGalleryImage {
         node_id: Uuid,
         source_revision: String,
         version_id: Uuid,
@@ -183,6 +265,20 @@ enum Command {
         source_revision: Option<String>,
         offset: usize,
         limit: usize,
+    },
+    ConverterInputFormats {
+        target_id: Uuid,
+    },
+    DocumentaryFiles {
+        target_id: Uuid,
+        source_revision: Option<String>,
+        offset: usize,
+        limit: usize,
+    },
+    DocumentaryPreview {
+        target_id: Uuid,
+        source_revision: String,
+        version_id: Uuid,
     },
     LinkedText {
         target_id: Uuid,
@@ -228,6 +324,29 @@ enum Command {
     DatasetPage {
         node_id: Uuid,
         query: forge_core::dataset::Query,
+    },
+    DatasetWorkbook {
+        node_id: Uuid,
+    },
+    LinkedDataset {
+        target_id: Uuid,
+        link_id: Uuid,
+        source_revision: Option<String>,
+    },
+    ExportWorkbook {
+        node_id: Uuid,
+        source_revision: String,
+        sheet: usize,
+        destination: PathBuf,
+    },
+    DatasetAttachmentPreview {
+        cell: forge_core::dataset::CellAddress,
+        version_id: Uuid,
+    },
+    ExportDatasetAttachment {
+        cell: forge_core::dataset::CellAddress,
+        version_id: Uuid,
+        destination: PathBuf,
     },
     DatasetExport {
         node_id: Uuid,
@@ -279,6 +398,13 @@ enum Command {
         offset: usize,
         limit: usize,
     },
+    MetadataPreview {
+        target_id: Uuid,
+        result_id: Uuid,
+        version_id: Uuid,
+        #[serde(default)]
+        embedded: bool,
+    },
     MetadataLocation {
         target_id: Uuid,
         result_id: Uuid,
@@ -291,6 +417,17 @@ enum Command {
         offset: usize,
         limit: usize,
     },
+    ComparisonMedia {
+        target_id: Uuid,
+        link_id: Uuid,
+    },
+    ComparisonThumbnail {
+        selection: ComparisonMediaSelection,
+    },
+    ExportComparisonMedia {
+        selection: ComparisonMediaSelection,
+        destination: PathBuf,
+    },
     RunComparison {
         request: ComparisonRequest,
     },
@@ -299,6 +436,49 @@ enum Command {
     },
     EditorExport {
         request: EditorExportRequest,
+    },
+    ExportEditorCanvasImage {
+        target_id: Uuid,
+        view_id: Uuid,
+        destination: PathBuf,
+    },
+    ExportPipelineScopePixels {
+        target_id: Uuid,
+        scope_id: Uuid,
+        destination: PathBuf,
+    },
+    ExportPipelineDraft {
+        directory: PathBuf,
+        project_id: Uuid,
+        target_id: Uuid,
+        view_id: Uuid,
+        draft: forge_core::scheme::Document,
+        destination: PathBuf,
+        hardware_acceleration: bool,
+    },
+    RunPipelineBatch {
+        id: Uuid,
+        operation_id: Uuid,
+        base_revision: i64,
+    },
+    PipelineSourceInfo {
+        node_id: Uuid,
+        version_id: Uuid,
+    },
+    EditorImageDimensions {
+        node_id: Uuid,
+        version_id: Uuid,
+    },
+    EditorFonts,
+    EditorCorrectorScopes {
+        target_id: Uuid,
+        corrector_id: Uuid,
+    },
+    EditorCurvesInput {
+        target_id: Uuid,
+        curves_id: Uuid,
+        color_space: forge_core::editor::CurveColorSpace,
+        at: Option<[f32; 2]>,
     },
     ComparisonStatus {
         target_id: Uuid,
@@ -339,6 +519,11 @@ enum Command {
         node_id: Uuid,
         version_id: Uuid,
     },
+    ExportScopePixels {
+        node_id: Uuid,
+        version_id: Uuid,
+        destination: PathBuf,
+    },
     ExportAsset {
         node_id: Uuid,
         version_id: Uuid,
@@ -346,6 +531,11 @@ enum Command {
     },
     SaveViewport {
         viewport: Viewport,
+        #[serde(default)]
+        node_id: Option<Uuid>,
+    },
+    PlainViewport {
+        node_id: Uuid,
     },
     History {
         before: Option<i64>,
@@ -372,12 +562,17 @@ struct CommandError {
     current_revision: Option<i64>,
 }
 
+enum CommandProgress {
+    Import(ImportProgress),
+    Workflow { bytes: u64, total: u64 },
+}
+
 fn execute(
     state: &mut Option<Project>,
     diagnostics: &mut Option<Diagnostics>,
     settings: &mut Option<ProfileSettings>,
     command: Command,
-    observe_import: impl FnMut(ImportProgress) -> Result<()>,
+    mut observe: impl FnMut(CommandProgress) -> Result<()>,
     mut observe_analysis: impl FnMut(AnalysisPhase) -> Result<()>,
 ) -> Result<Value> {
     match command {
@@ -445,8 +640,38 @@ fn execute(
             diagnostics_store(diagnostics)?.export(&destination, update.as_ref())?;
             Ok(Value::Null)
         }
+        Command::SetHardwareAcceleration { enabled } => {
+            forge_core::editor::set_hardware_acceleration(enabled);
+            Ok(Value::Null)
+        }
+        Command::ExportPipelineDraft {
+            directory,
+            project_id,
+            target_id,
+            view_id,
+            draft,
+            destination,
+            hardware_acceleration,
+        } => {
+            forge_core::editor::set_hardware_acceleration(hardware_acceleration);
+            Project::export_editor_canvas_preview(
+                &directory,
+                project_id,
+                target_id,
+                view_id,
+                &draft,
+                &destination,
+            )?;
+            Ok(Value::Null)
+        }
         Command::Create { directory, title } => {
             let project = Project::create(&directory, title)?;
+            let view = serde_json::to_value(project.view()?)?;
+            *state = Some(project);
+            Ok(view)
+        }
+        Command::CreateIn { parent, title } => {
+            let project = Project::create_in(&parent, title)?;
             let view = serde_json::to_value(project.view()?)?;
             *state = Some(project);
             Ok(view)
@@ -460,9 +685,33 @@ fn execute(
             *state = Some(project);
             Ok(view)
         }
+        Command::DeleteProject {
+            directory,
+            expected_project_id,
+        } => Ok(serde_json::to_value(Project::delete_from_disk(
+            &directory,
+            expected_project_id,
+        )?)?),
+        Command::PublishDraft {
+            parent,
+            title,
+            base_revision,
+        } => {
+            let draft = state.as_ref().ok_or(Error::Invalid("No project is open"))?;
+            let project = draft.publish_draft(&parent, title, base_revision)?;
+            let view = serde_json::to_value(project.view()?)?;
+            *state = Some(project);
+            Ok(view)
+        }
         Command::Close => {
             *state = None;
             Ok(Value::Null)
+        }
+        Command::RestoreArchive { path, destination } => {
+            let project = Project::restore_archive(&path, &destination)?;
+            let view = serde_json::to_value(project.view()?)?;
+            *state = Some(project);
+            Ok(view)
         }
         Command::InspectBackup { path } => {
             Ok(serde_json::to_value(Project::inspect_backup(&path)?)?)
@@ -484,15 +733,42 @@ fn execute(
                     project.verify_integrity()?;
                     Ok(Value::Null)
                 }
+                Command::CompactAssets => Ok(serde_json::to_value(project.compact_assets()?)?),
                 Command::CreateBackup {
                     destination,
                     base_revision,
                 } => Ok(serde_json::to_value(
                     project.create_backup(&destination, base_revision)?,
                 )?),
-                Command::DirectoryList { node_id, folder } => Ok(serde_json::to_value(
-                    project.directory_listing(node_id, &folder)?,
+                Command::ArchiveProject { base_revision } => {
+                    Ok(Value::String(project.archive_project(base_revision)?))
+                }
+                Command::DirectoryList {
+                    node_id,
+                    folder,
+                    metadata_only,
+                } => {
+                    let listing = if metadata_only {
+                        project.browse_directory(node_id, &folder)?
+                    } else {
+                        project.directory_listing(node_id, &folder)?
+                    };
+                    Ok(serde_json::to_value(listing)?)
+                }
+                Command::DirectorySelectionVersion { node_id, entry } => Ok(Value::String(
+                    project.directory_selection_version(node_id, &entry)?,
+                )),
+                Command::DirectoryPreview { node_id, entry } => Ok(serde_json::to_value(
+                    project.directory_preview(node_id, &entry)?,
                 )?),
+                Command::ExportDirectoryVideo {
+                    node_id,
+                    entry,
+                    destination,
+                } => {
+                    project.export_directory_video(node_id, &entry, &destination)?;
+                    Ok(Value::Null)
+                }
                 Command::DirectoryChange {
                     node_id,
                     base_revision,
@@ -543,34 +819,93 @@ fn execute(
                 Command::Apply { request } => Ok(
                     json!({ "revision": project.apply_with_pdf_extractor(request, pdf_worker::extract)? }),
                 ),
+                Command::ClipboardAssets { ids } => {
+                    Ok(serde_json::to_value(project.clipboard_assets(&ids)?)?)
+                }
+                Command::WorkflowZip {
+                    paths,
+                    destination,
+                    level,
+                } => {
+                    forge_core::workflow_zip(&paths, &destination, level, |bytes, total| {
+                        observe(CommandProgress::Workflow { bytes, total })
+                    })?;
+                    Ok(Value::Null)
+                }
+                Command::ExportLinkedWorkflowFile {
+                    target_id,
+                    link_id,
+                    source_revision,
+                    version_id,
+                    destination,
+                } => {
+                    project.export_linked_workflow_file(
+                        target_id,
+                        link_id,
+                        &source_revision,
+                        version_id,
+                        &destination,
+                    )?;
+                    Ok(Value::Null)
+                }
+                Command::PublishWorkflow {
+                    id,
+                    operation_id,
+                    base_revision,
+                    paths,
+                    archive_name,
+                } => Ok(
+                    json!({ "revision": project.publish_workflow(id, operation_id, base_revision, paths, archive_name, |bytes, total| {
+                        observe(CommandProgress::Workflow { bytes, total })
+                    })? }),
+                ),
+                Command::ExportClipboardAsset {
+                    version_id,
+                    destination,
+                } => {
+                    project.export_clipboard_asset(version_id, &destination)?;
+                    Ok(Value::Null)
+                }
+                Command::PasteClipboard {
+                    request,
+                    attachments,
+                } => Ok(json!({ "revision": project.paste_clipboard(request, attachments)? })),
                 Command::ImportAssets {
                     request,
                     gallery_id,
-                } => Ok(serde_json::to_value(project.import_batch_with_progress(
+                    dataset_cell,
+                } => Ok(serde_json::to_value(project.import_to_with_progress(
                     request,
                     gallery_id,
-                    observe_import,
+                    dataset_cell,
+                    |progress| observe(CommandProgress::Import(progress)),
                 )?)?),
                 Command::GalleryPage {
                     node_id,
                     source_revision,
                     offset,
                     limit,
-                } => Ok(serde_json::to_value(project.gallery_page(
-                    node_id,
-                    source_revision.as_deref(),
-                    offset,
-                    limit,
-                )?)?),
+                    include_image_dimensions,
+                } => Ok(serde_json::to_value(if include_image_dimensions {
+                    project.gallery_layout_page(
+                        node_id,
+                        source_revision.as_deref(),
+                        offset,
+                        limit,
+                    )?
+                } else {
+                    project.gallery_page(node_id, source_revision.as_deref(), offset, limit)?
+                })?),
                 Command::GalleryPreview {
                     node_id,
                     source_revision,
                     version_id,
-                } => Ok(serde_json::to_value(project.gallery_preview(
-                    node_id,
-                    &source_revision,
-                    version_id,
-                )?)?),
+                    thumbnail_edge,
+                } => Ok(serde_json::to_value(if let Some(edge) = thumbnail_edge {
+                    project.gallery_thumbnail(node_id, &source_revision, version_id, edge)?
+                } else {
+                    project.gallery_preview(node_id, &source_revision, version_id)?
+                })?),
                 Command::ExportGalleryVideo {
                     node_id,
                     source_revision,
@@ -578,6 +913,20 @@ fn execute(
                     destination,
                 } => {
                     project.export_gallery_video(
+                        node_id,
+                        &source_revision,
+                        version_id,
+                        &destination,
+                    )?;
+                    Ok(Value::Null)
+                }
+                Command::ExportGalleryImage {
+                    node_id,
+                    source_revision,
+                    version_id,
+                    destination,
+                } => {
+                    project.export_gallery_image(
                         node_id,
                         &source_revision,
                         version_id,
@@ -597,6 +946,29 @@ fn execute(
                     source_revision.as_deref(),
                     offset,
                     limit,
+                )?)?),
+                Command::ConverterInputFormats { target_id } => Ok(serde_json::to_value(
+                    project.converter_input_formats(target_id)?,
+                )?),
+                Command::DocumentaryFiles {
+                    target_id,
+                    source_revision,
+                    offset,
+                    limit,
+                } => Ok(serde_json::to_value(project.documentary_files(
+                    target_id,
+                    source_revision.as_deref(),
+                    offset,
+                    limit,
+                )?)?),
+                Command::DocumentaryPreview {
+                    target_id,
+                    source_revision,
+                    version_id,
+                } => Ok(serde_json::to_value(project.documentary_preview(
+                    target_id,
+                    &source_revision,
+                    version_id,
                 )?)?),
                 Command::LinkedText {
                     target_id,
@@ -656,15 +1028,60 @@ fn execute(
                     offset,
                     limit,
                 )?)?),
-                Command::DatasetRead { path } => Ok(serde_json::to_value(
-                    forge_core::dataset::read_input(&path)?,
-                )?),
+                Command::DatasetRead { path } => {
+                    if path
+                        .extension()
+                        .and_then(|part| part.to_str())
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("xlsx"))
+                    {
+                        Ok(serde_json::to_value(forge_core::dataset::read_xlsx(
+                            &path,
+                        )?)?)
+                    } else {
+                        Ok(serde_json::to_value(forge_core::dataset::read_input(
+                            &path,
+                        )?)?)
+                    }
+                }
                 Command::DatasetPreview { text, options } => Ok(serde_json::to_value(
                     forge_core::dataset::preview(&text, &options),
                 )?),
                 Command::DatasetPage { node_id, query } => Ok(serde_json::to_value(
                     project.dataset_page(node_id, &query)?,
                 )?),
+                Command::DatasetWorkbook { node_id } => {
+                    let (source_revision, workbook) = project.dataset_workbook(node_id)?;
+                    Ok(json!({ "sourceRevision": source_revision, "workbook": workbook }))
+                }
+                Command::LinkedDataset {
+                    target_id,
+                    link_id,
+                    source_revision,
+                } => {
+                    let (revision, workbook) =
+                        project.linked_dataset(target_id, link_id, source_revision.as_deref())?;
+                    Ok(json!({ "sourceRevision": revision, "workbook": workbook }))
+                }
+                Command::ExportWorkbook {
+                    node_id,
+                    source_revision,
+                    sheet,
+                    destination,
+                } => {
+                    project.export_workbook(node_id, &source_revision, sheet, &destination)?;
+                    Ok(Value::Null)
+                }
+                Command::DatasetAttachmentPreview { cell, version_id } => Ok(serde_json::to_value(
+                    project.dataset_attachment_preview(&cell, version_id)?,
+                )?),
+                Command::ExportDatasetAttachment {
+                    cell,
+                    version_id,
+                    destination,
+                } => {
+                    project.export_dataset_attachment(&cell, version_id, &destination)?;
+                    Ok(Value::Null)
+                }
                 Command::DatasetExport {
                     node_id,
                     source_revision,
@@ -725,6 +1142,14 @@ fn execute(
                 } => Ok(serde_json::to_value(
                     project.metadata_files(target_id, result_id, offset, limit)?,
                 )?),
+                Command::MetadataPreview {
+                    target_id,
+                    result_id,
+                    version_id,
+                    embedded,
+                } => Ok(serde_json::to_value(project.metadata_preview(
+                    target_id, result_id, version_id, embedded,
+                )?)?),
                 Command::MetadataLocation {
                     target_id,
                     result_id,
@@ -745,6 +1170,19 @@ fn execute(
                     offset,
                     limit,
                 )?)?),
+                Command::ComparisonMedia { target_id, link_id } => Ok(serde_json::to_value(
+                    project.comparison_media(target_id, link_id)?,
+                )?),
+                Command::ComparisonThumbnail { selection } => Ok(serde_json::to_value(
+                    project.comparison_thumbnail(&selection)?,
+                )?),
+                Command::ExportComparisonMedia {
+                    selection,
+                    destination,
+                } => {
+                    project.export_comparison_media(&selection, &destination)?;
+                    Ok(Value::Null)
+                }
                 Command::RunComparison { request } => Ok(serde_json::to_value(
                     project.run_comparison_with_pdf_extractor(
                         &request,
@@ -758,6 +1196,57 @@ fn execute(
                 Command::EditorExport { request } => Ok(serde_json::to_value(
                     project.editor_export(&request, observe_analysis)?,
                 )?),
+                Command::ExportPipelineScopePixels {
+                    target_id,
+                    scope_id,
+                    destination,
+                } => {
+                    project.export_pipeline_scope_pixels(target_id, scope_id, &destination)?;
+                    Ok(Value::Null)
+                }
+                Command::ExportEditorCanvasImage {
+                    target_id,
+                    view_id,
+                    destination,
+                } => {
+                    project.export_editor_canvas_image(target_id, view_id, &destination)?;
+                    Ok(Value::Null)
+                }
+                Command::RunPipelineBatch {
+                    id,
+                    operation_id,
+                    base_revision,
+                } => Ok(
+                    json!({ "revision": project.run_pipeline_batch(id, operation_id, base_revision)? }),
+                ),
+                Command::PipelineSourceInfo {
+                    node_id,
+                    version_id,
+                } => project.pipeline_source_info(node_id, version_id),
+                Command::EditorImageDimensions {
+                    node_id,
+                    version_id,
+                } => Ok(json!(project.editor_image_dimensions(node_id, version_id)?)),
+                Command::EditorFonts => {
+                    Ok(serde_json::to_value(forge_core::editor::font_catalog())?)
+                }
+                Command::EditorCorrectorScopes {
+                    target_id,
+                    corrector_id,
+                } => Ok(serde_json::to_value(
+                    project.editor_corrector_scopes(target_id, corrector_id)?,
+                )?),
+                Command::EditorCurvesInput {
+                    target_id,
+                    curves_id,
+                    color_space,
+                    at,
+                } => Ok(serde_json::to_value(project.editor_curves_input(
+                    target_id,
+                    curves_id,
+                    color_space,
+                    at,
+                )?)?),
                 Command::ComparisonStatus { target_id } => {
                     Ok(serde_json::to_value(project.comparison_status(target_id)?)?)
                 }
@@ -804,6 +1293,14 @@ fn execute(
                 } => Ok(serde_json::to_value(
                     project.preview_asset(node_id, version_id)?,
                 )?),
+                Command::ExportScopePixels {
+                    node_id,
+                    version_id,
+                    destination,
+                } => {
+                    project.export_scope_pixels(node_id, version_id, &destination)?;
+                    Ok(Value::Null)
+                }
                 Command::ExportAsset {
                     node_id,
                     version_id,
@@ -812,16 +1309,28 @@ fn execute(
                     project.export_asset(node_id, version_id, &destination)?;
                     Ok(Value::Null)
                 }
-                Command::SaveViewport { viewport } => {
-                    project.save_viewport(viewport)?;
+                Command::SaveViewport { viewport, node_id } => {
+                    match node_id {
+                        Some(id) => project.save_plain_viewport(id, viewport)?,
+                        None => project.save_viewport(viewport)?,
+                    }
                     Ok(Value::Null)
+                }
+                Command::PlainViewport { node_id } => {
+                    Ok(serde_json::to_value(project.plain_viewport(node_id)?)?)
                 }
                 Command::History { before, limit } => {
                     Ok(serde_json::to_value(project.revisions(before, limit)?)?)
                 }
-                Command::Open { .. }
+                Command::SetHardwareAcceleration { .. }
+                | Command::ExportPipelineDraft { .. }
+                | Command::Open { .. }
+                | Command::DeleteProject { .. }
                 | Command::Create { .. }
+                | Command::CreateIn { .. }
+                | Command::PublishDraft { .. }
                 | Command::Close
+                | Command::RestoreArchive { .. }
                 | Command::InspectBackup { .. }
                 | Command::RestoreBackup { .. }
                 | Command::DiagnosticsOpen { .. }
@@ -929,14 +1438,27 @@ fn write_frame(output: &mut impl Write, frame: &impl Serialize) -> io::Result<()
     output.flush()
 }
 
-fn send_import_progress(
+fn send_command_progress(
     id: u64,
     state: &AtomicU8,
     output: &mut impl Write,
-) -> impl FnMut(ImportProgress) -> Result<()> {
+) -> impl FnMut(CommandProgress) -> Result<()> {
     let mut last = None;
     let mut sent_at = Instant::now();
     move |progress| {
+        let progress = match progress {
+            CommandProgress::Import(progress) => progress,
+            CommandProgress::Workflow { bytes, total } => {
+                if bytes == 0 || bytes == total || sent_at.elapsed() >= Duration::from_millis(150) {
+                    write_frame(
+                        output,
+                        &json!({ "id": id, "progress": { "bytes": bytes, "total": total } }),
+                    )?;
+                    sent_at = Instant::now();
+                }
+                return Ok(());
+            }
+        };
         if matches!(progress, ImportProgress::Committing { .. }) {
             // The competing successful CAS defines whether this batch will roll back or commit.
             // A repeated request with the same ID may already be committing.
@@ -991,8 +1513,17 @@ fn check_analysis(state: &AtomicU8, phase: AnalysisPhase) -> Result<()> {
 }
 
 fn main() -> io::Result<()> {
+    #[cfg(windows)]
+    if let Some(result) = project_usage::command(std::env::args_os().skip(1)) {
+        return result;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(pdf_worker::ARGUMENT)) {
         return pdf_worker::run();
+    }
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(pdf_worker::METADATA_ARGUMENT))
+    {
+        return pdf_worker::inspect_metadata();
     }
     #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--open-with")) {
@@ -1017,7 +1548,7 @@ fn main() -> io::Result<()> {
             }) => {
                 let fallback = AtomicU8::new(RUNNING);
                 let control = operation_state.as_deref().unwrap_or(&fallback);
-                let observer = send_import_progress(request.id, control, &mut output);
+                let observer = send_command_progress(request.id, control, &mut output);
                 let result = execute(
                     &mut project,
                     &mut diagnostics,

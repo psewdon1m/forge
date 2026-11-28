@@ -102,6 +102,8 @@ fn metadata_for_text_preserves_previous_result_on_cancel_and_validates_replay_sc
                     id: target_id,
                     label: "Metadata".into(),
                     position: Position { x: 50.0, y: 50.0 },
+                    size: None,
+                    color: None,
                     content: Content::Portal {
                         plain_id: Uuid::new_v4(),
                         type_id: "forge.metadata".into(),
@@ -174,6 +176,7 @@ fn metadata_for_text_preserves_previous_result_on_cancel_and_validates_replay_sc
         .unwrap();
     assert_eq!(serde_json::to_value(replayed).unwrap(), summary);
     let cross_kind = PaletteRequest {
+        frame: None,
         operation_id: request.operation_id,
         base_revision: linked,
         target_id,
@@ -189,7 +192,7 @@ fn metadata_for_text_preserves_previous_result_on_cancel_and_validates_replay_sc
 }
 
 #[test]
-fn comparison_reads_note_against_markdown_and_keeps_success_on_cancellation() {
+fn legacy_comparison_reads_note_against_markdown_and_keeps_success_on_cancellation() {
     let fixture = Fixture::new();
     let mut project = fixture.create_project();
     let path = fixture.write("revision.md", b"same\nnew\n");
@@ -209,6 +212,8 @@ fn comparison_reads_note_against_markdown_and_keeps_success_on_cancellation() {
                 id: note,
                 label: "Note".into(),
                 position,
+                size: None,
+                color: None,
                 content: Content::Note {
                     text: "same\nold\n".into(),
                 },
@@ -219,34 +224,14 @@ fn comparison_reads_note_against_markdown_and_keeps_success_on_cancellation() {
                 id: target,
                 label: "Comparison".into(),
                 position,
+                size: None,
+                color: None,
                 content: Content::Portal {
                     plain_id: Uuid::new_v4(),
                     type_id: "forge.comparison".into(),
                     schema_version: 1,
                     payload: "{}".into(),
                 },
-            },
-        },
-        Change::Connect {
-            id: left_link,
-            source: LinkPort {
-                node_id: note,
-                port_id: "text".into(),
-            },
-            target: LinkPort {
-                node_id: target,
-                port_id: "sources".into(),
-            },
-        },
-        Change::Connect {
-            id: right_link,
-            source: LinkPort {
-                node_id: filename.node_id.unwrap(),
-                port_id: "text".into(),
-            },
-            target: LinkPort {
-                node_id: target,
-                port_id: "sources".into(),
             },
         },
     ] {
@@ -258,6 +243,47 @@ fn comparison_reads_note_against_markdown_and_keeps_success_on_cancellation() {
             })
             .unwrap();
     }
+    let mut snapshot = project.view().unwrap().space;
+    for (id, source) in [(left_link, note), (right_link, filename.node_id.unwrap())] {
+        let link = (
+            LinkPort {
+                node_id: source,
+                port_id: "text".into(),
+            },
+            LinkPort {
+                node_id: target,
+                port_id: "sources".into(),
+            },
+        );
+        let rejected = project
+            .apply(EditRequest {
+                operation_id: Uuid::new_v4(),
+                base_revision: revision,
+                change: Change::Connect {
+                    id,
+                    source: link.0.clone(),
+                    target: link.1.clone(),
+                },
+            })
+            .unwrap_err();
+        assert_eq!(rejected.code(), "LINK_INCOMPATIBLE");
+        snapshot.links.push(
+            serde_json::from_value(serde_json::json!({
+                "id": id, "source": link.0, "target": link.1, "dataType": "TextContent",
+                "contractVersion": 1, "access": "readOnly"
+            }))
+            .unwrap(),
+        );
+    }
+    let encoded = serde_json::to_vec(&snapshot).unwrap();
+    let digest = format!("{:x}", Sha256::digest(&encoded));
+    Connection::open(fixture.project.join(".forge/workspace.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE revisions SET snapshot=?1, digest=?2 WHERE revision=?3",
+            params![encoded, digest, revision],
+        )
+        .unwrap();
     let choice = |link| {
         serde_json::to_value(
             project
@@ -347,6 +373,8 @@ fn palette_applies_png_color_chunk_precedence_with_an_embedded_icc_profile() {
                         id,
                         label: kind.into(),
                         position: Position { x: 0.0, y: 0.0 },
+                        size: None,
+                        color: None,
                         content: Content::Portal {
                             plain_id: Uuid::new_v4(),
                             type_id: kind.into(),
@@ -378,6 +406,7 @@ fn palette_applies_png_color_chunk_precedence_with_an_embedded_icc_profile() {
         ))
         .unwrap();
     let request = PaletteRequest {
+        frame: None,
         operation_id: Uuid::new_v4(),
         base_revision: revision,
         target_id: target,
@@ -469,27 +498,37 @@ fn batch_validates_all_supported_formats_and_preserves_original_bytes() {
         fs::remove_file(export).unwrap();
         let preview = project.preview_asset(node_id, asset.version_id).unwrap();
         match format {
-            AssetFormat::Png | AssetFormat::Jpeg | AssetFormat::Webp => {
+            AssetFormat::Png
+            | AssetFormat::Jpeg
+            | AssetFormat::Webp
+            | AssetFormat::Gif
+            | AssetFormat::Exr
+            | AssetFormat::Raw => {
                 let AssetPreview::Image { png } = preview else {
                     panic!("expected PNG preview");
                 };
                 let decoded = image::load_from_memory_with_format(&png, ImageFormat::Png).unwrap();
                 assert_eq!((decoded.width(), decoded.height()), (2, 2));
             }
-            AssetFormat::Txt | AssetFormat::Md => {
+            AssetFormat::Txt | AssetFormat::Md | AssetFormat::Csv | AssetFormat::Tsv => {
                 let AssetPreview::Text { text, truncated } = preview else {
                     panic!("expected text preview");
                 };
                 assert!(original.starts_with(text.as_bytes()));
                 assert_eq!(truncated, format == AssetFormat::Txt);
             }
-            AssetFormat::Pdf
-            | AssetFormat::Docx
+            AssetFormat::Pdf => {
+                assert!(matches!(preview, AssetPreview::Pdf { .. }));
+            }
+            AssetFormat::Docx
+            | AssetFormat::Xlsx
             | AssetFormat::Wav
             | AssetFormat::Webm
-            | AssetFormat::Mp4 => {
+            | AssetFormat::Mp4
+            | AssetFormat::Mov => {
                 assert!(matches!(preview, AssetPreview::Document))
             }
+            _ => unreachable!("unexpected format in the original import fixture"),
         }
     }
     for item in &batch.items[7..] {
@@ -535,6 +574,49 @@ fn batch_validates_all_supported_formats_and_preserves_original_bytes() {
             .count(),
         8,
         "history keeps old bytes"
+    );
+}
+
+#[test]
+fn repeated_imports_share_the_blob_across_folders_and_within_a_batch() {
+    let fixture = Fixture::new();
+    let mut project = fixture.create_project();
+    let original = fixture.write("original.txt", b"same content");
+    let imported = project
+        .import_assets(fixture.request(0, vec![original.clone()]))
+        .unwrap();
+    let asset = imported.items[0].asset.as_ref().unwrap();
+    let assets = fixture.project.join("assets");
+    let managed = assets.join(format!("asset-{}.txt", asset.version_id));
+    let internal = fixture.project.join("internal.txt");
+    fs::copy(&original, &internal).unwrap();
+    let fresh = fixture.write("fresh.txt", b"new material");
+    let fresh_alias = fixture.write("renamed.txt", b"new material");
+    let batch = project
+        .import_assets(fixture.request(1, vec![original, internal, managed, fresh, fresh_alias]))
+        .unwrap();
+
+    for item in &batch.items[..3] {
+        assert_eq!(item.asset.as_ref(), Some(asset));
+        assert_ne!(item.node_id, imported.items[0].node_id);
+    }
+    assert_eq!(batch.items[3].asset, batch.items[4].asset);
+    assert_ne!(batch.items[3].asset.as_ref(), Some(asset));
+    assert_eq!(fs::read_dir(&assets).unwrap().count(), 2);
+    assert_eq!(
+        fs::read_dir(fixture.project.join(".forge/staging"))
+            .unwrap()
+            .count(),
+        0
+    );
+    drop(project);
+    let reopened = Project::open(&fixture.project).unwrap();
+    assert_eq!(reopened.view().unwrap().space.nodes.len(), 6);
+    assert_eq!(
+        reopened
+            .read_asset_text(batch.items[1].node_id.unwrap(), asset.version_id)
+            .unwrap(),
+        "same content"
     );
 }
 
@@ -626,6 +708,8 @@ fn gallery_and_links_keep_order_versions_and_endpoint_rules_across_reopen() {
                         id,
                         label: type_id.into(),
                         position: Position { x: 0.0, y: 0.0 },
+                        size: None,
+                        color: None,
                         content: Content::Portal {
                             plain_id: Uuid::new_v4(),
                             type_id: type_id.into(),
@@ -719,11 +803,11 @@ fn gallery_and_links_keep_order_versions_and_endpoint_rules_across_reopen() {
         project
             .apply(change(
                 6,
-                link(Uuid::new_v4(), file_image, "images", palette_id, "images")
+                link(Uuid::new_v4(), text_node, "files", palette_id, "images")
             ))
             .unwrap_err()
             .code(),
-        "LINK_CARDINALITY"
+        "LINK_INCOMPATIBLE"
     );
     assert_eq!(
         project
@@ -756,20 +840,16 @@ fn gallery_and_links_keep_order_versions_and_endpoint_rules_across_reopen() {
             .code(),
         "SOURCE_NOT_FOUND"
     );
-    let text_link = Uuid::new_v4();
+    let image_link = Uuid::new_v4();
     project
         .apply(change(
             6,
-            link(text_link, text_node, "text", comparison_id, "sources"),
+            link(image_link, file_image, "files", comparison_id, "sources"),
         ))
         .unwrap();
-    assert_eq!(
-        project
-            .linked_text(comparison_id, text_link, None)
-            .unwrap()
-            .text,
-        "Literal text"
-    );
+    let media =
+        serde_json::to_value(project.comparison_media(comparison_id, image_link).unwrap()).unwrap();
+    assert_eq!(media["items"].as_array().unwrap().len(), 1);
     let text = imported_text.items[0].asset.as_ref().unwrap();
     assert!(
         project
@@ -815,7 +895,7 @@ fn gallery_and_links_keep_order_versions_and_endpoint_rules_across_reopen() {
         .unwrap();
     assert_eq!(reordered.items[0].name(), "blue.png");
     project
-        .apply(change(8, Change::ArchiveNode { id: gallery_id }))
+        .apply(change(8, Change::DeleteNode { id: gallery_id }))
         .unwrap();
     assert_eq!(project.view().unwrap().space.links.len(), 1);
     project.apply(change(9, Change::Undo)).unwrap();
@@ -874,6 +954,65 @@ fn gallery_and_links_keep_order_versions_and_endpoint_rules_across_reopen() {
             .items,
         restored.items
     );
+    let replacement = Uuid::new_v4();
+    let replace = change(
+        pasted.revision,
+        link(replacement, file_image, "images", palette_id, "images"),
+    );
+    let revision = project.apply(replace.clone()).unwrap();
+    assert_eq!(revision, pasted.revision + 1);
+    assert_eq!(project.apply(replace).unwrap(), revision);
+    let replaced = project.view().unwrap().space.links;
+    assert_eq!(replaced.len(), pasted.space.links.len());
+    assert_eq!(replaced[0].id, replacement);
+    assert_eq!(replaced[0].source.node_id, file_image);
+    assert_eq!(&replaced[1..], &pasted.space.links[1..]);
+    assert_eq!(
+        project
+            .linked_assets(palette_id, replacement, None, 0, 2)
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    let revision = project.apply(change(revision, Change::Undo)).unwrap();
+    assert_eq!(project.view().unwrap().space.links, pasted.space.links);
+    let revision = project.apply(change(revision, Change::Redo)).unwrap();
+    assert_eq!(project.view().unwrap().space.links, replaced);
+
+    let gallery_link = Uuid::new_v4();
+    let revision = project
+        .apply(change(
+            revision,
+            link(gallery_link, gallery_id, "images", comparison_id, "sources"),
+        ))
+        .unwrap();
+    let comparison_links = project.view().unwrap().space.links;
+    assert_eq!(comparison_links.len(), replaced.len() + 1);
+    let media = serde_json::to_value(
+        project
+            .comparison_media(comparison_id, gallery_link)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(media["items"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        project
+            .apply(change(
+                revision,
+                link(
+                    Uuid::new_v4(),
+                    gallery_id,
+                    "images",
+                    comparison_id,
+                    "sources"
+                ),
+            ))
+            .unwrap_err()
+            .code(),
+        "LINK_DUPLICATE"
+    );
+    assert_eq!(project.view().unwrap().space.links, comparison_links);
 }
 
 #[test]
@@ -1232,6 +1371,18 @@ fn recovery_removes_only_uncommitted_asset_and_preserves_committed_revision() {
     fs::hard_link(&stage, &loose).unwrap();
     let connection = Connection::open(fixture.project.join(".forge/workspace.sqlite")).unwrap();
     connection
+        .execute_batch(
+            "DROP TABLE asset_intents;
+         CREATE TABLE asset_intents (
+             version_id TEXT PRIMARY KEY,
+             suffix TEXT NOT NULL,
+             bytes INTEGER CHECK (bytes > 0 AND bytes <= 134217728),
+             sha256 TEXT CHECK (length(sha256) = 64),
+             CHECK ((bytes IS NULL) = (sha256 IS NULL))
+         ) STRICT;",
+        )
+        .unwrap();
+    connection
         .execute(
             "INSERT INTO asset_intents(version_id,suffix,bytes,sha256) VALUES (?1,'txt',?2,?3)",
             params![
@@ -1252,6 +1403,24 @@ fn recovery_removes_only_uncommitted_asset_and_preserves_committed_revision() {
             .count(),
         1
     );
+    let mut connection = Connection::open(fixture.project.join(".forge/workspace.sqlite")).unwrap();
+    let transaction = connection.transaction().unwrap();
+    let record =
+        "INSERT INTO asset_intents(version_id,suffix,bytes,sha256) VALUES (?1,'mp4',?2,?3)";
+    let checksum = "0".repeat(64);
+    let limit = 1024_i64 * 1024 * 1024;
+    transaction
+        .execute(record, params![Uuid::new_v4().to_string(), limit, checksum])
+        .unwrap();
+    assert!(
+        transaction
+            .execute(
+                record,
+                params![Uuid::new_v4().to_string(), limit + 1, checksum]
+            )
+            .is_err()
+    );
+    transaction.rollback().unwrap();
 }
 
 #[test]

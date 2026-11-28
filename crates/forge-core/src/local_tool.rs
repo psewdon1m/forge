@@ -1,0 +1,189 @@
+use crate::Result;
+use std::{
+    fs,
+    io::{self, Read},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+pub(crate) fn executable(variable: &str, basename: &str) -> Option<PathBuf> {
+    let name = format!("{basename}{}", std::env::consts::EXE_SUFFIX);
+    if let Some(path) = std::env::var_os(variable).map(PathBuf::from) {
+        return (path.is_absolute() && path.is_file()).then_some(path);
+    }
+    let installed = std::env::current_exe()
+        .ok()
+        .and_then(|file| Some(file.parent()?.join("metadata-tools").join(&name)));
+    if let Some(path) = installed.filter(|path| path.is_file()) {
+        return Some(path);
+    }
+    std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .filter(|directory| directory.is_absolute())
+            .map(|directory| directory.join(&name))
+            .find(|file| file.is_file())
+    })
+}
+
+pub(crate) struct Scratch {
+    pub directory: PathBuf,
+    pub file: PathBuf,
+}
+
+impl Scratch {
+    pub fn new(name: &str, bytes: &[u8]) -> Result<Self> {
+        let directory = std::env::temp_dir().join(format!("forge-tool-{}", Uuid::new_v4()));
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&directory)?;
+        let extension = Path::new(name)
+            .extension()
+            .and_then(|part| part.to_str())
+            .filter(|part| {
+                part.len() <= 12 && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            })
+            .unwrap_or("bin");
+        let scratch = Self {
+            file: directory.join(format!("input.{extension}")),
+            directory,
+        };
+        fs::write(&scratch.file, bytes)?;
+        Ok(scratch)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.file);
+        let _ = fs::remove_dir(&self.directory);
+    }
+}
+
+pub(crate) fn run_raw(
+    program: &Path,
+    directory: &Path,
+    args: &[&str],
+    input: Stdio,
+    limits: (Duration, u64),
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<Option<Vec<u8>>> {
+    let (deadline, output_limit) = limits;
+    checkpoint()?;
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .current_dir(directory)
+        .env_clear()
+        .env("TEMP", directory)
+        .env("TMP", directory)
+        .env("HOME", directory)
+        .stdin(input)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        for name in ["SystemRoot", "WINDIR"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let Ok(mut child) = command.spawn() else {
+        return Ok(None);
+    };
+    #[cfg(windows)]
+    let Some(job) = limit_child(&child) else {
+        terminate(&mut child);
+        return Ok(None);
+    };
+    let stdout = child.stdout.take().expect("piped stdout");
+    let start = Instant::now();
+    let output = thread::scope(|scope| {
+        let reader = scope.spawn(move || {
+            let mut output = Vec::new();
+            stdout.take(output_limit + 1).read_to_end(&mut output)?;
+            Ok::<_, io::Error>(output)
+        });
+        let status = loop {
+            if let Err(error) = checkpoint() {
+                terminate(&mut child);
+                break Err(error);
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status.success()),
+                Ok(None) if start.elapsed() < deadline => thread::sleep(Duration::from_millis(12)),
+                _ => {
+                    terminate(&mut child);
+                    break Ok(false);
+                }
+            }
+        };
+        #[cfg(windows)]
+        drop(job);
+        let bytes = reader.join().ok().and_then(|bytes| bytes.ok());
+        status.map(|success| bytes.filter(|bytes| success && bytes.len() as u64 <= output_limit))
+    })?;
+    Ok(output)
+}
+
+fn terminate(child: &mut Child) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(child.id() as i32), libc::SIGKILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(windows)]
+fn limit_child(child: &Child) -> Option<std::os::windows::io::OwnedHandle> {
+    use std::{
+        mem::size_of_val,
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        ptr::null,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    let handle = unsafe { CreateJobObjectW(null(), null()) };
+    if handle.is_null() {
+        return None;
+    }
+    let job = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+        | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    limits.BasicLimitInformation.ActiveProcessLimit = 4;
+    limits.ProcessMemoryLimit = 384 * 1024 * 1024;
+    let configured = unsafe {
+        SetInformationJobObject(
+            handle,
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of_val(&limits) as u32,
+        )
+    } != 0;
+    if !configured || unsafe { AssignProcessToJobObject(handle, child.as_raw_handle()) } == 0 {
+        return None;
+    }
+    Some(job)
+}

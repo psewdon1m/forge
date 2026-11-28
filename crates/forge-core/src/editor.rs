@@ -1,3 +1,33 @@
+mod blur;
+mod channels;
+mod color_processing;
+pub use color_processing::{Grade, GradeMode, ProcessingControls, RawBalance, RawDevelop};
+mod contrast;
+mod corrector;
+mod curves;
+mod generator;
+mod merge;
+mod shape_mask;
+mod text;
+mod transform;
+
+pub use blur::Blur;
+pub use channels::Channels;
+#[cfg(windows)]
+pub(crate) use color_processing::{Alpha, Range};
+pub use contrast::Contrast;
+pub use corrector::{Corrector, CorrectorScopes};
+pub(crate) use curves::CurveOperation;
+pub use curves::{CurveColorSpace, CurveInput, Curves};
+pub use generator::{Background, Frame, Generator};
+pub use merge::Merge;
+pub use shape_mask::ShapeMask;
+pub(crate) use text::font_revision;
+pub use text::{Text, font_catalog};
+pub use transform::Transform;
+#[cfg(windows)]
+pub(crate) use transform::TransformMapping;
+
 use std::{collections::HashSet, io::Cursor};
 
 use image::{
@@ -9,14 +39,31 @@ use uuid::Uuid;
 
 use crate::{
     AssetFormat, AssetRef, Content, Error, Result, assets::image_reader, data_links::is_image,
+    scheme,
 };
 
-pub(crate) const TYPE_ID: &str = "forge.editor";
+pub(crate) const TYPE_ID: &str = "forge.pipeline";
+pub(crate) const INPUT_PORT: &str = "images";
+pub(crate) const OUTPUT_PORT: &str = "image";
 pub(crate) const MAX_INPUT_BYTES: u64 = 48 * 1024 * 1024;
 const MAX_EDGE: u32 = 8192;
-const MAX_PIXELS: u64 = 12_000_000;
+const MAX_PIXELS: u64 = 50_000_000;
 const MAX_NODES: usize = 12;
 pub(crate) const MAX_EXPORTS: usize = 32;
+
+thread_local! {
+    static HARDWARE_ACCELERATION: std::cell::Cell<bool> =
+        std::cell::Cell::new(std::env::var_os("FORGE_PIPELINE_GPU").is_none_or(|value| value != "0"));
+}
+
+pub fn set_hardware_acceleration(enabled: bool) {
+    HARDWARE_ACCELERATION.set(enabled);
+}
+
+#[cfg(windows)]
+pub(crate) fn hardware_acceleration() -> bool {
+    HARDWARE_ACCELERATION.get()
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -88,6 +135,19 @@ pub(crate) struct Export {
 pub(crate) struct Document {
     pub(crate) recipe: Option<Recipe>,
     pub(crate) exports: Vec<Export>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) canvas: Option<scheme::Document>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) generated: Option<AssetRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) batch: Vec<crate::GalleryItem>,
+}
+
+pub(crate) fn accepts_format(format: AssetFormat) -> bool {
+    matches!(
+        format,
+        AssetFormat::Jpeg | AssetFormat::Png | AssetFormat::Exr | AssetFormat::Raw
+    )
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -113,7 +173,7 @@ fn invalid_graph() -> Error {
     )
 }
 
-fn dimensions(width: u32, height: u32) -> Result<()> {
+pub(crate) fn dimensions(width: u32, height: u32) -> Result<()> {
     if width == 0
         || height == 0
         || width > MAX_EDGE
@@ -122,7 +182,7 @@ fn dimensions(width: u32, height: u32) -> Result<()> {
     {
         return Err(Error::Link(
             "EDITOR_SIZE",
-            "Editor supports up to 8192 pixels per edge and 12 million pixels",
+            "Pipeline supports up to 8192 pixels per edge and 50 million pixels",
         ));
     }
     Ok(())
@@ -259,10 +319,19 @@ impl Document {
     }
 
     fn validate(&self) -> Result<()> {
+        if let Some(canvas) = &self.canvas {
+            canvas.validate_editor_canvas()?;
+        }
+        if let Some(asset) = &self.generated {
+            asset.validate()?;
+            if asset.format != AssetFormat::Png || self.canvas.is_none() {
+                return Err(Error::Invalid("Invalid generated Editor output"));
+            }
+        }
         if let Some(recipe) = &self.recipe {
             recipe.validate()?;
         }
-        if self.exports.len() > MAX_EXPORTS {
+        if self.exports.len() > MAX_EXPORTS || self.batch.len() > 1000 {
             return Err(Error::Limit);
         }
         let mut versions = HashSet::new();
@@ -371,7 +440,7 @@ fn sample(index: u32, input: u32, output: u32) -> (u32, u32, u64) {
     (first, (first + 1).min(input - 1), position % WEIGHT)
 }
 
-fn resize(
+pub(crate) fn resize(
     input: &RgbaImage,
     width: u32,
     height: u32,

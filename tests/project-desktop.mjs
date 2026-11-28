@@ -1,3 +1,4 @@
+import { chromeCommand, isolateClipboard, operationNotice, expectNoticeDetail } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -10,13 +11,15 @@ const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const evidence = path.join(root, '.local', 'qualification');
 await mkdir(evidence, { recursive: true });
 const run = await mkdtemp(path.join(evidence, 'project-'));
-const project = path.join(run, 'Desktop project');
-await mkdir(project);
+const title = 'Forge — Проверка проекта';
+const project = path.join(run, title);
 
 async function pointPicker(app, projectDirectory) {
-  await app.evaluate(({ dialog }, directory) => {
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] });
-  }, projectDirectory);
+  await app.evaluate(({ dialog }, locations) => {
+    dialog.showOpenDialog = async (_owner, options) => ({
+      canceled: false, filePaths: [options.title === 'Choose where to create the project folder' ? locations.parent : locations.project],
+    });
+  }, { parent: path.dirname(projectDirectory), project: projectDirectory });
 }
 
 async function launch(profile = 'browser') {
@@ -30,54 +33,58 @@ async function launch(profile = 'browser') {
     },
   });
   await pointPicker(app, project);
+  await isolateClipboard(app);
   return app;
 }
 
-const title = 'Forge — Проверка проекта';
 const note = 'Заметка: остаётся после перезапуска.';
 const view = page => page.evaluate(() => window.forge.project.view());
-const canvasStatus = page => page.locator('.statusbar span[role=status]');
 let app = await launch();
 try {
   let page = await app.firstWindow();
-  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill(title);
   await page.getByRole('button', { name: 'Create project' }).click();
   await expect(page.getByRole('heading', { name: title })).toBeVisible();
   await page.getByRole('button', { name: 'Add note' }).click();
   await expect(page.getByText('1 objects · 0 links')).toBeVisible();
-  await page.getByRole('button', { name: 'Open Untitled note' }).click();
-  await expect(page.getByRole('heading', { name: 'Untitled note' })).toBeFocused();
+  await expect(page.locator('.canvas').getByLabel('Note text')).toBeFocused();
+  await page.getByLabel('Note text').fill('Initial saved note');
+  await page.getByLabel('Note text').press('Control+s');
+  await expect.poll(async () => (await view(page)).value?.space.nodes[0]?.content.text).toBe('Initial saved note');
   await page.getByLabel('Note text').fill(note);
-  await page.getByRole('button', { name: 'Back to Space' }).click();
-  await expect(page.getByLabel('Note text')).toHaveValue(note);
-  await expect(page.getByText('Save or discard the note changes before leaving.')).toBeVisible();
+  await page.getByLabel('Note text').press('Escape');
+  const noteCard = page.locator('.react-flow__node:has(.note-card)');
+  await expect(noteCard.locator('.card-body')).toHaveText(note);
+  await expect(page.getByLabel('Note text')).toHaveCount(0);
+  await noteCard.dblclick();
   const beforeSave = await view(page);
   const externalWriter = new DatabaseSync(path.join(project, '.forge', 'workspace.sqlite'));
   try {
     externalWriter.exec('BEGIN IMMEDIATE');
-    await page.getByRole('button', { name: 'Save note' }).click();
-    await expect(canvasStatus(page)).toContainText('Save failed');
+    await page.getByLabel('Note text').press('Control+s');
+    await expect(operationNotice(page, 'Save', 'failed')).toBeVisible();
     await expect(page.getByLabel('Note text')).toHaveValue(note);
     assert.deepEqual(await view(page), beforeSave);
   } finally {
     externalWriter.close();
   }
-  await page.getByRole('button', { name: 'Save note' }).click();
-  await expect(page.locator('.statusbar span[role=status]')).toHaveText('Saved');
-  await page.getByRole('button', { name: 'Back to Space' }).click();
-  await expect(page.getByRole('button', { name: 'Open Untitled note' })).toBeFocused();
+  await page.getByLabel('Note text').press('Control+s');
+  await expect(operationNotice(page, 'Save', 'success')).toBeVisible();
+  await page.getByLabel('Note text').press('Escape');
+  await expect(page.locator('.react-flow__node:has(.note-card)')).toBeFocused();
   await expect(page.getByText(note)).toBeVisible();
-  await page.getByRole('button', { name: 'Add checklist' }).click();
-  await page.getByRole('button', { name: 'Open Checklist' }).press('Enter');
+  await chromeCommand(page, 'Add object', 'Add checklist');
+  await page.locator('.react-flow__node:has(.checklist-card)').locator('.card-head').dblclick();
   const plain = page.getByRole('region', { name: 'Checklist tasks' });
   await plain.getByLabel('New task').fill('Prepare the script');
   await plain.getByRole('button', { name: 'Add task' }).click();
   await plain.getByRole('checkbox', { name: 'Prepare the script' }).click();
   await expect(plain.getByRole('checkbox', { name: 'Prepare the script' })).toBeChecked();
   await expect(plain.getByText('1 of 1 complete')).toBeVisible();
-  await expect(page.locator('.statusbar span[role=status]')).toHaveText('Saved');
-  await page.getByRole('button', { name: 'Back to Space' }).press('Enter');
+  await expect(operationNotice(page, 'Save', 'success')).toBeVisible();
+  await plain.getByLabel('New task').press('Escape');
+  await expect(plain).toHaveCount(0);
   const beforeMove = await page.evaluate(() => window.forge.project.view());
   assert.equal(beforeMove.ok, true);
   const checklist = beforeMove.value.space.nodes.find(node => node.content.kind === 'portal');
@@ -98,26 +105,25 @@ try {
 
   const noteId = afterMove.value.space.nodes.find(node => node.content.kind === 'note').id;
   await page.locator('.react-flow__node[data-id="' + noteId + '"]').click({ modifiers: ['Shift'] });
-  await page.getByRole('button', { name: 'Group', exact: true }).click();
-  await expect(canvasStatus(page)).toHaveText('Saved');
+  await chromeCommand(page, 'Edit', 'Group');
+  await expect(operationNotice(page, 'Group', 'success')).toBeVisible();
   const grouped = await view(page);
   assert.equal(grouped.value.space.groups.length, 1);
   assert.deepEqual(new Set(grouped.value.space.groups[0].members), new Set([noteId, checklist.id]));
-  const ungroup = page.getByRole('button', { name: 'Ungroup', exact: true });
-  await expect(ungroup).toBeEnabled();
-  await ungroup.press('ArrowRight');
+  await page.locator('.canvas').press('ArrowRight');
   await expect.poll(async () => (await view(page)).value?.revision).toBe(grouped.value.revision + 1);
   const movedGroup = await view(page);
   for (const node of movedGroup.value.space.nodes) {
     const prior = grouped.value.space.nodes.find(item => item.id === node.id);
     assert.deepEqual(node.position, { x: prior.position.x + 16, y: prior.position.y });
   }
-  await expect(canvasStatus(page)).toHaveText('Saved');
-  const groupedBounds = await card.boundingBox();
+  await expect(operationNotice(page, 'Move', 'success')).toBeVisible();
+  const groupBorder = () => page.locator('.react-flow__node[data-id="' + grouped.value.space.groups[0].id + '"] .space-group-top');
+  const groupedBounds = await groupBorder().boundingBox();
   assert(groupedBounds);
-  await page.mouse.move(groupedBounds.x + 44, groupedBounds.y + 19);
+  await page.mouse.move(groupedBounds.x + 44, groupedBounds.y + groupedBounds.height / 2);
   await page.mouse.down();
-  await page.mouse.move(groupedBounds.x + 108, groupedBounds.y + 51, { steps: 6 });
+  await page.mouse.move(groupedBounds.x + 108, groupedBounds.y + groupedBounds.height / 2 + 32, { steps: 6 });
   await page.mouse.up();
   await expect.poll(async () => (await view(page)).value?.revision).toBe(movedGroup.value.revision + 1);
   const draggedGroup = await view(page);
@@ -127,9 +133,9 @@ try {
   });
   assert.notDeepEqual(displacements[0], { x: 0, y: 0 });
   assert.deepEqual(displacements[0], displacements[1]);
-  await page.getByRole('button', { name: 'Copy', exact: true }).click();
-  await expect(canvasStatus(page)).toHaveText('Copied 2 objects');
-  await page.getByRole('button', { name: 'Paste', exact: true }).click();
+  await chromeCommand(page, 'Edit', 'Copy');
+  await expectNoticeDetail(page, 'Copy', 'success', '2 objects copied.');
+  await chromeCommand(page, 'Edit', 'Paste');
   await expect(page.getByText('4 objects · 0 links')).toBeVisible();
   const pasted = await view(page);
   const originals = new Set([noteId, checklist.id]);
@@ -148,9 +154,9 @@ try {
   const second = await launch('second-browser');
   try {
     const otherPage = await second.firstWindow();
-    await otherPage.getByRole('button', { name: 'Projects', exact: true }).click();
+    await chromeCommand(otherPage, 'File', 'Projects');
     await otherPage.getByRole('button', { name: 'Open project' }).click();
-    await expect(otherPage.getByRole('alert')).toContainText('open in another writer');
+    await expectNoticeDetail(otherPage, 'Project', 'failed', 'open in another writer');
   } finally {
     await second.close();
   }
@@ -158,7 +164,7 @@ try {
 
   app = await launch();
   page = await app.firstWindow();
-  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  await chromeCommand(page, 'File', 'Projects');
   const recent = page.getByRole('region', { name: 'Recent projects' });
   await recent.getByRole('button', { name: title }).click();
   await expect(page.getByRole('heading', { name: title })).toBeVisible();
@@ -176,11 +182,11 @@ try {
   const manifest = JSON.parse(await readFile(path.join(project, '.forge', 'project.json'), 'utf8'));
   assert.equal(manifest.projectId, restored.value.space.projectId);
   const renameTitle = 'Переименованный проект';
-  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Current project name').fill(renameTitle);
   await page.getByRole('button', { name: 'Rename project' }).click();
   await expect(recent.getByRole('button', { name: renameTitle })).toBeVisible();
-  await page.getByRole('button', { name: 'Logs', exact: true }).click();
+  await chromeCommand(page, 'File', 'Logs');
   const history = page.getByRole('region', { name: 'Project history' });
   await expect(history.getByText('Renamed project', { exact: false })).toBeVisible();
   await history.getByRole('button', { name: 'Restore revision ' + latest.value.revision, exact: true }).click();
@@ -194,31 +200,36 @@ try {
 
   const moved = path.join(run, 'Moved project');
   await rename(project, moved);
-  await mkdir(project);
   app = await launch();
   page = await app.firstWindow();
-  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Different project');
   await page.getByRole('button', { name: 'Create project' }).click();
   await expect(page.getByRole('heading', { name: 'Different project' })).toBeVisible();
   // Recreate a stale recent item as a previous installation would leave it.
   await app.close();
+  await rename(path.join(run, 'Different project'), project);
   const catalogPath = path.join(run, 'browser', 'recent-projects.json');
   const catalog = JSON.parse(await readFile(catalogPath, 'utf8'));
+  catalog.projects = catalog.projects.filter(item => item.id !== manifest.projectId);
   catalog.projects.push({ id: manifest.projectId, directory: project, title, openedAt: new Date().toISOString() });
   await writeFile(catalogPath, JSON.stringify(catalog));
   app = await launch();
   page = await app.firstWindow();
-  await page.getByRole('button', { name: 'Projects', exact: true }).click();
-  await page.getByRole('region', { name: 'Recent projects' }).getByRole('button', { name: title }).click();
-  await expect(page.getByRole('alert')).toContainText('belongs to a different project');
+  await chromeCommand(page, 'File', 'Projects');
+  const catalogReply = await page.evaluate(() => window.forge.project.recent());
+  assert.equal(catalogReply.ok, true);
+  assert.ok(!catalogReply.value.some(item => item.id === manifest.projectId));
+  await expect(page.getByRole('region', { name: 'Recent projects' }).getByRole('button', { name: title })).toHaveCount(0);
+  const stale = await page.evaluate(id => window.forge.project.openRecent(id), manifest.projectId);
+  assert.equal(stale.error?.code, 'PROJECT_UNAVAILABLE');
   await pointPicker(app, moved);
   await page.getByRole('button', { name: 'Open project' }).click();
   await expect(page.getByRole('heading', { name: title })).toBeVisible();
   const relocated = await page.evaluate(() => window.forge.project.view());
   assert.deepEqual(relocated, afterRestore);
-  await page.locator('.react-flow__node[data-id="' + checklist.id + '"]').click({ button: 'right' });
-  await page.getByRole('complementary', { name: 'Object actions' }).getByRole('button', { name: 'Archive' }).click();
+  await groupBorder().click({ button: 'right', position: { x: 44, y: 4 } });
+  await page.getByRole('menu', { name: 'Object actions' }).getByRole('menuitem', { name: 'Delete', exact: true }).click();
   await expect(page.getByText('0 objects · 0 links')).toBeVisible();
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(page.getByText('2 objects · 0 links')).toBeVisible();
@@ -235,7 +246,7 @@ try {
     groupPointerDragPersisted: true,
     pastedGroupRegeneratedIds: true,
     redoAvailableAfterRestart: true,
-    contextArchiveAndUndo: true,
+    contextDeleteAndUndo: true,
     checklistPortalRoundTrip: true,
     movedPortalPositionPersisted: true,
     reopenAfterRestart: true,

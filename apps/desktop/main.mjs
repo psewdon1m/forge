@@ -1,33 +1,57 @@
-import { app, BrowserWindow, Menu, Tray, WebContentsView, dialog, ipcMain, protocol, session, shell } from 'electron';
+import { app, BrowserWindow, Tray, WebContentsView, clipboard, dialog, ipcMain, protocol, session, shell } from 'electron';
 import { X509Certificate, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, watch } from 'node:fs';
+import { mkdtemp, readFile, realpath, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CoreClient } from './core-client.mjs';
-import { AssetOpen, audioScheme, imageScheme, videoScheme } from './asset-open.mjs';
+import { CoreBusyError, CoreClient } from './core-client.mjs';
+import { AssetOpen, audioScheme, imageScheme, pixelsScheme, videoScheme } from './asset-open.mjs';
+import { assetExtensions, displayImageFormats, imageFormats, supportedAssetFormats, vectorFormats, videoFormats } from './asset-formats.mjs';
+import { compatibleVideo, mediaDecoderPid } from './media-decoder.mjs';
 import { DocumentEdits, chooseDocumentEditor, documentEditorFormat } from './document-edits.mjs';
 import { GitBindings } from './git-bindings.mjs';
-import { RecentProjects } from './recent-projects.mjs';
+import { conversionTargets, relativeFolder, WorkflowRunner } from './workflow-runner.mjs';
+import { ProjectResources } from './project-resources.mjs';
+import { RecentProjects, inspectRecentProject } from './recent-projects.mjs';
+import { DraftProjects } from './draft-projects.mjs';
 import { startUninstall } from './remove-installation.mjs';
 import { DesktopDiagnostics } from './diagnostics.mjs';
 import { Intelligent } from './intelligent.mjs';
 import { Transcription } from './transcription.mjs';
 import { allowedSiteUrl, clearSiteSession, denySitePermissions, siteViewOptions } from './site-policy.mjs';
-import { SiteBrowser } from './site-browser.mjs';
+import { SiteBrowser, purgeSiteBrowser } from './site-browser.mjs';
 import { sweepSiteDownloads } from './site-downloads.mjs';
 import { DesktopUpdates } from './updates.mjs';
+import { xrayDevelopmentDirectory } from './xray-release.mjs';
+import { createTrayMenu } from './tray-menu.mjs';
 import { completeStartup, readStartupChallenge, watchStartup } from './update-startup.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const entry = path.join(root, 'dist', 'index.html');
-const coreExecutable = app.isPackaged
+// The Windows development executable has Forge's name but still launches the source app explicitly.
+const packaged = app.isPackaged && !process.defaultApp;
+if (!packaged) {
+  const { developmentMetadataEnvironment } = await import('../../scripts/stage-metadata-tools.mjs');
+  Object.assign(process.env, await developmentMetadataEnvironment());
+}
+const rendererDirectory = (!packaged && process.env.FORGE_DEV_RENDERER_DIR) || path.join(root, 'dist');
+if (!path.isAbsolute(rendererDirectory)) throw new Error('Invalid Forge renderer directory');
+const entry = path.join(rendererDirectory, 'index.html');
+const coreExecutable = packaged
   ? path.join(process.resourcesPath, 'bin', 'forge-core.exe')
-  : path.join(root, '.local', 'bin', 'forge-core.exe');
-const fixtureMode = !app.isPackaged && process.env.FORGE_QUALIFICATION === '1';
+  : process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local', 'bin', 'forge-core.exe');
+const xrayExecutable = path.join(packaged ? path.join(process.resourcesPath, 'bin', 'xray') : xrayDevelopmentDirectory(root), 'xray.exe');
+const fixtureMode = !packaged && process.env.FORGE_QUALIFICATION === '1';
 const offscreenBenchmark = fixtureMode && process.env.FORGE_CANVAS_FIXTURE === '500';
 const qualifierDirectory = fixtureMode ? process.env.FORGE_QUALIFICATION_DATA : undefined;
-const installation = app.isPackaged ? process.env.FORGE_INSTALLATION_ROOT : undefined;
+const installation = packaged ? process.env.FORGE_INSTALLATION_ROOT : undefined;
 const icon = fileURLToPath(new URL('./anvil.png', import.meta.url));
+let leftAltPressed = false;
+function trackLeftAlt(input) {
+  if (input.code === 'AltLeft' || input.key === 'Alt' && input.location === 1) leftAltPressed = input.type === 'keyDown';
+  else if (!input.alt) leftAltPressed = false;
+}
+const galleryExtensions = [...imageFormats, ...vectorFormats, ...videoFormats].flatMap(assetExtensions);
 if (process.platform === 'win32') app.setAppUserModelId('Forge.Desktop');
 const startupChallenge = readStartupChallenge(installation, app.getVersion());
 const startupBarrier = startupChallenge ? Promise.withResolvers() : null;
@@ -40,28 +64,60 @@ if (installation) {
   if (!app.requestSingleInstanceLock()) app.exit(1);
 }
 const stopStartupWatch = startupChallenge ? watchStartup(startupChallenge.supervisorPid, () => app.exit(1)) : undefined;
+const hardwareSettingsFile = path.join(app.getPath('userData'), 'hardware-acceleration.json');
+const configuredHardwareAcceleration = () => {
+  try { return JSON.parse(readFileSync(hardwareSettingsFile, 'utf8')).enabled !== false; }
+  catch { return true; }
+};
+const startupHardwareAcceleration = configuredHardwareAcceleration();
+let hardwareAcceleration = startupHardwareAcceleration;
+let hardwareSettingsWrite = Promise.resolve();
+if (!startupHardwareAcceleration) {
+  app.disableHardwareAcceleration();
+  app.commandLine.appendSwitch('disable-accelerated-video-decode');
+}
+process.env.FORGE_PIPELINE_GPU = hardwareAcceleration ? '1' : '0';
 const recentProjects = new RecentProjects(app.getPath('userData'));
+const draftProjects = new DraftProjects(app.getPath('userData'));
 const gitBindings = new GitBindings(app.getPath('userData'));
 const assetOpen = new AssetOpen(app.getPath('userData'));
 const documentEdits = new DocumentEdits(app.getPath('userData'));
+const projectResources = new ProjectResources(coreExecutable);
 const desktopUpdates = new DesktopUpdates({
   installation,
   executable: process.execPath,
   installed: app.getVersion(),
 });
-protocol.registerSchemesAsPrivileged([imageScheme, audioScheme, videoScheme].map(scheme => ({
-  scheme, privileges: { standard: true, secure: true, stream: true, corsEnabled: scheme === videoScheme },
+protocol.registerSchemesAsPrivileged([imageScheme, audioScheme, videoScheme, pixelsScheme].map(scheme => ({
+  scheme, privileges: { standard: true, secure: true, stream: true,
+    corsEnabled: scheme === videoScheme || scheme === pixelsScheme, supportFetchAPI: scheme === pixelsScheme },
 })));
 
 let window;
 let tray;
+let trayMenu;
+let quitting = false;
+let trayQuitRequest;
+let unresponsiveQuitWindow;
 let site;
 let lastSitePopup;
 let lastSiteDownload;
 let activeSite;
+const siteBrowsers = new Map();
+const openingSites = new Map();
 let core;
+let pipelinePreviewCore;
 let openedDirectory;
 let openedProjectId;
+const workflow = new WorkflowRunner((command, options) => coreRequestWhenAvailable({ projectId: openedProjectId }, command, options),
+  projectId => projectId === openedProjectId ? openedDirectory : undefined,
+  (projectId, nodeId, status, view, signalSchedules) => {
+    if (view && openedDirectory && projectId === openedProjectId) void remember(view.space, openedDirectory, { ok: true, value: view });
+    if (window && !window.isDestroyed()) window.webContents.send('forge:project:workflow-event', { projectId, nodeId, status, view, signalSchedules });
+  }, rendererDirectory, () => hardwareAcceleration);
+let directoryWatcher;
+let directoryWatchTimer;
+const authorizedProjects = new Map();
 const intelligent = new Intelligent({
   prepare: request => core.request({ kind: 'modelContext', request }), currentProject: () => openedProjectId,
   fixturePort: fixtureMode ? Number(process.env.FORGE_QUALIFICATION_OLLAMA_PORT) : undefined,
@@ -76,6 +132,7 @@ const transcription = new Transcription({
 });
 let choosingDirectory = false;
 let pendingDrop;
+let pendingClipboardImage;
 let activeImport;
 let activeAnalysis;
 let inspectedBackup;
@@ -100,7 +157,11 @@ function trustedFrame(event) {
   return event.sender === window?.webContents && primaryFrame(event.senderFrame);
 }
 
-function bridge(command, handler, { needsCore = true } = {}) {
+ipcMain.on('forge:window:quit-acknowledged', (event, requestId) => {
+  if (trayQuitRequest?.id === requestId && trustedFrame(event)) trayQuitRequest.acknowledge();
+});
+
+function bridge(command, handler, { needsCore = true, observe = true } = {}) {
   ipcMain.handle('forge:project:' + command, async (event, payload) => {
     if (startupBarrier) await startupBarrier.promise;
     if (!trustedFrame(event)) {
@@ -116,10 +177,12 @@ function bridge(command, handler, { needsCore = true } = {}) {
         if (needsCore) core ??= new CoreClient(coreExecutable);
         reply = await handler(payload);
       }
-    } catch {
-      reply = projectError('CORE_UNAVAILABLE', 'Forge Core is not responding.');
+    } catch (error) {
+      reply = error instanceof CoreBusyError
+        ? projectError('CORE_BUSY', error.message)
+        : projectError('CORE_UNAVAILABLE', 'Forge Core is not responding.');
     }
-    return diagnostics.observe(command, previousProjectId, reply);
+    return observe ? diagnostics.observe(command, previousProjectId, reply) : reply;
   });
 }
 
@@ -250,6 +313,33 @@ function settingsArchiveName(file) {
 }
 
 bridge('settings-read', () => requestSettings({ kind: 'settingsRead' }));
+function hardwareSettings() {
+  return { enabled: hardwareAcceleration, restartRequired: hardwareAcceleration !== startupHardwareAcceleration };
+}
+bridge('hardware-acceleration-read', () => ({ ok: true, value: hardwareSettings() }), { needsCore: false });
+bridge('hardware-acceleration-save', enabled => {
+  if (typeof enabled !== 'boolean') return projectError('INVALID_INPUT', 'Choose a valid acceleration setting.');
+  const save = hardwareSettingsWrite.then(async () => {
+    if (enabled === hardwareAcceleration) return { ok: true, value: hardwareSettings() };
+    const reply = await core.request({ kind: 'setHardwareAcceleration', enabled });
+    if (!reply.ok) return reply;
+    const staged = hardwareSettingsFile + '-' + randomUUID() + '.tmp';
+    try {
+      await writeFile(staged, JSON.stringify({ enabled }) + '\n', { flag: 'wx' });
+      await rename(staged, hardwareSettingsFile);
+    } catch {
+      await core.request({ kind: 'setHardwareAcceleration', enabled: hardwareAcceleration }).catch(() => {});
+      return projectError('SETTINGS_UNAVAILABLE', 'Could not save the hardware acceleration preference.');
+    } finally {
+      await unlink(staged).catch(() => {});
+    }
+    hardwareAcceleration = enabled;
+    process.env.FORGE_PIPELINE_GPU = enabled ? '1' : '0';
+    return { ok: true, value: hardwareSettings() };
+  });
+  hardwareSettingsWrite = save.then(() => {}, () => {});
+  return save;
+});
 bridge('settings-save', input => {
   if (choosingDirectory) return projectError('PROJECT_BUSY', 'Wait for the current operation to finish.');
   if (!Number.isSafeInteger(input?.baseRevision) || input.baseRevision < 0 || typeof input.snapToGrid !== 'boolean') {
@@ -326,6 +416,7 @@ bridge('settings-backup-restore', async token => {
 });
 
 async function remember(space, directory, result) {
+  if (draftProjects.contains(directory)) return result;
   try {
     await recentProjects.record(space, directory);
   } catch {
@@ -334,54 +425,144 @@ async function remember(space, directory, result) {
   return result;
 }
 
+function stopDirectoryWatch() {
+  clearTimeout(directoryWatchTimer);
+  directoryWatchTimer = undefined;
+  directoryWatcher?.close();
+  directoryWatcher = undefined;
+}
+
+function watchProjectDirectory(directory, projectId) {
+  stopDirectoryWatch();
+  if (process.platform !== 'win32') return;
+  try {
+    const watcher = watch(directory, { recursive: true, persistent: false }, (_event, filename) => {
+      if (directoryWatcher !== watcher || directoryWatchTimer) return;
+      const first = filename?.split(/[\\/]/, 1)[0].toLowerCase();
+      if (first === '.forge' || first === 'assets' || first === '.archive') return;
+      directoryWatchTimer = setTimeout(() => {
+        directoryWatchTimer = undefined;
+        if (openedProjectId === projectId && window && !window.isDestroyed()) {
+          window.webContents.send('forge:project:directory-changed', projectId);
+        }
+      }, 120);
+    });
+    directoryWatcher = watcher;
+    watcher.on('error', () => { if (directoryWatcher === watcher) stopDirectoryWatch(); });
+  } catch { /* Visible Directory views still perform periodic metadata reads. */ }
+}
+
 async function openDirectory({ kind, directory, title, expectedProjectId }) {
-  const result = kind === 'open' && openedDirectory === directory
-    ? await core.request({ kind: 'view' })
-    : await core.request({ kind, directory, ...(kind === 'create' ? { title } : { expectedProjectId: expectedProjectId ?? null }) });
+  const result = kind === 'createIn' ? await core.request({ kind, parent: directory, title })
+    : openedDirectory === directory ? await core.request({ kind: 'view' })
+    : await core.request({ kind, directory, expectedProjectId: expectedProjectId ?? null });
   if (!result.ok) return result;
+  if (kind === 'createIn') directory = path.join(directory, title);
+  return adoptDirectory(result, directory, expectedProjectId);
+}
+
+async function adoptDirectory(result, directory, expectedProjectId) {
   const { space } = result.value;
   if (expectedProjectId && expectedProjectId !== space.projectId) {
     return projectError('PROJECT_CHANGED', 'This folder now belongs to a different project. Use Open project to choose its location.');
   }
-  closeActiveSite();
+  if (openedProjectId !== space.projectId) closeProjectSites();
   openedDirectory = directory;
   openedProjectId = space.projectId;
+  workflow.observe(space.projectId, space);
+  projectResources.bind(space.projectId, directory);
+  watchProjectDirectory(directory, space.projectId);
+  authorizedProjects.set(space.projectId, directory);
   intelligent.clear();
   transcription.clear();
   pendingDrop = undefined;
   await assetOpen.clearPreviews();
-  return remember(space, directory, result);
+  const temporary = draftProjects.contains(directory);
+  return remember(space, directory, {
+    ...result, value: { ...result.value, folderName: path.basename(directory), temporary, signalSchedules: workflow.signalSchedules() },
+  });
 }
 
 async function pickDirectory(kind, title) {
-  if (kind === 'create' && (typeof title !== 'string' || title.length > 480)) {
+  if (kind === 'createIn' && (typeof title !== 'string' || !title.trim() || title.length > 480)) {
     return { ok: false, error: { code: 'INVALID_INPUT', message: 'Enter a project title.' } };
   }
-  if (choosingDirectory) return projectError('PROJECT_BUSY', 'A project selection is already in progress.');
+  if (choosingDirectory || activeImport || activeAnalysis) return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
   choosingDirectory = true;
   try {
     const choice = await dialog.showOpenDialog(window, {
-      title: kind === 'create' ? 'Choose an empty project folder' : 'Open a Forge project folder',
+      title: kind === 'createIn' ? 'Choose where to create the project folder' : 'Open a Forge project folder',
       properties: ['openDirectory'],
     });
     if (choice.canceled) return { ok: true, value: null };
-    return await openDirectory({ kind, directory: choice.filePaths[0], title });
+    return await openDirectory({ kind, directory: choice.filePaths[0], title: kind === 'createIn' ? title.trim() : undefined });
   } finally {
     choosingDirectory = false;
   }
 }
 
-bridge('create', title => pickDirectory('create', title));
+bridge('create', title => pickDirectory('createIn', title));
+bridge('create-draft', async () => {
+  if (choosingDirectory || activeImport || activeAnalysis) return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
+  choosingDirectory = true;
+  try {
+    const occupied = Array.from(authorizedProjects.values(), directory => path.basename(directory));
+    const title = await draftProjects.nextTitle(occupied);
+    return await openDirectory({ kind: 'createIn', directory: draftProjects.directory, title });
+  } finally {
+    choosingDirectory = false;
+  }
+});
+async function recoverableDrafts() {
+  const [drafts, recent] = await Promise.all([draftProjects.entries(), recentProjects.registeredIds()]);
+  const saved = new Set(recent);
+  return drafts.filter(item => !saved.has(item.id));
+}
+bridge('drafts', async () => ({ ok: true, value: (await recoverableDrafts()).map(({ id, title, openedAt }) => ({ id, title, openedAt })) }), { needsCore: false });
+bridge('open-draft', async id => {
+  if (choosingDirectory || activeImport || activeAnalysis) return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
+  choosingDirectory = true;
+  try {
+    const draft = (await recoverableDrafts()).find(item => item.id === id);
+    if (!draft) return projectError('PROJECT_UNAVAILABLE', 'The unsaved project is no longer available.');
+    return await openDirectory({ kind: 'open', directory: draft.directory, expectedProjectId: id });
+  } finally {
+    choosingDirectory = false;
+  }
+});
+bridge('discard-draft', async id => {
+  if (choosingDirectory || activeImport || activeAnalysis) return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
+  const directory = authorizedProjects.get(id);
+  if (!draftProjects.contains(directory)) return projectError('INVALID_INPUT', 'Choose an unsaved project.');
+  choosingDirectory = true;
+  try {
+    if (openedProjectId === id) {
+      const result = await closeProject();
+      if (!result.ok) return result;
+    }
+    try {
+      await draftProjects.discard(directory, id);
+    } catch {
+      return { ok: true, value: null, warning: 'The draft remains available in Projects.' };
+    }
+    authorizedProjects.delete(id);
+    return { ok: true, value: null };
+  } finally {
+    choosingDirectory = false;
+  }
+});
 bridge('open', () => pickDirectory('open'));
 bridge('recent', async () => ({ ok: true, value: await recentProjects.list() }), { needsCore: false });
 bridge('open-recent', async id => {
   if (choosingDirectory) return projectError('PROJECT_BUSY', 'A project selection is already in progress.');
   choosingDirectory = true;
   try {
-    const directory = await recentProjects.directory(id);
-    if (!directory) return projectError('PROJECT_NOT_RECENT', 'Choose the project folder using Open project.');
-    const result = await openDirectory({ kind: 'open', directory, expectedProjectId: id });
-    if (!result.ok && ['PROJECT_IO_ERROR', 'INVALID_INPUT', 'PROJECT_CHANGED'].includes(result.error.code)) {
+    const entry = await recentProjects.entry(id);
+    if (!entry) return projectError('PROJECT_NOT_RECENT', 'Choose the project folder using Open project.');
+    const result = await inspectRecentProject(entry)
+      ? await openDirectory({ kind: 'open', directory: entry.directory, expectedProjectId: id })
+      : projectError('PROJECT_CHANGED', 'The project folder changed.');
+    if (!result.ok && ['PROJECT_IO_ERROR', 'INVALID_INPUT', 'PROJECT_CHANGED', 'PROJECT_CORRUPT', 'SCHEMA_UNSUPPORTED'].includes(result.error.code)) {
       return projectError('PROJECT_UNAVAILABLE', 'The saved folder is unavailable or belongs to a different project. Choose its current location using Open project.');
     }
     return result;
@@ -389,12 +570,236 @@ bridge('open-recent', async id => {
     choosingDirectory = false;
   }
 });
+
+async function safeDeletionDirectory(entry) {
+  const directory = await realpath(entry.directory);
+  const known = await recentProjects.otherDirectories(entry.id);
+  const protectedPaths = [app.getPath('home'), app.getPath('userData'), process.execPath, root,
+    ...(installation ? [installation] : [])];
+  const otherProjects = [...known, ...[...authorizedProjects].filter(([id]) => id !== entry.id).map(([, folder]) => folder)];
+  const normalize = paths => Promise.all(paths.map(folder => realpath(folder).catch(() => path.resolve(folder))));
+  const [protectedFolders, otherFolders] = await Promise.all([normalize(protectedPaths), normalize(otherProjects)]);
+  const within = (folder, includingRoot) => {
+    const relative = path.relative(directory, folder);
+    return relative ? !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep) : includingRoot;
+  };
+  if (directory === path.parse(directory).root || protectedFolders.some(folder => within(folder, true)) ||
+    otherFolders.some(folder => within(folder, false))) return undefined;
+  return directory;
+}
+
+bridge('remove-recent', async input => {
+  const { id, mode } = input ?? {};
+  if (mode !== 'forget' && mode !== 'delete') return projectError('INVALID_INPUT', 'Choose a project removal action.');
+  if (choosingDirectory || activeImport || activeAnalysis || !workflow.pause()) {
+    return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
+  }
+  choosingDirectory = true;
+  try {
+    const entry = await recentProjects.entry(id);
+    if (!entry) return projectError('PROJECT_NOT_RECENT', 'This project is no longer in the recent list.');
+    const erase = mode === 'delete';
+    const active = openedProjectId === id;
+    let identity;
+    let directory;
+    if (erase) {
+      identity = await inspectRecentProject(entry);
+      if (!identity) return projectError('PROJECT_UNAVAILABLE', 'The project folder is unavailable or belongs to a different project.');
+      directory = await safeDeletionDirectory(entry).catch(() => undefined);
+      if (!directory) return projectError('INVALID_INPUT', 'This folder contains Forge or another registered project.');
+    }
+    if ((erase || active) && !existsSync(coreExecutable)) return projectError('CORE_UNAVAILABLE', 'Forge Core is unavailable.');
+    const confirm = erase ? 'Delete permanently' : 'Remove from recent projects';
+    const answer = await dialog.showMessageBox(window, {
+      type: erase ? 'warning' : 'question', title: confirm,
+      message: erase ? `Permanently delete “${entry.title}”?` : `Remove “${entry.title}” from recent projects?`,
+      detail: erase ? `This erases the entire project folder, including its files and history. This action cannot be undone.\n\n${directory}`
+        : 'The project folder stays on disk. You can add it again using Open project.',
+      buttons: ['Cancel', confirm], defaultId: 0, cancelId: 0, noLink: true,
+    });
+    if (answer.response !== 1) return { ok: true, value: null };
+    if (erase && (identity !== await inspectRecentProject(entry) || directory !== await safeDeletionDirectory(entry).catch(() => undefined))) {
+      return projectError('PROJECT_CHANGED', 'The project folder changed while you were confirming deletion.');
+    }
+    if (active) {
+      const closed = await closeProject();
+      if (!closed.ok) return closed;
+    }
+    async function recoverActive(error) {
+      if (!active) return error;
+      const restored = await openDirectory({ kind: 'open', directory: entry.directory, expectedProjectId: id }).catch(() => undefined);
+      return restored?.ok ? error : { ok: true, value: { removed: false, closed: true }, warning: error.error.message };
+    }
+    let warning;
+    if (erase) {
+      core ??= new CoreClient(coreExecutable);
+      const result = await core.request({ kind: 'deleteProject', directory, expectedProjectId: id }).catch(() =>
+        projectError('PROJECT_IO_ERROR', 'Could not confirm that the project folder was deleted.'));
+      if (!result.ok) return await recoverActive(result);
+      if (result.value) warning = `Some files could not be erased. The remaining files are at ${result.value}`;
+    }
+    try {
+      await recentProjects.forget(entry);
+    } catch {
+      if (!erase) return await recoverActive(projectError('PROJECT_IO_ERROR', 'Could not update the recent projects list.'));
+      warning ??= 'Forge could not update its recent projects list. The unavailable folder will be hidden.';
+    }
+    authorizedProjects.delete(id);
+    return { ok: true, value: { removed: true, closed: active }, warning };
+  } finally {
+    choosingDirectory = false;
+    workflow.resume();
+  }
+}, { needsCore: false });
+bridge('activate', async id => {
+  if (choosingDirectory || activeImport || activeAnalysis) return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
+  const directory = authorizedProjects.get(id);
+  if (!directory) return projectError('PROJECT_UNAVAILABLE', 'Open the project folder again.');
+  choosingDirectory = true;
+  try {
+    return await openDirectory({ kind: 'open', directory, expectedProjectId: id });
+  } finally {
+    choosingDirectory = false;
+  }
+});
+
+bridge('save-as', async input => {
+  if (choosingDirectory || activeImport || activeAnalysis) return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
+  if (!openedProjectId || input?.projectId !== openedProjectId || !Number.isSafeInteger(input.baseRevision)) {
+    return projectError('PROJECT_CHANGED', 'Open the project again before saving.');
+  }
+  choosingDirectory = true;
+  try {
+    const draft = openedDirectory;
+    if (!draftProjects.contains(draft)) {
+      const saved = await core.request({ kind: 'apply', request: {
+        operationId: randomUUID(), baseRevision: input.baseRevision, change: { kind: 'saveVersion' },
+      } });
+      return saved.ok ? core.request({ kind: 'view' }) : saved;
+    }
+    const title = typeof input.title === 'string' ? input.title.trim() : '';
+    if (!title || title.length > 480 || path.basename(title) !== title) {
+      return projectError('INVALID_INPUT', 'Enter a valid project name.');
+    }
+    const choice = await dialog.showOpenDialog(window, {
+      title: 'Choose where to save the project folder', buttonLabel: 'Save here', properties: ['openDirectory'],
+    });
+    if (choice.canceled || choice.filePaths.length !== 1) return { ok: true, value: null };
+    const [parent] = choice.filePaths;
+    if (await draftProjects.includesParent(parent)) {
+      return projectError('INVALID_INPUT', 'Choose a location outside the unsaved projects folder.');
+    }
+    const id = openedProjectId;
+    const published = await core.request({ kind: 'publishDraft', parent, title, baseRevision: input.baseRevision });
+    if (!published.ok) return published;
+    const result = await adoptDirectory(published, path.join(parent, title), id);
+    try {
+      await draftProjects.discard(draft, id);
+    } catch {
+      return { ...result, warning: result.warning ?? 'The project was saved. The local draft could not be cleared.' };
+    }
+    return result;
+  } finally {
+    choosingDirectory = false;
+  }
+});
+
+const mergeablePlains = new Set(['forge.checklist', 'forge.dataset', 'forge.scheme', 'forge.site']);
+
+bridge('merge', async input => {
+  if (choosingDirectory || activeImport || activeAnalysis) return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
+  if (!openedProjectId || input?.projectId !== openedProjectId || !Number.isSafeInteger(input.baseRevision)) {
+    return projectError('PROJECT_CHANGED', 'Open the destination project before merging.');
+  }
+  choosingDirectory = true;
+  let source;
+  try {
+    const choice = await dialog.showOpenDialog(window, {
+      title: 'Choose a Forge project to merge into the current project', properties: ['openDirectory'],
+    });
+    if (choice.canceled) return { ok: true, value: null };
+    if (path.relative(openedDirectory, choice.filePaths[0]) === '') {
+      return projectError('INVALID_INPUT', 'Choose a different Forge project.');
+    }
+    const current = await core.request({ kind: 'view' });
+    if (!current.ok) return current;
+    source = new CoreClient(coreExecutable);
+    const opened = await source.request({ kind: 'open', directory: choice.filePaths[0] });
+    if (!opened.ok) return opened;
+    const space = opened.value.space;
+    if (space.projectId === openedProjectId) return projectError('INVALID_INPUT', 'Choose a different Forge project.');
+    if (!space.nodes.length && !space.groups?.length) return projectError('INVALID_INPUT', 'The selected project has no objects to merge.');
+    if (space.nodes.some(({ content }) => content.kind !== 'note' &&
+      (content.kind !== 'portal' || !mergeablePlains.has(content.typeId) || content.schemaVersion !== 1))) {
+      return projectError('MERGE_UNSUPPORTED', 'Merge supports projects containing notes, checklists, datasets, schemes and Site references. The selected project contains files or other objects that cannot be transferred safely.');
+    }
+    const anchorY = space => [...space.nodes.map(node => node.position.y),
+      ...(space.groups ?? []).flatMap(group => group.frame ? [group.frame.position.y] : [])];
+    const currentY = anchorY(current.value.space);
+    const offset = currentY.length ? Math.max(...currentY) + 220 - Math.min(...anchorY(space)) : 0;
+    const offsetPosition = position => ({ x: position.x, y: position.y + offset });
+    const applied = await core.request({ kind: 'apply', request: {
+      operationId: randomUUID(), baseRevision: input.baseRevision,
+      change: { kind: 'paste', links: space.links ?? [],
+        groups: (space.groups ?? []).map(group => group.frame ? { ...group,
+          frame: { ...group.frame, position: offsetPosition(group.frame.position) } } : group),
+        nodes: space.nodes.map(node => ({ ...node, position: offsetPosition(node.position) })) },
+    } });
+    if (!applied.ok) return applied;
+    const result = await core.request({ kind: 'view' });
+    return result.ok && draftProjects.contains(openedDirectory)
+      ? { ...result, value: { ...result.value, temporary: true } } : result;
+  } finally {
+    source?.close();
+    choosingDirectory = false;
+  }
+});
+
+bridge('window-action', async action => {
+  if (action === 'minimize') window.minimize();
+  else if (action === 'maximize') {
+    if (window.isMaximized()) window.unmaximize(); else window.maximize();
+  } else if (action === 'fullscreen') window.setFullScreen(!window.isFullScreen());
+  else if (action === 'close') {
+    if (tray && !tray.isDestroyed()) window.hide(); else window.close();
+  }
+  else if (action === 'quit') {
+    if (choosingDirectory || activeImport || activeAnalysis || restartingForUpdate) {
+      return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
+    }
+    setImmediate(() => app.quit());
+  } else return projectError('INVALID_INPUT', 'Unknown window command.');
+  return { ok: true, value: null };
+}, { needsCore: false });
+
+let fullscreenForGalleryImage = false;
+function restoreGalleryWindow() {
+  if (!fullscreenForGalleryImage) return;
+  fullscreenForGalleryImage = false;
+  if (window && !window.isDestroyed()) window.setFullScreen(false);
+}
+
+bridge('gallery-image-fullscreen', active => {
+  if (typeof active !== 'boolean') return projectError('INVALID_INPUT', 'Choose whether to show the Gallery image full screen.');
+  if (process.platform === 'win32') {
+    if (!active) restoreGalleryWindow();
+    else if (!window.isFullScreen()) {
+      fullscreenForGalleryImage = true;
+      window.setFullScreen(true);
+    }
+  }
+  return { ok: true, value: null };
+}, { needsCore: false });
+
 async function closeProject() {
   const result = await core.request({ kind: 'close' });
   if (result.ok) {
-    closeActiveSite();
+    closeProjectSites();
+    stopDirectoryWatch();
+    projectResources.clear();
     openedDirectory = undefined;
     openedProjectId = undefined;
+    workflow.observe(undefined, undefined);
     intelligent.clear();
     transcription.clear();
     pendingDrop = undefined;
@@ -406,30 +811,64 @@ bridge('close', async () => {
   if (choosingDirectory) return projectError('PROJECT_BUSY', 'Wait for project selection to finish.');
   return closeProject();
 });
-bridge('archive', async id => {
-  if (choosingDirectory) return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
-  if (!openedProjectId || id !== openedProjectId) return projectError('PROJECT_CHANGED', 'Open the project before archiving it.');
+bridge('resources', async input => {
+  const projectId = input?.projectId;
+  if (!projectId || projectId !== openedProjectId || choosingDirectory) {
+    return projectError('PROJECT_CHANGED', 'Project resources are unavailable.');
+  }
+  const contents = window?.webContents;
+  const renderer = contents && !contents.isDestroyed() ? contents.getOSProcessId() : undefined;
+  const pids = [core?.pid, renderer, mediaDecoderPid(projectId), ...Array.from(siteBrowsers.values()).flatMap(browser => browser.resourcePids())];
+  const value = await projectResources.read(projectId, pids);
+  return value ? { ok: true, value } : projectError('PROJECT_CHANGED', 'Project resources are unavailable.');
+}, { needsCore: false, observe: false });
+bridge('view', async () => {
+  const result = await core.request({ kind: 'view' });
+  return result.ok && draftProjects.contains(openedDirectory)
+    ? { ...result, value: { ...result.value, temporary: true } } : result;
+});
+bridge('archive', async input => {
+  if (choosingDirectory || activeImport || activeAnalysis) return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
+  if (!openedProjectId || input?.projectId !== openedProjectId || !Number.isSafeInteger(input.baseRevision)) {
+    return projectError('PROJECT_CHANGED', 'Open the project again before archiving it.');
+  }
   choosingDirectory = true;
   try {
-    const confirmation = await dialog.showMessageBox(window, {
-      type: 'question', message: 'Archive this project?',
-      detail: 'Forge will close the project and remove it from Recent Projects. You can open its existing folder again.',
-      buttons: ['Cancel', 'Archive project'], cancelId: 0, defaultId: 0, noLink: true,
-    });
-    if (confirmation.response !== 1) return { ok: true, value: false };
-    try {
-      await recentProjects.remove(id);
-    } catch {
-      return projectError('PROJECT_CATALOG', 'The recent project list could not be saved.');
-    }
-    const closed = await closeProject();
-    if (!closed.ok) return closed;
-    return { ok: true, value: true };
+    return await core.request({ kind: 'archiveProject', baseRevision: input.baseRevision });
   } finally {
     choosingDirectory = false;
   }
 });
-bridge('view', () => core.request({ kind: 'view' }));
+bridge('archive-restore', async () => {
+  if (choosingDirectory || activeImport || activeAnalysis || !workflow.pause()) {
+    return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
+  }
+  choosingDirectory = true;
+  try {
+    const selected = await dialog.showOpenDialog(window, {
+      title: 'Open a Forge project archive', properties: ['openFile'],
+      defaultPath: openedDirectory && path.join(openedDirectory, '.archive'),
+      filters: [{ name: 'Forge project archive', extensions: ['zip'] }],
+    });
+    if (selected.canceled) return { ok: true, value: null };
+    const archive = selected.filePaths[0];
+    const archiveParent = path.dirname(archive);
+    const choice = await dialog.showOpenDialog(window, {
+      title: 'Choose a parent folder for the restored project', properties: ['openDirectory'],
+      defaultPath: path.basename(archiveParent).toLowerCase() === '.archive' ? path.dirname(path.dirname(archiveParent)) : archiveParent,
+    });
+    if (choice.canceled) return { ok: true, value: null };
+    const stem = path.basename(archive, path.extname(archive)).replace(/_\d{2}-\d{2}-\d{4}_\d{2}-\d{2}$/, '')
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 160).replace(/[\uD800-\uDBFF]$/u, '').trim();
+    const folder = (stem || 'Forge') + ' restored ' + randomUUID().slice(0, 8);
+    const directory = path.join(choice.filePaths[0], folder);
+    const result = await core.request({ kind: 'restoreArchive', path: archive, destination: directory });
+    return result.ok ? await adoptDirectory(result, directory) : result;
+  } finally {
+    choosingDirectory = false;
+    workflow.resume();
+  }
+});
 bridge('backup-export', async input => {
   if (choosingDirectory) return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
   if (!openedProjectId || input?.projectId !== openedProjectId || !Number.isSafeInteger(input.baseRevision)) {
@@ -514,26 +953,57 @@ bridge('apply', async envelope => {
     return projectError('PROJECT_CHANGED', 'Open the project again before saving.');
   }
   const { projectId: _projectId, ...request } = envelope;
+  if (request.change?.kind === 'setPipelineBatch') return projectError('FORBIDDEN', 'Run Pipeline to publish its results.');
+  if (request.change?.kind === 'publishWorkflow') return projectError('FORBIDDEN', 'Run a workflow to publish its result.');
+  if (request.change?.kind === 'editWorkflow' && Object.hasOwn(request.change.config ?? {}, 'folder')) {
+    try {
+      const { folder } = request.change.config;
+      if (typeof folder !== 'string') throw new Error('Use a valid folder name.');
+      if (path.isAbsolute(folder)) request.change.config.folder = projectExportFolder(openedDirectory, folder);
+      else relativeFolder(folder, 'root');
+    }
+    catch (error) { return projectError('INVALID_INPUT', error.message); }
+  }
   if (request.change?.kind === 'saveIntelligentResult') return projectError('FORBIDDEN', 'Save a result from its completed review.');
   if (request.change?.kind === 'editResearch' && request.change.action?.kind === 'setProviderTranscript') {
     return projectError('FORBIDDEN', 'Save an automatic transcript from its completed review.');
   }
   const directory = openedDirectory;
-  const result = await core.request({ kind: 'apply', request });
+  const kind = request.change?.kind;
+  const deleted = ['deleteSelection', 'archiveSelection'].includes(kind) ? request.change.ids ?? [] :
+    ['deleteNode', 'archiveNode'].includes(kind) ? [request.change.id] : [];
+  const restored = ['restoreRevision', 'undo', 'redo'].includes(kind);
+  const before = deleted.length || restored ? await core.request({ kind: 'view' }) : undefined;
+  if (before && !before.ok) return before;
+  if (openedProjectId !== envelope.projectId) return projectError('PROJECT_CHANGED', 'The active project changed.');
+  const result = request.change?.kind === 'paste' && request.change.clipboardFiles !== undefined
+    ? await pasteClipboardFiles(request)
+    : await core.request({ kind: 'apply', request });
   if (result.ok) {
     const change = request.change;
-    if (['editGallery', 'archiveNode'].includes(change.kind)) await assetOpen.invalidateVideos(change.id);
-    if (['restoreRevision', 'undo', 'redo', 'archiveSelection'].includes(change.kind)) await assetOpen.invalidateVideos();
+    if (restored) await assetOpen.invalidateVideos();
+    else if (change.kind === 'editGallery') await assetOpen.invalidateVideos(change.id);
+    else if (change.kind === 'connect' && change.target.portId === 'files') await assetOpen.invalidateVideos(change.target.nodeId);
+    else for (const id of deleted) await assetOpen.invalidateVideos(id);
+    if (before) {
+      const after = restored ? await core.request({ kind: 'view' }) : undefined;
+      const remaining = after?.ok && after.value.space.projectId === envelope.projectId
+        ? new Set(after.value.space.nodes.map(node => node.id)) : undefined;
+      const sites = before.value.space.nodes.filter(({ id, content }) =>
+        content.kind === 'portal' && content.typeId === 'forge.site' && (deleted.includes(id) || (remaining && !remaining.has(id))));
+      const purged = await Promise.allSettled(sites.map(({ id, content }) => discardSiteBrowser(envelope.projectId, id, content)));
+      if ((restored && !remaining) || purged.some(item => item.status === 'rejected')) result.warning = 'A deleted Site profile could not be fully cleared.';
+    }
   }
-  if (result.ok && activeSite && (
-    ['restoreRevision', 'undo', 'redo'].includes(request?.change?.kind) ||
-    (request?.change?.kind === 'archiveNode' && request.change.id === activeSite.nodeId) ||
-    (request?.change?.kind === 'archiveSelection' && request.change.ids.includes(activeSite.nodeId))
-  )) closeActiveSite();
-  if (!result.ok || !directory || !['renameProject', 'restoreRevision', 'undo', 'redo'].includes(request?.change?.kind)) return result;
+  if (!result.ok || !directory) return result;
   const view = await core.request({ kind: 'view' });
   if (view.ok && view.value.space.projectId === envelope.projectId &&
       view.value.revision === result.value.revision && openedDirectory === directory) {
+    workflow.observe(envelope.projectId, view.value.space);
+    if (['restoreRevision', 'undo', 'redo'].includes(request.change.kind)) {
+      const sites = new Set(view.value.space.nodes.filter(node => node.content.typeId === 'forge.site').map(node => node.id));
+      for (const id of siteBrowsers.keys()) if (!sites.has(id)) closeSiteBrowser(id);
+    }
     return remember(view.value.space, directory, result);
   }
   return result;
@@ -544,8 +1014,9 @@ bridge('viewport', input => {
       (choosingDirectory && choosingDirectory !== 'document-editor')) {
     return projectError('PROJECT_CHANGED', 'Open the project again before saving its view.');
   }
-  return core.request({ kind: 'saveViewport', viewport: input.viewport });
+  return core.request({ kind: 'saveViewport', viewport: input.viewport, nodeId: input.nodeId });
 });
+bridge('plain-viewport', input => coreRequestWhenAvailable(input, { kind: 'plainViewport', nodeId: input?.nodeId }));
 bridge('history', before => core.request({ kind: 'history', before: before ?? null, limit: 100 }));
 
 function validImportPaths(paths) {
@@ -556,9 +1027,185 @@ function validImportPaths(paths) {
 bridge('register-drop', paths => {
   if (!openedProjectId || choosingDirectory) return projectError('PROJECT_BUSY', 'Open a project before dropping files.');
   if (!validImportPaths(paths)) return projectError('INVALID_INPUT', 'Drop between 1 and 50 files from the filesystem.');
+  return { ok: true, value: registerFileDrop(openedProjectId, paths) };
+}, { needsCore: false });
+
+function registerFileDrop(projectId, paths) {
   const token = randomUUID();
-  pendingDrop = { token, projectId: openedProjectId, paths, expiresAt: Date.now() + 30_000 };
-  return { ok: true, value: token };
+  pendingDrop = { token, projectId, paths, expiresAt: Date.now() + 30_000 };
+  return token;
+}
+
+const clipboardLimit = 16 * 1024 * 1024;
+const clipboardGraphLimit = 1800 * 1024;
+const clipboardFileLimit = 8 * 1024 * 1024;
+const clipboardHeader = 'FORGE-SPACE/1\n';
+const canvasClipboardHeader = /^FORGE-(?:SCHEME|EDITOR)\/1\n/;
+
+async function withClipboardDirectory(useDirectory) {
+  const directory = await mkdtemp(path.join(tmpdir(), 'forge-space-clipboard-'));
+  const files = [];
+  try {
+    return await useDirectory((index, suffix = '') => {
+      const file = path.join(directory, String(index) + suffix);
+      files.push(file);
+      return file;
+    });
+  } finally {
+    await Promise.all(files.map(file => unlink(file).catch(() => {})));
+    await rmdir(directory).catch(() => {});
+  }
+}
+
+async function pasteClipboardFiles(request) {
+  const { clipboardFiles, ...change } = request.change;
+  if (!Array.isArray(clipboardFiles) || clipboardFiles.length > 50) {
+    return projectError('INVALID_INPUT', 'Invalid Forge clipboard files.');
+  }
+  if (!clipboardFiles.length) return core.request({ kind: 'apply', request: { ...request, change } });
+  choosingDirectory = true;
+  try {
+    return await withClipboardDirectory(async makePath => {
+      let remaining = clipboardFileLimit;
+      const attachments = [];
+      for (const [index, file] of clipboardFiles.entries()) {
+        const { asset, base64 } = file ?? {};
+        if (!asset || !Number.isSafeInteger(asset.bytes) || asset.bytes <= 0 || asset.bytes > remaining ||
+          typeof base64 !== 'string' || base64.length !== Math.ceil(asset.bytes / 3) * 4) {
+          return projectError('INVALID_INPUT', 'Invalid Forge clipboard file.');
+        }
+        const bytes = Buffer.from(base64, 'base64');
+        if (bytes.length !== asset.bytes || bytes.toString('base64') !== base64) {
+          return projectError('INVALID_INPUT', 'Invalid Forge clipboard file.');
+        }
+        remaining -= bytes.length;
+        const source = makePath(index);
+        await writeFile(source, bytes, { flag: 'wx' });
+        attachments.push({ asset, source });
+      }
+      return await core.request({ kind: 'pasteClipboard', request: { ...request, change }, attachments });
+    });
+  } finally {
+    choosingDirectory = false;
+  }
+}
+
+async function writeClipboardText(text) {
+  try {
+    await clipboard.writeText(text);
+    return { ok: true, value: null };
+  } catch {
+    return projectError('CLIPBOARD_UNAVAILABLE', 'Forge could not write to the system clipboard.');
+  }
+}
+
+bridge('dataset-clipboard-write', input => {
+  if (choosingDirectory) return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
+  if (!openedProjectId || input?.projectId !== openedProjectId) {
+    return projectError('PROJECT_CHANGED', 'Open the project again before copying.');
+  }
+  if (typeof input.text !== 'string' || Buffer.byteLength(input.text) > clipboardLimit) {
+    return projectError('INVALID_INPUT', 'The selected cells exceed the clipboard size limit.');
+  }
+  return writeClipboardText(input.text);
+}, { needsCore: false });
+
+bridge('clipboard-write', async input => {
+  if (choosingDirectory) return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
+  if (!openedProjectId || input?.projectId !== openedProjectId) {
+    return projectError('PROJECT_CHANGED', 'Open the project again before copying.');
+  }
+  const canvasHeader = typeof input.text === 'string' && canvasClipboardHeader.exec(input.text);
+  if (canvasHeader) {
+    if (Buffer.byteLength(input.text) > 512 * 1024 + canvasHeader[0].length) {
+      return projectError('INVALID_INPUT', 'The canvas selection exceeds the clipboard size limit.');
+    }
+    return writeClipboardText(input.text);
+  }
+  if (typeof input.text !== 'string' || !input.text.startsWith(clipboardHeader) || Buffer.byteLength(input.text) > clipboardGraphLimit) {
+    return projectError('INVALID_INPUT', 'The selected objects exceed the clipboard size limit.');
+  }
+  const payload = JSON.parse(input.text.slice(clipboardHeader.length));
+  if (!Array.isArray(payload?.nodes) || payload.nodes.length > 25_000) {
+    return projectError('INVALID_INPUT', 'Invalid Forge clipboard objects.');
+  }
+  choosingDirectory = true;
+  try {
+    const reply = await core.request({ kind: 'clipboardAssets', ids: payload.nodes.map(node => node.id) });
+    if (!reply.ok) return reply;
+    const assets = reply.value;
+    if (!assets.length) return await writeClipboardText(input.text);
+    return await withClipboardDirectory(async makePath => {
+      const files = [];
+      let length = Buffer.byteLength(input.text);
+      for (const [index, asset] of assets.entries()) {
+        const encodedLength = Math.ceil(asset.bytes / 3) * 4 + Buffer.byteLength(JSON.stringify(asset)) + 64;
+        if (length + encodedLength > clipboardLimit) continue;
+        const destination = makePath(index, '.' + asset.format);
+        const exported = await core.request({ kind: 'exportClipboardAsset', versionId: asset.versionId, destination });
+        if (!exported.ok) return exported;
+        files.push({ asset, base64: (await readFile(destination)).toString('base64') });
+        length += encodedLength;
+      }
+      return await writeClipboardText(clipboardHeader + JSON.stringify({ ...payload, files }));
+    });
+  } finally {
+    choosingDirectory = false;
+  }
+});
+
+const clipboardImageFormats = new Map([['image/png', 'png'], ['image/jpeg', 'jpeg'], ['image/webp', 'webp']]);
+
+bridge('clipboard-read', async input => {
+  const projectId = input?.projectId;
+  if (!projectId || projectId !== openedProjectId) {
+    return projectError('PROJECT_CHANGED', 'Open the project again before pasting.');
+  }
+  try {
+    const items = await clipboard.read();
+    const itemFor = mime => items.find(item => item.types.includes(mime));
+    const textItem = itemFor('text/plain');
+    const textBlob = textItem && await textItem.getType('text/plain');
+    if (textBlob?.size > clipboardLimit) return projectError('INVALID_INPUT', 'The clipboard text is too large.');
+    const text = textBlob ? await textBlob.text() : '';
+    if (/^\s*(?:```[^\r\n]*\r?\n)?\s*FORGE-(?:SPACE|SCHEME|EDITOR)\//.test(text)) {
+      return { ok: true, value: { kind: 'text', text } };
+    }
+
+    const files = itemFor('text/uri-list');
+    if (files) {
+      const list = await files.getType('text/uri-list');
+      if (list.size > 1_640_000) return projectError('INVALID_INPUT', 'The clipboard contains too many file paths.');
+      const urls = (await list.text()).split(/\r?\n/).filter(line => line && !line.startsWith('#'));
+      if (urls.length && urls.every(url => url.startsWith('file:'))) {
+        if (urls.length > 50) return projectError('INVALID_INPUT', 'The clipboard contains too many file paths.');
+        const paths = urls.map(url => fileURLToPath(url));
+        if (!validImportPaths(paths)) return projectError('INVALID_INPUT', 'The clipboard file paths are invalid.');
+        if (openedProjectId !== projectId) return projectError('PROJECT_CHANGED', 'The project changed while reading the clipboard.');
+        return { ok: true, value: { kind: 'files', token: registerFileDrop(projectId, paths) } };
+      }
+    }
+
+    for (const [mime, extension] of clipboardImageFormats) {
+      const item = itemFor(mime);
+      if (!item) continue;
+      const blob = await item.getType(mime);
+      if (blob.size === 0 || blob.size > 64 * 1024 * 1024) {
+        return projectError('INVALID_INPUT', 'The clipboard image is empty or too large.');
+      }
+      const bytes = Buffer.from(await blob.arrayBuffer());
+      if (openedProjectId !== projectId) return projectError('PROJECT_CHANGED', 'The project changed while reading the clipboard.');
+      const token = randomUUID();
+      pendingClipboardImage = { token, projectId, bytes, extension, expiresAt: Date.now() + 30_000 };
+      setTimeout(() => {
+        if (pendingClipboardImage?.token === token) pendingClipboardImage = undefined;
+      }, 30_000).unref();
+      return { ok: true, value: { kind: 'image', token } };
+    }
+    return { ok: true, value: text ? { kind: 'text', text } : null };
+  } catch {
+    return projectError('CLIPBOARD_UNAVAILABLE', 'Forge could not read the system clipboard.');
+  }
 }, { needsCore: false });
 
 bridge('import-assets', async input => {
@@ -570,9 +1217,21 @@ bridge('import-assets', async input => {
     return projectError('INVALID_INPUT', 'Invalid import operation ID.');
   }
   choosingDirectory = true;
+  let clipboardDirectory;
+  let clipboardFile;
   try {
     let paths;
-    if (input.dropToken !== undefined) {
+    if (input.clipboardImageToken !== undefined) {
+      const image = pendingClipboardImage;
+      if (!image || input.clipboardImageToken !== image.token || image.projectId !== openedProjectId || image.expiresAt < Date.now()) {
+        return projectError('INVALID_INPUT', 'The clipboard image has expired. Paste again.');
+      }
+      pendingClipboardImage = undefined;
+      clipboardDirectory = await mkdtemp(path.join(tmpdir(), 'forge-clipboard-'));
+      clipboardFile = path.join(clipboardDirectory, 'Clipboard image.' + image.extension);
+      await writeFile(clipboardFile, image.bytes, { flag: 'wx' });
+      paths = [clipboardFile];
+    } else if (input.dropToken !== undefined) {
       const drop = pendingDrop;
       if (!drop || drop.token !== input.dropToken || drop.projectId !== openedProjectId || drop.expiresAt < Date.now()) {
         return projectError('INVALID_INPUT', 'The drop has expired. Drop the files again.');
@@ -581,21 +1240,23 @@ bridge('import-assets', async input => {
       paths = drop.paths;
     } else {
       const selected = await dialog.showOpenDialog(window, {
-        title: input.galleryId ? 'Import media into Gallery' : 'Import files into Space',
-        properties: ['openFile', 'multiSelections'],
+        title: input.galleryId ? 'Import media into Gallery' : input.datasetCell ? 'Attach files to cell' : 'Import files into Space',
+        properties: input.datasetCell ? ['openFile'] : ['openFile', 'multiSelections'],
         filters: [input.galleryId
-          ? { name: 'Gallery media', extensions: ['png', 'jpg', 'jpeg', 'webp', 'webm', 'mp4'] }
-          : { name: 'Supported files', extensions: ['png', 'jpg', 'jpeg', 'webp', 'txt', 'md', 'pdf', 'docx', 'wav', 'webm', 'mp4'] }],
+          ? { name: 'Gallery media', extensions: galleryExtensions }
+          : { name: 'Supported files', extensions: supportedAssetFormats.flatMap(assetExtensions) }],
       });
       if (selected.canceled) return { ok: true, value: null };
       paths = selected.filePaths;
     }
     if (!validImportPaths(paths)) return projectError('INVALID_INPUT', 'Select between 1 and 50 local files.');
+    if (input.datasetCell && paths.length !== 1) return projectError('INVALID_INPUT', 'Choose one file for the cell.');
     const operation = { projectId: input.projectId, operationId: input.operationId, committing: false, cancelRequested: false };
     activeImport = operation;
     const imported = await core.request({
       kind: 'importAssets',
       galleryId: input.galleryId,
+      datasetCell: input.datasetCell,
       request: { operationId: input.operationId, baseRevision: input.baseRevision, paths, position: input.position },
     }, {
       onProgress(progress) {
@@ -610,6 +1271,8 @@ bridge('import-assets', async input => {
     }
     return imported;
   } finally {
+    if (clipboardFile) await unlink(clipboardFile).catch(() => {});
+    if (clipboardDirectory) await rmdir(clipboardDirectory).catch(() => {});
     activeImport = undefined;
     choosingDirectory = false;
   }
@@ -636,14 +1299,47 @@ function currentAsset(input) {
   return { ok: true };
 }
 
+function coreRequestWhenAvailable(input, command, options) {
+  const requester = core;
+  const directory = openedDirectory;
+  return requester.whenAvailable(() => {
+    const current = currentAsset(input);
+    if (!current.ok) return current;
+    if (requester !== core || directory !== openedDirectory) {
+      return projectError('PROJECT_CHANGED', 'Open the project again before reading its files.');
+    }
+    return requester.request(command, options);
+  });
+}
+
 function assetFilter(format) {
-  return { name: format.toUpperCase(), extensions: format === 'jpeg' ? ['jpg', 'jpeg'] : [format] };
+  return { name: format.toUpperCase(), extensions: assetExtensions(format) };
 }
 
 bridge('directory-list', input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
-  return core.request({ kind: 'directoryList', nodeId: input.nodeId, folder: input.folder });
+  return core.request({ kind: 'directoryList', nodeId: input.nodeId, folder: input.folder, metadataOnly: input.metadataOnly === true });
+});
+
+bridge('directory-selection-version', input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  return core.request({ kind: 'directorySelectionVersion', nodeId: input.nodeId, entry: input.entry });
+});
+
+bridge('directory-preview', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { nodeId, entry } = input;
+  return assetPreviewForRenderer(await core.request({ kind: 'directoryPreview', nodeId, entry }));
+});
+
+bridge('directory-video-open', input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { nodeId, entry } = input;
+  return presentProjectVideo(input, { kind: 'exportDirectoryVideo', nodeId, entry });
 });
 
 function currentGit(input) {
@@ -713,45 +1409,121 @@ bridge('gallery-page', input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
   const { nodeId, sourceRevision, offset, limit } = input;
-  return core.request({ kind: 'galleryPage', nodeId, sourceRevision, offset, limit });
+  return core.request({ kind: 'galleryPage', nodeId, sourceRevision, offset, limit,
+    includeImageDimensions: input.includeImageDimensions === true });
 });
 
 bridge('gallery-preview', async input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
-  const { nodeId, sourceRevision, versionId } = input;
-  const result = await core.request({ kind: 'galleryPreview', nodeId, sourceRevision, versionId });
+  const { nodeId, sourceRevision, versionId, thumbnailEdge } = input;
+  const result = await core.request({ kind: 'galleryPreview', nodeId, sourceRevision, versionId, thumbnailEdge });
   return assetPreviewForRenderer(result);
+});
+
+bridge('gallery-open-image', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { projectId, nodeId, sourceRevision, versionId, format } = input;
+  if (!imageFormats.includes(format)) return projectError('INVALID_INPUT', 'Choose a Gallery image.');
+  try {
+    const displayFormat = displayImageFormats.includes(format) ? 'png' : format;
+    const copy = await assetOpen.copy(displayFormat, destination =>
+      core.request({ kind: 'exportGalleryImage', nodeId, sourceRevision, versionId, destination }));
+    if (!copy.ok) return copy;
+    if (projectId !== openedProjectId) {
+      await assetOpen.discard(copy.value.directory);
+      return projectError('PROJECT_CHANGED', 'Open the Gallery again.');
+    }
+    return { ok: true, value: { src: await assetOpen.presentImage(copy.value) } };
+  } catch {
+    return projectError('OPEN_IO_ERROR', 'Forge could not open the Gallery image.');
+  }
 });
 
 bridge('video-open', async input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
-  const { projectId, nodeId, versionId, sourceRevision, format } = input;
-  if (!['webm', 'mp4'].includes(format)) return projectError('INVALID_INPUT', 'Choose a WebM or MP4 video.');
-  const seen = assetOpen.videoRevision(nodeId);
+  const { nodeId, versionId, sourceRevision } = input;
   const command = sourceRevision === undefined
     ? { kind: 'exportAsset', nodeId, versionId }
     : { kind: 'exportGalleryVideo', nodeId, versionId, sourceRevision };
+  return presentProjectVideo(input, command);
+});
+
+async function presentProjectVideo({ projectId, nodeId, format, compatibility }, command, retained = false) {
+  if (!videoFormats.includes(format) || (compatibility !== undefined && !['poster', 'scope', 'playback', 'scopePlayback'].includes(compatibility))) {
+    return projectError('INVALID_INPUT', 'Choose a WebM, MP4, MOV or MKV video.');
+  }
+  const seen = assetOpen.videoRevision(nodeId);
+  const isCurrent = () => projectId === openedProjectId && seen === assetOpen.videoRevision(nodeId);
   const copy = await assetOpen.copy(format, destination => core.request({ ...command, destination }));
   if (!copy.ok) return copy;
   try {
-    const src = await assetOpen.presentVideo(copy.value, format, nodeId);
-    if (projectId !== openedProjectId || seen !== assetOpen.videoRevision(nodeId)) {
+    const media = compatibility ? await compatibleVideo(copy.value, format, compatibility, isCurrent, projectId) : copy.value;
+    if (!media || !isCurrent()) {
+      await assetOpen.discard(copy.value.directory);
+      return projectError('SOURCE_CHANGED', 'The video source changed. Choose it again.');
+    }
+    const src = await assetOpen.presentVideo(media, compatibility ? 'webm' : format, nodeId, retained);
+    if (!isCurrent()) {
       await assetOpen.releaseVideo(src);
       return projectError('SOURCE_CHANGED', 'The video source changed. Choose it again.');
     }
     return { ok: true, value: { src } };
   } catch (error) {
     await assetOpen.discard(copy.value.directory);
-    throw error;
+    return projectError('VIDEO_UNAVAILABLE', compatibility ? error.message : 'Forge could not open the video.');
   }
-});
+}
 
 bridge('video-release', async src => {
   await assetOpen.releaseVideo(src);
   return { ok: true, value: null };
 }, { needsCore: false });
+
+function projectExportFolder(root, directory) {
+  const relative = path.relative(root, directory);
+  if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) {
+    throw new Error('Choose a folder inside the project.');
+  }
+  const folder = relativeFolder(relative === 'root' ? './root' : relative, 'root').join('/');
+  return folder === 'root' ? './root' : folder || 'root';
+}
+
+bridge('choose-export-path', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  choosingDirectory = true;
+  try {
+    const root = await realpath(openedDirectory);
+    let defaultPath = root;
+    try {
+      const value = typeof input.folder === 'string' ? input.folder : '';
+      const candidate = path.isAbsolute(value) ? value : path.join(root, ...relativeFolder(value, 'root'));
+      const resolved = await realpath(candidate);
+      projectExportFolder(root, resolved);
+      if ((await stat(resolved)).isDirectory()) defaultPath = resolved;
+    } catch {}
+    const choice = await dialog.showOpenDialog(window, {
+      title: 'Choose export folder', buttonLabel: 'Choose', defaultPath, properties: ['openDirectory'],
+    });
+    if (openedProjectId !== input.projectId) return projectError('PROJECT_CHANGED', 'The active project changed.');
+    if (choice.canceled || !choice.filePaths[0]) return { ok: true, value: null };
+    const directory = await realpath(choice.filePaths[0]);
+    if (!(await stat(directory)).isDirectory()) throw new Error('Choose an existing export folder.');
+    return { ok: true, value: projectExportFolder(root, directory) };
+  } catch (error) {
+    return projectError('INVALID_INPUT', error.message);
+  } finally { choosingDirectory = false; }
+}, { observe: false });
+
+bridge('workflow-run', input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  if (typeof input.nodeId !== 'string' || !siteIdPattern.test(input.nodeId)) return projectError('INVALID_INPUT', 'Choose a workflow object.');
+  return workflow.run(input.projectId, input.nodeId);
+});
 
 bridge('linked-assets', input => {
   const current = currentAsset(input);
@@ -759,6 +1531,28 @@ bridge('linked-assets', input => {
   const { targetId, linkId, sourceRevision, offset, limit } = input;
   return core.request({ kind: 'linkedAssets', targetId, linkId, sourceRevision, offset, limit });
 });
+
+bridge('converter-formats', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const result = await coreRequestWhenAvailable(input, { kind: 'converterInputFormats', targetId: input.targetId });
+  return result.ok ? { ok: true, value: result.value.map(source => ({ source, targets: conversionTargets(source) })) } : result;
+}, { observe: false });
+
+bridge('documentary-files', input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { targetId, sourceRevision, offset, limit } = input;
+  return core.request({ kind: 'documentaryFiles', targetId, sourceRevision, offset, limit });
+}, { observe: false });
+
+bridge('documentary-preview', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { targetId, sourceRevision, versionId } = input;
+  const result = await core.request({ kind: 'documentaryPreview', targetId, sourceRevision, versionId });
+  return result.ok && result.value ? assetPreviewForRenderer(result) : result;
+}, { observe: false });
 
 bridge('linked-text', input => {
   const current = currentAsset(input);
@@ -788,7 +1582,7 @@ bridge('model-save', input => {
   const result = intelligent.result(input);
   if (!result) return projectError('MODEL_RESULT_UNAVAILABLE', 'The completed result is no longer available to save.');
   return core.request({ kind: 'apply', request: { operationId: input.operationId, baseRevision: input.baseRevision,
-    change: { kind: 'saveIntelligentResult', id: input.targetId, result } } });
+    change: { kind: 'saveIntelligentResult', id: input.targetId, result, datasetTargetId: input.datasetTargetId } } });
 });
 
 bridge('transcription-review', input => {
@@ -862,7 +1656,7 @@ async function pickDatasetFile() {
   try {
     const pick = await dialog.showOpenDialog(window, {
       title: 'Choose a Dataset file', properties: ['openFile'],
-      filters: [{ name: 'CSV or TSV', extensions: ['csv', 'tsv'] }],
+      filters: [{ name: 'Tables', extensions: ['csv', 'tsv', 'xlsx'] }],
     });
     return pick.canceled ? { ok: true, value: null } : await core.request({ kind: 'datasetRead', path: pick.filePaths[0] });
   } finally {
@@ -885,6 +1679,70 @@ bridge('dataset-page', input => {
   if (!current.ok) return current;
   const { nodeId, query } = input;
   return core.request({ kind: 'datasetPage', nodeId, query });
+});
+
+bridge('dataset-workbook', input => {
+  const current = currentAsset(input);
+  return current.ok ? core.request({ kind: 'datasetWorkbook', nodeId: input.nodeId }) : current;
+});
+
+bridge('linked-dataset', input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { targetId, linkId, sourceRevision } = input;
+  return core.request({ kind: 'linkedDataset', targetId, linkId, sourceRevision });
+});
+
+bridge('export-workbook', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  if (choosingDirectory) return projectError('PROJECT_BUSY', 'Wait for the file picker to close.');
+  const { nodeId, sourceRevision, sheet, title } = input;
+  if (!Number.isSafeInteger(sheet) || sheet < 0 || typeof sourceRevision !== 'string' || !/^[a-f0-9]{64}$/.test(sourceRevision)) {
+    return projectError('INVALID_INPUT', 'Choose a saved worksheet.');
+  }
+  const name = typeof title === 'string' ? title.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '').slice(0, 160) : '';
+  choosingDirectory = true;
+  try {
+    const pick = await dialog.showSaveDialog(window, {
+      title: 'Export Dataset', defaultPath: (name || 'Untitled') + '.xlsx',
+      filters: [
+        { name: 'Excel workbook', extensions: ['xlsx'] },
+        { name: 'CSV (current sheet)', extensions: ['csv'] },
+        { name: 'TSV (current sheet)', extensions: ['tsv'] },
+      ],
+    });
+    if (pick.canceled) return { ok: true, value: false };
+    const result = await core.request({ kind: 'exportWorkbook', nodeId, sourceRevision, sheet, destination: pick.filePath });
+    return result.ok ? { ok: true, value: true } : result;
+  } finally {
+    choosingDirectory = false;
+  }
+});
+
+bridge('dataset-attachment-preview', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { cell, versionId } = input;
+  return assetPreviewForRenderer(await core.request({ kind: 'datasetAttachmentPreview', cell, versionId }));
+});
+
+bridge('open-dataset-attachment', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { cell, versionId, format } = input;
+  if (!supportedAssetFormats.includes(format) || format === 'exe' || format === 'dll') {
+    return projectError('INVALID_INPUT', 'Unsupported attachment format.');
+  }
+  const copy = await assetOpen.copy(format, destination =>
+    core.request({ kind: 'exportDatasetAttachment', cell, versionId, destination }));
+  if (!copy.ok) return copy;
+  if (await shell.openPath(copy.value.file)) {
+    await assetOpen.discard(copy.value.directory);
+    return projectError('VIEWER_UNAVAILABLE', 'Windows could not open the attachment.');
+  }
+  assetOpen.keepDocument(copy.value.directory);
+  return { ok: true, value: true };
 });
 
 bridge('dataset-export', async input => {
@@ -968,7 +1826,20 @@ async function runAnalysis(input, kind, options = {}) {
   }
 }
 
-bridge('run-palette', input => runAnalysis(input, 'runPalette', { colors: input?.colors }));
+bridge('run-palette', input => {
+  const frame = input?.frame;
+  if (frame === undefined) return runAnalysis(input, 'runPalette', { colors: input?.colors });
+  const { versionId, timeUs, width, height, rgba } = frame ?? {};
+  if (typeof versionId !== 'string' || !Number.isSafeInteger(timeUs) || timeUs < 0 ||
+      ![width, height].every(value => Number.isInteger(value) && value >= 1 && value <= 256) ||
+      !(rgba instanceof Uint8ClampedArray) || rgba.length !== width * height * 4) {
+    return projectError('INVALID_INPUT', 'Invalid video frame pixels.');
+  }
+  return runAnalysis(input, 'runPalette', {
+    colors: input.colors,
+    frame: { versionId, timeUs, width, height, rgba: Buffer.from(rgba.buffer, rgba.byteOffset, rgba.byteLength).toString('base64') },
+  });
+});
 bridge('run-metadata', input => runAnalysis(input, 'runMetadata'));
 bridge('run-comparison', input => runAnalysis(input, 'runComparison', { left: input?.left, right: input?.right }));
 
@@ -1059,6 +1930,14 @@ bridge('metadata-files', input => {
   return core.request({ kind: 'metadataFiles', targetId, resultId, offset, limit });
 });
 
+bridge('metadata-preview', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { targetId, resultId, versionId } = input;
+  const result = await core.request({ kind: 'metadataPreview', targetId, resultId, versionId, embedded: input.embedded === true });
+  return result.ok && result.value ? assetPreviewForRenderer(result) : result;
+}, { observe: false });
+
 bridge('metadata-location', input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
@@ -1072,6 +1951,45 @@ bridge('comparison-choices', input => {
   const { targetId, linkId, sourceRevision, offset, limit } = input;
   return core.request({ kind: 'comparisonChoices', targetId, linkId, sourceRevision, offset, limit });
 });
+
+bridge('comparison-media', input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  return core.request({ kind: 'comparisonMedia', targetId: input.targetId, linkId: input.linkId });
+}, { observe: false });
+
+function comparisonMediaSelection(input) {
+  const { targetId, linkId, sourceRevision, versionId, format } = input;
+  return { targetId, linkId, sourceRevision, versionId, format };
+}
+
+bridge('comparison-thumbnail', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  return assetPreviewForRenderer(await core.request({ kind: 'comparisonThumbnail', selection: comparisonMediaSelection(input) }));
+}, { observe: false });
+
+bridge('comparison-media-open', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { projectId, targetId, format } = input;
+  const command = { kind: 'exportComparisonMedia', selection: comparisonMediaSelection(input) };
+  if (videoFormats.includes(format)) return presentProjectVideo({ ...input, nodeId: targetId }, command, true);
+  if (!imageFormats.includes(format)) return projectError('INVALID_INPUT', 'Choose supported media from Comparison.');
+  const display = displayImageFormats.includes(format) ? 'png' : format;
+  const copy = await assetOpen.copy(display, destination => core.request({ ...command, destination }));
+  if (!copy.ok) return copy;
+  if (projectId !== openedProjectId) {
+    await assetOpen.discard(copy.value.directory);
+    return projectError('PROJECT_CHANGED', 'Open Comparison again.');
+  }
+  try {
+    return { ok: true, value: { src: await assetOpen.presentImage(copy.value) } };
+  } catch {
+    await assetOpen.discard(copy.value.directory);
+    return projectError('OPEN_IO_ERROR', 'Could not open the Comparison image.');
+  }
+}, { observe: false });
 
 bridge('comparison-status', input => {
   const current = currentAsset(input);
@@ -1257,7 +2175,11 @@ bridge('open-asset', async input => {
   try {
     const details = await core.request({ kind: 'assetDetails', nodeId, versionId });
     if (!details.ok) return details;
-    const copy = await assetOpen.copy(details.value.format, destination => core.request({ kind: 'exportAsset', nodeId, versionId, destination }));
+    const { format } = details.value;
+    if (format === 'exe' || format === 'dll') {
+      return projectError('VIEWER_UNAVAILABLE', 'Use Download original for executable files and libraries.');
+    }
+    const copy = await assetOpen.copy(format, destination => core.request({ kind: 'exportAsset', nodeId, versionId, destination }));
     if (!copy.ok) return copy;
     if (copy.value.mime) {
       const src = await assetOpen.presentImage(copy.value);
@@ -1277,6 +2199,28 @@ bridge('open-asset', async input => {
   }
 });
 
+async function openScopePixels(input, command) {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const directory = openedDirectory;
+  const copy = await assetOpen.copy('rgba', destination =>
+    coreRequestWhenAvailable(input, { ...command, destination }));
+  if (!copy.ok) return copy;
+  if (input.projectId !== openedProjectId || directory !== openedDirectory) {
+    await assetOpen.discard(copy.value.directory);
+    return projectError('PROJECT_CHANGED', 'The image source changed.');
+  }
+  const src = await assetOpen.presentImage({ ...copy.value, mime: 'application/octet-stream' }, true, pixelsScheme);
+  return { ok: true, value: { src } };
+}
+
+bridge('scope-pixels', input => openScopePixels(input, {
+  kind: 'exportScopePixels', nodeId: input?.nodeId, versionId: input?.versionId,
+}));
+bridge('pipeline-scope-pixels', input => openScopePixels(input, {
+  kind: 'exportPipelineScopePixels', targetId: input?.targetId, scopeId: input?.scopeId,
+}));
+
 bridge('release-image', async src => {
   await assetOpen.releaseImage(src);
   return { ok: true, value: null };
@@ -1286,6 +2230,97 @@ bridge('read-asset-text', input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
   return core.request({ kind: 'readAssetText', nodeId: input.nodeId, versionId: input.versionId });
+});
+
+bridge('editor-open-image', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { projectId, nodeId, versionId } = input;
+  const details = await core.request({ kind: 'assetDetails', nodeId, versionId });
+  if (!details.ok) return details;
+  const { format } = details.value;
+  if (format !== 'jpeg' && format !== 'png') {
+    return projectError('VIEWER_UNAVAILABLE', 'Editor accepts JPG and PNG images.');
+  }
+  const copy = await assetOpen.copy(format, destination => core.request({ kind: 'exportAsset', nodeId, versionId, destination }));
+  if (!copy.ok) return copy;
+  if (projectId !== openedProjectId) {
+    await assetOpen.discard(copy.value.directory);
+    return projectError('PROJECT_CHANGED', 'The image source changed.');
+  }
+  return { ok: true, value: { src: await assetOpen.presentImage(copy.value, true) } };
+});
+
+bridge('editor-image-dimensions', input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { nodeId, versionId } = input;
+  return core.request({ kind: 'editorImageDimensions', nodeId, versionId });
+});
+
+bridge('editor-fonts', input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  return core.request({ kind: 'editorFonts' });
+});
+
+bridge('editor-corrector-scopes', input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { targetId, correctorId } = input;
+  return core.request({ kind: 'editorCorrectorScopes', targetId, correctorId });
+}, { observe: false });
+
+bridge('editor-curves-input', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { targetId, curvesId, colorSpace, at } = input;
+  const result = await core.request({ kind: 'editorCurvesInput', targetId, curvesId, colorSpace, at });
+  const active = currentAsset(input);
+  if (!active.ok) return active;
+  return result.ok && result.value ? assetPreviewForRenderer(result) : result;
+}, { observe: false });
+
+bridge('pipeline-batch', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const result = await core.request({ kind: 'runPipelineBatch', id: input.nodeId, operationId: input.operationId, baseRevision: input.baseRevision });
+  if (!result.ok || input.projectId !== openedProjectId) return result;
+  return core.request({ kind: 'view' });
+});
+
+bridge('pipeline-source-info', input => {
+  const current = currentAsset(input);
+  return current.ok ? core.request({ kind: 'pipelineSourceInfo', nodeId: input.nodeId, versionId: input.versionId }) : current;
+});
+
+bridge('editor-open-canvas-image', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { projectId, targetId, viewId, draft } = input;
+  if (draft !== undefined && (!draft || typeof draft !== 'object' || Buffer.byteLength(JSON.stringify(draft)) > 512 * 1024)) {
+    return projectError('INVALID_INPUT', 'The Pipeline preview exceeds the canvas limit.');
+  }
+  const directory = openedDirectory;
+  const copy = await assetOpen.copy('png', destination => {
+    if (!draft) return coreRequestWhenAvailable(input, { kind: 'exportEditorCanvasImage', targetId, viewId, destination });
+    if (!pipelinePreviewCore?.pid) pipelinePreviewCore = new CoreClient(coreExecutable);
+    const worker = pipelinePreviewCore;
+    return worker.whenAvailable(() => {
+      const current = currentAsset(input);
+      if (!current.ok) return current;
+      if (directory !== openedDirectory) return projectError('PROJECT_CHANGED', 'The image source changed.');
+      return worker.request({
+        kind: 'exportPipelineDraft', directory, projectId, targetId, viewId, destination, draft, hardwareAcceleration,
+      });
+    });
+  });
+  if (!copy.ok) return copy;
+  if (projectId !== openedProjectId || directory !== openedDirectory) {
+    await assetOpen.discard(copy.value.directory);
+    return projectError('PROJECT_CHANGED', 'The image source changed.');
+  }
+  return { ok: true, value: { src: await assetOpen.presentImage(copy.value, true) } };
 });
 
 bridge('edit-text-asset', input => {
@@ -1351,7 +2386,63 @@ const siteIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 function closeActiveSite() {
   const binding = activeSite;
   activeSite = undefined;
-  binding?.browser?.close();
+  binding?.browser?.detach();
+}
+
+function closeSiteBrowser(nodeId) {
+  if (activeSite?.nodeId === nodeId) closeActiveSite();
+  openingSites.delete(nodeId);
+  siteBrowsers.get(nodeId)?.close();
+  siteBrowsers.delete(nodeId);
+}
+
+async function discardSiteBrowser(projectId, nodeId, content) {
+  const sameProject = openedProjectId === projectId;
+  if (sameProject && activeSite?.nodeId === nodeId) closeActiveSite();
+  const browser = sameProject ? siteBrowsers.get(nodeId) : undefined;
+  if (sameProject) { openingSites.delete(nodeId); siteBrowsers.delete(nodeId); }
+  const { anonymous } = JSON.parse(content.payload);
+  await purgeSiteBrowser(projectId, content.plainId, anonymous, browser);
+}
+
+function closeProjectSites() {
+  closeActiveSite();
+  openingSites.clear();
+  for (const browser of siteBrowsers.values()) browser.close();
+  siteBrowsers.clear();
+}
+
+function browserForSite(projectId, nodeId, createEmpty = false) {
+  const cached = siteBrowsers.get(nodeId);
+  if (cached) return Promise.resolve({ ok: true, value: cached });
+  const opening = openingSites.get(nodeId);
+  if (opening) return opening;
+  const pending = (async () => {
+    const reply = await core.request({ kind: 'view' });
+    if (!reply.ok) return reply;
+    if (openedProjectId !== projectId || reply.value.space.projectId !== projectId || openingSites.get(nodeId) !== pending) {
+      return projectError('PROJECT_CHANGED', 'This Site no longer belongs to the open project.');
+    }
+    const content = reply.value.space.nodes.find(node => node.id === nodeId)?.content;
+    if (content?.kind !== 'portal' || content.typeId !== 'forge.site' || content.schemaVersion !== 1) {
+      return projectError('INVALID_INPUT', 'Choose a Site card from Space.');
+    }
+    const { url, reference, anonymous } = JSON.parse(content.payload);
+    if (!createEmpty && !(url || reference?.url)) return { ok: true, value: null };
+    const browser = new SiteBrowser(window, {
+      projectId, plainId: content.plainId, anonymous,
+      profileDirectory: app.getPath('userData'),
+      xrayExecutable,
+      configureTestCertificate: fixtureMode ? useFixtureCertificate : undefined,
+      trackAlt: trackLeftAlt, leftAltDown: () => leftAltPressed,
+      url: url ?? reference?.url,
+    });
+    siteBrowsers.set(nodeId, browser);
+    return { ok: true, value: browser };
+  })().catch(() => projectError('SITE_UNAVAILABLE', 'The Site browser could not open. Return to Space and try again.'))
+    .finally(() => { if (openingSites.get(nodeId) === pending) openingSites.delete(nodeId); });
+  openingSites.set(nodeId, pending);
+  return pending;
 }
 
 bridge('site-attach', async input => {
@@ -1366,27 +2457,25 @@ bridge('site-attach', async input => {
   const binding = { lease: input.lease, nodeId: input.nodeId, projectId: openedProjectId };
   activeSite = binding;
   try {
-    const reply = await core.request({ kind: 'view' });
+    let reply = await browserForSite(binding.projectId, binding.nodeId, true);
+    if (reply.ok && !reply.value) reply = await browserForSite(binding.projectId, binding.nodeId, true);
     if (!reply.ok) return reply;
-    if (activeSite !== binding || openedProjectId !== binding.projectId || choosingDirectory) {
+    if (!reply.value || activeSite !== binding || openedProjectId !== binding.projectId || choosingDirectory) {
       return projectError('PROJECT_CHANGED', 'This Site is no longer open.');
     }
-    const content = reply.value.space.nodes.find(node => node.id === binding.nodeId)?.content;
-    if (reply.value.space.projectId !== binding.projectId ||
-        content?.kind !== 'portal' || content.typeId !== 'forge.site' || content.schemaVersion !== 1) {
-      return projectError('INVALID_INPUT', 'Choose a Site card from Space.');
-    }
-    binding.browser = new SiteBrowser(window, {
-      projectId: binding.projectId, plainId: content.plainId,
-      profileDirectory: app.getPath('userData'),
-      configureTestCertificate: fixtureMode ? useFixtureCertificate : undefined,
+    binding.browser = reply.value;
+    binding.browser.attach({
       update: state => {
         if (activeSite === binding && !window.isDestroyed()) window.webContents.send('forge:site:state', { lease: binding.lease, state });
       },
+      onEscape: () => {
+        if (activeSite === binding && !window.isDestroyed()) window.webContents.send('forge:site:escape', binding.lease);
+      },
+      onWheelBack: () => {
+        if (activeSite === binding && !window.isDestroyed()) window.webContents.send('forge:site:wheel-back', binding.lease);
+      },
     });
     if (binding.bounds) binding.browser.setBounds(binding.bounds);
-    const { reference } = JSON.parse(content.payload);
-    if (reference) binding.browser.navigate(reference.url);
     return { ok: true, value: true };
   } catch {
     if (activeSite === binding) closeActiveSite();
@@ -1418,25 +2507,42 @@ bridge('site-bounds', input => {
   return { ok: true, value: true };
 }, { needsCore: false });
 
+bridge('site-preview', async input => {
+  if (!openedProjectId || input?.projectId !== openedProjectId ||
+      typeof input.nodeId !== 'string' || !siteIdPattern.test(input.nodeId) || window.isMinimized() || !window.isVisible() ||
+      activeSite?.nodeId === input.nodeId || choosingDirectory) return { ok: true, value: null };
+  const reply = await browserForSite(input.projectId, input.nodeId);
+  if (!reply.ok) return reply;
+  return { ok: true, value: await reply.value?.preview() ?? null };
+}, { observe: false });
+
 bridge('site-command', async input => {
   const browser = activeSite?.browser;
   if (!browser || input?.lease !== activeSite.lease || activeSite.projectId !== openedProjectId || choosingDirectory) {
     return projectError('SITE_UNAVAILABLE', 'Open the active Site before browsing.');
   }
-  if (input.action === 'reference') {
-    const reference = browser.reference();
-    return reference ? { ok: true, value: reference } : projectError('SITE_NOT_READY', 'Wait for an HTTPS page to load.');
+  try {
+    if (input.action === 'mute') browser.toggleMute();
+    else if (input.action === 'set-proxy') {
+      if (typeof input.link !== 'string') return projectError('INVALID_INPUT', 'Enter a vless:// link.');
+      return { ok: true, value: await browser.setProxy(input.link) };
+    }
+    else if (input.action === 'disable-proxy') return { ok: true, value: await browser.setProxy(null) };
+    else if (input.action === 'go') await browser.navigate(input.address);
+    else if (['back', 'forward', 'reload'].includes(input.action)) browser.history(input.action);
+    else if (input.action === 'login') return { ok: true, value: browser.startLogin() };
+    else if (input.action === 'discard-login') browser.discardLogin();
+    else if (input.action === 'save-download') return { ok: true, value: await browser.saveDownload() };
+    else if (input.action === 'cancel-download') browser.cancelDownload();
+    else if (input.action === 'dismiss-download') browser.dismissDownload();
+    else if (input.action === 'clear') return { ok: true, value: await browser.clear() };
+    else return projectError('INVALID_INPUT', 'Unknown Site command.');
+    return { ok: true, value: true };
+  } catch (error) {
+    const message = error.message;
+    return projectError('SITE_UNAVAILABLE', /^(?:Enter |Choose |This VLESS |This REALITY |The operating system )/.test(message)
+      ? message : 'The Site settings could not be updated.');
   }
-  if (input.action === 'go') browser.navigate(input.address);
-  else if (['back', 'forward', 'reload'].includes(input.action)) browser.history(input.action);
-  else if (input.action === 'login') return { ok: true, value: browser.startLogin() };
-  else if (input.action === 'discard-login') browser.discardLogin();
-  else if (input.action === 'save-download') return { ok: true, value: await browser.saveDownload() };
-  else if (input.action === 'cancel-download') browser.cancelDownload();
-  else if (input.action === 'dismiss-download') browser.dismissDownload();
-  else if (input.action === 'clear') return { ok: true, value: await browser.clear() };
-  else return projectError('INVALID_INPUT', 'Unknown Site command.');
-  return { ok: true, value: true };
 }, { needsCore: false });
 
 function closeSite() {
@@ -1500,9 +2606,60 @@ async function openQualificationSite(url, siteId) {
   return webContents.id;
 }
 
+function showForge() {
+  trayMenu?.hide();
+  if (!window || window.isDestroyed() || quitting) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+
+async function requestTrayQuit() {
+  if (quitting || trayQuitRequest || !window || window.isDestroyed()) return;
+  const target = window;
+  const id = randomUUID();
+  let timeout;
+  const acknowledged = new Promise(resolve => {
+    trayQuitRequest = { id, acknowledge: () => resolve(true) };
+    if (target.webContents.isCrashed()) {
+      resolve(false);
+      return;
+    }
+    timeout = setTimeout(() => resolve(false), 2000);
+    try { target.webContents.send('forge:window:close-request', 'quit', id); }
+    catch { resolve(false); }
+  });
+  try {
+    if (await acknowledged) {
+      showForge();
+      return;
+    }
+    if (quitting || target.isDestroyed()) return;
+    const options = {
+      type: 'warning', title: 'Quit Forge', message: 'The Forge window did not respond.',
+      detail: 'Quitting now may discard unsaved changes. Changes already saved to the project will be kept.',
+      buttons: ['Keep Forge open', 'Quit Forge'], defaultId: 0, cancelId: 0, noLink: true,
+    };
+    const { response } = target.isVisible()
+      ? await dialog.showMessageBox(target, options)
+      : await dialog.showMessageBox(options);
+    if (response !== 1 || quitting) return;
+    unresponsiveQuitWindow = target;
+    app.quit();
+  } finally {
+    clearTimeout(timeout);
+    trayQuitRequest = undefined;
+  }
+}
+
+app.on('second-instance', showForge);
+
 if (fixtureMode) {
   globalThis.forgeQualification = {
     openSite: openQualificationSite,
+    showForge,
+    hasTray: () => Boolean(tray && !tray.isDestroyed()),
+    openTrayMenu: () => tray?.emit('right-click', {}, tray.getBounds()),
     closeSite,
     async clearSite(siteId) {
       if (!/^[a-z0-9-]{1,48}$/.test(siteId)) throw new Error('Invalid qualification input');
@@ -1523,6 +2680,8 @@ async function openWindow() {
     minWidth: 640,
     minHeight: 520,
     backgroundColor: '#fafaf8',
+    ...(process.platform === 'win32' && { titleBarStyle: 'hidden',
+      titleBarOverlay: { color: '#151514', symbolColor: '#f5f5f1', height: 36 } }),
     show: !fixtureMode && !startupChallenge,
     webPreferences: {
       sandbox: true,
@@ -1530,31 +2689,65 @@ async function openWindow() {
       nodeIntegration: false,
       webSecurity: true,
       webviewTag: false,
-      backgroundThrottling: !fixtureMode && !startupChallenge,
+      backgroundThrottling: false,
       offscreen: offscreenBenchmark,
       preload: path.join(root, 'apps', 'desktop', 'preload.cjs'),
       additionalArguments: [
         '--forge-build-version=' + app.getVersion(),
-        '--forge-build-channel=' + (app.isPackaged ? 'Stable' : 'Development'),
+        '--forge-build-channel=' + (packaged ? 'Stable' : 'Development'),
         '--forge-build-managed=' + Boolean(installation),
+        '--forge-build-user=' + (process.env.USERNAME || process.env.USER || userInfo().username),
       ],
     },
   });
+  window.removeMenu();
+  window.webContents.on('before-input-event', (_event, input) => trackLeftAlt(input));
+  window.on('blur', () => { leftAltPressed = false; });
   window.webContents.on('will-navigate', event => event.preventDefault());
+  window.webContents.on('did-start-navigation', details => {
+    if (details.isMainFrame && !details.isSameDocument) restoreGalleryWindow();
+  });
+  window.webContents.on('render-process-gone', restoreGalleryWindow);
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   if (offscreenBenchmark) window.webContents.setFrameRate(60);
-  window.on('close', () => { closeActiveSite(); closeSite(); });
+  window.on('close', event => {
+    if (tray && !quitting && !tray.isDestroyed()) {
+      event.preventDefault();
+      if (window.webContents.isLoadingMainFrame()) window.hide();
+      else window.webContents.send('forge:window:close-request', 'close');
+      return;
+    }
+    closeProjectSites();
+    closeSite();
+  });
+  window.on('closed', () => trayMenu?.destroy());
   const query = fixtureMode && process.env.FORGE_CANVAS_FIXTURE ? { fixture: process.env.FORGE_CANVAS_FIXTURE } : undefined;
   await window.loadFile(entry, { query });
 }
 
 app.whenReady().then(async () => {
+  if (process.platform === 'win32') {
+    tray = new Tray(fileURLToPath(new URL('./anvil.ico', import.meta.url)));
+    tray.setToolTip('Forge');
+    tray.on('click', showForge);
+    trayMenu = createTrayMenu({
+      entryPath: path.join(rendererDirectory, 'tray-menu.html'),
+      openForge: showForge,
+      restoreTrayFocus: () => tray.focus(),
+      quitForge: () => { void requestTrayQuit().catch(() => {}); },
+    });
+    tray.on('right-click', (_event, bounds) => {
+      if (!quitting && window && !window.isDestroyed()) void trayMenu.showAtTray(bounds);
+    });
+  }
   const profile = session.defaultSession;
-  profile.webRequest.onBeforeRequest({ urls: [imageScheme, audioScheme, videoScheme].map(scheme => scheme + '://*/*') }, (details, callback) => {
-    const expected = details.url.startsWith(imageScheme + ':') ? 'image' : 'media';
+  profile.webRequest.onBeforeRequest({ urls: [imageScheme, audioScheme, videoScheme, pixelsScheme].map(scheme => scheme + '://*/*') }, (details, callback) => {
+    const expected = details.url.startsWith(pixelsScheme + ':') ? 'xhr'
+      : details.url.startsWith(imageScheme + ':') ? 'image' : 'media';
     callback({ cancel: details.webContentsId !== window?.webContents?.id || details.resourceType !== expected || !primaryFrame(details.frame) });
   });
   profile.protocol.handle(imageScheme, request => assetOpen.response(request));
+  profile.protocol.handle(pixelsScheme, request => assetOpen.response(request));
   profile.protocol.handle(audioScheme, request => assetOpen.audioResponse(request));
   profile.protocol.handle(videoScheme, request => assetOpen.videoResponse(request));
   if (startupChallenge) {
@@ -1569,32 +2762,29 @@ app.whenReady().then(async () => {
   void sweepSiteDownloads(app.getPath('userData')).catch(() => {});
   await documentEdits.restore();
   if (!startupChallenge) await openWindow();
-  if (app.isPackaged && process.platform === 'win32') {
-    const open = () => { window?.restore(); window?.show(); window?.focus(); };
-    tray = new Tray(fileURLToPath(new URL('./anvil.ico', import.meta.url)));
-    tray.setToolTip('Forge');
-    tray.on('click', open);
-    tray.setContextMenu(Menu.buildFromTemplate([
-      { label: 'Open Forge', click: open },
-      { label: 'Exit Forge', click: () => app.quit() },
-    ]));
-  }
   void diagnostics.start();
 }).catch(() => {
   console.error('Forge startup failed.');
   app.exit(1);
 });
-app.on('window-all-closed', () => app.quit());
-let quitting = false;
+app.on('window-all-closed', () => { if (!quitting) app.quit(); });
 app.on('before-quit', event => {
   if (quitting) return;
   event.preventDefault();
   quitting = true;
+  stopDirectoryWatch();
+  projectResources.clear();
+  trayMenu?.destroy();
   tray?.destroy();
   if (activeImport && !activeImport.committing) void core?.cancelImport(activeImport.operationId).catch(() => {});
   if (activeAnalysis) void core?.cancelAnalysis(activeAnalysis.operationId).catch(() => {});
   core?.close();
+  pipelinePreviewCore?.close();
   intelligent.clear();
   transcription.clear();
-  void Promise.allSettled([assetOpen.clearPreviews(), diagnostics.stop()]).then(() => app.quit());
+  void Promise.allSettled([assetOpen.clearPreviews(), diagnostics.stop()]).then(() => {
+    // A blocked renderer cannot run the normal close handlers.
+    if (unresponsiveQuitWindow && !unresponsiveQuitWindow.isDestroyed()) unresponsiveQuitWindow.destroy();
+    app.quit();
+  });
 });

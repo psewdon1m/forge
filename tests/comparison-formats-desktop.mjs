@@ -1,7 +1,9 @@
+import { chromeCommand, operationNotice } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import executablePath from 'electron';
 import { _electron, expect } from '@playwright/test';
@@ -11,9 +13,8 @@ const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const parent = path.join(root, '.local', 'qualification');
 await mkdir(parent, { recursive: true });
 const run = await mkdtemp(path.join(parent, 'comparison-formats-'));
-const project = path.join(run, 'Project');
+const project = path.join(run, 'Formats qualification');
 const archive = path.join(run, 'comparison.zip');
-await mkdir(project);
 const fixtureNames = ['Source.docx', 'Source.pdf', 'Empty.pdf', 'Unchanged.png', 'Edited.png'];
 const files = fixtureNames.map(name => path.join(run, name));
 
@@ -48,22 +49,18 @@ async function connect(page, source, target) {
     target: { nodeId: target, portId: 'sources' } });
   return id;
 }
-async function openComparison(page, id) {
-  await button(page, 'Fit all').click();
-  await page.locator(`.react-flow__node[data-id="${id}"]`).dblclick();
-  const panel = page.getByRole('region', { name: 'Comparison analysis' });
-  await expect(panel).toBeVisible();
-  return panel;
-}
-async function select(panel, left, right) {
-  await panel.getByLabel('Left source').selectOption(left.link);
-  await panel.getByLabel('Left item').selectOption({ label: left.name });
-  await panel.getByLabel('Right source').selectOption(right.link);
-  await panel.getByLabel('Right item').selectOption({ label: right.name });
+async function runLegacyComparison(page, projectId, targetId, links) {
+  const target = { projectId, targetId };
+  const selections = await Promise.all(links.map(async linkId => {
+    const catalog = value(await api(page, 'comparisonChoices', { ...target, linkId, offset: 0, limit: 1 }));
+    return { linkId, sourceRevision: catalog.sourceRevision, versionId: catalog.items[0].asset.versionId };
+  }));
+  return api(page, 'runComparison', { ...target, baseRevision: (await view(page)).revision,
+    operationId: randomUUID(), left: selections[0], right: selections[1] });
 }
 async function openProject(app, page, folder) {
   await choose(app, [folder]);
-  await button(page, 'Projects').click();
+  await chromeCommand(page, 'File', 'Projects');
   await button(page, 'Open project').click();
   await expect(page.getByRole('heading', { name: 'Formats qualification' })).toBeVisible();
 }
@@ -91,14 +88,13 @@ try {
     writeFile(files[3], Buffer.from(before, 'base64')),
     writeFile(files[4], Buffer.from(after, 'base64')),
   ]);
-  await choose(app, [project]);
-  await button(page, 'Projects').click();
+  await choose(app, [run]);
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Formats qualification');
   await button(page, 'Create project').click();
   await choose(app, files);
   await button(page, 'Import files').click();
-  await expect(page.getByText('Imported 5 of 5 files')).toBeVisible();
-  await button(page, 'Dismiss import results').click();
+  await expect(operationNotice(page, 'Import', 'success')).toBeVisible();
   const initial = await view(page);
   const names = new Map(initial.space.nodes.map(node => [node.label, node]));
   const documentTarget = randomUUID();
@@ -107,41 +103,35 @@ try {
     await edit(page, { kind: 'add', node: { id, label, position: { x, y: 200 },
       content: { kind: 'portal', plainId: randomUUID(), typeId: 'forge.comparison', schemaVersion: 1, payload: '{}' } } });
   }
-  const documentLinks = [await connect(page, names.get(fixtureNames[0]).id, documentTarget),
-    await connect(page, names.get(fixtureNames[1]).id, documentTarget)];
   const pixelLinks = [await connect(page, names.get(fixtureNames[3]).id, pixelTarget),
     await connect(page, names.get(fixtureNames[4]).id, pixelTarget)];
+  const legacy = await view(page);
+  const documentLinks = fixtureNames.slice(0, 3).map(name => ({
+    id: randomUUID(), source: { nodeId: names.get(name).id, portId: 'files' },
+    target: { nodeId: documentTarget, portId: 'sources' }, dataType: 'FileCollection', contractVersion: 1, access: 'readOnly',
+  }));
+  legacy.space.links.push(...documentLinks);
+  const encoded = Buffer.from(JSON.stringify(legacy.space));
+  const db = new DatabaseSync(path.join(project, '.forge', 'workspace.sqlite'));
+  try {
+    assert.equal(db.prepare('UPDATE revisions SET snapshot = ?, digest = ? WHERE revision = ?')
+      .run(encoded, createHash('sha256').update(encoded).digest('hex'), legacy.revision).changes, 1);
+  } finally { db.close(); }
+
   const projectId = initial.space.projectId;
   const snapshot = targetId => api(page, 'comparisonStatus', { projectId, targetId }).then(value);
-  await openProject(app, page, project);
-  const documentPanel = await openComparison(page, documentTarget);
-  await select(documentPanel, { link: documentLinks[0], name: fixtureNames[0] }, { link: documentLinks[1], name: fixtureNames[1] });
-  await button(documentPanel, 'Calculate').click();
-  const diff = documentPanel.getByRole('region', { name: 'Text comparison' });
-  await expect(diff.getByText('Field & lens before', { exact: true })).toBeVisible();
-  await expect(diff.getByText('Field & lens after', { exact: true })).toBeVisible();
-  const text = (await snapshot(documentTarget)).latest;
+  const text = value(await runLegacyComparison(page, projectId, documentTarget, [documentLinks[0].id, documentLinks[1].id]));
   assert.equal(text.algorithm, 'forge.comparison.documents-and-pixels.v2');
   assert.deepEqual(text.pair.map(item => item.choice.asset.sha256), fixtureNames.slice(0, 2).map(name => names.get(name).content.asset.sha256));
-  await button(page, 'Back to Space').click();
-  await edit(page, { kind: 'disconnect', id: documentLinks[1] });
-  const empty = await connect(page, names.get(fixtureNames[2]).id, documentTarget);
-  await openProject(app, page, project);
-  await openComparison(page, documentTarget);
-  await select(documentPanel, { link: documentLinks[0], name: fixtureNames[0] }, { link: empty, name: fixtureNames[2] });
-  await documentPanel.getByRole('button', { name: /^(Recalculate|Calculate)$/ }).click();
-  await expect(documentPanel.getByText(/PDF has no extractable text/)).toBeVisible();
+  const noText = await runLegacyComparison(page, projectId, documentTarget, [documentLinks[0].id, documentLinks[2].id]);
+  assert.match(noText.error.message, /PDF has no extractable text/);
   assert.deepEqual((await snapshot(documentTarget)).latest, text);
-  await button(page, 'Back to Space').click();
 
-  const imagePanel = await openComparison(page, pixelTarget);
-  await select(imagePanel, { link: pixelLinks[0], name: fixtureNames[3] }, { link: pixelLinks[1], name: fixtureNames[4] });
-  await button(imagePanel, 'Calculate').click();
-  const difference = imagePanel.getByRole('region', { name: 'Pixel difference' });
-  const mask = difference.getByRole('img', { name: 'Difference mask' });
-  await expect(difference.getByText('8 of 32 pixels differ · 8 × 4')).toBeVisible();
-  await expect(mask).toBeVisible();
-  const maskPixels = await mask.evaluate(async image => {
+  const pixel = value(await runLegacyComparison(page, projectId, pixelTarget, pixelLinks));
+  const mask = value(await api(page, 'comparisonPreview', { projectId, targetId: pixelTarget, resultId: pixel.id, side: 'difference' }));
+  const maskPixels = await page.evaluate(async src => {
+    const image = new Image();
+    image.src = src;
     await image.decode();
     const canvas = document.createElement('canvas');
     canvas.width = image.naturalWidth;
@@ -150,11 +140,9 @@ try {
     ctx.drawImage(image, 0, 0);
     const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
     return Array.from({ length: canvas.width * canvas.height }, (_, index) => data[index * 4]);
-  });
+  }, mask.src);
   assert.deepEqual(maskPixels, Array.from({ length: 32 }, (_, index) => index % 8 < 2 ? 0 : 255));
-  const pixel = (await snapshot(pixelTarget)).latest;
   assert.deepEqual(pixel.pixelComparison, { state: 'compared', width: 8, height: 4, changedPixels: 8 });
-  await button(page, 'Back to Space').click();
   value(await api(page, 'exportBackup', { projectId, baseRevision: (await view(page)).revision }));
   await app.close();
 
@@ -169,9 +157,9 @@ try {
   const lines = value(await api(page, 'comparisonLines', { projectId: newId, targetId: documentTarget,
     resultId: text.id, offset: 0, limit: 20 }));
   assert.deepEqual(lines.lines.map(line => line.text), ['Field & lens before', 'Field & lens after']);
-  await openComparison(page, pixelTarget);
-  await expect(page.getByRole('img', { name: 'Difference mask' })).toBeVisible();
-  await button(page, 'Back to Space').click();
+  const maskAfterRestore = value(await api(page, 'comparisonPreview', { projectId: newId, targetId: pixelTarget,
+    resultId: pixel.id, side: 'difference' }));
+  assert.equal(maskAfterRestore.src, mask.src);
   await edit(page, { kind: 'disconnect', id: pixelLinks[0] });
   const revoked = await api(page, 'comparisonPreview', { projectId: newId, targetId: pixelTarget,
     resultId: pixel.id, side: 'difference' });

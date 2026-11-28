@@ -1,301 +1,1583 @@
-import { useEffect, useState } from 'react';
-import {
-  Background, BackgroundVariant, Handle, Position, ReactFlow, ReactFlowProvider,
-  useEdgesState, useNodesState, useReactFlow, type Edge, type Node, type NodeChange, type NodeProps,
-} from '@xyflow/react';
-import type {
-  ProjectViewport, SchemeConnection, SchemeDocument, SchemeElement, SchemeGraph, SchemeKind,
-} from './project-api';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { createPortal } from 'react-dom';
+import { Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, SelectionMode, applyNodeChanges, getViewportForBounds,
+  useReactFlow, useUpdateNodeInternals, type Connection, type Edge, type Node, type NodeChange, type NodeProps } from '@xyflow/react';
+import { Activity, AudioLines, ChartNoAxesColumn, ArrowDownToLine, ArrowRight, Circle, CircleDot, ClipboardPaste, Contrast, Copy, Crosshair, Diamond, Droplets, FileText, Frame, Grid2X2, Image as ImageIcon,
+  Layers2, ListChecks, Maximize, Minus, Move, Network, PaintBucket, Plus, RotateCw, Scissors, SlidersHorizontal, Spline, Split, Square, Trash2, Type } from 'lucide-react';
+import { CanvasTextCard, InlineEditingContext, SpacePort } from './canvas-text-card';
+import { CanvasCopyPreview, useCanvasCopyDrag } from './canvas-copy-drag';
+import { resizeDimension, useCardResize } from './card-resize';
+import { CommandMenus, type Command } from './project-chrome';
+import { defaultGradeSettings, defaultProcessingControls, defaultRawDevelop, GradeInspector, ProcessingInspector, RawInspector, type GradeKind } from './pipeline-inspectors';
+import type { PipelineSourceInfo, AssetSelection, ChecklistItem, EditorFrame, EditorInputPort, EditorMaskKind, EditorRgbaMask, EditorText,
+  ProjectGroup, ProjectGroupFrame, ProjectNodeSize, ProjectPosition, ProjectViewport, SchemeConnection, SchemeDocument, SchemeElement, SchemeGraph } from './project-api';
+import { SpaceProjectResources } from './project-resources';
+import { ArrowDraft, ArrowPath, arrowInstruction, arrowPathData, completeArrow, finishArrow, type ArrowDrawing, type ArrowKind } from './space-arrows';
+import { arrowBox, arrowPoints, center, FigureGeometry, isFigure, noteValues, rotate, schemeBounds, schemeLabels } from './scheme-canvas';
+import { SpaceCommandMenu, SpaceMinimap } from './space-navigation';
+import { enclosingGroupFrame, groupMembersIn, offsetGroup, SpaceGroupDraw } from './space-groups';
+import { useCanvasSpaceKey } from './canvas-space-key';
+import { useSpacePreviewVisibility } from './space-preview-visibility';
+import { compatibleJunctions, defaultFrame, downstreamImageNodes, editorCanvasSources, editorEndpointSize, editorRenderRevisions,
+  editorImageOutput, editorInputPort, editorInputPorts, editorInspectorMinimum, editorInspectorSize, editorViewMinimum,
+  editorViewSize, hasInitialEditorView, pipelineJunctionLabels, type EditorCanvasPath, type EditorImages, type EditorImageSource } from './editor-graph';
+import { EditorLivePreview } from './editor-live-preview';
+import { acquireEditorAsset, usePipelineView } from './pipeline-view';
+import { BackgroundInspector, FrameInspector, defaultBackground } from './editor-inspector';
+import { TransformHandle, TransformInspector, defaultTransform } from './editor-transform';
+import { MergeInspector, defaultMerge } from './editor-merge';
+import { TextInspector, defaultEditorText } from './editor-text';
+import { CorrectorInspector, defaultCorrector } from './editor-corrector';
+import { CurvesInspector, defaultCurves } from './editor-curves';
+import { ContrastInspector, defaultContrast } from './editor-contrast';
+import { BlurInspector, defaultBlur } from './editor-blur';
+import { ShapeMaskInspector, defaultShapeMask, maskIcons, maskKinds, maskNames } from './editor-shape-mask';
+import { EditorRgbaChannels } from './editor-rgba-channels';
+import { scopeKind, type ScopeKind } from './data-links';
+import { loadScopePixels, type ScopeBufferSource } from './scope-media';
+import { SpaceScope } from './space-scopes';
 
-const historyLimit = 40;
-const elementLabels: Record<SchemeKind, string> = {
-  rectangle: 'Rectangle', ellipse: 'Ellipse', diamond: 'Diamond', text: 'Text', line: 'Line',
-};
-type ShapeNode = Node<{ element: SchemeElement }, 'schemeShape'>;
-type HistoryEntry = { graph: SchemeGraph; viewport?: ProjectViewport };
-type History = { present: SchemeGraph; past: HistoryEntry[]; future: HistoryEntry[] };
+type Figure = 'rectangle' | 'ellipse' | 'diamond';
+type SingletonImageKind = 'import' | 'export' | 'frame';
+type EditorImageKind = SingletonImageKind | ScopeKind | 'view' | 'background' | 'transform' | 'merge' | 'editorText' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | GradeKind | 'processingControls' | 'rawDevelop' | 'exrSlicer' | 'junction';
+type InspectorSettings = Pick<SchemeElement, 'background' | 'frame' | 'transform' | 'merge' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | 'grade' | 'controls' | 'rawDevelop'> & { editorText?: Partial<EditorText> };
+type ImageDisplay = { src?: string; error?: string };
+type CanvasArrow = ArrowDrawing & { from?: string; to?: string; pointer: ProjectPosition };
+type Drawing = { kind: Figure } | CanvasArrow;
+type ShapeNode = Node<{ element: SchemeElement; arrow?: ArrowDrawing; points?: ProjectPosition[]; group?: ProjectGroup }, 'schemeShape'>;
+type DropPort = { nodeId: string; handle: string; direction: 'source' | 'target' };
+type Popup = { screen: ProjectPosition; mode: 'context' | 'objects' | 'selection' | 'link'; id?: string }
+  | { screen: ProjectPosition; mode: 'compatible'; port: DropPort; id?: never }
+  | { screen: ProjectPosition; mode: 'arrowTarget'; arrow: CanvasArrow; points: ProjectPosition[]; id?: never };
+type Gesture = { pointer: number; start: ProjectPosition } & (
+  { kind: 'draw'; shape: Figure } | { kind: 'resize' | 'rotate'; element: SchemeElement }
+);
 type Props = {
-  document: SchemeDocument; projectId: string; nodeId: string; baseRevision: number; busy: boolean;
-  onSave: (scheme: SchemeDocument, finished: () => void) => void; onDirty: (value: boolean) => void;
+  document: SchemeDocument; projectId: string; canvasId: string; busy: boolean; actions: HTMLElement | null;
+  inspectorBusy?: boolean;
+  editorId?: string;
+  onRunBatch?: () => void;
+  snap: boolean; toggleSnap?: () => void;
+  matchHotkey: (event: KeyboardEvent) => string | undefined;
+  onMenuOpen: (open: boolean) => void;
+  onSave: (document: SchemeDocument) => Promise<SchemeDocument | undefined>;
+  imageEditor?: EditorImages;
 };
 
-function Shape({ data, selected }: NodeProps<ShapeNode>) {
-  const { kind, angle, text } = data.element;
-  const geometry = kind === 'rectangle' ? <rect x="1" y="1" width="98" height="98" />
-    : kind === 'ellipse' ? <ellipse cx="50" cy="50" rx="49" ry="49" />
-    : kind === 'diamond' ? <polygon points="50,1 99,50 50,99 1,50" />
-    : kind === 'line' ? <line x1="1" x2="99" y1="50" y2="50" /> : null;
-  return <div className={'scheme-shape' + (selected ? ' scheme-selected' : '')} data-kind={kind}>
-    {geometry && <svg aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none"
-      style={kind === 'line' ? { transform: 'rotate(' + (angle ?? 0) + 'deg)' } : undefined}>{geometry}</svg>}
-    {kind !== 'line' && <Handle type="target" position={Position.Left} />}
-    <span>{text}</span>
-    {kind !== 'line' && <Handle type="source" position={Position.Right} />}
+const grid = 16;
+const origin = { x: 0, y: 0, zoom: 1 };
+const prefix = 'FORGE-SCHEME/1\n';
+const editorPrefix = 'FORGE-EDITOR/1\n';
+const fullChannels: EditorRgbaMask = [true, true, true, true];
+const imagePort = { id: 'image', types: ['ImageCollection' as const], label: 'Image' };
+const editorPortLabels: Record<EditorInputPort, string> = {
+  image: 'Image in', reference: 'Reference', background: 'Background', foreground: 'Foreground', mask: 'Mask', controls: 'Controls',
+};
+const singletonImageNode = (kind: SchemeElement['kind']): kind is SingletonImageKind =>
+  kind === 'import' || kind === 'export' || kind === 'frame';
+const imageNode = (kind: SchemeElement['kind']): kind is EditorImageKind =>
+  singletonImageNode(kind) || kind === 'view' || kind === 'junction' || scopeKind(kind) || inspectorNode(kind);
+const inspectorNode = (kind: SchemeElement['kind']) => kind === 'background' || kind === 'frame' || kind === 'transform' ||
+  kind === 'merge' || kind === 'editorText' || kind === 'corrector' || kind === 'curves' || kind === 'contrast' || kind === 'blur' ||
+  kind === 'shapeMask' || kind === 'channels' || kind === 'processingControls' || kind === 'rawDevelop' || kind === 'exrSlicer' || gradeKind(kind);
+const gradeKind = (kind: SchemeElement['kind']): kind is GradeKind => kind === 'tonalAdjustment' || kind === 'chromaticAdjustment' || kind === 'statisticalAdjustment';
+const imageIcons = { import: ArrowDownToLine, export: ArrowRight, view: ImageIcon,
+  vectorscope: CircleDot, histogram: ChartNoAxesColumn, rgbParade: AudioLines, waveform: Activity, background: PaintBucket, frame: Frame,
+  transform: Move, merge: Layers2, editorText: Type, corrector: SlidersHorizontal, curves: Spline, contrast: Contrast, blur: Droplets,
+  shapeMask: Square, channels: Split, tonalAdjustment: Contrast, chromaticAdjustment: Droplets, statisticalAdjustment: Spline,
+  processingControls: SlidersHorizontal, rawDevelop: ImageIcon, exrSlicer: Layers2, junction: Network };
+const pipelineKinds = ['import', 'export', 'view', 'vectorscope', 'histogram', 'rgbParade', 'waveform', 'background', 'frame',
+  'transform', 'merge', 'editorText', 'tonalAdjustment', 'chromaticAdjustment', 'statisticalAdjustment', 'processingControls',
+  'rawDevelop', 'exrSlicer', 'curves', 'blur', 'channels'] as const;
+const figureKinds = [
+  { kind: 'rectangle', icon: Square }, { kind: 'ellipse', icon: Circle }, { kind: 'diamond', icon: Diamond },
+] as const;
+const nodeLabel = (item: SchemeElement) => item.shapeMask ? maskNames[item.shapeMask.geometry.kind] : schemeLabels[item.kind];
+const directions: Record<string, [number, number]> = {
+  ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+};
+const textBytes = (text: string) => new TextEncoder().encode(text).length;
+const clean = (text: string) => text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, '');
+const noteKind = (item: SchemeElement) => item.kind === 'note' || item.kind === 'text';
+const clampSize = (value: number) => Math.max(16, Math.min(2048, Math.round(value)));
+
+function imageMinimum(kind: SchemeElement['kind']) {
+  return scopeKind(kind) ? { width: 352, height: 320 } : kind === 'view' ? editorViewMinimum : inspectorNode(kind) ? editorInspectorMinimum : editorEndpointSize;
+}
+
+function resizeImageNode(item: SchemeElement, dx: number, dy: number, snapGrid?: number) {
+  const minimum = imageMinimum(item.kind);
+  function dimension(size: number, offset: number, min: number, start: number) {
+    if (!offset) return size;
+    const limit = snapGrid ? Math.floor((start + 2048) / snapGrid) * snapGrid - start : 2048;
+    return clampSize(Math.min(limit, resizeDimension(size + offset, min, start, snapGrid)));
+  }
+  return { ...item, width: dimension(item.width, dx, minimum.width, item.position.x),
+    height: dimension(item.height, dy, minimum.height, item.position.y) };
+}
+
+function useEditorImage(projectId: string, asset?: EditorImageSource): ImageDisplay | undefined {
+  const nodeId = asset?.nodeId;
+  const versionId = asset?.asset.versionId;
+  const request = useMemo(() => nodeId && versionId ? { projectId, nodeId, versionId } : undefined, [projectId, nodeId, versionId]);
+  const [image, setImage] = useState<ImageDisplay & { request: typeof request }>();
+  useEffect(() => {
+    const api = window.forge?.project;
+    if (!api || !request) return;
+    let current = true;
+    const lease = acquireEditorAsset(api, request);
+    void lease.pending.then(reply => {
+      if (!current) return;
+      setImage(reply.ok ? { request, src: reply.value.src } : { request, error: reply.error.message });
+    }).catch(() => {
+      if (current) setImage({ request, error: 'Could not open the original image.' });
+    });
+    return () => { current = false; lease.release(); };
+  }, [request]);
+  return request && image?.request === request ? image : undefined;
+}
+
+function useInputFrame(projectId: string, asset?: EditorImageSource) {
+  const nodeId = asset?.nodeId;
+  const versionId = asset?.asset.versionId;
+  const request = useMemo(() => nodeId && versionId ? { projectId, nodeId, versionId } : undefined, [projectId, nodeId, versionId]);
+  const [result, setResult] = useState<{ request: typeof request; frame: EditorFrame }>();
+  useEffect(() => {
+    if (!request) return;
+    let active = true;
+    void window.forge?.project.editorImageDimensions(request).then(reply => {
+      if (active && reply.ok) setResult({ request, frame: { width: reply.value[0], height: reply.value[1] } });
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [request]);
+  return result?.request === request ? result?.frame : undefined;
+}
+
+const Editing = createContext<{
+  id?: string; locked: boolean; inspectorLocked: boolean;
+  text: (id: string, text: string, height: number) => void;
+  resizeCard: (id: string, size: ProjectNodeSize) => Promise<boolean>;
+  grid?: number;
+  draftNoteId?: string;
+  linkedValues: ReadonlyMap<string, string[]>;
+  editingGroup?: string;
+  renameGroup: (id: string, name?: string) => void;
+  resizeGroup: (id: string, frame: ProjectGroupFrame) => Promise<boolean>;
+  imageEditor?: Props['imageEditor'];
+  canvasSources?: ReadonlyMap<string, EditorCanvasPath>;
+  junctionLabels: ReadonlyMap<string, string>;
+  sourceInfo?: PipelineSourceInfo;
+  sourceInfoError?: string;
+  editorId?: string;
+  renderRevisions: ReadonlyMap<string, string>;
+  previewRevisions: ReadonlyMap<string, string>;
+  previewDocument?: SchemeDocument;
+  frame?: EditorFrame;
+  inputFrame?: EditorFrame;
+  selection: ReadonlySet<string>;
+  projectId: string;
+  setInspector: (id: string, settings: InspectorSettings) => void;
+  originalImage?: ImageDisplay;
+  begin: (e: PointerEvent, kind: 'resize' | 'rotate', element: SchemeElement) => void;
+}>(null!);
+
+function TextEditor({ item, ready }: { item: SchemeElement; ready: boolean }) {
+  const edit = useContext(Editing);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const [value, setValue] = useState(item.text);
+  useEffect(() => { if (ready) field.current?.focus({ preventScroll: true }); }, [ready]);
+  useLayoutEffect(() => {
+    if (!field.current) return;
+    field.current.style.height = '0px';
+    field.current.style.height = field.current.scrollHeight + 'px';
+  }, [value]);
+  return <textarea ref={field} className="scheme-text-editor nodrag nopan nokey"
+    aria-label={schemeLabels[item.kind] + ' text'} autoFocus value={value}
+    onChange={event => setValue(event.currentTarget.value)}
+    onBlur={event => edit.text(item.id, value, event.currentTarget.scrollHeight)}
+    onKeyDown={event => {
+      if (event.key === 'Escape' || (event.key === 'Enter' && (event.ctrlKey || event.metaKey))) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.currentTarget.blur();
+      }
+    }} />;
+}
+
+function SchemeTextCard({ id, data: { element }, selected, width, height, positionAbsoluteX, positionAbsoluteY }: NodeProps<ShapeNode>) {
+  const editing = useContext(Editing);
+  const { getZoom } = useReactFlow();
+  const note = noteKind(element);
+  const title = note ? 'Untitled note' : element.text || 'Checklist';
+  const resize = useCardResize(note ? 152 : 224, getZoom, size => editing.resizeCard(id, size),
+    note, editing.grid, positionAbsoluteX, positionAbsoluteY);
+  const size = resize.preview ?? { width: element.width === 232 ? undefined : element.width, height: element.height };
+  return <CanvasTextCard id={id} title={title} text={element.text} checklist={note ? undefined : { items: element.items ?? [] }}
+    selected={selected ?? false} ready={!!(width && height)} cardRef={resize.card}
+    textOutputOnly hidePorts={Boolean(editing.imageEditor)}
+    size={{ width: size.width, minHeight: note ? undefined : size.height }}
+    connectable={!editing.locked && id !== editing.draftNoteId}
+    resizeHandle={id !== editing.draftNoteId && <button type="button" className="card-resize nodrag nopan nokey"
+      aria-label={'Resize ' + title} disabled={editing.locked || resize.saving} {...resize.handle} />}
+    noteValues={note && editing.linkedValues.get(id)?.map((text, index) =>
+      <span key={index} className="note-linked-value" data-final-line={text.endsWith('\n') || undefined}>{text}</span>)}
+    legacyHandles={editing.imageEditor ? undefined : <LegacyHandles />} />;
+}
+
+function LegacyHandles() {
+  return <>
+    <Handle id="legacy" className="scheme-legacy-handle" type="target" position={Position.Left} isConnectable={false} />
+    <Handle id="legacy" className="scheme-legacy-handle" type="source" position={Position.Right} isConnectable={false} />
+  </>;
+}
+
+function EditorView({ id, path }: { id: string; path?: EditorCanvasPath }) {
+  const visibility = useSpacePreviewVisibility(true);
+  const editing = useContext(Editing);
+  const imported = path?.source.kind === 'import' ? editing.imageEditor?.input : undefined;
+  const processed = path && (path.merged || path.filtered || path.transforms.length || path.source.kind !== 'import');
+  const hasBasis = imported || path?.source.frame ||
+    ((path?.source.kind === 'background' || path?.source.kind === 'editorText' || path?.source.kind === 'shapeMask') &&
+      (editing.imageEditor?.input || editing.frame));
+  const filename = path?.merged ? 'Merged image' : path?.transforms.length ? 'Transform.png' :
+    path?.filtered ? schemeLabels[path.filtered] + ' image' : path?.source.kind === 'background' ? 'Background.png' : path?.source.kind === 'frame' ? 'Frame.png' :
+    path?.source.kind === 'editorText' ? 'Text.png' : path?.source.kind === 'shapeMask' ? nodeLabel(path.source) + '.png' : imported?.asset.name ?? '';
+  const versionId = editing.imageEditor?.input?.asset.versionId;
+  const family = JSON.stringify([editing.projectId, id, path?.source.id, versionId]);
+  const revision = editing.previewRevisions.get(id);
+  const draft = revision !== editing.renderRevisions.get(id) ? editing.previewDocument : undefined;
+  const source = hasBasis && processed && editing.editorId ? {
+    key: JSON.stringify([family, revision, Boolean(draft)]), family, name: filename,
+    projectId: editing.projectId, targetId: editing.editorId, viewId: id, draft, initialDraft: editing.previewDocument,
+  } : imported ? {
+    key: family, family, name: filename,
+    selection: { projectId: editing.projectId, nodeId: imported.nodeId, versionId: imported.asset.versionId },
+  } : undefined;
+  const image = usePipelineView(source, visibility.near);
+  const lastTransform = path?.transforms.at(-1);
+  const frame = path?.source.frame ?? (editing.imageEditor?.input ? editing.inputFrame : editing.frame);
+  return <div className="editor-view-body" ref={visibility.observe}>
+    <div ref={image.output} className="editor-view-frame" />
+    {image.error && <span role="status">{image.error}</span>}
+    {image.ready && frame && lastTransform && editing.selection.has(lastTransform.id) && !editing.inspectorLocked &&
+      <TransformHandle value={lastTransform.transform} frame={frame}
+        onChange={transform => editing.setInspector(lastTransform.id, { transform })} />}
   </div>;
 }
 
-const nodeTypes = { schemeShape: Shape };
-const origin: ProjectViewport = { x: 0, y: 0, zoom: 1 };
-
-function shapeNode(element: SchemeElement, selected: boolean): ShapeNode {
-  return {
-    id: element.id, type: 'schemeShape', position: element.position, selected,
-    style: { width: element.width, height: element.height },
-    ariaLabel: elementLabels[element.kind] + (element.text ? ' ' + element.text : ''),
-    data: { element },
-  };
-}
-
-function connectionEdge(line: SchemeConnection, selected: boolean): Edge {
-  return {
-    id: line.id, source: line.from, target: line.to, type: line.route === 'straight' ? 'straight' : 'step',
-    label: line.text, selected, ariaLabel: line.text || 'Connection',
-    labelShowBg: true, labelBgPadding: [4, 2], labelBgBorderRadius: 0,
-  };
-}
-
-function sameViewport(left: ProjectViewport, right: ProjectViewport) {
-  return left.x === right.x && left.y === right.y && left.zoom === right.zoom;
-}
-
-function Editor({ document, projectId, nodeId, baseRevision, busy, onSave, onDirty }: Props) {
-  const [saved, setSaved] = useState(document);
-  const [history, setHistory] = useState<History>({ present: document, past: [], future: [] });
-  const [viewport, setViewport] = useState(document.viewport);
-  const [nodes, setNodes, changeNodes] = useNodesState<ShapeNode>(document.elements.map(item => shapeNode(item, false)));
-  const [edges, setEdges, changeEdges] = useEdgesState(document.lines.map(item => connectionEdge(item, false)));
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
-  const [fileBusy, setFileBusy] = useState(false);
-  const [notice, setNotice] = useState<{ message: string; error?: true }>();
-  const { fitView, zoomIn, zoomOut } = useReactFlow<ShapeNode, Edge>();
-  const graph = history.present;
-  const current = { elements: graph.elements, lines: graph.lines, viewport };
-  const dirty = graph.elements !== saved.elements || graph.lines !== saved.lines || !sameViewport(viewport, saved.viewport);
-  const selectedElements = nodes.filter(node => node.selected).map(node => node.id);
-  const selectedLines = edges.filter(edge => edge.selected).map(edge => edge.id);
-  const selected = selectedElements.length === 1 ? graph.elements.find(item => item.id === selectedElements[0]) : undefined;
-  const selectedLine = !selected && selectedLines.length === 1 ? graph.lines.find(item => item.id === selectedLines[0]) : undefined;
-  const endpoints = graph.elements.filter(item => item.kind !== 'line');
-  const locked = busy || fileBusy;
-
-  useEffect(() => {
-    setNodes(old => {
-      const selected = new Set(old.filter(node => node.selected).map(node => node.id));
-      return graph.elements.map(item => shapeNode(item, selected.has(item.id)));
-    });
-    setEdges(old => {
-      const selected = new Set(old.filter(edge => edge.selected).map(edge => edge.id));
-      return graph.lines.map(item => connectionEdge(item, selected.has(item.id)));
-    });
-  }, [graph, setEdges, setNodes]);
-
-  useEffect(() => { onDirty(dirty); }, [dirty, onDirty]);
-  useEffect(() => () => onDirty(false), [onDirty]);
-
-  function edit(update: (previous: SchemeGraph) => SchemeGraph, nextViewport?: ProjectViewport) {
-    if (locked) return;
-    setHistory(state => {
-      const present = update(state.present);
-      if (present === state.present) return state;
-      const previous = { graph: state.present, viewport: nextViewport ? viewport : undefined };
-      return { present, past: [...state.past.slice(-(historyLimit - 1)), previous], future: [] };
-    });
-    if (nextViewport) setViewport(nextViewport);
-  }
-
-  function undo() {
-    const previous = history.past.at(-1);
-    if (locked || !previous) return;
-    setHistory({
-      present: previous.graph, past: history.past.slice(0, -1),
-      future: [{ graph, viewport: previous.viewport ? viewport : undefined }, ...history.future],
-    });
-    if (previous.viewport) setViewport(previous.viewport);
-  }
-
-  function redo() {
-    const next = history.future[0];
-    if (locked || !next) return;
-    setHistory({
-      present: next.graph, past: [...history.past, { graph, viewport: next.viewport ? viewport : undefined }],
-      future: history.future.slice(1),
-    });
-    if (next.viewport) setViewport(next.viewport);
-  }
-
-  function add(kind: SchemeKind) {
-    const column = graph.elements.length % 2;
-    const row = Math.floor(graph.elements.length / 2) % 3;
-    const offset = (Math.floor(graph.elements.length / 6) % 4) * 15;
-    const element: SchemeElement = {
-      id: crypto.randomUUID(), kind, position: {
-        x: (45 + column * 224 + offset - viewport.x) / viewport.zoom,
-        y: (42 + row * 112 + offset - viewport.y) / viewport.zoom,
+function EditorScope({ id, kind, path }: { id: string; kind: ScopeKind; path?: EditorCanvasPath }) {
+  const visibility = useSpacePreviewVisibility(true);
+  const { projectId, editorId, imageEditor, frame, renderRevisions } = useContext(Editing);
+  const upstream = path?.source;
+  const imported = imageEditor?.input?.asset;
+  const hasImage = upstream && (upstream.kind === 'import' ? !!imported
+    : upstream.kind === 'frame' || Boolean(imported || frame));
+  const revision = renderRevisions.get(id);
+  const family = JSON.stringify(['pipeline', projectId, editorId, upstream?.id, imported?.versionId]);
+  const name = upstream?.kind === 'import' ? imported?.name : upstream && nodeLabel(upstream);
+  const buffer = useMemo<ScopeBufferSource | undefined>(() => {
+    if (!hasImage || !editorId || !revision || !name) return undefined;
+    return {
+      key: JSON.stringify([family, revision]), family, name,
+      read: async () => {
+        const api = window.forge?.project;
+        if (!api) throw new Error('Pipeline source unavailable.');
+        return loadScopePixels(api.pipelineScopePixels({ projectId, targetId: editorId, scopeId: id }));
       },
-      width: 146, height: kind === 'text' || kind === 'line' ? 48 : 76,
-      text: kind === 'line' ? '' : elementLabels[kind],
     };
-    if (locked || graph.elements.length >= 500) return;
-    if (Math.abs(element.position.x) > 1_000_000 || Math.abs(element.position.y) > 1_000_000) {
-      setNotice({ error: true, message: 'Reset the view before placing another element.' });
-      return;
+  }, [editorId, family, hasImage, id, name, projectId, revision]);
+  return <div className="editor-scope-body nodrag nopan nokey nowheel" ref={visibility.observe}>
+    <SpaceScope id={id} projectId={projectId} kind={kind} buffer={buffer} emptyMessage="Connect an image" active={visibility.near} expanded />
+  </div>;
+}
+
+function EditorPorts({ item, kind, connectable }: { item: SchemeElement; kind: EditorImageKind; connectable: boolean }) {
+  const editing = useContext(Editing);
+  const source = editing.canvasSources?.get(item.id);
+  const layers = kind === 'exrSlicer' && source?.source.kind === 'import' ? editing.sourceInfo?.exr?.passes : undefined;
+  const update = useUpdateNodeInternals();
+  const layerIds = layers?.map(layer => layer.id).join(',');
+  useLayoutEffect(() => { update(item.id); }, [item.id, layerIds, update]);
+  const inputs = editorInputPorts(kind);
+  const output = kind === 'shapeMask' ? 'Mask out' : 'Image out';
+  return <div className="editor-ports">
+    <div className="editor-port-inputs">
+      {inputs.map(id => <span className="editor-port" data-port={id} key={id}>
+        <SpacePort type="target" port={{ ...imagePort, id }} name={editorPortLabels[id] + (id === 'image' ? '' : ' input')} connectable={connectable} />
+        {editorPortLabels[id]}
+      </span>)}
+    </div>
+    {kind === 'processingControls' && <span className="editor-port editor-port-output" data-port="controls">Controls out
+      <SpacePort type="source" port={{ ...imagePort, id: 'controls' }} name="Controls out" connectable={connectable} />
+    </span>}
+    {layers?.length ? <div className="exr-ports">{layers.map(layer => <span className="editor-port editor-port-output" key={layer.id}
+      title={layer.channels.join(', ')} data-port={layer.color ? 'image' : 'exr-data'}>{layer.label}
+      <SpacePort type="source" port={{ ...imagePort, id: 'layer:' + layer.id }} name={layer.label} connectable={connectable} />
+    </span>)}</div> : null}
+    {editorImageOutput(kind) && <span className="editor-port editor-port-output" data-port={kind === 'shapeMask' ? 'mask' : undefined}>
+      {output}<SpacePort type="source" port={imagePort} name={output} connectable={connectable} />
+    </span>}
+  </div>;
+}
+
+function EditorImageCard({ item, kind, selected }: { item: SchemeElement; kind: EditorImageKind; selected?: boolean }) {
+  const editing = useContext(Editing);
+  const Icon = item.shapeMask ? maskIcons[item.shapeMask.geometry.kind] : imageIcons[kind];
+  const title = nodeLabel(item);
+  const path = editing.canvasSources?.get(item.id);
+  const filename = kind === 'export' ? editing.imageEditor?.output?.asset.name : editing.imageEditor?.input?.asset.name;
+  const endpoint = kind === 'import' || kind === 'export';
+  return <article className={`card editor-image-node ${endpoint ? 'editor-endpoint' : 'editor-' + kind}${selected ? ' selected' : ''}`}>
+    <div className="card-head"><Icon size={15} aria-hidden /><strong>{title}</strong></div>
+    {kind === 'view' ? <EditorView id={item.id} path={path} /> : scopeKind(kind) ? <EditorScope id={item.id} kind={kind} path={path} /> : kind === 'background' ?
+      <BackgroundInspector value={item.background ?? defaultBackground} locked={editing.inspectorLocked}
+        onChange={background => editing.setInspector(item.id, { background })} /> : kind === 'frame' ?
+      <FrameInspector value={item.frame ?? defaultFrame} locked={editing.inspectorLocked} onChange={frame => editing.setInspector(item.id, { frame })} /> :
+      kind === 'transform' ? <TransformInspector value={item.transform ?? defaultTransform}
+        frame={path?.source.frame ?? (editing.imageEditor?.input ? editing.inputFrame : editing.frame)} locked={editing.inspectorLocked}
+        onChange={transform => editing.setInspector(item.id, { transform })} /> :
+      kind === 'merge' ? <MergeInspector value={item.merge ?? defaultMerge} locked={editing.inspectorLocked}
+        onChange={merge => editing.setInspector(item.id, { merge })} /> :
+      kind === 'editorText' ? <TextInspector value={item.editorText ?? defaultEditorText} projectId={editing.projectId} locked={editing.inspectorLocked}
+        onChange={editorText => editing.setInspector(item.id, { editorText })} /> :
+      kind === 'corrector' ? <CorrectorInspector value={item.corrector ?? defaultCorrector} locked={editing.inspectorLocked}
+        projectId={editing.projectId} targetId={editing.editorId} correctorId={item.id} revision={editing.renderRevisions.get(item.id) ?? ''}
+        onChange={corrector => editing.setInspector(item.id, { corrector })} /> :
+      kind === 'curves' ? <CurvesInspector value={item.curves ?? defaultCurves} locked={editing.inspectorLocked}
+        projectId={editing.projectId} targetId={editing.editorId} curvesId={item.id}
+        onChange={curves => editing.setInspector(item.id, { curves })} /> :
+      kind === 'contrast' ? <ContrastInspector value={item.contrast ?? defaultContrast} locked={editing.inspectorLocked}
+        onChange={contrast => editing.setInspector(item.id, { contrast })} /> :
+      kind === 'blur' ? <BlurInspector value={item.blur ?? defaultBlur} locked={editing.inspectorLocked}
+        onChange={blur => editing.setInspector(item.id, { blur })} /> :
+      kind === 'shapeMask' && item.shapeMask ? <ShapeMaskInspector value={item.shapeMask} locked={editing.inspectorLocked}
+        frame={editing.imageEditor?.input ? editing.inputFrame : editing.frame} image={editing.originalImage?.src}
+        onChange={shapeMask => editing.setInspector(item.id, { shapeMask })} /> :
+      kind === 'channels' ? <fieldset disabled={editing.inspectorLocked} className="editor-inspector nodrag nopan nokey nowheel">
+        <EditorRgbaChannels label="Output channels" value={item.channels ?? fullChannels} initial={fullChannels}
+          onChange={channels => editing.setInspector(item.id, { channels })} />
+      </fieldset> :
+      gradeKind(kind) ? <GradeInspector kind={kind} value={item.grade ?? defaultGradeSettings} locked={editing.inspectorLocked}
+        onChange={grade => editing.setInspector(item.id, { grade })} /> :
+      kind === 'processingControls' ? <ProcessingInspector value={item.controls ?? defaultProcessingControls} locked={editing.inspectorLocked}
+        onChange={controls => editing.setInspector(item.id, { controls })} /> :
+      kind === 'rawDevelop' ? <RawInspector value={item.rawDevelop ?? defaultRawDevelop} locked={editing.inspectorLocked}
+        profile={path?.source.kind === 'import' ? editing.sourceInfo?.raw : undefined} onChange={rawDevelop => editing.setInspector(item.id, { rawDevelop })} /> :
+      kind === 'exrSlicer' ? <div className="pipeline-profile">{path?.source.kind === 'import' && editing.sourceInfo?.exr
+        ? <span>{editing.sourceInfo.exr.passes.length} flat outputs{editing.sourceInfo.exr.deepParts ? ' · Deep parts require flattening' : ''}</span>
+        : <span>{editing.sourceInfoError || 'Connect an OpenEXR source.'}</span>}</div> :
+      filename && <div className="card-body" title={filename}>{filename}</div>}
+    <EditorPorts item={item} kind={kind} connectable={!editing.locked} />
+    <button type="button" className="card-resize nodrag nopan nokey" aria-label={'Resize ' + title}
+      disabled={editing.locked} onPointerDown={event => editing.begin(event, 'resize', item)}
+      onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
+      onKeyDown={event => {
+        const direction = directions[event.key];
+        if (!direction) return;
+        const step = event.shiftKey ? 32 : editing.grid ?? 8;
+        event.preventDefault();
+        event.stopPropagation();
+        const size = resizeImageNode(item, step * direction[0], step * direction[1], editing.grid);
+        if (size.width !== item.width || size.height !== item.height) void editing.resizeCard(item.id, size);
+      }} />
+  </article>;
+}
+
+function GroupOutline({ group, selected, x, y }: { group: ProjectGroup; selected?: boolean; x: number; y: number }) {
+  const { getZoom } = useReactFlow();
+  const editing = useContext(Editing);
+  const resize = useCardResize(24, getZoom, size => editing.resizeGroup(group.id, { size, position: { x, y } }),
+    false, editing.grid, x, y);
+  return <article className="space-group" ref={resize.card} data-selected={selected} style={resize.preview ?? group.frame?.size}
+    aria-label={group.label || 'Untitled group'}>
+    {['top', 'right', 'bottom', 'left'].map(side => <span className={'space-group-handle space-group-' + side} key={side} />)}
+    {editing.editingGroup === group.id ? <input className="space-group-name nodrag nopan nokey" aria-label="Group name"
+      defaultValue={group.label} maxLength={240} autoFocus onFocus={event => event.currentTarget.select()}
+      onBlur={event => editing.renameGroup(group.id, event.currentTarget.value)}
+      onKeyDown={event => {
+        if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); }
+        if (event.key === 'Escape') { event.stopPropagation(); editing.renameGroup(group.id); }
+      }} /> : group.label && <span className="space-group-name space-group-handle">{group.label}</span>}
+    {selected && <button type="button" className="card-resize space-group-resize nodrag nopan nokey" aria-label="Resize group"
+      disabled={editing.locked || resize.saving} {...resize.handle} />}
+  </article>;
+}
+
+function Shape(props: NodeProps<ShapeNode>) {
+  const { data, selected, width, height } = props;
+  const { element: item, points } = data;
+  const editing = useContext(Editing);
+  const ready = Boolean(width && height);
+  if (data.group) return <GroupOutline group={data.group} selected={selected} x={props.positionAbsoluteX} y={props.positionAbsoluteY} />;
+  if (item.kind === 'junction') {
+    const label = editing.junctionLabels.get(item.id) ?? 'Unconnected';
+    return <article className={'card junction-card' + (selected ? ' selected' : '')} aria-label={'Junction · ' + label}
+      style={{ width: item.width, height: item.height }}>
+      <SpacePort type="target" port={{ ...imagePort, id: 'junction' }} name="Junction in" connectable={!editing.locked} />
+      <span className="junction-label">{label}</span>
+      <SpacePort type="source" port={{ ...imagePort, id: 'junction' }} name="Junction out" connectable={!editing.locked} />
+    </article>;
+  }
+  if (imageNode(item.kind)) return <EditorImageCard item={item} kind={item.kind} selected={selected} />;
+  if (noteKind(item) || item.kind === 'checklist') return <SchemeTextCard {...props} />;
+  if (points) return <svg className="scheme-arrow" aria-label={data.arrow?.kind === 'bezier' ? 'Bézier arrow' : 'Straight arrow'}>
+    <path className="scheme-arrow-hit" d={arrowPathData(points)} />
+    <ArrowPath points={points} />
+  </svg>;
+  return <>
+    <div className="scheme-shape" data-kind={item.kind} data-edited={editing.id === item.id || undefined}
+      style={item.angle ? { rotate: item.angle + 'deg' } : undefined}>
+      {isFigure(item) && <svg aria-hidden className="scheme-figure"><FigureGeometry {...item} /></svg>}
+      {editing.id === item.id ? <TextEditor item={item} ready={ready} /> :
+        <span className="scheme-element-text">{item.text}</span>}
+      {selected && !editing.locked && editing.id !== item.id && <>
+        <button type="button" className="scheme-size-grip nodrag nopan" aria-label={'Resize ' + schemeLabels[item.kind]}
+          onPointerDown={event => editing.begin(event, 'resize', item)} />
+        {isFigure(item) && <button type="button" className="scheme-rotation-grip nodrag nopan" aria-label={'Rotate ' + schemeLabels[item.kind]}
+          onPointerDown={event => editing.begin(event, 'rotate', item)}><RotateCw size={14} /></button>}
+      </>}
+    </div>
+    {item.kind !== 'line' && <LegacyHandles />}
+  </>;
+}
+const nodeTypes = { schemeShape: Shape };
+function nodeStyle(item: SchemeElement): ShapeNode['style'] {
+  if (noteKind(item) || item.kind === 'checklist' || item.kind === 'junction') return undefined;
+  return { width: item.width, height: item.height, pointerEvents: item.arrow ? 'none' : undefined };
+}
+
+function nodeFor(item: SchemeElement, selected = false): ShapeNode {
+  if (imageNode(item.kind) && item.kind !== 'junction') {
+    const minimum = imageMinimum(item.kind);
+    item = { ...item, width: Math.max(item.width, minimum.width), height: Math.max(item.height, minimum.height) };
+  }
+  return { id: item.id, type: 'schemeShape', position: item.position, selected, ariaLabel: nodeLabel(item),
+    style: nodeStyle(item),
+    data: { element: item } };
+}
+
+function canvasNodes(graph: SchemeGraph, selected = new Set<string>()): ShapeNode[] {
+  const groups = (graph.groups ?? []).flatMap(group => group.frame ? [{
+    ...nodeFor({ id: group.id, kind: 'rectangle', text: '', position: group.frame.position, ...group.frame.size }, selected.has(group.id)),
+    className: 'space-group-node', zIndex: -1, dragHandle: '.space-group-handle', ariaLabel: group.label || 'Untitled group',
+    data: { group, element: { id: group.id, kind: 'rectangle' as const, text: '', position: group.frame.position, ...group.frame.size } },
+  }] : []);
+  return [...groups, ...graph.elements.map(item => nodeFor(item, selected.has(item.id)))];
+}
+
+
+function remove(graph: SchemeGraph, ids: Set<string>, edge?: string): SchemeGraph {
+  const positions = new Map(graph.elements.map(item => [item.id, item]));
+  return {
+    elements: graph.elements.filter(item => !ids.has(item.id)).map(item => {
+      const arrow = item.arrow;
+      if (!arrow || !(ids.has(arrow.from ?? '') || ids.has(arrow.to ?? ''))) return item;
+      const path = arrowPoints(item, positions);
+      if (arrow.from && !ids.has(arrow.from)) path[0] = center(positions.get(arrow.from)!);
+      if (arrow.to && !ids.has(arrow.to)) path[path.length - 1] = center(positions.get(arrow.to)!);
+      const { points, ...box } = arrowBox(path);
+      return { ...item, ...box, arrow: { ...arrow, points,
+        from: ids.has(arrow.from ?? '') ? undefined : arrow.from,
+        to: ids.has(arrow.to ?? '') ? undefined : arrow.to } };
+    }),
+    lines: graph.lines.filter(line => edge !== line.id && !ids.has(line.from) && !ids.has(line.to)),
+    groups: graph.groups?.filter(group => !ids.has(group.id)).map(group => ({ ...group, members: group.members.filter(id => !ids.has(id)) })),
+  };
+}
+
+function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, snap, toggleSnap, matchHotkey, onMenuOpen, onSave, imageEditor, editorId, onRunBatch }: Props) {
+  const [graph, setGraph] = useState<SchemeGraph>(document);
+  const [liveNode, setLiveNode] = useState<SchemeElement>();
+  const previewing = useRef(false);
+  const [nodes, setNodes] = useState(() => canvasNodes(document));
+  const [viewport, setViewport] = useState(document.viewport);
+  const [drawing, setDrawing] = useState<Drawing>();
+  const [ghost, setGhost] = useState<SchemeElement>();
+  const [menu, setMenu] = useState<Popup>();
+  const [editing, setEditing] = useState<string>();
+  const [drawingGroup, setDrawingGroup] = useState(false);
+  const [editingGroup, setEditingGroup] = useState<string>();
+  const [noteDrafts, setNoteDrafts] = useState<ReadonlyMap<string, string>>(new Map());
+  const noteDraftsRef = useRef(noteDrafts);
+  const [taskDrafts, setTaskDrafts] = useState<ReadonlyMap<string, string>>(new Map());
+  const taskDraftsRef = useRef(taskDrafts);
+  const [line, setLine] = useState<string>();
+  const [fileBusy, setFileBusy] = useState(false);
+  const [extendSelection, setExtendSelection] = useState(false);
+  const [notice, setNotice] = useState('');
+  const canvas = useRef<HTMLDivElement>(null);
+  const gesture = useRef<Gesture>(undefined);
+  const marquee = useRef<Set<string>>(undefined);
+  const pointer = useRef<ProjectPosition>(undefined);
+  const cameraTouched = useRef(false);
+  const savedCamera = useRef<ProjectViewport>(undefined);
+  const pendingCamera = useRef<{ timer: number; viewport: ProjectViewport }>(undefined);
+  const pending = useRef(0);
+  const latest = useRef<SchemeGraph>(document);
+  const persisted = useRef<SchemeDocument>(document);
+  const draftNote = useRef<SchemeElement>(undefined);
+  const { getViewport, screenToFlowPosition, zoomIn, zoomOut } = useReactFlow<ShapeNode>();
+  const copyDrag = useCanvasCopyDrag(screenToFlowPosition, snap ? grid : undefined);
+  const locked = busy || fileBusy;
+  const inspectorLocked = (inspectorBusy ?? busy) || fileBusy;
+  const isImageEditor = Boolean(imageEditor);
+  const canvasName = isImageEditor ? 'Pipeline' : 'Scheme';
+  const canvasSources = useMemo(() => isImageEditor ? editorCanvasSources(graph) : undefined, [isImageEditor, graph]);
+  const junctionLabels = useMemo(() => pipelineJunctionLabels(graph), [graph]);
+  const inputVersion = imageEditor?.input?.asset.versionId;
+  const inputNode = imageEditor?.input?.nodeId;
+  const inputFormat = imageEditor?.input?.asset.format;
+  const [sourceState, setSourceState] = useState<{ version: string; info?: PipelineSourceInfo; error?: string }>();
+  useEffect(() => {
+    if (!inputVersion || !inputNode || !['raw', 'exr'].includes(inputFormat ?? '')) return;
+    let current = true;
+    void window.forge?.project.pipelineSourceInfo({ projectId, nodeId: inputNode, versionId: inputVersion }).then(reply => {
+      if (current) setSourceState(reply.ok ? { version: inputVersion, info: reply.value }
+        : { version: inputVersion, error: reply.error.message });
+    }).catch(() => { if (current) setSourceState({ version: inputVersion, error: 'Could not read the source header.' }); });
+    return () => { current = false; };
+  }, [inputFormat, inputNode, inputVersion, projectId]);
+  const sourceInfo = sourceState?.version === inputVersion ? sourceState?.info : undefined;
+  const renderRevisions = useMemo(() => editorId ? editorRenderRevisions(document, inputVersion) : new Map<string, string>(),
+    [editorId, inputVersion, document]);
+  const previewDocument = useMemo(() => editorId ? { ...graph, viewport,
+    elements: liveNode ? graph.elements.map(item => item.id === liveNode.id ? liveNode : item) : graph.elements,
+  } : undefined, [editorId, graph, liveNode, viewport]);
+  const previewRevisions = useMemo(() => previewDocument ? editorRenderRevisions(previewDocument, inputVersion) : renderRevisions,
+    [previewDocument, inputVersion, renderRevisions]);
+  const frame = graph.elements.find(item => item.kind === 'frame')?.frame;
+  const hasMasks = graph.elements.some(item => item.kind === 'shapeMask');
+  const originalImage = useEditorImage(projectId, hasMasks ? imageEditor?.input : undefined);
+  const needsDimensions = hasMasks || graph.elements.some(item => item.kind === 'transform');
+  const inputFrame = useInputFrame(projectId, needsDimensions ? imageEditor?.input : undefined);
+  const selection = nodes.filter(node => node.selected);
+  const ids = new Set(selection.map(item => item.id));
+  const spaceKey = useCanvasSpaceKey(!menu && !drawing && !drawingGroup && !editing && !editingGroup, fitAll);
+  const closeMenu = useCallback((focus: boolean) => {
+    setMenu(undefined);
+    if (focus) canvas.current?.focus({ preventScroll: true });
+  }, []);
+
+  function show(next: SchemeGraph, chosen?: string[]) {
+    latest.current = next;
+    setGraph(next);
+    setNodes(previous => {
+      const selection = new Set(chosen ?? previous.filter(node => node.selected).map(node => node.id));
+      const elements = draftNote.current ? [...next.elements, draftNote.current] : next.elements;
+      return canvasNodes({ ...next, elements }, selection);
+    });
+  }
+  useEffect(() => {
+    if (pending.current || (latest.current.elements === document.elements && latest.current.lines === document.lines &&
+      latest.current.groups === document.groups)) return;
+    persisted.current = document;
+    show(document);
+  }, [document]);
+  const menuOpen = Boolean(menu);
+  useEffect(() => {
+    if (!menuOpen) return;
+    onMenuOpen(true);
+    return () => onMenuOpen(false);
+  }, [menuOpen, onMenuOpen]);
+  useLayoutEffect(() => {
+    const element = canvas.current;
+    if (!element) return;
+    element.focus({ preventScroll: true });
+    let mounted = true;
+    void window.forge?.project.plainViewport({ projectId, nodeId: canvasId }).then(reply => {
+      if (!mounted || cameraTouched.current) return;
+      if (reply.ok && reply.value) {
+        savedCamera.current = reply.value;
+        setViewport(reply.value);
+      } else if (imageEditor && hasInitialEditorView(document)) {
+        const bounds = schemeBounds(document);
+        if (bounds && element.clientWidth && element.clientHeight) {
+          setViewport(getViewportForBounds(bounds, element.clientWidth, element.clientHeight, .05, 1, .15));
+        }
+      }
+    }).catch(() => {});
+    return () => {
+      mounted = false;
+      if (pendingCamera.current) saveCamera(pendingCamera.current.viewport);
+    };
+  }, []);
+
+  function save(next: SchemeGraph, chosen?: string[]) {
+    const payload = { elements: next.elements, lines: next.lines, groups: next.groups, viewport: persisted.current.viewport };
+    if (textBytes(JSON.stringify(payload)) > 512 * 1024) {
+      setNotice('The ' + canvasName + ' exceeds the 512 KiB limit.');
+      show(latest.current);
+      return Promise.resolve(false);
     }
-    edit(state => ({ ...state, elements: [...state.elements, element] }));
-    setNodes(old => [...old.map(node => ({ ...node, selected: false })), shapeNode(element, true)]);
-    setEdges(old => old.map(edge => ({ ...edge, selected: false })));
-  }
-
-  function connect(first: string, last: string) {
-    if (locked || first === last || !endpoints.some(item => item.id === first) || !endpoints.some(item => item.id === last)) return;
-    if (graph.lines.length >= 1000 || graph.lines.some(line =>
-      (line.from === first && line.to === last) || (line.from === last && line.to === first))) return;
-    const line: SchemeConnection = { id: crypto.randomUUID(), from: first, to: last, route: 'straight', text: '' };
-    edit(state => ({ ...state, lines: [...state.lines, line] }));
-    setFrom(''); setTo('');
-  }
-
-  function updateNodes(changes: NodeChange<ShapeNode>[]) {
-    changeNodes(changes);
-    const positions = new Map(changes.flatMap(change =>
-      change.type === 'position' && change.dragging !== true && change.position ? [[change.id, change.position] as const] : []));
-    if (!positions.size) return;
-    edit(state => {
-      let moved = false;
-      const elements = state.elements.map(item => {
-        const position = positions.get(item.id);
-        if (!position || (position.x === item.position.x && position.y === item.position.y)) return item;
-        moved = true;
-        return { ...item, position };
-      });
-      return moved ? { ...state, elements } : state;
+    setNotice('');
+    show(next, chosen);
+    pending.current++;
+    return onSave(payload).then(saved => {
+      pending.current--;
+      if (saved) {
+        persisted.current = saved;
+        if (latest.current === next) show(saved);
+      } else if (latest.current === next) show(persisted.current);
+      return !!saved;
     });
   }
 
-  function removeSelection() {
-    if (!selectedElements.length && !selectedLines.length) return;
-    edit(state => ({
-      elements: state.elements.filter(item => !selectedElements.includes(item.id)),
-      lines: state.lines.filter(line => !selectedLines.includes(line.id) &&
-        !selectedElements.includes(line.from) && !selectedElements.includes(line.to)),
-    }));
-  }
-
-  function updateText(text: string) {
-    if (new TextEncoder().encode(text).length > 4096) {
-      setNotice({ error: true, message: 'A Scheme label can contain up to 4,096 UTF-8 bytes.' });
+  function updateText(id: string, text: string, height: number) {
+    setEditing(current => current === id ? undefined : current);
+    const graph = latest.current;
+    const draft = draftNote.current?.id === id ? draftNote.current : undefined;
+    const item = draft ?? graph.elements.find(current => current.id === id);
+    if (!item) return;
+    if (draft) draftNote.current = undefined;
+    const value = clean(text);
+    if (textBytes(value) > (noteKind(item) ? 256 * 1024 : 4096)) {
+      if (draft) show(graph);
+      setNotice(noteKind(item) ? 'A note can contain up to 256 KiB of UTF-8 text.' : 'A label can contain up to 4,096 UTF-8 bytes.');
       return;
     }
-    setNotice(undefined);
-    if (selected) edit(state => ({ ...state, elements: state.elements.map(item => item.id === selected.id ? { ...item, text } : item) }));
-    if (selectedLine) edit(state => ({ ...state, lines: state.lines.map(item => item.id === selectedLine.id ? { ...item, text } : item) }));
+    if (!value.trim() && item.kind === 'note') {
+      if (draft) show(graph); else save(remove(graph, new Set([id])), []);
+      return;
+    }
+    if (!draft && value === item.text) return;
+    const next = { ...item, text: value, height: noteKind(item) ? clampSize(height) : item.height };
+    save({ ...graph, elements: draft ? [...graph.elements, next] :
+      graph.elements.map(other => other.id === id ? next : other) }, [id]);
   }
 
-  async function openFile() {
+  function updateTasks(id: string, items: ChecklistItem[], afterSave?: () => void) {
+    const graph = latest.current;
+    void save({ ...graph, elements: graph.elements.map(item => item.id === id ? { ...item, items } : item) })
+      .then(saved => { if (saved) afterSave?.(); });
+  }
+
+  function updateNoteDraft(id: string, saved: string, text: string) {
+    const next = new Map(noteDraftsRef.current);
+    if (text === saved) next.delete(id); else next.set(id, text);
+    noteDraftsRef.current = next;
+    setNoteDrafts(next);
+  }
+
+  function updateTaskDraft(id: string, text: string) {
+    const next = new Map(taskDraftsRef.current);
+    if (text) next.set(id, text); else next.delete(id);
+    taskDraftsRef.current = next;
+    setTaskDrafts(next);
+  }
+
+  function addTask(id: string, checklist: { items: ChecklistItem[] }) {
+    const draft = taskDraftsRef.current.get(id);
+    if (!draft || !clean(draft).trim() || checklist.items.length >= 100) return;
+    updateTasks(id, [...checklist.items, { id: crypto.randomUUID(), label: clean(draft).trim(), done: false }], () => {
+      if (taskDraftsRef.current.get(id) === draft) updateTaskDraft(id, '');
+    });
+  }
+
+  function finishEditor(id: string, focus = false) {
+    const item = draftNote.current?.id === id ? draftNote.current : latest.current.elements.find(other => other.id === id);
+    if (item && noteKind(item)) {
+      const text = noteDraftsRef.current.get(id) ?? item.text;
+      updateNoteDraft(id, text, text);
+      updateText(id, text, noteHeight(text, item.width));
+    } else setEditing(current => current === id ? undefined : current);
+    if (focus) canvas.current?.focus({ preventScroll: true });
+  }
+
+  function editItem(id?: string) {
+    if (editing && editing !== id) finishEditor(editing);
+    setEditing(id);
+  }
+
+  function resizeCard(id: string, size: ProjectNodeSize) {
+    const graph = latest.current;
+    return save({ ...graph, elements: graph.elements.map(item => item.id === id ? {
+      ...item, width: clampSize(size.width), height: clampSize(noteKind(item) ? noteHeight(item.text, clampSize(size.width)) : size.height),
+    } : item) });
+  }
+
+  function updateLivePreview(change?: () => void) {
+    if (!change) { setLiveNode(undefined); return; }
+    previewing.current = true;
+    try { change(); } finally { previewing.current = false; }
+  }
+
+  function setInspector(id: string, settings: InspectorSettings) {
+    const graph = latest.current;
+    const node = graph.elements.find(item => item.id === id);
+    if (inspectorLocked || !node) return;
+    const { editorText, ...rest } = settings;
+    const next = { ...node, ...rest };
+    if (editorText && node.editorText) next.editorText = { ...node.editorText, ...editorText };
+    if (previewing.current) {
+      setLiveNode(next);
+      return;
+    }
+    setLiveNode(undefined);
+    if (JSON.stringify(next) === JSON.stringify(node)) return;
+    void save({ ...graph, elements: graph.elements.map(item => item.id === id ? next : item) });
+  }
+
+  const at = (screen: ProjectPosition, snapPoint = snap) => screenToFlowPosition(screen, { snapToGrid: snapPoint, snapGrid: [grid, grid] });
+  const point = (event: PointerEvent, snapPoint = snap) => at({ x: event.clientX, y: event.clientY }, snapPoint);
+  function screenCenter() {
+    const box = canvas.current?.getBoundingClientRect();
+    return box ? { x: box.left + box.width / 2, y: box.top + box.height / 2 } : { x: 240, y: 160 };
+  }
+  const cursor = () => pointer.current ?? screenCenter();
+
+  function saveCamera(next: ProjectViewport) {
+    window.clearTimeout(pendingCamera.current?.timer);
+    pendingCamera.current = undefined;
+    cameraTouched.current = true;
+    const prior = savedCamera.current;
+    if (prior && prior.x === next.x && prior.y === next.y && prior.zoom === next.zoom) return;
+    savedCamera.current = next;
+    void window.forge?.project.saveViewport({ projectId, nodeId: canvasId, viewport: next }).then(reply => {
+      if (!reply.ok && savedCamera.current === next) savedCamera.current = undefined;
+    }).catch(() => { if (savedCamera.current === next) savedCamera.current = undefined; });
+  }
+
+  function changeCamera(next: ProjectViewport) {
+    setViewport(next);
+    saveCamera(next);
+  }
+
+  function navigateMap(point: ProjectPosition) {
+    const element = canvas.current;
+    if (!element) return;
+    const next = { x: element.clientWidth / 2 - point.x * viewport.zoom,
+      y: element.clientHeight / 2 - point.y * viewport.zoom, zoom: viewport.zoom };
+    cameraTouched.current = true;
+    setViewport(next);
+    window.clearTimeout(pendingCamera.current?.timer);
+    pendingCamera.current = { viewport: next, timer: window.setTimeout(() => saveCamera(next), 160) };
+  }
+
+  function zoomCamera(action: () => Promise<boolean>) {
+    cameraTouched.current = true;
+    void action().then(changed => { if (changed) saveCamera(getViewport()); });
+  }
+  function noteHeight(text: string, width: number) {
+    const parent = canvas.current;
+    if (!parent) return 25;
+    const label = parent.ownerDocument.createElement('article');
+    label.className = 'card note-card scheme-note-measure';
+    label.style.width = width + 'px';
+    const body = parent.ownerDocument.createElement('div');
+    body.className = 'card-body';
+    const content = parent.ownerDocument.createElement('span');
+    content.textContent = text;
+    if (text.endsWith('\n')) content.dataset.finalLine = 'true';
+    const output = parent.ownerDocument.createElement('span');
+    output.className = 'card-output-label note-output-label';
+    output.textContent = 'Text';
+    body.append(content);
+    label.append(body);
+    if (!imageEditor) label.append(output);
+    parent.append(label);
+    const height = clampSize(label.offsetHeight);
+    label.remove();
+    return height;
+  }
+
+  function fitAll() {
+    const box = canvas.current?.getBoundingClientRect();
+    const bounds = schemeBounds({ ...latest.current, elements: latest.current.elements.map(item => view.get(item.id) ?? item) });
+    if (box && bounds) changeCamera(getViewportForBounds(bounds, box.width, box.height, .05, 8, .15));
+  }
+
+  function groupableNodes() {
+    const owners = new Map((latest.current.groups ?? []).flatMap(group => group.members.map(id => [id, group.id] as const)));
+    return nodes.filter(node => !node.data.group).map(node => {
+      const item = view.get(node.id) ?? node.data.element;
+      const box = item.arrow ? arrowBox(arrowPoints(item, view)) : item;
+      return { ...node, position: box.position, measured: item.arrow ? undefined : node.measured,
+        width: box.width, height: box.height,
+        data: { kind: item.kind, groupId: owners.get(node.id), provisional: node.id === draftNote.current?.id } };
+    });
+  }
+
+  function createGroup(frame: ProjectGroupFrame, members: string[]) {
+    setDrawingGroup(false);
+    const graph = latest.current;
+    if (graph.elements.length + (graph.groups?.length ?? 0) >= 500) return;
+    const group: ProjectGroup = { id: crypto.randomUUID(), frame, members };
+    void save({ ...graph, groups: [...(graph.groups ?? []), group] }, [group.id]);
+  }
+
+  function updateGroup(id: string, update: Partial<ProjectGroup>) {
+    const graph = latest.current;
+    return save({ ...graph, groups: graph.groups?.map(group => group.id === id ? { ...group, ...update } : group) }, [id]);
+  }
+
+  function renameGroup(id: string, value?: string) {
+    setEditingGroup(undefined);
+    const label = value?.trim() || undefined;
+    if (value !== undefined && label !== latest.current.groups?.find(group => group.id === id)?.label) {
+      void updateGroup(id, { label });
+    }
+  }
+
+  function add(kind: 'note' | 'checklist', screen: ProjectPosition) {
+    const graph = latest.current;
+    if (locked || graph.elements.length >= 500) return;
+    if (editing) finishEditor(editing);
+    setLine(undefined);
+    const item: SchemeElement = { id: crypto.randomUUID(), kind, position: at(screen),
+      width: 232, height: kind === 'note' ? 23 : 92, text: '' };
+    if (kind === 'note') {
+      draftNote.current = item;
+      show(latest.current, [item.id]);
+    } else void save({ ...latest.current, elements: [...latest.current.elements, item] }, [item.id]);
+    setEditing(item.id);
+  }
+
+  function newImageNode(kind: EditorImageKind, screen: ProjectPosition, maskKind: EditorMaskKind = 'rectangle'): SchemeElement {
+    const size = kind === 'junction' ? { width: 36, height: 24 } : scopeKind(kind) ? { width: 520, height: 416 }
+      : kind === 'view' ? editorViewSize : kind === 'editorText' ? { width: 384, height: 576 }
+      : kind === 'corrector' ? { width: 384, height: 672 }
+      : kind === 'curves' ? { width: 352, height: 416 }
+      : kind === 'contrast' ? { width: 352, height: 440 }
+      : kind === 'blur' ? { ...editorInspectorSize, height: 304 }
+      : kind === 'shapeMask' ? { width: 352, height: 456 }
+      : kind === 'tonalAdjustment' ? { width: 352, height: 440 }
+      : kind === 'processingControls' ? { width: 320, height: 320 }
+      : kind === 'channels' ? editorInspectorMinimum
+      : kind === 'transform' || kind === 'merge' ? { ...editorInspectorSize, height: 328 }
+      : inspectorNode(kind) ? editorInspectorSize : editorEndpointSize;
+    const item: SchemeElement = { id: crypto.randomUUID(), kind, position: at(screen), ...size, text: '' };
+    if (kind === 'frame') item.frame = defaultFrame;
+    if (kind === 'background') item.background = defaultBackground;
+    if (kind === 'transform') item.transform = defaultTransform;
+    if (kind === 'merge') item.merge = defaultMerge;
+    if (kind === 'editorText') item.editorText = defaultEditorText;
+    if (kind === 'corrector') item.corrector = defaultCorrector;
+    if (kind === 'curves') item.curves = defaultCurves;
+    if (kind === 'contrast') item.contrast = defaultContrast;
+    if (kind === 'blur') item.blur = defaultBlur;
+    if (kind === 'shapeMask') item.shapeMask = defaultShapeMask(maskKind);
+    if (kind === 'channels') item.channels = fullChannels;
+    if (gradeKind(kind)) item.grade = defaultGradeSettings;
+    if (kind === 'processingControls') item.controls = defaultProcessingControls;
+    if (kind === 'rawDevelop') item.rawDevelop = defaultRawDevelop;
+    return item;
+  }
+
+  function addImageNode(kind: EditorImageKind, screen: ProjectPosition, maskKind?: EditorMaskKind, wire?: { port: DropPort; handle: string }) {
+    const graph = latest.current;
+    if (locked || graph.elements.length + (graph.groups?.length ?? 0) >= 500 ||
+      (singletonImageNode(kind) && graph.elements.some(item => item.kind === kind))) return;
+    if (editing) finishEditor(editing);
+    const item = newImageNode(kind, screen, maskKind);
+    setLine(undefined);
+    const current = latest.current;
+    const next = { ...current, elements: [...current.elements, item] };
+    if (wire) {
+      const links = pipelineConnection(next, wiring(wire.port, item.id, wire.handle));
+      if (!links) return;
+      next.lines = links;
+    }
+    void save(next, [item.id]);
+  }
+
+  function begin(event: PointerEvent, kind: 'rotate' | 'resize', element: SchemeElement) {
+    if (locked || event.button !== 0 || !canvas.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    canvas.current.setPointerCapture(event.pointerId);
+    gesture.current = { kind, element, start: point(event, kind === 'resize' && snap && !imageNode(element.kind)), pointer: event.pointerId };
+  }
+
+  function transform(current: Gesture, event: PointerEvent): SchemeElement {
+    const imageResize = current.kind === 'resize' && imageNode(current.element.kind);
+    const next = point(event, current.kind !== 'rotate' && snap && !imageResize);
+    const dx = next.x - current.start.x;
+    const dy = next.y - current.start.y;
+    if (current.kind === 'draw') {
+      let width = clampSize(Math.abs(dx));
+      let height = clampSize(Math.abs(dy));
+      if (event.shiftKey) width = height = Math.max(width, height);
+      return { id: 'draft', kind: current.shape, text: '', width, height,
+        position: { x: current.start.x - (dx < 0 ? width : 0), y: current.start.y - (dy < 0 ? height : 0) } };
+    }
+    const item = current.element;
+    if (imageResize) return resizeImageNode(item, dx, dy, snap ? grid : undefined);
+    const origin = center(item);
+    const angle = item.angle ?? 0;
+    if (current.kind === 'rotate') {
+      const bearing = (p: ProjectPosition) => Math.atan2(p.y - origin.y, p.x - origin.x) * 180 / Math.PI;
+      return { ...item, angle: (Math.round(angle + bearing(next) - bearing(current.start)) % 360 + 360) % 360 };
+    }
+    const local = rotate({ x: dx, y: dy }, -angle);
+    let width = clampSize(item.width + local.x);
+    let height = noteKind(item) ? item.height : clampSize(item.height + local.y);
+    if (event.shiftKey && isFigure(item)) width = height = Math.max(width, height);
+    const shift = rotate({ x: (width - item.width) / 2, y: (height - item.height) / 2 }, angle);
+    return { ...item, width, height, position: { x: origin.x + shift.x - width / 2, y: origin.y + shift.y - height / 2 } };
+  }
+
+  function endpoint(target: EventTarget | null) {
+    const id = target instanceof Element ? target.closest<HTMLElement>('.react-flow__node')?.dataset.id : undefined;
+    return latest.current.elements.find(item => item.id === id && !item.arrow && item.kind !== 'line');
+  }
+  function startArrow(kind: ArrowKind, screen: ProjectPosition, from?: string) {
+    const item = latest.current.elements.find(item => item.id === from && !item.arrow && item.kind !== 'line');
+    const start = item ? center(item) : at(screen);
+    setDrawing({ kind, points: [start], pointer: start, from: item?.id });
+  }
+  function placeArrow(draft: CanvasArrow, points: ProjectPosition[], target?: SchemeElement, create = false) {
+    const graph = latest.current;
+    setDrawing(undefined);
+    if (graph.elements.length + (graph.groups?.length ?? 0) + Number(create) >= 500 ||
+      points.every(p => p.x === points[0].x && p.y === points[0].y)) return;
+    if (target) points = [...points.slice(0, -1), center(target)];
+    const { points: normalized, ...box } = arrowBox(points);
+    const item: SchemeElement = { id: crypto.randomUUID(), kind: 'arrow', text: '', ...box,
+      arrow: { kind: draft.kind, points: normalized, from: draft.from, to: target?.id } };
+    save({ ...graph, elements: [...graph.elements, ...(create && target ? [target] : []), item] }, [create && target ? target.id : item.id]);
+  }
+
+  function offerArrowTarget(arrow: CanvasArrow, points: ProjectPosition[], screen: ProjectPosition) {
+    setDrawing(undefined);
+    setMenu({ mode: 'arrowTarget', arrow, points, screen });
+  }
+  function pointerDown(event: PointerEvent<HTMLDivElement>) {
+    spaceKey.cancelTaps();
+    if (spaceKey.panning) return;
+    copyDrag.capture(event, !locked && !drawing);
+    if (!drawing && event.button === 0 && event.shiftKey && event.target instanceof Element &&
+      event.target.matches('.react-flow__pane')) marquee.current = ids;
+    if (!drawing || locked || event.button !== 0 || !(event.target instanceof Element) ||
+      !event.target.closest('.react-flow') || event.target.closest('button,input,textarea')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const position = point(event);
+    if ('points' in drawing) {
+      const next = [...drawing.points, position];
+      const to = completeArrow(next, drawing.kind) ? endpoint(event.target) : undefined;
+      if (finishArrow(next, drawing.kind, event.shiftKey)) {
+        if (!to && drawing.from && event.target instanceof Element && event.target.matches('.react-flow__pane')) {
+          offerArrowTarget(drawing, next, { x: event.clientX, y: event.clientY });
+        } else placeArrow(drawing, next, to);
+      } else setDrawing({ ...drawing, points: next, pointer: position, to: to?.id });
+    } else {
+      event.currentTarget.setPointerCapture(event.pointerId);
+      gesture.current = { kind: 'draw', shape: drawing.kind, start: position, pointer: event.pointerId };
+      setGhost(transform(gesture.current, event));
+    }
+  }
+  function pointerMove(event: PointerEvent) {
+    pointer.current = { x: event.clientX, y: event.clientY };
+    const current = gesture.current;
+    if (current?.pointer === event.pointerId) setGhost(transform(current, event));
+    else if (drawing && 'points' in drawing) setDrawing({ ...drawing, pointer: point(event) });
+  }
+  function finishGesture(event: PointerEvent, cancel = false) {
+    const selection = marquee.current;
+    if (selection) queueMicrotask(() => { if (marquee.current === selection) marquee.current = undefined; });
+    const current = gesture.current;
+    if (current?.pointer !== event.pointerId) return;
+    gesture.current = undefined;
+    setGhost(undefined);
+    if (cancel) return;
+    const item = transform(current, event);
+    if (noteKind(item)) item.height = noteHeight(item.text, item.width);
+    const graph = latest.current;
+    if (current.kind === 'draw') {
+      setDrawing(undefined);
+      if (graph.elements.length >= 500) return;
+      const created = { ...item, id: crypto.randomUUID() };
+      save({ ...graph, elements: [...graph.elements, created] }, [created.id]);
+    } else if (JSON.stringify(item) !== JSON.stringify(current.element)) {
+      save({ ...graph, elements: graph.elements.map(other => other.id === item.id ? item : other) });
+    }
+  }
+
+
+  const view = useMemo(() => new Map(nodes.map(node => {
+    const item = node.data.element;
+    const natural = noteKind(item) || item.kind === 'checklist' || item.kind === 'junction';
+    return [node.id, ghost?.id === node.id ? ghost : { ...item, position: node.position,
+      width: natural ? node.measured?.width ?? item.width : item.width,
+      height: natural ? node.measured?.height ?? item.height : item.height }];
+  })), [nodes, ghost]);
+  const linkedValues = useMemo(() => noteValues(graph), [graph]);
+  const display = useMemo<ShapeNode[]>(() => nodes.map(node => {
+    const item = view.get(node.id)!;
+    if (!item.arrow) return { ...node, position: item.position,
+      style: nodeStyle(item), data: { ...node.data, element: noteKind(item) || item.kind === 'checklist' || item.kind === 'junction' ? node.data.element : item } };
+    const points = arrowPoints(item, view).map(point => ({ x: point.x - node.position.x, y: point.y - node.position.y }));
+    return { ...node, className: 'scheme-arrow-node', zIndex: 2, data: { element: item, arrow: item.arrow, points } };
+  }), [nodes, view]);
+  const edges = useMemo<Edge[]>(() => graph.lines.map(item => ({
+    id: item.id, source: item.from, target: item.to, type: item.route === 'straight' ? 'straight' : 'step',
+    sourceHandle: typeof item.sourcePort === 'object' ? 'layer:' + item.sourcePort.layer : item.sourcePort === 'routed' ? 'junction' : item.sourcePort ?? 'legacy',
+    targetHandle: view.get(item.to)?.kind === 'junction' ? 'junction' :
+      item.targetPort ?? (item.sourcePort === 'text' ? 'text' : item.sourcePort ? 'image' : 'legacy'),
+    label: item.sourcePort === 'text' ? 'TextContent' : item.sourcePort ? undefined : item.text,
+    selected: line === item.id, markerEnd: { type: MarkerType.ArrowClosed },
+  })), [graph.lines, line, view]);
+
+  function wiring(port: DropPort, nodeId: string, handle: string): Connection {
+    return port.direction === 'source'
+      ? { source: port.nodeId, sourceHandle: port.handle, target: nodeId, targetHandle: handle }
+      : { source: nodeId, sourceHandle: handle, target: port.nodeId, targetHandle: port.handle };
+  }
+
+  function pipelineConnection(graph: SchemeGraph, { source, target, sourceHandle, targetHandle }: Connection): SchemeGraph['lines'] | undefined {
+    if (source === target || downstreamImageNodes(graph, target).has(source)) return;
+    const from = graph.elements.find(item => item.id === source)?.kind;
+    const to = graph.elements.find(item => item.id === target)?.kind;
+    if (to === 'junction' ? targetHandle !== 'junction' : !editorInputPort(to, targetHandle)) return;
+    let sourcePort: SchemeConnection['sourcePort'];
+    if (from === 'junction' && sourceHandle === 'junction') sourcePort = 'routed';
+    else if (from === 'processingControls' && sourceHandle === 'controls') sourcePort = 'controls';
+    else if (editorImageOutput(from) && sourceHandle === 'image') sourcePort = 'image';
+    else if (from === 'exrSlicer' && sourceInfo?.exr?.passes.some(layer => sourceHandle === 'layer:' + layer.id)) {
+      sourcePort = { layer: sourceHandle!.slice(6) };
+    }
+    if (!sourcePort || (to !== 'junction' && sourcePort !== 'routed' &&
+      (targetHandle === 'controls') !== (sourcePort === 'controls'))) return;
+    const targetPort = editorInputPort(to, targetHandle) && targetHandle !== 'image' ? targetHandle : undefined;
+    const existing = graph.lines.find(link => link.to === target && (link.targetPort ?? 'image') === (targetPort ?? 'image'));
+    if ((graph.lines.length >= 1000 && !existing) || (existing?.from === source &&
+      JSON.stringify(existing.sourcePort) === JSON.stringify(sourcePort))) return;
+    const lines: SchemeGraph['lines'] = [...graph.lines.filter(link => link !== existing),
+      { id: crypto.randomUUID(), from: source, to: target, route: 'orthogonal', text: '', sourcePort, targetPort }];
+    if (compatibleJunctions({ ...graph, lines })) return lines;
+  }
+
+  function canConnect({ source, target, sourceHandle, targetHandle }: {
+    source: string; target: string; sourceHandle?: string | null; targetHandle?: string | null;
+  }) {
+    if (locked || drawing || source === target) return false;
+    const graph = latest.current;
+    const from = graph.elements.find(item => item.id === source);
+    const to = graph.elements.find(item => item.id === target);
+    if (imageEditor) return Boolean(pipelineConnection(graph, { source, target, sourceHandle: sourceHandle ?? null, targetHandle: targetHandle ?? null }));
+    if (sourceHandle !== 'text' || targetHandle !== 'text') return false;
+    if (!from || !to || (!noteKind(from) && from.kind !== 'checklist') || !noteKind(to) || graph.lines.length >= 1000) return false;
+    if (graph.lines.some(line => (line.from === source && line.to === target) || (line.from === target && line.to === source)) ||
+      graph.lines.filter(line => line.sourcePort && line.to === target).length >= 8) return false;
+    const visited = new Set<string>();
+    const next = [target];
+    while (next.length) {
+      const id = next.pop()!;
+      if (id === source) return false;
+      if (visited.has(id)) continue;
+      visited.add(id);
+      for (const line of graph.lines) if (line.sourcePort && line.from === id) next.push(line.to);
+    }
+    return true;
+  }
+
+  function connect(connection: Connection) {
+    if (locked || drawing) return;
+    const graph = latest.current;
+    const lines: SchemeGraph['lines'] | undefined = imageEditor ? pipelineConnection(graph, connection)
+      : canConnect(connection) ? [...graph.lines, { id: crypto.randomUUID(), from: connection.source, to: connection.target,
+        route: 'orthogonal', text: '', sourcePort: 'text' }] : undefined;
+    if (lines) void save({ ...graph, lines });
+  }
+
+  function moveArrow(item: SchemeElement, all: ReadonlyMap<string, SchemeElement>, position: ProjectPosition, moving: ReadonlySet<string>) {
+    const arrow = item.arrow!;
+    if ([arrow.from, arrow.to].every(id => !id || moving.has(id))) return { ...item, position };
+    const dx = position.x - item.position.x;
+    const dy = position.y - item.position.y;
+    const { points, ...box } = arrowBox(arrowPoints(item, all).map(p => ({ x: p.x + dx, y: p.y + dy })));
+    return { ...item, ...box, arrow: { ...arrow, points, from: moving.has(arrow.from ?? '') ? arrow.from : undefined,
+      to: moving.has(arrow.to ?? '') ? arrow.to : undefined } };
+  }
+
+  function changeNodes(changes: NodeChange<ShapeNode>[]) {
+    changes = changes.filter(copyDrag.keep);
+    const kept = marquee.current;
+    if (kept) changes = changes.filter(change => change.type !== 'select' || change.selected || !kept.has(change.id));
+    if (!changes.length) return;
+    const graph = latest.current;
+    const explicit = new Set(changes.flatMap(change => change.type === 'position' ? [change.id] : []));
+    for (const change of [...changes]) {
+      if (change.type !== 'position' || !change.position) continue;
+      const group = graph.groups?.find(item => item.id === change.id);
+      if (!group?.frame) continue;
+      const dx = change.position.x - group.frame.position.x;
+      const dy = change.position.y - group.frame.position.y;
+      for (const item of graph.elements) if (group.members.includes(item.id) && !explicit.has(item.id)) {
+        changes.push({ type: 'position', id: item.id, dragging: change.dragging,
+          position: { x: item.position.x + dx, y: item.position.y + dy } });
+      }
+    }
+    const moves = new Map(changes.flatMap(change => change.type === 'position' && !change.dragging && change.position ?
+      [[change.id, change.position] as const] : []));
+    setNodes(previous => applyNodeChanges(changes, previous));
+    moveNodes(moves);
+  }
+
+  function moveNodes(moves: Map<string, ProjectPosition>) {
+    if (locked || !moves.size) return;
+    const graph = latest.current;
+    const all = new Map(graph.elements.map(item => [item.id, item]));
+    const grouped = new Set<string>();
+    const groups = graph.groups?.map(group => {
+      const position = moves.get(group.id);
+      if (!group.frame || !position || (position.x === group.frame.position.x && position.y === group.frame.position.y)) return group;
+      for (const id of group.members) {
+        grouped.add(id);
+        const item = all.get(id);
+        if (item && !moves.has(id)) moves.set(id, { x: item.position.x + position.x - group.frame.position.x,
+          y: item.position.y + position.y - group.frame.position.y });
+      }
+      return { ...group, frame: { ...group.frame, position } };
+    });
+    const moving = new Set(moves.keys());
+    const elements = graph.elements.map(item => {
+      const position = moves.get(item.id);
+      if (!position || (position.x === item.position.x && position.y === item.position.y)) return item;
+      return item.arrow && !grouped.has(item.id) ? moveArrow(item, all, position, moving) : { ...item, position };
+    });
+    if (elements.some((item, index) => item !== graph.elements[index]) || groups?.some((group, index) => group !== graph.groups?.[index])) {
+      save({ ...graph, elements, groups });
+    }
+  }
+
+  function expandedSelection(graph: SchemeGraph, selection: ReadonlySet<string>) {
+    return new Set([...selection, ...(graph.groups ?? []).flatMap(group => selection.has(group.id) ? group.members : [])]);
+  }
+
+  function copyGraph(graph: SchemeGraph, selection: ReadonlySet<string>) {
+    const expanded = expandedSelection(graph, selection);
+    const excluded = new Set(graph.elements.filter(item => !expanded.has(item.id)).map(item => item.id));
+    const copy = remove(graph, excluded);
+    return { ...copy, groups: copy.groups?.filter(group => selection.has(group.id)) };
+  }
+
+  function erase(selection: Set<string>, edge?: string) {
+    if (locked || (!selection.size && !edge)) return;
+    selection = expandedSelection(latest.current, selection);
+    if (editing && selection.has(editing)) setEditing(undefined);
+    if (draftNote.current && selection.has(draftNote.current.id)) draftNote.current = undefined;
+    for (const id of selection) {
+      if (noteDraftsRef.current.has(id)) updateNoteDraft(id, '', '');
+      if (taskDraftsRef.current.has(id)) updateTaskDraft(id, '');
+    }
+    setLine(undefined);
+    save(remove(latest.current, selection, edge), []);
+  }
+
+  async function copy(cut: boolean, selection = ids) {
     const api = window.forge?.project;
-    if (!api || locked || dirty) return;
+    if (locked || !selection.size || !api) return;
+    const graph = latest.current;
+    const copied = copyGraph(graph, selection);
+    try {
+      const reply = await api.clipboardWrite(projectId, (imageEditor ? editorPrefix : prefix) + JSON.stringify(copied));
+      if (!reply.ok) setNotice(reply.error.message);
+      else if (cut) erase(selection);
+    } catch { setNotice('Could not copy the selection.'); }
+  }
+
+  function duplicateScheme(ids: ReadonlySet<string>, offset: ProjectPosition) {
+    if (locked || (!offset.x && !offset.y)) return;
+    const graph = latest.current;
+    merge(copyGraph(graph, ids), offset);
+  }
+
+  function merge(incoming: SchemeGraph, delta: ProjectPosition = origin) {
+    const graph = latest.current;
+    if (imageEditor) {
+      const occupied = new Set(graph.elements.filter(item => singletonImageNode(item.kind)).map(item => item.kind));
+      const elements = incoming.elements.filter(item => {
+        if (!singletonImageNode(item.kind)) return item.kind === 'note' || imageNode(item.kind);
+        if (occupied.has(item.kind)) return false;
+        occupied.add(item.kind);
+        return true;
+      });
+      const kept = new Set(elements.map(item => item.id));
+      incoming = { ...incoming, elements, lines: incoming.lines.filter(line => kept.has(line.from) && kept.has(line.to)) };
+    }
+    if (!incoming.elements.length && !incoming.groups?.length) return;
+    if (incoming.elements.length + graph.elements.length + (incoming.groups?.length ?? 0) + (graph.groups?.length ?? 0) > 500 ||
+      incoming.lines.length + graph.lines.length > 1000) {
+      setNotice('The ' + canvasName + ' supports up to 500 objects and 1,000 connections.');
+      return;
+    }
+    const ids = new Map(incoming.elements.map(item => [item.id, crypto.randomUUID()]));
+    const elements = incoming.elements.map(item => ({ ...item, id: ids.get(item.id)!,
+      position: { x: item.position.x + delta.x, y: item.position.y + delta.y },
+      items: item.items?.map(task => ({ ...task, id: crypto.randomUUID() })),
+      arrow: item.arrow && { ...item.arrow, from: ids.get(item.arrow.from ?? ''), to: ids.get(item.arrow.to ?? '') },
+    }));
+    const lines = incoming.lines.flatMap(link => {
+      const from = ids.get(link.from);
+      const to = ids.get(link.to);
+      return from && to ? [{ ...link, id: crypto.randomUUID(), from, to }] : [];
+    });
+    const groups = (incoming.groups ?? []).map(group => ({ ...offsetGroup(group, delta), id: crypto.randomUUID(),
+      members: group.members.flatMap(id => ids.get(id) ?? []) }));
+    const grouped = new Set(groups.flatMap(group => group.members));
+    save({ elements: [...graph.elements, ...elements], lines: [...graph.lines, ...lines], groups: [...(graph.groups ?? []), ...groups] },
+      [...groups.map(group => group.id), ...elements.filter(item => !grouped.has(item.id)).map(item => item.id)]);
+  }
+
+  async function paste(screen: ProjectPosition) {
+    const api = window.forge?.project;
+    if (!api || locked) return;
+    try {
+      const reply = await api.clipboardRead(projectId);
+      if (!reply.ok) { setNotice(reply.error.message); return; }
+      if (!reply.value) return;
+      if (reply.value.kind !== 'text') { setNotice('Paste text or copied canvas objects.'); return; }
+      const { text } = reply.value;
+      if (!text.trim()) return;
+      const position = at(screen);
+      const header = /^\s*(?:```[^\r\n]*\r?\n)?\s*FORGE-(SCHEME|EDITOR)\/1\r?\n/.exec(text);
+      if (header) {
+        const payload = text.slice(header[0].length).trimEnd().replace(/(?:\r?\n)```$/, '');
+        if (textBytes(payload) > 512 * 1024) {
+          setNotice('The selection exceeds the clipboard size limit.');
+          return;
+        }
+        const input = JSON.parse(payload) as SchemeGraph | null;
+        if (!input || !Array.isArray(input.elements) || !Array.isArray(input.lines) || input.elements.length > 500 ||
+          (input.groups !== undefined && (!Array.isArray(input.groups) || input.groups.length > 500 || input.groups.some(group =>
+            !group || typeof group.id !== 'string' || !Array.isArray(group.members) || !group.frame?.position || !group.frame?.size ||
+            ![group.frame.position.x, group.frame.position.y, group.frame.size.width, group.frame.size.height].every(Number.isFinite)))) ||
+          input.lines.length > 1000 || new Set(input.elements.map(item => item?.id)).size !== input.elements.length ||
+          input.elements.some(item =>
+          !item || !Object.hasOwn(schemeLabels, item.kind) || (!imageEditor && imageNode(item.kind)) ||
+          (imageEditor && item.kind !== 'note' && !imageNode(item.kind)) ||
+          typeof item.id !== 'string' || typeof item.text !== 'string' ||
+          !item.position || ![item.position.x, item.position.y, item.width, item.height].every(Number.isFinite) ||
+          (item.items !== undefined && (!Array.isArray(item.items) || item.items.some(task => !task || typeof task.label !== 'string'))) ||
+          (item.arrow !== undefined && item.kind !== 'arrow') || (item.kind === 'arrow' && (!item.arrow || !['straight', 'bezier'].includes(item.arrow.kind) ||
+            !Array.isArray(item.arrow.points) || !completeArrow(item.arrow.points, item.arrow.kind) ||
+            item.arrow.points.some(p => ![p?.x, p?.y].every(Number.isFinite)))))) {
+          setNotice('The clipboard does not contain a valid ' + canvasName + ' selection.');
+          return;
+        }
+        const origins = [...input.elements.map(item => item.position), ...(input.groups ?? []).map(group => group.frame!.position)];
+        if (origins.length) merge(input, { x: position.x - Math.min(...origins.map(item => item.x)),
+          y: position.y - Math.min(...origins.map(item => item.y)) });
+      } else {
+        const value = clean(text);
+        if (!value.trim()) return;
+        if (textBytes(value) > 256 * 1024) { setNotice('A note can contain up to 256 KiB of UTF-8 text.'); return; }
+        const height = noteHeight(value, 232);
+        merge({ lines: [], elements: [{ id: crypto.randomUUID(), kind: 'note', position, width: 232, height, text: value }] });
+      }
+    } catch { setNotice('Could not paste the selection.'); }
+  }
+
+  async function importScheme() {
+    const api = window.forge?.project;
+    if (!api || locked) return;
     setFileBusy(true);
-    setNotice(undefined);
     try {
       const reply = await api.schemeRead({ projectId });
-      if (!reply.ok) setNotice({ error: true, message: reply.error.message });
-      else if (reply.value) {
-        const imported = reply.value.document;
-        edit(() => imported, imported.viewport);
-        setNotice({ message: 'Loaded ' + reply.value.name + ' into the Scheme draft.' });
+      if (!reply.ok) setNotice(reply.error.message);
+      else if (reply.value) { merge(reply.value.document); fitAll(); }
+    } catch { setNotice('Could not import the Scheme file.'); }
+    finally { setFileBusy(false); }
+  }
+
+  function keyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const target = event.target;
+    if (!(target instanceof Element) || target.closest('[role="menu"]')) return;
+    if (event.key === 'Escape' && (drawing || drawingGroup || editing || editingGroup || gesture.current)) {
+      event.preventDefault();
+      event.stopPropagation();
+      setDrawing(undefined);
+      setDrawingGroup(false);
+      setEditingGroup(undefined);
+      setGhost(undefined);
+      gesture.current = undefined;
+      if (editing) {
+        if (target instanceof HTMLElement && target.matches('.scheme-text-editor')) target.blur();
+        finishEditor(editing, true);
       }
-    } catch { setNotice({ error: true, message: 'Could not open the Scheme JSON.' }); }
-    finally { setFileBusy(false); }
+      return;
+    }
+    const action = matchHotkey(event);
+    if (action === 'saveProject' || action === 'saveCopy') {
+      if (editing) finishEditor(editing);
+      for (const item of latest.current.elements) {
+        if (item.kind === 'checklist' && taskDraftsRef.current.has(item.id)) addTask(item.id, { items: item.items ?? [] });
+      }
+      return;
+    }
+    if (target.closest('input,textarea,select,[contenteditable=true],button,.space-minimap,.inline-checklist,.editor-inspector')) return;
+    if (spaceKey.keyDown(event)) return;
+    const direction = !action && !event.ctrlKey && !event.metaKey && !event.altKey ? directions[event.key] : undefined;
+    if (direction && selection.length) {
+      event.preventDefault();
+      event.stopPropagation();
+      const step = snap ? grid : event.shiftKey ? 4 : 1;
+      moveNodes(new Map(selection.map(node => [node.id, {
+        x: node.position.x + step * direction[0], y: node.position.y + step * direction[1],
+      }])));
+      return;
+    }
+    const run = action === 'addObject' || (imageEditor && event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey)
+      ? () => setMenu({ screen: cursor(), mode: 'objects' }) :
+      action === 'delete' ? () => {
+        erase(ids, line);
+        canvas.current?.focus({ preventScroll: true });
+      } : action === 'copy' ? () => void copy(false) :
+      action === 'cut' ? () => void copy(true) : action === 'paste' ? () => void paste(cursor()) :
+      event.key === 'Enter' && selection.length === 1 && selection[0].data.group ? () => setEditingGroup(selection[0].id) :
+      event.key === 'Enter' && selection.length === 1 && !selection[0].data.element.arrow && !imageNode(selection[0].data.element.kind) ?
+        () => editItem(selection[0].id) : undefined;
+    if (run && !event.repeat) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!locked) run();
+    }
   }
 
-  async function exportFile() {
-    const api = window.forge?.project;
-    if (!api || locked || dirty) return;
-    setFileBusy(true);
-    setNotice(undefined);
-    try {
-      const reply = await api.schemeExport({ projectId, nodeId, baseRevision });
-      if (!reply.ok) setNotice({ error: true, message: reply.error.message });
-      else if (reply.value) setNotice({ message: 'Scheme JSON saved.' });
-    } catch { setNotice({ error: true, message: 'Could not export the Scheme JSON.' }); }
-    finally { setFileBusy(false); }
+  function objects(screen?: ProjectPosition): Command[] {
+    const disabled = locked || graph.elements.length + (graph.groups?.length ?? 0) >= 500;
+    if (imageEditor) return [
+      ...pipelineKinds.map(kind => {
+        const Icon = imageIcons[kind];
+        return {
+          label: schemeLabels[kind], icon: <Icon size={15} />,
+          disabled: disabled || (singletonImageNode(kind) && graph.elements.some(item => item.kind === kind)),
+          run: () => addImageNode(kind, screen ?? screenCenter()),
+        };
+      }),
+      ...maskKinds.map(kind => {
+        const Icon = maskIcons[kind];
+        return { label: maskNames[kind], icon: <Icon size={15} />, disabled,
+          run: () => addImageNode('shapeMask', screen ?? screenCenter(), kind) };
+      }),
+      { label: 'Note', icon: <FileText size={15} />, disabled, run: () => add('note', screen ?? screenCenter()) },
+    ];
+    return [
+      { label: 'Add note', icon: <FileText size={15} />, disabled, run: () => add('note', screen ?? screenCenter()) },
+      { label: 'Add checklist', icon: <ListChecks size={15} />, disabled, run: () => add('checklist', screen ?? screenCenter()) },
+    ];
   }
 
-  return <section className="scheme-panel" aria-label="Scheme editor">
-    <div className="file-actions scheme-toolbar" aria-label="Scheme editing commands">
-      {Object.entries(elementLabels).map(([kind, label]) => <button key={kind} disabled={locked || graph.elements.length >= 500}
-        onClick={() => add(kind as SchemeKind)}>Add {label.toLowerCase()}</button>)}
-      <button disabled={locked || !history.past.length} onClick={undo}>Undo edit</button>
-      <button disabled={locked || !history.future.length} onClick={redo}>Redo edit</button>
-      <button disabled={locked || !selectedElements.length && !selectedLines.length} onClick={removeSelection}>Remove selection</button>
-      <button className="primary" disabled={locked || !dirty} onClick={() => {
-        setNotice(undefined);
-        onSave(current, () => {
-          setSaved(current);
-          setNotice({ message: 'Scheme saved.' });
-        });
-      }}>Save scheme</button>
-      {dirty && <button disabled={locked} onClick={() => {
-        setHistory({ present: saved, past: [], future: [] });
-        setViewport(saved.viewport); setNotice(undefined);
-      }}>Discard scheme draft</button>}
-    </div>
-    {notice && <p role={notice.error ? 'alert' : 'status'}>{notice.message}</p>}
-    <div className="scheme-workbench">
-      <div className="scheme-stage" aria-label="Scheme canvas" tabIndex={0} onKeyDown={event => {
-        if (!(event.target instanceof HTMLElement) || event.target.closest('input,textarea,select,button')) return;
-        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
-          event.preventDefault();
-          if (event.shiftKey) redo(); else undo();
-        } else if (event.key === 'Delete') {
-          event.preventDefault(); removeSelection();
+  function compatibleCommands(menu: Extract<Popup, { mode: 'compatible' }>): Command[] {
+    const graph = latest.current;
+    const candidates = [...(['junction', ...pipelineKinds] as const).map(kind => ({ kind, label: schemeLabels[kind], icon: imageIcons[kind] })),
+      ...maskKinds.map(maskKind => ({ kind: 'shapeMask' as const, maskKind, label: maskNames[maskKind], icon: maskIcons[maskKind] }))];
+    if (graph.elements.length + (graph.groups?.length ?? 0) >= 500) return [];
+    return candidates.flatMap(candidate => {
+      const { kind, label, icon: Icon } = candidate;
+      if (singletonImageNode(kind) && graph.elements.some(item => item.kind === kind)) return [];
+      const ports = kind === 'junction' ? ['junction'] : menu.port.direction === 'source' ? editorInputPorts(kind)
+        : kind === 'processingControls' ? ['controls'] : editorImageOutput(kind) ? ['image']
+        : kind === 'exrSlicer' ? (sourceInfo?.exr?.passes ?? []).map(pass => 'layer:' + pass.id) : [];
+      const sample = { ...newImageNode(kind, menu.screen), id: 'candidate' };
+      const proposed = { ...graph, elements: [...graph.elements, sample] };
+      return ports.filter(handle => pipelineConnection(proposed, wiring(menu.port, sample.id, handle))).map(handle => {
+        const portName = handle.startsWith('layer:') ? sourceInfo?.exr?.passes.find(pass => pass.id === handle.slice(6))?.label :
+          menu.port.direction === 'source' ? editorPortLabels[handle as EditorInputPort] : undefined;
+        return { label: portName && (ports.length > 1 || handle.startsWith('layer:')) ? label + ' · ' + portName : label,
+          icon: <Icon size={15} />, disabled: locked,
+          run: () => addImageNode(kind, menu.screen, 'maskKind' in candidate ? candidate.maskKind : undefined, { port: menu.port, handle }) };
+      });
+    });
+  }
+  const screen = menu?.screen ?? screenCenter();
+  const menuIds = menu?.id && !ids.has(menu.id) ? new Set([menu.id]) : ids;
+  const arrows = (from?: string): Command[] => [
+    { label: 'Straight arrow', icon: <ArrowRight size={15} />, disabled: locked, run: () => startArrow('straight', screen, from) },
+    { label: 'Bézier arrow', icon: <Spline size={15} />, disabled: locked, run: () => startArrow('bezier', screen, from) },
+  ];
+  const figures: Command[] = figureKinds.map(({ kind, icon: Icon }) => ({ label: schemeLabels[kind], icon: <Icon size={15} />,
+    disabled: locked, run: () => setDrawing({ kind }) }));
+  const selectedGroup = menuIds.size === 1 ? graph.groups?.find(group => menuIds.has(group.id)) : undefined;
+  const memberNodes = menu?.mode === 'selection' ? groupableNodes().filter(node => menuIds.has(node.id) && !node.data.groupId && !node.data.provisional) : [];
+  const canGroup = memberNodes.length >= 2 && memberNodes.length === menuIds.size;
+  const commands: Command[] = menu?.mode === 'compatible' ? compatibleCommands(menu) : menu?.mode === 'arrowTarget' ? [
+    ...figureKinds.map(({ kind, icon: Icon }) => ({ label: 'Add ' + schemeLabels[kind], icon: <Icon size={15} />, disabled: locked,
+      run: () => placeArrow(menu.arrow, menu.points, { id: crypto.randomUUID(), kind, text: '', position: at(menu.screen), width: 144, height: 80 }, true) })),
+    { label: 'Finish arrow', icon: <ArrowRight size={15} />, disabled: locked, run: () => placeArrow(menu.arrow, menu.points) },
+  ] : menu?.mode === 'link' ? [
+    { label: 'Delete link', icon: <Trash2 size={15} />, disabled: locked, run: () => erase(new Set(), menu.id) },
+  ] : menu?.mode === 'selection' ? [
+    ...(canGroup ? [{ label: 'Group selection', icon: <Square size={15} />, disabled: locked,
+      run: () => createGroup(enclosingGroupFrame(memberNodes, snap ? grid : undefined), memberNodes.map(node => node.id)) }] : []),
+    ...(selectedGroup ? [
+      { label: 'Rename group', icon: <FileText size={15} />, disabled: locked, run: () => setEditingGroup(selectedGroup.id) },
+      { label: 'Ungroup', icon: <Square size={15} />, disabled: locked, run: () => {
+        const current = latest.current;
+        void save({ ...current, groups: current.groups?.filter(group => group.id !== selectedGroup.id) }, selectedGroup.members);
+      } },
+    ] : []),
+    { label: 'Copy', icon: <Copy size={15} />, disabled: locked, run: () => void copy(false, menuIds) },
+    { label: 'Cut', icon: <Scissors size={15} />, disabled: locked, run: () => void copy(true, menuIds) },
+    { label: 'Delete', icon: <Trash2 size={15} />, disabled: locked, run: () => erase(menuIds) },
+    ...(imageEditor || selectedGroup ? [] : arrows(menu.id)),
+  ] : [...objects(screen), ...(menu?.mode === 'objects' ? [] : [...(imageEditor ? [] : [...arrows(), ...figures]),
+    { label: 'Add group', icon: <Square size={15} />, disabled: locked, run: () => { editItem(undefined); setDrawingGroup(true); } },
+    { label: 'Paste', icon: <ClipboardPaste size={15} />, disabled: locked, run: () => void paste(screen) }])];
+
+
+  const mapNodes = useMemo(() => display.map(node => {
+    const item = node.data.element;
+    if (!node.data.points || !item.arrow) return { ...node, width: item.width, height: item.height,
+      data: node.data.group ? { ...node.data, kind: 'group' } : node.data };
+    const { points, ...box } = arrowBox(node.data.points.map(p => ({ x: node.position.x + p.x, y: node.position.y + p.y })));
+    return { ...node, ...box, measured: undefined, data: { ...node.data, arrow: { kind: item.arrow.kind, points } } };
+  }), [display]);
+  const connected = graph.elements.filter(item => item.arrow?.from && item.arrow.to).length;
+  const toolbar = imageEditor ? <>
+    <button type="button" disabled={locked || !imageEditor.input || !onRunBatch} onClick={onRunBatch}><ArrowRight size={15} /> Run batch</button>
+    <button type="button" aria-haspopup="menu" aria-expanded={menu?.mode === 'objects'} disabled={locked} onClick={() => setMenu({ mode: 'objects', screen: screenCenter() })}>New node</button>
+  </> : <>
+    <button disabled={locked} onClick={() => add('note', screenCenter())}><Plus size={15} /> Add note</button>
+    <CommandMenus menus={[{ label: 'Add object', groups: [{ items: objects() }] }]} onOpenChange={onMenuOpen} />
+    <button disabled={locked} onClick={() => void importScheme()}><ArrowDownToLine size={15} /> Import files</button>
+  </>;
+  return <section className="scheme-panel" aria-label={imageEditor ? 'Pipeline' : 'Scheme editor'}>
+    {actions && createPortal(toolbar, actions)}
+    <div ref={canvas} className="canvas scheme-canvas" aria-label={canvasName + ' canvas'} tabIndex={0}
+      data-drawing-arrow={Boolean(drawing) || undefined} data-extend-selection={extendSelection || undefined}
+      data-space-pan={spaceKey.panning || undefined}
+      data-group-selected={selection.some(node => node.data.group) || undefined}
+      onPointerDownCapture={pointerDown} onPointerMove={pointerMove}
+      onPointerLeave={() => { pointer.current = undefined; }}
+      onPointerUp={event => finishGesture(event)} onPointerCancel={event => finishGesture(event, true)}
+      onLostPointerCapture={event => finishGesture(event, true)}
+      onBlur={event => {
+        if (!(event.relatedTarget instanceof HTMLElement) || !event.currentTarget.contains(event.relatedTarget)) {
+          setExtendSelection(false);
+          spaceKey.blur();
         }
+      }}
+      onKeyDownCapture={event => { if (event.key === 'Shift') setExtendSelection(true); keyDown(event); }}
+      onKeyUp={event => {
+        spaceKey.keyUp(event);
+        if (event.key === 'Shift' && !event.shiftKey) setExtendSelection(false);
+        if (event.key !== 'Shift' || event.shiftKey || locked || !drawing || !('points' in drawing) || !completeArrow(drawing.points, drawing.kind)) return;
+        const to = latest.current.elements.find(item => item.id === drawing.to);
+        const points = drawing.points.slice();
+        if (to) points[points.length - 1] = center(to);
+        if (!to && drawing.from) {
+          const area = canvas.current?.getBoundingClientRect();
+          const end = points[points.length - 1];
+          offerArrowTarget(drawing, points, area ? { x: area.x + viewport.x + end.x * viewport.zoom,
+            y: area.y + viewport.y + end.y * viewport.zoom } : cursor());
+        } else placeArrow(drawing, points, to);
+      }}
+      onContextMenuCapture={event => {
+        if (!(event.target instanceof Element) || !event.target.closest('.react-flow')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const screen = { x: event.clientX, y: event.clientY };
+        if (drawing && 'points' in drawing && event.target.matches('.react-flow__pane')) {
+          const points = completeArrow(drawing.points, drawing.kind) ? drawing.points : [...drawing.points, at(screen)];
+          if (completeArrow(points, drawing.kind)) { offerArrowTarget(drawing, points, screen); return; }
+        }
+        setDrawing(undefined);
+        const edge = event.target.closest('.react-flow__edge')?.getAttribute('data-id');
+        const node = event.target.closest('.react-flow__node')?.getAttribute('data-id');
+        if (edge) setMenu({ mode: 'link', id: edge, screen });
+        else if (node || event.target.closest('.react-flow__nodesselection-rect')) {
+          setLine(undefined);
+          if (node && !ids.has(node)) setNodes(previous => previous.map(item => ({ ...item, selected: item.id === node })));
+          setMenu({ mode: 'selection', id: node ?? undefined, screen });
+        } else setMenu({ mode: 'context', screen });
       }}>
-        <ReactFlow<ShapeNode>
-          nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={updateNodes} onEdgesChange={changeEdges}
-          viewport={viewport} onViewportChange={locked ? undefined : setViewport}
-          deleteKeyCode={null} minZoom={0.05} maxZoom={8} panOnDrag={[1, 2]}
-          nodesDraggable={!locked} nodesConnectable={!locked}
-          onConnect={pair => { if (pair.source && pair.target) connect(pair.source, pair.target); }}
-        ><Background variant={BackgroundVariant.Dots} gap={24} size={1} color="#d6d6d1" /></ReactFlow>
+      <Editing.Provider value={{ id: editing, text: updateText, resizeCard, grid: snap ? grid : undefined,
+        editingGroup, renameGroup, resizeGroup: (id, frame) => updateGroup(id, { frame, members: groupMembersIn(frame, groupableNodes(), id) }),
+        draftNoteId: draftNote.current?.id, linkedValues, begin, locked, inspectorLocked, imageEditor, canvasSources, junctionLabels, originalImage, frame, inputFrame,
+        selection: ids, projectId, setInspector, editorId, renderRevisions, previewRevisions, previewDocument, sourceInfo,
+        sourceInfoError: sourceState?.version === inputVersion ? sourceState?.error : undefined }}>
+      <EditorLivePreview.Provider value={updateLivePreview}>
+      <InlineEditingContext.Provider value={{ active: editing, notes: noteDrafts, checklists: taskDrafts, busy: locked,
+        updateNote: updateNoteDraft, updateChecklistDraft: updateTaskDraft, saveChecklistDraft: addTask, updateChecklist: updateTasks,
+        finish: id => finishEditor(id, true),
+        blurNote: (id, destination) => {
+          if (editing === id && !(destination instanceof Element && destination.closest('.inline-note-draft'))) finishEditor(id);
+        } }}>
+        <ReactFlow<ShapeNode> nodes={display} edges={edges} nodeTypes={nodeTypes}
+          viewport={viewport} onViewportChange={setViewport} onNodesChange={changeNodes}
+          onMoveStart={event => { if (event) cameraTouched.current = true; }}
+          onMoveEnd={(event, next) => { if (event) saveCamera(next); }}
+          onNodeDragStart={(event, node, dragged) => copyDrag.start(event, () => (dragged.length ? dragged : [node])
+            .flatMap(({ id }) => {
+              const item = view.get(id);
+              if (!item || id === draftNote.current?.id) return [];
+              const { position, width, height } = item;
+              const points = item.arrow ? arrowPoints(item, view).map(p => ({ x: p.x - position.x, y: p.y - position.y })) : undefined;
+              return [{ id, position, width, height, points, hidden: Boolean(imageEditor && singletonImageNode(item.kind)) }];
+            }))}
+          onNodeDrag={copyDrag.move}
+          onNodeDragStop={event => {
+            const copy = copyDrag.finish(event);
+            if (copy) duplicateScheme(copy.ids, copy.offset);
+          }}
+          onNodeDoubleClick={(_, node) => {
+            if (locked) return;
+            if (node.data.group) setEditingGroup(node.id);
+            else if (!node.data.element.arrow && !imageNode(node.data.element.kind)) editItem(node.id);
+          }}
+          onNodeClick={(event, node) => {
+            setLine(undefined);
+            if (editing !== node.id) editItem(undefined);
+            if (event.ctrlKey && node.data.element.arrow) erase(new Set([node.id]));
+          }}
+          onEdgeClick={(event, edge) => { if (event.ctrlKey) erase(new Set(), edge.id); else setLine(edge.id); }}
+          onPaneClick={() => { setLine(undefined); editItem(undefined); canvas.current?.focus({ preventScroll: true }); }}
+          onConnect={connect} isValidConnection={canConnect}
+          onConnectEnd={(event, connection) => {
+            if (!imageEditor || locked || drawing || connection.isValid === true || !connection.fromNode || !connection.fromHandle?.id) return;
+            const point = 'changedTouches' in event ? event.changedTouches[0] : event;
+            if (!point || !canvas.current?.ownerDocument.elementFromPoint(point.clientX, point.clientY)?.classList.contains('react-flow__pane')) return;
+            setMenu({ mode: 'compatible', screen: { x: point.clientX, y: point.clientY },
+              port: { nodeId: connection.fromNode.id, handle: connection.fromHandle.id, direction: connection.fromHandle.type } });
+          }}
+          nodesConnectable={!locked && !drawing && !drawingGroup && !spaceKey.panning} nodesDraggable={!locked && !drawing && !drawingGroup && !spaceKey.panning}
+          zoomOnDoubleClick={false} panActivationKeyCode={null} panOnDrag={spaceKey.panning ? [0, 1, 2] : [1, 2]}
+          selectionOnDrag={!drawing && !drawingGroup && !spaceKey.panning}
+          selectionMode={SelectionMode.Full} selectionKeyCode={null} multiSelectionKeyCode="Shift" deleteKeyCode={null}
+          snapToGrid={snap} snapGrid={[grid, grid]} minZoom={.05} maxZoom={8} proOptions={{ hideAttribution: true }} />
+        {drawing && 'points' in drawing && <ArrowDraft points={[...drawing.points, drawing.pointer]} />}
+        {copyDrag.preview && <CanvasCopyPreview preview={copyDrag.preview} />}
+        {ghost?.id === 'draft' && <svg className="scheme-creation" aria-hidden>
+          <g className="scheme-figure" transform={`translate(${viewport.x + ghost.position.x * viewport.zoom} ${viewport.y + ghost.position.y * viewport.zoom})`}>
+            <FigureGeometry kind={ghost.kind} width={ghost.width * viewport.zoom} height={ghost.height * viewport.zoom} />
+          </g>
+        </svg>}
+      </InlineEditingContext.Provider>
+      </EditorLivePreview.Provider>
+      </Editing.Provider>
+      {imageEditor && projectId && <SpaceProjectResources key={projectId} projectId={projectId} />}
+      <SpaceMinimap nodes={mapNodes} edges={edges} navigate={navigateMap}
+        label={canvasName + ' minimap'} />
+      {drawingGroup && <SpaceGroupDraw screenToPosition={screen => at(screen)}
+        onCreate={frame => createGroup(frame, groupMembersIn(frame, groupableNodes()))} onCancel={() => setDrawingGroup(false)} />}
+      {drawing && <div className="arrow-instruction" role="status">
+        {'points' in drawing ? arrowInstruction(drawing) : 'Drag to draw ' + schemeLabels[drawing.kind].toLowerCase()}
+        <kbd>{'points' in drawing && drawing.kind === 'bezier' ? 'Shift to extend · Esc to cancel' :
+          'points' in drawing ? 'Esc to cancel' : 'Shift for 1:1 · Esc to cancel'}</kbd>
+      </div>}
+      {notice && <p className="scheme-notice" role="alert">{notice}</p>}
+      {menu && <SpaceCommandMenu title={menu.mode === 'objects' ? (imageEditor ? 'New node' : 'Add object') : menu.mode === 'selection' ? 'Object actions' :
+        menu.mode === 'link' ? 'Link actions' : menu.mode === 'compatible' ? 'Compatible nodes' : menu.mode === 'arrowTarget' ? 'Arrow target' : canvasName + ' actions'}
+        screen={screen} commands={commands} search={menu.mode === 'objects' || menu.mode === 'compatible'}
+        twoColumns={imageEditor && (menu.mode === 'objects' || menu.mode === 'compatible')}
+        onClose={closeMenu}
+        onSelect={command => { setMenu(undefined); canvas.current?.focus({ preventScroll: true }); command.run?.(); }} />}
+      <div className="tools" aria-label="Canvas controls">
+        <button aria-label="Snap to grid" title="Snap to grid" aria-pressed={snap} disabled={!toggleSnap} onClick={toggleSnap}><Grid2X2 size={15} /></button>
+        <button aria-label="Fit all" title="Fit all (double Space)" onClick={fitAll}><Maximize size={15} /></button>
+        <button aria-label="Reset view" title="Reset view" onClick={() => changeCamera(origin)}><Crosshair size={15} /></button>
       </div>
-      <aside className="scheme-inspector" aria-label="Scheme properties">
-        <div className="file-actions">
-          <button onClick={() => { void zoomIn(); }} disabled={locked}>Zoom in</button>
-          <button onClick={() => { void zoomOut(); }} disabled={locked}>Zoom out</button>
-          <button onClick={() => { void fitView({ padding: 0.2 }); }} disabled={locked || !nodes.length}>Fit scheme</button>
-          <button onClick={() => setViewport(origin)} disabled={locked}>Reset view</button>
-        </div>
-        <p className="scheme-scale"><output aria-label="Scheme zoom">{Math.round(viewport.zoom * 100)}%</output></p>
-        {endpoints.length > 1 && <form onSubmit={event => { event.preventDefault(); connect(from, to); }}>
-          <label>From element<select value={from} onChange={event => setFrom(event.target.value)} disabled={locked}>
-            <option value="">Choose an element</option>
-            {endpoints.map(item => <option value={item.id} key={item.id}>{item.text || elementLabels[item.kind]}</option>)}
-          </select></label>
-          <label>To element<select value={to} onChange={event => setTo(event.target.value)} disabled={locked}>
-            <option value="">Choose an element</option>
-            {endpoints.map(item => <option value={item.id} key={item.id}>{item.text || elementLabels[item.kind]}</option>)}
-          </select></label>
-          <button disabled={locked || !from || !to || from === to}>Connect elements</button>
-        </form>}
-        {(selected || selectedLine) && <label>{selected ? 'Element text' : 'Connection text'}
-          <textarea value={selected?.text ?? selectedLine?.text ?? ''} disabled={locked} onChange={event => updateText(event.target.value)} />
-        </label>}
-        {selected?.kind === 'line' && <label>Line angle <input type="range" min="0" max="359" value={selected.angle ?? 0}
-          disabled={locked} onChange={event => {
-            const angle = Number(event.target.value);
-            edit(state => ({ ...state, elements: state.elements.map(item => item.id === selected.id ? { ...item, angle } : item) }));
-          }} /></label>}
-        {selectedLine && <label>Connection route <select value={selectedLine.route} disabled={locked} onChange={event => {
-          const route = event.target.value as SchemeConnection['route'];
-          edit(state => ({ ...state, lines: state.lines.map(item => item.id === selectedLine.id ? { ...item, route } : item) }));
-        }}><option value="straight">Straight</option><option value="orthogonal">Orthogonal</option></select></label>}
-        <div className="file-actions scheme-files">
-          <button disabled={locked || dirty} onClick={() => { void openFile(); }}>Open Scheme JSON</button>
-          <button disabled={locked || dirty} onClick={() => { void exportFile(); }}>Export Scheme JSON</button>
-        </div>
-      </aside>
     </div>
+    <footer className="statusbar">
+      <span>{graph.elements.length} objects · {graph.lines.length + connected} links</span>
+      <div className="zoom">
+        <button aria-label="Zoom out" onClick={() => zoomCamera(zoomOut)}><Minus size={14} /></button>
+        <output aria-label="Zoom level">{Math.round(viewport.zoom * 100)}%</output>
+        <button aria-label="Zoom in" onClick={() => zoomCamera(zoomIn)}><Plus size={14} /></button>
+      </div>
+    </footer>
   </section>;
 }
 

@@ -1,3 +1,4 @@
+import { chromeCommand, operationNotice } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -16,11 +17,12 @@ await mkdir(parent, { recursive: true });
 const run = await mkdtemp(path.join(parent, 'logs-ui-'));
 const profile = path.join(run, 'Profile');
 const syntheticPath = 'Synthetic_private_path';
+const projectParent = path.join(run, syntheticPath);
 const syntheticTitle = 'Synthetic project private title';
 const syntheticText = '{"headers":{"Authorization":"Bearer synthetic-fake-token"},"source":"https://example.invalid/?api_key=extract-me"}';
-const project = path.join(run, syntheticPath);
+const project = path.join(projectParent, syntheticTitle);
 const exportPath = path.join(run, 'diagnostics.zip');
-await mkdir(project);
+await mkdir(projectParent);
 
 async function launch() {
   const app = await _electron.launch({
@@ -29,12 +31,14 @@ async function launch() {
   });
   await app.evaluate(({ dialog }, paths) => {
     globalThis.cancelDiagnosticDownload = true;
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [paths.project] });
+    dialog.showOpenDialog = async (_owner, options) => ({
+      canceled: false, filePaths: [options.title === 'Choose where to create the project folder' ? paths.projectParent : paths.project],
+    });
     dialog.showSaveDialog = async (_owner, options) => {
       if (!options.defaultPath?.startsWith('forge-logs-')) throw new Error('Expected a diagnostics archive picker');
       return { canceled: globalThis.cancelDiagnosticDownload, filePath: paths.exportPath };
     };
-  }, { project, exportPath });
+  }, { project, projectParent, exportPath });
   return app;
 }
 
@@ -48,7 +52,7 @@ let projectId;
 let correlationId;
 try {
   const page = await app.firstWindow();
-  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill(syntheticTitle);
   await page.getByRole('button', { name: 'Create project' }).click();
   await expect(page.getByRole('heading', { name: syntheticTitle })).toBeVisible();
@@ -63,7 +67,7 @@ try {
   correlationId = rejected.error.correlationId;
   assert.match(correlationId, /^[0-9a-f-]{36}$/);
   value(await page.evaluate(input => window.forge.project.apply(input), { ...edit, baseRevision: 0 }));
-  await page.getByRole('button', { name: 'Logs', exact: true }).click();
+  await chromeCommand(page, 'File', 'Logs');
   await expect(page.getByRole('heading', { name: 'Local diagnostics' })).toBeVisible();
   await expect(page.getByRole('cell', { name: 'Save Space change REVISION_CONFLICT' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Project history' })).toBeVisible();
@@ -71,7 +75,7 @@ try {
   assert(!(await readdir(run)).includes('diagnostics.zip'));
   await app.evaluate(() => { globalThis.cancelDiagnosticDownload = false; });
   await page.getByRole('button', { name: 'Download archived logs' }).click();
-  await expect(page.getByRole('status').filter({ hasText: 'Diagnostics archive saved.' })).toBeVisible();
+  await expect(operationNotice(page, 'Export logs', 'success')).toBeVisible();
   await expect(page.getByRole('cell', { name: 'Export diagnostics archive', exact: true }).first()).toBeVisible();
   const savedBytes = await readFile(exportPath);
   const duplicate = await page.evaluate(() => window.forge.project.exportLogs());
@@ -85,7 +89,7 @@ try {
       change: { kind: 'renameProject', title: 'Committed while diagnostics were locked' },
     }), projectId);
     assert.equal(value(saved).revision, 2);
-    await expect(page.getByRole('alert').filter({ hasText: 'Some diagnostics could not be recorded' })).toBeVisible();
+    await expect(operationNotice(page, 'Diagnostics', 'warning')).toBeVisible();
   } finally {
     lock.close();
   }
@@ -141,7 +145,7 @@ try {
 app = await launch();
 try {
   const page = await app.firstWindow();
-  await page.getByRole('button', { name: 'Logs', exact: true }).click();
+  await chromeCommand(page, 'File', 'Logs');
   await expect(page.getByRole('row')).toHaveCount(201);
   const initial = value(await page.evaluate(() => window.forge.project.logsPage(null)));
   const older = value(await page.evaluate(cursor => window.forge.project.logsPage(cursor), initial.older));

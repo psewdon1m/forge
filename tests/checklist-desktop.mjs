@@ -1,3 +1,4 @@
+import { chromeCommand } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
@@ -10,23 +11,23 @@ const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const parent = path.join(root, '.local', 'qualification');
 await mkdir(parent, { recursive: true });
 const run = await mkdtemp(path.join(parent, 'checklist-ui-'));
-const directory = path.join(run, 'Project');
-await mkdir(directory);
+const directory = path.join(run, 'Shoot checklist');
 
 async function launch() {
   const app = await _electron.launch({
     executablePath, args: [root],
     env: { ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile') },
   });
-  await app.evaluate(({ dialog }, directory) => {
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] });
-  }, directory);
+  await app.evaluate(({ dialog }, locations) => {
+    dialog.showOpenDialog = async (_owner, options) => ({
+      canceled: false, filePaths: [options.title === 'Choose where to create the project folder' ? locations.parent : locations.project],
+    });
+  }, { parent: run, project: directory });
   return app;
 }
 
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 const plain = page => page.getByRole('region', { name: 'Checklist tasks', exact: true });
-const grouped = page => plain(page).getByRole('region', { name: 'Lighting', exact: true });
 const invoke = async (page, name, data) => page.evaluate(([name, data]) => window.forge.project[name](data), [name, data]);
 function value(reply) {
   assert.equal(reply.ok, true, JSON.stringify(reply.error));
@@ -46,26 +47,60 @@ let beforeRestart;
 const screenshot = path.join(run, 'checklist.png');
 try {
   const page = await app.firstWindow();
-  await button(page, 'Projects').click();
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Shoot checklist');
   await button(page, 'Create project').click();
-  await button(page, 'Add checklist').click();
+  await chromeCommand(page, 'Add object', 'Add checklist');
   await expect(page.getByText('1 objects · 0 links')).toBeVisible();
   ({ space: { projectId, nodes: [{ id: nodeId }] } } = value(await invoke(page, 'view')));
-  await button(page, 'Open Checklist').press('Enter');
+  const card = page.locator('.react-flow__node[data-id="' + nodeId + '"]');
+  await expect(card).toBeVisible();
+  await card.press('Enter');
+  await expect(page.locator('.canvas').getByRole('region', { name: 'Checklist tasks' })).toBeVisible();
+  await expect(page.locator('.plain-workbench')).toHaveCount(0);
+  await expect(plain(page).getByLabel('New task')).toBeFocused();
+  await plain(page).getByLabel('New task').fill('Discard this task draft');
+  await plain(page).getByLabel('New task').press('Escape');
+  await expect(plain(page)).toHaveCount(0);
+  await card.locator('.card-head').dblclick();
+  await expect(plain(page).getByLabel('New task')).toHaveValue('Discard this task draft');
+  await plain(page).getByLabel('New task').clear();
+  const emptyHeight = await card.locator('.card').evaluate(node => node.offsetHeight);
   for (const task of ['Set key light', 'Check white balance']) {
     await plain(page).getByLabel('New task').fill(task);
     await button(plain(page), 'Add task').click();
     await expect(plain(page).getByRole('checkbox', { name: task })).toBeVisible();
   }
-  await plain(page).getByLabel('New group').fill('Lighting');
-  await button(plain(page), 'Add group').click();
-  for (const task of ['Set key light', 'Check white balance']) {
-    await plain(page).getByLabel('Group for ' + task).selectOption({ label: 'Lighting' });
-    await expect(grouped(page).getByRole('checkbox', { name: task })).toBeVisible();
-    await grouped(page).getByRole('checkbox', { name: task }).click();
-    await expect(grouped(page).getByRole('checkbox', { name: task })).toBeChecked();
-  }
+  await expect(plain(page).getByLabel('New group')).toHaveCount(0);
+  assert((await card.locator('.card').evaluate(node => node.offsetHeight)) > emptyHeight);
+  await expect(card.locator('.inline-checklist')).toHaveCSS('overflow-y', 'visible');
+  const editCheckbox = plain(page).getByRole('checkbox', { name: 'Set key light' });
+  await editCheckbox.click();
+  await expect(editCheckbox).toBeChecked();
+  await expect(editCheckbox).toHaveCSS('background-color', 'rgb(17, 17, 16)');
+  await plain(page).getByLabel('New task').press('Escape');
+  const preview = card.getByRole('list', { name: 'Checklist preview', exact: true });
+  const check = preview.getByRole('checkbox', { name: 'Check white balance' });
+  await expect(preview.getByRole('checkbox', { name: 'Set key light' })).toBeChecked();
+  await expect(check).not.toBeChecked();
+  await expect(check).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await check.click();
+  await expect(check).toBeChecked();
+  await expect(check).toHaveCSS('background-color', 'rgb(17, 17, 16)');
+  await expect(plain(page)).toHaveCount(0);
+  await expect(card.getByText('2 of 2 complete', { exact: true })).toBeVisible();
+  await expect(check).toBeFocused();
+  await check.press('Space');
+  await expect(check).not.toBeChecked();
+  await expect(card.getByText('1 of 2 complete', { exact: true })).toBeVisible();
+  await check.press('Control+z');
+  await expect(check).toBeChecked();
+  await check.press('Control+Shift+z');
+  await expect(check).not.toBeChecked();
+  await check.click();
+  await expect(check).toBeChecked();
+  await expect(plain(page)).toHaveCount(0);
+
   const query = { projectId, nodeId, offset: 0, limit: 1 };
   const original = value(await invoke(page, 'checklistCompletions', query));
   assert.equal(original.total, 2);
@@ -75,10 +110,15 @@ try {
   for (const row of [...original.rows, ...next.rows]) {
     assert.match(row.completion.occurredAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
   }
-  const focused = grouped(page).getByRole('listitem').filter({ has: page.getByRole('checkbox', { name: 'Check white balance' }) });
+  await card.locator('.card-head').dblclick();
+  const focused = plain(page).getByRole('listitem').filter({ has: page.getByRole('checkbox', { name: 'Check white balance' }) });
+  await focused.locator('.checklist-grip').dragTo(plain(page).getByRole('listitem').first(), { targetPosition: { x: 30, y: 7 } });
+  await expect(plain(page).getByRole('checkbox').first()).toHaveAccessibleName('Check white balance');
   await focused.focus();
+  await focused.press('Alt+ArrowDown');
+  await expect(plain(page).getByRole('checkbox').first()).toHaveAccessibleName('Set key light');
   await focused.press('Alt+ArrowUp');
-  await expect(grouped(page).getByRole('checkbox').first()).toHaveAccessibleName('Check white balance');
+  await expect(plain(page).getByRole('checkbox').first()).toHaveAccessibleName('Check white balance');
   await expect(focused).toBeFocused();
   const stale = await invoke(page, 'checklistCompletions', { ...query, sourceRevision: original.sourceRevision });
   assert.equal(stale.error.code, 'SOURCE_CHANGED');
@@ -99,47 +139,51 @@ try {
 }
 
 app = await launch();
-let result;
 try {
   const page = await app.firstWindow();
-  await button(page, 'Projects').click();
+  await chromeCommand(page, 'File', 'Projects');
   await button(page, 'Shoot checklist').click();
   await button(page, 'Fit all').click();
-  await page.locator('.react-flow__node[data-id="' + nodeId + '"]').dblclick();
-  await expect(grouped(page).getByRole('checkbox').first()).toHaveAccessibleName('Check white balance');
-  await expect(grouped(page).getByRole('checkbox', { name: 'Set key light' })).toBeChecked();
+  const restored = page.locator('.react-flow__node[data-id="' + nodeId + '"]');
+  await expect(restored.getByRole('checkbox', { name: 'Set key light' })).toBeChecked();
+  await expect(restored.getByRole('checkbox', { name: 'Check white balance' })).toHaveCSS('background-color', 'rgb(17, 17, 16)');
+  await restored.locator('.card-head').dblclick();
+  await expect(plain(page).getByRole('checkbox').first()).toHaveAccessibleName('Check white balance');
+  await expect(plain(page).getByRole('checkbox', { name: 'Set key light' })).toBeChecked();
   assert.deepEqual(value(await invoke(page, 'checklistCompletions', { projectId, nodeId, offset: 0, limit: 10 })), beforeRestart);
 
-  const note = randomUUID();
   const targetId = randomUUID();
-  const left = randomUUID();
-  const right = randomUUID();
+  const linkId = randomUUID();
   const position = { x: 350, y: 40 };
-  await apply(page, { kind: 'add', node: { id: note, label: 'Reference checklist', position,
-    content: { kind: 'note', text: 'Lighting\n- [x] Check white balance\n- [ ] Set key light' } } });
-  await apply(page, { kind: 'add', node: { id: targetId, label: 'Compare lists', position,
-    content: { kind: 'portal', plainId: randomUUID(), typeId: 'forge.comparison', schemaVersion: 1, payload: '{}' } } });
-  for (const [source, id] of [[nodeId, left], [note, right]]) {
-    await apply(page, { kind: 'connect', id, source: { nodeId: source, portId: 'text' }, target: { nodeId: targetId, portId: 'sources' } });
-  }
-  const target = { projectId, targetId };
-  const linked = await Promise.all([left, right].map(linkId => invoke(page, 'linkedText', { ...target, linkId }).then(value)));
-  assert.equal(linked[0].text, 'Lighting\n- [x] Check white balance\n- [x] Set key light');
-  const selections = [left, right].map((linkId, index) => ({ linkId, sourceRevision: linked[index].sourceRevision, versionId: null }));
-  result = value(await invoke(page, 'runComparison', {
-    ...target, operationId: randomUUID(), baseRevision: value(await invoke(page, 'view')).revision,
-    left: selections[0], right: selections[1],
-  }));
-  assert.equal(result.mode, 'text');
-  assert.equal(result.added, 1);
-  assert.equal(result.removed, 1);
+  await apply(page, { kind: 'add', node: { id: targetId, label: 'Checklist summary', position,
+    content: { kind: 'note', text: 'Tasks' } } });
+  await apply(page, { kind: 'connect', id: linkId, source: { nodeId, portId: 'text' }, target: { nodeId: targetId, portId: 'text' } });
+  const linked = value(await invoke(page, 'linkedText', { projectId, targetId, linkId }));
+  assert.equal(linked.text, '- [x] Check white balance\n- [x] Set key light');
+
+  await chromeCommand(page, 'File', 'Revert to Saved Project…');
+  const card = page.locator('.react-flow__node[data-id="' + nodeId + '"]');
+  await card.locator('.card-head').dblclick();
+  await plain(page).getByLabel('New task').fill('Save this task draft');
+  await plain(page).getByLabel('New task').press('Control+s');
+  await expect(plain(page).getByRole('checkbox', { name: 'Save this task draft' })).toBeVisible();
+  await plain(page).getByLabel('New task').fill('Keep this task unsaved');
+  await chromeCommand(page, 'File', 'Close Project');
+  await page.getByRole('dialog', { name: 'Unsaved changes' }).getByRole('button', { name: 'Close without saving' }).click();
+  await expect(page.getByRole('heading', { name: 'No project' })).toBeVisible();
+  await chromeCommand(page, 'File', 'Projects');
+  await button(page, 'Shoot checklist').click();
+  await card.locator('.card-head').dblclick();
+  await expect(plain(page).getByRole('checkbox', { name: 'Save this task draft' })).toBeVisible();
+  await expect(plain(page).getByRole('checkbox', { name: 'Keep this task unsaved' })).toHaveCount(0);
+  await expect(plain(page).getByLabel('New task')).toHaveValue('');
 } finally {
   await app.close();
 }
 
 console.log(JSON.stringify({
   outcome: 'PASS', run, screenshot, keyboardReorder: true, focusPreserved: true,
-  groupsAndCompletionPersisted: true, paginatedCompletionRecords: true, staleCursorRejected: true,
-  compareChecklistText: true, resultDigest: result.resultDigest,
+  dragReorder: true, inlineToggleAndUndo: true, completionPersisted: true, paginatedCompletionRecords: true, staleCursorRejected: true,
+  checklistTextLink: true,
   coreSha256: createHash('sha256').update(await readFile(path.join(root, '.local/bin/forge-core.exe'))).digest('hex'),
 }, null, 2));

@@ -1,3 +1,4 @@
+import { chromeCommand, operationNotice } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
@@ -12,11 +13,10 @@ const qualification = path.join(root, '.local', 'qualification');
 await mkdir(qualification, { recursive: true });
 const real = process.argv.includes('--real');
 const run = await mkdtemp(path.join(qualification, real ? 'transcription-real-' : 'transcription-ui-'));
-const project = path.join(run, 'Project');
+const project = path.join(run, 'Speech fixture');
 const archive = path.join(run, 'transcript.zip');
 const recording = path.join(run, 'voice-note.wav');
 const previousText = 'Earlier verified observation.';
-await mkdir(project);
 
 function silentWav() {
   const samples = 16_000 * 2;
@@ -109,7 +109,7 @@ const document = (snapshot, id) => JSON.parse(snapshot.space.nodes.find(node => 
 
 async function openProject(app, page, directory) {
   await picker(app, [directory]);
-  await button(page, 'Projects').click();
+  await chromeCommand(page, 'File', 'Projects');
   await button(page, 'Open project').click();
   await expect(page.getByRole('heading', { name: 'Speech fixture', exact: true })).toBeVisible();
 }
@@ -126,14 +126,14 @@ let app;
 try {
   app = await launch('Original profile');
   let page = await app.firstWindow();
-  await picker(app, [project]);
-  await button(page, 'Projects').click();
+  await picker(app, [run]);
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Speech fixture');
   await button(page, 'Create project').click();
-  await button(page, 'Add Research').click();
+  await chromeCommand(page, 'Add object', 'Add Research');
   await picker(app, [recording]);
   await button(page, 'Import files').click();
-  await expect(page.getByText('Imported 1 of 1 files', { exact: true })).toBeVisible();
+  await expect(operationNotice(page, 'Import', 'success')).toBeVisible();
   const initial = await view(page);
   const { projectId } = initial.space;
   const targetId = initial.space.nodes.find(node => node.content.typeId === 'forge.research').id;

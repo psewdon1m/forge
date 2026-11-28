@@ -1,23 +1,25 @@
 import { useEffect, useState } from 'react';
-import type { LinkNode } from './data-links';
+import { dataPorts, type LinkNode } from './data-links';
 import type { AnalysisTarget, DataLink, ModelManifestItem, ModelPick, ModelProvider, ModelResult, ModelReview, ModelSelection } from './project-api';
 
 type Choice = { link: DataLink; node: LinkNode; pick: ModelPick };
 type Props = AnalysisTarget & {
   revision: number; links: DataLink[]; nodes: LinkNode[]; saved: ModelResult[];
-  onDirty: (dirty: boolean) => void; onSave: (resultId: string) => Promise<string | undefined>;
+  onDirty: (dirty: boolean) => void; onSave: (resultId: string, datasetTargetId?: string) => Promise<string | undefined>;
 };
 
 function defaultPick(link: DataLink): ModelPick {
   switch (link.dataType) {
     case 'ColorPalette': return { kind: 'palette' };
     case 'ResearchSources': return { kind: 'research', sourceIds: [] };
+    case 'GraphData': return { kind: 'scheme' };
     case 'TabularData': return { kind: 'dataset', offset: 0, limit: 10 };
     default: return { kind: link.source.portId === 'quote' ? 'site' : 'text' };
   }
 }
 
 const providerName = (provider: ModelProvider) => provider === 'ollama' ? 'Ollama' : 'Local deterministic test';
+const tableFormat = 'Return only one JSON object with columns (an array of column names) and rows (an array of arrays in column order). Each cell must be a string, number, boolean, or null. Example: {"columns":["Item","Count"],"rows":[["Camera",2]]}.';
 
 function Provenance({ item }: { item: ModelManifestItem }) {
   return <><p>{item.kind} · {item.bytes} bytes · {item.extraction}</p>
@@ -44,6 +46,13 @@ export default function IntelligentPlain({ projectId, targetId, revision, links,
   const [working, setWorking] = useState<'review' | 'send' | 'save'>();
   const [error, setError] = useState('');
   const [result, setResult] = useState<ModelResult>();
+  const [datasetTarget, setDatasetTarget] = useState('');
+  const [resultTarget, setResultTarget] = useState<string>();
+  const destinations = links.flatMap(link => {
+    if (link.source.nodeId !== targetId || link.dataType !== 'TableSource') return [];
+    return nodes.filter(node => node.id === link.target.nodeId && node.kind === 'dataset');
+  });
+  const destination = destinations.find(node => node.id === datasetTarget);
   const available: Choice[] = links.flatMap(link => {
     const node = nodes.find(item => item.id === link.source.nodeId);
     return link.target.nodeId === targetId && node ? [{ link, node, pick: defaultPick(link) }] : [];
@@ -70,7 +79,9 @@ export default function IntelligentPlain({ projectId, targetId, revision, links,
     if (!api) return;
     invalidate(); setWorking('review');
     try {
-      const reply = await api.modelReview({ projectId, targetId, prompt, provider, model, outputTokens, selections });
+      const request = destination ? prompt + '\n\n' + tableFormat : prompt;
+      const reply = await api.modelReview({ projectId, targetId, prompt: request, provider, model, outputTokens,
+        selections, datasetTargetId: destination?.id });
       if (reply.ok) setReview(reply.value);
       else setError(reply.error.message);
     } catch { setError('Could not prepare the model review.'); }
@@ -81,16 +92,19 @@ export default function IntelligentPlain({ projectId, targetId, revision, links,
     setReview(undefined); setWorking('send'); setError('');
     try {
       const reply = await api.modelSend({ projectId, targetId, planId: review.id, approveSite });
-      if (reply.ok) setResult(reply.value);
+      if (reply.ok) {
+        setResult(reply.value);
+        setResultTarget(destination?.id);
+      }
       else setError(reply.error.message);
     } catch { setError('Could not finish the model request.'); }
     finally { setWorking(undefined); }
   }
-  async function save() {
+  async function save(datasetTargetId?: string) {
     if (!result) return;
     setWorking('save'); setError('');
     try {
-      const failure = await onSave(result.id);
+      const failure = await onSave(result.id, datasetTargetId);
       if (failure) setError(failure);
       else setPrompt('');
     } catch { setError('Could not confirm the saved result.'); }
@@ -110,15 +124,22 @@ export default function IntelligentPlain({ projectId, targetId, revision, links,
         </select></label>
       </>}
       <label>Model request<textarea rows={4} value={prompt} onChange={event => { invalidate(); setPrompt(event.currentTarget.value); }} /></label>
+      {destinations.length > 0 && <label>Result destination<select value={destination?.id ?? ''} onChange={event => {
+        invalidate(); setDatasetTarget(event.currentTarget.value);
+      }}>
+        <option value="">Text response</option>
+        {destinations.map(node => <option key={node.id} value={node.id}>{node.title} · {node.id.slice(0, 8)}</option>)}
+      </select></label>}
     </fieldset>
     <fieldset disabled={Boolean(working)}>
       <legend>Linked sources</legend>
       {!available.length && <p>Use Links in Space to connect Palette, Research, Dataset, Site or text.</p>}
       {available.map(({ link, node, pick }) => {
+        const port = dataPorts(node.kind, node.format).outputs.find(port => port.id === link.source.portId);
         const selected = choices[link.id];
         return <fieldset key={link.id}>
           <legend>@{node.title} · {node.id.slice(0, 8)}</legend>
-          <label className="model-check"><input type="checkbox" checked={Boolean(selected)} onChange={event => setPick(link.id, event.currentTarget.checked ? pick : undefined)} /> Include @{node.title} · {node.id.slice(0, 8)}</label>
+          <label className="model-check"><input type="checkbox" checked={Boolean(selected)} onChange={event => setPick(link.id, event.currentTarget.checked ? pick : undefined)} /> Include @{node.title}{port?.label && ' · ' + port.label} · {node.id.slice(0, 8)}</label>
           {selected?.kind === 'research' && node.research?.sources.map(source => {
             const version = source.versions.find(item => item.revision === source.activeRevision);
             return <label className="model-check" key={source.id}><input type="checkbox" disabled={source.projectOnly}
@@ -132,13 +153,14 @@ export default function IntelligentPlain({ projectId, targetId, revision, links,
           </>}
         </fieldset>;
       })}
-      <button disabled={!prompt.trim() || !selections.length || (provider === 'ollama' && !model.trim())} onClick={() => { void prepare(); }}>Review context</button>
+      <button disabled={!prompt.trim() || (!selections.length && !destination) || (provider === 'ollama' && !model.trim())} onClick={() => { void prepare(); }}>Review context</button>
       {prompt && <button onClick={() => { setPrompt(''); invalidate(); }}>Clear request</button>}
     </fieldset>
     {working === 'review' && <p role="status">Preparing context…</p>}
     {review && <section aria-label="Exact model context">
       <h3>Review before sending</h3><p>{providerName(review.provider)} · {review.model} · {review.bytes} of {review.limit} bytes</p>
       {review.endpoint && <p>{review.endpoint}</p>}
+      {destination && <p>{tableFormat}</p>}
       {review.materials.map(({ manifest, text }, index) => <details key={index}><summary>{index + 1}. @{manifest.title} · {manifest.kind} · {manifest.bytes} bytes</summary>
         <Provenance item={manifest} /><pre>{text}</pre></details>)}
       {review.requiresSiteApproval && <label className="model-check"><input type="checkbox" checked={approveSite} onChange={event => setApproveSite(event.currentTarget.checked)} /> Allow the Site quotes in this review</label>}
@@ -150,7 +172,10 @@ export default function IntelligentPlain({ projectId, targetId, revision, links,
       <p>{providerName(result.provider)} · {result.model} · {new Date(result.occurredAt).toISOString()}</p>
       <p>Request digest <code>{result.digest}</code></p>
       <details><summary>Sent source versions</summary><SentSources materials={result.materials} links={links} /></details>
-      {isSaved ? <p role="status">Saved to project</p> : <button disabled={Boolean(working)} onClick={() => { void save(); }}>Save result to project</button>}
+      {isSaved ? <p role="status">Saved to project</p> : <>
+        {resultTarget && <button className="primary" disabled={Boolean(working)} onClick={() => { void save(resultTarget); }}>Save result and fill Dataset</button>}
+        <button disabled={Boolean(working)} onClick={() => { void save(); }}>Save result to project</button>
+      </>}
     </section>}
     {saved.length > 0 && <section aria-label="Saved model results"><h3>Saved results</h3>
       {saved.slice().reverse().map(item => <details key={item.id}>

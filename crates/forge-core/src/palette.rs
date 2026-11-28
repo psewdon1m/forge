@@ -3,15 +3,67 @@ use std::collections::BTreeMap;
 use image::{DynamicImage, GenericImageView, metadata::Cicp};
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result};
+use crate::{Content, Error, Result, data_links::PALETTE};
 
 mod color;
 pub(crate) use color::{ColorSource, PngColor};
 
-pub const ALGORITHM: &str = "forge.palette.srgb-median-cut.v2";
+pub const ALGORITHM: &str = "forge.palette.srgb-clustering.v3";
 const MAX_SAMPLES: u64 = 16_384;
 const IMAGE_WEIGHT: u64 = 1_000_000_000;
 const MAX_BINS: usize = 65_536;
+const MAX_REFINEMENTS: usize = 8;
+
+pub(crate) fn valid_color_count(colors: u8) -> bool {
+    (2..=20).contains(&colors) && colors.is_multiple_of(2)
+}
+
+#[derive(Deserialize)]
+struct Preferences {
+    colors: Option<u8>,
+}
+
+pub(crate) fn configured_colors(content: &Content) -> Option<u8> {
+    let Content::Portal {
+        type_id,
+        schema_version: 1,
+        payload,
+        ..
+    } = content
+    else {
+        return None;
+    };
+    if type_id != PALETTE {
+        return None;
+    }
+    serde_json::from_str::<Preferences>(payload)
+        .ok()?
+        .colors
+        .filter(|&colors| valid_color_count(colors))
+}
+
+pub(crate) fn set_colors(content: &mut Content, colors: u8) -> Result<()> {
+    if !valid_color_count(colors) {
+        return Err(Error::Invalid(
+            "Choose an even number of colors from 2 to 20",
+        ));
+    }
+    match content {
+        Content::Portal {
+            type_id,
+            schema_version: 1,
+            payload,
+            ..
+        } if type_id == PALETTE => {
+            let mut preferences: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(payload).unwrap_or_default();
+            preferences.insert("colors".into(), colors.into());
+            *payload = serde_json::to_string(&preferences)?;
+            Ok(())
+        }
+        _ => Err(Error::Invalid("Open a Palette card in this project")),
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +90,13 @@ impl Bin {
         self.components
             .map(|sum| ((sum + self.weight / 2) / self.weight) as u8)
     }
+
+    fn merge(&mut self, bin: Self) {
+        self.weight += bin.weight;
+        for (sum, part) in self.components.iter_mut().zip(bin.components) {
+            *sum += part;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -62,61 +121,27 @@ impl Histogram {
                     .buckets
                     .entry(key.map(|channel| channel >> 1))
                     .or_default();
-                reduced.weight += bin.weight;
-                for (sum, part) in reduced.components.iter_mut().zip(bin.components) {
-                    *sum += part;
-                }
+                reduced.merge(bin);
             }
         }
     }
 
     pub fn colors(self, count: u8) -> Vec<Swatch> {
-        let bins = self.buckets;
+        let bins: Vec<_> = self
+            .buckets
+            .into_values()
+            .map(|bin| (bin.color(), bin))
+            .collect();
         if bins.is_empty() {
             return vec![];
         }
-        let mut clusters = vec![bins.into_values().collect::<Vec<_>>()];
-        while clusters.len() < usize::from(count) {
-            let Some((index, axis, _)) = clusters
-                .iter()
-                .enumerate()
-                .filter(|(_, bins)| bins.len() > 1)
-                .map(|(index, bins)| {
-                    let (axis, span) = widest_channel(bins);
-                    (index, axis, u64::from(span) * cluster_weight(bins))
-                })
-                .max_by_key(|(index, _, score)| (*score, std::cmp::Reverse(*index)))
-            else {
-                break;
-            };
-            let bins = &mut clusters[index];
-            bins.sort_by_key(|bin| (bin.color()[axis], bin.color()));
-            let middle = cluster_weight(bins).div_ceil(2);
-            let mut weight = 0;
-            let split = bins
-                .iter()
-                .position(|bin| {
-                    weight += bin.weight;
-                    weight >= middle
-                })
-                .expect("nonempty cluster weight")
-                + 1;
-            let split = split.min(bins.len() - 1);
-            let tail = bins.split_off(split);
-            clusters.push(tail);
-        }
-        let mut weights = BTreeMap::new();
-        for bins in clusters {
-            let mut cluster = Bin::default();
-            for bin in bins {
-                cluster.weight += bin.weight;
-                for (sum, part) in cluster.components.iter_mut().zip(bin.components) {
-                    *sum += part;
-                }
-            }
-            *weights.entry(cluster.color()).or_insert(0) += cluster.weight;
-        }
-        let mut weights: Vec<_> = weights.into_iter().collect();
+        let mut weights: Vec<_> = if bins.len() <= usize::from(count) {
+            bins.into_iter()
+                .map(|(rgb, bin)| (rgb, bin.weight))
+                .collect()
+        } else {
+            cluster_colors(&bins, usize::from(count))
+        };
         weights.sort_by_key(|(rgb, weight)| (std::cmp::Reverse(*weight), *rgb));
         let total: u64 = weights.iter().map(|(_, weight)| weight).sum();
         let mut shares: Vec<_> = weights
@@ -141,23 +166,73 @@ impl Histogram {
     }
 }
 
-fn cluster_weight(bins: &[Bin]) -> u64 {
-    bins.iter().map(|bin| bin.weight).sum()
+fn color_distance(a: [u8; 3], b: [u8; 3]) -> u32 {
+    let [dr, dg, db] = std::array::from_fn(|i| i32::from(a[i]) - i32::from(b[i]));
+    (dr * dr + dg * dg + db * db) as u32
 }
 
-fn widest_channel(bins: &[Bin]) -> (usize, u8) {
-    let mut min = [255; 3];
-    let mut max = [0; 3];
-    for bin in bins {
-        for (index, value) in bin.color().into_iter().enumerate() {
-            min[index] = min[index].min(value);
-            max[index] = max[index].max(value);
+fn assign_colors(bins: &[([u8; 3], Bin)], centers: &[[u8; 3]], assigned: &mut [Bin]) {
+    assigned.fill(Bin::default());
+    for &(rgb, bin) in bins {
+        let index = centers
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, center)| color_distance(rgb, **center))
+            .expect("nonempty palette")
+            .0;
+        assigned[index].merge(bin);
+    }
+}
+
+fn cluster_colors(bins: &[([u8; 3], Bin)], count: usize) -> Vec<([u8; 3], u64)> {
+    // Seed with the most common color, then the bin with the largest weighted residual.
+    let first = bins
+        .iter()
+        .max_by_key(|(rgb, bin)| (bin.weight, std::cmp::Reverse(*rgb)))
+        .expect("nonempty histogram")
+        .0;
+    let mut centers = vec![first];
+    let mut closest = vec![u32::MAX; bins.len()];
+    while centers.len() < count {
+        let last = centers[centers.len() - 1];
+        let mut best = (0, 0);
+        for (index, (&(rgb, bin), distance)) in bins.iter().zip(&mut closest).enumerate() {
+            *distance = (*distance).min(color_distance(rgb, last));
+            let score = u64::from(*distance) * bin.weight;
+            if score > best.1 {
+                best = (index, score);
+            }
+        }
+        if best.1 == 0 {
+            break;
+        }
+        centers.push(bins[best.0].0);
+    }
+
+    let mut assigned = vec![Bin::default(); centers.len()];
+    for _ in 0..MAX_REFINEMENTS {
+        assign_colors(bins, &centers, &mut assigned);
+        let mut changed = false;
+        for (center, cluster) in centers.iter_mut().zip(&assigned) {
+            if cluster.weight > 0 {
+                let next = cluster.color();
+                changed |= next != *center;
+                *center = next;
+            }
+        }
+        if !changed {
+            break;
         }
     }
-    (0..3)
-        .map(|index| (index, max[index] - min[index]))
-        .max_by_key(|&(index, span)| (span, std::cmp::Reverse(index)))
-        .expect("RGB channels")
+    centers.sort_unstable();
+    centers.dedup();
+    // Compute coverage against the actual RGB colors published in the report.
+    assign_colors(bins, &centers, &mut assigned);
+    centers
+        .into_iter()
+        .zip(assigned)
+        .filter_map(|(rgb, bin)| (bin.weight > 0).then_some((rgb, bin.weight)))
+        .collect()
 }
 
 pub fn image_palette(
@@ -219,7 +294,7 @@ pub fn image_palette(
     Ok(per_file.colors(count))
 }
 
-fn sample(image: &DynamicImage, x: u32, y: u32) -> [u16; 4] {
+pub(crate) fn sample(image: &DynamicImage, x: u32, y: u32) -> [u16; 4] {
     match image {
         DynamicImage::ImageRgba16(pixels) => pixels.get_pixel(x, y).0,
         DynamicImage::ImageRgb16(pixels) => {
@@ -314,6 +389,54 @@ mod tests {
             assert_eq!(colors.len(), usize::from(count));
             assert_eq!(
                 colors.iter().map(|swatch| swatch.basis_points).sum::<u16>(),
+                10_000
+            );
+        }
+    }
+
+    #[test]
+    fn coverage_preserves_unequal_color_families_and_is_repeatable() {
+        let families = [
+            ([30, 130, 124], 55),
+            ([180, 145, 88], 24),
+            ([100, 70, 145], 14),
+            ([250, 250, 250], 7),
+        ];
+        let samples: Vec<_> = families
+            .into_iter()
+            .flat_map(|([r, g, b], weight)| {
+                ((b - 4)..=(b + 4)).map(move |blue| ([r, g, blue], weight))
+            })
+            .collect();
+        let palette = |samples: &[_], count| {
+            let mut histogram = Histogram::default();
+            for &(rgb, weight) in samples {
+                histogram.add(rgb, weight);
+            }
+            histogram.colors(count)
+        };
+        let exact = [
+            ("#1E827C", 5500),
+            ("#B49158", 2400),
+            ("#644691", 1400),
+            ("#FAFAFA", 700),
+        ]
+        .map(|(hex, basis_points)| Swatch {
+            hex: hex.into(),
+            basis_points,
+        });
+        assert_eq!(palette(&samples, 4), exact);
+        let mut reversed = samples.clone();
+        reversed.reverse();
+        for count in [4, 8, 20] {
+            let swatches = palette(&samples, count);
+            assert_eq!(swatches, palette(&reversed, count));
+            assert_eq!(swatches.len(), usize::from(count));
+            assert_eq!(
+                swatches
+                    .iter()
+                    .map(|swatch| swatch.basis_points)
+                    .sum::<u16>(),
                 10_000
             );
         }

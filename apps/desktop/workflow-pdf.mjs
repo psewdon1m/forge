@@ -1,0 +1,189 @@
+import { BrowserWindow } from 'electron';
+import { open, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { recognizePdfPage } from './workflow-ocr.mjs';
+
+const escape = value => String(value).replace(/[&<>"']/g, character => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;',
+})[character]);
+
+export async function printWorkflowPdf(content, destination) {
+  const window = new BrowserWindow({
+    show: false,
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false },
+  });
+  try {
+    const page = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">' +
+      '<style>body{margin:0;color:#171717;font-family:Arial,sans-serif}pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.4}</style>' + content;
+    await window.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(page));
+    const bytes = await window.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true });
+    await writeFile(destination, bytes, { flag: 'wx' });
+  } finally {
+    window.destroy();
+  }
+}
+
+export async function convertWorkflowPdf(rendererDirectory, source, format, pageLimit, writePage) {
+  const file = await open(source, 'r');
+  let window;
+  try {
+    const { size } = await file.stat();
+    window = new BrowserWindow({ show: false, webPreferences: {
+      sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
+      partition: 'forge-workflow-pdf', preload: fileURLToPath(new URL('./workflow-pdf-preload.cjs', import.meta.url)),
+    } });
+    const contents = window.webContents;
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    contents.on('will-frame-navigate', event => event.preventDefault());
+    contents.ipc.handle('forge:workflow-pdf:read', async (event, start, end) => {
+      if (event.senderFrame !== contents.mainFrame || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+        start < 0 || end > size || end <= start || end - start > 1024 * 1024) throw new Error('Invalid PDF byte range.');
+      const bytes = new Uint8Array(end - start);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, start + offset);
+        if (!bytesRead) throw new Error('Could not read the PDF.');
+        offset += bytesRead;
+      }
+      return bytes;
+    });
+    async function withDeadline(operation) {
+      let timer;
+      const timedOut = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('PDF processing timed out.')), 60_000); });
+      try { return await Promise.race([operation, timedOut]); }
+      finally { clearTimeout(timer); }
+    }
+    async function evaluate(method, ...args) {
+      const result = await withDeadline(contents.executeJavaScript('window.workflowPdf.' + method + '(...' + JSON.stringify(args) + ')'));
+      if ('error' in result) throw new Error(result.error);
+      return result.value;
+    }
+    await withDeadline(window.loadFile(path.join(rendererDirectory, 'workflow-pdf.html')));
+    const pageCount = await evaluate('open', size);
+    if (!Number.isSafeInteger(pageCount) || pageCount < 1) throw new Error('The PDF has no readable pages.');
+    if (pageCount > pageLimit) throw new Error('The PDF exceeds the page limit for this conversion (' + pageLimit + ').');
+    for (let page = 1; page <= pageCount; page++) {
+      const bytes = await evaluate('page', page, format);
+      await writePage(page, pageCount, bytes, () => evaluate('page', page, 'png'));
+    }
+  } finally {
+    if (window && !window.isDestroyed()) window.destroy();
+    await file.close();
+  }
+}
+
+export async function convertWorkflowMarkdown(rendererDirectory, source, destination, pageLimit, directory, onProgress) {
+  const output = await open(destination, 'wx');
+  let written = false;
+  let unreadable = 0;
+  let ocrUnavailable = false;
+  try {
+    await convertWorkflowPdf(rendererDirectory, source, 'txt', pageLimit, async (page, count, bytes, rasterize) => {
+      let text = Buffer.from(bytes).toString('utf8').replaceAll('\0', '').trim();
+      if (!text && !ocrUnavailable) {
+        const recognized = await recognizePdfPage(rasterize, directory);
+        ocrUnavailable = recognized === null;
+        text = recognized ?? '';
+      }
+      if (text) {
+        const markdown = text.replace(/[\\`*_{}\[\]<>|]/g, '\\$&')
+          .replace(/^([ \t]*)(?:([-#!+=])|(\d+)([.)]))(?=[ \t]|$)/gm,
+            (_match, indent, marker, number, punctuation) => indent + (number ?? '') + '\\' + (marker ?? punctuation))
+          .replace(/(?<=[^\n])\n(?=[^\n])/g, '  \n');
+        await output.writeFile((written ? '\n' : '') + markdown + '\n');
+        written = true;
+      } else unreadable++;
+      onProgress(page / count);
+    });
+    if (!written) throw new Error(ocrUnavailable ? 'This PDF has no readable text and Windows OCR is unavailable.'
+      : 'No text could be read from this PDF.');
+    return unreadable;
+  } finally { await output.close(); }
+}
+
+export function textPage(text) {
+  return '<style>@page{size:A4;margin:17mm}</style><pre>' + escape(text) + '</pre>';
+}
+
+function cardText(lines, width, height) {
+  const maxChars = Math.max(1, Math.floor((width - 16) / 7.8));
+  const display = lines.flatMap(line => {
+    const characters = Array.from(line);
+    const rows = [];
+    for (let i = 0; i < characters.length; i += maxChars) rows.push(characters.slice(i, i + maxChars).join(''));
+    return rows.length ? rows : [''];
+  }).slice(0, Math.max(0, Math.floor((height - 6) / 18)));
+  return display.map((line, index) => '<text x="8" y="' + (17 + index * 18) + '" stroke="none" fill="#161616">' + escape(line) + '</text>').join('');
+}
+
+function bezier(points) {
+  if (points.length < 3) return points.map((point, i) => (i ? ' L' : 'M') + point.join(' ')).join('');
+  let d = 'M' + points[0].join(' ');
+  for (let i = 0; i < points.length - 1; i++) {
+    const before = points[Math.max(0, i - 1)], from = points[i], to = points[i + 1], after = points[Math.min(points.length - 1, i + 2)];
+    d += ' C' + [from.map((n, j) => n + (to[j] - before[j]) / 6), to.map((n, j) => n - (after[j] - from[j]) / 6), to]
+      .map(point => point.join(' ')).join(' ');
+  }
+  return d;
+}
+
+export function schemePage({ elements, lines }) {
+  const boxes = new Map(elements.map(element => [element.id, element]));
+  let left = 0, top = 0, right = 960, bottom = 540;
+  if (elements.length) {
+    const bounds = elements.map(item => {
+      const { x, y } = item.position;
+      const a = (item.angle ?? 0) * Math.PI / 180;
+      const w = Math.abs(Math.cos(a)) * item.width + Math.abs(Math.sin(a)) * item.height;
+      const h = Math.abs(Math.sin(a)) * item.width + Math.abs(Math.cos(a)) * item.height;
+      return [x + (item.width - w) / 2, y + (item.height - h) / 2, x + (item.width + w) / 2, y + (item.height + h) / 2];
+    });
+    left = Math.min(...bounds.map(box => box[0])) - 16;
+    top = Math.min(...bounds.map(box => box[1])) - 16;
+    right = Math.max(...bounds.map(box => box[2])) + 16;
+    bottom = Math.max(...bounds.map(box => box[3])) + 16;
+  }
+  const links = lines.flatMap(link => {
+    const start = boxes.get(link.from), end = boxes.get(link.to);
+    if (!start || !end) return [];
+    const x1 = start.position.x + start.width, y1 = start.position.y + start.height / 2;
+    const x2 = end.position.x, y2 = end.position.y + end.height / 2, center = (x1 + x2) / 2;
+    const endPoint = ' L' + x2 + ' ' + y2;
+    const d = 'M' + x1 + ' ' + y1 + (link.route === 'straight' ? '' : ' H' + center + ' V' + y2) + endPoint;
+    return '<path d="' + d + '" fill="none" />' +
+      (link.text ? '<text x="' + center + '" y="' + ((y1 + y2) / 2 - 4) + '" stroke="none" fill="#161616">' + escape(link.text) + '</text>' : '');
+  }).join('');
+  const drawn = elements.map(item => {
+    const { x, y } = item.position;
+    const { width: w, height: h } = item;
+    const cx = w / 2, cy = h / 2;
+    let shape = '';
+    switch (item.kind) {
+      case 'ellipse': shape = '<ellipse cx="' + cx + '" cy="' + cy + '" rx="' + cx + '" ry="' + cy + '" />'; break;
+      case 'diamond': shape = '<path d="M' + cx + ' 0 L' + w + ' ' + cy + ' L' + cx + ' ' + h + ' L0 ' + cy + ' Z" />'; break;
+      case 'note': shape = '<path d="M1 0 V' + h + '" fill="none" />'; break;
+      case 'text': break;
+      case 'arrow': {
+        const points = (item.arrow?.points ?? []).map(point => [point.x * w, point.y * h]);
+        if (points.length < 2) break;
+        const d = item.arrow.kind === 'bezier' ? bezier(points) : points.map((point, i) => (i ? ' L' : 'M') + point.join(' ')).join('');
+        shape = '<path d="' + d + '" fill="none" marker-end="url(#arrow)" />';
+        break;
+      }
+      case 'line': shape = '<path d="M0 0 L' + w + ' ' + h + '" fill="none" />'; break;
+      default: shape = '<rect width="' + w + '" height="' + h + '" />';
+    }
+    const labels = item.text.split('\n');
+    if (item.kind === 'checklist') for (const task of item.items ?? []) labels.push((task.done ? '☑ ' : '☐ ') + task.label);
+    return '<g transform="translate(' + x + ' ' + y + ') rotate(' + (item.angle ?? 0) + ' ' + cx + ' ' + cy + ')">' +
+      shape + cardText(labels, w, h) + '</g>';
+  }).join('');
+  const landscape = right - left >= bottom - top;
+  const size = landscape ? 'A3 landscape' : 'A3 portrait';
+  const pageWidth = landscape ? 402 : 279, pageHeight = landscape ? 279 : 402;
+  return '<style>@page{size:' + size + ';margin:8mm}svg{display:block;width:' + pageWidth + 'mm;height:' + pageHeight + 'mm}</style>' +
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="' + [left, top, right - left, bottom - top].join(' ') + '">' +
+    '<defs><marker id="arrow" orient="auto" markerWidth="7" markerHeight="7" refX="7" refY="3.5"><path d="M0 0 L7 3.5 L0 7 Z" fill="#161616"/></marker></defs>' +
+    '<g font-size="13" stroke="#161616" stroke-width="1.3" fill="white">' + links + drawn + '</g></svg>';
+}

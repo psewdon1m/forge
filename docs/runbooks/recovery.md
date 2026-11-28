@@ -16,10 +16,6 @@ The backup includes the current Space, its viewport and all revisions, project f
 
 The copy receives a new project ID. The metadata records the immediate source project ID. Node, link, group, file version and analysis IDs are retained. The history retains revision numbers and event metadata. Snapshot hashes are recalculated with the copy's project ID. A restored copy can be exported again.
 
-## Archive a project in the catalog
-
-Open the project, then go to **Projects → Archive project** and confirm. Archiving closes the project and removes its recent entry. Its existing folder remains available through **Open project**. Create a ZIP backup separately when you need a portable copy.
-
 ## Save and restore application settings
 
 1. Choose the **Snap to grid** state in Space. Forge saves this preference in the current OS-user profile.

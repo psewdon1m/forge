@@ -116,8 +116,10 @@ pub fn prepare_update_backup<'a>(
             .ok_or_else(scope_error)?;
         let snapshot = ProjectSnapshot::capture(source, *revision, MAX_UPDATE_BYTES - raw_bytes)?;
         raw_bytes += snapshot.raw;
-        member_count +=
-            FIXED_MEMBERS - 1 + snapshot.tree.files.len() + snapshot.tree.directories.len();
+        member_count += FIXED_MEMBERS - 1
+            + snapshot.tree.files.len()
+            + snapshot.tree.directories.len()
+            + usize::from(!snapshot.locations.is_empty());
         if member_count > MAX_MEMBERS {
             return Err(archive_limit(
                 "The update scope exceeds the backup entry limit",

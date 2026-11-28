@@ -1,3 +1,4 @@
+import { chromeCommand, expectNoticeDetail } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
@@ -10,7 +11,7 @@ const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const parent = path.join(root, '.local', 'qualification');
 await mkdir(parent, { recursive: true });
 const run = await mkdtemp(path.join(parent, 'research-ui-'));
-const project = path.join(run, 'Project');
+const project = path.join(run, 'Field study');
 const textPath = path.join(run, 'interview.md');
 const imagePath = path.join(run, 'reference.png');
 const pdfPath = path.join(run, 'field-guide.pdf');
@@ -22,7 +23,6 @@ const malformedWav = path.join(run, 'broken.wav');
 const archive = path.join(run, 'research.zip');
 const original = 'Shot notes\r\nСвет 🎞 и noon\r\nKeep these source bytes.';
 const quote = 'Свет 🎞 и noon';
-await mkdir(project);
 await writeFile(textPath, original);
 
 function pdf(pages) {
@@ -112,7 +112,7 @@ async function change(page, change) {
 
 async function openProject(app, page, path) {
   await picker(app, [path]);
-  await button(page, 'Projects').click();
+  await chromeCommand(page, 'File', 'Projects');
   await button(page, 'Open project').click();
   await expect(page.getByRole('heading', { name: 'Field study', exact: true })).toBeVisible();
 }
@@ -146,16 +146,16 @@ try {
     return canvas.toDataURL('image/png').split(',')[1];
   });
   await writeFile(imagePath, Buffer.from(image, 'base64'));
-  await picker(app, [project]);
-  await button(page, 'Projects').click();
+  await picker(app, [run]);
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Field study');
   await button(page, 'Create project').click();
-  await button(page, 'Add Research').click();
-  await button(page, 'Add Site').click();
-  await button(page, 'Add Gallery').click();
+  await chromeCommand(page, 'Add object', 'Add Research');
+  await chromeCommand(page, 'Add object', 'Add Site');
+  await chromeCommand(page, 'Add object', 'Add Gallery');
   await picker(app, [textPath, imagePath, pdfPath, scanPath, brokenPath, longPath, audioPath, malformedWav]);
   await button(page, 'Import files').click();
-  await expect(page.getByText('Imported 7 of 8 files')).toBeVisible();
+  await expectNoticeDetail(page, 'Import', 'partial', 'Imported 7 of 8 files.');
   await expect(page.getByText('Use a mono or stereo PCM WAV file with a readable header')).toBeVisible();
 
   const first = await view(page);
@@ -332,7 +332,7 @@ try {
   assert.equal(oversized.error.code, 'RESEARCH_LIMIT');
   assert.equal((await view(page)).revision, existingView.revision);
 
-  await button(page, 'Back to Space').click();
+  await button(page, 'Back').click();
   const replacement = 'Revised interview.\nContext replaced.';
   value(await call(page, 'editTextAsset', { projectId: first.space.projectId, nodeId: md.id,
     versionId: md.content.asset.versionId, operationId: randomUUID(), baseRevision: (await view(page)).revision, text: replacement }));
@@ -350,7 +350,7 @@ try {
   await board.getByLabel('Saved source version').selectOption(pinned.citations[0].revision);
   await expect(saved).toHaveValue(original.replaceAll('\r\n', '\n'));
 
-  await button(page, 'Back to Space').click();
+  await button(page, 'Back').click();
   value(await change(page, { kind: 'disconnect', id: linked[0].id }));
   value(await change(page, { kind: 'disconnect', id: linked[7].id }));
   const rejected = await change(page, { kind: 'editResearch', id: research.id, action: { kind: 'refresh', sourceId: pinned.sources[0].id } });
@@ -380,8 +380,8 @@ try {
   await expect(panel(page).getByLabel('Saved source text')).toHaveValue(`${replacementQuote}\nSecond passage.`);
   await expect.poll(() => panel(page).getByLabel('Saved recording').evaluate(element => element.duration, undefined, { timeout: 3000 })).toBeCloseTo(2.4, 3);
   await writeFile(path.join(run, 'research-panel.txt'), await panel(page).ariaSnapshot());
-  await button(page, 'Back to Space').click();
-  await button(page, 'Documentation').click();
+  await button(page, 'Back').click();
+  await chromeCommand(page, 'File', 'Documentation');
   await expect(page.getByRole('heading', { name: 'Research sources and citations' })).toBeVisible();
   await writeFile(path.join(run, 'observations.json'), JSON.stringify({
     outcome: 'PASS', projectRevision: before.revision, sources: 7,

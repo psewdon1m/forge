@@ -2,17 +2,19 @@ import { randomUUID } from 'node:crypto';
 import { chmod, lstat, mkdtemp, open, readdir, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { supportedAssetFormats } from './asset-formats.mjs';
 
 export const imageScheme = 'forge-image';
+export const pixelsScheme = 'forge-pixels';
 export const audioScheme = 'forge-audio';
 export const videoScheme = 'forge-video';
 const previewLifetime = 60 * 60 * 1000;
 const documentLifetime = 24 * 60 * 60 * 1000;
 const copyPrefix = 'forge-open-';
 const ownedDirectory = /^forge-open-[a-zA-Z0-9]{6}$/;
-const ownedFile = /^(?:document\.(?:png|jpeg|webp|txt|md|pdf|docx|wav|webm|mp4)|\.forge-export-[a-f0-9-]{36}\.part)$/;
-const imageMime = new Map([['png', 'image/png'], ['jpeg', 'image/jpeg'], ['webp', 'image/webp']]);
-const videoMime = new Map([['webm', 'video/webm'], ['mp4', 'video/mp4']]);
+const ownedExport = /^\.forge-export-[a-f0-9-]{36}\.part$/;
+const imageMime = new Map([['png', 'image/png'], ['jpeg', 'image/jpeg'], ['webp', 'image/webp'], ['gif', 'image/gif']]);
+const videoMime = new Map([['webm', 'video/webm'], ['mp4', 'video/mp4'], ['mov', 'video/mp4'], ['mkv', 'video/x-matroska']]);
 
 function mediaRange(header, size) {
   if (header === null) return { start: 0, end: size - 1 };
@@ -28,7 +30,8 @@ async function removeCopy(directory) {
   const info = await lstat(directory);
   if (!info.isDirectory() || info.isSymbolicLink()) return;
   for (const name of await readdir(directory)) {
-    if (!ownedFile.test(name)) continue;
+    const document = name.startsWith('document.') && supportedAssetFormats.includes(name.slice('document.'.length));
+    if (!document && name !== 'document.rgba' && name !== 'playback.webm' && !ownedExport.test(name)) continue;
     const file = path.join(directory, name);
     const entry = await lstat(file);
     if (entry.isFile()) await chmod(file, 0o600);
@@ -62,6 +65,7 @@ export class AssetOpen {
   }
 
   async copy(format, exportAsset) {
+    if (format !== 'rgba' && !supportedAssetFormats.includes(format)) throw new Error('Unsupported file format');
     const directory = await mkdtemp(path.join(this.#profile, copyPrefix));
     const file = path.join(directory, 'document.' + format);
     try {
@@ -82,12 +86,13 @@ export class AssetOpen {
     setTimeout(() => { void this.discard(directory); }, delay).unref();
   }
 
-  async presentImage(copy) {
-    const src = imageScheme + '://view/' + randomUUID();
-    const timer = setTimeout(() => { void this.releaseImage(src); }, previewLifetime);
-    timer.unref();
-    this.#images.set(src, { ...copy, timer });
-    if (this.#images.size > 4) await this.releaseImage(this.#images.keys().next().value);
+  async presentImage(copy, retained = false, scheme = imageScheme) {
+    const src = scheme + '://view/' + randomUUID();
+    const timer = retained ? undefined : setTimeout(() => { void this.releaseImage(src); }, previewLifetime);
+    timer?.unref();
+    this.#images.set(src, { ...copy, timer, retained });
+    const disposable = [...this.#images].filter(([, image]) => !image.retained);
+    if (disposable.length > 4) await this.releaseImage(disposable[0][0]);
     return src;
   }
 
@@ -99,6 +104,7 @@ export class AssetOpen {
       return new Response(Readable.toWeb(stream), {
         headers: {
           'content-type': image.mime,
+          ...(request.url.startsWith(pixelsScheme + ':') ? { 'access-control-allow-origin': '*' } : {}),
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
         },
@@ -124,10 +130,10 @@ export class AssetOpen {
     return this.#presentMedia(this.#audio, audioScheme + '://listen/', copy, 'audio/wav');
   }
 
-  async presentVideo(copy, format, nodeId) {
+  async presentVideo(copy, format, nodeId, retained = false) {
     const mime = videoMime.get(format);
     if (!mime) throw new Error('Video format is unavailable');
-    return this.#presentMedia(this.#videos, videoScheme + '://play/', { ...copy, nodeId }, mime);
+    return this.#presentMedia(this.#videos, videoScheme + '://play/', { ...copy, nodeId, retained }, mime);
   }
 
   async #presentMedia(copies, prefix, copy, mime) {
@@ -137,7 +143,8 @@ export class AssetOpen {
     const timer = setTimeout(() => { void this.#releaseMedia(copies, src); }, previewLifetime);
     timer.unref();
     copies.set(src, { ...copy, size: info.size, timer, mime, streams: new Set() });
-    if (copies.size > 4) await this.#releaseMedia(copies, copies.keys().next().value);
+    const disposable = [...copies].filter(([, entry]) => !entry.retained);
+    if (disposable.length > 4) await this.#releaseMedia(copies, disposable[0][0]);
     return src;
   }
 

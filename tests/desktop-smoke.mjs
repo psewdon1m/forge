@@ -88,14 +88,16 @@ async function inSite(app, name) {
 try {
   let app = await launch();
   const window = await app.firstWindow();
-  await expect(window.getByRole('heading', { name: 'Empty space' })).toBeVisible();
+  await expect(window.getByRole('heading', { name: 'Empty space' })).toHaveCount(0);
   assert.equal(await window.evaluate(() => typeof window.require), 'undefined');
-  await window.getByRole('button', { name: 'Load sample' }).click();
+  await window.getByRole('button', { name: 'File', exact: true }).click();
+  await window.getByRole('menuitem', { name: 'Load sample', exact: true }).click();
   await expect(window.getByText('3 objects · 1 links')).toBeVisible();
   await window.getByText('Visual references', { exact: true }).dblclick();
   await expect(window.getByRole('heading', { name: 'Visual references' })).toBeVisible();
-  await window.getByRole('button', { name: 'Back to Space' }).click();
+  await window.getByRole('button', { name: 'Back' }).click();
   await window.getByRole('button', { name: 'Add note' }).click();
+  await window.getByLabel('Note text').fill('Smoke test note');
   await expect(window.getByText('4 objects · 1 links')).toBeVisible();
   await window.getByRole('button', { name: 'Zoom in' }).click();
   await expect(window.locator('output')).not.toHaveText('100%');

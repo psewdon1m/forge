@@ -1,3 +1,4 @@
+import { chromeCommand, operationNotice, expectNoticeDetail } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -10,9 +11,8 @@ const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const parent = path.join(root, '.local', 'qualification');
 await mkdir(parent, { recursive: true });
 const run = await mkdtemp(path.join(parent, 'metadata-'));
-const project = path.join(run, 'Project');
+const project = path.join(run, 'Metadata qualification');
 const profile = path.join(run, 'Profile');
-await mkdir(project);
 
 // Synthetic EXIF with one primary image IFD and one GPS IFD.
 function cameraExif() {
@@ -69,18 +69,37 @@ function jpegWithExif(jpeg, tiff) {
   return Buffer.concat([jpeg.subarray(0, 2), segment, exif, jpeg.subarray(2)]);
 }
 
+function previewPdf() {
+  const paint = '0.8 0.2 0.1 rg 0 0 100 140 re f';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 140] /Resources << >> /Contents 4 0 R >>',
+    '<< /Length ' + paint.length + ' >>\nstream\n' + paint + '\nendstream',
+  ];
+  let pdf = '%PDF-1.4\n';
+  const xref = ['0000000000 65535 f '];
+  for (const [index, object] of objects.entries()) {
+    xref.push(String(pdf.length).padStart(10, '0') + ' 00000 n ');
+    pdf += (index + 1) + ' 0 obj\n' + object + '\nendobj\n';
+  }
+  return pdf + 'xref\n0 ' + xref.length + '\n' + xref.join('\n') +
+    '\ntrailer\n<< /Root 1 0 R /Size ' + xref.length + ' >>\nstartxref\n' + pdf.length + '\n%%EOF\n';
+}
+
 async function launch() {
   const app = await _electron.launch({
     executablePath, args: [root],
     env: { ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: profile },
   });
-  await app.evaluate(({ dialog }, directory) => {
+  await app.evaluate(({ dialog }, locations) => {
     globalThis.metadataPicker = [];
     dialog.showOpenDialog = async (_owner, options) => ({
       canceled: false,
-      filePaths: options.properties.includes('openDirectory') ? [directory] : globalThis.metadataPicker,
+      filePaths: options.properties.includes('openDirectory')
+        ? [options.title === 'Choose where to create the project folder' ? locations.parent : locations.project] : globalThis.metadataPicker,
     });
-  }, project);
+  }, { parent: run, project: project });
   return app;
 }
 
@@ -111,7 +130,8 @@ try {
 
   const view = () => page.evaluate(() => window.forge.project.view()).then(reply => reply.value);
   const card = id => page.locator('.react-flow__node[data-id="' + id + '"]');
-  const back = () => page.getByRole('button', { name: 'Back to Space', exact: true }).click();
+  const heroName = id => card(id).locator('.metadata-hero-name');
+  const back = () => page.getByRole('button', { name: 'Back', exact: true }).click();
   const choose = files => app.evaluate((_electron, files) => { globalThis.metadataPicker = files; }, files);
   const controls = () => page.getByRole('region', { name: 'Metadata analysis', exact: true });
   const result = () => page.getByRole('region', { name: 'Metadata result', exact: true });
@@ -119,11 +139,10 @@ try {
   const status = input => page.evaluate(input => window.forge.project.metadataStatus(input), input).then(reply => reply.value);
   const rows = input => page.evaluate(input => window.forge.project.metadataFiles(input), input).then(reply => reply.value);
   async function imported(count) {
-    await expect(page.getByText('Imported ' + count + ' of ' + count + ' files')).toBeVisible();
-    await page.getByRole('button', { name: 'Dismiss import results' }).click();
+    await expectNoticeDetail(page, 'Import', 'success', 'Imported ' + count + ' of ' + count + ' files.');
   }
   async function connect(source, target, label) {
-    await page.getByRole('button', { name: 'Links', exact: true }).click();
+    await chromeCommand(page, 'View', 'Data Links…');
     const links = page.getByRole('region', { name: 'Data Links' });
     await links.getByLabel('Source port').selectOption(source);
     await links.getByLabel('Target port').selectOption(target);
@@ -132,13 +151,13 @@ try {
     await links.getByRole('button', { name: 'Close links' }).click();
   }
 
-  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Metadata qualification');
   await page.getByRole('button', { name: 'Create project', exact: true }).click();
   await choose([camera]);
   await page.getByRole('button', { name: 'Import files', exact: true }).click();
   await imported(1);
-  await page.getByLabel('Add analysis').selectOption('metadata');
+  await chromeCommand(page, 'Add object', 'Add Metadata');
   await expect(page.getByText('2 objects · 0 links')).toBeVisible();
   const created = await view();
   const file = created.space.nodes.find(node => node.content.kind === 'asset');
@@ -146,13 +165,17 @@ try {
   const target = { projectId: created.space.projectId, targetId: metadata.id };
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
   await connect(file.id + ':files', metadata.id + ':files', 'camera.jpg · files → Metadata · files');
-  await card(metadata.id).dblclick();
-  await expect(controls().getByText('Not calculated', { exact: true })).toBeVisible();
-  await controls().getByRole('button', { name: 'Calculate', exact: true }).click();
-  await expect(controls().getByText('Current', { exact: true })).toBeVisible();
-  await expect(fields().getByText('64 × 36 px', { exact: true })).toBeVisible();
+  await expect(heroName(metadata.id)).toHaveText('camera.jpg', { timeout: 15_000 });
+  await card(metadata.id).press('Enter');
+  await expect(controls().getByRole('button', { name: /Calculate|Check source/ })).toHaveCount(0);
+  await expect.poll(async () => (await status(target)).state).toBe('current');
+  await expect(fields().locator('.metadata-properties').getByText('64 × 36 px', { exact: true })).toBeVisible();
+  await expect(fields().getByText('MIME type', { exact: true })).toBeVisible();
+  await expect(fields().getByText('Filesystem created', { exact: true })).toBeVisible();
+  await fields().getByRole('button', { name: 'Camera', exact: true }).click();
   await expect(fields().getByText('Forge Camera', { exact: true })).toBeVisible();
   await expect(fields().getByText('Qualification Lens', { exact: true })).toBeVisible();
+  await fields().getByRole('button', { name: 'General', exact: true }).click();
   const first = (await status(target)).latest;
   const firstRows = await rows({ ...target, resultId: first.id, offset: 0, limit: 1 });
   assert.equal(firstRows.files[0].asset.versionId, file.content.asset.versionId);
@@ -166,42 +189,39 @@ try {
   await fields().getByRole('button', { name: 'Hide EXIF location' }).click();
   await expect(fields().getByText('Latitude', { exact: true })).toHaveCount(0);
   await back();
+  await expect(card(metadata.id).locator('.metadata-hero-name')).toHaveText('camera.jpg');
+  await expect(card(metadata.id).locator('.metadata-hero-media img')).toBeVisible();
 
   await card(file.id).dblclick();
   await choose([replacement]);
   await page.getByRole('button', { name: 'Replace file', exact: true }).click();
-  await expect(page.getByText('File replaced', { exact: true })).toBeVisible();
+  await expect(operationNotice(page, 'Replace file', 'success')).toBeVisible();
   const updated = await view();
   const newVersion = updated.space.nodes.find(node => node.id === file.id).content.asset.versionId;
   assert.notEqual(newVersion, file.content.asset.versionId);
   await back();
-  await card(metadata.id).dblclick();
-  await expect(controls().getByText('Stale', { exact: true })).toBeVisible();
-  await expect(fields().getByText('Forge Camera', { exact: true })).toBeVisible();
-  await expect(fields().getByRole('button', { name: 'Show EXIF location' })).toHaveCount(0);
+  await expect(heroName(metadata.id)).toHaveText('replacement.jpg', { timeout: 15_000 });
+  await expect(card(metadata.id).getByText('33 × 21 px', { exact: true })).toBeVisible();
   const revoke = await page.evaluate(input => window.forge.project.metadataLocation(input), {
     ...target, resultId: first.id, versionId: file.content.asset.versionId,
   });
   assert.equal(revoke.error.code, 'SOURCE_CHANGED');
-  await controls().getByRole('button', { name: 'Recalculate' }).click();
-  await expect(controls().getByText('Current', { exact: true })).toBeVisible();
-  await expect(fields().getByText('33 × 21 px', { exact: true })).toBeVisible();
+  await card(metadata.id).press('Enter');
+  await expect.poll(async () => (await status(target)).state).toBe('current');
+  await expect(fields().getByRole('button', { name: 'Show EXIF location' })).toHaveCount(0);
+  await expect(fields().locator('.metadata-properties').getByText('33 × 21 px', { exact: true })).toBeVisible();
   const second = (await status(target)).latest;
   assert.notEqual(second.source.revision, first.source.revision);
   assert.notEqual(second.resultDigest, first.resultDigest);
   const historical = await rows({ ...target, resultId: first.id, offset: 0, limit: 1 });
   assert.deepEqual(historical, firstRows);
-  await controls().getByRole('button', { name: 'Result history' }).click();
-  const historyUI = controls().getByRole('region', { name: 'Metadata history' });
-  await expect(historyUI.getByRole('button', { name: 'View result' })).toHaveCount(2);
-  await historyUI.getByRole('button', { name: 'View result' }).last().click();
-  await expect(controls().getByText('Historical result', { exact: true })).toBeVisible();
-  await expect(fields().getByText('64 × 36 px', { exact: true })).toBeVisible();
+  const history = await page.evaluate(input => window.forge.project.metadataHistory(input), target);
+  assert.equal(history.value.length, 2);
   await back();
 
-  await page.getByRole('button', { name: 'Add Gallery' }).click();
+  await chromeCommand(page, 'Add object', 'Add Gallery');
   await expect(page.getByText('3 objects · 1 links')).toBeVisible();
-  await page.getByLabel('Add analysis').selectOption('metadata');
+  await chromeCommand(page, 'Add object', 'Add Metadata');
   await expect(page.getByText('4 objects · 1 links')).toBeVisible();
   const collection = await view();
   const gallery = collection.space.nodes.find(node => node.content.typeId === 'forge.gallery');
@@ -214,19 +234,30 @@ try {
   await imported(26);
   await back();
   await connect(gallery.id + ':images', metadata2.id + ':files', 'Gallery · images → Metadata · files');
-  await card(metadata2.id).dblclick();
-  await controls().getByRole('button', { name: 'Calculate', exact: true }).click();
-  await expect(controls().getByText('Current', { exact: true })).toBeVisible();
+  await expect(heroName(metadata2.id)).toHaveText('camera.jpg', { timeout: 30_000 });
+  await expect(card(metadata2.id).getByText('26 files', { exact: true })).toBeVisible();
+  await card(metadata2.id).press('Enter');
+  await expect(controls()).toBeVisible();
+  await expect.poll(async () => (await status(target2)).state, { timeout: 30_000 }).toBe('current');
   await expect(result().getByRole('heading', { name: '26 files' })).toBeVisible();
   const full = (await status(target2)).latest;
   assert.equal(full.itemCount, 26);
+  assert.equal(full.collection.formats.PNG, 24);
+  assert.equal(full.collection.duplicateCount, 24);
+  assert.equal(full.collection.gpsCount, 1);
+  await fields().getByRole('button', { name: 'Collection', exact: true }).click();
+  await expect(result().getByRole('region', { name: 'Collection overview' })).toBeVisible();
+  await fields().getByRole('button', { name: 'General', exact: true }).click();
   await result().getByRole('button', { name: 'damaged-exif.jpg', exact: true }).click();
   await expect(fields().getByText('Unreadable', { exact: true })).toBeVisible();
-  await expect(fields().getByText('64 × 36 px', { exact: true })).toBeVisible();
-  await result().getByRole('button', { name: 'Next files', exact: true }).click();
+  await expect(fields().locator('.metadata-properties').getByText('64 × 36 px', { exact: true })).toBeVisible();
+  const sidebar = result().getByRole('navigation', { name: 'Metadata files' });
+  await expect(sidebar).toHaveCSS('scrollbar-width', 'none');
+  await sidebar.evaluate(element => element.scrollTo({ top: element.scrollHeight }));
+  await expect(result().getByRole('button', { name: 'Next files', exact: true })).toHaveCount(0);
   await expect(result().getByRole('button', { name: 'tile-24.png', exact: true })).toBeVisible();
   await result().getByRole('button', { name: 'tile-24.png', exact: true }).click();
-  await expect(fields().getByText('19 × 11 px', { exact: true })).toBeVisible();
+  await expect(fields().locator('.metadata-properties').getByText('19 × 11 px', { exact: true })).toBeVisible();
   const crossCard = await page.evaluate(input => window.forge.project.metadataFiles(input), {
     ...target2, resultId: first.id, offset: 0, limit: 1,
   });
@@ -235,13 +266,15 @@ try {
   await app.close();
   app = await launch();
   page = await app.firstWindow();
-  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByRole('region', { name: 'Recent projects' }).getByRole('button', { name: 'Metadata qualification' }).click();
   await expect(page.getByText('4 objects · 2 links')).toBeVisible();
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
   await card(metadata2.id).dblclick();
-  await expect(controls().getByText('Current', { exact: true })).toBeVisible();
+  await expect(controls()).toBeVisible();
+  await expect.poll(async () => (await status(target2)).state, { timeout: 30_000 }).toBe('current');
   await expect(result().getByRole('heading', { name: '26 files' })).toBeVisible();
+  await fields().getByRole('button', { name: 'Camera', exact: true }).click();
   await expect(fields().getByText('Forge Camera', { exact: true })).toBeVisible();
   await expect(fields().getByText('Latitude', { exact: true })).toHaveCount(0);
   assert.deepEqual((await status(target2)).latest, full);
@@ -252,11 +285,14 @@ try {
       .toEqual({ width, height });
   };
   await resizeWindow(1440, 900);
-  const table = result().getByRole('region', { name: 'Metadata table' });
+  const filesList = result().getByRole('navigation', { name: 'Metadata files' });
+  const inspector = result().getByRole('region', { name: 'Metadata inspector' });
+  await expect(inspector).toHaveCSS('scrollbar-width', 'none');
+  await expect(page.locator('.plain-content')).toHaveCSS('overflow-y', 'hidden');
   await expect(fields().getByText('Forge Camera', { exact: true })).toBeInViewport();
-  const wideTable = await table.boundingBox();
+  const wideTable = await filesList.boundingBox();
   const wideFields = await fields().boundingBox();
-  assert.ok(wideFields.x >= wideTable.x + wideTable.width, 'wide window shows fields beside the table');
+  assert.ok(wideTable.width <= 220 && wideFields.x >= wideTable.x + wideTable.width, 'the inspector has a compact left sidebar');
   const db = new DatabaseSync(path.join(project, '.forge', 'workspace.sqlite'), { readOnly: true });
   try {
     const saved = db.prepare("SELECT cast(result as text) AS result FROM analyses WHERE kind = 'metadata'").all();
@@ -284,19 +320,85 @@ try {
   assert.ok(image.length > 1000);
   await writeFile(path.join(run, 'metadata.png'), Buffer.from(image, 'base64'));
   await resizeWindow(760, 900);
-  const narrowTable = await table.boundingBox();
+  const narrowTable = await filesList.boundingBox();
   const narrowFields = await fields().boundingBox();
-  assert.ok(narrowFields.y >= narrowTable.y + narrowTable.height, 'narrow window places fields below the table');
+  assert.ok(narrowFields.x >= narrowTable.x + narrowTable.width, 'a small window keeps file selection on the left');
+  await back();
+  await resizeWindow(1440, 900);
+  const liveFile = path.join(project, 'live.json');
+  await writeFile(liveFile, '{"initial":1}');
+  await chromeCommand(page, 'Add object', 'Add Directory');
+  await chromeCommand(page, 'Add object', 'Add Metadata');
+  const liveSpace = (await view()).space;
+  const directory = liveSpace.nodes.find(node => node.content.typeId === 'forge.directory');
+  const liveNode = liveSpace.nodes.find(node => node.content.typeId === 'forge.metadata' && ![metadata.id, metadata2.id].includes(node.id));
+  await page.getByRole('button', { name: 'Fit all', exact: true }).click();
+  await connect(directory.id + ':files', liveNode.id + ':files', 'Directory · files → Metadata · files');
+  await card(liveNode.id).dblclick();
+  await expect(fields().locator('.metadata-hero-name')).toHaveText('live.json');
+  await expect(result().getByRole('navigation', { name: 'Metadata files' })).toHaveCount(0);
+  await fields().getByRole('button', { name: 'Data', exact: true }).click();
+  await expect(fields().getByText('initial', { exact: true })).toBeVisible();
+  await writeFile(liveFile, '{"updated":2,"extra":3}');
+  await expect(fields().getByText('extra, updated', { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(controls().getByRole('button', { name: /Calculate|Check source/ })).toHaveCount(0);
+  await back();
+  await expect(heroName(liveNode.id)).toHaveText('live.json');
+  const onSpace = '{"changedOnSpace":123456789}';
+  await writeFile(liveFile, onSpace);
+  await expect(card(liveNode.id).locator('.metadata-hero-size')).toHaveText(onSpace.length + ' B', { timeout: 15_000 });
+
+  const alternate = path.join(run, 'Alternate.txt');
+  await writeFile(alternate, 'A different Metadata source.\n');
+  await choose([alternate]);
+  await page.getByRole('button', { name: 'Import files', exact: true }).click();
+  await imported(1);
+  const alternateNode = (await view()).space.nodes.find(node => node.content.asset?.name === 'Alternate.txt');
+  await chromeCommand(page, 'View', 'Data Links…');
+  const linksPanel = page.getByRole('region', { name: 'Data Links' });
+  await linksPanel.getByRole('listitem').filter({ hasText: 'replacement.jpg · files → Metadata · files' })
+    .getByRole('button', { name: 'Remove link', exact: true }).click();
+  await expect(heroName(metadata.id)).toHaveCount(0);
+  await linksPanel.getByRole('button', { name: 'Close links' }).click();
+  await connect(alternateNode.id + ':files', metadata.id + ':files', 'Alternate.txt · files → Metadata · files');
+  await page.getByRole('button', { name: 'Fit all', exact: true }).click();
+  await expect(heroName(metadata.id)).toHaveText('Alternate.txt', { timeout: 15_000 });
+  await expect(card(metadata.id).locator('.metadata-hero-media img')).toHaveCount(0);
+  await expect(controls()).toHaveCount(0);
+
+  await writeFile(path.join(project, 'sample.pdf'), previewPdf());
+  await card(liveNode.id).dblclick();
+  const liveFiles = result().getByRole('navigation', { name: 'Metadata files' });
+  await liveFiles.getByRole('button', { name: 'sample.pdf', exact: true }).click({ timeout: 20_000 });
+  const pdfThumbnail = fields().getByRole('img', { name: 'First page preview', exact: true });
+  await expect(pdfThumbnail).toBeVisible({ timeout: 15_000 });
+  const pixel = await pdfThumbnail.evaluate(async image => {
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0, 1, 1);
+    return [...context.getImageData(0, 0, 1, 1).data];
+  });
+  assert.ok(pixel[0] > 190 && pixel[1] < 70 && pixel[2] < 40 && pixel[3] === 255, 'PDF thumbnail renders first-page content');
+  await liveFiles.getByRole('button', { name: 'live.json', exact: true }).click();
+  await expect(fields().getByLabel('File contents preview')).toHaveText(onSpace);
+  await expect(pdfThumbnail).toHaveCount(0);
+
   await writeFile(path.join(run, 'observations.json'), JSON.stringify({
-    platform: process.platform, fileToMetadata: true, galleryCount: full.itemCount, galleryPaging: true,
+    platform: process.platform, fileToMetadata: true, galleryCount: full.itemCount, gallerySidebarScroll: true,
     allowedExifFields: ['Camera make', 'Camera model', 'EXIF orientation'], malformedExifIsolated: true,
     explicitGpsRevealAndHide: true, staleGpsReadDenied: true, noCoordinatesInResultPagesOrSqlite: true,
     exactFileVersions: [file.content.asset.versionId, newVersion],
     resultHistoryRetained: true, crossCardResultDenied: true, restartPreservedResults: true,
-    wideFieldsAlongsideTable: true, narrowFieldsBelowTable: true,
+    compactSidebarInWideAndNarrowWindows: true, liveDirectoryRefresh: true, livePreviewOnSpace: true,
+    pdfFirstPage: true, textThumbnail: true,
     algorithm: full.algorithm, resultDigest: full.resultDigest,
   }, null, 2) + '\n');
   console.log('Metadata Windows desktop PASS. Evidence: ' + run);
+} catch (error) {
+  console.error('Metadata Windows desktop failed. Evidence: ' + run, error);
+  throw error;
 } finally {
   await app.close();
 }

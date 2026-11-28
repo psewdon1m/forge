@@ -1,4 +1,6 @@
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     fs,
     io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -7,7 +9,7 @@ use std::{
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::{
     ambient_authority,
-    fs::{Dir, File, OpenOptions},
+    fs::{Dir, File, Metadata, OpenOptions},
 };
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -17,8 +19,17 @@ use uuid::Uuid;
 
 use crate::{Error, Position, Result, model::validate_label};
 
+mod formats;
+mod rendered_images;
+mod storage;
+pub use rendered_images::{ExrCatalog, RawProfile};
+pub use storage::AssetCleanup;
+pub(crate) use storage::{AssetLocations, skipped_working_component, valid_storage_path};
+pub(crate) mod vector;
+
 pub const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_BATCH_BYTES: u64 = 512 * 1024 * 1024;
+pub(crate) const MAX_SPACE_IMPORT_BYTES: u64 = 1024 * 1024 * 1024;
 pub const MAX_FILES: usize = 50;
 const MAX_PIXELS: u64 = 40_000_000;
 const MAX_IMAGE_ALLOC: u64 = 384 * 1024 * 1024;
@@ -32,16 +43,69 @@ pub enum AssetFormat {
     Png,
     Jpeg,
     Webp,
+    Gif,
+    Exr,
+    Raw,
+    Tiff,
+    Heic,
+    Psd,
     Txt,
     Md,
     Pdf,
     Docx,
+    Odt,
+    Csv,
+    Tsv,
+    Xlsx,
     Wav,
+    Mp3,
+    Flac,
+    Aac,
+    M4a,
     Webm,
     Mp4,
+    Mov,
+    Mkv,
+    Zip,
+    #[serde(rename = "7z")]
+    SevenZip,
+    Rar,
+    Json,
+    Svg,
+    Svgz,
+    Ai,
+    Eps,
+    Exe,
+    Dll,
+    Ttf,
+    Otf,
+    Ttc,
+    Woff,
+    Woff2,
 }
 
 impl AssetFormat {
+    pub(crate) fn is_vector(self) -> bool {
+        matches!(
+            self,
+            Self::Svg | Self::Svgz | Self::Pdf | Self::Ai | Self::Eps
+        )
+    }
+    pub(crate) fn needs_display_image(self) -> bool {
+        matches!(
+            self,
+            Self::Exr | Self::Raw | Self::Tiff | Self::Heic | Self::Psd
+        )
+    }
+
+    pub(crate) fn uses_alternate_decoder(self) -> bool {
+        matches!(self, Self::Exr | Self::Raw | Self::Heic | Self::Psd)
+    }
+
+    pub(crate) fn is_table(self) -> bool {
+        matches!(self, Self::Csv | Self::Tsv | Self::Xlsx)
+    }
+
     fn is_text(self) -> bool {
         matches!(self, Self::Txt | Self::Md)
     }
@@ -56,13 +120,48 @@ impl AssetFormat {
             Some("png") => Ok(Self::Png),
             Some("jpg" | "jpeg") => Ok(Self::Jpeg),
             Some("webp") => Ok(Self::Webp),
+            Some("gif") => Ok(Self::Gif),
+            Some("exr") => Ok(Self::Exr),
+            Some("tiff" | "tif") => Ok(Self::Tiff),
+            Some("heic" | "heif") => Ok(Self::Heic),
+            Some("psd") => Ok(Self::Psd),
+            Some(
+                "raw" | "dng" | "cr2" | "cr3" | "crw" | "nef" | "nrw" | "arw" | "srf" | "sr2"
+                | "raf" | "rw2" | "rwl" | "orf" | "pef" | "srw" | "mrw" | "iiq" | "mos" | "3fr"
+                | "fff" | "kdc" | "dcr" | "dcs" | "erf" | "mef" | "x3f" | "ari",
+            ) => Ok(Self::Raw),
             Some("txt") => Ok(Self::Txt),
             Some("md") => Ok(Self::Md),
             Some("pdf") => Ok(Self::Pdf),
             Some("docx") => Ok(Self::Docx),
+            Some("odt") => Ok(Self::Odt),
+            Some("csv") => Ok(Self::Csv),
+            Some("tsv") => Ok(Self::Tsv),
+            Some("xlsx") => Ok(Self::Xlsx),
             Some("wav") => Ok(Self::Wav),
+            Some("mp3") => Ok(Self::Mp3),
+            Some("flac") => Ok(Self::Flac),
+            Some("aac") => Ok(Self::Aac),
+            Some("m4a") => Ok(Self::M4a),
             Some("webm") => Ok(Self::Webm),
             Some("mp4") => Ok(Self::Mp4),
+            Some("mov" | "prores") => Ok(Self::Mov),
+            Some("mkv") => Ok(Self::Mkv),
+            Some("zip") => Ok(Self::Zip),
+            Some("7z") => Ok(Self::SevenZip),
+            Some("rar") => Ok(Self::Rar),
+            Some("json") => Ok(Self::Json),
+            Some("svg") => Ok(Self::Svg),
+            Some("svgz") => Ok(Self::Svgz),
+            Some("ai") => Ok(Self::Ai),
+            Some("eps" | "epsf") => Ok(Self::Eps),
+            Some("exe") => Ok(Self::Exe),
+            Some("dll") => Ok(Self::Dll),
+            Some("ttf") => Ok(Self::Ttf),
+            Some("otf") => Ok(Self::Otf),
+            Some("ttc" | "otc") => Ok(Self::Ttc),
+            Some("woff") => Ok(Self::Woff),
+            Some("woff2") => Ok(Self::Woff2),
             _ => Err(Error::Invalid("Unsupported file format")),
         }
     }
@@ -72,13 +171,44 @@ impl AssetFormat {
             Self::Png => "png",
             Self::Jpeg => "jpeg",
             Self::Webp => "webp",
+            Self::Gif => "gif",
+            Self::Exr => "exr",
+            Self::Raw => "raw",
+            Self::Tiff => "tiff",
+            Self::Heic => "heic",
+            Self::Psd => "psd",
             Self::Txt => "txt",
             Self::Md => "md",
             Self::Pdf => "pdf",
             Self::Docx => "docx",
+            Self::Odt => "odt",
+            Self::Csv => "csv",
+            Self::Tsv => "tsv",
+            Self::Xlsx => "xlsx",
             Self::Wav => "wav",
+            Self::Mp3 => "mp3",
+            Self::Flac => "flac",
+            Self::Aac => "aac",
+            Self::M4a => "m4a",
             Self::Webm => "webm",
             Self::Mp4 => "mp4",
+            Self::Mov => "mov",
+            Self::Mkv => "mkv",
+            Self::Zip => "zip",
+            Self::SevenZip => "7z",
+            Self::Rar => "rar",
+            Self::Json => "json",
+            Self::Svg => "svg",
+            Self::Svgz => "svgz",
+            Self::Ai => "ai",
+            Self::Eps => "eps",
+            Self::Exe => "exe",
+            Self::Dll => "dll",
+            Self::Ttf => "ttf",
+            Self::Otf => "otf",
+            Self::Ttc => "ttc",
+            Self::Woff => "woff",
+            Self::Woff2 => "woff2",
         }
     }
 }
@@ -99,6 +229,8 @@ pub struct AssetRef {
 pub enum AssetPreview {
     Text { text: String, truncated: bool },
     Image { png: Vec<u8> },
+    Svg { base64: String },
+    Pdf { base64: String },
     Document,
 }
 
@@ -108,7 +240,7 @@ impl AssetRef {
         if self.asset_id.is_nil()
             || self.version_id.is_nil()
             || self.bytes == 0
-            || self.bytes > MAX_FILE_BYTES
+            || self.bytes > MAX_SPACE_IMPORT_BYTES
             || !valid_sha(&self.sha256)
             || self.name.contains(['/', '\\', ':'])
         {
@@ -170,8 +302,16 @@ pub struct ImportItem {
 }
 
 pub(crate) struct AssetStore {
+    root: Dir,
     staging: Dir,
     blobs: Dir,
+    locations: RefCell<AssetLocations>,
+    working_files: RefCell<Option<HashMap<u64, Vec<String>>>>,
+}
+
+pub(crate) struct ImportBatch<'a> {
+    pub project_path: &'a Path,
+    pub items: &'a [ImportItem],
 }
 
 struct FileIdentity<'a> {
@@ -179,24 +319,31 @@ struct FileIdentity<'a> {
     name: String,
     asset_id: Uuid,
     previous_digest: Option<&'a str>,
+    import_batch: Option<ImportBatch<'a>>,
 }
 
 impl AssetStore {
-    pub fn open(root: &Dir, create: bool) -> Result<Self> {
+    pub fn open(root: &Dir, db: &Connection, create: bool) -> Result<Self> {
         let metadata = root.open_dir_nofollow(".forge")?;
         if create {
             ensure_dir(root, "assets")?;
             ensure_dir(&metadata, "staging")?;
         }
         Ok(Self {
+            root: root.try_clone()?,
             staging: metadata.open_dir_nofollow("staging")?,
             blobs: root.open_dir_nofollow("assets")?,
+            locations: RefCell::new(AssetLocations::load(db)?),
+            working_files: RefCell::default(),
         })
     }
 
     pub fn preview(&self, asset: &AssetRef) -> Result<AssetPreview> {
+        if asset.format.is_vector() {
+            return self.visual_thumbnail(asset, IMAGE_PREVIEW_EDGE);
+        }
         match asset.format {
-            AssetFormat::Txt | AssetFormat::Md => {
+            AssetFormat::Txt | AssetFormat::Md | AssetFormat::Csv | AssetFormat::Tsv => {
                 let mut prefix = AssetPrefix(Vec::with_capacity(TEXT_PREVIEW_BYTES));
                 self.copy_verified(asset, &mut prefix)?;
                 let truncated = asset.bytes > TEXT_PREVIEW_BYTES as u64;
@@ -209,20 +356,150 @@ impl AssetStore {
                 let text = String::from_utf8(prefix.0).map_err(|_| Error::AssetIntegrity)?;
                 Ok(AssetPreview::Text { text, truncated })
             }
-            AssetFormat::Png | AssetFormat::Jpeg | AssetFormat::Webp => {
-                let mut original = Vec::with_capacity(asset.bytes as usize);
-                self.copy_verified(asset, &mut original)?;
-                preview_image(original, asset.format)
+            format if crate::data_links::is_image(format) => {
+                self.image_thumbnail(asset, IMAGE_PREVIEW_EDGE)
             }
-            AssetFormat::Pdf
-            | AssetFormat::Docx
-            | AssetFormat::Wav
-            | AssetFormat::Webm
-            | AssetFormat::Mp4 => {
+            _ => {
                 self.copy_verified(asset, &mut io::sink())?;
                 Ok(AssetPreview::Document)
             }
         }
+    }
+
+    pub(crate) fn image_dimensions(&self, asset: &AssetRef) -> Result<[u32; 2]> {
+        let mut file = BufReader::new(self.open_asset_blob(asset)?);
+        if asset.format == AssetFormat::Exr {
+            return rendered_images::exr_dimensions(file);
+        }
+        if asset.format == AssetFormat::Psd {
+            let mut header = [0; 26];
+            file.read_exact(&mut header)?;
+            let (width, height) = formats::psd_dimensions(&header)?;
+            return Ok([width, height]);
+        }
+        let (_, width, height) = image_header(&mut file, asset.format)?;
+        Ok([width, height])
+    }
+
+    pub(crate) fn editor_dimensions(&self, asset: &AssetRef) -> Result<[u32; 2]> {
+        if asset.format == AssetFormat::Raw {
+            let profile = self.raw_profile(asset)?;
+            return Ok([profile.width, profile.height]);
+        }
+        if asset.format == AssetFormat::Exr {
+            return self.image_dimensions(asset);
+        }
+        let input = BufReader::new(self.open_asset_blob(asset)?);
+        let mut decoder = image_reader(input, asset.format)?
+            .into_decoder()
+            .map_err(|_| Error::AssetIntegrity)?;
+        let (width, height) = decoder.dimensions();
+        let orientation = decoder.orientation().map_err(|_| Error::AssetIntegrity)?;
+        if (5..=8).contains(&orientation.to_exif()) {
+            Ok([height, width])
+        } else {
+            Ok([width, height])
+        }
+    }
+
+    pub(crate) fn editor_pixels(&self, asset: &AssetRef) -> Result<image::RgbaImage> {
+        if !crate::editor::accepts_format(asset.format) {
+            return Err(Error::AssetUnavailable);
+        }
+        if asset.format.uses_alternate_decoder() {
+            let bytes = self.read_image_bytes(asset, || Ok(()))?;
+            return decode_display_image(&bytes, asset.format, None).map(DynamicImage::into_rgba8);
+        }
+        self.copy_verified(asset, &mut io::sink())?;
+        let input = BufReader::new(self.open_asset_blob(asset)?);
+        let mut decoder = image_reader(input, asset.format)?
+            .into_decoder()
+            .map_err(|_| Error::AssetIntegrity)?;
+        let (width, height) = decoder.dimensions();
+        crate::editor::Frame { width, height }.validate()?;
+        let orientation = decoder.orientation().map_err(|_| Error::AssetIntegrity)?;
+        let mut image = DynamicImage::from_decoder(decoder).map_err(|_| Error::AssetIntegrity)?;
+        image.apply_orientation(orientation);
+        Ok(image.into_rgba8())
+    }
+
+    pub(crate) fn raw_profile(&self, asset: &AssetRef) -> Result<RawProfile> {
+        if asset.format != AssetFormat::Raw {
+            return Err(Error::AssetUnavailable);
+        }
+        rendered_images::raw_profile(&self.read_image_bytes(asset, || Ok(()))?)
+    }
+
+    pub(crate) fn exr_catalog(&self, asset: &AssetRef) -> Result<ExrCatalog> {
+        if asset.format != AssetFormat::Exr {
+            return Err(Error::AssetUnavailable);
+        }
+        rendered_images::exr_catalog(BufReader::new(self.open_asset_blob(asset)?))
+    }
+
+    pub(crate) fn develop_raw(
+        &self,
+        asset: &AssetRef,
+        settings: crate::editor::RawDevelop,
+    ) -> Result<image::Rgba32FImage> {
+        if asset.format != AssetFormat::Raw {
+            return Err(Error::AssetUnavailable);
+        }
+        rendered_images::develop_raw(
+            &self.read_image_bytes(asset, || Ok(()))?,
+            settings.exposure,
+            settings.balance,
+        )
+    }
+
+    pub(crate) fn exr_pass(
+        &self,
+        asset: &AssetRef,
+        pass: &str,
+    ) -> Result<(image::Rgba32FImage, bool)> {
+        if asset.format != AssetFormat::Exr {
+            return Err(Error::AssetUnavailable);
+        }
+        rendered_images::exr_pass(&self.read_image_bytes(asset, || Ok(()))?, pass)
+    }
+
+    pub(crate) fn image_thumbnail(&self, asset: &AssetRef, edge: u32) -> Result<AssetPreview> {
+        if !(16..=IMAGE_PREVIEW_EDGE).contains(&edge) {
+            return Err(Error::Invalid("Invalid Gallery thumbnail size"));
+        }
+        let original = self.read_image_bytes(asset, || Ok(()))?;
+        encode_image_thumbnail(
+            decode_display_image(&original, asset.format, Some(edge))?,
+            edge,
+        )
+    }
+
+    pub(crate) fn visual_thumbnail(&self, asset: &AssetRef, edge: u32) -> Result<AssetPreview> {
+        if !asset.format.is_vector() {
+            return self.image_thumbnail(asset, edge);
+        }
+        if asset.bytes > vector::preview_limit(asset.format) {
+            self.copy_verified(asset, &mut io::sink())?;
+            return Ok(AssetPreview::Document);
+        }
+        let mut bytes = Vec::with_capacity(asset.bytes as usize);
+        self.copy_verified(asset, &mut bytes)?;
+        vector::preview(asset.format, bytes, edge)
+    }
+
+    pub(crate) fn export_display_image(&self, asset: &AssetRef, destination: &Path) -> Result<()> {
+        if !destination.is_absolute() {
+            return Err(Error::Invalid("Choose an absolute image destination"));
+        }
+        let original = self.read_image_bytes(asset, || Ok(()))?;
+        let image = decode_display_image(&original, asset.format, None)?;
+        drop(original);
+        let image = resize_for_display(image, 2560);
+        publish_export(destination, |output| {
+            image
+                .write_to(output, ImageFormat::Png)
+                .map_err(|_| Error::Invalid("Could not encode the display image"))
+        })
     }
 
     pub fn export(&self, asset: &AssetRef, destination: &Path) -> Result<()> {
@@ -244,7 +521,7 @@ impl AssetStore {
         })
     }
 
-    fn copy_verified(&self, asset: &AssetRef, output: &mut impl Write) -> Result<()> {
+    pub(crate) fn copy_verified(&self, asset: &AssetRef, output: &mut impl Write) -> Result<()> {
         self.copy_verified_with_checkpoint(asset, output, || Ok(()))
     }
 
@@ -257,13 +534,18 @@ impl AssetStore {
         crate::wav::duration(&prefix.0, asset.bytes)
     }
 
+    pub(crate) fn inspection(&self, asset: &AssetRef) -> Result<(String, File)> {
+        let file = self.open_asset_blob(asset)?;
+        Ok((self.locations.borrow().path(asset), file))
+    }
+
     fn open_asset_blob(&self, asset: &AssetRef) -> Result<File> {
-        let file = open_regular(
-            &self.blobs,
-            blob_name(asset.version_id, asset.format.suffix()),
-        )
-        .map_err(|_| Error::AssetIntegrity)?;
-        if file.metadata()?.len() != asset.bytes {
+        let path = self.locations.borrow().path(asset);
+        let file = self
+            .open_storage(&path)
+            .map_err(|_| Error::AssetIntegrity)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.len() != asset.bytes {
             return Err(Error::AssetIntegrity);
         }
         Ok(file)
@@ -277,12 +559,32 @@ impl AssetStore {
         &self,
         asset: &AssetRef,
         output: &mut impl Write,
-        mut checkpoint: impl FnMut() -> Result<()>,
+        checkpoint: impl FnMut() -> Result<()>,
     ) -> Result<()> {
         let mut file = self.open_asset_blob(asset)?;
+        Self::verify_blob(&mut file, asset, output, checkpoint)
+    }
+
+    pub(crate) fn open_verified_blob(
+        &self,
+        asset: &AssetRef,
+        checkpoint: impl FnMut() -> Result<()>,
+    ) -> Result<fs::File> {
+        let mut file = self.open_asset_blob(asset)?;
+        Self::verify_blob(&mut file, asset, &mut io::sink(), checkpoint)?;
+        file.rewind()?;
+        Ok(file.into_std())
+    }
+
+    fn verify_blob(
+        file: &mut File,
+        asset: &AssetRef,
+        output: &mut impl Write,
+        mut checkpoint: impl FnMut() -> Result<()>,
+    ) -> Result<()> {
         let mut remaining = asset.bytes;
         let (bytes, sha256) =
-            copy_and_hash_progress(&mut file, output, &mut remaining, |_| checkpoint()).map_err(
+            copy_and_hash_progress(file, output, &mut remaining, |_| checkpoint()).map_err(
                 |error| {
                     if matches!(error, Error::Invalid(_)) {
                         Error::AssetIntegrity
@@ -297,6 +599,21 @@ impl AssetStore {
         Ok(())
     }
 
+    fn read_image_bytes(
+        &self,
+        asset: &AssetRef,
+        checkpoint: impl FnMut() -> Result<()>,
+    ) -> Result<Vec<u8>> {
+        if asset.bytes > MAX_FILE_BYTES {
+            return Err(Error::Invalid(
+                "Image decoding supports files up to 128 MiB",
+            ));
+        }
+        let mut bytes = Vec::with_capacity(asset.bytes as usize);
+        self.copy_verified_with_checkpoint(asset, &mut bytes, checkpoint)?;
+        Ok(bytes)
+    }
+
     pub(crate) fn analysis_image(
         &self,
         asset: &AssetRef,
@@ -304,9 +621,13 @@ impl AssetStore {
     ) -> Result<(DynamicImage, crate::palette::ColorSource)> {
         use crate::palette::{ColorSource, PngColor};
 
-        let mut original = Vec::with_capacity(asset.bytes as usize);
-        self.copy_verified_with_checkpoint(asset, &mut original, &mut *checkpoint)?;
+        let original = self.read_image_bytes(asset, &mut *checkpoint)?;
         checkpoint()?;
+        if asset.format.uses_alternate_decoder() {
+            let image = decode_display_image(&original, asset.format, None)?;
+            checkpoint()?;
+            return Ok((image, ColorSource::Decoder));
+        }
         let png_color = (asset.format == AssetFormat::Png)
             .then(|| PngColor::read(&original))
             .transpose()?;
@@ -334,6 +655,75 @@ impl AssetStore {
         let image = DynamicImage::from_decoder(decoder).map_err(|_| Error::AssetIntegrity)?;
         checkpoint()?;
         Ok((image, color))
+    }
+
+    pub(crate) fn export_scope_pixels(&self, asset: &AssetRef, destination: &Path) -> Result<()> {
+        use crate::palette::{ColorSource, PngColor, sample};
+
+        if !crate::data_links::is_image(asset.format) {
+            return Err(Error::Invalid("Connect an image to the scope"));
+        }
+        let (mut image, color) = if matches!(asset.format, AssetFormat::Heic | AssetFormat::Psd) {
+            let original = self.read_image_bytes(asset, || Ok(()))?;
+            (
+                formats::decode(&original, asset.format, u32::MAX)?,
+                ColorSource::Decoder,
+            )
+        } else {
+            self.analysis_image(asset, &mut || Ok(()))?
+        };
+        if matches!(color, ColorSource::Decoder) {
+            image
+                .apply_color_space(image::metadata::Cicp::SRGB, Default::default())
+                .map_err(|_| Error::Invalid("Unable to normalize the source to sRGB"))?;
+        }
+        let width = image.width();
+        let height = image.height();
+        publish_export(destination, |output| {
+            write_scope_header(output, width, height)?;
+            if matches!(
+                color,
+                ColorSource::Decoder | ColorSource::Png(PngColor::Srgb)
+            ) && let DynamicImage::ImageRgba8(rgba) = &image
+            {
+                output.write_all(rgba.as_raw())?;
+                return Ok(());
+            }
+            let mut pixels = Vec::new();
+            let mut bytes = Vec::new();
+            let direct = matches!(
+                color,
+                ColorSource::Decoder | ColorSource::Png(PngColor::Srgb)
+            );
+            let rows = (1_048_576 / width).max(1);
+            for start in (0..height).step_by(rows as usize) {
+                pixels.clear();
+                bytes.clear();
+                for y in start..height.min(start + rows) {
+                    for x in 0..width {
+                        pixels.push(sample(&image, x, y));
+                    }
+                }
+                let to_byte = |value| ((u32::from(value) + 128) / 257) as u8;
+                if direct {
+                    bytes.extend(pixels.iter().flat_map(|&[r, g, b, a]| {
+                        [
+                            to_byte(r),
+                            to_byte(g),
+                            to_byte(b),
+                            to_byte(a).max(u8::from(a != 0)),
+                        ]
+                    }));
+                } else {
+                    let rgb = color.srgb_samples(&pixels)?;
+                    bytes.extend(rgb.into_iter().zip(&pixels).flat_map(|([r, g, b], pixel)| {
+                        [r, g, b, to_byte(pixel[3]).max(u8::from(pixel[3] != 0))]
+                    }));
+                }
+                output.write_all(&bytes)?;
+            }
+            Ok(())
+        })
     }
 
     pub fn read_text(&self, asset: &AssetRef) -> Result<String> {
@@ -407,6 +797,24 @@ impl AssetStore {
         })
     }
 
+    pub(crate) fn prepare_editor_render(
+        &self,
+        db: &Connection,
+        version: Uuid,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<AssetRef> {
+        let mut remaining = MAX_FILE_BYTES;
+        self.stage_version(
+            db,
+            AssetFormat::Png,
+            name.into(),
+            version,
+            version,
+            |output| copy_and_hash(&mut Cursor::new(bytes), output, &mut remaining),
+        )
+    }
+
     pub fn prepare(
         &self,
         db: &Connection,
@@ -417,7 +825,7 @@ impl AssetStore {
         self.prepare_with_progress(db, source, remaining, previous, |_, _| Ok(()))
     }
 
-    pub fn prepare_with_progress(
+    pub(crate) fn prepare_with_progress(
         &self,
         db: &Connection,
         source: &Path,
@@ -432,16 +840,42 @@ impl AssetStore {
                 "Choose a replacement with the original format",
             ));
         }
-        let asset_id = previous.map_or_else(Uuid::new_v4, |asset| asset.asset_id);
         self.stage_file(
             db,
             source,
             remaining,
+            MAX_SPACE_IMPORT_BYTES,
             FileIdentity {
                 format,
                 name,
-                asset_id,
+                asset_id: previous.map_or_else(Uuid::new_v4, |asset| asset.asset_id),
                 previous_digest: None,
+                import_batch: None,
+            },
+            &mut progress,
+        )
+    }
+
+    pub(crate) fn prepare_import(
+        &self,
+        db: &Connection,
+        source: &Path,
+        remaining: &mut u64,
+        file_limit: u64,
+        batch: ImportBatch<'_>,
+        mut progress: impl FnMut(u64, u64) -> Result<()>,
+    ) -> Result<AssetRef> {
+        self.stage_file(
+            db,
+            source,
+            remaining,
+            file_limit,
+            FileIdentity {
+                format: AssetFormat::from_path(source)?,
+                name: source_name(source)?,
+                asset_id: Uuid::new_v4(),
+                previous_digest: None,
+                import_batch: Some(batch),
             },
             &mut progress,
         )
@@ -466,11 +900,13 @@ impl AssetStore {
             db,
             source,
             &mut remaining,
+            MAX_FILE_BYTES,
             FileIdentity {
                 format: previous.format,
                 name: previous.name.clone(),
                 asset_id: previous.asset_id,
                 previous_digest: Some(&previous.sha256),
+                import_batch: None,
             },
             &mut |_, _| Ok(()),
         )
@@ -481,6 +917,7 @@ impl AssetStore {
         db: &Connection,
         source: &Path,
         remaining: &mut u64,
+        file_limit: u64,
         identity: FileIdentity<'_>,
         progress: &mut impl FnMut(u64, u64) -> Result<()>,
     ) -> Result<AssetRef> {
@@ -489,28 +926,99 @@ impl AssetStore {
         if initial.len() == 0 {
             return Err(Error::Invalid("The file is empty"));
         }
-        if initial.len() > MAX_FILE_BYTES || initial.len() > *remaining {
-            return Err(Error::Invalid("File or batch size limit exceeded"));
+        if initial.len() > file_limit {
+            return Err(Error::Invalid(if file_limit == MAX_SPACE_IMPORT_BYTES {
+                "The file exceeds the 1 GiB limit"
+            } else {
+                "The file exceeds the 128 MiB limit"
+            }));
+        }
+        if initial.len() > *remaining {
+            return Err(Error::Invalid("The batch size limit would be exceeded"));
         }
         let FileIdentity {
             format,
             name,
             asset_id,
             previous_digest,
+            import_batch,
         } = identity;
-        progress(0, initial.len())?;
-        self.stage(db, format, name, asset_id, |output| {
-            let (bytes, sha256) =
-                copy_and_hash_progress(&mut input, output, remaining, |copied| {
-                    progress(copied, initial.len())
-                })?;
-            let final_metadata = input.metadata()?;
-            if bytes != initial.len()
-                || final_metadata.len() != bytes
-                || initial.modified()? != final_metadata.modified()?
-            {
-                return Err(Error::Invalid("The source file changed during import"));
+        let file_bytes = initial.len();
+        progress(0, file_bytes)?;
+        let mut checked_bytes = 0;
+        if let Some(batch) = import_batch {
+            let candidates = import_candidates(db, batch.items, format, file_bytes)?;
+            let local = storage::project_relative(batch.project_path, source)?;
+            let working = if local.is_some() {
+                Vec::new()
+            } else {
+                self.root_candidates(file_bytes)?
+            };
+            if local.is_some() || !candidates.is_empty() || !working.is_empty() {
+                // Check for an existing blob before reserving disk space for a copy.
+                let mut budget = *remaining;
+                let (bytes, digest) = copy_and_hash_progress(
+                    &mut (&mut input).take(file_bytes),
+                    &mut io::sink(),
+                    &mut budget,
+                    |bytes| progress(bytes, file_bytes),
+                )?;
+                check_source_version(&input, &initial, bytes)?;
+                for candidate in candidates
+                    .into_iter()
+                    .filter(|asset| asset.sha256 == digest)
+                {
+                    match self.copy_verified_with_checkpoint(&candidate, &mut io::sink(), || {
+                        progress(bytes, file_bytes)
+                    }) {
+                        Ok(()) => {
+                            *remaining = budget;
+                            return Ok(candidate);
+                        }
+                        Err(Error::AssetIntegrity) => continue,
+                        Err(error) => return Err(error),
+                    }
+                }
+                let asset = AssetRef {
+                    asset_id,
+                    version_id: Uuid::new_v4(),
+                    name: name.clone(),
+                    format,
+                    bytes,
+                    sha256: digest,
+                };
+                let mut checkpoint = || progress(bytes, file_bytes);
+                let reference = if let Some(local) = local {
+                    if self
+                        .verified_path(&local, &asset, &mut checkpoint)?
+                        .is_none()
+                    {
+                        return Err(Error::Invalid("The project file changed during import"));
+                    }
+                    Some(local)
+                } else {
+                    self.find_working_copy(&working, &asset, &mut checkpoint)?
+                };
+                if let Some(path) = reference {
+                    input.rewind()?;
+                    validate_content(&mut input, format)?;
+                    check_source_version(&input, &initial, bytes)?;
+                    let asset = self.stage_reference(db, asset, path)?;
+                    *remaining = budget;
+                    return Ok(asset);
+                }
+                checked_bytes = bytes;
+                input.rewind()?;
             }
+        }
+        self.stage(db, format, name, asset_id, |output| {
+            let (bytes, sha256) = copy_and_hash_progress(
+                &mut (&mut input).take(file_bytes),
+                output,
+                remaining,
+                |copied| progress(copied.max(checked_bytes), file_bytes),
+            )?;
+            check_source_version(&input, &initial, bytes)?;
             if previous_digest == Some(sha256.as_str()) {
                 return Err(Error::Invalid(
                     "The edit copy is unchanged. Save changes in the editor first",
@@ -528,7 +1036,92 @@ impl AssetStore {
         asset_id: Uuid,
         write: impl FnOnce(&mut File) -> Result<(u64, String)>,
     ) -> Result<AssetRef> {
-        let version_id = Uuid::new_v4();
+        self.stage_version(db, format, name, asset_id, Uuid::new_v4(), write)
+    }
+
+    pub(crate) fn prepare_clipboard_version(
+        &self,
+        db: &Connection,
+        source: &Path,
+        asset: &AssetRef,
+    ) -> Result<AssetRef> {
+        asset.validate()?;
+        let mut input = open_source(source)?;
+        if input.metadata()?.len() != asset.bytes {
+            return Err(Error::AssetIntegrity);
+        }
+        self.stage_version(
+            db,
+            asset.format,
+            asset.name.clone(),
+            asset.asset_id,
+            asset.version_id,
+            |output| {
+                let mut remaining = asset.bytes;
+                let (bytes, sha256) = copy_and_hash(&mut input, output, &mut remaining)?;
+                if bytes != asset.bytes || sha256 != asset.sha256 {
+                    return Err(Error::AssetIntegrity);
+                }
+                Ok((bytes, sha256))
+            },
+        )
+    }
+
+    pub(crate) fn prepare_directory_media(
+        &self,
+        db: &Connection,
+        root: &Dir,
+        file: &crate::directory::DirectoryFile,
+        batch: &[ImportItem],
+    ) -> Result<AssetRef> {
+        let format = file.format.ok_or(Error::Invalid("Unknown media format"))?;
+        let name = file
+            .relative_path
+            .last()
+            .ok_or(Error::AssetUnavailable)?
+            .clone();
+        validate_label(&name)?;
+        let path = file.relative_path.join("/");
+        let sha256 =
+            crate::directory::read_file(root, file, MAX_FILE_BYTES, &mut io::sink(), || Ok(()))?;
+        for candidate in import_candidates(db, batch, format, file.bytes)? {
+            if candidate.sha256 == sha256
+                && self
+                    .verified_path(
+                        &self.locations.borrow().path(&candidate),
+                        &candidate,
+                        &mut || Ok(()),
+                    )?
+                    .is_some()
+            {
+                return Ok(candidate);
+            }
+        }
+        let asset = AssetRef {
+            asset_id: file.asset_id,
+            version_id: Uuid::new_v4(),
+            name,
+            format,
+            bytes: file.bytes,
+            sha256,
+        };
+        let mut source = self
+            .verified_path(&path, &asset, &mut || Ok(()))?
+            .ok_or(Error::AssetIntegrity)?;
+        source.rewind()?;
+        validate_content(&mut source, format)?;
+        self.stage_reference(db, asset, path)
+    }
+
+    fn stage_version(
+        &self,
+        db: &Connection,
+        format: AssetFormat,
+        name: String,
+        asset_id: Uuid,
+        version_id: Uuid,
+        write: impl FnOnce(&mut File) -> Result<(u64, String)>,
+    ) -> Result<AssetRef> {
         let version = version_id.to_string();
         let staged = stage_name(version_id);
         let blob = blob_name(version_id, format.suffix());
@@ -551,21 +1144,28 @@ impl AssetStore {
             validate_content(&mut output, format)?;
             output.sync_all()?;
             drop(output);
-            db.execute(
-                "UPDATE asset_intents SET bytes=?1, sha256=?2 WHERE version_id=?3",
-                params![bytes as i64, sha256, version],
-            )?;
-            self.staging.hard_link(&staged, &self.blobs, &blob)?;
-            published = true;
-            self.staging.remove_file(&staged)?;
-            Ok(AssetRef {
+            let asset = AssetRef {
                 asset_id,
                 version_id,
                 name,
                 format,
                 bytes,
                 sha256,
-            })
+            };
+            let reference = self.duplicate_storage(db, &asset)?;
+            db.execute(
+                "UPDATE asset_intents SET bytes=?1, sha256=?2, relative_path=?3 WHERE version_id=?4",
+                params![bytes as i64, asset.sha256, reference, version],
+            )?;
+            if reference.is_none() {
+                self.staging.hard_link(&staged, &self.blobs, &blob)?;
+                published = true;
+            }
+            self.staging.remove_file(&staged)?;
+            if let Some(path) = reference {
+                self.locations.borrow_mut().0.insert(version_id, path);
+            }
+            Ok(asset)
         })();
 
         if result.is_err() {
@@ -599,19 +1199,8 @@ impl AssetStore {
             let id_value =
                 Uuid::parse_str(&id).map_err(|_| Error::Corrupt("Invalid import intent ID"))?;
             if id_value.is_nil()
-                || !matches!(
-                    suffix.as_str(),
-                    "png"
-                        | "jpeg"
-                        | "webp"
-                        | "txt"
-                        | "md"
-                        | "pdf"
-                        | "docx"
-                        | "wav"
-                        | "webm"
-                        | "mp4"
-                )
+                || !AssetFormat::from_path(Path::new(&format!("file.{suffix}")))
+                    .is_ok_and(|format| format.suffix() == suffix)
             {
                 return Err(Error::Corrupt("Invalid import intent"));
             }
@@ -641,7 +1230,9 @@ impl AssetStore {
                             "An unfinished import does not match its recorded metadata",
                         ));
                     }
-                    let mut budget = MAX_FILE_BYTES;
+                    let mut budget = expected_size
+                        .filter(|size| *size <= MAX_SPACE_IMPORT_BYTES)
+                        .ok_or(Error::Corrupt("Invalid unfinished import size"))?;
                     let (bytes, digest) = copy_and_hash(&mut file, &mut io::sink(), &mut budget)?;
                     if Some(bytes) != expected_size || Some(digest) != sha256 {
                         return Err(Error::Corrupt("An unfinished import failed its checksum"));
@@ -656,6 +1247,43 @@ impl AssetStore {
     }
 }
 
+fn import_candidates(
+    db: &Connection,
+    batch: &[ImportItem],
+    format: AssetFormat,
+    bytes: u64,
+) -> Result<Vec<AssetRef>> {
+    let mut query = db.prepare(
+        "SELECT metadata FROM asset_versions WHERE json_extract(metadata, '$.bytes')=?1 ORDER BY rowid",
+    )?;
+    let mut candidates = Vec::new();
+    for row in query.query_map([bytes as i64], |row| row.get::<_, String>(0))? {
+        let asset: AssetRef = serde_json::from_str(&row?)?;
+        if asset.format == format {
+            candidates.push(asset);
+        }
+    }
+    candidates.extend(
+        batch
+            .iter()
+            .filter_map(|item| item.asset.as_ref())
+            .filter(|asset| asset.format == format && asset.bytes == bytes)
+            .cloned(),
+    );
+    Ok(candidates)
+}
+
+fn check_source_version(file: &File, initial: &Metadata, bytes: u64) -> Result<()> {
+    let current = file.metadata()?;
+    if bytes != initial.len()
+        || current.len() != bytes
+        || initial.modified()? != current.modified()?
+    {
+        return Err(Error::Invalid("The source file changed during import"));
+    }
+    Ok(())
+}
+
 struct AssetPrefix(Vec<u8>);
 
 impl Write for AssetPrefix {
@@ -668,6 +1296,12 @@ impl Write for AssetPrefix {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+pub(crate) fn write_scope_header(output: &mut impl Write, width: u32, height: u32) -> Result<()> {
+    output.write_all(&width.to_le_bytes())?;
+    output.write_all(&height.to_le_bytes())?;
+    Ok(())
 }
 
 pub(crate) fn publish_export(
@@ -795,7 +1429,7 @@ pub(crate) fn copy_and_hash_progress(
         total += count as u64;
         let exhausted = count as u64 > *remaining;
         *remaining = remaining.saturating_sub(count as u64);
-        if total > MAX_FILE_BYTES || exhausted {
+        if exhausted {
             return Err(Error::Invalid("File or batch size limit exceeded"));
         }
         sha.update(&buffer[..count]);
@@ -807,14 +1441,38 @@ pub(crate) fn copy_and_hash_progress(
 
 fn validate_content(file: &mut File, format: AssetFormat) -> Result<()> {
     match format {
-        AssetFormat::Png | AssetFormat::Jpeg | AssetFormat::Webp => {
+        AssetFormat::Png
+        | AssetFormat::Jpeg
+        | AssetFormat::Webp
+        | AssetFormat::Gif
+        | AssetFormat::Tiff => {
             decode_image(BufReader::new(file), format)?;
             Ok(())
         }
+        AssetFormat::Exr | AssetFormat::Raw => {
+            if file.metadata()?.len() > MAX_FILE_BYTES {
+                return Err(Error::Invalid(
+                    "RAW and OpenEXR decoding supports files up to 128 MiB",
+                ));
+            }
+            let mut original = Vec::new();
+            file.read_to_end(&mut original)?;
+            decode_display_image(&original, format, None).map(|_| ())
+        }
         AssetFormat::Txt | AssetFormat::Md => validate_text(file),
         AssetFormat::Pdf => validate_pdf(file),
+        AssetFormat::Ai => validate_pdf(file).map_err(|error| match error {
+            Error::Invalid(_) => {
+                Error::Invalid("Save the Illustrator file with Create PDF Compatible File enabled")
+            }
+            other => other,
+        }),
+        AssetFormat::Svg | AssetFormat::Svgz | AssetFormat::Eps => vector::validate(file, format),
         AssetFormat::Docx => validate_docx(file),
-        AssetFormat::Webm | AssetFormat::Mp4 => {
+        AssetFormat::Csv | AssetFormat::Tsv | AssetFormat::Xlsx => {
+            crate::dataset::table_file(file, format, "Table").map(|_| ())
+        }
+        AssetFormat::Webm | AssetFormat::Mp4 | AssetFormat::Mov | AssetFormat::Mkv => {
             let bytes = file.metadata()?.len();
             crate::video::validate(file, bytes, format)
         }
@@ -825,19 +1483,32 @@ fn validate_content(file: &mut File, format: AssetFormat) -> Result<()> {
                 .read_to_end(&mut prefix)?;
             crate::wav::duration(&prefix, bytes).map(|_| ())
         }
+        _ => formats::validate(file, format),
     }
 }
 
 pub(crate) fn preview_image(original: Vec<u8>, format: AssetFormat) -> Result<AssetPreview> {
-    encode_image_preview(decode_image(Cursor::new(original), format)?)
+    encode_image_preview(decode_display_image(
+        &original,
+        format,
+        Some(IMAGE_PREVIEW_EDGE),
+    )?)
 }
 
 pub(crate) fn encode_image_preview(image: DynamicImage) -> Result<AssetPreview> {
-    let thumbnail = if image.width().max(image.height()) > IMAGE_PREVIEW_EDGE {
-        image.thumbnail(IMAGE_PREVIEW_EDGE, IMAGE_PREVIEW_EDGE)
+    encode_image_thumbnail(image, IMAGE_PREVIEW_EDGE)
+}
+
+fn resize_for_display(image: DynamicImage, edge: u32) -> DynamicImage {
+    if image.width().max(image.height()) > edge {
+        image.thumbnail(edge, edge)
     } else {
         image
-    };
+    }
+}
+
+fn encode_image_thumbnail(image: DynamicImage, edge: u32) -> Result<AssetPreview> {
+    let thumbnail = resize_for_display(image, edge);
     let mut png = Cursor::new(Vec::new());
     thumbnail
         .write_to(&mut png, ImageFormat::Png)
@@ -845,6 +1516,43 @@ pub(crate) fn encode_image_preview(image: DynamicImage) -> Result<AssetPreview> 
     Ok(AssetPreview::Image {
         png: png.into_inner(),
     })
+}
+
+fn decode_display_image(
+    bytes: &[u8],
+    format: AssetFormat,
+    thumbnail_edge: Option<u32>,
+) -> Result<DynamicImage> {
+    match format {
+        AssetFormat::Exr => rendered_images::decode_exr(bytes),
+        AssetFormat::Raw => rendered_images::decode_raw(bytes, thumbnail_edge),
+        AssetFormat::Heic | AssetFormat::Psd => {
+            formats::decode(bytes, format, thumbnail_edge.unwrap_or(2560))
+        }
+        AssetFormat::Tiff => Ok(DynamicImage::ImageRgba8(
+            decode_image(Cursor::new(bytes), format)?.into_rgba8(),
+        )),
+        _ => decode_image(Cursor::new(bytes), format),
+    }
+}
+
+pub(crate) fn rendered_image_metadata(
+    bytes: &[u8],
+    format: AssetFormat,
+    max_exif_bytes: usize,
+) -> Result<(u32, u32, Option<Vec<u8>>)> {
+    match format {
+        AssetFormat::Raw => rendered_images::raw_metadata(bytes, max_exif_bytes),
+        AssetFormat::Exr => {
+            let [width, height] = rendered_images::exr_dimensions(bytes)?;
+            Ok((width, height, None))
+        }
+        AssetFormat::Psd => {
+            let (width, height) = formats::psd_dimensions(bytes)?;
+            Ok((width, height, None))
+        }
+        _ => Err(Error::Invalid("Image header is unavailable")),
+    }
 }
 
 pub(crate) fn decode_image(
@@ -860,13 +1568,30 @@ pub(crate) fn image_reader<R: BufRead + Seek>(
     mut input: R,
     format: AssetFormat,
 ) -> Result<ImageReader<R>> {
+    let (expected, width, height) = image_header(&mut input, format)?;
+    input.rewind()?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(width);
+    limits.max_image_height = Some(height);
+    limits.max_alloc = Some(MAX_IMAGE_ALLOC);
+    let mut reader = ImageReader::with_format(input, expected);
+    reader.limits(limits);
+    Ok(reader)
+}
+
+fn image_header(
+    input: impl BufRead + Seek,
+    format: AssetFormat,
+) -> Result<(ImageFormat, u32, u32)> {
     let expected = match format {
         AssetFormat::Png => ImageFormat::Png,
         AssetFormat::Jpeg => ImageFormat::Jpeg,
         AssetFormat::Webp => ImageFormat::WebP,
+        AssetFormat::Gif => ImageFormat::Gif,
+        AssetFormat::Tiff => ImageFormat::Tiff,
         _ => return Err(Error::Invalid("Unsupported image format")),
     };
-    let reader = ImageReader::new(&mut input).with_guessed_format()?;
+    let reader = ImageReader::new(input).with_guessed_format()?;
     if reader.format() != Some(expected) {
         return Err(Error::Invalid("Image data does not match the extension"));
     }
@@ -876,14 +1601,7 @@ pub(crate) fn image_reader<R: BufRead + Seek>(
     if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_PIXELS {
         return Err(Error::Invalid("Image exceeds the 40 megapixel limit"));
     }
-    input.rewind()?;
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(width);
-    limits.max_image_height = Some(height);
-    limits.max_alloc = Some(MAX_IMAGE_ALLOC);
-    let mut reader = ImageReader::with_format(input, expected);
-    reader.limits(limits);
-    Ok(reader)
+    Ok((expected, width, height))
 }
 
 fn validate_text(file: &mut File) -> Result<()> {

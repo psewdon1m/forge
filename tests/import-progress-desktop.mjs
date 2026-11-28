@@ -1,3 +1,4 @@
+import { chromeCommand, operationNotice } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { link, mkdir, mkdtemp, open, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -10,8 +11,7 @@ const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const parent = path.join(root, '.local', 'qualification');
 await mkdir(parent, { recursive: true });
 const run = await mkdtemp(path.join(parent, 'import-progress-'));
-const project = path.join(run, 'Project');
-await mkdir(project);
+const project = path.join(run, 'Import progress fixture');
 const kept = path.join(run, 'kept.txt');
 const small = path.join(run, 'small.txt');
 const large = path.join(run, 'large-1.txt');
@@ -35,17 +35,16 @@ try {
     globalThis.nextImport = [fixture.kept];
     dialog.showOpenDialog = async (_window, options) => ({
       canceled: false,
-      filePaths: options.properties.includes('openDirectory') ? [fixture.project] : globalThis.nextImport,
+      filePaths: options.properties.includes('openDirectory') ? [fixture.parent] : globalThis.nextImport,
     });
-  }, { project, kept });
+  }, { parent: run, kept });
   const page = await app.firstWindow();
-  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Import progress fixture');
   await page.getByRole('button', { name: 'Create project' }).click();
   const importButton = page.getByRole('button', { name: 'Import files', exact: true });
   await importButton.click();
-  await expect(page.getByText('Imported 1 of 1 files')).toBeVisible();
-  await page.getByRole('button', { name: 'Dismiss import results' }).click();
+  await expect(operationNotice(page, 'Import', 'success')).toBeVisible();
   const baseline = (await page.evaluate(() => window.forge.project.view())).value;
   assert.equal(baseline.revision, 1);
   const original = baseline.space.nodes[0].content.asset;
@@ -82,7 +81,7 @@ try {
   const observed = await (await page.waitForFunction(() => globalThis.canceledAfterCopy, undefined, { polling: 10 })).jsonValue();
   assert.equal(observed.projectListed, true, JSON.stringify(observed));
   assert.equal(observed.copyingWhenDashboardReplied, true, JSON.stringify(observed));
-  await expect(page.getByText('Import canceled', { exact: true })).toBeVisible();
+  await expect(operationNotice(page, 'Cancel import', 'success')).toBeVisible();
   await expect(progress).toHaveCount(0);
   assert.deepEqual((await page.evaluate(() => window.forge.project.view())).value.space, baseline.space);
   assert.equal((await page.evaluate(() => window.forge.project.view())).value.revision, 1);
@@ -99,7 +98,7 @@ try {
   }
   await app.evaluate((_electron, file) => { globalThis.nextImport = [file]; }, small);
   await importButton.click();
-  await expect(page.getByText('Imported 1 of 1 files')).toBeVisible();
+  await expect(operationNotice(page, 'Import', 'success')).toBeVisible();
   assert.equal((await page.evaluate(() => window.forge.project.view())).value.revision, 2);
   await writeFile(path.join(run, 'observations.json'), JSON.stringify({
     platform: process.platform, observed, inputBatchBytes: observed.total * (copies.length + 1) + Buffer.byteLength('Retry this file'),

@@ -5,6 +5,6 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Type check failed.' }
     node node_modules/vite/bin/vite.js build
     if ($LASTEXITCODE -ne 0) { throw 'Desktop UI build failed.' }
-    node node_modules/electron/cli.js .
+    node scripts/start-desktop.mjs
     if ($LASTEXITCODE -ne 0) { throw 'Forge could not start.' }
 } finally { Pop-Location }

@@ -1,3 +1,4 @@
+import { chromeCommand, operationNotice, expectNoticeDetail } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -16,8 +17,7 @@ const run = await mkdtemp(path.join(parent, 'settings-backup-ui-'));
 const archive = path.join(run, 'preferences-off.zip');
 const alternate = path.join(run, 'preferences-on.zip');
 const corrupt = path.join(run, 'truncated.zip');
-const project = path.join(run, 'Target workspace');
-await mkdir(project);
+const project = path.join(run, 'Active project during settings restore');
 
 async function launch(profile) {
   const app = await _electron.launch({
@@ -32,7 +32,7 @@ async function launch(profile) {
       return { canceled: false, filePath: globalThis.archivePick };
     };
     dialog.showOpenDialog = async (_window, options) => {
-      const file = options.properties.includes('openFile') ? globalThis.archivePick : paths.project;
+      const file = options.properties.includes('openFile') ? globalThis.archivePick : paths.parent;
       return { canceled: false, filePaths: [file] };
     };
     dialog.showMessageBox = async (_window, options) => {
@@ -41,7 +41,7 @@ async function launch(profile) {
       }
       return { response: globalThis.restoreResponse };
     };
-  }, { archive, project });
+  }, { archive, parent: run });
   return app;
 }
 
@@ -50,11 +50,13 @@ function value(reply) {
   return reply.value;
 }
 
-const enter = (page, name) => page.getByRole('button', { name, exact: true }).click();
+const enter = (page, name) => name === 'Projects' || name === 'Settings'
+  ? chromeCommand(page, 'File', name)
+  : page.getByRole('button', { name: name === 'Space' ? 'Back to Space' : name, exact: true }).click();
 const snapButton = page => page.getByRole('button', { name: 'Snap to grid', exact: true });
 const readSettings = async page => value(await page.evaluate(() => window.forge.project.readSettings()));
 const select = (app, file) => app.evaluate((_, file) => { globalThis.archivePick = file; }, file);
-const inspectButton = page => page.getByRole('button', { name: 'Inspect settings archive' });
+const inspectButton = page => page.getByRole('button', { name: 'Inspect settings archive', exact: true });
 const restoreButton = page => page.getByRole('button', { name: 'Restore settings', exact: true });
 
 let app = await launch('Source profile');
@@ -66,7 +68,7 @@ try {
   await expect(snapButton(page)).toHaveAttribute('aria-pressed', 'false');
   await enter(page, 'Settings');
   await enter(page, 'Export settings');
-  await expect(page.getByRole('status').filter({ hasText: 'Settings archive saved as preferences-off.zip.' })).toBeVisible();
+  await expectNoticeDetail(page, 'Export settings', 'success', 'preferences-off.zip.');
 
   await enter(page, 'Space');
   await snapButton(page).click();
@@ -74,7 +76,7 @@ try {
   await select(app, alternate);
   await enter(page, 'Settings');
   await enter(page, 'Export settings');
-  await expect(page.getByRole('status').filter({ hasText: 'Settings archive saved as preferences-on.zip.' })).toBeVisible();
+  await expectNoticeDetail(page, 'Export settings', 'success', 'preferences-on.zip.');
   await enter(page, 'Space');
   await snapButton(page).click();
   await expect(snapButton(page)).toHaveAttribute('aria-pressed', 'false');
@@ -117,7 +119,7 @@ try {
   await enter(page, 'Settings');
   await select(app, corrupt);
   await inspectButton(page).click();
-  await expect(page.getByRole('alert')).toContainText('ZIP');
+  await expectNoticeDetail(page, 'Inspect settings archive', 'failed', 'ZIP');
   await expect(restoreButton(page)).toHaveCount(0);
   assert.deepEqual(await readSettings(page), initial);
 
@@ -131,7 +133,7 @@ try {
   await app.evaluate(() => { globalThis.restoreResponse = 1; });
   await copyFile(alternate, archive);
   await restoreButton(page).click();
-  await expect(page.getByRole('alert')).toContainText('differs from the inspected file');
+  await expectNoticeDetail(page, 'Restore settings', 'failed', 'differs from the inspected file');
   assert.deepEqual(await readSettings(page), initial);
   await writeFile(archive, saved);
 
@@ -141,13 +143,13 @@ try {
     baseRevision, snapToGrid: true,
   }), initial.revision));
   await restoreButton(page).click();
-  await expect(page.getByRole('alert')).toContainText('settings changed');
+  await expectNoticeDetail(page, 'Restore settings', 'failed', 'settings changed');
   assert.deepEqual(await readSettings(page), advanced);
 
   await inspectButton(page).click();
   await expect(restoreButton(page)).toBeEnabled();
   await restoreButton(page).click();
-  await expect(page.getByRole('status').filter({ hasText: 'Application settings restored.' })).toBeVisible();
+  await expect(operationNotice(page, 'Restore settings', 'success')).toBeVisible();
   const applied = await readSettings(page);
   assert.equal(applied.preferences.snapToGrid, false);
   assert.equal(applied.revision, advanced.revision + 1);

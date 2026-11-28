@@ -1,3 +1,4 @@
+import { chromeCommand, operationNotice, expectNoticeDetail } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises';
@@ -11,9 +12,8 @@ const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const parent = path.join(root, '.local', 'qualification');
 await mkdir(parent, { recursive: true });
 const run = await mkdtemp(path.join(parent, 'document-edit-'));
-const directory = path.join(run, 'Project');
+const directory = path.join(run, 'Document edit fixture');
 const profile = path.join(run, 'Profile');
-await mkdir(directory);
 const pdf = path.join(run, 'Example.pdf');
 const docx = path.join(run, 'Example.docx');
 const alternative = path.join(run, 'Replacement.docx');
@@ -45,14 +45,14 @@ async function launch() {
     };
     dialog.showOpenDialog = async (_owner, options) => ({
       canceled: false,
-      filePaths: options.properties.includes('openDirectory') ? [data.directory]
+      filePaths: options.properties.includes('openDirectory') ? [data.parent]
         : options.properties.includes('multiSelections') ? data.inputs : [data.alternative],
     });
     shell.openPath = async location => {
       state.folders.push(location);
       return '';
     };
-  }, { directory, inputs: [pdf, docx], alternative });
+  }, { parent: run, inputs: [pdf, docx], alternative });
   return app;
 }
 
@@ -79,16 +79,15 @@ const originalPath = asset => path.join(directory, 'assets', 'asset-' + asset.ve
 let app = await launch();
 try {
   let page = await app.firstWindow();
-  await page.getByRole('button', { name: 'Documentation', exact: true }).click();
+  await chromeCommand(page, 'File', 'Documentation');
   await expect(page.getByRole('heading', { name: 'Edit PDF and DOCX copies' })).toBeVisible();
   await expect(page.getByText(/Save in the original format, then use Import changes/)).toBeVisible();
   await expect(page.getByText(/If Windows cannot open an editor, download the file, edit it separately and use Replace file/)).toContainText('Open copy folder');
-  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Document edit fixture');
   await page.getByRole('button', { name: 'Create project' }).click();
   await page.getByRole('button', { name: 'Import files', exact: true }).click();
-  await expect(page.getByText('Imported 2 of 2 files')).toBeVisible();
-  await page.getByRole('button', { name: 'Dismiss import results' }).click();
+  await expect(operationNotice(page, 'Import', 'success')).toBeVisible();
   const baseline = await projectView(page);
   assert.equal(baseline.revision, 1);
   const pdfNode = baseline.space.nodes.find(node => node.content.asset.format === 'pdf');
@@ -99,7 +98,7 @@ try {
   const startEdit = () => editActions(page).getByRole('button', { name: 'Edit copy', exact: true });
   const importEdit = () => editActions(page).getByRole('button', { name: 'Import changes', exact: true });
   const removeCopy = () => editActions(page).getByRole('button', { name: 'Discard copy', exact: true });
-  const back = () => page.getByRole('button', { name: 'Back to Space', exact: true });
+  const back = () => page.getByRole('button', { name: 'Back', exact: true });
 
   await startEdit().click();
   await expect(editActions(page).getByText('Editor selection canceled')).toBeVisible();
@@ -155,27 +154,27 @@ try {
 
   await enable(app, 0);
   await importEdit().click();
-  await expect(page.getByText('Edit import canceled')).toBeVisible();
+  await expect(operationNotice(page, 'Import edit', 'success')).toHaveCount(0);
   await enable(app, 1);
   await importEdit().click();
-  await expect(page.getByText(/Edit import failed · The edit copy is unchanged/)).toBeVisible();
+  await expectNoticeDetail(page, 'Import edit', 'failed', 'The edit copy is unchanged');
   await writeFile(pdfCopy, 'Invalid file contents');
   await importEdit().click();
-  await expect(page.getByText(/Edit import failed · Invalid PDF header/)).toBeVisible();
+  await expectNoticeDetail(page, 'Import edit', 'failed', 'Invalid PDF header');
   assert.equal((await projectView(page)).revision, 1);
   await writeFile(pdfCopy, pdfEdited);
 
   await app.close();
   app = await launch();
   page = await app.firstWindow();
-  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByRole('region', { name: 'Recent projects' }).getByRole('button', { name: 'Document edit fixture' }).click();
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
   await openCard(page, pdfNode.id);
   await expect(importEdit()).toBeVisible();
   await enable(app, 1);
   await importEdit().click();
-  await expect(page.getByText('Edited file saved as a new version')).toBeVisible();
+  await expect(operationNotice(page, 'Import edit', 'success')).toBeVisible();
   await expect(editActions(page).getByText(/The card has a newer version/)).toBeVisible();
   const editedPdf = (await projectView(page)).space.nodes.find(node => node.id === pdfNode.id).content.asset;
   assert.equal(editedPdf.name, pdfAsset.name);
@@ -201,7 +200,7 @@ try {
   assert.deepEqual(await readFile(docxCopy), docxOriginal);
   await writeFile(docxCopy, docxEdited);
   await page.getByRole('button', { name: 'Replace file', exact: true }).click();
-  await expect(page.getByText('File replaced', { exact: true })).toBeVisible();
+  await expect(operationNotice(page, 'Replace file', 'success')).toBeVisible();
   await expect(editActions(page).getByText(/The card has a newer version/)).toBeVisible();
   await expect(importEdit()).toHaveCount(0);
   const replaced = await projectView(page);
@@ -220,7 +219,7 @@ try {
   await expect(page.locator('.react-flow__node[data-id="' + docxNode.id + '"]').getByText(docxAsset.name)).toBeVisible();
   await openCard(page, docxNode.id);
   await importEdit().click();
-  await expect(page.getByText('Edited file saved as a new version')).toBeVisible();
+  await expect(operationNotice(page, 'Import edit', 'success')).toBeVisible();
   const finished = await projectView(page);
   const editedDocx = finished.space.nodes.find(node => node.id === docxNode.id).content.asset;
   assert.equal(finished.revision, 5);

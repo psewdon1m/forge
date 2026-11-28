@@ -13,6 +13,9 @@ use crate::{
     research::MAX_PDF_BYTES,
 };
 
+mod media;
+pub use media::ComparisonMediaSelection;
+
 const ALGORITHM_V1: &str = "forge.comparison.lines-and-images.v1";
 const ALGORITHM: &str = "forge.comparison.documents-and-pixels.v2";
 const PIXEL_LIMIT: u64 = 4_000_000;
@@ -161,14 +164,24 @@ impl<'a> Input<'a> {
         let (node, link) = linked_source(space, target, id)?;
         let (kind, revision) = match (&node.content, link.data_type) {
             (Content::Asset { asset }, DataType::TextContent) => (
-                InputKind::Files(LinkedCollection::Managed(ManagedCollection::File(asset))),
+                InputKind::Files(LinkedCollection::Managed(ManagedCollection::File(
+                    Cow::Borrowed(asset),
+                ))),
                 asset.version_id.to_string(),
             ),
-            (content, DataType::TextContent) => {
-                let text = crate::data_links::inline_text(content)?.ok_or(Error::Link(
+            (_, DataType::TextContent) => {
+                let text = sources::linked_text(
+                    &project.connection,
+                    &project.root,
+                    space,
+                    node,
+                    &link.source.port_id,
+                )?
+                .ok_or(Error::Link(
                     "SOURCE_NOT_FOUND",
                     "The linked text is unavailable",
-                ))?;
+                ))?
+                .text;
                 let revision = digest(text.as_bytes());
                 (
                     InputKind::Note {
@@ -179,7 +192,7 @@ impl<'a> Input<'a> {
                 )
             }
             _ => {
-                let files = LinkedCollection::from_link(project, node, link)?;
+                let files = LinkedCollection::from_link(project, space, node, link)?;
                 let revision = files.revision();
                 (InputKind::Files(files), revision)
             }
@@ -236,7 +249,7 @@ impl Project {
         offset: usize,
         limit: usize,
     ) -> Result<ComparisonChoices> {
-        let (space, _, _) = self.read_head()?;
+        let (space, _, _) = self.read_data_head()?;
         AnalysisKind::Comparison.check_target(&space, target)?;
         let input = Input::resolve(self, &space, target, link)?;
         check_source_revision(&input.source.revision, expected)?;
@@ -299,7 +312,7 @@ impl Project {
             return Ok(summary);
         }
         observe(AnalysisPhase::Working)?;
-        let (space, revision, _) = self.read_head()?;
+        let (space, revision, _) = self.read_data_head()?;
         if revision != request.base_revision {
             return Err(Error::StaleRevision { current: revision });
         }
@@ -315,7 +328,10 @@ impl Project {
         let mut right_choice = right.choice(&self.connection, request.right.version_id)?;
         let same_item = match (&left_choice.asset, &right_choice.asset) {
             (Some(left), Some(right)) => left.same_version(right),
-            (None, None) => left.source.node_id == right.source.node_id,
+            (None, None) => {
+                left.source.node_id == right.source.node_id
+                    && left.source.port_id == right.source.port_id
+            }
             _ => false,
         };
         if same_item {
@@ -412,7 +428,7 @@ impl Project {
     }
 
     pub fn comparison_status(&self, target: Uuid) -> Result<AnalysisStatus<ComparisonSummary>> {
-        let (space, _, _) = self.read_head()?;
+        let (space, _, _) = self.read_data_head()?;
         let kind = AnalysisKind::Comparison;
         kind.check_target(&space, target)?;
         let latest =
@@ -458,7 +474,7 @@ impl Project {
                 saved.choice.asset.as_ref().map(SourceFile::version_id),
             )?;
             if let Some(SourceFile::Managed(asset)) = choice.asset {
-                AssetStore::open(&self.root, false)
+                AssetStore::open(&self.root, &self.connection, false)
                     .map_err(|_| Error::AssetIntegrity)?
                     .check_blob(&asset)?;
             }
@@ -471,7 +487,7 @@ impl Project {
         target: Uuid,
         before: Option<i64>,
     ) -> Result<Vec<AnalysisHistoryItem<ComparisonSummary>>> {
-        let (space, _, _) = self.read_head()?;
+        let (space, _, _) = self.read_data_head()?;
         let kind = AnalysisKind::Comparison;
         kind.check_target(&space, target)?;
         AnalysisRecords::new(&self.connection, kind, target).history(before)
@@ -485,7 +501,7 @@ impl Project {
         limit: usize,
     ) -> Result<ComparisonPage> {
         let kind = AnalysisKind::Comparison;
-        let (space, _, _) = self.read_head()?;
+        let (space, _, _) = self.read_data_head()?;
         kind.check_target(&space, target)?;
         let saved: ComparisonResult =
             AnalysisRecords::new(&self.connection, kind, target).result(result)?;
@@ -509,7 +525,7 @@ impl Project {
         side: ComparisonSide,
     ) -> Result<AssetPreview> {
         let kind = AnalysisKind::Comparison;
-        let (space, _, _) = self.read_head()?;
+        let (space, _, _) = self.read_data_head()?;
         kind.check_target(&space, target)?;
         let saved: ComparisonResult =
             AnalysisRecords::new(&self.connection, kind, target).result(result)?;
@@ -553,7 +569,7 @@ impl Project {
         };
         let asset = self.comparison_image_source(&space, target, &saved.pair[index])?;
         match asset {
-            SourceFile::Managed(asset) => AssetStore::open(&self.root, false)
+            SourceFile::Managed(asset) => AssetStore::open(&self.root, &self.connection, false)
                 .map_err(|_| Error::AssetIntegrity)?
                 .preview(asset),
             SourceFile::Directory(_) => {

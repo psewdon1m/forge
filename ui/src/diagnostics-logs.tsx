@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowDownToLine } from 'lucide-react';
+import type { Notify } from './notifications';
 import type { LogsCursor, LogsHealth, LogsPage } from './project-api';
 
 const time = new Intl.DateTimeFormat(undefined, {
@@ -7,7 +8,7 @@ const time = new Intl.DateTimeFormat(undefined, {
   hour: '2-digit', minute: '2-digit', second: '2-digit',
 });
 
-export function DiagnosticsLogs({ health, busy }: { health: LogsHealth; busy: boolean }) {
+export function DiagnosticsLogs({ health, busy, notify }: { health: LogsHealth; busy: boolean; notify: Notify }) {
   const api = window.forge?.project;
   const scroll = useRef<HTMLDivElement>(null);
   const shown = useRef<LogsPage | undefined>(undefined);
@@ -18,7 +19,6 @@ export function DiagnosticsLogs({ health, busy }: { health: LogsHealth; busy: bo
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(Boolean(api));
   const [exporting, setExporting] = useState(false);
-  const [receipt, setReceipt] = useState<{ text: string; error?: true }>();
 
   useEffect(() => {
     if (!api) return;
@@ -85,18 +85,18 @@ export function DiagnosticsLogs({ health, busy }: { health: LogsHealth; busy: bo
   async function archive() {
     if (!api || exporting) return;
     setExporting(true);
-    setReceipt(undefined);
+    notify('Export logs', 'running');
     try {
       const reply = await api.exportLogs();
       if (!reply.ok) {
         const reference = reply.error.correlationId ? ' Reference ' + reply.error.correlationId + '.' : '';
-        setReceipt({ text: reply.error.message + reference, error: true });
+        notify('Export logs', 'failed', reply.error.message + reference);
       } else if (reply.value) {
-        setReceipt({ text: 'Diagnostics archive saved.' });
+        notify('Export logs', 'success', 'Diagnostics archive saved.');
         if (!before && !scroll.current?.scrollTop) refresh(value => value + 1);
-      }
+      } else notify('Export logs', 'canceled');
     } catch {
-      setReceipt({ text: 'Could not confirm the diagnostics export.', error: true });
+      notify('Export logs', 'failed', 'Could not confirm the diagnostics export.');
     } finally {
       setExporting(false);
     }
@@ -113,7 +113,6 @@ export function DiagnosticsLogs({ health, busy }: { health: LogsHealth; busy: bo
     </div>
     {(health.recordingIssue || page?.recordingIssue) && <p role="alert">Some diagnostics could not be recorded during this session.</p>}
     {health.spaceLow && <p role="alert">The diagnostics drive has less than 64 MiB free.</p>}
-    {receipt && <p role={receipt.error ? 'alert' : 'status'}>{receipt.text}</p>}
     {!api && <p>Diagnostics are available in the desktop app.</p>}
     {loading && <p role="status">Loading diagnostics…</p>}
     {error && <p role="alert">{error} <button onClick={() => request(before)}>Retry</button></p>}

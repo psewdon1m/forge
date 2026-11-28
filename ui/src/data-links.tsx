@@ -1,5 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import type { AssetFormat, LinkedFilePage, DataLink, DataType, LinkPort, ResearchDocument } from './project-api';
+import { videoFormat } from './video-player';
+import { vectorFormat } from './vector-preview';
+import { isSignalKind } from './signal-controls';
 
 export const analysisTypes = {
   palette: 'forge.palette',
@@ -7,54 +10,224 @@ export const analysisTypes = {
   comparison: 'forge.comparison',
 } as const;
 export type AnalysisKind = keyof typeof analysisTypes;
-export type Port = { id: string; types: DataType[] };
+
+export const scopeTypes = {
+  vectorscope: 'forge.vectorscope', histogram: 'forge.histogram', rgbParade: 'forge.rgb-parade', waveform: 'forge.waveform',
+} as const;
+export type ScopeKind = keyof typeof scopeTypes;
+export function scopeKind(kind: string): kind is ScopeKind {
+  return Object.hasOwn(scopeTypes, kind);
+}
+export type Port = { id: string; types: DataType[]; label?: string; description?: string };
+export const junctionType = 'forge.junction';
 const fileCollections: DataType[] = ['FileCollection', 'ImageCollection'];
+const signalPort: Port = { id: 'signal', types: ['Signal'], label: 'Signal' };
+const signalInput: Port = { ...signalPort, id: 'trigger' };
+const exportPathPort: Port = { id: 'exportPath', types: ['ExportPath'], label: 'Export path', description: 'Folder relative to the project root' };
 
 export function imageFormat(format: AssetFormat) {
-  return format === 'png' || format === 'jpeg' || format === 'webp';
+  return ['png', 'jpeg', 'webp', 'gif', 'exr', 'raw', 'tiff', 'heic', 'psd'].includes(format);
 }
 
-export function dataPorts(kind: string, format?: AssetFormat): { inputs: Port[]; outputs: Port[] } {
+export function scopeSource(kind: string, format: AssetFormat | undefined, port: string) {
+  return kind === 'asset' && !!format && ((port === 'files' && videoFormat(format)) ||
+    ((port === 'images' || port === 'files') && imageFormat(format)));
+}
+
+export function paletteSource(kind: string, format: AssetFormat | undefined, port: string) {
+  return (kind === 'editor' && port === 'image') ||
+    (port === 'images' && (kind === 'gallery' || (kind === 'asset' && !!format && imageFormat(format)))) ||
+    (port === 'files' && kind === 'asset' && !!format && videoFormat(format));
+}
+
+export function gallerySource(kind: string, format: AssetFormat | undefined, port: string) {
+  if (kind === 'asset' && format) {
+    return (port === 'files' || port === 'images') && (imageFormat(format) || vectorFormat(format) || videoFormat(format));
+  }
+  return (kind === 'directory' && port === 'files') || (kind === 'gallery' && port === 'images') || (kind === 'editor' && port === 'image');
+}
+
+export function comparisonSource(kind: string, format: AssetFormat | undefined, port: string) {
+  if (kind === 'gallery') return port === 'images' || port === 'files';
+  if (kind === 'editor') return port === 'image';
+  return kind === 'asset' && !!format && ['files', 'images'].includes(port) &&
+    (vectorFormat(format) || ['jpeg', 'png', 'tiff', 'raw', 'heic', 'psd', 'webp', 'mp4', 'mov', 'mkv'].includes(format));
+}
+
+export function editorSource(kind: string, format: AssetFormat | undefined, port: string) {
+  return (kind === 'editor' && port === 'image') || (kind === 'gallery' && port === 'images') ||
+    (kind === 'asset' && (format === 'jpeg' || format === 'png' || format === 'raw' || format === 'exr') && (port === 'images' || port === 'files'));
+}
+
+export function displayInputPort(kind: string | undefined, port: string) {
+  return kind === 'documents' && port === 'scheme' ? 'files' : port;
+}
+
+export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataType): { inputs: Port[]; outputs: Port[] } {
+  if (kind === 'junction' && routedType) return {
+    inputs: [{ id: 'in', types: [routedType], label: 'Input', description: 'Routes compatible sources to connected inputs' }],
+    outputs: [{ id: 'out', types: [routedType], label: 'Output' }],
+  };
   if (kind === 'research') return { inputs: [{ id: 'sources', types: [...fileCollections, 'TextContent'] }], outputs: [{ id: 'sources', types: ['ResearchSources'] }] };
-  if (kind === 'intelligent') return { inputs: [{ id: 'context', types: ['ColorPalette', 'ResearchSources', 'TabularData', 'TextContent'] }], outputs: [] };
-  if (kind === 'editor') return { inputs: [{ id: 'images', types: ['ImageCollection'] }], outputs: [] };
-  if (kind === 'site') return { inputs: [], outputs: [{ id: 'quote', types: ['TextContent'] }] };
-  if (kind === 'gallery') return { inputs: [], outputs: [
-    { id: 'images', types: ['ImageCollection'] }, { id: 'files', types: ['FileCollection'] },
+  if (kind === 'intelligent') return { inputs: [{ id: 'context', types: ['ColorPalette', 'ResearchSources', 'TabularData', 'GraphData', 'TextContent'] }], outputs: [
+    { id: 'data', types: ['TableSource'], label: 'Data', description: 'Save a tabular result to a linked Dataset' },
   ] };
-  if (kind === 'directory') return { inputs: [], outputs: [{ id: 'files', types: ['FileCollection'] }] };
-  if (kind === 'dataset') return { inputs: [], outputs: [{ id: 'rows', types: ['TabularData'] }] };
+  if (kind === 'editor') return {
+    inputs: [{ id: 'images', types: fileCollections, label: 'Image', description: 'JPG, PNG, camera RAW, OpenEXR, or Gallery' }],
+    outputs: [{ id: 'image', types: ['ImageCollection'], label: 'Image', description: 'Image connected to Export' },
+      { id: 'batch', types: ['FileCollection'], label: 'Batch', description: 'Files produced by the last batch' }],
+  };
+  if (scopeKind(kind)) return {
+    inputs: [{ id: 'media', types: fileCollections, label: 'Media', description: 'One image or video file' }], outputs: [],
+  };
+  if (isSignalKind(kind)) return { inputs: [], outputs: [signalPort] };
+  if (['documents', 'converter', 'compressor', 'saver', 'simpleEditor', 'layout'].includes(kind)) {
+    const inputs: Port[] = kind === 'documents' ? [
+      { id: 'files', types: [...fileCollections, 'GraphData', 'TextContent'], label: 'Assets', description: 'Files, collections, Scheme Data, or text' },
+      signalInput,
+    ] : [{ id: 'files', types: fileCollections, label: 'Files' }, signalInput];
+    if (kind === 'saver') inputs.push(exportPathPort);
+    const outputs: Port[] = kind === 'saver' ? [signalPort] : [
+      { id: 'files', types: ['FileCollection'], label: 'Files' }, signalPort,
+    ];
+    if (kind === 'documents') outputs.push(exportPathPort);
+    return { inputs, outputs };
+  }
+  if (kind === 'calendar') return { inputs: [], outputs: [
+    { id: 'data', types: ['CalendarRecords'], label: 'Data', description: 'Calendar entries and task completion' },
+    { id: 'tasks', types: ['CalendarTasks'], label: 'Tasks' },
+  ] };
+  if (kind === 'sources') return { inputs: [{ id: 'links', types: ['TextContent', 'LinkCollection'], label: 'Links' }],
+    outputs: [{ id: 'links', types: ['LinkCollection'], label: 'Links' }] };
+  if (kind === 'site') return { inputs: [], outputs: [{ id: 'url', types: ['TextContent'], label: 'URL' }] };
+  if (kind === 'gallery') return {
+    inputs: [{ id: 'files', types: fileCollections, label: 'Files', description: 'Add supported images and videos to Gallery' }],
+    outputs: [
+    { id: 'images', types: ['ImageCollection'] },
+    { id: 'imageCount', types: ['TextContent'], label: 'Image count', description: 'Number of still images in Gallery' },
+    { id: 'totalSize', types: ['TextContent'], label: 'Total size', description: 'Total bytes of the original files in Gallery' },
+  ] };
+  if (kind === 'directory') return { inputs: [], outputs: [
+    { id: 'fileCount', types: ['TextContent'], label: 'File count', description: 'Number of files in the selected folder and its subfolders' },
+    { id: 'folderSize', types: ['TextContent'], label: 'Folder size', description: 'Total bytes of files in the selected folder and its subfolders' },
+    { id: 'files', types: ['FileCollection'] },
+    { id: 'path', types: ['ExportPath'], label: 'Path', description: 'Folder selected for preview and outputs' },
+  ] };
+  if (kind === 'dataset') return { inputs: [
+    { id: 'data', types: ['TableSource', 'ColorPalette', 'ChecklistCompletionRecords', 'MetadataCollection', 'CalendarRecords'], label: 'Data', description: 'Table file, Intelligent result, Palette, Checklist, Calendar, or Metadata' },
+  ], outputs: [
+    { id: 'rows', types: ['TabularData'], label: 'Data', description: 'Complete workbook, including all worksheets' },
+  ] };
   if (kind === 'scheme') return { inputs: [], outputs: [
-    { id: 'text', types: ['TextContent'] }, { id: 'graph', types: ['GraphData'] },
+    { id: 'graph', types: ['GraphData'], label: 'Data', description: 'Scheme objects, text, tasks, and connections' },
   ] };
   if (kind === 'asset' && format) {
     const outputs: Port[] = [{ id: 'files', types: ['FileCollection'] }];
     if (imageFormat(format)) outputs.unshift({ id: 'images', types: ['ImageCollection'] });
     if (format === 'txt' || format === 'md') outputs.unshift({ id: 'text', types: ['TextContent'] });
+    if (format === 'csv' || format === 'tsv' || format === 'xlsx') outputs.unshift({ id: 'data', types: ['TableSource'], label: 'Data' });
     return { inputs: [], outputs };
   }
-  if (kind === 'notes') return { inputs: [], outputs: [{ id: 'text', types: ['TextContent'] }] };
-  if (kind === 'checklist') return { inputs: [], outputs: [
-    { id: 'text', types: ['TextContent'] }, { id: 'completions', types: ['ChecklistCompletionRecords'] },
+  if (kind === 'notes') return {
+    inputs: [{ id: 'text', types: ['TextContent'], description: 'Text and numbers' }],
+    outputs: [{ id: 'text', types: ['TextContent'] }],
+  };
+  if (kind === 'checklist') return { inputs: [{ id: 'tasks', types: ['CalendarTasks'], label: 'Tasks' }], outputs: [
+    { id: 'text', types: ['TextContent'] }, { id: 'completions', types: ['ChecklistCompletionRecords'], label: 'Data' },
   ] };
-  if (kind === 'palette') return { inputs: [{ id: 'images', types: ['ImageCollection'] }], outputs: [{ id: 'palette', types: ['ColorPalette'] }] };
-  if (kind === 'metadata') return { inputs: [{ id: 'files', types: fileCollections }], outputs: [{ id: 'metadata', types: ['MetadataCollection'] }] };
+  if (kind === 'palette') return { inputs: [{ id: 'images', types: fileCollections, label: 'Media', description: 'Image, selected video frame, or Gallery' }], outputs: [{ id: 'palette', types: ['ColorPalette'] }] };
+  if (kind === 'metadata') return { inputs: [{ id: 'files', types: fileCollections }], outputs: [
+    { id: 'metadata', types: ['MetadataCollection'], description: 'Metadata for the entire connected file collection' },
+  ] };
   if (kind === 'comparison') return {
-    inputs: [{ id: 'sources', types: [...fileCollections, 'TextContent'] }],
-    outputs: [{ id: 'comparison', types: ['ComparisonResult'] }],
+    inputs: [{ id: 'sources', types: fileCollections, label: 'Media' }],
+    outputs: [],
   };
   return { inputs: [], outputs: [] };
 }
 
-export type LinkNode = { id: string; title: string; kind: string; format?: AssetFormat; assetVersionId?: string; research?: ResearchDocument };
-type LinkChoice = { key: string; endpoint: LinkPort; port: Port; label: string };
+export type LinkNode = { id: string; title: string; kind: string; format?: AssetFormat; routedType?: DataType; assetVersionId?: string; research?: ResearchDocument };
+type LinkChoice = { key: string; endpoint: LinkPort; node: LinkNode; port: Port; label: string };
+
+type PortObject = Pick<LinkNode, 'kind' | 'format' | 'routedType'>;
+
+function acceptsSource(source: PortObject, output: string, target: PortObject) {
+  if (scopeKind(target.kind)) return scopeSource(source.kind, source.format, output);
+  if (target.kind === 'sources') return source.kind === 'site' || source.kind === 'sources';
+  if (target.kind === 'palette') return paletteSource(source.kind, source.format, output);
+  if (target.kind === 'gallery') return gallerySource(source.kind, source.format, output);
+  if (target.kind === 'editor') return editorSource(source.kind, source.format, output);
+  if (target.kind === 'comparison') return comparisonSource(source.kind, source.format, output);
+  return true;
+}
+
+export function linkCompatibility(nodes: ReadonlyMap<string, PortObject>, links: DataLink[]) {
+  const inputs = new Map<string, LinkPort>();
+  const outputs = new Map<string, LinkPort[]>();
+  for (const { source, target } of links) {
+    if (nodes.get(target.nodeId)?.kind === 'junction') inputs.set(target.nodeId, source);
+    if (nodes.get(source.nodeId)?.kind !== 'junction') continue;
+    const branches = outputs.get(source.nodeId);
+    if (branches) branches.push(target);
+    else outputs.set(source.nodeId, [target]);
+  }
+
+  function destinationAccepts(target: PortObject, input: string, type: DataType, source: PortObject | undefined, output: string) {
+    if (!dataPorts(target.kind, target.format, target.routedType).inputs.some(port => port.id === input && port.types.includes(type))) return false;
+    if (!source) return true;
+    if (target.kind === 'layout' && input === 'files' && (!source.format || !imageFormat(source.format))) return false;
+    if (target.kind === 'simpleEditor' && input === 'files' && source.kind !== 'asset') return false;
+    return acceptsSource(source, output, target);
+  }
+
+  return function canConnect(source: PortObject, output: string, target: PortObject, input: string, sourceId?: string, targetId?: string) {
+    if (sourceId && sourceId === targetId) return false;
+    const sourcePort = dataPorts(source.kind, source.format, source.routedType).outputs.find(port => port.id === output);
+    if (!sourcePort) return false;
+    let origin = sourceId && { nodeId: sourceId, portId: output };
+    let provider: PortObject | undefined = source;
+    if (source.kind === 'junction') {
+      const visited = new Set<string>();
+      while (origin && nodes.get(origin.nodeId)?.kind === 'junction') {
+        if (visited.has(origin.nodeId) || origin.nodeId === targetId) return false;
+        visited.add(origin.nodeId);
+        origin = inputs.get(origin.nodeId);
+      }
+      provider = origin ? nodes.get(origin.nodeId) : undefined;
+    }
+    const providerPort = origin ? origin.portId : output;
+    if (target.kind !== 'junction') {
+      return sourcePort.types.some(type => destinationAccepts(target, input, type, provider, providerPort));
+    }
+    if (input !== 'in') return false;
+    const pending = targetId ? [targetId] : [];
+    const visited = new Set<string>();
+    const destinations: [PortObject, string][] = [];
+    while (pending.length) {
+      const id = pending.pop()!;
+      if (id === sourceId) return false;
+      if (visited.has(id)) continue;
+      visited.add(id);
+      for (const branch of outputs.get(id) ?? []) {
+        if (branch.nodeId === sourceId) return false;
+        const recipient = nodes.get(branch.nodeId);
+        if (!recipient) return false;
+        if (recipient.kind === 'junction') pending.push(branch.nodeId);
+        else destinations.push([recipient, branch.portId]);
+      }
+    }
+    return sourcePort.types.some(type => destinations.every(([recipient, input]) =>
+      destinationAccepts(recipient, input, type, provider, providerPort)));
+  };
+}
 
 function choices(nodes: LinkNode[], direction: 'inputs' | 'outputs'): LinkChoice[] {
-  return nodes.flatMap(node => dataPorts(node.kind, node.format)[direction].map(port => ({
+  return nodes.flatMap(node => dataPorts(node.kind, node.format, node.routedType)[direction].map(port => ({
     key: node.id + ':' + port.id,
     endpoint: { nodeId: node.id, portId: port.id },
+    node,
     port,
-    label: node.title + ' · ' + port.id,
+    label: node.title + ' · ' + (port.label ?? port.id),
   })));
 }
 
@@ -72,11 +245,34 @@ export function LinkPanel({ nodes, links, busy, onConnect, onRemove, onClose }: 
   const [targetKey, setTargetKey] = useState('');
   const outputs = choices(nodes, 'outputs');
   const inputs = choices(nodes, 'inputs');
+  const nodeById = new Map(nodes.map(node => [node.id, node]));
   const source = outputs.find(item => item.key === sourceKey);
-  const targets = source ? inputs.filter(item => item.endpoint.nodeId !== source.endpoint.nodeId &&
-    source.port.types.some(type => item.port.types.includes(type))) : [];
+  const canConnect = linkCompatibility(nodeById, links);
+  const targets = source ? inputs.filter(item => canConnect(
+    source.node, source.port.id, item.node, item.port.id, source.node.id, item.node.id,
+  )) : [];
   const target = targets.find(item => item.key === targetKey);
-  const label = (endpoint: LinkPort) => (nodes.find(node => node.id === endpoint.nodeId)?.title ?? 'Unavailable object') + ' · ' + endpoint.portId;
+  const sourceLabels = new Map(outputs.map(item => [item.key, item.label]));
+  const targetLabels = new Map(inputs.map(item => [item.key, item.label]));
+  const targetKeyFor = (endpoint: LinkPort) => endpoint.nodeId + ':' + displayInputPort(
+    nodeById.get(endpoint.nodeId)?.kind, endpoint.portId);
+  const label = (endpoint: LinkPort, direction: 'source' | 'target') => {
+    const key = direction === 'target' ? targetKeyFor(endpoint) : endpoint.nodeId + ':' + endpoint.portId;
+    const labels = direction === 'source' ? sourceLabels : targetLabels;
+    return labels.get(key) ?? (nodeById.get(endpoint.nodeId)?.title ?? 'Unavailable object') + ' · ' + endpoint.portId;
+  };
+  const available = ({ source, target }: DataLink) => inputs.some(port => port.key === targetKeyFor(target) &&
+    (nodeById.get(source.nodeId)?.kind === 'junction' || (
+    (port.node.kind !== 'editor' || nodes.some(node => node.id === source.nodeId &&
+      editorSource(node.kind, node.format, source.portId))) &&
+    (!scopeKind(port.node.kind) || nodes.some(node => node.id === source.nodeId &&
+      scopeSource(node.kind, node.format, source.portId))) &&
+    (port.node.kind !== 'comparison' || nodes.some(node => node.id === source.nodeId &&
+      comparisonSource(node.kind, node.format, source.portId)))))) &&
+    (outputs.some(port => port.key === source.nodeId + ':' + source.portId) ||
+      (source.portId === 'files' && nodes.some(node => node.id === source.nodeId && node.kind === 'gallery')) ||
+      (source.portId === 'text' && nodes.some(node => node.id === source.nodeId && node.kind === 'scheme')) ||
+      (source.portId === 'quote' && nodes.some(node => node.id === source.nodeId && node.kind === 'site')));
 
   return <section className="panel link-panel" aria-label="Data Links">
     <div className="import-report-title"><h2>Data Links</h2><button onClick={onClose}>Close links</button></div>
@@ -92,9 +288,8 @@ export function LinkPanel({ nodes, links, busy, onConnect, onRemove, onClose }: 
       <button className="primary" disabled={!source || !target || busy}>Connect</button>
     </form>
     {links.length > 0 && <ul className="project-list">{links.map(link => <li key={link.id}>
-      <div><strong>{label(link.source)} → {label(link.target)}</strong><br />
-        <span>{link.dataType} · read-only{outputs.some(port => port.key === link.source.nodeId + ':' + link.source.portId)
-          && inputs.some(port => port.key === link.target.nodeId + ':' + link.target.portId) ? '' : ' · unavailable'}</span>
+      <div><strong>{label(link.source, 'source')} → {label(link.target, 'target')}</strong><br />
+        <span>{link.dataType} · read-only{available(link) ? '' : ' · unavailable'}</span>
       </div>
       <button disabled={busy} onClick={() => onRemove(link.id)}>Remove link</button>
     </li>)}</ul>}

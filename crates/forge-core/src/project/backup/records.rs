@@ -42,6 +42,20 @@ pub(super) const TABLES: &[Table] = &[
     },
 ];
 
+pub(super) const LOCATIONS: Table = Table {
+    name: "data/asset-locations.jsonl",
+    columns: 2,
+    query: "SELECT json_array(version_id,relative_path) FROM asset_locations ORDER BY version_id",
+    insert: "INSERT INTO asset_locations(version_id,relative_path) VALUES(?1,?2)",
+};
+
+pub(super) fn table(name: &str) -> Option<&'static Table> {
+    TABLES
+        .iter()
+        .chain(std::iter::once(&LOCATIONS))
+        .find(|table| table.name == name)
+}
+
 const MAX_LINE: u64 = 140 * 1024 * 1024;
 
 pub(super) fn dump(db: &Connection, table: &Table, output: &mut impl Write) -> Result<u64> {
@@ -143,6 +157,7 @@ pub(super) fn validate_record(
         if space.project_id != source {
             return Err(invalid_archive("A revision belongs to another project"));
         }
+        space.remove_retired_links();
         space.validate()?;
         if let Some(destination) = destination {
             space.project_id = destination;
@@ -156,6 +171,10 @@ pub(super) fn validate_record(
             return Err(invalid_archive("An asset version has an invalid identity"));
         }
         asset.validate()?;
+    } else if table.name == LOCATIONS.name {
+        if !valid_uuid(text(&values[0])?) || !crate::assets::valid_storage_path(text(&values[1])?) {
+            return Err(invalid_archive("An asset refers to an unsafe project path"));
+        }
     } else if table.name == "data/imports.jsonl" {
         if !valid_uuid(text(&values[0])?) || !valid_hash(text(&values[1])?) {
             return Err(invalid_archive("An import receipt has an invalid identity"));

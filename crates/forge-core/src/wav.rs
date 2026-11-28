@@ -1,7 +1,7 @@
-use crate::{Error, Result, assets::MAX_FILE_BYTES};
+use crate::{Error, Result, assets::MAX_SPACE_IMPORT_BYTES};
 
 const MIN_SAMPLE_RATE: u32 = 8_000;
-pub(crate) const MAX_DURATION_MS: u64 = MAX_FILE_BYTES * 1000 / MIN_SAMPLE_RATE as u64;
+pub(crate) const MAX_DURATION_MS: u64 = MAX_SPACE_IMPORT_BYTES * 1000 / MIN_SAMPLE_RATE as u64;
 
 fn unsupported() -> Error {
     Error::Link(
@@ -40,7 +40,7 @@ pub(crate) fn duration(prefix: &[u8], file_bytes: u64) -> Result<u64> {
         return Err(unsupported());
     }
     let end = u64::from(u32::from_le_bytes(uint(prefix, 4)?)) + 8;
-    if end != file_bytes || end > MAX_FILE_BYTES {
+    if end != file_bytes || end > MAX_SPACE_IMPORT_BYTES {
         return Err(unsupported());
     }
     let mut cursor = 12;

@@ -89,7 +89,7 @@ try {
     source: { nodeId: galleryId, portId: 'images' }, target: { nodeId: targetId, portId: 'images' } });
   const request = baseRevision => ({ operationId: randomUUID(), baseRevision, targetId, colors: 4 });
   const summary = await call('runPalette', { request: request(linked.revision) });
-  assert.equal(summary.algorithm, 'forge.palette.srgb-median-cut.v2');
+  assert.equal(summary.algorithm, 'forge.palette.srgb-clustering.v3');
   const page = await call('paletteFiles', { targetId, resultId: summary.id, offset: 0, limit: 100 });
   assert.equal(page.total, cases.length);
   const checks = cases.map(([name, expected], index) => {

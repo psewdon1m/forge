@@ -1,3 +1,4 @@
+import { chromeCommand } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -12,10 +13,10 @@ const qualification = path.join(workspace, '.local', 'qualification');
 await mkdir(qualification, { recursive: true });
 const run = await mkdtemp(path.join(qualification, 'git-'));
 const repository = path.join(run, 'Fixture worktree');
-const project = path.join(run, 'Original project');
+const project = path.join(run, 'Git qualification');
 const archive = path.join(run, 'project.zip');
 const file = path.join(repository, 'changes.txt');
-await Promise.all([mkdir(repository), mkdir(project)]);
+await mkdir(repository);
 
 function git(...args) {
   return execFileSync('git', ['--no-pager', '-c', 'user.name=Native fixture', '-c', 'user.email=native@example.invalid',
@@ -77,11 +78,11 @@ let app;
 try {
   app = await launch('Default profile');
   let page = await app.firstWindow();
-  await select(app, project);
-  await button(page, 'Projects').click();
+  await select(app, run);
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Git qualification');
   await button(page, 'Create project').click();
-  await button(page, 'Add Git').click();
+  await chromeCommand(page, 'Add object', 'Add Git');
   await expect(page.getByText('1 objects · 0 links')).toBeVisible();
   const original = await view(page);
   const gitNode = original.space.nodes.find(node => node.content.typeId === 'forge.git');
@@ -162,7 +163,7 @@ try {
   app = await launch('Default profile');
   page = await app.firstWindow();
   await select(app, project);
-  await button(page, 'Projects').click();
+  await chromeCommand(page, 'File', 'Projects');
   await button(page, 'Open project').click();
   panel = await openCard(page, card.nodeId);
   await expect(panel.getByText('feature · ' + featureHead.slice(0, 12))).toBeVisible();
@@ -176,7 +177,7 @@ try {
   await select(app, run);
   const restored = value(await request(page, 'restoreBackup', inspected.token));
   await select(app, path.join(run, restored.folder));
-  await button(page, 'Projects').click();
+  await chromeCommand(page, 'File', 'Projects');
   await button(page, 'Open project').click();
   await expect(page.getByRole('heading', { name: 'Git qualification', exact: true })).toBeVisible();
   const recovered = await view(page);

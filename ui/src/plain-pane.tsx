@@ -1,66 +1,101 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Component, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { ArrowLeft } from 'lucide-react';
 
-const wideQuery = '(min-width: 1120px)';
+export const plainWheelPause = 160;
 
-export function useWidePlainLayout() {
-  const [wide, setWide] = useState(() => window.matchMedia(wideQuery).matches);
-  useEffect(() => {
-    const query = window.matchMedia(wideQuery);
-    const update = () => setWide(query.matches);
-    query.addEventListener('change', update);
-    update();
-    return () => query.removeEventListener('change', update);
-  }, []);
-  return wide;
+export function isPlainBackWheel(event: WheelEvent) {
+  return event.altKey && event.deltaY > Math.abs(event.deltaX) && !event.metaKey && !event.shiftKey && !event.ctrlKey;
 }
 
-export type PlainFocusRequest = { id: string };
+class PlainErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
 
-export function PlainPane({ id, title, kind, site, visible, close, focus, assetVersion,
-  onActivate, onDirty, children }: {
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (this.state.failed) return <p role="alert">This panel could not load. Return to Space.</p>;
+    return this.props.children;
+  }
+}
+
+export function PlainPane({ id, title, site, assetVersion, mediaDrop, onBack, onWheelBack, wheelEnabled, onDirty, children }: {
   id: string;
   title: string;
-  kind: string;
   site: boolean;
-  visible: boolean;
-  close?: () => void;
-  focus?: PlainFocusRequest;
   assetVersion?: string;
-  onActivate: (id: string) => void;
+  mediaDrop?: boolean;
+  onBack: () => void;
+  onWheelBack: () => void;
+  wheelEnabled: boolean;
   onDirty: (id: string, dirty: boolean) => void;
   children: (reportDirty: (dirty: boolean) => void) => ReactNode;
 }) {
   const headingId = useId();
+  const pane = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const handledFocus = useRef<{ request: PlainFocusRequest; assetVersion?: string } | undefined>(undefined);
+  const [draggingMedia, setDraggingMedia] = useState(false);
+  const lastBackWheel = useRef(-Infinity);
+  const leftAlt = useRef(false);
   const reportDirty = useCallback((dirty: boolean) => onDirty(id, dirty), [id, onDirty]);
   useLayoutEffect(() => {
-    if (visible && focus?.id === id && (handledFocus.current?.request !== focus || handledFocus.current.assetVersion !== assetVersion)) {
-      handledFocus.current = { request: focus, assetVersion };
-      heading.current?.focus({ preventScroll: true });
-    }
-  }, [assetVersion, focus, id, visible]);
+    heading.current?.focus({ preventScroll: true });
+  }, [assetVersion]);
   useEffect(() => () => reportDirty(false), [reportDirty]);
 
-  return <section className={site ? 'plain site-shell' : 'plain'} aria-labelledby={headingId} hidden={!visible}
-    onFocusCapture={() => onActivate(id)} onPointerDownCapture={() => onActivate(id)}>
-    <div className="plain-caption"><div className="eyebrow">{kind}</div>
-      {close && <button type="button" aria-label={'Close ' + title} onClick={close}>Close panel</button>}
-    </div>
-    <h2 id={headingId} ref={heading} tabIndex={-1}>{title}</h2>
-    {children(reportDirty)}
-  </section>;
-}
+  useEffect(() => {
+    const trackAlt = (event: KeyboardEvent) => {
+      if (event.code === 'AltLeft') leftAlt.current = event.type === 'keydown';
+    };
+    const reset = () => { leftAlt.current = false; };
+    window.addEventListener('keydown', trackAlt, true);
+    window.addEventListener('keyup', trackAlt, true);
+    window.addEventListener('blur', reset);
+    return () => {
+      window.removeEventListener('keydown', trackAlt, true);
+      window.removeEventListener('keyup', trackAlt, true);
+      window.removeEventListener('blur', reset);
+    };
+  }, []);
 
-export function NotePlain({ text, busy, onSave, onDiscard, onDirty }: {
-  text: string; busy: boolean; onSave: (text: string) => void; onDiscard: () => void; onDirty: (dirty: boolean) => void;
-}) {
-  const [draft, setDraft] = useState(text);
-  const dirty = draft !== text;
-  useEffect(() => { onDirty(dirty); }, [dirty, onDirty]);
-  return <div className="note-editor">
-    <label>Note text<textarea value={draft} onChange={event => setDraft(event.currentTarget.value)} /></label>
-    <button className="primary" disabled={busy || !dirty} onClick={() => onSave(draft)}>Save note</button>
-    {dirty && <button disabled={busy} onClick={() => { setDraft(text); onDiscard(); }}>Discard changes</button>}
-  </div>;
+  useEffect(() => {
+    const boundary = pane.current;
+    if (!boundary || !wheelEnabled) return;
+    const wheel = (event: WheelEvent) => {
+      if (!leftAlt.current || !isPlainBackWheel(event) || !(event.target instanceof Element) ||
+        event.target.closest('dialog, [role="dialog"], [role="menu"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const now = performance.now();
+      const newGesture = now - lastBackWheel.current >= plainWheelPause;
+      lastBackWheel.current = now;
+      if (newGesture) onWheelBack();
+    };
+    boundary.addEventListener('wheel', wheel, { capture: true, passive: false });
+    return () => boundary.removeEventListener('wheel', wheel, true);
+  }, [onWheelBack, wheelEnabled]);
+
+  return <section ref={pane} className="plain-workbench plain" aria-labelledby={headingId} data-plain-id={id}
+    data-forge-file-drop={mediaDrop ? id : undefined}
+    data-dragging-media={mediaDrop && draggingMedia || undefined}
+    onDragOver={event => {
+      if (!mediaDrop || !event.dataTransfer.types.includes('Files')) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+      setDraggingMedia(true);
+    }}
+    onDragLeave={event => {
+      const next = event.relatedTarget;
+      if (!(next instanceof Node) || !event.currentTarget.contains(next)) setDraggingMedia(false);
+    }}
+    onDrop={() => setDraggingMedia(false)}>
+    <header className="plain-header">
+      <button type="button" onClick={onBack}><ArrowLeft size={15} aria-hidden /> Back</button>
+      <h2 id={headingId} ref={heading} tabIndex={-1}>{title}</h2>
+    </header>
+    <div className={site ? 'plain-content site-shell' : 'plain-content'}>
+      <PlainErrorBoundary key={id}>{children(reportDirty)}</PlainErrorBoundary>
+    </div>
+  </section>;
 }

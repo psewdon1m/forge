@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { imageFormat, type LinkNode } from './data-links';
+import { dataPorts, imageFormat, type LinkNode } from './data-links';
 import { ResearchAudio, TranscriptEditor, timestamp } from './research-audio';
 import { ResearchTranscription } from './research-transcription';
 import type { AnalysisTarget, AudioMaterial, DataLink, LinkedFilePage, ResearchAction, ResearchCitation, ResearchDocument, ResearchStatus, ResearchVersion } from './project-api';
@@ -78,10 +78,12 @@ export default function ResearchPlain({ projectId, targetId, document, revision,
 
   const choices = links.flatMap(link => {
     const node = nodes.find(node => node.id === link.source.nodeId);
-    if (!node || link.target.nodeId !== targetId || link.target.portId !== 'sources' || node.kind === 'directory') return [];
+    if (!node || link.target.nodeId !== targetId || link.target.portId !== 'sources') return [];
+    if (node.kind === 'directory' && link.dataType !== 'TextContent') return [];
     if (node.kind === 'asset' && node.format && !imageFormat(node.format) && !['txt', 'md', 'pdf', 'wav'].includes(node.format)) return [];
-    return [{ id: link.id, label: `${node.title} · ${link.source.portId}`, title: node.title,
-      gallery: node.kind === 'gallery', pdfVersion: node.format === 'pdf' ? node.assetVersionId : undefined }];
+    const port = dataPorts(node.kind, node.format).outputs.find(port => port.id === link.source.portId);
+    return [{ id: link.id, label: `${node.title} · ${port?.label ?? link.source.portId}`, title: node.title,
+      gallery: node.kind === 'gallery' && link.dataType !== 'TextContent', pdfVersion: node.format === 'pdf' ? node.assetVersionId : undefined }];
   });
   const link = choices.find(choice => choice.id === linkId);
   const source = document.sources.find(item => item.id === sourceId) ?? document.sources[0];
@@ -226,7 +228,7 @@ export default function ResearchPlain({ projectId, targetId, document, revision,
           <h3>{manual.kind === 'pdf' ? 'Manual PDF text' : manual.id ? 'Edit manual source' : 'New manual source'}</h3>
           {manual.kind === 'pdf' ? <p>{manual.title}</p> : <label>Source title<input value={manual.title} onChange={event => setManual({ ...manual, title: event.currentTarget.value })} maxLength={240} required /></label>}
           <label>{manual.kind === 'pdf' ? 'PDF text' : 'Source text'}<textarea value={manual.text} onChange={event => setManual({ ...manual, text: event.currentTarget.value })} required rows={5} /></label>
-          <div className="research-actions"><button disabled={busy || !manual.title.trim() || !manual.text.trim()}>Save source version</button>
+          <div className="research-actions"><button data-project-save disabled={busy || !manual.title.trim() || !manual.text.trim()}>Save source version</button>
           <button type="button" disabled={busy} onClick={() => setManual(undefined)}>Discard source draft</button></div>
         </form>}
         {source && version && <>

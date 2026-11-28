@@ -81,7 +81,8 @@ export class Intelligent {
     this.#plans.forEach((plan, id) => {
       if (Date.now() > plan.expires) this.#plans.delete(id);
     });
-    const contextRequest = { projectId: input.projectId, targetId: input.targetId, selections: input.selections };
+    const contextRequest = { projectId: input.projectId, targetId: input.targetId,
+      selections: input.selections, datasetTargetId: input.datasetTargetId };
     const context = await this.#prepare(contextRequest);
     if (!context.ok) return context;
     let metadata;
@@ -141,7 +142,10 @@ export class Intelligent {
       let text;
       if (plan.review.provider === 'forge-test') {
         await delay(700, null, { signal });
-        text = ['Local deterministic response', ...plan.review.materials.map(({ manifest }, index) =>
+        text = plan.contextRequest.datasetTargetId ? JSON.stringify({
+          columns: ['Source', 'Kind', 'Bytes'],
+          rows: plan.review.materials.map(({ manifest }) => [manifest.title, manifest.kind, manifest.bytes]),
+        }) : ['Local deterministic response', ...plan.review.materials.map(({ manifest }, index) =>
           `${index + 1}. ${manifest.kind} · ${manifest.bytes} bytes · ${manifest.contentSha256.slice(0, 12)}`)].join('\n');
       } else {
         job.sent = true;

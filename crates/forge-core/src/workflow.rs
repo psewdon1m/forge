@@ -1,0 +1,105 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{Content, Error, GalleryItem, Result};
+
+pub(crate) const LAYOUT: &str = "forge.layout";
+pub(crate) const DOCUMENTS: &str = "forge.documents";
+pub(crate) const CONVERTER: &str = "forge.converter";
+pub(crate) const COMPRESSOR: &str = "forge.compressor";
+pub(crate) const SAVER: &str = "forge.saver";
+pub(crate) fn signal(kind: &str) -> bool {
+    matches!(
+        kind,
+        "forge.signal" | "forge.signal-button" | "forge.signal-schedule" | "forge.signal-timer"
+    )
+}
+pub(crate) fn scope(kind: &str) -> bool {
+    matches!(
+        kind,
+        "forge.vectorscope" | "forge.histogram" | "forge.rgb-parade" | "forge.waveform"
+    )
+}
+
+pub(crate) const EDITOR: &str = "forge.simple-editor";
+
+pub(crate) fn known(kind: &str) -> bool {
+    signal(kind)
+        || matches!(
+            kind,
+            DOCUMENTS | CONVERTER | COMPRESSOR | SAVER | EDITOR | LAYOUT
+        )
+}
+
+pub(crate) fn produces_files(kind: &str) -> bool {
+    matches!(kind, DOCUMENTS | CONVERTER | COMPRESSOR | EDITOR | LAYOUT)
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Document {
+    pub config: Value,
+    pub output: Vec<GalleryItem>,
+    #[serde(rename = "archiveName", skip_serializing_if = "Option::is_none")]
+    pub archive_name: Option<String>,
+}
+
+impl Document {
+    pub(crate) fn decode(payload: &str) -> Result<Self> {
+        let document: Self = serde_json::from_str(payload)
+            .map_err(|_| Error::Invalid("Invalid workflow settings"))?;
+        if (!document.config.is_object() && !document.config.is_null())
+            || serde_json::to_vec(&document.config)?.len() > 384 * 1024
+            || document.output.len() > 5000
+        {
+            return Err(Error::Invalid(
+                "Workflow settings or output exceed the supported size",
+            ));
+        }
+        if let Some(name) = &document.archive_name {
+            crate::model::validate_label(name)?;
+            if !name.ends_with(".zip") || name.contains(['/', '\\']) || document.output.is_empty() {
+                return Err(Error::Invalid("Invalid Documentary revision name"));
+            }
+        }
+        Ok(document)
+    }
+
+    pub(crate) fn from_content(content: &Content) -> Result<Self> {
+        match content {
+            Content::Portal {
+                type_id,
+                schema_version: 1,
+                payload,
+                ..
+            } if known(type_id) => Self::decode(payload),
+            _ => Err(Error::Invalid("Choose a workflow object")),
+        }
+    }
+
+    pub(crate) fn update(
+        content: &mut Content,
+        config: Option<Value>,
+        output: Option<Vec<GalleryItem>>,
+        archive_name: Option<String>,
+    ) -> Result<()> {
+        let mut document = Self::from_content(content)?;
+        if let Some(config) = config {
+            document.config = config;
+        }
+        if let Some(output) = output {
+            document.output = output;
+            document.archive_name = archive_name;
+        }
+        let payload = serde_json::to_string(&document)?;
+        Self::decode(&payload)?;
+        let Content::Portal {
+            payload: current, ..
+        } = content
+        else {
+            unreachable!()
+        };
+        *current = payload;
+        Ok(())
+    }
+}

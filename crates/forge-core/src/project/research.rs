@@ -1,4 +1,4 @@
-use std::{borrow::Cow, io};
+use std::io;
 
 use super::*;
 use crate::{
@@ -12,7 +12,7 @@ use crate::{
 };
 
 pub(super) enum Upstream<'a> {
-    Text(Cow<'a, str>),
+    Text(sources::SourceText<'a>),
     Site(site::Reference),
     File(AssetRef),
 }
@@ -20,7 +20,7 @@ pub(super) enum Upstream<'a> {
 impl Upstream<'_> {
     pub(super) fn revision(&self) -> Result<String> {
         match self {
-            Self::Text(text) => text_revision(text),
+            Self::Text(value) => text_revision(&value.text, value.includes_site_quote),
             Self::Site(reference) => site_revision(reference),
             Self::File(asset) => file_revision(asset),
         }
@@ -28,6 +28,7 @@ impl Upstream<'_> {
 
     fn capture(
         self,
+        db: &Connection,
         root: &Dir,
         title: String,
         pdf_text: Option<ManualPdfText>,
@@ -45,12 +46,13 @@ impl Upstream<'_> {
             Self::Text(_) => title,
         };
         let material = match self {
-            Self::Text(text) => Material::Text {
-                text: text.into_owned(),
+            Self::Text(value) => Material::Text {
+                text: value.text.into_owned(),
+                includes_site_quote: value.includes_site_quote,
             },
             Self::Site(reference) => Material::Site { reference },
             Self::File(asset) if asset.format == AssetFormat::Wav => {
-                let duration_ms = AssetStore::open(root, false)?.wav_duration(&asset)?;
+                let duration_ms = AssetStore::open(root, db, false)?.wav_duration(&asset)?;
                 Material::Audio {
                     asset,
                     duration_ms,
@@ -59,7 +61,7 @@ impl Upstream<'_> {
                 }
             }
             Self::File(asset) if asset.format == AssetFormat::Pdf => {
-                let store = AssetStore::open(root, false)?;
+                let store = AssetStore::open(root, db, false)?;
                 let (text, extraction) = if let Some(draft) = pdf_text {
                     if asset.version_id != draft.version_id {
                         return Err(Error::Link(
@@ -87,7 +89,7 @@ impl Upstream<'_> {
                 }
             }
             Self::File(asset) => {
-                let store = AssetStore::open(root, false)?;
+                let store = AssetStore::open(root, db, false)?;
                 let text = if matches!(asset.format, AssetFormat::Txt | AssetFormat::Md) {
                     Some(store.read_text(&asset)?)
                 } else {
@@ -103,6 +105,7 @@ impl Upstream<'_> {
 
 pub(super) fn resolve<'a>(
     db: &Connection,
+    root: &Dir,
     space: &'a Space,
     target: Uuid,
     link_id: Uuid,
@@ -129,7 +132,7 @@ pub(super) fn resolve<'a>(
             type_id,
             schema_version: 1,
             ..
-        } if type_id == GALLERY => {
+        } if type_id == GALLERY && link.data_type != DataType::TextContent => {
             let gallery = gallery(node)?;
             let selected =
                 selected_asset.ok_or(Error::Invalid("Select a linked image to capture"))?;
@@ -159,12 +162,11 @@ pub(super) fn resolve<'a>(
             ))?;
             Upstream::Site(reference)
         }
-        content if selected_asset.is_none() && link.data_type == DataType::TextContent => {
-            Upstream::Text(data_links::inline_text(content)?.ok_or(Error::Link(
-                "SOURCE_NOT_FOUND",
-                "The linked text is unavailable",
-            ))?)
-        }
+        _ if selected_asset.is_none() && link.data_type == DataType::TextContent => Upstream::Text(
+            sources::linked_text(db, root, space, node, &link.source.port_id)?.ok_or(
+                Error::Link("SOURCE_NOT_FOUND", "The linked text is unavailable"),
+            )?,
+        ),
         _ => {
             return Err(Error::Link(
                 "RESEARCH_UNSUPPORTED",
@@ -185,6 +187,7 @@ fn card(space: &Space, target: Uuid) -> Result<&Node> {
 
 pub(super) fn check_shareable(
     db: &Connection,
+    root: &Dir,
     space: &Space,
     target: Uuid,
     source: &Source,
@@ -199,7 +202,7 @@ pub(super) fn check_shareable(
         asset_id,
     } = source.origin
     {
-        let (node, input) = resolve(db, space, target, link_id, asset_id).map_err(|_| {
+        let (node, input) = resolve(db, root, space, target, link_id, asset_id).map_err(|_| {
             Error::Link(
                 "SOURCE_NOT_FOUND",
                 "A selected Research source has lost its upstream link",
@@ -240,12 +243,13 @@ fn current_audio<'a>(
 
 fn verified_provider_audio(
     db: &Connection,
+    root: &Dir,
     space: &Space,
     target: Uuid,
     source: &Source,
     version: &Version,
 ) -> Result<TranscriptionSource> {
-    check_shareable(db, space, target, source, version)?;
+    check_shareable(db, root, space, target, source, version)?;
     let Material::Audio {
         asset, duration_ms, ..
     } = &version.material
@@ -266,6 +270,7 @@ fn verified_provider_audio(
 }
 
 fn save_transcript(
+    db: &Connection,
     document: &mut Document,
     root: &Dir,
     id: Uuid,
@@ -280,7 +285,7 @@ fn save_transcript(
     else {
         return Err(Error::AssetUnavailable);
     };
-    if AssetStore::open(root, false)?.wav_duration(asset)? != *duration_ms {
+    if AssetStore::open(root, db, false)?.wav_duration(asset)? != *duration_ms {
         return Err(Error::AssetIntegrity);
     }
     let version = Version::new(
@@ -304,14 +309,15 @@ pub(super) fn apply(
     action: Action,
     extract_pdf: PdfExtractor,
 ) -> Result<()> {
-    let mut document = Document::from_content(&card(space, target)?.content)?;
+    let graph = resolved_space(space);
+    let mut document = Document::from_content(&card(&graph, target)?.content)?;
     match action {
         Action::Capture {
             link_id,
             asset_id,
             pdf_text,
         } => {
-            let (node, input) = resolve(db, space, target, link_id, asset_id)?;
+            let (node, input) = resolve(db, root, &graph, target, link_id, asset_id)?;
             let origin = Origin::Linked {
                 link_id,
                 node_id: node.id,
@@ -320,7 +326,7 @@ pub(super) fn apply(
             document.save_version(
                 None,
                 origin,
-                input.capture(root, node.label.clone(), pdf_text, extract_pdf)?,
+                input.capture(db, root, node.label.clone(), pdf_text, extract_pdf)?,
             )?;
         }
         Action::Refresh {
@@ -336,7 +342,7 @@ pub(super) fn apply(
             else {
                 return Err(Error::Invalid("Edit a manual source to save a new version"));
             };
-            let (node, input) = resolve(db, space, target, link_id, asset_id)?;
+            let (node, input) = resolve(db, root, &graph, target, link_id, asset_id)?;
             if node.id != node_id {
                 return Err(Error::Link(
                     "SOURCE_CHANGED",
@@ -346,7 +352,7 @@ pub(super) fn apply(
             document.save_version(
                 Some(source_id),
                 origin,
-                input.capture(root, node.label.clone(), pdf_text, extract_pdf)?,
+                input.capture(db, root, node.label.clone(), pdf_text, extract_pdf)?,
             )?;
         }
         Action::Manual {
@@ -357,7 +363,14 @@ pub(super) fn apply(
             document.save_version(
                 source_id,
                 Origin::Manual,
-                Version::new(title, Material::Text { text }, None)?,
+                Version::new(
+                    title,
+                    Material::Text {
+                        text,
+                        includes_site_quote: false,
+                    },
+                    None,
+                )?,
             )?;
         }
         Action::Cite {
@@ -371,7 +384,15 @@ pub(super) fn apply(
             source_id,
             revision,
             segments,
-        } => save_transcript(&mut document, root, source_id, &revision, segments, None)?,
+        } => save_transcript(
+            db,
+            &mut document,
+            root,
+            source_id,
+            &revision,
+            segments,
+            None,
+        )?,
         Action::SetProviderTranscript {
             source_id,
             revision,
@@ -384,8 +405,9 @@ pub(super) fn apply(
                 ));
             }
             let (source, version) = current_audio(&document, source_id, &revision)?;
-            verified_provider_audio(db, space, target, source, version)?;
+            verified_provider_audio(db, root, &graph, target, source, version)?;
             save_transcript(
+                db,
                 &mut document,
                 root,
                 source_id,
@@ -443,12 +465,18 @@ impl Project {
                 "Open the project again before transcribing audio",
             ));
         }
-        let (space, _, _) = self.read_head()?;
+        let (space, _, _) = self.read_data_head()?;
         let document = Document::from_content(&card(&space, request.target_id)?.content)?;
         let (source, version) = current_audio(&document, request.source_id, &request.revision)?;
-        let prepared =
-            verified_provider_audio(&self.connection, &space, request.target_id, source, version)?;
-        let store = AssetStore::open(&self.root, false)?;
+        let prepared = verified_provider_audio(
+            &self.connection,
+            &self.root,
+            &space,
+            request.target_id,
+            source,
+            version,
+        )?;
+        let store = AssetStore::open(&self.root, &self.connection, false)?;
         if let Some(path) = destination {
             store.export_with_checkpoint(&prepared.asset, path, checkpoint)?;
         } else {
@@ -458,7 +486,7 @@ impl Project {
     }
 
     pub fn research_status(&self, target: Uuid) -> Result<ResearchStatus> {
-        let (space, _, _) = self.read_head()?;
+        let (space, _, _) = self.read_data_head()?;
         let document = Document::from_content(&card(&space, target)?.content)?;
         let mut sources = Vec::with_capacity(document.sources.len());
         for source in &document.sources {
@@ -468,7 +496,14 @@ impl Project {
                     link_id,
                     node_id,
                     asset_id,
-                } => match resolve(&self.connection, &space, target, link_id, asset_id) {
+                } => match resolve(
+                    &self.connection,
+                    &self.root,
+                    &space,
+                    target,
+                    link_id,
+                    asset_id,
+                ) {
                     Ok((node, input)) if node.id == node_id => {
                         let version = source
                             .versions
@@ -507,7 +542,7 @@ impl Project {
         if !is_image(asset.format) {
             return Err(Error::AssetUnavailable);
         }
-        AssetStore::open(&self.root, false)?.preview(&asset)
+        AssetStore::open(&self.root, &self.connection, false)?.preview(&asset)
     }
 
     pub fn export_research_audio(
@@ -528,11 +563,11 @@ impl Project {
         if asset.format != AssetFormat::Wav {
             return Err(Error::AssetUnavailable);
         }
-        AssetStore::open(&self.root, false)?.export(&asset, destination)
+        AssetStore::open(&self.root, &self.connection, false)?.export(&asset, destination)
     }
 
     fn research_asset(&self, target: Uuid, source_id: Uuid, revision: &str) -> Result<AssetRef> {
-        let (space, _, _) = self.read_head()?;
+        let (space, _, _) = self.read_data_head()?;
         let document = Document::from_content(&card(&space, target)?.content)?;
         let asset = document
             .source(source_id)?

@@ -1,6 +1,7 @@
+import { chromeCommand, expectNoticeDetail } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import executablePath from 'electron';
@@ -10,13 +11,26 @@ const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const temporary = path.join(root, '.local', 'qualification');
 await mkdir(temporary, { recursive: true });
 const run = await mkdtemp(path.join(temporary, 'gallery-video-'));
-const project = path.join(run, 'Project');
 const archive = path.join(run, 'gallery.zip');
 const picture = path.join(run, 'Still.png');
+const gif = path.join(run, 'Animated.gif');
 const invalid = path.join(run, 'Invalid.mp4');
-const names = ['swatches-vp8.webm', 'swatches-vp9.webm', 'swatches-h264.mp4'];
-const clips = names.map(name => path.join(root, 'tests', 'fixtures', 'gallery-video', name));
-await mkdir(project);
+const names = ['swatches-vp8.webm', 'swatches-vp9.webm', 'swatches-h264.mp4', 'swatches-h264.mov'];
+const clips = names.slice(0, 3).map(name => path.join(root, 'tests', 'fixtures', 'gallery-video', name));
+const quickTime = path.join(run, names[3]);
+const movie = Buffer.from(await readFile(clips[2]));
+const fileTypeSize = movie.readUInt32BE(0);
+assert.equal(movie.toString('ascii', 4, 8), 'ftyp');
+movie.write('qt  ', 8, 'ascii');
+for (let offset = 16; offset < fileTypeSize; offset += 4) movie.write('qt  ', offset, 'ascii');
+await writeFile(quickTime, movie);
+clips.push(quickTime);
+// A red frame followed by a blue frame, at 120 ms each.
+await writeFile(gif, Buffer.from(
+  '47494638396101000100800000ff00000000ff21ff0b4e45545343415045322e300301000000' +
+  '21f904000c0000002c000000000100010000020244010021f904000c0000002c00000000010001000002024c01003b',
+  'hex',
+));
 await writeFile(invalid, Buffer.alloc(22, 7));
 
 const button = (area, label) => area.getByRole('button', { name: label, exact: true });
@@ -29,7 +43,8 @@ const view = page => api(page, 'view').then(value);
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
 async function launch(profile) {
-  const app = await _electron.launch({ executablePath, args: [root], timeout: 20_000, env: {
+  const app = await _electron.launch({ executablePath, args: [root, '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding'], timeout: 20_000, env: {
     ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, profile),
   } });
   await app.evaluate(({ dialog }, archive) => {
@@ -43,11 +58,10 @@ const choose = (app, files) => app.evaluate((_, files) => { globalThis.galleryVi
 
 async function openCard(page, id) {
   await button(page, 'Fit all').click();
-  await page.locator(`.react-flow__node[data-id="${id}"]`).dblclick();
+  await page.locator(`.react-flow__node[data-id="${id}"]`).press('Enter');
 }
-async function dismissedImport(page, message) {
-  await expect(page.getByText(message, { exact: true })).toBeVisible();
-  await button(page, 'Dismiss import results').click();
+async function checkImport(page, outcome, message) {
+  await expectNoticeDetail(page, 'Import', outcome, message);
 }
 async function assertPoster(gallery, name) {
   const poster = gallery.getByRole('img', { name: 'Poster for ' + name, exact: true });
@@ -85,11 +99,11 @@ async function assertPlayback(area, name) {
   assert.match(src, /^forge-video:\/\/play\/[a-f0-9-]{36}$/);
   return src;
 }
-async function newMediaRead(page, src) {
-  return page.evaluate(src => new Promise(resolve => {
+async function newMediaRead(page, src, cors = true) {
+  return page.evaluate(([src, cors]) => new Promise(resolve => {
     const video = document.createElement('video');
-    // A CORS load requests a fresh stream instead of reusing the non-CORS player's in-memory media.
-    video.crossOrigin = 'anonymous';
+    // Use the opposite CORS mode to bypass the original player's in-memory media.
+    if (cors) video.crossOrigin = 'anonymous';
     video.preload = 'auto';
     let timer;
     function finish(outcome) {
@@ -104,7 +118,7 @@ async function newMediaRead(page, src) {
     video.onloadeddata = () => finish('decoded');
     video.onerror = () => finish('denied');
     video.src = src;
-  }), src);
+  }), [src, cors]);
 }
 
 let app;
@@ -121,72 +135,168 @@ try {
     return canvas.toDataURL().split(',')[1];
   });
   await writeFile(picture, Buffer.from(png, 'base64'));
-  await choose(app, [project]);
-  await button(page, 'Projects').click();
+  await choose(app, [run]);
+  await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Video qualification');
   await button(page, 'Create project').click();
   await choose(app, [clips[2]]);
   await button(page, 'Import files').click();
-  await dismissedImport(page, 'Imported 1 of 1 files');
-  await button(page, 'Add Gallery').click();
-  await page.getByLabel('Add analysis').selectOption('palette');
+  await checkImport(page, 'success', 'Imported 1 of 1 files');
+  await chromeCommand(page, 'Add object', 'Add Gallery');
+  await chromeCommand(page, 'Add object', 'Add Palette');
   await expect(page.getByText('3 objects · 0 links')).toBeVisible();
   const created = await view(page);
   const source = created.space.nodes.find(node => node.content.kind === 'asset');
   const galleryId = created.space.nodes.find(node => node.content.typeId === 'forge.gallery').id;
   const paletteId = created.space.nodes.find(node => node.content.typeId === 'forge.palette').id;
   const projectId = created.space.projectId;
+  await chromeCommand(page, 'View', 'Data Links…');
+  const links = page.getByRole('region', { name: 'Data Links' });
+  await links.getByLabel('Source port').selectOption(source.id + ':files');
+  await links.getByLabel('Target port').selectOption(galleryId + ':files');
+  await button(links, 'Connect').click();
+  await expect(page.getByText('3 objects · 1 links')).toBeVisible();
+  await button(links, 'Close links').click();
+  const galleryCard = page.locator('.react-flow__node[data-id="' + galleryId + '"]');
+  await expect(galleryCard.locator('.space-port.target[data-handleid="files"]')).toHaveAttribute('data-connected', 'true');
   await openCard(page, galleryId);
   const gallery = () => page.getByRole('region', { name: 'Gallery', exact: true });
-  await gallery().getByLabel('Media from Space').selectOption(source.content.asset.assetId);
-  await button(gallery(), 'Add media').click();
-  await expect(gallery().getByText('1–1 of 1 media items')).toBeVisible();
-  await choose(app, [picture, clips[0], clips[1], invalid]);
-  await button(gallery(), 'Import media').click();
-  await expect(page.getByText('Invalid MP4 video container', { exact: true })).toBeVisible();
-  await dismissedImport(page, 'Imported 3 of 4 files');
+  await expect(gallery().getByRole('listitem')).toHaveCount(1);
+  const pane = await gallery().boundingBox();
+  assert.ok(pane);
+  const drop = { x: Math.floor(pane.x + 10), y: Math.floor(pane.y + 14),
+    data: { items: [], files: [picture, gif, clips[0], clips[1], clips[3], invalid], dragOperationsMask: 1 } };
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send('Input.dispatchDragEvent', { type: 'dragEnter', ...drop });
+    await cdp.send('Input.dispatchDragEvent', { type: 'dragOver', ...drop });
+    await expect(gallery()).toHaveAttribute('data-dragging-media', 'true');
+    await cdp.send('Input.dispatchDragEvent', { type: 'drop', ...drop });
+    await expect(gallery()).not.toHaveAttribute('data-dragging-media', 'true');
+  } finally { await cdp.detach(); }
+  await checkImport(page, 'partial', 'Invalid MP4 video container');
+  await checkImport(page, 'partial', 'Imported 5 of 6 files');
   await expect(gallery().getByRole('img', { name: 'Still.png', exact: true })).toBeVisible();
+  await button(gallery(), 'Open image Animated.gif').click();
+  const gifViewer = page.getByRole('dialog', { name: 'Animated.gif', exact: true });
+  const originalGif = gifViewer.getByRole('img', { name: 'Animated.gif', exact: true });
+  await expect(originalGif).toBeVisible();
+  assert.equal(await originalGif.evaluate(async image => { await image.decode(); return image.naturalWidth; }), 1);
+  const gifBounds = await originalGif.boundingBox();
+  assert.ok(gifBounds);
+  const pixel = { x: Math.floor(gifBounds.x + gifBounds.width / 2), y: Math.floor(gifBounds.y + gifBounds.height / 2), width: 1, height: 1 };
+  const captureFrame = () => app.evaluate(async ({ BrowserWindow }, area) => {
+    const frame = await BrowserWindow.getAllWindows()[0].webContents.capturePage(area, { stayAwake: true });
+    return [...frame.toBitmap().subarray(0, 4)];
+  }, pixel);
+  const frameColors = new Set();
+  await expect.poll(async () => {
+    const [blue, green, red] = await captureFrame();
+    if (red === 255 && green === 0 && blue === 0) frameColors.add('red');
+    if (red === 0 && green === 0 && blue === 255) frameColors.add('blue');
+    return frameColors.size;
+  }, { timeout: 8000 }).toBe(2);
+  await page.keyboard.press('Escape');
+  await expect(gifViewer).toHaveCount(0);
   const posters = {};
   for (const name of names) posters[name] = await assertPoster(gallery(), name);
   const media = value(await api(page, 'galleryPage', { projectId, nodeId: galleryId, offset: 0, limit: 24 }));
-  assert.deepEqual(media.items.map(item => item.format), ['mp4', 'png', 'webm', 'webm']);
+  assert.deepEqual(media.items.map(item => item.format), ['mp4', 'png', 'gif', 'webm', 'webm', 'mov']);
+  assert.equal(media.items[0].versionId, source.content.asset.versionId);
   for (const name of names) {
     await button(gallery(), 'Open video ' + name).click();
-    const src = await assertPlayback(gallery(), name);
-    await button(gallery(), 'Close video').click();
-    await expect(gallery().getByRole('region', { name: 'Video player' })).toHaveCount(0);
+    const viewer = page.getByRole('dialog', { name, exact: true });
+    const src = await assertPlayback(viewer, name);
+    await button(viewer, 'Close video').click();
+    await expect(viewer).toHaveCount(0);
     assert.equal(await newMediaRead(page, src), 'denied', 'Closed video URL for ' + name);
   }
   assert.equal(await app.evaluate(({ session }) => session.fromPartition('forge-video-other').protocol.isProtocolHandled('forge-video')), false);
 
-  await button(page, 'Back to Space').click();
+  await button(page, 'Back').click();
+  await chromeCommand(page, 'View', 'Data Links…');
+  await links.getByLabel('Source port').selectOption(source.id + ':files');
+  await links.getByLabel('Target port').selectOption(paletteId + ':images');
+  await button(links, 'Connect').click();
+  await expect(links.getByText(names[2] + ' · files → Palette · Media', { exact: true })).toBeVisible();
+  await button(links, 'Close links').click();
+
+  await button(page, 'Fit all').click();
+  const inline = page.locator(`.react-flow__node[data-id="${source.id}"]`).getByRole('region', { name: 'Video preview', exact: true });
+  const inlineVideo = inline.locator('video');
+  const seek = inline.getByRole('slider', { name: 'Seek video' });
+  await expect(inlineVideo).toHaveCount(0);
+  await button(inline, 'Play video').click();
+  await expect.poll(() => inlineVideo.evaluate(element => element.currentTime)).toBeGreaterThan(.08);
+  assert.equal(await inlineVideo.evaluate(element => element.muted && !element.controls), true);
+  await button(inline, 'Pause video').click();
+  await expect(button(inline, 'Play video')).toBeVisible();
+  const paused = await inlineVideo.evaluate(element => element.currentTime);
+  await seek.press('End');
+  await expect.poll(() => inlineVideo.evaluate(element => element.paused && !element.seeking &&
+    Math.abs(element.currentTime - element.duration) < .12)).toBe(true);
+  assert.ok(Math.abs(await inlineVideo.evaluate(element => element.currentTime) - paused) > .15);
+  await seek.press('Home');
+  await expect.poll(() => inlineVideo.evaluate(element => element.paused && !element.seeking && element.currentTime < .12)).toBe(true);
+  const inlineSrc = await inlineVideo.getAttribute('src');
+  const inlineCors = await inlineVideo.evaluate(element => Boolean(element.crossOrigin));
+
   await openCard(page, source.id);
   const file = page.getByRole('region', { name: 'File details' });
+  await expect(inlineVideo).toHaveCount(0);
+  await expect.poll(() => newMediaRead(page, inlineSrc, !inlineCors),
+    { message: 'Preview resources are released on leaving Space' }).toBe('denied');
   await button(file, 'Open video').click();
   await assertPlayback(file, names[2]);
   await button(file, 'Close video').click();
-  await button(page, 'Back to Space').click();
+  await button(page, 'Back').click();
+  await expect.poll(async () => {
+    const { state, latest } = value(await api(page, 'paletteStatus', { projectId, targetId: paletteId }));
+    return state === 'current' && latest.itemCount === 1 &&
+      Math.abs(latest.frameTimeUs - 1_250_000) < 120_000 && latest.aggregate.length > 0;
+  }, { timeout: 10_000 }).toBe(true);
 
-  await button(page, 'Links').click();
-  const links = page.getByRole('region', { name: 'Data Links' });
+  await chromeCommand(page, 'View', 'Data Links…');
   await links.getByLabel('Source port').selectOption(galleryId + ':images');
   await links.getByLabel('Target port').selectOption(paletteId + ':images');
   await button(links, 'Connect').click();
-  await expect(links.getByText('Gallery · images → Palette · images', { exact: true })).toBeVisible();
+  await expect(links.getByText('Gallery · images → Palette · Media', { exact: true })).toBeVisible();
   await button(links, 'Close links').click();
   const connected = (await view(page)).space.links.find(item => item.target.nodeId === paletteId).id;
   const asImages = value(await api(page, 'linkedAssets', { projectId, targetId: paletteId, linkId: connected, offset: 0, limit: 24 }));
-  assert.deepEqual(asImages.items.map(item => item.name), ['Still.png']);
+  assert.deepEqual(asImages.items.map(item => item.name), ['Still.png', 'Animated.gif']);
   assert.equal(asImages.sourceRevision, media.sourceRevision);
   await openCard(page, paletteId);
   const palette = page.getByRole('region', { name: 'Palette analysis' });
-  await button(palette, 'Calculate').click();
-  await expect(palette.getByText('3 videos skipped', { exact: true })).toBeVisible();
+  await expect(palette.getByText('4 videos skipped', { exact: true })).toBeVisible();
   const result = value(await api(page, 'paletteStatus', { projectId, targetId: paletteId })).latest;
-  assert.equal(result.itemCount, 1);
-  assert.equal(result.skippedVideos, 3);
-  assert.deepEqual(result.aggregate, [{ hex: '#35794B', basisPoints: 10000 }]);
-  await button(page, 'Back to Space').click();
+  assert.equal(result.itemCount, 2);
+  assert.equal(result.skippedVideos, 4);
+  assert.deepEqual(new Set(result.aggregate.map(color => color.hex)), new Set(['#35794B', '#FF0000']));
+  await button(page, 'Back').click();
+  await button(page, 'Add note').click();
+  const noteEditor = page.getByRole('textbox', { name: 'Note text' });
+  await noteEditor.fill('Still images');
+  await noteEditor.press('Escape');
+  await expect.poll(async () => (await view(page)).space.nodes.some(node => node.content.text === 'Still images')).toBe(true);
+  const note = (await view(page)).space.nodes.find(node => node.content.text === 'Still images');
+  await chromeCommand(page, 'View', 'Data Links…');
+  await links.getByLabel('Source port').selectOption(galleryId + ':imageCount');
+  await links.getByLabel('Target port').selectOption(note.id + ':text');
+  await button(links, 'Connect').click();
+  await expect(links.getByText('Gallery · Image count → Untitled note · text', { exact: true })).toBeVisible();
+  await button(links, 'Close links').click();
+  await button(page, 'Fit all').click();
+  await expect(page.locator('.note-linked-value')).toHaveText('Image count 2');
+  const fileSizes = await Promise.all([picture, gif, ...clips].map(file => stat(file)));
+  const totalSize = fileSizes.reduce((sum, file) => sum + file.size, 0);
+  await chromeCommand(page, 'View', 'Data Links…');
+  await links.getByLabel('Source port').selectOption(galleryId + ':totalSize');
+  await links.getByLabel('Target port').selectOption(note.id + ':text');
+  await button(links, 'Connect').click();
+  await expect(links.getByText('Gallery · Total size → Untitled note · text', { exact: true })).toBeVisible();
+  await button(links, 'Close links').click();
+  await expect(page.locator('.note-linked-value')).toHaveText(['Image count 2', 'Total size ' + totalSize + ' bytes']);
   value(await api(page, 'exportBackup', { projectId, baseRevision: (await view(page)).revision }));
   await app.close();
 
@@ -198,13 +308,16 @@ try {
   const restored = value(await api(page, 'restoreBackup', inspection.token));
   const restoredDirectory = path.join(run, restored.folder);
   await choose(app, [restoredDirectory]);
-  await button(page, 'Projects').click();
+  await chromeCommand(page, 'File', 'Projects');
   await button(page, 'Open project').click();
   await expect(page.getByRole('heading', { name: 'Video qualification' })).toBeVisible();
   const newId = (await view(page)).space.projectId;
   assert.notEqual(newId, projectId);
   const restoredMedia = value(await api(page, 'galleryPage', { projectId: newId, nodeId: galleryId, offset: 0, limit: 24 }));
   assert.deepEqual(restoredMedia, media);
+  const restoredGif = restoredMedia.items.find(item => item.format === 'gif');
+  assert.equal(digest(await readFile(path.join(restoredDirectory, 'assets', 'asset-' + restoredGif.versionId + '.gif'))),
+    digest(await readFile(gif)));
   const checksums = {};
   for (const item of restoredMedia.items.filter(item => names.includes(item.name))) {
     checksums[item.name] = digest(await readFile(path.join(restoredDirectory, 'assets', 'asset-' + item.versionId + '.' + item.format)));
@@ -214,21 +327,27 @@ try {
   await openCard(page, galleryId);
   await assertPoster(gallery(), names[2]);
   await button(gallery(), 'Open video ' + names[2]).click();
-  const captured = await assertPlayback(gallery(), names[2]);
+  const captured = await assertPlayback(page.getByRole('dialog', { name: names[2], exact: true }), names[2]);
   const latest = await view(page);
+  const sizeLink = latest.space.links.find(link => link.source.portId === 'totalSize');
+  const readSize = async () => value(await api(page, 'linkedText', { projectId: newId, targetId: note.id, linkId: sizeLink.id })).text;
+  assert.equal(await readSize(), String(totalSize));
   const remaining = restoredMedia.items.filter(item => item.name !== names[2]).map(({ assetId, versionId }) => ({ assetId, versionId }));
   value(await api(page, 'apply', { projectId: newId, operationId: randomUUID(), baseRevision: latest.revision,
     change: { kind: 'editGallery', id: galleryId, items: remaining } }));
+  assert.equal(await readSize(), String(totalSize - (await stat(clips[2])).size));
   assert.equal(await newMediaRead(page, captured), 'denied');
   const stale = await api(page, 'videoOpen', { projectId: newId, nodeId: galleryId, sourceRevision: restoredMedia.sourceRevision,
-    versionId: source.content.asset.versionId, format: 'mp4' });
+    versionId: restoredMedia.items.find(item => item.name === names[2]).versionId, format: 'mp4' });
   assert.equal(stale.error.code, 'SOURCE_CHANGED');
 
   await writeFile(path.join(run, 'observations.json'), JSON.stringify({
     outcome: 'PASS', posters, clipBytesPreservedSha256: checksums, archiveSha256: digest(await readFile(archive)),
-    profilesPlayedAndSeeked: ['VP8/Opus', 'VP9/Opus', 'H.264/AAC'],
+    profilesPlayedAndSeeked: ['VP8/Opus', 'VP9/Opus', 'MP4 H.264/AAC', 'MOV H.264/AAC'],
+    galleryMediaDropped: true, gifAnimatedAndRestored: true,
     invalidContainerRejected: true, standaloneFilePlayed: true, revokedOnCloseAndRemoval: true, otherSessionDenied: true,
-    paletteImageCount: result.itemCount, paletteSkippedVideos: result.skippedVideos, galleryRestored: true,
+    paletteImageCount: result.itemCount, paletteSkippedVideos: result.skippedVideos, galleryRestored: true, imageCountSentToNote: true,
+    totalSizeSentToNote: totalSize, totalSizeUpdatedAfterRemoval: true,
   }, null, 2) + '\n');
   console.log('Gallery video, posters, seeking, Palette and restore PASS. Evidence: ' + run);
 } finally {

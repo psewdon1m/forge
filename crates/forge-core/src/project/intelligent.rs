@@ -83,10 +83,23 @@ impl Project {
                 "Open the project again before preparing model context",
             ));
         }
-        if request.selections.is_empty() || request.selections.len() > intelligent::MAX_SOURCES {
+        if (request.selections.is_empty() && request.dataset_target_id.is_none())
+            || request.selections.len() > intelligent::MAX_SOURCES
+        {
             return Err(intelligent::quota());
         }
-        let (space, _, _) = self.read_head()?;
+        let (space, _, _) = self.read_data_head()?;
+        if let Some(destination) = request.dataset_target_id
+            && !crate::data_links::has_dataset_destination(
+                &space.links,
+                request.target_id,
+                destination,
+            )
+        {
+            return Err(Error::Invalid(
+                "Connect the Intelligent Data output to this Dataset first",
+            ));
+        }
         if !space.nodes.iter().any(|node| {
             node.id == request.target_id
                 && matches!(&node.content,
@@ -128,6 +141,20 @@ impl Project {
                     source.item_id = Some(id);
                     source
                 }
+                Pick::Scheme if link.data_type == DataType::GraphData => {
+                    let document = crate::scheme::Document::decode(
+                        crate::scheme::Document::payload(&node.content)?,
+                    )?;
+                    let graph = document.graph()?;
+                    let text = serde_json::to_string(&graph)?;
+                    builder.charge_input(text.len())?;
+                    TextSource::plain(
+                        Kind::SchemeGraph,
+                        graph.source_revision,
+                        "scheme-graph-v1",
+                        text,
+                    )
+                }
                 Pick::Dataset { offset, limit } if link.data_type == DataType::TabularData => {
                     let payload = Dataset::payload(&node.content)?;
                     builder.charge_input(payload.len())?;
@@ -164,22 +191,39 @@ impl Project {
                     TextSource::plain(Kind::SiteQuote, revision, "site-quote-v1", reference.quote)
                 }
                 Pick::Text
-                    if link.data_type == DataType::TextContent && link.source.port_id == "text" =>
+                    if link.data_type == DataType::TextContent
+                        && link.source.port_id != "quote" =>
                 {
-                    let text = if let Content::Asset { asset } = &node.content {
-                        builder.charge_input(asset.bytes as usize)?;
-                        validate_asset_ref(
-                            &mut self.connection.prepare(ASSET_METADATA_QUERY)?,
-                            asset,
-                        )?;
-                        AssetStore::open(&self.root, false)?.read_text(asset)?
+                    let (text, includes_site_quote) =
+                        if let Content::Asset { asset } = &node.content {
+                            builder.charge_input(asset.bytes as usize)?;
+                            validate_asset_ref(
+                                &mut self.connection.prepare(ASSET_METADATA_QUERY)?,
+                                asset,
+                            )?;
+                            (
+                                AssetStore::open(&self.root, &self.connection, false)?
+                                    .read_text(asset)?,
+                                false,
+                            )
+                        } else {
+                            let value = sources::linked_text(
+                                &self.connection,
+                                &self.root,
+                                &space,
+                                node,
+                                &link.source.port_id,
+                            )?
+                            .ok_or_else(unsupported)?;
+                            builder.charge_input(value.text.len())?;
+                            (value.text.into_owned(), value.includes_site_quote)
+                        };
+                    let kind = if includes_site_quote {
+                        Kind::SiteQuote
                     } else {
-                        let text =
-                            data_links::inline_text(&node.content)?.ok_or_else(unsupported)?;
-                        builder.charge_input(text.len())?;
-                        text.into_owned()
+                        Kind::Text
                     };
-                    TextSource::plain(Kind::Text, intelligent::sha(&text), "literal-text-v1", text)
+                    TextSource::plain(kind, intelligent::sha(&text), "literal-text-v1", text)
                 }
                 Pick::Research { source_ids } if link.data_type == DataType::ResearchSources => {
                     if source_ids.is_empty()
@@ -241,9 +285,13 @@ impl Project {
             .iter()
             .find(|item| item.revision == source.active_revision)
             .ok_or(Error::Corrupt("Missing captured source version"))?;
-        research::check_shareable(&self.connection, space, target, source, version)?;
+        research::check_shareable(&self.connection, &self.root, space, target, source, version)?;
         let (kind, extraction) = match &version.material {
             saved::Material::Site { .. } => (Kind::SiteQuote, "site-quote-v1"),
+            saved::Material::Text {
+                includes_site_quote: true,
+                ..
+            } => (Kind::SiteQuote, "literal-text-v1"),
             saved::Material::Pdf {
                 extraction: PdfExtraction::Manual,
                 ..
@@ -263,7 +311,7 @@ impl Project {
             .map_or(text.len(), |asset| asset.bytes as usize);
         builder.charge_input(bytes)?;
         if let Some(asset) = version.material.asset() {
-            AssetStore::open(&self.root, false)?.copy_verified_with_checkpoint(
+            AssetStore::open(&self.root, &self.connection, false)?.copy_verified_with_checkpoint(
                 asset,
                 &mut io::sink(),
                 || Ok(()),

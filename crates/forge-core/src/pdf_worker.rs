@@ -172,7 +172,7 @@ fn launch_limits(child: &Child) -> Result<std::os::windows::io::OwnedHandle> {
     Ok(job)
 }
 
-pub fn run() -> io::Result<()> {
+fn restrict_memory() -> io::Result<()> {
     #[cfg(unix)]
     {
         let limits = libc::rlimit {
@@ -184,6 +184,11 @@ pub fn run() -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
     }
+    Ok(())
+}
+
+pub fn run() -> io::Result<()> {
+    restrict_memory()?;
     let mut bytes = Vec::new();
     io::stdin()
         .lock()
@@ -250,4 +255,238 @@ fn read_text(bytes: &[u8]) -> std::result::Result<String, u8> {
     } else {
         Ok(text)
     }
+}
+
+pub const METADATA_ARGUMENT: &str = "--inspect-pdf-metadata";
+
+pub fn inspect_metadata() -> io::Result<()> {
+    restrict_memory()?;
+    let mut bytes = Vec::new();
+    io::stdin()
+        .lock()
+        .take(MAX_PDF_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_PDF_BYTES {
+        return Err(io::Error::other("PDF metadata length limit"));
+    }
+    let options = LoadOptions {
+        strict: true,
+        max_decompressed_size: Some(STREAM_LIMIT),
+        ..LoadOptions::default()
+    };
+    let document = Document::load_mem_with_options(&bytes, options).map_err(io::Error::other)?;
+    let pages: Vec<_> = document.page_iter().take(1025).collect();
+    let mut fields = Vec::new();
+    let mut add = |name: &str, value: String| fields.push((name.to_owned(), value));
+    add("PDF version", document.version.clone());
+    add(
+        "Encryption",
+        if document.is_encrypted() {
+            "Encrypted"
+        } else {
+            "None"
+        }
+        .into(),
+    );
+    add(
+        "Page count",
+        if pages.len() > 1024 {
+            "More than 1024".into()
+        } else {
+            pages.len().to_string()
+        },
+    );
+    if let Ok(info) = document.trailer.get(b"Info").and_then(|info| {
+        if let Ok(id) = info.as_reference() {
+            document.get_object(id)?.as_dict()
+        } else {
+            info.as_dict()
+        }
+    }) {
+        for (key, label) in [
+            (b"Title".as_slice(), "Title"),
+            (b"Author", "Author"),
+            (b"Subject", "Subject"),
+            (b"Keywords", "Keywords"),
+            (b"Creator", "Creator"),
+            (b"Producer", "Producer"),
+            (b"CreationDate", "Embedded creation date"),
+            (b"ModDate", "Embedded modification date"),
+        ] {
+            if let Ok(text) = info.get(key).and_then(lopdf::Object::as_str) {
+                let text = if let Some(utf16) = text.strip_prefix(b"\xfe\xff") {
+                    String::from_utf16_lossy(
+                        &utf16
+                            .chunks_exact(2)
+                            .take(1024)
+                            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                            .collect::<Vec<_>>(),
+                    )
+                } else {
+                    String::from_utf8_lossy(&text[..text.len().min(4096)]).into_owned()
+                };
+                add(label, text);
+            }
+        }
+    }
+    if let Ok(encrypt) = document
+        .trailer
+        .get(b"Encrypt")
+        .and_then(|value| document.dereference(value)?.1.as_dict())
+        && let Ok(permissions) = encrypt.get(b"P").and_then(lopdf::Object::as_i64)
+    {
+        let restricted = [(2, "Print"), (3, "Modify"), (4, "Copy"), (5, "Annotate")]
+            .into_iter()
+            .filter_map(|(bit, label)| (permissions & (1 << bit) == 0).then_some(label));
+        let revision = encrypt
+            .get(b"R")
+            .and_then(lopdf::Object::as_i64)
+            .unwrap_or_default();
+        let extra = [
+            (8, "Fill forms"),
+            (9, "Extract for accessibility"),
+            (10, "Assemble"),
+            (11, "Print at high quality"),
+        ]
+        .into_iter()
+        .filter_map(|(bit, label)| {
+            (revision >= 3 && permissions & (1 << bit) == 0).then_some(label)
+        });
+        let names: Vec<_> = restricted.chain(extra).collect();
+        add(
+            "Restricted operations",
+            if names.is_empty() {
+                "None declared".into()
+            } else {
+                names.join(", ")
+            },
+        );
+    }
+    let mut comments = 0;
+    let mut attachments = std::collections::BTreeSet::new();
+    let mut file_specs = 0;
+    for object in document.objects.values().take(20_000) {
+        let Ok(dict) = object.as_dict() else {
+            continue;
+        };
+        let subtype = dict.get(b"Subtype").and_then(lopdf::Object::as_name);
+        if subtype.is_ok_and(|name| {
+            matches!(
+                name,
+                b"Text"
+                    | b"FreeText"
+                    | b"Popup"
+                    | b"Highlight"
+                    | b"Underline"
+                    | b"StrikeOut"
+                    | b"Squiggly"
+                    | b"Stamp"
+                    | b"Ink"
+                    | b"Caret"
+            )
+        }) {
+            comments += 1;
+        }
+        if dict.has(b"EF") {
+            file_specs += 1;
+            if let Some(name) = [b"UF".as_slice(), b"F"]
+                .into_iter()
+                .find_map(|key| dict.get(key).and_then(lopdf::Object::as_str).ok())
+            {
+                let name = if let Some(unicode) = name.strip_prefix(b"\xfe\xff") {
+                    String::from_utf16_lossy(
+                        &unicode
+                            .chunks_exact(2)
+                            .take(256)
+                            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                            .collect::<Vec<_>>(),
+                    )
+                } else {
+                    String::from_utf8_lossy(&name[..name.len().min(512)]).into_owned()
+                };
+                if attachments.len() < 32 {
+                    attachments.insert(name);
+                }
+            }
+        }
+    }
+    if comments > 0 {
+        add("Comments", comments.to_string());
+    }
+    if file_specs > 0 {
+        add("Embedded file specifications", file_specs.to_string());
+        add(
+            "Embedded files",
+            attachments.into_iter().collect::<Vec<_>>().join("\n"),
+        );
+    }
+    let mut sizes = std::collections::BTreeSet::new();
+    let mut fonts = std::collections::BTreeSet::new();
+    for &page in pages.iter().take(64) {
+        let mut current = Some(page);
+        for _ in 0..32 {
+            let Some(id) = current else {
+                break;
+            };
+            let Ok(dict) = document.get_object(id).and_then(lopdf::Object::as_dict) else {
+                break;
+            };
+            if let Ok(boxes) = dict.get(b"MediaBox").and_then(lopdf::Object::as_array)
+                && let [x0, y0, x1, y1] = boxes.as_slice()
+            {
+                let number = |value: &lopdf::Object| match value {
+                    lopdf::Object::Integer(v) => Some(*v as f64),
+                    lopdf::Object::Real(v) => Some(f64::from(*v)),
+                    _ => None,
+                };
+                if let (Some(x0), Some(y0), Some(x1), Some(y1)) =
+                    (number(x0), number(y0), number(x1), number(y1))
+                    && x1 > x0
+                    && y1 > y0
+                {
+                    sizes.insert(format!("{:.1} × {:.1} pt", x1 - x0, y1 - y0));
+                }
+                break;
+            }
+            current = dict
+                .get(b"Parent")
+                .and_then(lopdf::Object::as_reference)
+                .ok();
+        }
+        if let Ok(page_fonts) = document.get_page_fonts(page) {
+            for font in page_fonts.values().take(64) {
+                if let Ok(name) = font.get(b"BaseFont").and_then(lopdf::Object::as_name) {
+                    fonts.insert(String::from_utf8_lossy(&name[..name.len().min(96)]).into_owned());
+                }
+            }
+        }
+    }
+    if !sizes.is_empty() {
+        add(
+            "Page sizes (first 64 pages)",
+            sizes.into_iter().collect::<Vec<_>>().join(", "),
+        );
+    }
+    if !fonts.is_empty() {
+        add(
+            "Fonts (first 64 pages)",
+            fonts.into_iter().take(64).collect::<Vec<_>>().join(", "),
+        );
+    }
+    let signatures = document
+        .objects
+        .values()
+        .take(20_000)
+        .filter(|item| {
+            item.as_dict().is_ok_and(|dict| {
+                dict.get(b"Type")
+                    .and_then(lopdf::Object::as_name)
+                    .is_ok_and(|name| name == b"Sig")
+            })
+        })
+        .count();
+    if signatures > 0 {
+        add("Signature dictionaries", signatures.to_string());
+    }
+    serde_json::to_writer(io::stdout().lock(), &fields).map_err(io::Error::other)
 }

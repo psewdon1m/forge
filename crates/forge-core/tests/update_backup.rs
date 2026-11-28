@@ -65,6 +65,8 @@ fn scoped_update_zip_reopens_exact_saved_bytes_and_stages_original_project_ident
                     id: Uuid::new_v4(),
                     label: "Approved quote".into(),
                     position: Position { x: 30., y: 44. },
+                    size: None,
+                    color: None,
                     content: Content::Note {
                         text: "A user-saved quote".into(),
                     },

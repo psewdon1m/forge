@@ -13,7 +13,7 @@ use crate::{
 
 const MAX_NODES: usize = 25_000;
 const MAX_LABEL: usize = 240;
-const MAX_NOTE_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_NOTE_BYTES: usize = 256 * 1024;
 const MAX_PLAIN_BYTES: usize = 1024 * 1024;
 const MAX_COORDINATE: f64 = 1_000_000.0;
 
@@ -67,12 +67,46 @@ impl Viewport {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeSize {
+    pub width: f64,
+    pub height: f64,
+}
+
+impl NodeSize {
+    pub(crate) fn validate(self) -> Result<()> {
+        if [self.width, self.height]
+            .into_iter()
+            .any(|value| !value.is_finite() || value <= 0.0)
+        {
+            return Err(Error::Invalid("Object size must be positive and finite"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SpaceColor {
+    Red,
+    Amber,
+    Green,
+    Teal,
+    Blue,
+    Violet,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Node {
     pub id: Uuid,
     pub label: String,
     pub position: Position,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<NodeSize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<SpaceColor>,
     pub content: Content,
 }
 
@@ -111,6 +145,19 @@ pub struct Placement {
 pub struct Group {
     pub id: Uuid,
     pub members: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<GroupFrame>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<SpaceColor>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupFrame {
+    pub position: Position,
+    pub size: NodeSize,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -143,6 +190,14 @@ pub enum Change {
     MoveSelection {
         placements: Vec<Placement>,
     },
+    ResizeNode {
+        id: Uuid,
+        size: NodeSize,
+    },
+    SetSpaceColor {
+        id: Uuid,
+        color: Option<SpaceColor>,
+    },
     RenameProject {
         title: String,
     },
@@ -153,6 +208,15 @@ pub enum Change {
     EditNote {
         id: Uuid,
         text: String,
+    },
+    SetDirectoryFolder {
+        id: Uuid,
+        folder: Vec<String>,
+    },
+    SetDirectoryExclusion {
+        id: Uuid,
+        folder: Vec<String>,
+        excluded: bool,
     },
     EditChecklist {
         id: Uuid,
@@ -171,9 +235,27 @@ pub enum Change {
         column: usize,
         raw: String,
     },
+    EditDataset {
+        id: Uuid,
+        edit: dataset::WorkbookEdit,
+    },
     EditScheme {
         id: Uuid,
         document: scheme::Document,
+    },
+    EditWorkflow {
+        id: Uuid,
+        config: serde_json::Value,
+    },
+    PublishWorkflow {
+        id: Uuid,
+        output: Vec<GalleryItem>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        archive_name: Option<String>,
+    },
+    EditCalendar {
+        id: Uuid,
+        entries: Vec<crate::calendar::Entry>,
     },
     EditSite {
         id: Uuid,
@@ -189,13 +271,33 @@ pub enum Change {
         selection: Option<editor::Selection>,
         graph: editor::Graph,
     },
+    SetPipelineBatch {
+        id: Uuid,
+        items: Vec<GalleryItem>,
+    },
+    EditEditorCanvas {
+        id: Uuid,
+        document: scheme::Document,
+    },
     SaveIntelligentResult {
         id: Uuid,
         result: intelligent::SavedResult,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dataset_target_id: Option<Uuid>,
     },
     EditGallery {
         id: Uuid,
         items: Vec<GalleryItem>,
+    },
+    SetPaletteColors {
+        id: Uuid,
+        colors: u8,
+    },
+    AddConnected {
+        node: Node,
+        id: Uuid,
+        source: LinkPort,
+        target: LinkPort,
     },
     Connect {
         id: Uuid,
@@ -205,14 +307,29 @@ pub enum Change {
     Disconnect {
         id: Uuid,
     },
-    ArchiveNode {
+    #[serde(alias = "archiveNode")]
+    DeleteNode {
         id: Uuid,
     },
-    ArchiveSelection {
+    #[serde(alias = "archiveSelection")]
+    DeleteSelection {
         ids: Vec<Uuid>,
     },
     GroupSelection {
         ids: Vec<Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<GroupFrame>,
+    },
+    RenameGroup {
+        id: Uuid,
+        label: Option<String>,
+    },
+    ResizeGroup {
+        id: Uuid,
+        frame: GroupFrame,
+        members: Vec<Uuid>,
     },
     Ungroup {
         id: Uuid,
@@ -226,6 +343,7 @@ pub enum Change {
     RestoreRevision {
         revision: i64,
     },
+    SaveVersion,
     Undo,
     Redo,
 }
@@ -243,9 +361,29 @@ pub(crate) fn validate_label(label: &str) -> Result<()> {
 }
 
 impl Space {
+    pub(crate) fn remove_retired_links(&mut self) {
+        let savers: HashSet<_> = self
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                matches!(&node.content, Content::Portal { type_id, schema_version: 1, .. }
+                    if type_id == crate::workflow::SAVER)
+                .then_some(node.id)
+            })
+            .collect();
+        if savers.is_empty() {
+            return;
+        }
+        self.links.retain(|link| {
+            !(link.data_type == crate::DataType::TextContent
+                && link.target.port_id == "text"
+                && savers.contains(&link.target.node_id))
+        });
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         validate_label(&self.title)?;
-        if self.project_id.is_nil() || self.nodes.len() > MAX_NODES {
+        if self.project_id.is_nil() || self.nodes.len() + self.groups.len() > MAX_NODES {
             return Err(Error::Invalid(
                 "Invalid project identity or object limit exceeded",
             ));
@@ -258,6 +396,9 @@ impl Space {
             }
             validate_label(&node.label)?;
             node.position.validate()?;
+            if let Some(size) = node.size {
+                size.validate()?;
+            }
             match &node.content {
                 Content::Note { text } if text.len() > MAX_NOTE_BYTES => {
                     return Err(Error::Invalid("Note size limit exceeded"));
@@ -285,10 +426,19 @@ impl Space {
                         Checklist::decode(payload)?;
                     } else if type_id == data_links::GALLERY && *schema_version == 1 {
                         Gallery::decode(payload)?;
+                    } else if type_id == data_links::JUNCTION && *schema_version == 1 {
+                        data_links::junction_type(&node.content)
+                            .ok_or(Error::Invalid("Invalid Junction data type"))?;
+                    } else if type_id == crate::directory::DIRECTORY_TYPE && *schema_version == 1 {
+                        crate::directory::Directory::decode(payload)?;
                     } else if type_id == dataset::TYPE_ID && *schema_version == 1 {
                         Dataset::decode(payload)?;
                     } else if type_id == scheme::TYPE_ID && *schema_version == 1 {
                         scheme::Document::decode(payload)?;
+                    } else if crate::workflow::known(type_id) && *schema_version == 1 {
+                        crate::workflow::Document::decode(payload)?;
+                    } else if type_id == crate::calendar::TYPE_ID && *schema_version == 1 {
+                        crate::calendar::Calendar::decode(payload)?;
                     } else if type_id == site::TYPE_ID && *schema_version == 1 {
                         site::Site::decode(payload)?;
                     } else if type_id == research::TYPE_ID && *schema_version == 1 {
@@ -311,8 +461,24 @@ impl Space {
         let mut group_ids = HashSet::new();
         let mut grouped = HashSet::new();
         for group in &self.groups {
-            if group.id.is_nil() || !group_ids.insert(group.id) || group.members.len() < 2 {
+            if group.id.is_nil()
+                || node_ids.contains_key(&group.id)
+                || !group_ids.insert(group.id)
+                || (group.frame.is_none() && group.members.len() < 2)
+            {
                 return Err(Error::Invalid("Invalid group identity or membership"));
+            }
+            if let Some(label) = &group.label {
+                validate_label(label)?;
+            }
+            if let Some(frame) = group.frame {
+                frame.position.validate()?;
+                frame.size.validate()?;
+                Position {
+                    x: frame.position.x + frame.size.width,
+                    y: frame.position.y + frame.size.height,
+                }
+                .validate()?;
             }
             for id in &group.members {
                 if !node_ids.contains_key(id) || !grouped.insert(id) {
@@ -336,13 +502,11 @@ impl Space {
                 self.nodes.push(node);
             }
             Change::Move { id, position } => {
-                if self.groups.iter().any(|group| group.members.contains(&id)) {
-                    return Err(Error::Invalid("Move the whole group together"));
-                }
                 self.node_mut(id)?.position = position;
             }
             Change::MoveSelection { placements } => {
-                if placements.is_empty() || placements.len() > self.nodes.len() {
+                if placements.is_empty() || placements.len() > self.nodes.len() + self.groups.len()
+                {
                     return Err(Error::Invalid("Invalid object selection"));
                 }
                 let mut positions = HashMap::new();
@@ -352,14 +516,17 @@ impl Space {
                         return Err(Error::Invalid("Object appears twice in the move"));
                     }
                 }
-                for group in &self.groups {
-                    let moving = group
-                        .members
-                        .iter()
-                        .filter(|id| positions.contains_key(id))
-                        .count();
-                    if moving != 0 && moving != group.members.len() {
-                        return Err(Error::Invalid("Move the whole group together"));
+                for group in &mut self.groups {
+                    let Some(frame_position) = positions.remove(&group.id) else {
+                        continue;
+                    };
+                    if !group.members.iter().all(|id| positions.contains_key(id)) {
+                        return Err(Error::Invalid(
+                            "Move the group frame and its contents together",
+                        ));
+                    }
+                    if let Some(frame) = &mut group.frame {
+                        frame.position = frame_position;
                     }
                 }
                 for node in &mut self.nodes {
@@ -371,12 +538,39 @@ impl Space {
                     return Err(Error::Invalid("Selection contains a missing object"));
                 }
             }
+            Change::ResizeNode { id, size } => {
+                size.validate()?;
+                self.node_mut(id)?.size = Some(size);
+            }
+            Change::SetSpaceColor { id, color } => {
+                if let Some(group) = self.groups.iter_mut().find(|group| group.id == id) {
+                    group.color = color;
+                } else {
+                    self.node_mut(id)?.color = color;
+                }
+            }
             Change::RenameProject { title } => self.title = title,
             Change::RenameNode { id, label } => self.node_mut(id)?.label = label,
             Change::EditNote { id, text } => match &mut self.node_mut(id)?.content {
                 Content::Note { text: current } => *current = text,
                 _ => return Err(Error::Invalid("That object is not a note")),
             },
+            Change::SetDirectoryFolder { id, folder } => {
+                let content = &mut self.node_mut(id)?.content;
+                let mut directory = crate::directory::Directory::from_content(content)?;
+                directory.folder = folder;
+                directory.store(content)?;
+            }
+            Change::SetDirectoryExclusion {
+                id,
+                folder,
+                excluded,
+            } => {
+                let content = &mut self.node_mut(id)?.content;
+                let mut directory = crate::directory::Directory::from_content(content)?;
+                directory.set_excluded(folder, excluded)?;
+                directory.store(content)?;
+            }
             Change::EditChecklist { id, items, groups } => Checklist::edit(
                 &mut self.node_mut(id)?.content,
                 items,
@@ -387,6 +581,9 @@ impl Space {
             Change::EditGallery { id, items } => {
                 data_links::set_gallery(self.node_mut(id)?, &Gallery { items })?
             }
+            Change::SetPaletteColors { id, colors } => {
+                crate::palette::set_colors(&mut self.node_mut(id)?.content, colors)?
+            }
             Change::ImportDataset { id, text, options } => {
                 Dataset::import(&mut self.node_mut(id)?.content, &text, &options)?
             }
@@ -396,13 +593,34 @@ impl Space {
                 column,
                 raw,
             } => Dataset::edit(&mut self.node_mut(id)?.content, row_id, column, raw)?,
+            Change::EditDataset { id, edit } => {
+                dataset::Workbook::edit(&mut self.node_mut(id)?.content, edit)?
+            }
             Change::EditScheme { id, document } => {
-                document.store(&mut self.node_mut(id)?.content)?
+                document.edit(&mut self.node_mut(id)?.content, checklist_stamp)?
+            }
+            Change::EditWorkflow { id, config } => crate::workflow::Document::update(
+                &mut self.node_mut(id)?.content,
+                Some(config),
+                None,
+                None,
+            )?,
+            Change::PublishWorkflow {
+                id,
+                output,
+                archive_name,
+            } => crate::workflow::Document::update(
+                &mut self.node_mut(id)?.content,
+                None,
+                Some(output),
+                archive_name,
+            )?,
+            Change::EditCalendar { id, entries } => {
+                crate::calendar::Calendar::edit(&mut self.node_mut(id)?.content, entries)?
             }
             Change::EditSite { id, site } => site.store(&mut self.node_mut(id)?.content)?,
             Change::Connect { id, source, target } => {
-                self.links
-                    .push(data_links::new_link(&self.nodes, id, source, target)?);
+                data_links::connect(&mut self.nodes, &mut self.links, id, source, target)?;
             }
             Change::Disconnect { id } => {
                 let index = self
@@ -412,19 +630,29 @@ impl Space {
                     .ok_or(Error::Link("LINK_ENDPOINT", "The link no longer exists"))?;
                 self.links.remove(index);
             }
-            Change::ArchiveNode { id } => {
-                self.archive(vec![id])?;
+            Change::DeleteNode { id } => {
+                self.delete(vec![id])?;
             }
-            Change::ArchiveSelection { ids } => self.archive(ids)?,
-            Change::GroupSelection { ids } => {
-                self.checked_selection(&ids)?;
-                if ids.len() < 2 {
+            Change::DeleteSelection { ids } => self.delete(ids)?,
+            Change::GroupSelection { ids, id, frame } => {
+                if frame.is_none() && ids.len() < 2 {
                     return Err(Error::Invalid("Select at least two objects to group"));
                 }
                 self.groups.push(Group {
-                    id: Uuid::new_v4(),
+                    id: id.unwrap_or_else(Uuid::new_v4),
                     members: ids,
+                    label: None,
+                    frame,
+                    color: None,
                 });
+            }
+            Change::RenameGroup { id, label } => {
+                self.group_mut(id)?.label = label;
+            }
+            Change::ResizeGroup { id, frame, members } => {
+                let group = self.group_mut(id)?;
+                group.frame = Some(frame);
+                group.members = members;
             }
             Change::Ungroup { id } => {
                 let position = self
@@ -441,12 +669,16 @@ impl Space {
             } => {
                 self.paste(nodes, groups, links)?;
             }
-            Change::SaveIntelligentResult { id, result } => {
+            Change::SaveIntelligentResult { id, result, .. } => {
                 intelligent::Document::save(&mut self.node_mut(id)?.content, result)?;
             }
-            Change::EditResearch { .. }
+            Change::AddConnected { .. }
+            | Change::EditResearch { .. }
             | Change::EditEditor { .. }
+            | Change::EditEditorCanvas { .. }
+            | Change::SetPipelineBatch { .. }
             | Change::RestoreRevision { .. }
+            | Change::SaveVersion
             | Change::Undo
             | Change::Redo => {
                 return Err(Error::Invalid(
@@ -457,11 +689,18 @@ impl Space {
         self.validate()
     }
 
-    fn node_mut(&mut self, id: Uuid) -> Result<&mut Node> {
+    pub(crate) fn node_mut(&mut self, id: Uuid) -> Result<&mut Node> {
         self.nodes
             .iter_mut()
             .find(|node| node.id == id)
             .ok_or(Error::Invalid("Object does not exist"))
+    }
+
+    fn group_mut(&mut self, id: Uuid) -> Result<&mut Group> {
+        self.groups
+            .iter_mut()
+            .find(|group| group.id == id)
+            .ok_or(Error::Invalid("Group does not exist"))
     }
 
     fn checked_selection(&self, ids: &[Uuid]) -> Result<HashSet<Uuid>> {
@@ -471,7 +710,9 @@ impl Space {
             || self
                 .nodes
                 .iter()
-                .filter(|node| selection.contains(&node.id))
+                .map(|node| node.id)
+                .chain(self.groups.iter().map(|group| group.id))
+                .filter(|id| selection.contains(id))
                 .count()
                 != ids.len()
         {
@@ -480,8 +721,15 @@ impl Space {
         Ok(selection)
     }
 
-    fn archive(&mut self, ids: Vec<Uuid>) -> Result<()> {
-        let selected = self.checked_selection(&ids)?;
+    fn delete(&mut self, ids: Vec<Uuid>) -> Result<()> {
+        let mut selected = self.checked_selection(&ids)?;
+        self.groups.retain(|group| {
+            if !selected.contains(&group.id) {
+                return true;
+            }
+            selected.extend(group.members.iter().copied());
+            false
+        });
         self.nodes.retain(|node| !selected.contains(&node.id));
         self.links.retain(|link| {
             !selected.contains(&link.source.node_id) && !selected.contains(&link.target.node_id)
@@ -489,22 +737,30 @@ impl Space {
         for group in &mut self.groups {
             group.members.retain(|id| !selected.contains(id));
         }
-        self.groups.retain(|group| group.members.len() >= 2);
+        self.groups
+            .retain(|group| group.frame.is_some() || group.members.len() >= 2);
         Ok(())
     }
 
     fn paste(&mut self, nodes: Vec<Node>, groups: Vec<Group>, links: Vec<DataLink>) -> Result<()> {
-        if nodes.is_empty() || nodes.len() > MAX_NODES - self.nodes.len() {
+        let count = nodes.len() + groups.len();
+        if count == 0 || count + self.nodes.len() + self.groups.len() > MAX_NODES {
             return Err(Error::Invalid("Invalid paste size"));
         }
-        let clipboard = Space {
+        let mut clipboard = Space {
             project_id: self.project_id,
             title: self.title.clone(),
             nodes,
             groups,
             links,
         };
+        clipboard.remove_retired_links();
         clipboard.validate()?;
+        let links: HashMap<_, _> = clipboard
+            .links
+            .iter()
+            .map(|link| (link.id, Uuid::new_v4()))
+            .collect();
         let mut identities = HashMap::new();
         for mut node in clipboard.nodes {
             let copy_id = Uuid::new_v4();
@@ -514,7 +770,7 @@ impl Space {
                 *plain_id = Uuid::new_v4();
             }
             Checklist::initialize(&mut node.content, true)?;
-            Dataset::clone_rows(&mut node.content)?;
+            Dataset::copy_worksheet_ids(&mut node.content, &links)?;
             scheme::Document::copy_elements(&mut node.content)?;
             self.nodes.push(node);
         }
@@ -522,10 +778,11 @@ impl Space {
             .extend(clipboard.groups.into_iter().map(|group| Group {
                 id: Uuid::new_v4(),
                 members: group.members.iter().map(|id| identities[id]).collect(),
+                ..group
             }));
         self.links
             .extend(clipboard.links.into_iter().map(|mut link| {
-                link.id = Uuid::new_v4();
+                link.id = links[&link.id];
                 link.source.node_id = identities[&link.source.node_id];
                 link.target.node_id = identities[&link.target.node_id];
                 link

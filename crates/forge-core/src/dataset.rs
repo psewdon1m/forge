@@ -9,16 +9,153 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{
-    Content, Error, Result,
-    assets::{open_source, source_name},
+    AssetFormat, AssetRef, Content, Error, Result,
+    assets::{AssetStore, open_source, source_name},
 };
 
 pub(crate) const TYPE_ID: &str = "forge.dataset";
+mod linked_sheets;
+mod workbook;
+mod xlsx;
+pub use workbook::{CellAddress, Workbook, WorkbookEdit};
+pub use xlsx::read_xlsx;
 const MAX_INPUT: usize = 512 * 1024;
 const MAX_CELL: usize = 4_096;
 const MAX_ROWS: usize = 2_000;
-const MAX_COLUMNS: usize = 32;
+const MAX_COLUMNS: usize = 256;
 const MAX_PAYLOAD: usize = 1024 * 1024;
+
+pub(crate) fn table_asset(store: &AssetStore, asset: &AssetRef) -> Result<Workbook> {
+    let max_bytes = if asset.format == AssetFormat::Xlsx {
+        xlsx::MAX_XLSX_BYTES
+    } else {
+        MAX_INPUT as u64
+    };
+    if asset.bytes > max_bytes {
+        return Err(Error::Limit);
+    }
+    let stem = Path::new(&asset.name)
+        .file_stem()
+        .and_then(|part| part.to_str())
+        .unwrap_or("Table");
+    let mut bytes = Vec::with_capacity(asset.bytes as usize);
+    store.copy_verified(asset, &mut bytes)?;
+    table_file(bytes.as_slice(), asset.format, stem)
+}
+
+pub(crate) fn table_file(source: impl Read, format: AssetFormat, title: &str) -> Result<Workbook> {
+    let delimiter = match format {
+        AssetFormat::Csv => Delimiter::Comma,
+        AssetFormat::Tsv => Delimiter::Tab,
+        AssetFormat::Xlsx => return xlsx::decode_xlsx(source, title),
+        _ => {
+            return Err(Error::Invalid(
+                "The file does not contain a supported table",
+            ));
+        }
+    };
+    let mut bytes = Vec::new();
+    source.take(MAX_INPUT as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_INPUT {
+        return Err(Error::Limit);
+    }
+    let text =
+        std::str::from_utf8(&bytes).map_err(|_| Error::Invalid("Choose a UTF-8 table file"))?;
+    let data = parse(
+        text,
+        &ImportOptions {
+            delimiter,
+            header: true,
+            types: vec![],
+        },
+    )
+    .build()?;
+    Ok(Workbook {
+        title: title.to_owned(),
+        sheets: vec![workbook::Worksheet::from_table(
+            workbook::source_sheet_name(title),
+            true,
+            data,
+        )],
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResultTable {
+    columns: Vec<String>,
+    rows: Vec<Vec<Value>>,
+}
+
+pub(crate) fn result_table(text: &str) -> Result<Workbook> {
+    let invalid = || Error::Invalid("The model result is not a table with columns and rows");
+    let text = text.trim();
+    let text = text
+        .strip_prefix("```json")
+        .or_else(|| text.strip_prefix("```"))
+        .and_then(|body| body.strip_suffix("```"))
+        .map_or(text, str::trim);
+    let ResultTable { columns, rows } = serde_json::from_str(text).map_err(|_| invalid())?;
+    if columns.is_empty()
+        || columns.len() > MAX_COLUMNS
+        || rows.len() > MAX_ROWS
+        || rows.iter().any(|row| row.len() != columns.len())
+    {
+        return Err(invalid());
+    }
+    let columns = columns
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let mut values = rows
+                .iter()
+                .map(|row| &row[index])
+                .filter(|value| !value.is_null());
+            let kind = match values.next() {
+                Some(first) if first.is_number() && values.all(Value::is_number) => {
+                    ColumnKind::Number
+                }
+                Some(first) if first.is_boolean() && values.all(Value::is_boolean) => {
+                    ColumnKind::Boolean
+                }
+                _ => ColumnKind::String,
+            };
+            Column { name, kind }
+        })
+        .collect();
+    let rows = rows
+        .into_iter()
+        .map(|row| {
+            let cells = row
+                .into_iter()
+                .map(|value| match value {
+                    Value::String(text) => Ok(text),
+                    Value::Null => Ok(String::new()),
+                    Value::Number(_) | Value::Bool(_) => Ok(value.to_string()),
+                    _ => Err(invalid()),
+                })
+                .collect::<Result<_>>()?;
+            Ok(Row {
+                id: Uuid::new_v4(),
+                cells,
+            })
+        })
+        .collect::<Result<_>>()?;
+    let table = Dataset {
+        columns,
+        rows,
+        workbook: None,
+    };
+    table.validate()?;
+    Ok(Workbook {
+        title: "Intelligent".into(),
+        sheets: vec![workbook::Worksheet::from_table(
+            "Intelligent".into(),
+            true,
+            table,
+        )],
+    })
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,18 +205,22 @@ pub struct Column {
     pub kind: ColumnKind,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Row {
     id: Uuid,
     cells: Vec<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Dataset {
+    #[serde(default)]
     pub columns: Vec<Column>,
+    #[serde(default)]
     rows: Vec<Row>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workbook: Option<Workbook>,
 }
 
 #[derive(Debug, Serialize)]
@@ -202,7 +343,7 @@ fn parse(text: &str, options: &ImportOptions) -> Parsed {
     }
     result.columns = (0..width)
         .map(|index| {
-            let name = if options.header && !records[0].cells[index].trim().is_empty() {
+            let name = if options.header {
                 records[0].cells[index].clone()
             } else {
                 format!("Column {}", index + 1)
@@ -264,6 +405,7 @@ fn parse(text: &str, options: &ImportOptions) -> Parsed {
     result.rows = records;
     if result.issue_count == 0 {
         let preview = Dataset {
+            workbook: None,
             columns: result.columns.clone(),
             rows: result
                 .rows
@@ -298,6 +440,7 @@ impl Parsed {
             return Err(issue.error());
         }
         let table = Dataset {
+            workbook: None,
             columns: self.columns,
             rows: self
                 .rows
@@ -342,7 +485,58 @@ enum State {
     AfterQuote,
 }
 
+pub(crate) fn file_excerpt(
+    bytes: &[u8],
+    delimited: Option<(&str, char)>,
+) -> Option<Vec<Vec<String>>> {
+    const ROWS: usize = 10;
+    fn limit_cells(cells: impl IntoIterator<Item = String>) -> Vec<String> {
+        cells
+            .into_iter()
+            .take(4)
+            .map(|cell| cell.chars().take(48).collect())
+            .collect()
+    }
+    let rows = if let Some((text, delimiter)) = delimited {
+        read_records(text, delimiter, ROWS)
+            .ok()?
+            .into_iter()
+            .map(|row| limit_cells(row.cells))
+            .collect::<Vec<_>>()
+    } else {
+        let workbook = table_file(bytes, AssetFormat::Xlsx, "Preview").ok()?;
+        let sample = workbook.sheets.into_iter().find_map(|sheet| {
+            let rows: Vec<_> = sheet
+                .rows
+                .into_iter()
+                .skip_while(|row| row.cells.iter().all(String::is_empty))
+                .take(ROWS)
+                .collect();
+            (!rows.is_empty()).then_some(rows)
+        })?;
+        let first_column = sample
+            .iter()
+            .filter_map(|row| row.cells.iter().position(|cell| !cell.is_empty()))
+            .min()?;
+        sample
+            .into_iter()
+            .map(|row| limit_cells(row.cells.into_iter().skip(first_column)))
+            .collect()
+    };
+    rows.iter()
+        .any(|row| row.iter().any(|cell| !cell.is_empty()))
+        .then_some(rows)
+}
+
 fn records(text: &str, delimiter: Delimiter) -> std::result::Result<Vec<PreviewRow>, Issue> {
+    read_records(text, delimiter.char(), usize::MAX)
+}
+
+fn read_records(
+    text: &str,
+    delimiter: char,
+    row_limit: usize,
+) -> std::result::Result<Vec<PreviewRow>, Issue> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut input = text.chars().peekable();
     let mut rows = Vec::new();
@@ -352,7 +546,6 @@ fn records(text: &str, delimiter: Delimiter) -> std::result::Result<Vec<PreviewR
     let mut line = 1;
     let mut row_line = 1;
     let mut pending = false;
-    let delimiter = delimiter.char();
     while let Some(ch) = input.next() {
         let error = |message| Issue {
             line,
@@ -380,7 +573,7 @@ fn records(text: &str, delimiter: Delimiter) -> std::result::Result<Vec<PreviewR
                 return Err(Issue {
                     line,
                     column: Some(cells.len() + 1),
-                    message: "A Dataset can contain up to 32 columns",
+                    message: "A Dataset can contain up to 256 columns",
                 });
             }
             state = State::Start;
@@ -389,6 +582,9 @@ fn records(text: &str, delimiter: Delimiter) -> std::result::Result<Vec<PreviewR
                 input.next_if_eq(&'\n');
             }
             push_record(&mut rows, &mut cells, &mut field, row_line)?;
+            if rows.len() == row_limit {
+                return Ok(rows);
+            }
             state = State::Start;
             pending = false;
             line += 1;
@@ -519,6 +715,14 @@ fn date(raw: &str) -> bool {
 
 impl Dataset {
     pub(crate) fn model_rows(&self, offset: usize, limit: usize) -> Result<String> {
+        if let Some(workbook) = &self.workbook {
+            return workbook
+                .sheets
+                .first()
+                .map(workbook::Worksheet::legacy)
+                .unwrap_or_default()
+                .model_rows(offset, limit);
+        }
         if !(1..=100).contains(&limit) || offset >= self.rows.len() {
             return Err(Error::Link(
                 "MODEL_CONTEXT_EMPTY",
@@ -565,26 +769,33 @@ impl Dataset {
     }
 
     fn validate(&self) -> Result<()> {
+        if let Some(workbook) = &self.workbook {
+            if !self.columns.is_empty() || !self.rows.is_empty() {
+                return Err(Error::Invalid("Dataset contains two workbook layouts"));
+            }
+            return workbook.validate();
+        }
+        Self::validate_table(&self.columns, &self.rows, MAX_ROWS)
+    }
+
+    fn validate_table(columns: &[Column], rows: &[Row], row_limit: usize) -> Result<()> {
         use std::collections::HashSet;
-        if self.columns.len() > MAX_COLUMNS
-            || self.rows.len() > MAX_ROWS
-            || self.columns.is_empty() && !self.rows.is_empty()
-            || self
-                .columns
-                .iter()
-                .any(|column| column.name.trim().is_empty() || !valid_cell(&column.name))
+        if columns.len() > MAX_COLUMNS
+            || rows.len() > row_limit
+            || columns.is_empty() && !rows.is_empty()
+            || columns.iter().any(|column| !valid_cell(&column.name))
         {
             return Err(Error::Invalid("Invalid Dataset dimensions or column label"));
         }
         let mut ids = HashSet::new();
-        for row in &self.rows {
-            if row.id.is_nil() || !ids.insert(row.id) || row.cells.len() != self.columns.len() {
+        for row in rows {
+            if row.id.is_nil() || !ids.insert(row.id) || row.cells.len() != columns.len() {
                 return Err(Error::Invalid("Invalid Dataset row identity or width"));
             }
             if !row
                 .cells
                 .iter()
-                .zip(&self.columns)
+                .zip(columns)
                 .all(|(raw, column)| valid(column.kind, raw))
             {
                 return Err(Error::Invalid("Dataset contains an invalid typed cell"));
@@ -621,12 +832,27 @@ impl Dataset {
         raw: String,
     ) -> Result<()> {
         let mut data = Self::decode(Self::payload(content)?)?;
-        let kind = data
+        if let Some(workbook) = &mut data.workbook {
+            let sheet = workbook
+                .sheets
+                .first_mut()
+                .ok_or(Error::Invalid("That Dataset worksheet is missing"))?;
+            let mut first = sheet.legacy();
+            first.edit_row(row_id, column, raw)?;
+            sheet.rows = first.rows;
+        } else {
+            data.edit_row(row_id, column, raw)?;
+        }
+        data.store(content)
+    }
+
+    fn edit_row(&mut self, row_id: Uuid, column: usize, raw: String) -> Result<()> {
+        let kind = self
             .columns
             .get(column)
             .ok_or(Error::Invalid("Dataset column is missing"))?
             .kind;
-        let (index, row) = data
+        let (index, row) = self
             .rows
             .iter_mut()
             .enumerate()
@@ -640,14 +866,27 @@ impl Dataset {
             });
         }
         row.cells[column] = raw;
-        data.store(content)
+        Ok(())
     }
 
-    pub(crate) fn clone_rows(content: &mut Content) -> Result<()> {
+    pub(crate) fn copy_worksheet_ids(
+        content: &mut Content,
+        links: &std::collections::HashMap<Uuid, Uuid>,
+    ) -> Result<()> {
         if let Ok(payload) = Self::payload(content) {
             let mut table = Self::decode(payload)?;
             for row in &mut table.rows {
                 row.id = Uuid::new_v4();
+            }
+            if let Some(workbook) = &mut table.workbook {
+                for sheet in &mut workbook.sheets {
+                    sheet.source_link_id = sheet
+                        .source_link_id
+                        .and_then(|link| links.get(&link).copied());
+                    for row in &mut sheet.rows {
+                        row.id = Uuid::new_v4();
+                    }
+                }
             }
             table.store(content)?;
         }
@@ -655,6 +894,9 @@ impl Dataset {
     }
 
     pub(crate) fn page(self, source_revision: String, query: &Query) -> Result<Page> {
+        if let Some(workbook) = self.workbook {
+            return workbook.first_page(source_revision, query);
+        }
         if query.limit == 0 || query.limit > 100 || query.filter.chars().count() > 240 {
             return Err(Error::Invalid("Invalid Dataset page or filter"));
         }
@@ -720,6 +962,9 @@ impl Dataset {
     }
 
     pub(crate) fn export(&self, delimiter: Delimiter, out: &mut impl Write) -> Result<()> {
+        if let Some(workbook) = &self.workbook {
+            return workbook.export_sheet(0, delimiter, out);
+        }
         if self.columns.is_empty() {
             return Err(Error::Invalid("Add columns before exporting a Dataset"));
         }
@@ -846,6 +1091,25 @@ fn formula_like(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workbook_excerpt_starts_at_first_populated_sheet_and_cells() {
+        let mut excel = rust_xlsxwriter::Workbook::new();
+        excel.add_worksheet();
+        excel
+            .add_worksheet()
+            .write_string(8, 4, "Visible value")
+            .unwrap();
+        excel
+            .add_worksheet()
+            .write_string(0, 0, "Another sheet")
+            .unwrap();
+        let bytes = excel.save_to_buffer().unwrap();
+        assert_eq!(
+            file_excerpt(&bytes, None),
+            Some(vec![vec!["Visible value".into()]])
+        );
+    }
 
     fn options(delimiter: Delimiter) -> ImportOptions {
         ImportOptions {

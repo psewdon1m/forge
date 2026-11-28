@@ -17,15 +17,15 @@ The development runtime starts from local packaged UI files. Use **Load sample**
 
 Shift-click to select multiple Space objects, then use **Group** to keep their positions together. The arrow keys move a selection when a card or its actions have focus. **Copy** and **Paste** duplicate a selection inside Forge. **Undo** and **Redo** append revisions, and **Archive** in the object actions removes a selection from Space while keeping its snapshots in history.
 
-Open a card and use **Open beside** to add another working panel. Both panels are visible at widths of 1,120 px or more. In a narrower window, **Show** switches between them while keeping independent selections, filters and drafts. Close either panel to continue in the other or choose **Back to Space** to close the pair.
+Open a card to see its working panel. Press **Esc**, choose **Back**, or hold **left Alt** and scroll down to return to Space with **Fit all**.
 
 Use **Import files** or drop files onto an open Space to add PNG, JPEG, WebP, WebM, MP4, TXT, Markdown, PDF, DOCX or PCM WAV. Check the per-file report and open a committed card to inspect its type, size and SHA-256. Run `node tests/asset-desktop.mjs` after building the desktop and Core to verify the picker and drop workflow. [File lifecycle](docs/contracts/file-lifecycle.md)
 
 For DOCX and PDF, **Open file** sends a read-only copy to the default app. Use **Edit copy** to open a writable copy and **Import changes** to save it as a new version. If the Windows chooser fails, use **Replace file** for a separately edited file or **Open copy folder** to recover an existing working copy. [Document editor matrix](docs/contracts/document-editor-matrix.md)
 
-Use **Add Directory** in Space to browse project files, create folders, and rename or move entries. Delete asks for confirmation and applies to files and empty folders. Run `node tests/directory-core-windows.mjs` and `node tests/directory-desktop.mjs` to verify filesystem isolation and the desktop workflow. [Directory Plain](docs/contracts/file-lifecycle.md#directory-plain)
+Use **Add Directory** in Space to browse the project tree. Right-click to create, copy, move, rename or delete entries and choose which folder appears on the card. Run `node tests/directory-core-windows.mjs` and `node tests/directory-desktop.mjs` to verify filesystem isolation and the desktop workflow. [Directory Plain](docs/contracts/file-lifecycle.md#directory-plain)
 
-Use **Add Gallery** to import images and videos or select media already in Space. Video tiles show a poster and open a local player. Connect Gallery's images port to **Palette**, choose 4, 8 or 16 colors, and select **Calculate**. Palette reports how many videos it skipped. [Gallery playback](docs/contracts/file-lifecycle.md#gallery-and-file-video) · [Data Links contract](docs/contracts/data-links-v1.md)
+Use **Add Gallery** to import images and videos or select media already in Space. Video tiles show a poster and open a local player. Connect Gallery's Images port to **Palette** and choose an even color count from 2 to 20. Palette updates automatically and displays the color shares on Space. [Gallery playback](docs/contracts/file-lifecycle.md#gallery-and-file-video) · [Data Links contract](docs/contracts/data-links-v1.md)
 
 Connect File or Gallery to **Metadata** and select **Calculate** to inspect the files. Select a row to see its exact version, hash and available image fields. Images with EXIF coordinates offer **Show EXIF location** in a current result. Run `node tests/metadata-desktop.mjs` to verify the workflow. [Metadata contract](docs/contracts/data-links-v1.md#metadata)
 
@@ -39,7 +39,7 @@ Use **Add Editor** to link an image version and build a recipe from Crop, Resize
 
 Use **Add Git** and choose the root of an existing working tree. Review the staged and unstaged changes, create a local commit, or switch branches from a clean working tree. Open remote hosting in Site. [Git Plain](docs/contracts/git-plain.md)
 
-Use **Add Site** to browse an HTTPS source in an isolated profile. **Capture current page** previews a reference for an optional manual quote and a project save. [Site profile](docs/contracts/site-profile.md)
+Use **Add Site** to browse an HTTPS source in an isolated profile. Its URL updates as you browse, and the card shows a live, silent preview. [Site profile](docs/contracts/site-profile.md)
 
 Use **Add Research** and connect a TXT, Markdown or PDF file, a saved Site quote, text, or an image. Research captures selected material, preserves old versions and lets you cite a selection from a saved version. For PDFs with no readable text layer, **Enter PDF text** saves your excerpt with the exact attachment. Search covers titles and text in saved versions. Project backups include the research and its managed attachments. [Research source provenance](docs/contracts/source-provenance.md)
 

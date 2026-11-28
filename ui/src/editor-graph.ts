@@ -1,0 +1,272 @@
+import type { AssetRef, DataLink, EditorDocument, EditorFrame, EditorInputPort, SchemeDocument, SchemeElement, SchemeGraph, SchemeKind } from './project-api';
+import { editorSource, scopeKind } from './data-links';
+
+const initialPositions = { import: { x: 144, y: 144 }, export: { x: 632, y: 144 } };
+export const editorEndpointSize = { width: 232, height: 84 };
+export const editorViewSize = { width: 360, height: 236 };
+export const editorViewMinimum = { width: 152, height: 120 };
+export const editorInspectorSize = { width: 320, height: 280 };
+export const editorInspectorMinimum = { width: 240, height: 160 };
+export const defaultFrame: EditorFrame = { width: 1920, height: 1080 };
+
+function editorCanvas(connected: boolean): SchemeDocument {
+  const importId = crypto.randomUUID();
+  const exportId = crypto.randomUUID();
+  return {
+    elements: [
+      { id: importId, kind: 'import', position: initialPositions.import, ...editorEndpointSize, text: '' },
+      { id: exportId, kind: 'export', position: initialPositions.export, ...editorEndpointSize, text: '' },
+    ],
+    lines: connected ? [{ id: crypto.randomUUID(), from: importId, to: exportId,
+      route: 'orthogonal', text: '', sourcePort: 'image' }] : [],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  };
+}
+
+export function newEditorCanvas() {
+  return editorCanvas(true);
+}
+
+export const legacyEditorCanvas = editorCanvas(false);
+
+export function hasInitialEditorView(document: SchemeDocument) {
+  const { x, y, zoom } = document.viewport;
+  if (x !== 0 || y !== 0 || zoom !== 1 || document.elements.length !== 2) return false;
+  return document.elements.every(item => {
+    if (item.kind !== 'import' && item.kind !== 'export') return false;
+    const initial = initialPositions[item.kind];
+    return item.position.x === initial.x && item.position.y === initial.y;
+  });
+}
+
+export type EditorImageSource = { nodeId: string; asset: AssetRef };
+export type EditorImages = { input?: EditorImageSource; output?: EditorImageSource };
+type ImageNode = { id: string; data: { kind: string; asset?: AssetRef; editor?: EditorDocument; editorOutput?: AssetRef; pipelineInput?: [string, AssetRef] } };
+
+export function editorInputPorts(kind?: SchemeKind): readonly EditorInputPort[] {
+  switch (kind) {
+    case 'merge': return ['background', 'foreground', 'mask'];
+    case 'corrector': return ['image', 'reference'];
+    case 'statisticalAdjustment': return ['image', 'reference', 'controls'];
+    case 'tonalAdjustment': case 'chromaticAdjustment': return ['image', 'controls'];
+    case 'rawDevelop': case 'exrSlicer': return ['image'];
+    case 'vectorscope': case 'histogram': case 'rgbParade': case 'waveform':
+    case 'view': case 'export': case 'transform': case 'curves': case 'contrast': case 'blur': case 'channels': return ['image'];
+    default: return [];
+  }
+}
+export function editorInputPort(kind: SchemeKind | undefined, handle: string | null | undefined): handle is EditorInputPort {
+  return editorInputPorts(kind).some(port => port === handle);
+}
+
+export function editorRenderRevisions(document: SchemeGraph, inputVersion?: string) {
+  const elements = new Map(document.elements.map(element => [element.id, element]));
+  const inputs = new Map<string, SchemeGraph['lines']>();
+  for (const line of resolvedPipelineLinks(document)) {
+    if (line.sourcePort === 'text') continue;
+    const lines = inputs.get(line.to);
+    if (lines) lines.push(line);
+    else inputs.set(line.to, [line]);
+  }
+  const fallbackFrame = document.elements.find(element => element.frame)?.frame;
+  const revisions = new Map<string, string>();
+  for (const { id, kind } of document.elements) {
+    const monitor = scopeKind(kind);
+    if (kind !== 'view' && kind !== 'corrector' && !monitor) continue;
+    const measured = monitor ? inputs.get(id)?.[0] : undefined;
+    if (monitor && !measured) continue;
+    const pending = [measured?.from ?? id];
+    const reachable = new Set<string>();
+    const edges: string[] = [];
+    let version: string | undefined;
+    let basis: EditorFrame | undefined;
+    while (pending.length) {
+      const current = pending.pop()!;
+      if (reachable.has(current)) continue;
+      reachable.add(current);
+      const node = elements.get(current);
+      if (node?.kind === 'import') version = inputVersion;
+      if (node?.kind === 'background' || node?.kind === 'editorText' || node?.kind === 'shapeMask') {
+        version = inputVersion;
+        basis = inputVersion ? undefined : fallbackFrame;
+      }
+      for (const { from, sourcePort, targetPort } of inputs.get(current) ?? []) {
+        pending.push(from);
+        edges.push(JSON.stringify([from, current, sourcePort ?? 'image', targetPort ?? 'image']));
+      }
+    }
+    const settings = [...reachable].sort().map(nodeId => {
+      const node = elements.get(nodeId);
+      return node && [node.id, node.kind, node.frame, node.background, node.transform, node.merge, node.editorText,
+        node.corrector, node.curves, node.contrast, node.blur, node.shapeMask, node.channels, node.grade, node.controls, node.rawDevelop];
+    });
+    revisions.set(id, JSON.stringify([version, basis, settings, edges.sort(), measured?.sourcePort]));
+  }
+  return revisions;
+}
+
+function junctionInputs(graph: SchemeGraph) {
+  const junctions = new Set(graph.elements.filter(node => node.kind === 'junction').map(node => node.id));
+  const incoming = new Map(graph.lines.filter(line => junctions.has(line.to)).map(line => [line.to, line]));
+  return { junctions, origin(id: string) {
+    for (let step = 0; step < junctions.size; step++) {
+      const line = incoming.get(id);
+      if (!line || line.sourcePort !== 'routed') return { root: id, line };
+      id = line.from;
+    }
+    return { root: id };
+  } };
+}
+
+export function compatibleJunctions(graph: SchemeGraph) {
+  const { junctions, origin } = junctionInputs(graph);
+  const dangling = new Map<string, boolean>();
+  return graph.lines.every(link => {
+    if (link.sourcePort !== 'routed' || junctions.has(link.to)) return true;
+    const { root, line } = origin(link.from);
+    const controls = link.targetPort === 'controls';
+    if (line) return (line.sourcePort === 'controls') === controls;
+    const previous = dangling.get(root);
+    dangling.set(root, controls);
+    return previous === undefined || previous === controls;
+  });
+}
+
+export function pipelineJunctionLabels(graph: SchemeGraph) {
+  const { junctions, origin } = junctionInputs(graph);
+  const downstream = new Map<string, string>();
+  for (const line of graph.lines) {
+    if (line.sourcePort === 'routed' && !junctions.has(line.to)) {
+      downstream.set(origin(line.from).root, line.targetPort === 'controls' ? 'Controls' : 'Image');
+    }
+  }
+  return new Map([...junctions].map(id => {
+    const { root, line } = origin(id);
+    const port = line?.sourcePort;
+    const label = port === 'controls' ? 'Controls' : typeof port === 'object' ? 'OpenEXR layer' :
+      port === 'image' ? 'Image' : downstream.get(root) ?? 'Unconnected';
+    return [id, label];
+  }));
+}
+
+function resolvedPipelineLinks(graph: SchemeGraph): SchemeGraph['lines'] {
+  const { origin } = junctionInputs(graph);
+  return graph.lines.flatMap(link => {
+    if (link.sourcePort !== 'routed') return [link];
+    const { line } = origin(link.from);
+    return line ? [{ ...link, from: line.from, sourcePort: line.sourcePort }] : [];
+  });
+}
+
+export const editorImageOutput = (kind?: SchemeKind) =>
+  kind === 'import' || kind === 'view' || kind === 'frame' || kind === 'background' || kind === 'transform' || kind === 'merge' ||
+  kind === 'editorText' || kind === 'corrector' || kind === 'curves' || kind === 'contrast' || kind === 'blur' || kind === 'shapeMask' || kind === 'channels' || kind === 'rawDevelop' || kind === 'tonalAdjustment' ||
+  kind === 'chromaticAdjustment' || kind === 'statisticalAdjustment';
+
+export function downstreamImageNodes(graph: SchemeGraph, source: string) {
+  const edges = new Map<string, string[]>();
+  for (const { from, to, sourcePort } of graph.lines) {
+    if (!sourcePort || sourcePort === 'text') continue;
+    const targets = edges.get(from);
+    if (targets) targets.push(to);
+    else edges.set(from, [to]);
+  }
+  const visited = new Set<string>();
+  const pending = [source];
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    pending.push(...(edges.get(id) ?? []));
+  }
+  return visited;
+}
+
+export type EditorCanvasPath = { source: SchemeElement; merged?: boolean; filtered?: 'corrector' | 'curves' | 'contrast' | 'blur' | 'channels' | 'tonalAdjustment' | 'chromaticAdjustment' | 'statisticalAdjustment' | 'rawDevelop' | 'exrSlicer';
+  transforms: Array<SchemeElement & { transform: NonNullable<SchemeElement['transform']> }> };
+
+export function editorCanvasSources(canvas: SchemeGraph) {
+  const elements = new Map(canvas.elements.map(item => [item.id, item]));
+  const incoming = new Map(resolvedPipelineLinks(canvas).filter(line => (line.sourcePort === 'image' || typeof line.sourcePort === 'object') &&
+    (line.targetPort ?? 'image') === (elements.get(line.to)?.kind === 'merge' ? 'background' : 'image'))
+    .map(line => [line.to, line.from]));
+  const roots = new Map<string, EditorCanvasPath>();
+  for (const item of canvas.elements) {
+    const visited = new Set<string>();
+    const chain: SchemeElement[] = [];
+    let source: SchemeElement | undefined = item;
+    while (source && !visited.has(source.id)) {
+      let root = roots.get(source.id) ?? (!editorInputPorts(source.kind).length && editorImageOutput(source.kind)
+        ? { source, transforms: [] } : undefined);
+      if (root) {
+        roots.set(source.id, root);
+        for (const step of chain.reverse()) {
+          if (step.kind === 'merge') root = { source: root.source, merged: true, transforms: [] };
+          if (step.kind === 'corrector' || step.kind === 'curves' || step.kind === 'contrast' || step.kind === 'blur' || step.kind === 'channels' ||
+            step.kind === 'rawDevelop' || step.kind === 'exrSlicer' || step.kind === 'tonalAdjustment' || step.kind === 'chromaticAdjustment' || step.kind === 'statisticalAdjustment')
+            root = { ...root, filtered: step.kind };
+          if (step.transform) root = { ...root, transforms: [...root.transforms, { ...step, transform: step.transform }] };
+          roots.set(step.id, root);
+        }
+        break;
+      }
+      visited.add(source.id);
+      chain.push(source);
+      const next = incoming.get(source.id);
+      source = next ? elements.get(next) : undefined;
+    }
+  }
+  return roots;
+}
+
+export function editorImages(nodes: ImageNode[], links: DataLink[]) {
+  const editors = nodes.filter(node => node.data.editor);
+  const result = new Map<string, EditorImages>();
+  if (!editors.length) return result;
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  const incoming = new Map(links.filter(link => link.target.portId === 'images').map(link => [link.target.nodeId, link.source]));
+  const outputs = new Map<string, EditorImageSource | undefined>();
+  const passThrough = new Set<string>();
+  for (const { id, data } of editors) {
+    const canvas = data.editor?.canvas;
+    const endpoint = canvas?.elements.find(item => item.kind === 'export');
+    const path = canvas && endpoint ? editorCanvasSources(canvas).get(endpoint.id) : undefined;
+    if (data.pipelineInput) outputs.set(id, data.editorOutput && { nodeId: id, asset: data.editorOutput });
+    else if (canvas?.elements.some(item => ['background', 'frame', 'transform', 'merge', 'editorText', 'corrector', 'curves', 'contrast', 'blur', 'shapeMask', 'channels', 'rawDevelop', 'exrSlicer', 'tonalAdjustment', 'chromaticAdjustment', 'statisticalAdjustment'].includes(item.kind)))
+      outputs.set(id, data.editorOutput && { nodeId: id, asset: data.editorOutput });
+    else if (path?.source.kind === 'import') passThrough.add(id);
+    else outputs.set(id, undefined);
+  }
+
+  function linkedSource(id: string) {
+    const link = incoming.get(id);
+    const source = link && byId.get(link.nodeId);
+    return source && editorSource(source.data.kind, source.data.asset?.format, link.portId) ? source : undefined;
+  }
+  function findOutput(id: string) {
+    const visited = new Set<string>();
+    let current = id;
+    let output: EditorImageSource | undefined;
+    while (!visited.has(current)) {
+      if (outputs.has(current)) { output = outputs.get(current); break; }
+      if (!passThrough.has(current)) break;
+      visited.add(current);
+      const source = linkedSource(current);
+      if (!source) break;
+      if (source.data.asset) {
+        output = { nodeId: source.id, asset: source.data.asset };
+        break;
+      }
+      current = source.id;
+    }
+    for (const node of visited) outputs.set(node, output);
+    return output;
+  }
+  for (const editor of editors) {
+    const source = linkedSource(editor.id);
+    const selected = editor.data.pipelineInput;
+    const input = selected ? { nodeId: selected[0], asset: selected[1] } : source?.data.asset ? { nodeId: source.id, asset: source.data.asset } : source && findOutput(source.id);
+    result.set(editor.id, { input, output: findOutput(editor.id) });
+  }
+  return result;
+}

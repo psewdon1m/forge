@@ -1,4 +1,6 @@
 use std::{
+    borrow::Cow,
+    collections::BTreeMap,
     fs::{self, File, OpenOptions, TryLockError},
     io::Write,
     ops::Range,
@@ -14,9 +16,12 @@ use uuid::Uuid;
 
 use crate::{
     AssetFormat, AssetPreview, AssetRef, Change, Content, DataLink, DataType, DirectoryChange,
-    DirectoryListing, Error, GalleryItem, ImportItem, ImportProgress, ImportRequest, ImportResult,
-    Node, Position, Result, Space, Viewport,
-    assets::{AssetStore, MAX_BATCH_BYTES, MAX_FILES, source_name},
+    DirectoryListing, DirectorySelection, Error, GalleryItem, ImportItem, ImportProgress,
+    ImportRequest, ImportResult, Node, Position, Result, Space, Viewport,
+    assets::{
+        AssetStore, ImportBatch, MAX_BATCH_BYTES, MAX_FILE_BYTES, MAX_FILES,
+        MAX_SPACE_IMPORT_BYTES, source_name,
+    },
     data_links::{self, GALLERY, Gallery, gallery, is_image, readable_link, set_gallery},
     dataset::{self, Dataset},
     directory::{self, DIRECTORY_TYPE},
@@ -27,13 +32,17 @@ use crate::{
 
 mod analysis;
 mod backup;
+mod clipboard;
+mod dataset_sources;
 mod editor;
+mod gallery_input;
 mod intelligent;
 mod research;
 mod sources;
+mod workflow;
 pub use analysis::{
-    AnalysisPhase, ComparisonRequest, ComparisonSide, MetadataRequest, MetadataSummary,
-    PaletteRequest, PaletteStatus, PaletteSummary,
+    AnalysisPhase, ComparisonMediaSelection, ComparisonRequest, ComparisonSide, MetadataRequest,
+    MetadataSummary, PaletteFrame, PaletteRequest, PaletteStatus, PaletteSummary,
 };
 pub use backup::BackupInfo;
 pub use backup::{
@@ -43,10 +52,12 @@ pub use backup::{
 pub use backup::{
     SettingsBackupInfo, create_settings_backup, inspect_settings_backup, read_settings_backup,
 };
+pub use clipboard::ClipboardAttachment;
 pub use editor::{EditorExportRequest, EditorPreviewRequest};
 pub use research::ResearchStatus;
 use sources::LinkedCollection;
 pub use sources::{LinkedFilePage, SourceFile};
+pub use workflow::{DocumentaryPage, workflow_zip};
 
 const SCHEMA: u32 = 1;
 const MAX_SPACE_BYTES: usize = 32 * 1024 * 1024;
@@ -110,6 +121,14 @@ pub struct ProjectView {
     pub viewport: Viewport,
     pub can_undo: bool,
     pub can_redo: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub dataset_sheet_sources: BTreeMap<Uuid, BTreeMap<usize, Uuid>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub editor_outputs: BTreeMap<Uuid, AssetRef>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub pipeline_inputs: BTreeMap<Uuid, (Uuid, AssetRef)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_links: Option<Vec<DataLink>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -119,6 +138,8 @@ pub struct AssetPage {
     pub total: usize,
     pub next_offset: Option<usize>,
     pub items: Vec<AssetRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_dimensions: Option<std::collections::BTreeMap<Uuid, [u32; 2]>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -175,8 +196,64 @@ impl Project {
     }
 
     pub fn directory_listing(&self, node_id: Uuid, folder: &[String]) -> Result<DirectoryListing> {
+        self.list_directory(node_id, folder, false)
+    }
+
+    pub fn browse_directory(&self, node_id: Uuid, folder: &[String]) -> Result<DirectoryListing> {
+        self.list_directory(node_id, folder, true)
+    }
+
+    fn list_directory(
+        &self,
+        node_id: Uuid,
+        folder: &[String],
+        metadata_only: bool,
+    ) -> Result<DirectoryListing> {
         self.directory_revision(node_id)?;
-        directory::list(&self.root, folder)
+        directory::list(&self.root, folder, metadata_only)
+    }
+
+    pub fn directory_selection_version(
+        &self,
+        node_id: Uuid,
+        entry: &DirectorySelection,
+    ) -> Result<String> {
+        self.directory_revision(node_id)?;
+        directory::selection_version(&self.root, entry)
+    }
+
+    pub fn directory_preview(
+        &self,
+        node_id: Uuid,
+        entry: &DirectorySelection,
+    ) -> Result<AssetPreview> {
+        self.directory_revision(node_id)?;
+        let format = AssetFormat::from_path(Path::new(&entry.name))?;
+        if !is_image(format) {
+            return Err(Error::Invalid("Choose a supported Directory image"));
+        }
+        let mut bytes = Vec::new();
+        directory::read_media(&self.root, entry, 32 * 1024 * 1024, &mut bytes)?;
+        crate::assets::preview_image(bytes, format)
+    }
+
+    pub fn export_directory_video(
+        &self,
+        node_id: Uuid,
+        entry: &DirectorySelection,
+        destination: &Path,
+    ) -> Result<()> {
+        self.directory_revision(node_id)?;
+        let format = AssetFormat::from_path(Path::new(&entry.name))?;
+        if !destination.is_absolute()
+            || !is_video(format)
+            || AssetFormat::from_path(destination)? != format
+        {
+            return Err(Error::Invalid("Choose a supported Directory video"));
+        }
+        crate::assets::publish_export(destination, |output| {
+            directory::read_media(&self.root, entry, crate::assets::MAX_FILE_BYTES, output)
+        })
     }
 
     pub fn change_directory(
@@ -189,7 +266,64 @@ impl Project {
         if base_revision != current {
             return Err(Error::StaleRevision { current });
         }
-        directory::change(&self.root, change)
+        let paths = match &change {
+            DirectoryChange::Rename {
+                parent,
+                name,
+                new_name,
+                ..
+            } => Some((
+                (parent.as_slice(), name.as_str()),
+                (parent.as_slice(), new_name.as_str()),
+            )),
+            DirectoryChange::Move {
+                parent,
+                name,
+                destination,
+                ..
+            } => Some((
+                (parent.as_slice(), name.as_str()),
+                (destination.as_slice(), name.as_str()),
+            )),
+            _ => None,
+        };
+        let Some(((parent, name), (destination, new_name))) = paths else {
+            return directory::change(&self.root, change);
+        };
+        let join = |folder: &[String], name: &str| {
+            folder
+                .iter()
+                .map(String::as_str)
+                .chain(std::iter::once(name))
+                .collect::<Vec<_>>()
+                .join("/")
+        };
+        let from = join(parent, name);
+        let to = join(destination, new_name);
+        let txn = self.connection.unchecked_transaction()?;
+        let affected = {
+            let mut query = txn.prepare(
+                "SELECT DISTINCT relative_path FROM asset_locations
+                 WHERE relative_path=?1 OR substr(relative_path,1,length(?1)+1)=?1||'/'",
+            )?;
+            let rows = query.query_map([&from], |row| row.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for previous in affected {
+            let replacement = format!("{to}{}", &previous[from.len()..]);
+            if !crate::assets::valid_storage_path(&replacement) {
+                return Err(Error::Invalid(
+                    "Choose a portable name for the linked project file",
+                ));
+            }
+            txn.execute(
+                "UPDATE asset_locations SET relative_path=?1 WHERE relative_path=?2",
+                params![replacement, previous],
+            )?;
+        }
+        directory::change(&self.root, change)?;
+        txn.commit()?;
+        Ok(())
     }
 
     fn directory_revision(&self, node_id: Uuid) -> Result<i64> {
@@ -201,6 +335,30 @@ impl Project {
         } else {
             Err(Error::Invalid("Open a Directory card in this project"))
         }
+    }
+
+    pub fn create_in(parent: &Path, title: String) -> Result<Self> {
+        validate_label(&title)?;
+        directory::component(&title, false).map_err(|_| {
+            Error::Invalid("Use a project name that is also a valid Windows folder name")
+        })?;
+        check_directory(parent)?;
+        let root = fs::canonicalize(parent)?.join(&title);
+        match fs::create_dir(&root) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(Error::Link(
+                    "PROJECT_FOLDER_EXISTS",
+                    "A folder or file with that project name already exists. Choose another name or location.",
+                ));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let created = Self::create(&root, title);
+        if created.is_err() {
+            let _ = fs::remove_dir(&root);
+        }
+        created
     }
 
     pub fn create(root: &Path, title: String) -> Result<Self> {
@@ -269,25 +427,49 @@ impl Project {
         Self::open_expected(root, None)
     }
 
+    pub fn delete_from_disk(root: &Path, expected_project_id: Uuid) -> Result<Option<PathBuf>> {
+        if !root.is_absolute() || expected_project_id.is_nil() {
+            return Err(Error::Invalid("Choose a registered Forge project folder"));
+        }
+        read_project_manifest(root, Some(expected_project_id))?;
+        let canonical = fs::canonicalize(root)?;
+        let (Some(parent), Some(name)) = (canonical.parent(), canonical.file_name()) else {
+            return Err(Error::Invalid(
+                "A filesystem root cannot be deleted as a project",
+            ));
+        };
+        let project = Self::open_expected(&canonical, Some(expected_project_id))?;
+        let directory = Dir::open_ambient_dir(parent, ambient_authority())?;
+        let staged = format!(".forge-deleting-{}", Uuid::new_v4());
+        let staged_path = parent.join(&staged);
+        // Windows rejects directory renames while a handle inside the directory is open.
+        // On that platform, recheck the writer lock at the new path before erasing anything.
+        drop(project.connection);
+        drop(project.root);
+        #[cfg(windows)]
+        drop(project._lock);
+        directory.rename(name, &directory, &staged).map_err(|_| {
+            Error::Link("PROJECT_DELETE_IO", "Could not move the project folder for deletion. Close files using the folder and try again.")
+        })?;
+        #[cfg(windows)]
+        let checked = Self::open_expected(&staged_path, Some(expected_project_id)).map(drop);
+        #[cfg(not(windows))]
+        let checked = read_project_manifest(&staged_path, Some(expected_project_id))
+            .map(|_| drop(project._lock));
+        if let Err(error) = checked {
+            if !directory.exists(name) {
+                let _ = directory.rename(&staged, &directory, name);
+            }
+            return Err(error);
+        }
+        match directory.remove_dir_all(&staged) {
+            Ok(()) => Ok(None),
+            Err(_) => Ok(Some(staged_path)),
+        }
+    }
+
     pub fn open_expected(root: &Path, expected_project_id: Option<Uuid>) -> Result<Self> {
-        check_directory(root)?;
-        let metadata = root.join(".forge");
-        check_directory(&metadata)?;
-        let manifest_path = metadata.join("project.json");
-        check_file(&manifest_path)?;
-        if fs::metadata(&manifest_path)?.len() > 4096 {
-            return Err(Error::Corrupt("Project manifest is unexpectedly large"));
-        }
-        let manifest: Manifest = serde_json::from_reader(File::open(manifest_path)?)?;
-        if manifest.format != "forge-project" || manifest.project_id.is_nil() {
-            return Err(Error::Corrupt("Invalid Forge project identity"));
-        }
-        if expected_project_id.is_some_and(|expected| expected != manifest.project_id) {
-            return Err(Error::Invalid("This folder belongs to a different project"));
-        }
-        if manifest.schema_version != SCHEMA {
-            return Err(Error::UnsupportedSchema(manifest.schema_version));
-        }
+        let (metadata, manifest) = read_project_manifest(root, expected_project_id)?;
         let lock_path = metadata.join("writer.lock");
         match fs::symlink_metadata(&lock_path) {
             Ok(metadata) if !metadata.is_file() || is_link(&metadata) => {
@@ -339,9 +521,7 @@ impl Project {
         project
             .connection
             .execute_batch(include_str!("schema-navigation-v1.sql"))?;
-        project
-            .connection
-            .execute_batch(include_str!("schema-assets-v1.sql"))?;
+        ensure_asset_schema(&project.connection)?;
         project
             .connection
             .execute_batch(include_str!("schema-analyses-v1.sql"))?;
@@ -352,7 +532,8 @@ impl Project {
             |row| row.get(0),
         )?;
         if unfinished {
-            AssetStore::open(&project.root, false)?.recover(&project.connection)?;
+            AssetStore::open(&project.root, &project.connection, false)?
+                .recover(&project.connection)?;
         }
         Ok(project)
     }
@@ -367,10 +548,48 @@ impl Project {
         Ok(())
     }
 
+    pub fn compact_assets(&self) -> Result<crate::assets::AssetCleanup> {
+        AssetStore::open(&self.root, &self.connection, true)?.compact(&self.connection)
+    }
+
     pub fn view(&self) -> Result<ProjectView> {
         let (space, revision, viewport) = self.read_head()?;
         let navigation = navigation_for(&self.connection, revision)?;
+        let data = resolved_space(&space);
+        let pipeline_inputs: BTreeMap<_, _> = data.links.iter().filter_map(|link| {
+            if link.target.port_id != crate::editor::INPUT_PORT || link.source.port_id != "images" { return None; }
+            let source = space.nodes.iter().find(|node| node.id == link.source.node_id)?;
+            let target = space.nodes.iter().find(|node| node.id == link.target.node_id)?;
+            if !matches!(&target.content, Content::Portal { type_id, .. } if type_id == crate::editor::TYPE_ID) { return None; }
+            let input = editor::first_pipeline_asset(&self.connection, source).ok()??;
+            Some((target.id, (source.id, input)))
+        }).collect();
         Ok(ProjectView {
+            editor_outputs: space.nodes.iter().filter_map(|node| {
+                if !matches!(&node.content, Content::Portal { type_id, .. } if type_id == crate::editor::TYPE_ID) {
+                    return None;
+                }
+                let document = crate::editor::Document::from_content(&node.content).ok()?;
+                if !pipeline_inputs.contains_key(&node.id) && !document.canvas.as_ref()?.elements.iter().any(|element|
+                    matches!(element.kind, scheme::ShapeKind::Background | scheme::ShapeKind::Frame
+                        | scheme::ShapeKind::Merge | scheme::ShapeKind::Transform | scheme::ShapeKind::EditorText
+                        | scheme::ShapeKind::Corrector | scheme::ShapeKind::Curves
+                        | scheme::ShapeKind::Contrast | scheme::ShapeKind::Blur
+                        | scheme::ShapeKind::ShapeMask | scheme::ShapeKind::Channels | scheme::ShapeKind::TonalAdjustment
+                        | scheme::ShapeKind::ChromaticAdjustment | scheme::ShapeKind::StatisticalAdjustment | scheme::ShapeKind::RawDevelop | scheme::ShapeKind::ExrSlicer)) { return None; }
+                let asset = editor::output_asset(&self.connection, &self.root, &data, node.id).ok()??;
+                Some((node.id, asset))
+            }).collect(),
+            pipeline_inputs,
+            dataset_sheet_sources: dataset_sources::file_sheet_sources(
+                &self.connection,
+                &data,
+                None,
+            )?,
+            resolved_links: match data {
+                Cow::Owned(data) => Some(data.links),
+                Cow::Borrowed(_) => None,
+            },
             space,
             revision,
             viewport,
@@ -394,11 +613,46 @@ impl Project {
         ))
     }
 
+    fn read_data_head(&self) -> Result<(Space, i64, Viewport)> {
+        let (mut space, revision, viewport) = self.read_head()?;
+        if let Cow::Owned(links) = data_links::resolved_links(&space.nodes, &space.links) {
+            space.links = links;
+        }
+        Ok((space, revision, viewport))
+    }
+
     pub fn save_viewport(&self, viewport: Viewport) -> Result<()> {
         viewport.validate()?;
         self.connection.execute(
             "UPDATE head SET viewport = ?1 WHERE id=1",
             [encode(&viewport)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn plain_viewport(&self, id: Uuid) -> Result<Option<Viewport>> {
+        let saved: Option<Vec<u8>> = self
+            .connection
+            .query_row(
+                "SELECT viewport FROM plain_viewports WHERE node_id=?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        saved.as_deref().map(decode).transpose()
+    }
+
+    pub fn save_plain_viewport(&self, id: Uuid, viewport: Viewport) -> Result<()> {
+        viewport.validate()?;
+        let (space, _, _) = self.read_head()?;
+        if !space.nodes.iter().any(|node| node.id == id && matches!(&node.content,
+            Content::Portal { type_id, .. } if type_id == scheme::TYPE_ID || type_id == crate::editor::TYPE_ID)) {
+            return Err(Error::Invalid("Open a Scheme or Pipeline canvas"));
+        }
+        self.connection.execute(
+            "INSERT INTO plain_viewports(node_id,viewport) VALUES (?1,?2)
+             ON CONFLICT(node_id) DO UPDATE SET viewport=excluded.viewport",
+            params![id.to_string(), encode(&viewport)?],
         )?;
         Ok(())
     }
@@ -417,10 +671,28 @@ impl Project {
         request: EditRequest,
         extract_pdf: crate::research::PdfExtractor,
     ) -> Result<i64> {
+        if let Some(revision) = self.connect_directory_to_gallery(&request, extract_pdf)? {
+            return Ok(revision);
+        }
+        self.warm_editor_source(&request)?;
+        self.apply_edit(request, extract_pdf, &[], &[])
+    }
+
+    fn apply_edit(
+        &mut self,
+        request: EditRequest,
+        extract_pdf: crate::research::PdfExtractor,
+        staged_assets: &[AssetRef],
+        clipboard_assets: &[AssetRef],
+    ) -> Result<i64> {
         if request.operation_id.is_nil() || request.base_revision < 0 {
             return Err(Error::Invalid("Invalid operation identity or revision"));
         }
-        let fingerprint = digest(&encode(&request)?);
+        let fingerprint = if clipboard_assets.is_empty() {
+            digest(&encode(&request)?)
+        } else {
+            digest(&encode(&(&request, clipboard_assets))?)
+        };
         let operation_id = request.operation_id.to_string();
         let tx = self
             .connection
@@ -454,6 +726,10 @@ impl Project {
             Change::RestoreRevision { revision } => {
                 (read_snapshot(&tx, self.id, revision)?, "restoreRevision")
             }
+            Change::SaveVersion => {
+                next_navigation = navigation_for(&tx, head)?;
+                (read_snapshot(&tx, self.id, head)?, "saveVersion")
+            }
             Change::Undo => {
                 let target = navigation_for(&tx, head)?
                     .undo
@@ -472,7 +748,31 @@ impl Project {
             edit => {
                 let reason = reason(&edit);
                 let mut state = read_snapshot(&tx, self.id, head)?;
-                let stamp = if matches!(edit, Change::EditChecklist { .. }) {
+                let calendar_changed = matches!(
+                    &edit,
+                    Change::EditCalendar { .. }
+                        | Change::EditChecklist { .. }
+                        | Change::Connect { .. }
+                        | Change::AddConnected { .. }
+                        | Change::Disconnect { .. }
+                        | Change::DeleteNode { .. }
+                        | Change::DeleteSelection { .. }
+                        | Change::Paste { .. }
+                );
+                let edited_checklist = match &edit {
+                    Change::EditChecklist { id, .. } => Some(*id),
+                    _ => None,
+                };
+                let calendar_previous = (calendar_changed
+                    && state
+                        .links
+                        .iter()
+                        .any(|link| link.data_type == DataType::CalendarTasks))
+                .then(|| state.clone());
+                let stamp = if matches!(
+                    edit,
+                    Change::EditChecklist { .. } | Change::EditScheme { .. }
+                ) {
                     Some(crate::ChecklistCompletion {
                         occurred_at: tx.query_row(
                             "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",
@@ -485,6 +785,25 @@ impl Project {
                     None
                 };
                 match edit {
+                    Change::SetDirectoryFolder { id, folder } => {
+                        let folder = directory::canonical_folder(&self.root, &folder)?;
+                        state.apply(Change::SetDirectoryFolder { id, folder }, None)?;
+                    }
+                    Change::SetDirectoryExclusion {
+                        id,
+                        folder,
+                        excluded: true,
+                    } => {
+                        let folder = directory::canonical_folder(&self.root, &folder)?;
+                        state.apply(
+                            Change::SetDirectoryExclusion {
+                                id,
+                                folder,
+                                excluded: true,
+                            },
+                            None,
+                        )?;
+                    }
                     Change::EditResearch { id, action } => {
                         research::apply(&tx, &self.root, &mut state, id, action, extract_pdf)?
                     }
@@ -493,14 +812,98 @@ impl Project {
                         selection,
                         graph,
                     } => {
-                        editor::apply(&tx, &mut state, id, selection, graph)?;
+                        editor::apply(&tx, &self.root, &mut state, id, selection, graph)?;
                         state.validate()?;
                     }
+                    Change::SetPipelineBatch { id, items } => {
+                        let node = state.node_mut(id)?;
+                        let mut document = crate::editor::Document::from_content(&node.content)?;
+                        document.batch = items;
+                        document.save(&mut node.content)?;
+                    }
+                    Change::EditEditorCanvas { id, document } => {
+                        editor::save_canvas(&mut state, id, document)?;
+                    }
+                    Change::Connect { .. } | Change::AddConnected { .. } => {
+                        let previous =
+                            data_links::resolved_links(&state.nodes, &state.links).into_owned();
+                        apply_connection(&mut state, edit)?;
+                        let current = data_links::resolved_links(&state.nodes, &state.links);
+                        for link in new_connections(&previous, &current) {
+                            apply_linked_snapshot(
+                                &tx,
+                                &self.root,
+                                &mut state,
+                                &link,
+                                staged_assets,
+                            )?;
+                        }
+                        state.validate()?;
+                    }
+                    Change::SaveIntelligentResult {
+                        id,
+                        ref result,
+                        dataset_target_id: Some(target),
+                    } => {
+                        let links = data_links::resolved_links(&state.nodes, &state.links);
+                        if !data_links::has_dataset_destination(&links, id, target) {
+                            return Err(Error::Invalid(
+                                "Connect the Intelligent Data output to this Dataset first",
+                            ));
+                        }
+                        let workbook = dataset::result_table(&result.text)?;
+                        state.apply(edit, None)?;
+                        dataset::Workbook::append_source(
+                            &mut state.node_mut(target)?.content,
+                            workbook,
+                        )?;
+                        state.validate()?;
+                    }
+                    Change::EditDataset {
+                        id,
+                        edit: dataset::WorkbookEdit::RemoveSheet { sheet },
+                    } => {
+                        let workbook =
+                            dataset::Workbook::from_content(&state.node_mut(id)?.content)?;
+                        let graph = resolved_space(&state);
+                        if dataset_sources::file_sheet_sources(&tx, &graph, Some(id))?
+                            .get(&id)
+                            .is_some_and(|sources| sources.contains_key(&sheet))
+                        {
+                            return Err(Error::Invalid(
+                                "Disconnect the table source before closing this worksheet",
+                            ));
+                        }
+                        if workbook.sheets.len() == 1
+                            && !dataset_sources::live_sources(&graph, id)
+                                .any(|link| linked_source(&graph, id, link.id).is_ok())
+                        {
+                            return Err(Error::Invalid(
+                                "A Dataset must keep at least one worksheet",
+                            ));
+                        }
+                        state.apply(edit, None)?;
+                    }
                     edit => state.apply(edit, stamp.as_ref())?,
+                }
+                if calendar_changed {
+                    crate::calendar::sync(
+                        calendar_previous.as_ref(),
+                        &mut state,
+                        edited_checklist,
+                    )?;
                 }
                 (state, reason)
             }
         };
+        for asset in staged_assets {
+            let mut lookup = tx.prepare(ASSET_METADATA_QUERY)?;
+            if lookup.exists([asset.version_id.to_string()])? {
+                validate_asset_ref(&mut lookup, asset)?;
+            } else {
+                record_asset_version(&tx, asset)?;
+            }
+        }
         validate_asset_refs(&tx, &state)?;
         append_revision(
             &tx,
@@ -517,13 +920,32 @@ impl Project {
 
     pub fn asset_details(&self, node_id: Uuid, version_id: Uuid) -> Result<AssetRef> {
         let (space, _, _) = self.read_head()?;
-        let Some(Content::Asset { asset }) = space
+        let asset = match space
             .nodes
-            .into_iter()
+            .iter()
             .find(|node| node.id == node_id)
-            .map(|node| node.content)
-        else {
-            return Err(Error::AssetUnavailable);
+            .map(|node| &node.content)
+        {
+            Some(Content::Asset { asset }) => asset.clone(),
+            Some(Content::Portal { type_id, .. }) if type_id == GALLERY => {
+                let node = space
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == node_id)
+                    .ok_or(Error::AssetUnavailable)?;
+                let contents = gallery(node)?;
+                let item = contents
+                    .items
+                    .iter()
+                    .find(|item| item.version_id == version_id)
+                    .ok_or(Error::AssetUnavailable)?;
+                gallery_asset(&mut self.connection.prepare(ASSET_METADATA_QUERY)?, item)?
+            }
+            Some(Content::Portal { type_id, .. }) if type_id == crate::editor::TYPE_ID => {
+                editor::output_asset(&self.connection, &self.root, &space, node_id)?
+                    .ok_or(Error::AssetUnavailable)?
+            }
+            _ => return Err(Error::AssetUnavailable),
         };
         if asset.version_id != version_id {
             return Err(Error::AssetUnavailable);
@@ -535,17 +957,28 @@ impl Project {
 
     pub fn preview_asset(&self, node_id: Uuid, version_id: Uuid) -> Result<AssetPreview> {
         let asset = self.asset_details(node_id, version_id)?;
-        AssetStore::open(&self.root, false)?.preview(&asset)
+        AssetStore::open(&self.root, &self.connection, false)?.preview(&asset)
+    }
+
+    pub fn export_scope_pixels(
+        &self,
+        node_id: Uuid,
+        version_id: Uuid,
+        destination: &Path,
+    ) -> Result<()> {
+        let asset = self.asset_details(node_id, version_id)?;
+        AssetStore::open(&self.root, &self.connection, false)?
+            .export_scope_pixels(&asset, destination)
     }
 
     pub fn export_asset(&self, node_id: Uuid, version_id: Uuid, destination: &Path) -> Result<()> {
         let asset = self.asset_details(node_id, version_id)?;
-        AssetStore::open(&self.root, false)?.export(&asset, destination)
+        AssetStore::open(&self.root, &self.connection, false)?.export(&asset, destination)
     }
 
     pub fn read_asset_text(&self, node_id: Uuid, version_id: Uuid) -> Result<String> {
         let asset = self.asset_details(node_id, version_id)?;
-        AssetStore::open(&self.root, false)?.read_text(&asset)
+        AssetStore::open(&self.root, &self.connection, false)?.read_text(&asset)
     }
 
     pub fn replace_asset(&mut self, request: ReplaceAssetRequest) -> Result<i64> {
@@ -636,11 +1069,11 @@ impl Project {
             previous,
         )?;
 
-        let store = AssetStore::open(&self.root, false)?;
+        let store = AssetStore::open(&self.root, &self.connection, false)?;
         store.recover(&self.connection)?;
         let (asset, reason) = match update {
             AssetUpdate::File(source) => {
-                let mut remaining = MAX_BATCH_BYTES;
+                let mut remaining = MAX_SPACE_IMPORT_BYTES;
                 let asset =
                     store.prepare(&self.connection, source, &mut remaining, Some(previous))?;
                 (asset, "replaceAsset")
@@ -708,6 +1141,16 @@ impl Project {
         &mut self,
         request: ImportRequest,
         gallery_id: Option<Uuid>,
+        observe: impl FnMut(ImportProgress) -> Result<()>,
+    ) -> Result<ImportResult> {
+        self.import_to_with_progress(request, gallery_id, None, observe)
+    }
+
+    pub fn import_to_with_progress(
+        &mut self,
+        request: ImportRequest,
+        gallery_id: Option<Uuid>,
+        cell: Option<dataset::CellAddress>,
         mut observe: impl FnMut(ImportProgress) -> Result<()>,
     ) -> Result<ImportResult> {
         if request.operation_id.is_nil()
@@ -717,10 +1160,15 @@ impl Project {
         {
             return Err(Error::Invalid("Select between 1 and 50 files for import"));
         }
+        if cell.is_some() && request.paths.len() != 1 {
+            return Err(Error::Invalid("Choose one file for the cell"));
+        }
         request.position.validate()?;
-        let fingerprint = match gallery_id {
-            Some(id) => digest(&encode(&("galleryImport", id, &request))?),
-            None => digest(&encode(&request)?),
+        let fingerprint = match (gallery_id, &cell) {
+            (Some(_), Some(_)) => return Err(Error::Invalid("Choose one target for the import")),
+            (Some(id), None) => digest(&encode(&("galleryImport", id, &request))?),
+            (None, Some(cell)) => digest(&encode(&("datasetAttachment", cell, &request))?),
+            (None, None) => digest(&encode(&request)?),
         };
         let operation_id = request.operation_id.to_string();
         if let Some(result) = batch_replay(&self.connection, &operation_id, &fingerprint)? {
@@ -744,6 +1192,14 @@ impl Project {
         if head != request.base_revision {
             return Err(Error::StaleRevision { current: head });
         }
+        if let Some(cell) = &cell {
+            let node = space
+                .nodes
+                .iter()
+                .find(|node| node.id == cell.node_id)
+                .ok_or(Error::Invalid("That Dataset is no longer in Space"))?;
+            dataset::Workbook::check_attachment_target(&node.content, cell)?;
+        }
         let mut collection = gallery_id
             .map(|id| {
                 space
@@ -754,11 +1210,16 @@ impl Project {
                     .and_then(gallery)
             })
             .transpose()?;
-        let store = AssetStore::open(&self.root, true)?;
+        let store = AssetStore::open(&self.root, &self.connection, true)?;
         store.recover(&self.connection)?;
         let finish = (|| {
-            let mut remaining = MAX_BATCH_BYTES;
+            let (file_limit, mut remaining) = if gallery_id.is_none() && cell.is_none() {
+                (MAX_SPACE_IMPORT_BYTES, MAX_SPACE_IMPORT_BYTES)
+            } else {
+                (MAX_FILE_BYTES, MAX_BATCH_BYTES)
+            };
             let mut items = Vec::new();
+            let mut changed = false;
             let total_files = request.paths.len();
             for (index, source) in request.paths.into_iter().enumerate() {
                 observe(ImportProgress::Copying {
@@ -774,19 +1235,23 @@ impl Project {
                 let result = (|| {
                     if collection.is_some() {
                         let format = AssetFormat::from_path(&source)?;
-                        if !is_image(format) && !is_video(format) {
+                        if !data_links::is_gallery_media(format) {
                             return Err(Error::Invalid(
-                                "Gallery accepts PNG, JPEG, WebP, WebM and MP4",
+                                "Choose an image or video format supported by Gallery",
                             ));
                         }
-                    } else {
+                    } else if cell.is_none() {
                         position.validate()?;
                     }
-                    store.prepare_with_progress(
+                    store.prepare_import(
                         &self.connection,
                         &source,
                         &mut remaining,
-                        None,
+                        file_limit,
+                        ImportBatch {
+                            project_path: &self.canonical_root,
+                            items: &items,
+                        },
                         |bytes, file_bytes| {
                             observe(ImportProgress::Copying {
                                 file_index: index + 1,
@@ -799,26 +1264,42 @@ impl Project {
                 })();
                 items.push(match result {
                     Ok(asset) => {
+                        let name = source_name(&source)?;
                         let node_id = if let Some(gallery) = collection.as_mut() {
-                            gallery.items.push(GalleryItem {
-                                asset_id: asset.asset_id,
-                                version_id: asset.version_id,
-                            });
+                            if let Some(item) = gallery
+                                .items
+                                .iter_mut()
+                                .find(|item| item.asset_id == asset.asset_id)
+                            {
+                                changed |= item.version_id != asset.version_id;
+                                item.version_id = asset.version_id;
+                            } else {
+                                gallery.items.push(GalleryItem {
+                                    asset_id: asset.asset_id,
+                                    version_id: asset.version_id,
+                                });
+                                changed = true;
+                            }
+                            None
+                        } else if cell.is_some() {
                             None
                         } else {
                             let id = Uuid::new_v4();
                             space.nodes.push(Node {
                                 id,
-                                label: asset.name.clone(),
+                                label: name.clone(),
                                 position,
+                                size: None,
+                                color: None,
                                 content: Content::Asset {
                                     asset: asset.clone(),
                                 },
                             });
+                            changed = true;
                             Some(id)
                         };
                         ImportItem {
-                            name: asset.name.clone(),
+                            name,
                             asset: Some(asset),
                             node_id,
                             error_code: None,
@@ -843,6 +1324,17 @@ impl Project {
                     .ok_or(Error::Invalid("Gallery is not in this project"))?;
                 set_gallery(node, gallery)?;
             }
+            if let Some(cell) = &cell
+                && let Some(asset) = items.iter().find_map(|item| item.asset.clone())
+            {
+                let node = space
+                    .nodes
+                    .iter_mut()
+                    .find(|node| node.id == cell.node_id)
+                    .ok_or(Error::Invalid("That Dataset is no longer in Space"))?;
+                dataset::Workbook::attach(&mut node.content, cell, asset)?;
+                changed = true;
+            }
             observe(ImportProgress::Committing { total_files })?;
             let tx = self
                 .connection
@@ -853,10 +1345,16 @@ impl Project {
                 return Err(Error::StaleRevision { current });
             }
             let mut revision = head;
-            if items.iter().any(|item| item.asset.is_some()) {
+            if changed {
                 space.validate()?;
-                for entry in items.iter().filter_map(|item| item.asset.as_ref()) {
-                    record_asset_version(&tx, entry)?;
+                let mut pending =
+                    tx.prepare("SELECT EXISTS(SELECT 1 FROM asset_intents WHERE version_id=?1)")?;
+                for asset in items.iter().filter_map(|item| item.asset.as_ref()) {
+                    if pending
+                        .query_row([asset.version_id.to_string()], |row| row.get::<_, bool>(0))?
+                    {
+                        record_asset_version(&tx, asset)?;
+                    }
                 }
                 validate_asset_refs(&tx, &space)?;
                 revision = head.checked_add(1).ok_or(Error::Limit)?;
@@ -868,6 +1366,8 @@ impl Project {
                     &fingerprint,
                     if gallery_id.is_some() {
                         "importGallery"
+                    } else if cell.is_some() {
+                        "attachDataset"
                     } else {
                         "importAssets"
                     },
@@ -908,6 +1408,30 @@ impl Project {
         asset_page(&self.connection, &collection, revision, offset, limit)
     }
 
+    pub fn gallery_layout_page(
+        &self,
+        node_id: Uuid,
+        revision: Option<&str>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<AssetPage> {
+        let mut page = self.gallery_page(node_id, revision, offset, limit)?;
+        let store = AssetStore::open(&self.root, &self.connection, false)?;
+        page.image_dimensions = Some(
+            page.items
+                .iter()
+                .filter(|asset| is_image(asset.format) && asset.format != AssetFormat::Raw)
+                .filter_map(|asset| {
+                    store
+                        .image_dimensions(asset)
+                        .ok()
+                        .map(|size| (asset.version_id, size))
+                })
+                .collect(),
+        );
+        Ok(page)
+    }
+
     pub fn gallery_preview(
         &self,
         node_id: Uuid,
@@ -915,7 +1439,21 @@ impl Project {
         version_id: Uuid,
     ) -> Result<AssetPreview> {
         let asset = self.gallery_member(node_id, source_revision, version_id)?;
-        AssetStore::open(&self.root, false)?.preview(&asset)
+        AssetStore::open(&self.root, &self.connection, false)?.preview(&asset)
+    }
+
+    pub fn gallery_thumbnail(
+        &self,
+        node_id: Uuid,
+        source_revision: &str,
+        version_id: Uuid,
+        edge: u32,
+    ) -> Result<AssetPreview> {
+        let asset = self.gallery_member(node_id, source_revision, version_id)?;
+        if !is_image(asset.format) && !asset.format.is_vector() {
+            return Err(Error::Invalid("Choose an image from this Gallery"));
+        }
+        AssetStore::open(&self.root, &self.connection, false)?.visual_thumbnail(&asset, edge)
     }
 
     pub fn export_gallery_video(
@@ -929,7 +1467,27 @@ impl Project {
         if !is_video(asset.format) {
             return Err(Error::Invalid("Choose a video from this Gallery"));
         }
-        AssetStore::open(&self.root, false)?.export(&asset, destination)
+        AssetStore::open(&self.root, &self.connection, false)?.export(&asset, destination)
+    }
+
+    pub fn export_gallery_image(
+        &self,
+        node_id: Uuid,
+        source_revision: &str,
+        version_id: Uuid,
+        destination: &Path,
+    ) -> Result<()> {
+        let asset = self.gallery_member(node_id, source_revision, version_id)?;
+        if !is_image(asset.format) {
+            return Err(Error::Invalid("Choose an image from this Gallery"));
+        }
+        let store = AssetStore::open(&self.root, &self.connection, false)?;
+        if asset.format.needs_display_image()
+            && AssetFormat::from_path(destination)? == AssetFormat::Png
+        {
+            return store.export_display_image(&asset, destination);
+        }
+        store.export(&asset, destination)
     }
 
     fn gallery_member(
@@ -962,9 +1520,9 @@ impl Project {
         offset: usize,
         limit: usize,
     ) -> Result<LinkedFilePage> {
-        let (space, _, _) = self.read_head()?;
+        let (space, _, _) = self.read_data_head()?;
         let (source, link) = linked_source(&space, target_id, link_id)?;
-        let collection = LinkedCollection::from_link(self, source, link)?;
+        let collection = LinkedCollection::from_link(self, &space, source, link)?;
         let source_revision = collection.revision();
         check_source_revision(&source_revision, revision)?;
         let total = collection.len();
@@ -984,7 +1542,7 @@ impl Project {
         link_id: Uuid,
         expected: Option<&str>,
     ) -> Result<LinkedText> {
-        let (space, _, _) = self.read_head()?;
+        let (space, _, _) = self.read_data_head()?;
         let (source, link) = linked_source(&space, target_id, link_id)?;
         if link.data_type != DataType::TextContent {
             return Err(Error::Link(
@@ -992,27 +1550,30 @@ impl Project {
                 "This link does not provide text",
             ));
         }
-        let (source_revision, text) = match &source.content {
-            Content::Asset { asset } => {
-                let revision = asset.version_id.to_string();
-                check_source_revision(&revision, expected)?;
-                validate_asset_ref(&mut self.connection.prepare(ASSET_METADATA_QUERY)?, asset)?;
-                let text = AssetStore::open(&self.root, false)?.read_text(asset)?;
-                (revision, text)
-            }
-            content => {
-                let text = data_links::inline_text(content)?.ok_or(Error::Link(
-                    "SOURCE_NOT_FOUND",
-                    "The linked text is unavailable",
-                ))?;
-                let revision = digest(text.as_bytes());
-                check_source_revision(&revision, expected)?;
-                (revision, text.into_owned())
-            }
+        let asset_revision = match &source.content {
+            Content::Asset { asset } => Some(asset.version_id.to_string()),
+            _ => None,
         };
+        if let Some(revision) = &asset_revision {
+            check_source_revision(revision, expected)?;
+        }
+        let text = sources::linked_text(
+            &self.connection,
+            &self.root,
+            &space,
+            source,
+            &link.source.port_id,
+        )?
+        .ok_or(Error::Link(
+            "SOURCE_NOT_FOUND",
+            "The linked text is unavailable",
+        ))?
+        .text;
+        let source_revision = asset_revision.unwrap_or_else(|| digest(text.as_bytes()));
+        check_source_revision(&source_revision, expected)?;
         Ok(LinkedText {
             source_revision,
-            text,
+            text: text.into_owned(),
         })
     }
 
@@ -1048,16 +1609,88 @@ impl Project {
     }
 
     pub fn dataset_page(&self, node_id: Uuid, query: &dataset::Query) -> Result<dataset::Page> {
-        let (space, _, _) = self.read_head()?;
+        let (revision, workbook) = self.dataset_workbook(node_id)?;
+        check_source_revision(&revision, query.source_revision.as_deref())?;
+        workbook.first_page(revision, query)
+    }
+
+    pub fn dataset_workbook(&self, node_id: Uuid) -> Result<(String, dataset::Workbook)> {
+        let (space, _, _) = self.read_data_head()?;
         let node = space
             .nodes
             .iter()
             .find(|node| node.id == node_id)
             .ok_or(Error::Invalid("That Dataset is no longer in Space"))?;
-        let payload = Dataset::payload(&node.content)?;
-        let revision = digest(payload.as_bytes());
-        check_source_revision(&revision, query.source_revision.as_deref())?;
-        Dataset::decode(payload)?.page(revision, query)
+        self.dataset_output(&space, node)
+    }
+
+    pub fn linked_dataset(
+        &self,
+        target_id: Uuid,
+        link_id: Uuid,
+        expected: Option<&str>,
+    ) -> Result<(String, dataset::Workbook)> {
+        let (space, _, _) = self.read_data_head()?;
+        let (node, link) = linked_source(&space, target_id, link_id)?;
+        if link.data_type != data_links::DataType::TabularData {
+            return Err(Error::Invalid("This link does not carry a Dataset"));
+        }
+        let (revision, workbook) = self.dataset_output(&space, node)?;
+        check_source_revision(&revision, expected)?;
+        Ok((revision, workbook))
+    }
+
+    pub fn export_workbook(
+        &self,
+        node_id: Uuid,
+        expected: &str,
+        sheet: usize,
+        destination: &Path,
+    ) -> Result<()> {
+        if !destination.is_absolute() {
+            return Err(Error::Invalid("Choose an absolute export path"));
+        }
+        let (revision, workbook) = self.dataset_workbook(node_id)?;
+        check_source_revision(&revision, Some(expected))?;
+        let extension = destination
+            .extension()
+            .and_then(|part| part.to_str())
+            .map(str::to_ascii_lowercase);
+        crate::assets::publish_export(destination, |file| match extension.as_deref() {
+            Some("xlsx") => workbook.export_xlsx(file),
+            Some("csv") => workbook.export_sheet(sheet, dataset::Delimiter::Comma, file),
+            Some("tsv") => workbook.export_sheet(sheet, dataset::Delimiter::Tab, file),
+            _ => Err(Error::Invalid("Choose .csv, .tsv or .xlsx for the export")),
+        })
+    }
+
+    pub fn dataset_attachment_preview(
+        &self,
+        cell: &dataset::CellAddress,
+        version_id: Uuid,
+    ) -> Result<AssetPreview> {
+        let (_, workbook) = self.dataset_workbook(cell.node_id)?;
+        let asset = workbook.attachment(cell, version_id)?;
+        AssetStore::open(&self.root, &self.connection, false)?.preview(&asset)
+    }
+
+    pub fn export_dataset_attachment(
+        &self,
+        cell: &dataset::CellAddress,
+        version_id: Uuid,
+        destination: &Path,
+    ) -> Result<()> {
+        let (_, workbook) = self.dataset_workbook(cell.node_id)?;
+        let asset = workbook.attachment(cell, version_id)?;
+        if !destination.is_absolute() || AssetFormat::from_path(destination)? != asset.format {
+            return Err(Error::Invalid(
+                "Choose a destination matching the attachment format",
+            ));
+        }
+        let store = AssetStore::open(&self.root, &self.connection, false)?;
+        crate::assets::publish_export(destination, |file| {
+            store.copy_verified_with_checkpoint(&asset, file, || Ok(()))
+        })
     }
 
     pub fn export_dataset(
@@ -1091,14 +1724,9 @@ impl Project {
 
     pub fn scheme_graph(&self, node_id: Uuid, expected: Option<&str>) -> Result<scheme::GraphData> {
         let (space, _, _) = self.read_head()?;
-        let document = load_scheme(&space, node_id)?;
-        let hash = digest(&encode(&(&document.elements, &document.lines))?);
-        check_source_revision(&hash, expected)?;
-        Ok(scheme::GraphData {
-            source_revision: hash,
-            elements: document.elements,
-            lines: document.lines,
-        })
+        let graph = load_scheme(&space, node_id)?.graph()?;
+        check_source_revision(&graph.source_revision, expected)?;
+        Ok(graph)
     }
 
     pub fn export_scheme(
@@ -1119,7 +1747,11 @@ impl Project {
         if head != base_revision {
             return Err(Error::StaleRevision { current: head });
         }
-        let bytes = load_scheme(&space, node_id)?.portable()?;
+        let mut scheme = load_scheme(&space, node_id)?;
+        if let Some(viewport) = self.plain_viewport(node_id)? {
+            scheme.viewport = viewport;
+        }
+        let bytes = scheme.portable()?;
         crate::assets::publish_export(destination, |file| Ok(file.write_all(&bytes)?))
     }
 
@@ -1173,6 +1805,12 @@ fn record_asset_version(db: &Connection, asset: &AssetRef) -> Result<()> {
         "INSERT INTO asset_versions(version_id, metadata) VALUES (?1, ?2)",
         params![version, serde_json::to_string(asset)?],
     )?;
+    db.execute(
+        "INSERT INTO asset_locations(version_id, relative_path)
+         SELECT version_id, relative_path FROM asset_intents
+         WHERE version_id=?1 AND relative_path IS NOT NULL",
+        [&version],
+    )?;
     db.execute("DELETE FROM asset_intents WHERE version_id=?1", [&version])?;
     Ok(())
 }
@@ -1186,11 +1824,50 @@ fn load_scheme(space: &Space, node_id: Uuid) -> Result<scheme::Document> {
     scheme::Document::decode(scheme::Document::payload(&node.content)?)
 }
 
+fn ensure_asset_schema(db: &Connection) -> Result<()> {
+    let schema = include_str!("schema-assets-v1.sql");
+    db.execute_batch(schema)?;
+    let intents: String = db.query_row(
+        "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'asset_intents'",
+        [],
+        |row| row.get(0),
+    )?;
+    if intents.contains("bytes <= 134217728") {
+        let migration = db.unchecked_transaction()?;
+        migration.execute_batch("ALTER TABLE asset_intents RENAME TO asset_intents_legacy;")?;
+        migration.execute_batch(schema)?;
+        migration.execute_batch(
+            "INSERT INTO asset_intents(version_id, suffix, bytes, sha256)
+             SELECT version_id, suffix, bytes, sha256 FROM asset_intents_legacy;
+             DROP TABLE asset_intents_legacy;",
+        )?;
+        migration.commit()?;
+    }
+    let has_path: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('asset_intents') WHERE name='relative_path')",
+        [], |row| row.get(0),
+    )?;
+    if !has_path {
+        db.execute_batch("ALTER TABLE asset_intents ADD COLUMN relative_path TEXT;")?;
+    }
+    Ok(())
+}
+
 fn validate_asset_refs(db: &Connection, space: &Space) -> Result<()> {
     let mut statement = db.prepare(ASSET_METADATA_QUERY)?;
     for node in &space.nodes {
         if let Content::Asset { asset } = &node.content {
             validate_asset_ref(&mut statement, asset)?;
+        }
+        if Dataset::payload(&node.content).is_ok() {
+            for asset in dataset::Workbook::from_content(&node.content)?.assets() {
+                validate_asset_ref(&mut statement, asset)?;
+            }
+        }
+        if let Ok(document) = crate::workflow::Document::from_content(&node.content) {
+            for item in document.output {
+                managed_item(&mut statement, &item)?;
+            }
         }
         if matches!(&node.content, Content::Portal { type_id, schema_version: 1, .. } if type_id == GALLERY)
         {
@@ -1213,6 +1890,12 @@ fn validate_asset_refs(db: &Connection, space: &Space) -> Result<()> {
         if matches!(&node.content, Content::Portal { type_id, schema_version: 1, .. } if type_id == crate::editor::TYPE_ID)
         {
             let edit = crate::editor::Document::from_content(&node.content)?;
+            for item in &edit.batch {
+                managed_item(&mut statement, item)?;
+            }
+            if let Some(asset) = &edit.generated {
+                validate_asset_ref(&mut statement, asset)?;
+            }
             if let Some(recipe) = &edit.recipe {
                 validate_asset_ref(&mut statement, &recipe.source)?;
             }
@@ -1226,20 +1909,91 @@ fn validate_asset_refs(db: &Connection, space: &Space) -> Result<()> {
 }
 
 fn gallery_asset(statement: &mut rusqlite::Statement<'_>, item: &GalleryItem) -> Result<AssetRef> {
+    let asset = managed_item(statement, item)?;
+    if !data_links::is_gallery_media(asset.format) {
+        return Err(Error::Invalid(
+            "Gallery references an unsupported media item",
+        ));
+    }
+    Ok(asset)
+}
+
+fn managed_item(statement: &mut rusqlite::Statement<'_>, item: &GalleryItem) -> Result<AssetRef> {
     let stored: Option<String> = statement
         .query_row([item.version_id.to_string()], |row| row.get(0))
         .optional()?;
     let asset: AssetRef = serde_json::from_str(stored.as_deref().ok_or(Error::AssetUnavailable)?)?;
-    if asset.asset_id != item.asset_id
-        || asset.version_id != item.version_id
-        || (!is_image(asset.format) && !is_video(asset.format))
-    {
+    if asset.asset_id != item.asset_id || asset.version_id != item.version_id {
         return Err(Error::Invalid(
-            "Gallery references an invalid project media item",
+            "The collection references an invalid resource",
         ));
     }
     asset.validate()?;
     Ok(asset)
+}
+
+fn resolved_space(space: &Space) -> Cow<'_, Space> {
+    match data_links::resolved_links(&space.nodes, &space.links) {
+        Cow::Borrowed(_) => Cow::Borrowed(space),
+        Cow::Owned(links) => Cow::Owned(Space {
+            links,
+            ..space.clone()
+        }),
+    }
+}
+
+fn apply_connection(space: &mut Space, change: Change) -> Result<()> {
+    let change = match change {
+        Change::AddConnected {
+            node,
+            id,
+            source,
+            target,
+        } => {
+            if node.id != source.node_id && node.id != target.node_id {
+                return Err(Error::Invalid("The new object must be connected"));
+            }
+            space.apply(Change::Add { node }, None)?;
+            Change::Connect { id, source, target }
+        }
+        change => change,
+    };
+    space.apply(change, None)
+}
+
+fn new_connections(before: &[DataLink], after: &[DataLink]) -> Vec<DataLink> {
+    let previous: BTreeMap<_, _> = before.iter().map(|link| (link.id, link)).collect();
+    after
+        .iter()
+        .filter(|link| previous.get(&link.id).copied() != Some(*link))
+        .cloned()
+        .collect()
+}
+
+fn apply_linked_snapshot(
+    db: &Connection,
+    root: &Dir,
+    space: &mut Space,
+    link: &DataLink,
+    staged_assets: &[AssetRef],
+) -> Result<()> {
+    let target = space.node_mut(link.target.node_id)?;
+    if data_links::is_gallery_input(&target.content, &link.target.port_id) {
+        return gallery_input::append_media(db, root, space, link, staged_assets);
+    }
+    if link.target.port_id == "data"
+        && link.data_type == DataType::TableSource
+        && let Content::Asset { asset } = &space.node_mut(link.source.node_id)?.content
+        && asset.format.is_table()
+    {
+        let mut workbook = dataset::table_asset(&AssetStore::open(root, db, false)?, asset)?;
+        workbook.mark_file_source(link.id);
+        return dataset::Workbook::append_source(
+            &mut space.node_mut(link.target.node_id)?.content,
+            workbook,
+        );
+    }
+    Ok(())
 }
 
 fn linked_source(space: &Space, target_id: Uuid, link_id: Uuid) -> Result<(&Node, &DataLink)> {
@@ -1289,7 +2043,8 @@ fn page_bounds(offset: usize, limit: usize, total: usize) -> Result<usize> {
 }
 
 enum ManagedCollection<'a> {
-    File(&'a AssetRef),
+    Empty,
+    File(Cow<'a, AssetRef>),
     Gallery {
         collection: Gallery,
         revision: String,
@@ -1298,7 +2053,33 @@ enum ManagedCollection<'a> {
 }
 
 impl<'a> ManagedCollection<'a> {
-    fn from_link(db: &Connection, node: &'a Node, link: &DataLink) -> Result<Self> {
+    fn all_gallery_media(node: &Node) -> Result<Self> {
+        let collection = gallery(node).map_err(|_| {
+            Error::Link("SOURCE_NOT_FOUND", "The collection provider is unavailable")
+        })?;
+        Ok(Self::Gallery {
+            revision: collection.revision(),
+            collection,
+            skipped_videos: 0,
+        })
+    }
+
+    fn from_items(items: Vec<GalleryItem>) -> Self {
+        let collection = Gallery { items };
+        Self::Gallery {
+            revision: collection.revision(),
+            collection,
+            skipped_videos: 0,
+        }
+    }
+
+    fn from_link(
+        db: &Connection,
+        root: &Dir,
+        space: &'a Space,
+        node: &'a Node,
+        link: &DataLink,
+    ) -> Result<Self> {
         if !matches!(
             link.data_type,
             DataType::FileCollection | DataType::ImageCollection
@@ -1309,7 +2090,28 @@ impl<'a> ManagedCollection<'a> {
             ));
         }
         match &node.content {
-            Content::Asset { asset } => Ok(Self::File(asset)),
+            Content::Asset { asset } => Ok(Self::File(Cow::Borrowed(asset))),
+            Content::Portal { type_id, .. }
+                if type_id == crate::editor::TYPE_ID && link.source.port_id == "batch" =>
+            {
+                Ok(Self::from_items(
+                    crate::editor::Document::from_content(&node.content)?.batch,
+                ))
+            }
+            Content::Portal { type_id, .. } if type_id == crate::editor::TYPE_ID => {
+                Ok(editor::output_asset(db, root, space, node.id)?
+                    .map_or(Self::Empty, |asset| Self::File(Cow::Owned(asset))))
+            }
+            Content::Portal { type_id, .. } if crate::workflow::produces_files(type_id) => {
+                Ok(Self::from_items(
+                    crate::workflow::Document::from_content(&node.content)?.output,
+                ))
+            }
+            _ if link.target.port_id == "files"
+                && space.nodes.iter().any(|target| {
+                    target.id == link.target.node_id
+                        && matches!(&target.content, Content::Portal { type_id, .. } if matches!(type_id.as_str(), crate::workflow::DOCUMENTS | crate::workflow::CONVERTER))
+                }) => Self::all_gallery_media(node),
             _ => {
                 let mut collection = gallery(node).map_err(|_| {
                     Error::Link("SOURCE_NOT_FOUND", "The collection provider is unavailable")
@@ -1323,7 +2125,7 @@ impl<'a> ManagedCollection<'a> {
                         let asset = gallery_asset(&mut statement, &item)?;
                         if is_video(asset.format) {
                             skipped_videos += 1;
-                        } else {
+                        } else if !asset.format.is_vector() || link.target.port_id == "files" {
                             images.push(item);
                         }
                     }
@@ -1340,6 +2142,7 @@ impl<'a> ManagedCollection<'a> {
 
     fn len(&self) -> usize {
         match self {
+            Self::Empty => 0,
             Self::File(_) => 1,
             Self::Gallery { collection, .. } => collection.items.len(),
         }
@@ -1347,6 +2150,7 @@ impl<'a> ManagedCollection<'a> {
 
     fn revision(&self) -> String {
         match self {
+            Self::Empty => Gallery { items: Vec::new() }.revision(),
             Self::File(asset) => Gallery {
                 items: vec![GalleryItem {
                     asset_id: asset.asset_id,
@@ -1360,7 +2164,7 @@ impl<'a> ManagedCollection<'a> {
 
     fn skipped_videos(&self) -> usize {
         match self {
-            Self::File(_) => 0,
+            Self::Empty | Self::File(_) => 0,
             Self::Gallery { skipped_videos, .. } => *skipped_videos,
         }
     }
@@ -1368,17 +2172,18 @@ impl<'a> ManagedCollection<'a> {
     fn assets(&self, db: &Connection, range: Range<usize>) -> Result<Vec<AssetRef>> {
         let mut statement = db.prepare(ASSET_METADATA_QUERY)?;
         match self {
+            Self::Empty => Ok(vec![]),
             Self::File(asset) => {
                 validate_asset_ref(&mut statement, asset)?;
                 Ok(if range.is_empty() {
                     vec![]
                 } else {
-                    vec![(*asset).clone()]
+                    vec![asset.as_ref().clone()]
                 })
             }
             Self::Gallery { collection, .. } => collection.items[range]
                 .iter()
-                .map(|item| gallery_asset(&mut statement, item))
+                .map(|item| managed_item(&mut statement, item))
                 .collect(),
         }
     }
@@ -1387,14 +2192,14 @@ impl<'a> ManagedCollection<'a> {
         match self {
             Self::File(asset) if asset.version_id == version_id => {
                 validate_asset_ref(&mut db.prepare(ASSET_METADATA_QUERY)?, asset)?;
-                Ok(Some((*asset).clone()))
+                Ok(Some(asset.as_ref().clone()))
             }
-            Self::File(_) => Ok(None),
+            Self::Empty | Self::File(_) => Ok(None),
             Self::Gallery { collection, .. } => collection
                 .items
                 .iter()
                 .find(|item| item.version_id == version_id)
-                .map(|item| gallery_asset(&mut db.prepare(ASSET_METADATA_QUERY)?, item))
+                .map(|item| managed_item(&mut db.prepare(ASSET_METADATA_QUERY)?, item))
                 .transpose(),
         }
     }
@@ -1420,6 +2225,7 @@ fn asset_page(
         total,
         next_offset: (end < total).then_some(end),
         items,
+        image_dimensions: None,
     })
 }
 
@@ -1491,28 +2297,43 @@ fn navigation_for(connection: &Connection, revision: i64) -> Result<Navigation> 
 fn reason(edit: &Change) -> &'static str {
     match edit {
         Change::Add { .. } => "add",
+        Change::AddConnected { .. } => "addConnected",
         Change::Move { .. } => "move",
         Change::MoveSelection { .. } => "moveSelection",
+        Change::ResizeNode { .. } => "resizeNode",
+        Change::SetSpaceColor { .. } => "setSpaceColor",
         Change::RenameProject { .. } => "renameProject",
         Change::RenameNode { .. } => "renameNode",
         Change::EditNote { .. } => "editNote",
+        Change::SetDirectoryFolder { .. } => "setDirectoryFolder",
+        Change::SetDirectoryExclusion { .. } => "setDirectoryExclusion",
         Change::EditChecklist { .. } => "editChecklist",
         Change::ImportDataset { .. } => "importDataset",
         Change::EditDatasetCell { .. } => "editDatasetCell",
+        Change::EditDataset { .. } => "editDataset",
         Change::EditScheme { .. } => "editScheme",
+        Change::EditCalendar { .. } => "editCalendar",
+        Change::EditWorkflow { .. } => "editWorkflow",
+        Change::PublishWorkflow { .. } => "runWorkflow",
         Change::EditSite { .. } => "editSite",
         Change::EditResearch { .. } => "editResearch",
         Change::EditEditor { .. } => "editEditor",
+        Change::SetPipelineBatch { .. } => "runPipelineBatch",
+        Change::EditEditorCanvas { .. } => "editEditorCanvas",
         Change::SaveIntelligentResult { .. } => "saveIntelligentResult",
         Change::EditGallery { .. } => "editGallery",
+        Change::SetPaletteColors { .. } => "setPaletteColors",
         Change::Connect { .. } => "connect",
         Change::Disconnect { .. } => "disconnect",
-        Change::ArchiveNode { .. } => "archiveNode",
-        Change::ArchiveSelection { .. } => "archiveSelection",
+        Change::DeleteNode { .. } => "deleteNode",
+        Change::DeleteSelection { .. } => "deleteSelection",
         Change::GroupSelection { .. } => "groupSelection",
+        Change::RenameGroup { .. } => "renameGroup",
+        Change::ResizeGroup { .. } => "resizeGroup",
         Change::Ungroup { .. } => "ungroup",
         Change::Paste { .. } => "paste",
         Change::RestoreRevision { .. } => "restoreRevision",
+        Change::SaveVersion => "saveVersion",
         Change::Undo => "undo",
         Change::Redo => "redo",
     }
@@ -1540,10 +2361,11 @@ fn read_snapshot(connection: &Connection, project_id: Uuid, revision: i64) -> Re
     if digest(&encoded) != hash {
         return Err(Error::Corrupt("Project revision checksum mismatch"));
     }
-    let snapshot: Space = decode(&encoded)?;
+    let mut snapshot: Space = decode(&encoded)?;
     if snapshot.project_id != project_id {
         return Err(Error::Corrupt("Revision belongs to another project"));
     }
+    snapshot.remove_retired_links();
     snapshot.validate()?;
     Ok(snapshot)
 }
@@ -1565,6 +2387,31 @@ fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
         return Err(Error::Limit);
     }
     Ok(serde_json::from_slice(bytes)?)
+}
+
+fn read_project_manifest(
+    root: &Path,
+    expected_project_id: Option<Uuid>,
+) -> Result<(PathBuf, Manifest)> {
+    check_directory(root)?;
+    let metadata = root.join(".forge");
+    check_directory(&metadata)?;
+    let manifest_path = metadata.join("project.json");
+    check_file(&manifest_path)?;
+    if fs::metadata(&manifest_path)?.len() > 4096 {
+        return Err(Error::Corrupt("Project manifest is unexpectedly large"));
+    }
+    let manifest: Manifest = serde_json::from_reader(File::open(manifest_path)?)?;
+    if manifest.format != "forge-project" || manifest.project_id.is_nil() {
+        return Err(Error::Corrupt("Invalid Forge project identity"));
+    }
+    if expected_project_id.is_some_and(|expected| expected != manifest.project_id) {
+        return Err(Error::Invalid("This folder belongs to a different project"));
+    }
+    if manifest.schema_version != SCHEMA {
+        return Err(Error::UnsupportedSchema(manifest.schema_version));
+    }
+    Ok((metadata, manifest))
 }
 
 fn check_directory(path: &Path) -> Result<()> {

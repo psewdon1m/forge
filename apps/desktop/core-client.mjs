@@ -3,10 +3,16 @@ import { spawn } from 'node:child_process';
 const maxRequestBytes = 2 * 1024 * 1024;
 const maxResponseBytes = 40 * 1024 * 1024;
 const maxPending = 8;
+const maxWaiting = 16;
+
+export class CoreBusyError extends Error {
+  constructor() { super('Forge Core is busy.'); }
+}
 
 export class CoreClient {
   #process;
   #pending = new Map();
+  #waiting = [];
   #sequence = 0;
   #chunks = [];
   #size = 0;
@@ -20,18 +26,43 @@ export class CoreClient {
     this.#process.once('close', () => this.#failAll(new Error('Forge Core exited')));
   }
 
+  get pid() {
+    return this.#closed ? undefined : this.#process.pid;
+  }
+
   request(command, { onProgress } = {}) {
     if (this.#closed) return Promise.reject(new Error('Forge Core is unavailable'));
-    if (this.#pending.size >= maxPending) return Promise.reject(new Error('Forge Core is busy'));
+    if (this.#pending.size >= maxPending) return Promise.reject(new CoreBusyError());
     const id = ++this.#sequence;
     const message = JSON.stringify({ id, command }) + '\n';
     if (Buffer.byteLength(message) > maxRequestBytes) return Promise.reject(new Error('Forge request exceeds its limit'));
     return new Promise((resolve, reject) => {
       this.#pending.set(id, { resolve, reject, onProgress });
       this.#process.stdin.write(message, error => {
-        if (error && this.#pending.delete(id)) reject(new Error('Forge Core could not accept the request'));
+        if (error && this.#pending.delete(id)) {
+          reject(new Error('Forge Core could not accept the request'));
+          this.#releaseCapacity();
+        }
       });
     });
+  }
+
+  async whenAvailable(send) {
+    while (!this.#closed && this.#pending.size >= maxPending) {
+      if (this.#waiting.length >= maxWaiting) throw new CoreBusyError();
+      await new Promise(resolve => this.#waiting.push(resolve));
+    }
+    if (this.#closed) throw new Error('Forge Core is unavailable');
+    // Check the current project in the caller immediately before submitting the command.
+    try {
+      return send();
+    } finally {
+      this.#releaseCapacity();
+    }
+  }
+
+  #releaseCapacity() {
+    if (!this.#closed && this.#pending.size < maxPending) this.#waiting.shift()?.();
   }
 
   cancelImport(operationId) {
@@ -82,6 +113,7 @@ export class CoreClient {
           this.#pending.delete(response.id);
           if (response.error) pending.resolve({ ok: false, error: response.error });
           else pending.resolve({ ok: true, value: response.result });
+          this.#releaseCapacity();
         }
       } catch {
         this.#failAll(new Error('Forge Core returned an invalid response'));
@@ -97,5 +129,6 @@ export class CoreClient {
     this.#closed = true;
     for (const pending of this.#pending.values()) pending.reject(error);
     this.#pending.clear();
+    for (const resume of this.#waiting.splice(0)) resume();
   }
 }

@@ -15,12 +15,15 @@ The checked-in npm and Cargo lockfiles constrain development builds. The Windows
 | Bundled SQLite | 3.54.1 | Public domain | Project database engine |
 | git2 / bundled libgit2 | 0.21.0 / 1.9.7 | MIT OR Apache-2.0 for the bindings, GPL-2.0 with the libgit2 linking exception for the native library | Local Git reads and writes. HTTP, SSH and credential features are disabled. [Native license](https://github.com/libgit2/libgit2/blob/v1.9.7/COPYING) |
 | cap-std / cap-fs-ext | 4.0.3 | Apache-2.0 with LLVM exception, Apache-2.0 or MIT | Capability handles for project staging and asset storage |
-| image | 0.25.10 | MIT OR Apache-2.0 | Bounded PNG, JPEG and WebP validation |
+| image | 0.25.10 | MIT OR Apache-2.0 | Bounded PNG, JPEG, WebP and GIF decoding |
+| cosmic-text / unicode-segmentation | 0.19.0 / 1.13.2 | MIT OR Apache-2.0 | Local font discovery, text shaping, glyph rasterization and grapheme segmentation for Editor Text |
+| tiny-skia / tiny-skia-path | 0.12.0 | BSD-3-Clause | Anti-aliased vector rasterization for Editor shape masks |
 | kamadak-exif | 0.6.2 | BSD-2-Clause | Parse bounded EXIF blocks for Metadata |
 | lopdf | 0.47.0 | MIT | Read local PDF text layers in a separate constrained Core worker. Default features are disabled. |
 | moxcms | 0.8.1 | BSD-3-Clause OR Apache-2.0 | ICC conversion to sRGB for Palette |
 | png | 0.18.1 | MIT OR Apache-2.0 | Inspect PNG color chunks for Palette using the same pinned codec as image |
-| zip / quick-xml | 9.8.1 / 0.42.0 | MIT | Bounded DOCX package and XML validation |
+| zip / quick-xml | 9.8.1 / 0.42.0 | MIT | Bounded DOCX and XLSX package and XML validation |
+| calamine / rust_xlsxwriter | 0.38.0 / 0.104.0 | MIT / MIT OR Apache-2.0 | Read and write local Dataset XLSX workbooks |
 | serde / serde_json | 1.0.228 / 1.0.149 | MIT OR Apache-2.0 | Project data and protocol |
 | url | 2.5.9 | MIT OR Apache-2.0 | Canonical HTTPS reference validation in Core, with IDNA and ICU data pinned in Cargo.lock |
 | ed25519-dalek / semver | 2.2.0 / 1.0.27 | BSD-3-Clause / MIT OR Apache-2.0 | Native release signature verification and ordering of signed Stable versions |

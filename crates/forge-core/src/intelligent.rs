@@ -18,6 +18,8 @@ pub struct ContextRequest {
     pub(crate) project_id: Uuid,
     pub(crate) target_id: Uuid,
     pub(crate) selections: Vec<Selection>,
+    #[serde(default)]
+    pub(crate) dataset_target_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -39,6 +41,7 @@ pub(crate) enum Pick {
     Palette,
     Research { source_ids: Vec<Uuid> },
     Dataset { offset: usize, limit: usize },
+    Scheme,
     Site,
     Text,
 }
@@ -48,6 +51,7 @@ pub(crate) enum Pick {
 pub(crate) enum Kind {
     Palette,
     DatasetRows,
+    SchemeGraph,
     Text,
     PdfText,
     AudioTranscript,
@@ -101,7 +105,7 @@ pub struct SavedResult {
     model: String,
     digest: String,
     response_sha256: String,
-    text: String,
+    pub(crate) text: String,
     materials: Vec<ManifestItem>,
 }
 
@@ -208,7 +212,6 @@ impl SavedResult {
             || self.text.trim().is_empty()
             || self.text.len() > MAX_RESULT_BYTES
             || sha(&self.text) != self.response_sha256
-            || self.materials.is_empty()
             || self.materials.len() > MAX_SOURCES
         {
             return Err(Error::Invalid("Invalid saved Intelligent result"));

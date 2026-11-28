@@ -1,10 +1,14 @@
-use std::{collections::HashSet, io::Read, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    io::Read,
+    path::Path,
+};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    Content, Error, Position, Result, Viewport,
+    ChecklistCompletion, Content, Error, Position, Result, Viewport,
     assets::{open_source, source_name},
 };
 
@@ -16,7 +20,7 @@ const MAX_FILE: usize = 1024 * 1024;
 const MAX_ELEMENTS: usize = 500;
 const MAX_CONNECTIONS: usize = 1_000;
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ShapeKind {
     Rectangle,
@@ -24,6 +28,71 @@ pub enum ShapeKind {
     Diamond,
     Text,
     Line,
+    Note,
+    Checklist,
+    Arrow,
+    Import,
+    Export,
+    View,
+    Vectorscope,
+    Histogram,
+    RgbParade,
+    Waveform,
+    Background,
+    Frame,
+    Transform,
+    Merge,
+    EditorText,
+    Corrector,
+    Curves,
+    Contrast,
+    Blur,
+    ShapeMask,
+    Channels,
+    TonalAdjustment,
+    ChromaticAdjustment,
+    StatisticalAdjustment,
+    ProcessingControls,
+    RawDevelop,
+    ExrSlicer,
+    Junction,
+}
+
+impl ShapeKind {
+    pub(crate) fn is_scope(self) -> bool {
+        matches!(
+            self,
+            Self::Vectorscope | Self::Histogram | Self::RgbParade | Self::Waveform
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ArrowKind {
+    Straight,
+    Bezier,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Arrow {
+    pub kind: ArrowKind,
+    pub points: Vec<Position>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Task {
+    pub id: Uuid,
+    pub label: String,
+    pub done: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion: Option<ChecklistCompletion>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -32,11 +101,51 @@ pub struct Element {
     pub id: Uuid,
     pub kind: ShapeKind,
     pub position: Position,
-    pub width: u16,
-    pub height: u16,
+    pub width: u32,
+    pub height: u32,
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub angle: Option<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<Task>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrow: Option<Arrow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<crate::editor::Background>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<crate::editor::Frame>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<crate::editor::Transform>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge: Option<crate::editor::Merge>,
+    #[serde(
+        default,
+        rename = "editorText",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub editor_text: Option<crate::editor::Text>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corrector: Option<crate::editor::Corrector>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curves: Option<crate::editor::Curves>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contrast: Option<crate::editor::Contrast>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blur: Option<crate::editor::Blur>,
+    #[serde(default, rename = "shapeMask", skip_serializing_if = "Option::is_none")]
+    pub shape_mask: Option<crate::editor::ShapeMask>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<crate::editor::Channels>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grade: Option<crate::editor::Grade>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controls: Option<crate::editor::ProcessingControls>,
+    #[serde(
+        default,
+        rename = "rawDevelop",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub raw_develop: Option<crate::editor::RawDevelop>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -47,13 +156,38 @@ pub enum Route {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Connection {
     pub id: Uuid,
     pub from: Uuid,
     pub to: Uuid,
     pub route: Route,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_port: Option<SourcePort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_port: Option<ImageInput>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ImageInput {
+    Image,
+    Reference,
+    Background,
+    Foreground,
+    Mask,
+    Controls,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SourcePort {
+    Text,
+    Image,
+    Controls,
+    Layer(String),
+    Routed,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -62,6 +196,8 @@ pub struct Document {
     pub elements: Vec<Element>,
     pub lines: Vec<Connection>,
     pub viewport: Viewport,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<crate::model::Group>,
 }
 
 #[derive(Debug, Serialize)]
@@ -70,6 +206,8 @@ pub struct GraphData {
     pub source_revision: String,
     pub elements: Vec<Element>,
     pub lines: Vec<Connection>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<crate::model::Group>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -86,8 +224,8 @@ pub struct InputFile {
     pub document: Document,
 }
 
-fn plain_text(value: &str) -> bool {
-    value.len() <= 4_096
+fn plain_text(value: &str, limit: usize) -> bool {
+    value.len() <= limit
         && !value
             .chars()
             .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
@@ -120,7 +258,23 @@ impl Document {
     }
 
     fn validate(&self) -> Result<()> {
-        if self.elements.len() > MAX_ELEMENTS || self.lines.len() > MAX_CONNECTIONS {
+        self.validate_canvas(false)
+    }
+
+    pub(crate) fn validate_editor_canvas(&self) -> Result<()> {
+        if serde_json::to_vec(self)?.len() > MAX_PAYLOAD {
+            return Err(Error::Link(
+                "EDITOR_GRAPH",
+                "The Editor canvas exceeds 512 KiB",
+            ));
+        }
+        self.validate_canvas(true)
+    }
+
+    fn validate_canvas(&self, editor: bool) -> Result<()> {
+        if self.elements.len() + self.groups.len() > MAX_ELEMENTS
+            || self.lines.len() > MAX_CONNECTIONS
+        {
             return Err(Error::Link(
                 "SCHEME_LIMIT",
                 "A Scheme supports up to 500 elements and 1,000 connections",
@@ -129,27 +283,208 @@ impl Document {
         self.viewport.validate()?;
         let mut ids = HashSet::new();
         let mut endpoints = HashSet::new();
+        let mut image_ports = HashSet::new();
         for element in &self.elements {
+            if let Some(grade) = element.grade {
+                grade.validate()?;
+            }
+            if let Some(raw) = element.raw_develop {
+                raw.validate()?;
+            }
+            let singleton = matches!(
+                element.kind,
+                ShapeKind::Import | ShapeKind::Export | ShapeKind::Frame
+            );
+            let image_node = singleton
+                || element.kind.is_scope()
+                || matches!(
+                    element.kind,
+                    ShapeKind::View
+                        | ShapeKind::Background
+                        | ShapeKind::Transform
+                        | ShapeKind::Merge
+                        | ShapeKind::EditorText
+                        | ShapeKind::Corrector
+                        | ShapeKind::Curves
+                        | ShapeKind::Contrast
+                        | ShapeKind::Blur
+                        | ShapeKind::ShapeMask
+                        | ShapeKind::Channels
+                        | ShapeKind::TonalAdjustment
+                        | ShapeKind::ChromaticAdjustment
+                        | ShapeKind::StatisticalAdjustment
+                        | ShapeKind::ProcessingControls
+                        | ShapeKind::RawDevelop
+                        | ShapeKind::ExrSlicer
+                        | ShapeKind::Junction
+                );
+            if (editor && element.kind != ShapeKind::Note && !image_node)
+                || (image_node && (!editor || !element.text.is_empty() || element.angle.is_some()))
+                || (singleton && !image_ports.insert(element.kind))
+                || (element.kind == ShapeKind::Background) != element.background.is_some()
+                || (element.kind == ShapeKind::Frame) != element.frame.is_some()
+                || (element.kind == ShapeKind::Transform) != element.transform.is_some()
+                || (element.kind == ShapeKind::Merge) != element.merge.is_some()
+                || (element.kind == ShapeKind::EditorText) != element.editor_text.is_some()
+                || (element.kind == ShapeKind::Corrector) != element.corrector.is_some()
+                || (element.kind == ShapeKind::Curves) != element.curves.is_some()
+                || (element.kind == ShapeKind::Contrast) != element.contrast.is_some()
+                || (element.kind == ShapeKind::Blur) != element.blur.is_some()
+                || (element.kind == ShapeKind::ShapeMask) != element.shape_mask.is_some()
+                || (element.kind == ShapeKind::Channels) != element.channels.is_some()
+                || matches!(
+                    element.kind,
+                    ShapeKind::TonalAdjustment
+                        | ShapeKind::ChromaticAdjustment
+                        | ShapeKind::StatisticalAdjustment
+                ) != element.grade.is_some()
+                || (element.kind == ShapeKind::ProcessingControls) != element.controls.is_some()
+                || (element.kind == ShapeKind::RawDevelop) != element.raw_develop.is_some()
+            {
+                return Err(Error::Link(
+                    "EDITOR_GRAPH",
+                    "Invalid Editor node or duplicate Import, Export, or Frame",
+                ));
+            }
+            if let Some(frame) = element.frame {
+                frame.validate()?;
+            }
+            if let Some(background) = &element.background {
+                background.validate()?;
+            }
+            if let Some(transform) = element.transform {
+                transform.validate()?;
+            }
+            if let Some(merge) = element.merge {
+                merge.validate()?;
+            }
+            if let Some(text) = &element.editor_text {
+                text.validate()?;
+            }
+            if let Some(corrector) = element.corrector {
+                corrector.validate()?;
+            }
+            if let Some(curves) = &element.curves {
+                curves.validate()?;
+            }
+            if let Some(contrast) = element.contrast {
+                contrast.validate()?;
+            }
+            if let Some(blur) = element.blur {
+                blur.validate()?;
+            }
+            if let Some(shape) = &element.shape_mask {
+                shape.validate()?;
+            }
             element.position.validate()?;
+            let max_size = if element.kind == ShapeKind::Arrow {
+                2_000_024
+            } else {
+                2048
+            };
             if element.id.is_nil()
                 || !ids.insert(element.id)
-                || !(16..=2048).contains(&element.width)
-                || !(16..=2048).contains(&element.height)
-                || !plain_text(&element.text)
-                || element
-                    .angle
-                    .is_some_and(|angle| angle >= 360 || element.kind != ShapeKind::Line)
+                || !(16..=max_size).contains(&element.width)
+                || !(16..=max_size).contains(&element.height)
+                || !plain_text(
+                    &element.text,
+                    if matches!(element.kind, ShapeKind::Note | ShapeKind::Text) {
+                        crate::model::MAX_NOTE_BYTES
+                    } else {
+                        4096
+                    },
+                )
+                || element.angle.is_some_and(|angle| {
+                    angle >= 360
+                        || matches!(
+                            element.kind,
+                            ShapeKind::Note | ShapeKind::Checklist | ShapeKind::Arrow
+                        )
+                })
+                || (element.kind == ShapeKind::Arrow) != element.arrow.is_some()
+                || (!element.items.is_empty() && element.kind != ShapeKind::Checklist)
+                || element.items.len() > 100
+                || element.items.iter().any(|task| {
+                    task.id.is_nil()
+                        || !ids.insert(task.id)
+                        || !plain_text(&task.label, 4096)
+                        || task.completion.as_ref().is_some_and(|stamp| {
+                            !task.done
+                                || stamp.revision <= 0
+                                || !crate::checklist::valid_utc(&stamp.occurred_at)
+                        })
+                })
             {
                 return Err(Error::Link(
                     "SCHEME_INVALID",
                     "An element has an invalid identity, size, angle or label",
                 ));
             }
-            if element.kind != ShapeKind::Line {
+            if !matches!(element.kind, ShapeKind::Line | ShapeKind::Arrow) {
                 endpoints.insert(element.id);
             }
         }
+        let element_ids: HashSet<_> = self.elements.iter().map(|element| element.id).collect();
+        let mut grouped = HashSet::new();
+        for group in &self.groups {
+            if group.id.is_nil()
+                || !ids.insert(group.id)
+                || group
+                    .members
+                    .iter()
+                    .any(|id| !element_ids.contains(id) || !grouped.insert(*id))
+            {
+                return Err(Error::Invalid("Invalid canvas group or membership"));
+            }
+            if let Some(label) = &group.label {
+                crate::model::validate_label(label)?;
+            }
+            let frame = group
+                .frame
+                .ok_or(Error::Invalid("A canvas group requires a frame"))?;
+            frame.position.validate()?;
+            frame.size.validate()?;
+            Position {
+                x: frame.position.x + frame.size.width,
+                y: frame.position.y + frame.size.height,
+            }
+            .validate()?;
+        }
+        for arrow in self
+            .elements
+            .iter()
+            .filter_map(|element| element.arrow.as_ref())
+        {
+            let count = arrow.points.len();
+            let valid_count = match arrow.kind {
+                ArrowKind::Straight => count == 2,
+                ArrowKind::Bezier => (4..=193).contains(&count) && (count - 1).is_multiple_of(3),
+            };
+            if !valid_count
+                || arrow
+                    .points
+                    .iter()
+                    .any(|point| !(0.0..=1.0).contains(&point.x) || !(0.0..=1.0).contains(&point.y))
+                || [arrow.from, arrow.to]
+                    .into_iter()
+                    .flatten()
+                    .any(|id| !endpoints.contains(&id))
+            {
+                return Err(Error::Link(
+                    "SCHEME_INVALID",
+                    "An arrow has invalid points or endpoints",
+                ));
+            }
+        }
         let mut pairs = HashSet::new();
+        let mut image_inputs = HashSet::new();
+        let kinds: HashMap<_, _> = self
+            .elements
+            .iter()
+            .map(|element| (element.id, element.kind))
+            .collect();
+        let mut outgoing: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+        let mut incoming: HashMap<Uuid, usize> = HashMap::new();
         for line in &self.lines {
             let pair = (line.from.min(line.to), line.from.max(line.to));
             if line.id.is_nil()
@@ -157,16 +492,223 @@ impl Document {
                 || line.from == line.to
                 || !endpoints.contains(&line.from)
                 || !endpoints.contains(&line.to)
-                || !pairs.insert(pair)
-                || !plain_text(&line.text)
+                || (!editor && !pairs.insert(pair))
+                || !plain_text(&line.text, 4096)
             {
                 return Err(Error::Link(
                     "SCHEME_INVALID",
                     "A connection has an invalid identity, endpoint or label",
                 ));
             }
+            if editor {
+                let input = line.target_port.unwrap_or(ImageInput::Image);
+                let junction = kinds[&line.to] == ShapeKind::Junction;
+                let compatible = match kinds[&line.to] {
+                    kind if kind.is_scope() => input == ImageInput::Image,
+                    ShapeKind::Merge => matches!(
+                        input,
+                        ImageInput::Background | ImageInput::Foreground | ImageInput::Mask
+                    ),
+                    ShapeKind::View
+                    | ShapeKind::Export
+                    | ShapeKind::Transform
+                    | ShapeKind::Curves
+                    | ShapeKind::Contrast
+                    | ShapeKind::Blur
+                    | ShapeKind::Channels
+                    | ShapeKind::RawDevelop
+                    | ShapeKind::ExrSlicer
+                    | ShapeKind::Junction => input == ImageInput::Image,
+                    ShapeKind::TonalAdjustment | ShapeKind::ChromaticAdjustment => {
+                        matches!(input, ImageInput::Image | ImageInput::Controls)
+                    }
+                    ShapeKind::StatisticalAdjustment => matches!(
+                        input,
+                        ImageInput::Image | ImageInput::Controls | ImageInput::Reference
+                    ),
+                    ShapeKind::Corrector => {
+                        matches!(input, ImageInput::Image | ImageInput::Reference)
+                    }
+                    _ => false,
+                };
+                let compatible_source = match &line.source_port {
+                    Some(SourcePort::Controls) => {
+                        kinds[&line.from] == ShapeKind::ProcessingControls
+                            && (junction || input == ImageInput::Controls)
+                    }
+                    Some(SourcePort::Layer(id)) => {
+                        kinds[&line.from] == ShapeKind::ExrSlicer
+                            && input != ImageInput::Controls
+                            && id.len() == 64
+                            && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    }
+                    Some(SourcePort::Image) => {
+                        input != ImageInput::Controls
+                            && matches!(
+                                kinds[&line.from],
+                                ShapeKind::Import
+                                    | ShapeKind::View
+                                    | ShapeKind::Background
+                                    | ShapeKind::Frame
+                                    | ShapeKind::Transform
+                                    | ShapeKind::Merge
+                                    | ShapeKind::EditorText
+                                    | ShapeKind::Corrector
+                                    | ShapeKind::Curves
+                                    | ShapeKind::Contrast
+                                    | ShapeKind::Blur
+                                    | ShapeKind::ShapeMask
+                                    | ShapeKind::Channels
+                                    | ShapeKind::TonalAdjustment
+                                    | ShapeKind::ChromaticAdjustment
+                                    | ShapeKind::StatisticalAdjustment
+                                    | ShapeKind::RawDevelop
+                            )
+                    }
+                    Some(SourcePort::Routed) => kinds[&line.from] == ShapeKind::Junction,
+                    _ => false,
+                };
+                if !compatible_source || !compatible || !line.text.is_empty() {
+                    return Err(Error::Link(
+                        "EDITOR_GRAPH",
+                        "Connect compatible image ports",
+                    ));
+                }
+                if !image_inputs.insert((line.to, input)) {
+                    return Err(Error::Link(
+                        "EDITOR_GRAPH",
+                        "Each image port accepts one connection",
+                    ));
+                }
+            } else if matches!(
+                line.source_port,
+                Some(
+                    SourcePort::Image
+                        | SourcePort::Controls
+                        | SourcePort::Layer(_)
+                        | SourcePort::Routed
+                )
+            ) || line.target_port.is_some()
+            {
+                return Err(Error::Link("SCHEME_INVALID", "Incompatible Scheme ports"));
+            }
+            if line.source_port.is_some() {
+                if !editor
+                    && (!matches!(
+                        kinds[&line.from],
+                        ShapeKind::Note | ShapeKind::Text | ShapeKind::Checklist
+                    ) || !matches!(kinds[&line.to], ShapeKind::Note | ShapeKind::Text))
+                {
+                    return Err(Error::Link("SCHEME_INVALID", "Incompatible Scheme ports"));
+                }
+                let count = incoming.entry(line.to).or_default();
+                *count += 1;
+                if !editor && *count > 8 {
+                    return Err(Error::Link(
+                        "SCHEME_INVALID",
+                        "A Note accepts up to eight text inputs",
+                    ));
+                }
+                incoming.entry(line.from).or_default();
+                outgoing.entry(line.from).or_default().push(line.to);
+            }
+        }
+        let mut ready: Vec<_> = incoming
+            .iter()
+            .filter_map(|(id, count)| (*count == 0).then_some(*id))
+            .collect();
+        let mut visited = 0;
+        while let Some(id) = ready.pop() {
+            visited += 1;
+            for target in outgoing.get(&id).into_iter().flatten() {
+                if let Some(count) = incoming.get_mut(target) {
+                    *count -= 1;
+                    if *count == 0 {
+                        ready.push(*target);
+                    }
+                }
+            }
+        }
+        if visited != incoming.len() {
+            return Err(Error::Link(
+                "SCHEME_INVALID",
+                "Canvas links cannot form a cycle",
+            ));
+        }
+        if editor {
+            self.validate_routes(&kinds)?;
         }
         Ok(())
+    }
+
+    fn editor_inputs_raw(&self) -> HashMap<(Uuid, ImageInput), (Uuid, Option<&SourcePort>)> {
+        self.lines
+            .iter()
+            .map(|line| {
+                (
+                    (line.to, line.target_port.unwrap_or(ImageInput::Image)),
+                    (line.from, line.source_port.as_ref()),
+                )
+            })
+            .collect()
+    }
+
+    fn junction_origin<'a>(
+        inputs: &HashMap<(Uuid, ImageInput), (Uuid, Option<&'a SourcePort>)>,
+        mut id: Uuid,
+    ) -> (Uuid, Option<(Uuid, Option<&'a SourcePort>)>) {
+        for _ in 0..inputs.len() {
+            match inputs.get(&(id, ImageInput::Image)) {
+                Some((parent, Some(SourcePort::Routed))) => id = *parent,
+                Some(source) => return (id, Some(*source)),
+                None => break,
+            }
+        }
+        (id, None)
+    }
+
+    fn validate_routes(&self, kinds: &HashMap<Uuid, ShapeKind>) -> Result<()> {
+        let inputs = self.editor_inputs_raw();
+        let mut dangling = HashMap::new();
+        for line in &self.lines {
+            if line.source_port != Some(SourcePort::Routed)
+                || kinds[&line.to] == ShapeKind::Junction
+            {
+                continue;
+            }
+            let (root, source) = Self::junction_origin(&inputs, line.from);
+            let controls = line.target_port == Some(ImageInput::Controls);
+            let valid = if let Some((_, port)) = source {
+                controls == (port == Some(&SourcePort::Controls))
+            } else {
+                *dangling.entry(root).or_insert(controls) == controls
+            };
+            if !valid {
+                return Err(Error::Link(
+                    "EDITOR_GRAPH",
+                    "Connect ports of the same type through Junction",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn resolved_editor_inputs(
+        &self,
+    ) -> HashMap<(Uuid, ImageInput), (Uuid, Option<&SourcePort>)> {
+        let inputs = self.editor_inputs_raw();
+        inputs
+            .iter()
+            .filter_map(|(target, &(id, port))| {
+                if port == Some(&SourcePort::Routed) {
+                    Self::junction_origin(&inputs, id)
+                        .1
+                        .map(|source| (*target, source))
+                } else {
+                    Some((*target, (id, port)))
+                }
+            })
+            .collect()
     }
 
     fn encode(&self) -> Result<String> {
@@ -181,6 +723,32 @@ impl Document {
         Ok(payload)
     }
 
+    pub(crate) fn edit(
+        mut self,
+        content: &mut Content,
+        stamp: Option<&ChecklistCompletion>,
+    ) -> Result<()> {
+        let previous = Self::decode(Self::payload(content)?)?;
+        let tasks: HashMap<_, _> = previous
+            .elements
+            .iter()
+            .flat_map(|element| &element.items)
+            .map(|task| (task.id, task))
+            .collect();
+        for item in self
+            .elements
+            .iter_mut()
+            .flat_map(|element| &mut element.items)
+        {
+            item.completion = match tasks.get(&item.id) {
+                Some(task) if item.done && task.done => task.completion.clone(),
+                Some(_) if item.done => stamp.cloned(),
+                _ => None,
+            };
+        }
+        self.store(content)
+    }
+
     pub(crate) fn store(self, content: &mut Content) -> Result<()> {
         Self::payload(content)?;
         let Content::Portal { payload, .. } = content else {
@@ -192,7 +760,6 @@ impl Document {
 
     pub(crate) fn copy_elements(content: &mut Content) -> Result<()> {
         if let Ok(payload) = Self::payload(content) {
-            use std::collections::HashMap;
             let mut copy = Self::decode(payload)?;
             let ids: HashMap<_, _> = copy
                 .elements
@@ -203,10 +770,26 @@ impl Document {
                     (old, element.id)
                 })
                 .collect();
+            for element in &mut copy.elements {
+                for task in &mut element.items {
+                    task.id = Uuid::new_v4();
+                    task.completion = None;
+                }
+                if let Some(arrow) = &mut element.arrow {
+                    arrow.from = arrow.from.map(|id| ids[&id]);
+                    arrow.to = arrow.to.map(|id| ids[&id]);
+                }
+            }
             for line in &mut copy.lines {
                 line.id = Uuid::new_v4();
                 line.from = ids[&line.from];
                 line.to = ids[&line.to];
+            }
+            for group in &mut copy.groups {
+                group.id = Uuid::new_v4();
+                for id in &mut group.members {
+                    *id = ids[id];
+                }
             }
             copy.store(content)?;
         }
@@ -221,6 +804,20 @@ impl Document {
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    pub(crate) fn graph(self) -> Result<GraphData> {
+        let graph = if self.groups.is_empty() {
+            serde_json::to_string(&(&self.elements, &self.lines))?
+        } else {
+            serde_json::to_string(&(&self.elements, &self.lines, &self.groups))?
+        };
+        Ok(GraphData {
+            source_revision: crate::intelligent::sha(&graph),
+            elements: self.elements,
+            lines: self.lines,
+            groups: self.groups,
+        })
     }
 
     pub(crate) fn portable(self) -> Result<Vec<u8>> {
@@ -291,6 +888,7 @@ mod tests {
         let first = Uuid::new_v4();
         let second = Uuid::new_v4();
         Document {
+            groups: Vec::new(),
             elements: [
                 (first, ShapeKind::Rectangle, "План"),
                 (second, ShapeKind::Ellipse, "Light"),
@@ -304,6 +902,22 @@ mod tests {
                 height: 76,
                 text: text.into(),
                 angle: None,
+                items: Vec::new(),
+                arrow: None,
+                background: None,
+                frame: None,
+                transform: None,
+                merge: None,
+                editor_text: None,
+                corrector: None,
+                curves: None,
+                contrast: None,
+                blur: None,
+                shape_mask: None,
+                channels: None,
+                grade: None,
+                controls: None,
+                raw_develop: None,
             })
             .collect(),
             lines: vec![Connection {
@@ -312,6 +926,8 @@ mod tests {
                 to: second,
                 route: Route::Orthogonal,
                 text: "Key".into(),
+                source_port: None,
+                target_port: None,
             }],
             viewport: Viewport {
                 x: -2.0,
