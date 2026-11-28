@@ -218,9 +218,14 @@ try {
   await expect(preview).toBeVisible();
 
   await card.press('Enter');
+  await button(canvas, 'Reset view').click();
+  const beforeViewer = await current();
   const surface = await canvas.boundingBox();
   assert(surface);
-  await page.mouse.click(surface.x + surface.width * .35, surface.y + 64, { button: 'right' });
+  const occupiedBottom = Math.max(...beforeViewer.elements.map(item => item.position.y + item.height));
+  const emptyY = occupiedBottom + 48;
+  assert.ok(emptyY < surface.height - 40, 'The new View must start in empty canvas space');
+  await page.mouse.click(surface.x + 224, surface.y + emptyY, { button: 'right' });
   await canvas.getByRole('menuitem', { name: 'View', exact: true }).click();
   const viewer = node('View');
   const original = viewer.locator('.editor-view-body img');
