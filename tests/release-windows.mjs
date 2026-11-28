@@ -417,9 +417,9 @@ function completedDelayedReadiness(observation, phase) {
   return { version: observation.version, delayMs: observation.delayMs, elapsedMs, phase, activeSlotUnchangedWhileWaiting: true };
 }
 
-function fixtureWindows(command) {
+function fixtureWindows(command, variables = {}) {
   return checked('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
-    env: { ...fresh, FORGE_TEST_INSTALLATION: installation }, timeout: 8_000,
+    env: { ...fresh, ...variables, FORGE_TEST_INSTALLATION: installation }, timeout: 8_000,
   }).trim();
 }
 
@@ -434,9 +434,12 @@ function visibleSlot(record) {
   const output = fixtureWindows(fixtureProcessFilter + `
     foreach ($editor in $editors) {
       $runtime = Get-Process -Id $editor.ProcessId -ErrorAction SilentlyContinue
-      if ($runtime.MainWindowTitle -eq 'Forge') { [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($editor.ExecutablePath)) }
+      if ($runtime -and $runtime.MainWindowHandle -ne 0 -and ($runtime.MainWindowTitle -eq 'Forge' -or
+          $runtime.MainWindowTitle.StartsWith("Forge $env:FORGE_TEST_VISIBLE_VERSION / ", [StringComparison]::Ordinal))) {
+        [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($editor.ExecutablePath))
+      }
     }
-  `);
+  `, { FORGE_TEST_VISIBLE_VERSION: record.version });
   return output.split(/\r?\n/).includes(record.slot);
 }
 
@@ -501,11 +504,11 @@ function stopFixtureLauncher() {
   `);
 }
 
-function closeFixtureWindows() {
+// Closing the window leaves Forge running in the tray. Stop only the test installation's processes.
+function stopFixtureWindows() {
   fixtureWindows(fixtureProcessFilter + `
     foreach ($editor in $editors) {
-      $runtime = Get-Process -Id $editor.ProcessId -ErrorAction SilentlyContinue
-      if ($runtime.MainWindowTitle -eq 'Forge') { $null = $runtime.CloseMainWindow() }
+      Stop-Process -Id $editor.ProcessId -ErrorAction SilentlyContinue
     }
     exit 0
   `);
@@ -526,7 +529,7 @@ async function hideFixtureWindow() {
 }
 
 async function reopenFixture(record, env) {
-  closeFixtureWindows();
+  stopFixtureWindows();
   await expect.poll(() => isFixtureSlotRunning(record), { timeout: 15_000 }).toBe(false);
   app = await _electron.launch({
     executablePath: path.join(installation, 'slots', record.slot, 'Forge.exe'),
@@ -1247,5 +1250,5 @@ try {
 } finally {
   await channel?.close();
   if (originalProcess?.exitCode === null && originalProcess.signalCode === null) await app.close();
-  if (channel) closeFixtureWindows();
+  if (channel) stopFixtureWindows();
 }

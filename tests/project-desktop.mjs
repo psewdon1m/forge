@@ -34,6 +34,7 @@ async function launch(profile = 'browser') {
   });
   await pointPicker(app, project);
   await isolateClipboard(app);
+  (await app.firstWindow()).setDefaultTimeout(20_000);
   return app;
 }
 
@@ -75,7 +76,8 @@ try {
   await expect(page.locator('.react-flow__node:has(.note-card)')).toBeFocused();
   await expect(page.getByText(note)).toBeVisible();
   await chromeCommand(page, 'Add object', 'Add checklist');
-  await page.locator('.react-flow__node:has(.checklist-card)').locator('.card-head').dblclick();
+  await expect(page.getByText('2 objects · 0 links', { exact: true })).toBeVisible();
+  await page.locator('.react-flow__node:has(.checklist-card) .card-head').dblclick();
   const plain = page.getByRole('region', { name: 'Checklist tasks' });
   await plain.getByLabel('New task').fill('Prepare the script');
   await plain.getByRole('button', { name: 'Add task' }).click();
@@ -259,6 +261,9 @@ try {
     revision: afterRestore.value.revision,
   }, null, 2) + '\n');
   console.log('Desktop project persistence PASS. Evidence: ' + run);
+} catch (error) {
+  console.error('Desktop project persistence failed. Evidence: ' + run, error);
+  throw error;
 } finally {
   await app.close();
 }

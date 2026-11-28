@@ -287,7 +287,7 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
           <span>{data.description}</span>
           {data.previewLines?.length ? <ul>{data.previewLines.map((line, index) => <li key={index}>{line}</li>)}</ul> : null}
           {data.asset && sizing?.projectId && (videoFormat(data.asset.format)
-            ? <VideoPlayer key={data.asset.versionId} card active={preview.near && sizing.visible} projectId={sizing.projectId} nodeId={id}
+            ? sizing.visible && <VideoPlayer key={data.asset.versionId} card active={preview.near} projectId={sizing.projectId} nodeId={id}
               versionId={data.asset.versionId} format={data.asset.format} name={data.asset.name} />
             : <AssetCardPreview key={data.asset.versionId} projectId={sizing.projectId} id={id} asset={data.asset} active={preview.visited} />)}
         </div>}

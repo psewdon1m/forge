@@ -9,6 +9,7 @@ const modes = [
   ['sideBySide', 'Side by side'], ['horizontal', 'Horizontal split'], ['vertical', 'Vertical split'], ['opacity', 'Opacity'],
 ] as const;
 const fileBatch = 96;
+const viewUpdates = new EventTarget();
 
 type View = { a?: string; b?: string; mode: ComparisonMode; horizontal: number; vertical: number; opacity: number; camera: ComparisonCamera; offset: number };
 const defaultView: View = { mode: 'sideBySide', horizontal: 50, vertical: 50, opacity: 50, camera: comparisonFit, offset: 0 };
@@ -66,8 +67,14 @@ function selectedPair(files: ComparisonFile[], aVersion?: string, bVersion?: str
   const a = files.find(file => file.selection.versionId === aVersion);
   const b = files.find(file => file.selection.versionId === bVersion);
   const other = (file: ComparisonFile) => files.find(item => item !== file && item.kind === file.kind);
-  if (a) return [a, b && b !== a && b.kind === a.kind ? b : other(a)];
-  if (b) return [other(b), b];
+  if (a) {
+    const partner = b && b !== a && b.kind === a.kind ? b : other(a);
+    if (partner || !bVersion) return [a, partner];
+  }
+  if (b) {
+    const partner = other(b);
+    if (partner || !aVersion) return [partner, b];
+  }
   const images = files.filter(file => file.kind === 'image');
   const videos = files.filter(file => file.kind === 'video');
   const first = files.find(file => file.kind === 'image' ? images.length > 1 : videos.length > 1);
@@ -124,9 +131,17 @@ function ComparisonView({ projectId, targetId, compact = false, shortcuts = true
 
   useEffect(() => {
     if (compact) return;
+    viewUpdates.dispatchEvent(new CustomEvent<View>(preferenceKey, { detail: view }));
     try { localStorage.setItem(preferenceKey, JSON.stringify(view)); }
     catch { /* The current view still works when browser storage is unavailable. */ }
   }, [compact, preferenceKey, view]);
+
+  useEffect(() => {
+    if (!compact) return;
+    const syncView = (event: Event) => update((event as CustomEvent<View>).detail);
+    viewUpdates.addEventListener(preferenceKey, syncView);
+    return () => viewUpdates.removeEventListener(preferenceKey, syncView);
+  }, [compact, preferenceKey]);
 
   const updateCamera = useCallback((change: (previous: ComparisonCamera) => ComparisonCamera) => {
     update(previous => {
