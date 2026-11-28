@@ -156,7 +156,7 @@ try {
   await picker(app, [textPath, imagePath, pdfPath, scanPath, brokenPath, longPath, audioPath, malformedWav]);
   await button(page, 'Import files').click();
   await expectNoticeDetail(page, 'Import', 'partial', 'Imported 7 of 8 files.');
-  await expect(page.getByText('Use a mono or stereo PCM WAV file with a readable header')).toBeVisible();
+  await expectNoticeDetail(page, 'Import', 'partial', 'broken.wav: Use a mono or stereo PCM WAV file with a readable header');
 
   const first = await view(page);
   const research = first.space.nodes.find(node => node.content.typeId === 'forge.research');
@@ -248,7 +248,7 @@ try {
   assert.equal((await view(page)).revision, beforePdfFailures.revision);
   await board.getByLabel('Linked source').selectOption(linked[4].id);
   await button(board, 'Capture source').click();
-  await expect(page.getByText(/This PDF has no extractable text/)).toBeVisible();
+  await expect(page.getByRole('alert', { name: /This PDF has no extractable text/ })).toBeVisible();
   await button(board, 'Enter PDF text').click();
   await board.getByLabel('PDF text', { exact: true }).fill(scanText);
   await button(board, 'Save source version').click();

@@ -95,10 +95,11 @@ try {
   await drag(corner.x + 8, corner.y + 8, corner.x + 108, corner.y + 93);
   await expect.poll(async () => (await state()).nodes[0].size?.width).toBeGreaterThan(before.width + 80);
   const resized = (await state()).nodes[0];
-  await page.keyboard.press('Control+z');
+  await expect(button('Undo')).toBeEnabled();
+  await button('Undo').press('Control+KeyZ');
   await expect.poll(async () => (await state()).nodes[0].size).toBeUndefined();
   await expect(button('Redo')).toBeEnabled();
-  await page.keyboard.press('Control+Shift+z');
+  await button('Redo').press('Control+Shift+KeyZ');
   await expect.poll(async () => (await state()).nodes[0].size).toEqual(resized.size);
 
   await original.dblclick();
@@ -257,7 +258,14 @@ try {
   const file = path.join(run, 'Copied file.txt');
   await writeFile(file, 'Clipboard file reference');
   await app.evaluate((_, uri) => globalThis.forgeTestClipboardFiles(uri), pathToFileURL(file).href);
-  await menuAt(400, 570, 'Paste');
+  const pastePoint = await canvas.evaluate(element => {
+    const bounds = element.getBoundingClientRect();
+    const candidates = [[400, 570], [365, 525], [360, 560], [420, 535], [480, 545], [320, 500]];
+    return candidates.find(([x, y]) =>
+      document.elementFromPoint(bounds.left + x, bounds.top + y)?.classList.contains('react-flow__pane'));
+  });
+  assert.ok(pastePoint, 'Choose an empty Space location for the clipboard file');
+  await menuAt(...pastePoint, 'Paste');
   await expect(canvas.getByText('Copied file.txt', { exact: true })).toBeVisible();
   await expect(canvas.locator('.arrow-draft')).toHaveCount(0);
   await button('Zoom out').click();

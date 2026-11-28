@@ -17,7 +17,8 @@ const run = await mkdtemp(path.join(parent, 'settings-backup-ui-'));
 const archive = path.join(run, 'preferences-off.zip');
 const alternate = path.join(run, 'preferences-on.zip');
 const corrupt = path.join(run, 'truncated.zip');
-const project = path.join(run, 'Active project during settings restore');
+const sourceTitle = 'Export settings fixture';
+const destinationTitle = 'Active project during settings restore';
 
 async function launch(profile) {
   const app = await _electron.launch({
@@ -59,9 +60,21 @@ const select = (app, file) => app.evaluate((_, file) => { globalThis.archivePick
 const inspectButton = page => page.getByRole('button', { name: 'Inspect settings archive', exact: true });
 const restoreButton = page => page.getByRole('button', { name: 'Restore settings', exact: true });
 
+async function createProject(page, title) {
+  await enter(page, 'Projects');
+  await page.getByLabel('Project name').fill(title);
+  await enter(page, 'Create project');
+  await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
+}
+async function openRecent(page, title) {
+  await page.getByRole('region', { name: 'Recent projects' }).getByRole('button', { name: title, exact: true }).click();
+  await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
+}
+
 let app = await launch('Source profile');
 try {
   const page = await app.firstWindow();
+  await createProject(page, sourceTitle);
   await expect(snapButton(page)).toBeEnabled();
   await expect(snapButton(page)).toHaveAttribute('aria-pressed', 'true');
   await snapButton(page).click();
@@ -98,6 +111,7 @@ assert.deepEqual(archived, { schemaVersion: 1, preferences: { snapToGrid: false 
 app = await launch('Source profile');
 try {
   const page = await app.firstWindow();
+  await openRecent(page, sourceTitle);
   await expect(snapButton(page)).toBeEnabled();
   await expect(snapButton(page)).toHaveAttribute('aria-pressed', 'false');
 } finally {
@@ -108,13 +122,10 @@ app = await launch('Destination profile');
 let revision;
 try {
   const page = await app.firstWindow();
+  const initial = await readSettings(page);
+  await createProject(page, destinationTitle);
   await expect(snapButton(page)).toBeEnabled();
   await expect(snapButton(page)).toHaveAttribute('aria-pressed', 'true');
-  const initial = await readSettings(page);
-  await enter(page, 'Projects');
-  await page.getByLabel('Project name').fill('Active project during settings restore');
-  await enter(page, 'Create project');
-  await expect(page.getByRole('heading', { name: 'Active project during settings restore' })).toBeVisible();
   const before = value(await page.evaluate(() => window.forge.project.view()));
   await enter(page, 'Settings');
   await select(app, corrupt);
@@ -164,6 +175,7 @@ try {
 app = await launch('Destination profile');
 try {
   const page = await app.firstWindow();
+  await openRecent(page, destinationTitle);
   await expect(snapButton(page)).toBeEnabled();
   await expect(snapButton(page)).toHaveAttribute('aria-pressed', 'false');
   assert.equal((await readSettings(page)).revision, revision);

@@ -78,7 +78,7 @@ try {
   await expect(preview().getByText('external.txt', { exact: true })).toBeVisible({ timeout: 5000 });
   await unlink(external);
   await expect(preview().getByText('external.txt', { exact: true })).toHaveCount(0);
-  assert.deepEqual(await card().locator('.card-output-label').allTextContents(), ['File count', 'Folder size', 'Files']);
+  assert.deepEqual(await card().locator('.card-output-label').allTextContents(), ['File count', 'Folder size', 'Files', 'Path']);
   await card().dblclick();
   await expect(treeEntry('draft.txt')).toBeVisible();
   await expect(region().getByRole('table')).toHaveCount(0);
@@ -242,13 +242,18 @@ try {
   const expandedRows = await rows.count();
   assert.ok(expandedRows < total);
   await expect(more).toHaveText('+' + (total - expandedRows) + ' more');
-  assert.ok(await more.evaluate(footer => {
+  const footerLayout = await more.evaluate(footer => {
     const area = footer.parentElement;
     const ports = area.closest('.card').querySelector('.card-output-list');
     const free = area.clientHeight - area.querySelector('ul').offsetHeight - footer.offsetHeight -
       parseFloat(getComputedStyle(footer).marginTop);
-    return free >= 0 && free < 20 && footer.getBoundingClientRect().bottom <= ports.getBoundingClientRect().top;
-  }));
+    const styles = getComputedStyle(area);
+    const maxUnused = parseFloat(styles.getPropertyValue('--directory-preview-media-row')) +
+      parseFloat(styles.getPropertyValue('--directory-preview-row-gap'));
+    return { free, maxUnused, abovePorts: footer.getBoundingClientRect().bottom <= ports.getBoundingClientRect().top };
+  });
+  assert.ok(footerLayout.free >= 0 && footerLayout.free <= footerLayout.maxUnused + 2 && footerLayout.abovePorts,
+    'Directory preview should fit rows above the ports: ' + JSON.stringify(footerLayout));
   await resize(95);
   await expect(rows).toHaveCount(total);
   await expect(more).toHaveCount(0);

@@ -111,7 +111,7 @@ try {
   assert.ok(imported.items.every(item => item.asset && !item.errorCode));
   const [red, blue] = imported.items;
   await apply({ kind: 'editGallery', id: galleryId, items: [assetId(red.asset), assetId(blue.asset)] });
-  for (const [targetId, from, to] of [[paletteId, 'images', 'images'], [metadataId, 'files', 'files']]) {
+  for (const [targetId, from, to] of [[paletteId, 'images', 'images'], [metadataId, 'images', 'files']]) {
     await apply({ kind: 'connect', id: randomUUID(), source: { nodeId: galleryId, portId: from }, target: { nodeId: targetId, portId: to } });
   }
 

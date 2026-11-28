@@ -1,4 +1,4 @@
-import { chromeCommand, operationNotice, expectNoticeDetail } from './chrome-command.mjs';
+import { chromeCommand, operationNotice, expectNoticeDetail, openSpaceNode } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -40,7 +40,9 @@ try {
   const plates = await page.evaluate(() => {
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d');
-    return [['#ff0000', 'png', 64, 36], ['#0000ff', 'jpeg', 32, 64], ['#00ff00', 'webp', 32, 32]].map(([color, format, width, height]) => {
+    const fixtures = [['#ff0000', 'png', 64, 36], ['#0000ff', 'jpeg', 32, 64],
+      ...Array.from({ length: 25 }, (_, index) => ['rgb(0, ' + (181 + index * 3) + ', 0)', 'webp', 32, 32])];
+    return fixtures.map(([color, format, width, height]) => {
       canvas.width = width;
       canvas.height = height;
       context.fillStyle = color;
@@ -51,7 +53,7 @@ try {
     });
   });
   await Promise.all([writeFile(red, Buffer.from(plates[0], 'base64')), writeFile(blue, Buffer.from(plates[1], 'base64')),
-    writeFile(rejected, 'Not an image'), ...tiles.map(file => writeFile(file, Buffer.from(plates[2], 'base64')))]);
+    writeFile(rejected, 'Not an image'), ...tiles.map((file, index) => writeFile(file, Buffer.from(plates[index + 2], 'base64')))]);
 
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Gallery qualification');
@@ -96,7 +98,7 @@ try {
   await expect.poll(async () => (await view()).space.nodes.find(node => node.id === metadata.id).position.x)
     .toBeGreaterThan(metadata.position.x + 250);
   await fit();
-  await card(gallery.id).dblclick();
+  await openSpaceNode(page, card(gallery.id));
   await expect(galleryView().getByLabel('Media from Space')).toHaveCount(0);
   await expect(galleryView().getByRole('button', { name: 'Add media', exact: true })).toHaveCount(0);
   await galleryView().getByRole('button', { name: 'Import media', exact: true }).click();
@@ -204,7 +206,7 @@ try {
       Math.abs(frame.right - preview.right - border) < 1 && Math.abs(first.left - preview.left) < 1 &&
       Math.abs(first.top - preview.top) < 1 && outputs.top - preview.bottom >= 11 * scale;
   }));
-  await card(gallery.id).dblclick();
+  await openSpaceNode(page, card(gallery.id));
   await expect(galleryView()).toBeVisible();
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   for (const [id, label] of [[palette.id, 'Palette'], [metadata.id, 'Metadata']]) {
@@ -260,10 +262,21 @@ try {
   assert.equal(entire.value.items.at(-1).name, 'tile-25.webp');
   const blueAsset = entire.value.items[0];
   assert.deepEqual(await readFile(path.join(directory, 'assets', 'asset-' + blueAsset.versionId + '.jpeg')), await readFile(blue));
-  await card(metadata.id).dblclick();
-  await expect(page.getByRole('region', { name: 'Linked source' }).getByText('1 linked files')).toBeVisible();
+  await openSpaceNode(page, card(metadata.id));
+  await expect(page.getByRole('region', { name: 'Metadata result' }).locator('.metadata-hero-name')).toHaveText('red.png');
   await page.getByRole('button', { name: 'Back' }).click();
-  await card(gallery.id).click({ button: 'right' });
+  const galleryPoint = await card(gallery.id).evaluate(node => {
+    const bounds = node.getBoundingClientRect();
+    for (let y = Math.max(0, bounds.top) + 8; y < Math.min(innerHeight, bounds.bottom); y += 16) {
+      for (let x = Math.max(0, bounds.left) + 8; x < Math.min(innerWidth, bounds.right); x += 16) {
+        const target = document.elementFromPoint(x, y);
+        if (target?.closest('.react-flow__node') === node && !target.closest('.react-flow__handle')) return { x, y };
+      }
+    }
+    return null;
+  });
+  assert.ok(galleryPoint, 'Choose a visible point on the Gallery card for its context menu');
+  await page.mouse.click(galleryPoint.x, galleryPoint.y, { button: 'right' });
   await page.getByRole('menu', { name: 'Object actions' }).getByRole('menuitem', { name: 'Delete', exact: true }).click();
   await expect(page.getByText('3 objects · 1 links')).toBeVisible();
   await expect(paletteInput()).toHaveAttribute('data-connected', 'false');
@@ -287,7 +300,7 @@ try {
   assert.deepEqual((await view()).space, beforeRestart.space);
   await fit();
   await expect(card(palette.id)).toBeVisible();
-  await card(palette.id).dblclick();
+  await openSpaceNode(page, card(palette.id));
   await expect(page.getByRole('region', { name: 'Palette result' })).toBeVisible();
   const restoredSource = await page.evaluate(input => window.forge.project.linkedAssets(input), {
     projectId, targetId: palette.id, linkId: paletteLink.id, offset: 0, limit: 100,
@@ -304,8 +317,8 @@ try {
   const linkedGallery = await page.evaluate(input => window.forge.project.galleryPage(input), {
     projectId, nodeId: gallery.id, offset: 0, limit: 100,
   });
-  assert.equal(linkedGallery.value.total, 28);
-  assert.equal(linkedGallery.value.items.at(-1).versionId, redNode.content.asset.versionId);
+  assert.equal(linkedGallery.value.total, 27);
+  assert.equal(linkedGallery.value.items.filter(asset => asset.versionId === redNode.content.asset.versionId).length, 1);
 
   await writeFile(path.join(run, 'observations.json'), JSON.stringify({
     platform: process.platform, galleryImageCount: 27, directImportImageOnly: true, spacePickerRemoved: true, galleryInputFromPointerLink: true,
