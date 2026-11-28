@@ -15,10 +15,15 @@ async function launch() {
   const app = await _electron.launch({ executablePath: electron, args: [root],
     env: { ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile') } });
   await isolateClipboard(app);
-  await app.evaluate(({ dialog, BrowserWindow }, run) => {
+  await app.evaluate(({ dialog }, run) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [run] });
-    BrowserWindow.getAllWindows()[0].setSize(1280, 900);
   }, run);
+  const window = await app.browserWindow(await app.firstWindow());
+  try {
+    await window.evaluate(browserWindow => browserWindow.setSize(1280, 900));
+  } finally {
+    await window.dispose();
+  }
   return app;
 }
 let app = await launch();
