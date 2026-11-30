@@ -100,7 +100,12 @@ try {
     await imageLoaded(item.locator('img'));
   }
   await button(galleryPane, 'Open image Illustrator.ai').click();
-  await imageLoaded(page.getByRole('dialog', { name: 'Illustrator.ai' }).locator('img.gallery-original'));
+  const illustrator = page.getByRole('dialog', { name: 'Illustrator.ai' }).getByLabel('Page 1');
+  await expect(illustrator).toBeVisible();
+  await expect.poll(() => illustrator.evaluate(canvas => {
+    const [red, green, blue, alpha] = canvas.getContext('2d').getImageData(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2), 1, 1).data;
+    return blue > green && green > red && alpha === 255;
+  })).toBe(true);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog', { name: 'Illustrator.ai' })).toHaveCount(0);
   await back();

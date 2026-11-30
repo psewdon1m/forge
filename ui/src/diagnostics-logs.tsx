@@ -199,15 +199,21 @@ export function DiagnosticsLogs({ health, busy, notify }: { health: LogsHealth; 
     let current = true;
     let pending = false;
     let followup = false;
+    let loaded = false;
     let timer: number | undefined;
-    async function read() {
+    const keepCurrentView = () => !before &&
+      (inspecting.current || (section.current?.closest('main')?.scrollTop ?? 0) > 80);
+    async function read(inBackground = false) {
       if (!api || document.hidden || !current) return;
+      if (inBackground && keepCurrentView()) { setNotice(true); return; }
       if (pending) { followup = true; return; }
       pending = true;
       try {
         const answer = await api.logsPage({ before, level: level === 'all' ? undefined : level, query: query.trim(), limit: pageSize });
         if (!current || document.hidden) return;
         if (!answer.ok) { setError(answer.error.message); return; }
+        if (inBackground && keepCurrentView()) { setNotice(true); return; }
+        loaded = true;
         setError('');
         setPage(answer.value);
         setNotice(false);
@@ -224,16 +230,16 @@ export function DiagnosticsLogs({ health, busy, notify }: { health: LogsHealth; 
 
     function changed() {
       if (!current || before || document.hidden) return;
-      if (inspecting.current || (section.current?.closest('main')?.scrollTop ?? 0) > 80) { setNotice(true); return; }
+      if (keepCurrentView()) { setNotice(true); return; }
       // Coalesce bursts while keeping the newest page current.
       if (timer !== undefined) return;
-      timer = window.setTimeout(() => { timer = undefined; void read(); }, 350);
+      timer = window.setTimeout(() => { timer = undefined; void read(true); }, 350);
     }
     setLoading(true);
     setNotice(false);
     timer = window.setTimeout(() => { timer = undefined; void read(); }, query ? 200 : 0);
     const unsubscribe = api.onLogsChanged(changed);
-    const visible = () => { if (!document.hidden) void read(); };
+    const visible = () => { if (!document.hidden) void read(loaded); };
     document.addEventListener('visibilitychange', visible);
     return () => {
       current = false;

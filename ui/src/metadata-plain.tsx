@@ -401,11 +401,11 @@ export function useLiveMetadata(projectId: string, inputs: MetadataInput[], revi
 
 type LoadedRows = { resultId: string; files: MetadataFile[]; nextOffset: number | null; error?: string };
 
-function MetadataFiles({ projectId, targetId, result, canReveal, status }: AnalysisTarget & {
+function MetadataFiles({ projectId, targetId, result, canReveal, status, group, setGroup }: AnalysisTarget & {
   result: MetadataSummary; canReveal: boolean; status?: string;
+  group: string; setGroup: (name: string) => void;
 }) {
   const [selection, setSelection] = useState<{ assetId: string; index: number }>();
-  const [group, setGroup] = useState('General');
   const [rows, setRows] = useState<LoadedRows>();
   const [offset, setOffset] = useState(0);
   const sidebar = useRef<HTMLElement>(null);
@@ -487,9 +487,10 @@ function MetadataFiles({ projectId, targetId, result, canReveal, status }: Analy
 }
 
 export function MetadataPlain({ projectId, targetId, result }: AnalysisTarget & { result?: LiveResult }) {
+  const [group, setGroup] = useState('General');
   return <section className="metadata-panel" aria-label="Metadata analysis" aria-busy={result?.pending || undefined}>
     {result?.summary ? <MetadataFiles projectId={projectId} targetId={targetId} result={result.summary}
-      canReveal={!result.pending && !result.error} status={result.pending ? 'Updating metadata…' : result.error} />
+      group={group} setGroup={setGroup} canReveal={!result.pending && !result.error} status={result.pending ? 'Updating metadata…' : result.error} />
       : <p className="metadata-message" role={result?.error ? 'alert' : 'status'}>
         {result?.error ?? result?.empty ?? (result?.pending ? 'Reading metadata…' : 'Connect a file, Gallery or Directory in Space.')}
       </p>}

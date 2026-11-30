@@ -52,11 +52,11 @@ async function launch() {
     ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: profile,
     FORGE_FIXTURE_ORIGIN: origin, FORGE_FIXTURE_CERTIFICATE_FINGERPRINT: new X509Certificate(cert).fingerprint256,
   } });
+  const page = await app.firstWindow();
   await app.evaluate(({ BrowserWindow, dialog }, folder) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
     BrowserWindow.getAllWindows().find(window => !window.getParentWindow()).showInactive();
   }, run);
-  const page = await app.firstWindow();
   page.setDefaultTimeout(10_000);
   return page;
 }

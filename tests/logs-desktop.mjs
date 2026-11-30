@@ -29,12 +29,11 @@ async function launch() {
     executablePath, args: [root],
     env: { ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: profile },
   });
+  await app.firstWindow();
   await app.evaluate(({ dialog, BrowserWindow }, paths) => {
-    if (paths.capture) {
-      const window = BrowserWindow.getAllWindows()[0];
-      window.setContentSize(1400, 860);
-      window.show();
-    }
+    const window = BrowserWindow.getAllWindows()[0];
+    if (paths.capture) window.setContentSize(1400, 860);
+    window.showInactive();
     globalThis.cancelDiagnosticDownload = true;
     globalThis.confirmDiagnosticsClear = false;
     dialog.showMessageBox = async () => ({ response: globalThis.confirmDiagnosticsClear ? 1 : 0 });
@@ -175,6 +174,7 @@ try {
   await page.getByRole('button', { name: 'Older', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Newer', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Latest events' }).click();
+  await expect(page.getByRole('table', { name: 'Log events' })).toHaveAttribute('aria-busy', 'false');
   await expect(page.getByRole('row')).toHaveCount(51);
   const stream = page.locator('main.logs-page');
   await expect(stream).toHaveCSS('scrollbar-width', 'none');
@@ -233,7 +233,7 @@ try {
 console.log(JSON.stringify({
   outcome: 'PASS', run, archiveSha256, zipMembers: members, retainedErrorCorrelated: true,
   firstExportExcludedItsOwnOutcome: true, forbiddenInputExcluded: true, reopenedAudit: true,
-  pagingWithoutDuplicate: true, firstPageSize: 200, existingArchivePreserved: true, liveScrollAnchorPreserved: true,
+  pagingWithoutDuplicate: true, firstPageSize: 50, existingArchivePreserved: true, liveScrollAnchorPreserved: true,
   auditWriteFailureVisible: true, projectWriteSurvived: true, workflowStepCorrelated: true,
   retentionApplied: true, cleanupConfirmed: true, scrollbarHidden: true,
 }, null, 2));

@@ -189,6 +189,7 @@ try {
   await page.getByRole('button', { name: 'Rename project' }).click();
   await expect(recent.getByRole('button', { name: renameTitle })).toBeVisible();
   await chromeCommand(page, 'File', 'Logs');
+  await page.locator('.logs-project-history > summary').click();
   const history = page.getByRole('region', { name: 'Project history' });
   await expect(history.getByText('Renamed project', { exact: false })).toBeVisible();
   await history.getByRole('button', { name: 'Restore revision ' + latest.value.revision, exact: true }).click();

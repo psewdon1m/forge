@@ -119,6 +119,12 @@ jobs:
           New-Item -ItemType Directory -Path '.local/bin' -Force | Out-Null
           Copy-Item -LiteralPath '.local/forge-verify-runtime/forge-core.exe' -Destination '.local/bin/forge-core.exe'
           Copy-Item -LiteralPath '.local/forge-verify-runtime/dist' -Destination '.' -Recurse
+      - name: Stage verified media tools
+        if: ${{ matrix.suite == 'windows-workspace' || matrix.suite == 'windows-media' }}
+        run: |
+          $tools = node --input-type=module -e "import { stageDevelopmentPlayback, developmentMetadataEnvironment } from './scripts/stage-metadata-tools.mjs'; await stageDevelopmentPlayback(); for (const [key, value] of Object.entries(await developmentMetadataEnvironment())) console.log(key + '=' + value);"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tools | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
       - name: Verify project restart
         timeout-minutes: 8
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-desktop' }}

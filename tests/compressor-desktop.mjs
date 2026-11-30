@@ -25,11 +25,11 @@ const app = await _electron.launch({ executablePath: electron, args: [root], env
   ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile'),
 } });
 try {
+  const page = await app.firstWindow();
   await app.evaluate(({ BrowserWindow, dialog }, location) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [location] });
     BrowserWindow.getAllWindows().find(window => !window.getParentWindow()).showInactive();
   }, run);
-  const page = await app.firstWindow();
   page.setDefaultTimeout(10_000);
   const button = name => page.getByRole('button', { name, exact: true });
   const api = (method, input) => page.evaluate(([method, input]) => window.forge.project[method](input), [method, input]);
@@ -116,8 +116,10 @@ try {
     const pulse = button('Send signal');
     await expect(pulse).toBeEnabled();
     await pulse.click();
-    await expect.poll(() => page.evaluate(() => !!window.saverResult), { timeout: 30_000 }).toBe(true);
-    const saverResult = await page.evaluate(() => window.saverResult);
+    await expect.poll(() => page.evaluate(() => Boolean(window.saverResult ||
+      window.compressorEvents.some(event => event.state === 'error'))), { timeout: 30_000 }).toBe(true);
+    const saverResult = await page.evaluate(() => window.saverResult ||
+      window.compressorEvents.find(event => event.state === 'error'));
     assert.equal(saverResult.state, 'done', saverResult.detail);
     assert((await stat(file)).isFile());
     await expect(card.getByLabel('Compression progress')).toHaveAttribute('value', '100');

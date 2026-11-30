@@ -1,5 +1,6 @@
-import { chromeCommand, operationNotice, expectNoticeDetail, openSpaceNode } from './chrome-command.mjs';
+import { chromeCommand, expectNoticeDetail, openSpaceNode } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -170,7 +171,7 @@ try {
   const metadata = created.space.nodes.find(node => node.content.typeId === 'forge.metadata');
   const target = { projectId: created.space.projectId, targetId: metadata.id };
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
-  await connect(file.id + ':files', metadata.id + ':files', 'camera.jpg · files → Metadata · files');
+  await connect(file.id + ':file', metadata.id + ':files', 'camera.jpg · files → Metadata · files');
   await expect(heroName(metadata.id)).toHaveText('camera.jpg', { timeout: 15_000 });
   await card(metadata.id).press('Enter');
   await expect(controls().getByRole('button', { name: /Calculate|Check source/ })).toHaveCount(0);
@@ -198,14 +199,15 @@ try {
   await expect(card(metadata.id).locator('.metadata-hero-name')).toHaveText('camera.jpg');
   await expect(card(metadata.id).locator('.metadata-hero-media img')).toBeVisible();
 
-  await openSpaceNode(page, card(file.id));
   await choose([replacement]);
-  await page.getByRole('button', { name: 'Replace file', exact: true }).click();
-  await expect(operationNotice(page, 'Replace file', 'success')).toBeVisible();
-  const updated = await view();
-  const newVersion = updated.space.nodes.find(node => node.id === file.id).content.asset.versionId;
+  const replaced = await page.evaluate(input => window.forge.project.replaceAsset(input), {
+    projectId: target.projectId, nodeId: file.id, versionId: file.content.asset.versionId,
+    baseRevision: (await view()).revision, operationId: randomUUID(),
+  });
+  assert.equal(replaced.ok, true, JSON.stringify(replaced.error));
+  const newVersion = (await view()).space.nodes.find(node => node.id === file.id).content.asset.versionId;
   assert.notEqual(newVersion, file.content.asset.versionId);
-  await back();
+  await chromeCommand(page, 'File', 'Revert to Saved Project…');
   await expect(heroName(metadata.id)).toHaveText('replacement.jpg', { timeout: 15_000 });
   await expect(card(metadata.id).getByText('33 × 21 px', { exact: true })).toBeVisible();
   const revoke = await page.evaluate(input => window.forge.project.metadataLocation(input), {
@@ -366,7 +368,7 @@ try {
     .getByRole('button', { name: 'Remove link', exact: true }).click();
   await expect(heroName(metadata.id)).toHaveCount(0);
   await linksPanel.getByRole('button', { name: 'Close links' }).click();
-  await connect(alternateNode.id + ':files', metadata.id + ':files', 'Alternate.txt · files → Metadata · files');
+  await connect(alternateNode.id + ':file', metadata.id + ':files', 'Alternate.txt · files → Metadata · files');
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
   await expect(heroName(metadata.id)).toHaveText('Alternate.txt', { timeout: 15_000 });
   await expect(card(metadata.id).locator('.metadata-hero-media img')).toHaveCount(0);
