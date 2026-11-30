@@ -1234,6 +1234,10 @@ function Workspace() {
 
   function requestClose(intent: CloseIntent) {
     if (projectDialog || closeIntent || savingToClose || preparingProject.current) return;
+    if (intent.kind === 'window' && activeImport.current) {
+      void performWindowAction('close');
+      return;
+    }
     if (intent.kind !== 'window' && (workingProject.current || activeImport.current)) {
       notify('Close', 'warning', 'Finish or cancel the current operation before closing.');
       return;
