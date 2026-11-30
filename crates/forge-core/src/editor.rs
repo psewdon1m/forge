@@ -37,6 +37,12 @@ use image::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+#[derive(Clone, Copy)]
+pub enum PreviewTarget {
+    View(Uuid),
+    Scope(Uuid),
+}
+
 use crate::{
     AssetFormat, AssetRef, Content, Error, Result, assets::image_reader, data_links::is_image,
     scheme,

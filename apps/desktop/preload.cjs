@@ -17,7 +17,8 @@ function onFileDrop(listener) {
       row: Number(zone.getAttribute('data-forge-dataset-row')),
       column: Number(zone.getAttribute('data-forge-dataset-column')),
     } : undefined;
-    const target = cell ? { datasetCell: cell } : { galleryId: targetId };
+    const target = zone.hasAttribute('data-forge-scheme-drop') ? { schemeId: targetId }
+      : cell ? { datasetCell: cell } : { galleryId: targetId };
     const { clientX, clientY } = event;
     const files = event.dataTransfer.files;
     try {
@@ -85,7 +86,7 @@ contextBridge.exposeInMainWorld('forge', {
     merge: input => ipcRenderer.invoke('forge:project:merge', input),
     close: () => ipcRenderer.invoke('forge:project:close'),
     resources: input => ipcRenderer.invoke('forge:project:resources', input),
-    view: () => ipcRenderer.invoke('forge:project:view'),
+    view: options => ipcRenderer.invoke('forge:project:view', options),
     archive: input => ipcRenderer.invoke('forge:project:archive', input),
     restoreArchive: () => ipcRenderer.invoke('forge:project:archive-restore'),
     exportBackup: input => ipcRenderer.invoke('forge:project:backup-export', input),
@@ -98,7 +99,13 @@ contextBridge.exposeInMainWorld('forge', {
     exportSettingsBackup: () => ipcRenderer.invoke('forge:project:settings-backup-export'),
     inspectSettingsBackup: () => ipcRenderer.invoke('forge:project:settings-backup-inspect'),
     restoreSettingsBackup: token => ipcRenderer.invoke('forge:project:settings-backup-restore', token),
-    logsPage: before => ipcRenderer.invoke('forge:project:logs-page', before),
+    logsPage: request => ipcRenderer.invoke('forge:project:logs-page', request),
+    cleanLogs: request => ipcRenderer.invoke('forge:project:logs-clean', request),
+    onLogsChanged: listener => {
+      const handler = () => listener();
+      ipcRenderer.on('forge:diagnostics:changed', handler);
+      return () => ipcRenderer.removeListener('forge:diagnostics:changed', handler);
+    },
     exportLogs: () => ipcRenderer.invoke('forge:project:logs-export'),
     onLogsHealth: listener => {
       const handler = (_event, health) => listener(health);
@@ -125,6 +132,10 @@ contextBridge.exposeInMainWorld('forge', {
     galleryOpenImage: input => ipcRenderer.invoke('forge:project:gallery-open-image', input),
     videoOpen: input => ipcRenderer.invoke('forge:project:video-open', input),
     videoRelease: src => ipcRenderer.invoke('forge:project:video-release', src),
+    audioScope: input => ipcRenderer.invoke('forge:project:audio-scope', input),
+    mediaWaveform: src => ipcRenderer.invoke('forge:project:media-waveform', src),
+    modelOpen: input => ipcRenderer.invoke('forge:project:model-open', input),
+    modelRelease: id => ipcRenderer.invoke('forge:project:model-release', id),
     linkedAssets: input => ipcRenderer.invoke('forge:project:linked-assets', input),
     converterFormats: input => ipcRenderer.invoke('forge:project:converter-formats', input),
     documentaryFiles: input => ipcRenderer.invoke('forge:project:documentary-files', input),
@@ -156,6 +167,7 @@ contextBridge.exposeInMainWorld('forge', {
     schemeGraph: input => ipcRenderer.invoke('forge:project:scheme-graph', input),
     schemeExport: input => ipcRenderer.invoke('forge:project:scheme-export', input),
     sitePreview: input => ipcRenderer.invoke('forge:project:site-preview', input),
+    sourcePreview: input => ipcRenderer.invoke('forge:project:source-preview', input),
     siteAttach: input => ipcRenderer.invoke('forge:project:site-attach', input),
     siteDetach: lease => ipcRenderer.invoke('forge:project:site-detach', lease),
     siteBounds: input => ipcRenderer.invoke('forge:project:site-bounds', input),
@@ -221,6 +233,10 @@ contextBridge.exposeInMainWorld('forge', {
     pipelineScopePixels: input => ipcRenderer.invoke('forge:project:pipeline-scope-pixels', input),
     scopePixels: input => ipcRenderer.invoke('forge:project:scope-pixels', input),
     previewAsset: input => ipcRenderer.invoke('forge:project:preview-asset', input),
+    viewerAsset: input => ipcRenderer.invoke('forge:project:viewer-asset', input),
+    officePages: input => ipcRenderer.invoke('forge:project:office-pages', input),
+    viewerExcerpt: input => ipcRenderer.invoke('forge:project:viewer-excerpt', input),
+    poolContents: input => ipcRenderer.invoke('forge:project:pool-contents', input),
     openAsset: input => ipcRenderer.invoke('forge:project:open-asset', input),
     editorOpenImage: input => ipcRenderer.invoke('forge:project:editor-open-image', input),
     runPipelineBatch: input => ipcRenderer.invoke('forge:project:pipeline-batch', input),

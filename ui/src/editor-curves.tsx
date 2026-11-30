@@ -274,7 +274,9 @@ export function CurvesInspector({ value, projectId, targetId, curvesId, locked, 
       </div>)}
     </div>
     <svg className="curves-graph" viewBox="0 0 100 100" preserveAspectRatio="none" tabIndex={locked ? -1 : 0}
-      aria-label={labels[channel] + ' curve graph'} data-editable={editable} onPointerDown={begin} onPointerMove={move}
+      aria-label={labels[channel] + ' curve graph'} data-editable={editable}
+      data-help={editable ? 'Click to add a point. Drag a point to remap the input level to a different output level.' : 'Shows the current mapping from input levels to output levels.'}
+      onPointerDown={begin} onPointerMove={move}
       onPointerUp={event => finish(event, true)} onPointerCancel={event => finish(event, false)}
       onLostPointerCapture={event => finish(event, false)}
       onKeyDown={event => {

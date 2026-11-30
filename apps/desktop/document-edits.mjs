@@ -62,10 +62,10 @@ export class DocumentEdits {
     return this.#sessions.get(cardKey(selection));
   }
 
-  async create(selection, format, exportAsset) {
+  async create(selection, format, exportAsset, workingDirectory = this.#root) {
     const data = { projectId: selection.projectId, nodeId: selection.nodeId, versionId: selection.versionId, format };
     if (!isSession(data)) throw new Error('Invalid document edit selection');
-    const directory = await mkdtemp(path.join(this.#root, prefix));
+    const directory = await mkdtemp(path.join(workingDirectory, prefix));
     const edit = { ...data, directory };
     try {
       const result = await exportAsset(this.#filePath(edit));
@@ -79,6 +79,12 @@ export class DocumentEdits {
     } catch (error) {
       await this.discard(edit).catch(() => {});
       throw error;
+    }
+  }
+
+  forgetProject(id) {
+    for (const [key, edit] of this.#sessions) {
+      if (edit.projectId === id) this.#sessions.delete(key);
     }
   }
 

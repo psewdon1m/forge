@@ -1,4 +1,4 @@
-import { chromeCommand, operationNotice } from './chrome-command.mjs';
+import { chromeCommand, openSettings, operationNotice } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync } from 'node:crypto';
@@ -10,6 +10,8 @@ import { promisify } from 'node:util';
 import { _electron, expect } from '@playwright/test';
 import { startUpdateChannel } from './update-channel-fixture.mjs';
 import { resolvedExternalCrates } from '../scripts/cargo-notices.mjs';
+import { xrayRelease } from '../apps/desktop/xray-release.mjs';
+import { bundledExifTool } from '../apps/desktop/bundled-metadata.mjs';
 import {
   bootstrapName, canonical, ed25519PublicHex, fileDigest, manifestDomain, manifestFor, packageName, rotationDomain, signRecord,
 } from '../scripts/release-format.mjs';
@@ -244,6 +246,25 @@ const referenceSlot = slot;
 let installedManifest = manifest;
 assert.equal(await fileDigest(path.join(slot, '.forge-install-manifest.json')), await fileDigest(signedPath));
 assert.equal(await fileDigest(path.join(slot, '.forge-install-transition.json')), await fileDigest(rotationFiles[0]));
+const system = path.join(fresh.SystemRoot, 'System32');
+const cleanToolEnv = { SystemRoot: fresh.SystemRoot, WINDIR: fresh.SystemRoot, PATH: system,
+  TEMP: run, TMP: run, LOCALAPPDATA: localUser };
+const packagedTools = path.join(slot, 'resources', 'bin', 'metadata-tools');
+const sbom = JSON.parse(await readFile(path.join(delivery, 'forge-sbom.cdx.json'), 'utf8'));
+const installedMetadataTools = {};
+const installedExifTool = await bundledExifTool(path.join(slot, 'resources'), path.join(run, 'Tools qualification'));
+for (const [name, args] of [['ffmpeg', ['-version']], ['ffprobe', ['-version']], ['exiftool', ['-ver']]]) {
+  const component = sbom.components.find(item => item.type === 'application' && item.name === name);
+  const file = name === 'exiftool' ? installedExifTool : path.join(packagedTools, name + '.exe');
+  assert.ok(component, name + ' is missing from the SBOM');
+  assert.equal(await fileDigest(file), component.hashes.find(hash => hash.alg === 'SHA-256').content);
+  const version = checked(file, args, { env: cleanToolEnv, timeout: 15_000 }).split(/\r?\n/)[0];
+  assert.ok(version.includes(component.version), version);
+  installedMetadataTools[name] = component.version;
+}
+const packagedXray = path.join(slot, 'resources', 'bin', 'xray', 'xray.exe');
+assert.equal(await fileDigest(packagedXray), xrayRelease.executableSha256);
+assert.ok(checked(packagedXray, ['version'], { env: cleanToolEnv, timeout: 15_000 }).includes(xrayRelease.version));
 const bundledFontLicenses = [
   ['@fontsource-variable/space-grotesk/LICENSE', 'notices/npm/scope-fontsource-variable/space-grotesk/LICENSE'],
   ['@fontsource/ibm-plex-mono/LICENSE', 'notices/npm/scope-fontsource/ibm-plex-mono/LICENSE'],
@@ -578,7 +599,7 @@ async function exerciseManualRollback({ current, env, originalSettings, backup, 
       dialog.showSaveDialog = async () => ({ canceled: false, filePath });
     }, archivePath);
     await chromeCommand(window, 'File', 'Logs');
-    await window.getByRole('button', { name: 'Download archived logs' }).click();
+    await window.getByRole('button', { name: /^(Export ZIP|Download archived logs)$/ }).click();
     await expect(operationNotice(window, 'Export logs', 'success')).toBeVisible();
     const read = name => checked('tar.exe', ['-xOf', archivePath, name]);
     const diagnostics = JSON.parse(read('manifest.json'));
@@ -619,7 +640,7 @@ async function exerciseManualRollback({ current, env, originalSettings, backup, 
   assert.equal(changed.ok, true);
   assert.notDeepEqual(changed.value.preferences, originalSettings.preferences);
 
-  await chromeCommand(window, 'File', 'Settings');
+  await openSettings(window, 'Updates');
   let panel = window.getByRole('region', { name: 'Updates', exact: true });
   const rollbackButton = () => panel.getByRole('button', { name: `Roll back to ${active.version}`, exact: true });
   const confirmation = () => window.getByRole('dialog', { name: `Roll back to Forge ${active.version}?` });
@@ -639,6 +660,8 @@ async function exerciseManualRollback({ current, env, originalSettings, backup, 
   }, unrelated);
   await window.getByRole('button', { name: 'Export project', exact: true }).click();
   await expect(operationNotice(window, 'Export project', 'success')).toBeVisible();
+  const settingsNav = window.getByRole('navigation', { name: 'Settings sections' });
+  if (await settingsNav.count()) await settingsNav.getByRole('button', { name: 'Updates', exact: true }).click();
   const tampered = path.join(run, 'tampered-update-backup.zip');
   const bytes = await readFile(backup);
   bytes[0] ^= 1;
@@ -680,7 +703,7 @@ async function exerciseManualRollback({ current, env, originalSettings, backup, 
 
   window = await reopenFixture(current, env);
   assert.deepEqual(await settingsIn(window), changed.value);
-  await chromeCommand(window, 'File', 'Settings');
+  await openSettings(window, 'Updates');
   panel = window.getByRole('region', { name: 'Updates', exact: true });
   await expect(panel.getByText('The previous version could not start. The update remains installed.')).toBeVisible();
   let rollbackWait;
@@ -688,7 +711,7 @@ async function exerciseManualRollback({ current, env, originalSettings, backup, 
     const interrupt = async checkpoint => {
       await app.close();
       window = await reopenFixture(current, { ...env, FORGE_TEST_MANUAL_ROLLBACK_EXIT: checkpoint });
-      await chromeCommand(window, 'File', 'Settings');
+      await openSettings(window, 'Updates');
       panel = window.getByRole('region', { name: 'Updates', exact: true });
       const exited = once(originalProcess, 'exit', { signal: AbortSignal.timeout(80_000) });
       await runPicker(backup);
@@ -724,9 +747,9 @@ async function exerciseManualRollback({ current, env, originalSettings, backup, 
   assert.equal(await fileDigest(database), projectSha);
   window = await reopenFixture(active, env);
   const restored = await settingsIn(window);
-  assert.deepEqual(restored.preferences, originalSettings.preferences);
+  assert.deepEqual({ ...originalSettings.preferences, ...restored.preferences }, originalSettings.preferences);
   assert.equal(restored.revision, changed.value.revision + 1);
-  await chromeCommand(window, 'File', 'Settings');
+  await openSettings(window, 'Updates');
   panel = window.getByRole('region', { name: 'Updates', exact: true });
   await expect(panel.getByText('Rollback complete', { exact: true })).toBeVisible();
   await writeFile(path.join(run, 'updates-rollback-panel.txt'), await panel.ariaSnapshot({ timeout: 5_000 }) + '\n');
@@ -802,7 +825,7 @@ try {
   const discovery = {};
   if (!candidate) {
     if (channel) assert.equal(channel.requests.length, 0);
-    await chromeCommand(window, 'File', 'Settings');
+    await openSettings(window, 'Updates');
     const updates = window.getByRole('region', { name: 'Updates', exact: true });
     const button = updates.getByRole('button', { name: 'Check for updates' });
     await expect(updates.getByText('Ready to check', { exact: true })).toBeVisible();
@@ -1080,7 +1103,7 @@ try {
           dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selected] });
         }, backup);
         await chromeCommand(window, 'View', 'Space');
-        await chromeCommand(window, 'File', 'Settings');
+        await openSettings(window, 'Updates');
         await updates.getByRole('button', { name: 'Continue installation', exact: true }).click();
         discovery.localUpdate = { unchangedOnInvalidInputs: true, downloadedFromNetwork: false, stagedThenContinuedFromSettings: true };
       } else {
@@ -1210,7 +1233,7 @@ try {
         return { response: confirmations++ === 0 ? 0 : 1 };
       };
     });
-    await chromeCommand(window, 'File', 'Settings');
+    await openSettings(window, 'Updates');
     const remove = window.getByRole('button', { name: 'Uninstall Forge', exact: true });
     await remove.click();
     await expect(remove).toBeEnabled();
@@ -1235,6 +1258,7 @@ try {
     verifiedBeforeInstall: true, wrongSignaturePlatformChannelURLTagSizeAndCompatibilityRejected: true,
     packageDigestAndEmbeddedCommitRejected: true, existingInstallPreserved: true, rotationHandOffVerified: true,
     installedFontLicenses: bundledFontLicenses.map(([, packaged]) => packaged),
+    installedMetadataTools, installedXrayVersion: xrayRelease.version,
     installedCargoNotices: { crates: rustNoticeIndex.length, files: rustNoticeIndex.reduce((total, crate) => total + crate.files.length, 0) },
     launchedExactSlotAndCreatedLocalProject: true, runtime: check.electron, offNetwork: true,
     ...(customInstall ? { customInstallerDestination: true } : {}),

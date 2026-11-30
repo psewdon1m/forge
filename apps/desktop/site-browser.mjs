@@ -2,6 +2,7 @@ import { app, BrowserWindow, WebContentsView, session } from 'electron';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { allowedSiteUrl, clearSiteSession, denySitePermissions, guardSiteNetwork, publicSiteUrl, siteReference, siteViewOptions } from './site-policy.mjs';
 import { SiteDownloads } from './site-downloads.mjs';
@@ -190,10 +191,10 @@ export class SiteBrowser {
     this.#emit();
   }
 
-  async preview() {
+  async preview(loaded = false) {
     const contents = this.#view?.webContents;
     if (!contents || this.#controls || this.#clearing || !this.#state.address || this.#window.isMinimized() ||
-        !this.#window.isVisible()) return null;
+        !this.#window.isVisible() || (loaded && (this.#state.level !== 'ready' || contents.isLoadingMainFrame()))) return null;
     this.#frame ??= contents.capturePage(undefined, { stayHidden: true }).then(image => {
       if (this.#closed || this.#view?.webContents !== contents || this.#controls || image.isEmpty()) return null;
       const { width } = image.getSize();
@@ -201,6 +202,37 @@ export class SiteBrowser {
       return 'data:image/jpeg;base64,' + preview.toJPEG(74).toString('base64');
     }).catch(() => null).finally(() => { this.#frame = undefined; });
     return this.#frame;
+  }
+
+  async snapshot(address) {
+    await this.#ready;
+    if (this.#closed || !allowedSiteUrl(address)) return null;
+    const contents = this.#view?.webContents ?? this.#makeView();
+    let committed = false;
+    const recordNavigation = (_event, url, status) => {
+      committed = status >= 200 && Boolean(allowedSiteUrl(url));
+    };
+    const { promise: documentReady, resolve: onReady } = Promise.withResolvers();
+    contents.on('did-navigate', recordNavigation);
+    contents.once('dom-ready', onReady);
+    try {
+      const loading = this.#load(address);
+      // Give subresources a chance to finish without waiting for every request.
+      await Promise.race([loading, documentReady.then(() => delay(750))]);
+      if (!committed) return null;
+      for (let attempt = 0; attempt < 4 && !this.#closed; attempt++) {
+        const image = await this.preview();
+        if (image && !contents.isDestroyed()) {
+          const title = siteReference(contents.getURL(), contents.getTitle())?.title ?? '';
+          return { image, title };
+        }
+        await delay(150);
+      }
+      return null;
+    } finally {
+      contents.off('did-navigate', recordNavigation);
+      contents.off('dom-ready', onReady);
+    }
   }
 
   async setProxy(link) {
@@ -387,7 +419,7 @@ export class SiteBrowser {
   async navigate(address) {
     await this.#ready;
     if (this.#closed || this.#clearing || this.#proxy === 'error' || this.#proxy === 'connecting') return;
-    this.#load(address);
+    void this.#load(address);
   }
 
   #load(address) {
@@ -399,7 +431,7 @@ export class SiteBrowser {
     const contents = this.#view?.webContents ?? this.#makeView();
     this.#state.address = url;
     this.#report('loading', 'Loading page…');
-    void contents.loadURL(url).catch(error => {
+    return contents.loadURL(url).catch(error => {
       if (!this.#closed && this.#view?.webContents === contents && this.#state.level === 'loading' && error.code !== 'ERR_ABORTED') {
         this.#report('error', navigationFailure(Number(error.errno), String(error.code ?? '')));
       }

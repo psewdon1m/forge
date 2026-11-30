@@ -195,19 +195,21 @@ try {
   const asset = page.locator('.react-flow__node').filter({ hasText: 'Project notes.txt' });
   await expect(asset).toBeVisible();
   await asset.dblclick();
-  await page.getByRole('button', { name: 'Edit text', exact: true }).click();
-  await page.getByLabel('File text').fill('Saved before closing all projects.');
+  let viewer = page.getByRole('dialog', { name: 'Project notes.txt' });
+  await expect(viewer.getByText('Original text file.')).toBeVisible();
+  await expect(viewer.getByRole('textbox')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
   await chromeCommand(page, 'File', 'Close All Projects');
-  await expect(dirtyDialog()).toBeVisible();
-  await dirtyDialog().getByRole('button', { name: 'Save and close', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'No project', exact: true })).toBeVisible();
   await recent();
   await asset.dblclick();
-  await expect(page.getByLabel('Text preview')).toContainText('Saved before closing all projects.');
+  viewer = page.getByRole('dialog', { name: 'Project notes.txt' });
+  await expect(viewer.getByText('Original text file.')).toBeVisible();
   await writeFile(path.join(run, 'observations.json'), JSON.stringify({
     outcome: 'PASS', spaceKeyStable: true, spacesInNote: true, inlineNote: true, viewIcons: true,
     closeProject: true, cancelPreservedDraft: true, failedSaveKeptProjectOpen: true, nativeClose: true, quit: true,
-    savedTextBeforeClosingAllProjects: true, discardOnTabClose: true, discardOnWindowClose: true,
+    readOnlyViewingLeavesNoDraft: true, discardOnTabClose: true, discardOnWindowClose: true,
   }));
   console.log('Unsaved project guard PASS:', run);
 } finally {

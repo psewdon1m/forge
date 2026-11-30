@@ -239,7 +239,7 @@ try {
   await page.getByRole('button', { name: 'Import media', exact: true }).click();
   await imported(26);
   await back();
-  await connect(gallery.id + ':images', metadata2.id + ':files', 'Gallery · images → Metadata · files');
+  await connect(gallery.id + ':images', metadata2.id + ':files', 'Gallery · Visuals → Metadata · files');
   await expect(heroName(metadata2.id)).toHaveText('camera.jpg', { timeout: 30_000 });
   await expect(card(metadata2.id).getByText('26 files', { exact: true })).toBeVisible();
   await card(metadata2.id).press('Enter');

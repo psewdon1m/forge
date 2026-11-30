@@ -308,6 +308,10 @@ impl Project {
         Tools::detect().location(saved.name(), &bytes)
     }
 
+    pub fn viewer_excerpt(&self, node: Uuid, version: Uuid) -> Result<Option<MetadataPreview>> {
+        preview::render_source(self, self.viewer_selection(node, version)?)
+    }
+
     pub fn documentary_preview(
         &self,
         target: Uuid,

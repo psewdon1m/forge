@@ -129,6 +129,16 @@ fn clipboard_references(node: &Node) -> Result<Vec<Uuid>> {
         Content::Portal {
             type_id,
             schema_version: 1,
+            payload,
+            ..
+        } if type_id == crate::scheme::TYPE_ID => crate::scheme::Document::decode(payload)?
+            .elements
+            .into_iter()
+            .filter_map(|element| element.asset.map(|asset| asset.version_id))
+            .collect(),
+        Content::Portal {
+            type_id,
+            schema_version: 1,
             ..
         } if type_id == GALLERY => crate::data_links::gallery(node)?
             .items
@@ -181,9 +191,11 @@ fn clipboard_references(node: &Node) -> Result<Vec<Uuid>> {
             schema_version: 1,
             ..
         } if crate::workflow::produces_files(type_id) => {
-            crate::workflow::Document::from_content(&node.content)?
+            let document = crate::workflow::Document::from_content(&node.content)?;
+            document
                 .output
-                .iter()
+                .into_iter()
+                .chain(document.archive)
                 .map(|asset| asset.version_id)
                 .collect()
         }

@@ -56,7 +56,7 @@ try {
   const editor = page.getByLabel('Space canvas', { exact: true }).locator(`.react-flow__node[data-id="${editorId}"]`);
   await chromeCommand(page, 'View', 'Data Links…');
   const links = page.getByRole('region', { name: 'Data Links' });
-  await links.getByLabel('Source port').selectOption(asset.id + ':images');
+  await links.getByLabel('Source port').selectOption(asset.id + ':file');
   await links.getByLabel('Target port').selectOption(editorId + ':images');
   await button(links, 'Connect').click();
   await button(links, 'Close links').click();

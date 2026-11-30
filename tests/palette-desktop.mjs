@@ -114,7 +114,7 @@ try {
   await expect(select()).toHaveValue('2');
   await expect(controls().getByRole('button')).toHaveCount(0);
   await back();
-  await link(gallery.id + ':images', palette.id + ':images', 'Gallery · images → Palette · Media');
+  await link(gallery.id + ':images', palette.id + ':images', 'Gallery · Visuals → Palette · Media');
   await link(palette.id + ':palette', intelligent.id + ':context', 'Palette · palette → Intelligent · context');
   const graph = await view();
   const outgoing = graph.space.links.find(link => link.source.nodeId === palette.id);

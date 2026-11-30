@@ -1,0 +1,200 @@
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { ArrowRight, Gauge, Grid2X2, HardDrive, Keyboard, Play, RefreshCw, Rocket, Search, X } from 'lucide-react';
+import { BackupSettings } from './backup-settings';
+import { LogStorageSettings } from './diagnostics-logs';
+import { HotkeySettings, type useHotkeys } from './hotkeys';
+import type { Notify } from './notifications';
+import type { DesktopPreferences } from './project-api';
+import { UninstallSettings } from './uninstall-settings';
+import { UpdateSettings } from './update-settings';
+import type { useHardwareAcceleration, useSettings } from './use-settings';
+import './settings-workspace.css';
+
+const sections = [
+  { id: 'startup', title: 'Startup', icon: Rocket, description: 'Choose what Forge opens when it starts.',
+    fields: ['At startup', 'Home', 'Last project'] },
+  { id: 'workspace', title: 'Workspace', icon: Grid2X2, description: 'Set up the Space, Scheme and Pipeline canvases.',
+    fields: ['Snap to grid', 'Grid spacing', 'Show minimap'] },
+  { id: 'performance', title: 'Performance', icon: Gauge, description: 'Control graphics acceleration, preview quality and resource indicators.',
+    fields: ['Hardware acceleration', 'Pipeline preview quality', 'Show resource indicators', 'GPU', 'FPS'] },
+  { id: 'playback', title: 'Playback', icon: Play, description: 'Choose how Forge plays audio and video files.',
+    fields: ['Default volume', 'Loop audio and video'] },
+  { id: 'keyboard', title: 'Keyboard', icon: Keyboard, description: 'Customize keyboard shortcuts and restore their defaults.',
+    fields: ['Keyboard shortcuts', 'Reset shortcuts'] },
+  { id: 'storage', title: 'Storage & backups', icon: HardDrive, description: 'Export and restore archives or manage local diagnostic logs.',
+    fields: ['Export project', 'Inspect archive', 'Export settings', 'Inspect settings archive', 'Log storage', 'Retention'] },
+  { id: 'updates', title: 'Updates', icon: RefreshCw, description: 'Check your installed version, manage updates and uninstall Forge.',
+    fields: ['Installed version', 'Release channel', 'Check for updates', 'Roll back', 'Uninstall Forge'] },
+] as const;
+
+export type SettingsSection = typeof sections[number]['id'];
+type Props = {
+  section: SettingsSection; onSection: (section: SettingsSection) => void;
+  settings: ReturnType<typeof useSettings>; gpu: ReturnType<typeof useHardwareAcceleration>; hotkeys: ReturnType<typeof useHotkeys>;
+  busy: boolean; version?: string; channel: string;
+  project?: { projectId: string; baseRevision: number }; onOpenLogs: () => void; notify: Notify;
+};
+
+function SettingRow({ title, description, children }: { title: string; description: string; children: ReactNode }) {
+  return <label className="settings-row">
+    <span className="settings-row-text"><span>{title}</span><small>{description}</small></span>
+    {children}
+  </label>;
+}
+
+function Toggle({ title, description, checked, disabled, change }: {
+  title: string; description: string; checked: boolean; disabled?: boolean; change: (checked: boolean) => void;
+}) {
+  return <SettingRow title={title} description={description}>
+    <input type="checkbox" role="switch" aria-label={title} className="settings-switch" checked={checked} disabled={disabled}
+      onChange={event => change(event.currentTarget.checked)} />
+  </SettingRow>;
+}
+
+function Volume({ value, disabled, change }: { value: number; disabled: boolean; change: (value: number) => void }) {
+  const [dragValue, setDragValue] = useState<number>();
+  const preview = dragValue ?? value;
+  function finish(next: number) {
+    setDragValue(undefined);
+    if (next !== value) change(next);
+  }
+  return <SettingRow title="Default volume" description="Starting volume when you open an audio or video file.">
+    <span className="settings-volume">
+      <input type="range" min={0} max={100} aria-label="Default volume" aria-valuetext={preview + '%'}
+        value={preview} disabled={disabled} onChange={event => {
+          const next = event.currentTarget.valueAsNumber;
+          if (dragValue === undefined) change(next);
+          else setDragValue(next);
+        }}
+        onPointerDown={event => {
+          event.currentTarget.setPointerCapture(event.pointerId);
+          setDragValue(value);
+        }}
+        onPointerUp={event => finish(event.currentTarget.valueAsNumber)}
+        onPointerCancel={() => setDragValue(undefined)}
+        onBlur={() => { if (dragValue !== undefined) finish(dragValue); }} />
+      <output aria-hidden>{preview}%</output>
+    </span>
+  </SettingRow>;
+}
+
+export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, busy, version, channel, project, onOpenLogs, notify }: Props) {
+  const [query, setQuery] = useState('');
+  const content = useRef<HTMLElement>(null);
+  const focusBackup = useRef(false);
+  const entry = sections.find(item => item.id === section) ?? sections[0];
+  const Icon = entry.icon;
+  const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const matched = words.length && sections.map(item => {
+    const fields = item.id === 'keyboard' ? [...item.fields, ...hotkeys.rows.map(row => row.label)] : item.fields;
+    const where = (item.title + ' ' + item.description + ' ' + fields.join(' ')).toLowerCase();
+    return { item, fields: fields.filter(field => words.some(word => field.toLowerCase().includes(word))),
+      match: words.every(word => where.includes(word)) };
+  }).filter(result => result.match);
+
+  useLayoutEffect(() => {
+    if (!content.current) return;
+    content.current.scrollTop = 0;
+    if (section === 'storage' && focusBackup.current) {
+      focusBackup.current = false;
+      (document.getElementById('export-project-backup') ?? content.current)?.focus();
+    }
+  }, [section, Boolean(words.length)]);
+
+  function select(next: SettingsSection, focus = false) {
+    setQuery('');
+    onSection(next);
+    if (focus) content.current?.focus();
+  }
+
+  const { snapToGrid, desktop } = settings.preferences;
+  const disabled = busy || !settings.canToggle;
+  const change = (values: Partial<DesktopPreferences>) => { void settings.update({ desktop: values }); };
+
+  return <main className="settings-workspace">
+    <aside className="settings-sidebar">
+      <h1>Settings</h1>
+      <div className="settings-search">
+        <Search aria-hidden size={16} />
+        <input type="text" role="searchbox" aria-label="Search settings" placeholder="Search settings" value={query}
+          onChange={event => setQuery(event.currentTarget.value)} onKeyDown={event => {
+            if (event.key === 'Escape' && query) { event.stopPropagation(); setQuery(''); }
+            if (event.key === 'Enter' && matched && matched.length === 1) select(matched[0].item.id, true);
+          }} />
+        {query && <button type="button" onClick={() => setQuery('')} aria-label="Clear search"><X size={14} /></button>}
+      </div>
+      <nav aria-label="Settings sections">
+        {sections.map(item => <button type="button" key={item.id} aria-current={section === item.id && !words.length ? 'page' : undefined}
+          onClick={() => select(item.id)}><item.icon size={17} aria-hidden />{item.title}</button>)}
+      </nav>
+    </aside>
+    <article className="settings-content" ref={content} tabIndex={-1}>
+      {matched ? <>
+        <header className="settings-header"><Search size={22} aria-hidden /><div><h2>Search results</h2></div></header>
+        {matched.length ? <div className="settings-results">
+          {matched.map(({ item, fields }) => <button type="button" key={item.id} onClick={() => select(item.id, true)}>
+            <item.icon size={18} aria-hidden />
+            <span><strong>{item.title}</strong><small>{fields.length ? fields.join(' · ') : item.description}</small></span>
+            <ArrowRight size={16} aria-hidden />
+          </button>)}
+        </div> : <p role="status">No settings match “{query.trim()}”.</p>}
+      </> : <>
+        <header className="settings-header"><Icon size={22} aria-hidden /><div><h2>{entry.title}</h2><p>{entry.description}</p></div></header>
+        {settings.message && <div className="settings-feedback" role="alert">
+          <span>{settings.message}</span><button type="button" disabled={settings.busy} onClick={() => void settings.refresh()}>Reload settings</button>
+        </div>}
+        {!settings.loaded && !settings.message && <p role="status">Loading preferences…</p>}
+        {section === 'startup' && <div className="settings-rows">
+          <SettingRow title="At startup" description="Reopen the most recent available project or start at the project picker.">
+            <select aria-label="At startup" value={desktop.startup} disabled={disabled} onChange={event => change({
+              startup: event.currentTarget.value === 'lastProject' ? 'lastProject' : 'home',
+            })}><option value="home">Home</option><option value="lastProject">Last project</option></select>
+          </SettingRow>
+        </div>}
+        {section === 'workspace' && <div className="settings-rows">
+          <Toggle title="Snap to grid" description="Align objects and groups to the grid when moving or resizing them."
+            disabled={disabled} checked={snapToGrid} change={value => { void settings.update({ snapToGrid: value }); }} />
+          <SettingRow title="Grid spacing" description="Set the distance between snap points on each canvas.">
+            <select aria-label="Grid spacing" value={desktop.gridStep} disabled={disabled} onChange={event => change({
+              gridStep: Number(event.currentTarget.value),
+            })}>{[8, 16, 24, 32, 48, 64].map(step => <option value={step} key={step}>{step} px</option>)}</select>
+          </SettingRow>
+          <Toggle title="Show minimap" description="Show the overview in Space, Scheme and Pipeline."
+            disabled={disabled} checked={desktop.minimap} change={minimap => change({ minimap })} />
+        </div>}
+        {section === 'performance' && <div className="settings-rows">
+          <Toggle title="Hardware acceleration" description={gpu.value?.restartRequired
+            ? 'Restart Forge to apply the graphics change fully.' : 'Use the GPU for supported image and video operations.'}
+            disabled={busy || gpu.busy || !gpu.value} checked={gpu.enabled ?? false}
+            change={enabled => { void gpu.update(enabled); }} />
+          {gpu.error && <p className="settings-feedback" role="alert">{gpu.error}</p>}
+          <SettingRow title="Pipeline preview quality" description="Trade preview detail for faster updates while working on the canvas.">
+            <select aria-label="Pipeline preview quality" value={desktop.previewQuality} disabled={disabled} onChange={event => change({
+              previewQuality: event.currentTarget.value as DesktopPreferences['previewQuality'],
+            })}><option value="fast">Fast</option><option value="balanced">Balanced</option><option value="detail">Detail</option></select>
+          </SettingRow>
+          <Toggle title="Show resource indicators" description="Display CPU, RAM, disk and FPS in Space and Pipeline."
+            disabled={disabled} checked={desktop.resourceIndicators} change={resourceIndicators => change({ resourceIndicators })} />
+        </div>}
+        {section === 'playback' && <div className="settings-rows">
+          <Volume value={desktop.playbackVolume} disabled={disabled}
+            change={playbackVolume => change({ playbackVolume })} />
+          <Toggle title="Loop audio and video" description="Replay files from the beginning when they finish."
+            disabled={disabled} checked={desktop.loopMedia} change={loopMedia => change({ loopMedia })} />
+        </div>}
+        {section === 'keyboard' && <HotkeySettings hotkeys={hotkeys} />}
+        {section === 'storage' && <>
+          <BackupSettings project={project} disabled={busy || settings.busy} onSettingsRestored={settings.adopt} notify={notify} />
+          <LogStorageSettings busy={busy} onOpenLogs={onOpenLogs} />
+        </>}
+        {section === 'updates' && <>
+          <UpdateSettings version={version} channel={channel} busy={busy} hasProject={Boolean(project)} onProjectBackup={() => {
+            focusBackup.current = true;
+            select('storage');
+          }} />
+          <UninstallSettings busy={busy} notify={notify} />
+        </>}
+      </>}
+    </article>
+  </main>;
+}

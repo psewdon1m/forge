@@ -16,10 +16,10 @@ export type WorkflowConfig = Record<string, string | number>;
 export type LinkedExportPath = { folder: string; key: string };
 export type ConverterFormat = { source: string; targets: string[] };
 type Progress = {
-  phase: 'preparing' | 'converting' | 'finishing' | 'archiving' | 'saving';
+  phase: 'preparing' | 'converting' | 'compressing' | 'finishing' | 'archiving' | 'saving';
   startedAt: number; finishedAt?: number; fraction?: number; remainingMs?: number;
 };
-export type WorkflowStatus = { state: 'done' | 'error' | 'running'; pulse?: string; detail?: string; conversion?: Progress; revision?: Progress };
+export type WorkflowStatus = { state: 'done' | 'error' | 'running'; pulse?: string; detail?: string; conversion?: Progress; compression?: Progress; revision?: Progress };
 export type WorkflowEvent = {
   projectId: string; nodeId?: string; status?: WorkflowStatus; view?: ProjectView; signalSchedules?: Record<string, number>;
 };
@@ -109,10 +109,6 @@ export function WorkflowControls({ kind, settings, status, disabled, onSave, onR
       saveDraft();
     } : undefined}>
     <fieldset disabled={busy}>
-      {kind === 'compressor' && <><label>Compression <select value={draft.profile ?? 'balanced'}
-        onChange={event => setDraft({ ...draft, profile: event.currentTarget.value })}>
-        <option value="quality">Quality priority</option><option value="balanced">Balanced</option><option value="size">Size priority</option>
-      </select></label>{field('name', 'Archive name', 'Original name')}</>}
       {kind === 'documents' && field('folder', 'Export path', defaultDocumentaryFolder)}
       {kind === 'saver' && <>
         <div className="workflow-export-path">
@@ -164,11 +160,75 @@ export function WorkflowProgress({ state, progress, label }: { state: WorkflowSt
   </div>;
 }
 
+export function CompressorControls({ settings, status, disabled, onSave }: {
+  settings: WorkflowConfig; status?: WorkflowStatus; disabled: boolean;
+  onSave: (settings: WorkflowConfig) => Promise<boolean>;
+}) {
+  const savedName = String(settings.name ?? '');
+  const [name, setName] = useState(savedName);
+  useEffect(() => setName(savedName), [savedName]);
+  const mode = settings.compressionMode ?? (savedName ? 'archive' : 'files');
+  const busy = disabled || status?.state === 'running';
+  function save(changes: WorkflowConfig = {}) {
+    const trimmed = name.trim();
+    if (!busy && (trimmed !== savedName || Object.keys(changes).length)) {
+      void onSave({ ...settings, name: trimmed, ...changes });
+    }
+  }
+  const phase = status?.compression?.phase;
+  const runningLabel = phase === 'preparing' ? 'Preparing files…' : phase === 'archiving' ? 'Creating archive…'
+    : phase === 'saving' ? 'Publishing files…' : 'Compressing…';
+  return <form className="workflow-controls nodrag nopan nowheel nokey" data-kind="compressor"
+    onClick={event => event.stopPropagation()}
+    onSubmit={event => { event.preventDefault(); save(); }}
+    onBlur={event => {
+      if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) save();
+    }}>
+    <fieldset disabled={busy}>
+      <label>Mode
+        <select value={mode} onChange={event => save({ compressionMode: event.currentTarget.value })}>
+          <option value="files">Individual files</option>
+          <option value="archive">Archive</option>
+        </select>
+      </label>
+      {mode === 'archive' && <>
+        <label>Container
+          <select value={settings.archiveFormat ?? 'zip'} onChange={event => save({ archiveFormat: event.currentTarget.value })}>
+            <option value="rar">RAR</option>
+            <option value="zip">ZIP</option>
+            <option value="7z">7z</option>
+          </select>
+        </label>
+        <label>Archive name
+          <input value={name} placeholder="Original name" maxLength={240} onChange={event => setName(event.currentTarget.value)}
+            onKeyDown={event => {
+              if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              event.stopPropagation();
+              save();
+            }} />
+        </label>
+      </>}
+      <label>Compression
+        <select value={settings.profile ?? 'balanced'} onChange={event => save({ profile: event.currentTarget.value })}>
+          <option value="quality">Quality priority</option>
+          <option value="balanced">Balanced</option>
+          <option value="size">Size priority</option>
+        </select>
+      </label>
+    </fieldset>
+    {status?.compression && <WorkflowProgress state={status.state} progress={status.compression} label="Compression progress" />}
+    {status && <output className="workflow-status" data-state={status.state} title={status.detail}>
+      {status.state === 'running' ? runningLabel : status.detail || (status.state === 'done' ? 'Done' : 'Failed')}
+    </output>}
+  </form>;
+}
+
 export function RevisionStatus({ status }: { status: WorkflowStatus }) {
   const phase = status.revision?.phase;
   const detail = status.state === 'running'
-    ? phase === 'archiving' ? 'Creating ZIP…' : phase === 'saving' ? 'Saving revision…' : 'Preparing revision…'
-    : status.state === 'done' ? 'Revision saved' : status.detail || 'Revision failed';
+    ? phase === 'archiving' ? 'Creating ZIP…' : phase === 'saving' ? 'Publishing revision…' : 'Preparing revision…'
+    : status.state === 'done' ? 'Revision ready' : status.detail || 'Revision failed';
   return <div className="revision-status">
     <output className="workflow-status" data-state={status.state} title={status.detail}>{detail}</output>
     {status.revision && <WorkflowProgress state={status.state} progress={status.revision} label="Revision progress" />}

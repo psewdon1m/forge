@@ -7,7 +7,7 @@ type Source = {
   name: string;
 } & (
   { selection: AssetSelection } |
-  { projectId: string; targetId: string; viewId: string; draft?: SchemeDocument; initialDraft?: SchemeDocument; firstFor?: string }
+  { projectId: string; targetId: string; viewId: string; draft?: SchemeDocument; initialDraft?: SchemeDocument; previewEdge: number; draftEdge: number; firstFor?: string }
 );
 
 type ImageApi = NonNullable<Window['forge']>['project'];
@@ -125,11 +125,16 @@ class ViewRenderer {
       if ('selection' in source) lease = acquireEditorAsset(this.api, source.selection);
       else {
         const pending = this.api.editorOpenCanvasImage({
-          projectId: source.projectId, targetId: source.targetId, viewId: source.viewId, draft: source.draft,
+          projectId: source.projectId, targetId: source.targetId, viewId: source.viewId,
+          draft: source.draft ?? source.initialDraft, previewEdge: isDraft ? source.draftEdge : source.previewEdge,
         });
         lease = { pending, release: () => releaseReply(this.api, pending) };
       }
       const reply = await lease.pending;
+      if (!reply.ok && reply.error.code === 'PREVIEW_SUPERSEDED') {
+        delete this.lastRequested[quality];
+        return;
+      }
       if (!reply.ok) throw new Error(reply.error.message);
       if (this.ended || this.generation !== generation) return;
       const decoded = new Image();

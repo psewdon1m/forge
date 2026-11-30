@@ -1,6 +1,6 @@
 import type { AssetRef, AssetSelection } from './project-api';
 
-export type ScopeSource = AssetSelection & { asset: AssetRef };
+export type ScopeSource = AssetSelection & { asset: Pick<AssetRef, 'name' | 'format'>; viewer?: boolean };
 export type ScopeBufferSource = { key: string; family: string; name: string; read: () => Promise<ScopeFrame> };
 type ScopePixelsReply = ReturnType<NonNullable<Window['forge']>['project']['scopePixels']>;
 

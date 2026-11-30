@@ -44,7 +44,27 @@ impl Project {
             else {
                 continue;
             };
-            let Ok(directory) = directory::Directory::from_content(&source.content) else {
+            let candidates = if let Ok(directory) =
+                directory::Directory::from_content(&source.content)
+            {
+                directory::file_collection(&self.root, &directory)?.files
+            } else if matches!(&source.content, Content::Portal { type_id, .. } if type_id == data_links::POOL)
+            {
+                let mut resolved = space.clone();
+                resolved.links = after.to_vec();
+                let collection = LinkedCollection::pool(self, &resolved, source.id)?;
+                collection
+                    .files(&self.connection, 0..collection.len())?
+                    .into_iter()
+                    .filter_map(|file| {
+                        if let SourceFile::Directory(file) = file {
+                            Some(file)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            } else {
                 continue;
             };
             let existing: HashSet<_> = gallery(target)?
@@ -52,7 +72,7 @@ impl Project {
                 .into_iter()
                 .map(|item| item.asset_id)
                 .collect();
-            for file in directory::file_collection(&self.root, &directory)?.files {
+            for file in candidates {
                 if file.format.is_some_and(data_links::is_gallery_media)
                     && !existing.contains(&file.asset_id)
                     && seen.insert(file.asset_id)
@@ -112,21 +132,24 @@ pub(super) fn append_media(
         .iter()
         .find(|node| node.id == link.source.node_id)
         .ok_or(Error::Invalid("Gallery source is unavailable"))?;
-    let managed;
-    let assets = if matches!(&source.content, Content::Portal { type_id, .. } if type_id == DIRECTORY_TYPE)
-    {
-        staged
+    let from_directory =
+        matches!(&source.content, Content::Portal { type_id, .. } if type_id == DIRECTORY_TYPE);
+    let accepts_staged = from_directory
+        || matches!(&source.content, Content::Portal { type_id, .. } if type_id == data_links::POOL);
+    let managed = if from_directory {
+        Vec::new()
     } else {
         let collection = ManagedCollection::from_link(db, root, space, source, link)?;
-        managed = collection.assets(db, 0..collection.len())?;
-        &managed
+        collection.assets(db, 0..collection.len())?
     };
     let target = space.node_mut(target_id)?;
     let mut collection = gallery(target)?;
     let mut ids: HashSet<_> = collection.items.iter().map(|item| item.asset_id).collect();
     collection.items.extend(
-        assets
+        managed
             .iter()
+            .chain(if accepts_staged { staged } else { &[] })
+            .filter(|asset| data_links::is_gallery_media(asset.format))
             .filter(|asset| ids.insert(asset.asset_id))
             .map(|asset| GalleryItem {
                 asset_id: asset.asset_id,

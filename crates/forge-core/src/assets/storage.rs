@@ -88,8 +88,7 @@ pub(crate) fn valid_storage_path(path: &str) -> bool {
     else {
         return false;
     };
-    Uuid::parse_str(id).is_ok_and(|id| !id.is_nil())
-        && AssetFormat::from_path(Path::new(rest)).is_ok_and(|format| format.suffix() == suffix)
+    Uuid::parse_str(id).is_ok_and(|id| !id.is_nil()) && AssetFormat::is_storage_suffix(suffix)
 }
 
 pub(super) fn project_relative(root: &Path, source: &Path) -> Result<Option<String>> {
@@ -311,8 +310,12 @@ impl AssetStore {
             let path = pending
                 .or_else(|| self.locations.borrow().0.get(&id).cloned())
                 .unwrap_or_else(|| {
-                    let suffix = AssetFormat::from_path(Path::new(&format!("file.{suffix}")))
-                        .map_or(suffix.as_str(), |format| format.suffix());
+                    let suffix = if suffix == "opaque" {
+                        AssetFormat::Opaque.suffix()
+                    } else {
+                        AssetFormat::from_path(Path::new(&format!("file.{suffix}")))
+                            .map_or(suffix.as_str(), |format| format.suffix())
+                    };
                     format!("assets/{}", blob_name(id, suffix))
                 });
             if self.verified_path(&path, asset, &mut || Ok(()))?.is_some() {

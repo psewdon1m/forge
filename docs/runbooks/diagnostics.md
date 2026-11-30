@@ -1,28 +1,26 @@
 # Local diagnostics
 
-Open **Logs** from the main navigation. **Local diagnostics** lists the latest 200 retained operations for the current OS profile. Use **Load older events** for the next page and **Latest events** to return. The table pauses while hidden. **Show new events** appears when an update arrives while you are reading lower in the latest page. **Project history** appears below diagnostics when a project is open and provides revision recovery.
+Open **File → Logs** for application events. Filter by **Debug**, **Info**, **Warning** or **Error** and search by event name, component, error code or reference. Select a row to see the local time, its UTC equivalent and any available operation details. The latest page updates when new events are recorded. **Refresh latest** appears when the current page is scrolled or an event is selected. **Project history** opens separately when a project is active.
 
-Select **Download archived logs** and choose a new ZIP in the native Save dialog. Use the correlation ID to match a reported error to its operation. The export includes the retained audit window, expanded structured errors, retained startup and shutdown events, and the active retention limits. The export outcome is added to the audit after the archive is saved or the operation ends.
+Select **Export ZIP** to save a copy of the currently retained diagnostics. The ZIP contains all retained levels and components. The export outcome is recorded after the ZIP is saved or the operation ends.
 
-## Stored fields and access
+## Stored fields
 
-The interactive recorder uses a fixed event schema. It accepts operation and outcome, a stable error code, the project UUID when an operation has one, and a generated correlation UUID. Forge adds the UTC timestamp, event ID, OS actor type and transport. An unfamiliar error code is recorded as UNCLASSIFIED. The event protocol has fields for approved identifiers and enum values. User inputs such as project titles, note contents, paths, URLs, headers and exception text fall outside that schema. Error cause and stack trace are null.
+New events can record the application version, duration, project and node UUIDs, revision, workflow trigger and result counts. A workflow pulse shares its reference across the run and its actions. Legacy events show the fields recorded at the time. Forge uses stable error codes and controlled descriptions. Project names, filenames, paths, URLs, user content and raw exception text are excluded.
 
-The installed application uses the current OS user's application-data profile. A trusted top-level desktop frame requests the audit page or opens a native save picker. Electron main supplies the profile and destination to a diagnostics process. Archive generation writes a bounded temporary file and publishes it atomically without replacing a prior file. A ZIP includes project identifiers and operational timestamps. Review the export before sharing it.
+## Storage and cleanup
 
-## Retention and storage
+**Log storage** shows retained events and actual space used by SQLite and the runtime segments. Choose 7, 14 or 30 days and apply the policy. **Clean now** removes expired events and compacts SQLite when the drive has space for compaction. **Clear logs…** asks for confirmation and removes the local diagnostics entries and runtime segments for the profile.
 
 | Limit | Value |
 | --- | --- |
-| Audit rows | 10,000 events and up to 30 days |
-| Estimated retained audit payload | 64 MiB, bounded by the audit row size and count |
-| Maximum event size | 8 KiB |
-| Runtime JSONL segments | Six files, up to 5 MiB per file and up to 30 days |
-| Diagnostics directory | 64 MiB, including SQLite and its journal |
-| Latest or older page | 200 rows |
-| Export | Up to ten ZIP members, 96 MiB of output and 120 seconds of ZIP generation |
+| Retention | 10,000 events and up to 30 days by default |
+| Runtime segments | Six files, up to 5 MiB each |
+| Diagnostics directory | 64 MiB budget, including SQLite and its journal |
+| Application page | 50 events |
+| Export | Up to ten ZIP members, 96 MiB of output and 120 seconds of generation |
 
-Retention runs on start and as the running app records or reads events on a new UTC day. Audit append and pruning run in one SQLite transaction. The runtime stream rotates at size, UTC day and process boundaries. SQLite keeps freed pages available to later appends. The interface reports a write failure and warns when the diagnostics volume has less than 64 MiB free.
+Retention runs when Forge starts, on the first read or write of a new UTC day and during periodic idle checks. The recorder has a queue of up to 64 requests and a 1 MiB SQLite page cache. The view loads one page at a time. Forge indicates suppressed writes when the queue reaches capacity or the store fails. Repeated background preview failures are rate limited.
 
 The archive contains a manifest, an audit JSONL stream, a separate error array, a README and the retained lifecycle JSONL segments. Timestamps in the archive are UTC Unix milliseconds. The desktop list renders them in local time.
 

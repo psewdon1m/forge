@@ -27,6 +27,12 @@ export async function chromeCommand(page, menu, command) {
   await page.getByRole('menu', { name: menu, exact: true }).getByRole('menuitem', { name: command, exact: true }).click();
 }
 
+export async function openSettings(page, section) {
+  await chromeCommand(page, 'File', 'Settings');
+  const nav = page.getByRole('navigation', { name: 'Settings sections' });
+  if (await nav.count()) await nav.getByRole('button', { name: section, exact: true }).click();
+}
+
 export async function openSpaceNode(page, node) {
   await expect(page.getByLabel('Space canvas', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Import files', exact: true })).toBeEnabled();

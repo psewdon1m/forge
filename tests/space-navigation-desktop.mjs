@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import executablePath from 'electron';
 import { _electron, expect } from '@playwright/test';
-import { chromeCommand, operationNotice, expectNoticeDetail } from './chrome-command.mjs';
+import { chromeCommand, openSettings, operationNotice, expectNoticeDetail } from './chrome-command.mjs';
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const evidence = path.join(root, '.local', 'qualification');
@@ -59,11 +59,12 @@ try {
   await page.getByRole('button', { name: 'Create project', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Space navigation', exact: true })).toBeVisible();
   const resources = page.getByRole('group', { name: 'Active project resource usage' });
-  await expect(resources.locator(':scope > div')).toHaveCount(3);
+  await expect(resources.getByText(/^\d+ FPS$/)).toBeVisible();
+  await expect(resources.getByRole('img', { name: /^(Smooth|Slow|Very slow)$/ })).toBeVisible();
   if (process.platform === 'win32') {
     await expect(resources.getByText(/^CPU .+%$/)).toBeVisible({ timeout: 10_000 });
-    await expect(resources.getByText(/^RAM .+ (KiB|MiB|GiB)$/)).toBeVisible();
-    await expect(resources.getByText(/^Disk .+ (KiB|MiB|GiB)$/)).toBeVisible();
+    await expect(resources.getByText(/^RAM .+ (B|KB|MB|GiB)$/)).toBeVisible();
+    await expect(resources.getByText(/^Disk .+ (B|KB|MB|GiB)$/)).toBeVisible();
   }
   const active = page.locator('.project-tab[data-active=true]');
   const tabName = active.getByRole('button', { name: 'Space navigation', exact: true });
@@ -180,7 +181,7 @@ try {
   await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
   const originalZoom = await page.getByLabel('Zoom level').textContent();
   assert.notEqual(originalZoom, '100%');
-  await chromeCommand(page, 'File', 'Settings');
+  await openSettings(page, 'Keyboard');
   const hotkey = page.getByRole('button', { name: 'Change shortcut for Add object in Space' });
   await hotkey.click();
   const recording = page.getByRole('button', { name: 'Set shortcut for Add object in Space' });
@@ -189,13 +190,13 @@ try {
   await recording.press('Control+k');
   await expect(page.getByText('Ctrl+K', { exact: true })).toBeVisible();
   const back = page.getByRole('button', { name: 'Back to Space', exact: true });
-  await page.locator('.secondary').evaluate(node => { node.scrollTop = node.scrollHeight; });
+  await page.locator('.settings-content').evaluate(node => { node.scrollTop = node.scrollHeight; });
   await expect(back).toBeInViewport();
   await back.click();
   await expect(page.getByLabel('Zoom level')).toHaveText(originalZoom);
   await chromeCommand(page, 'File', 'Documentation');
   await expect(page.getByRole('heading', { name: 'Documentation', exact: true })).toBeVisible();
-  await page.locator('.secondary').evaluate(node => { node.scrollTop = node.scrollHeight; });
+  await page.locator('.documentation-scroll').evaluate(node => { node.scrollTop = node.scrollHeight; });
   await expect(back).toBeInViewport();
   await back.click();
   await expect(canvas()).toBeVisible();
@@ -272,7 +273,7 @@ try {
   assert.equal(code, 0);
   app = await launch();
   page = await app.firstWindow();
-  await chromeCommand(page, 'File', 'Settings');
+  await openSettings(page, 'Keyboard');
   await expect(page.getByText('Ctrl+K', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Reset shortcuts', exact: true }).click();
   await expect(page.getByText('Tab', { exact: true })).toBeVisible();

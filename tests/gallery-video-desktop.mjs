@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import executablePath from 'electron';
 import { _electron, expect } from '@playwright/test';
+import { formatBytes } from '../ui/src/byte-size.ts';
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const temporary = path.join(root, '.local', 'qualification');
@@ -152,7 +153,7 @@ try {
   const projectId = created.space.projectId;
   await chromeCommand(page, 'View', 'Data Links…');
   const links = page.getByRole('region', { name: 'Data Links' });
-  await links.getByLabel('Source port').selectOption(source.id + ':files');
+  await links.getByLabel('Source port').selectOption(source.id + ':file');
   await links.getByLabel('Target port').selectOption(galleryId + ':files');
   await button(links, 'Connect').click();
   await expect(page.getByText('3 objects · 1 links')).toBeVisible();
@@ -231,7 +232,7 @@ try {
     await button(gallery(), 'Open video ' + name).click();
     const viewer = page.getByRole('dialog', { name, exact: true });
     const src = await assertPlayback(viewer, name);
-    await button(viewer, 'Close video').click();
+    await page.keyboard.press('Escape');
     await expect(viewer).toHaveCount(0);
     assert.equal(await newMediaRead(page, src), 'denied', 'Closed video URL for ' + name);
   }
@@ -239,7 +240,7 @@ try {
 
   await button(page, 'Back').click();
   await chromeCommand(page, 'View', 'Data Links…');
-  await links.getByLabel('Source port').selectOption(source.id + ':files');
+  await links.getByLabel('Source port').selectOption(source.id + ':file');
   await links.getByLabel('Target port').selectOption(paletteId + ':images');
   await button(links, 'Connect').click();
   await expect(links.getByText(names[2] + ' · files → Palette · Media', { exact: true })).toBeVisible();
@@ -255,6 +256,8 @@ try {
   assert.equal(await inlineVideo.evaluate(element => element.muted && !element.controls), true);
   await button(inline, 'Pause video').click();
   await expect(button(inline, 'Play video')).toBeVisible();
+  await seek.press('Home');
+  await expect.poll(() => inlineVideo.evaluate(element => element.paused && !element.seeking && element.currentTime < .12)).toBe(true);
   const paused = await inlineVideo.evaluate(element => element.currentTime);
   await seek.press('End');
   await expect.poll(() => inlineVideo.evaluate(element => element.paused && !element.seeking &&
@@ -266,14 +269,13 @@ try {
   const inlineCors = await inlineVideo.evaluate(element => Boolean(element.crossOrigin));
 
   await openCard(page, source.id);
-  const file = page.getByRole('region', { name: 'File details' });
+  const file = page.getByRole('dialog', { name: names[2], exact: true });
   await expect(inlineVideo).toHaveCount(0);
   await expect.poll(() => newMediaRead(page, inlineSrc, !inlineCors),
     { message: 'Preview resources are released on leaving Space' }).toBe('denied');
-  await button(file, 'Open video').click();
   await assertPlayback(file, names[2]);
-  await button(file, 'Close video').click();
-  await button(page, 'Back').click();
+  await page.keyboard.press('Escape');
+  await expect(file).toHaveCount(0);
   await expect.poll(async () => {
     const { state, latest } = value(await api(page, 'paletteStatus', { projectId, targetId: paletteId }));
     return state === 'current' && latest.itemCount === 1 &&
@@ -284,7 +286,7 @@ try {
   await links.getByLabel('Source port').selectOption(galleryId + ':images');
   await links.getByLabel('Target port').selectOption(paletteId + ':images');
   await button(links, 'Connect').click();
-  await expect(links.getByText('Gallery · images → Palette · Media', { exact: true })).toBeVisible();
+  await expect(links.getByText('Gallery · Visuals → Palette · Media', { exact: true })).toBeVisible();
   await button(links, 'Close links').click();
   const connected = (await view(page)).space.links.find(item => item.target.nodeId === paletteId).id;
   const asImages = value(await api(page, 'linkedAssets', { projectId, targetId: paletteId, linkId: connected, offset: 0, limit: 24 }));
@@ -320,7 +322,7 @@ try {
   await button(links, 'Connect').click();
   await expect(links.getByText('Gallery · Total size → Untitled note · text', { exact: true })).toBeVisible();
   await button(links, 'Close links').click();
-  await expect(page.locator('.note-linked-value')).toHaveText(['Image count 2', 'Total size ' + totalSize + ' bytes']);
+  await expect(page.locator('.note-linked-value')).toHaveText(['Image count 2', 'Total size ' + formatBytes(totalSize)]);
   value(await api(page, 'exportBackup', { projectId, baseRevision: (await view(page)).revision }));
   await app.close();
 

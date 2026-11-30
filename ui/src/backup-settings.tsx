@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { formatBytes } from './byte-size';
 import { Archive, ArrowDownToLine, FolderOpen } from 'lucide-react';
 import type { Notify } from './notifications';
 import type { BackupInfo, Reply, SettingsBackupInfo, SettingsState } from './project-api';
@@ -40,7 +41,7 @@ export function BackupSettings({ project, disabled, onSettingsRestored, notify }
 
   const info = selection?.scope === 'project' ? selection.info : undefined;
   return <section className="panel backup-settings" aria-labelledby="backup-heading" aria-busy={running}>
-    <h2 id="backup-heading"><Archive size={17} aria-hidden /> Backup</h2>
+    <h2 id="backup-heading"><Archive size={17} aria-hidden /> Project archives</h2>
     <p>{project ? 'Save a copy of this project and its history.' : 'Open a project to export it. You can inspect and restore an archive here.'}</p>
     <div className="backup-actions">
       <button id="export-project-backup" disabled={locked || !project} onClick={() => {
@@ -55,6 +56,7 @@ export function BackupSettings({ project, disabled, onSettingsRestored, notify }
     </div>
     <div className="backup-inspection">
       <h3>Application settings</h3>
+      <p>Save or restore startup, canvas, preview and playback preferences.</p>
       <div className="backup-actions">
         <button disabled={locked} onClick={() => {
           if (api) void run('Export settings', api.exportSettingsBackup, value => {
@@ -81,6 +83,8 @@ export function BackupSettings({ project, disabled, onSettingsRestored, notify }
     {selection?.scope === 'settings' && <div className="backup-inspection">
       <strong>{selection.info.name}</strong>
       <p>Settings schema {selection.info.schemaVersion} · Snap to grid {selection.info.snapToGrid ? 'on' : 'off'}</p>
+      {selection.info.desktop && <p>Grid {selection.info.desktop.gridStep} px · Pipeline preview {selection.info.desktop.previewQuality}
+        {' · '}Volume {selection.info.desktop.playbackVolume}%</p>}
       <ArchiveDetails info={selection.info} />
       <button disabled={locked} onClick={() => {
         if (api) void run('Restore settings', () => api.restoreSettingsBackup(selection.token), value => {
@@ -94,5 +98,5 @@ export function BackupSettings({ project, disabled, onSettingsRestored, notify }
 }
 
 function ArchiveDetails({ info }: { info: Pick<BackupInfo, 'createdAt' | 'sourceVersion' | 'archiveBytes'> }) {
-  return <p><time dateTime={info.createdAt}>{new Date(info.createdAt).toLocaleString()}</time> · Forge {info.sourceVersion} · {new Intl.NumberFormat(undefined, { notation: 'compact' }).format(info.archiveBytes)} bytes</p>;
+  return <p><time dateTime={info.createdAt}>{new Date(info.createdAt).toLocaleString()}</time> · Forge {info.sourceVersion} · {formatBytes(info.archiveBytes)}</p>;
 }

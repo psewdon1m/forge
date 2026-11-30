@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { FolderOpen, Power } from 'lucide-react';
 import '@fontsource-variable/space-grotesk';
 import './tray-menu.css';
+import { ControlHelp } from './control-help';
 
 declare global {
   interface Window {
@@ -46,4 +47,4 @@ function TrayMenu() {
   </>;
 }
 
-createRoot(document.getElementById('root')!).render(<TrayMenu />);
+createRoot(document.getElementById('root')!).render(<><TrayMenu /><ControlHelp /></>);

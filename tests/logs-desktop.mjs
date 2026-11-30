@@ -29,8 +29,15 @@ async function launch() {
     executablePath, args: [root],
     env: { ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: profile },
   });
-  await app.evaluate(({ dialog }, paths) => {
+  await app.evaluate(({ dialog, BrowserWindow }, paths) => {
+    if (paths.capture) {
+      const window = BrowserWindow.getAllWindows()[0];
+      window.setContentSize(1400, 860);
+      window.show();
+    }
     globalThis.cancelDiagnosticDownload = true;
+    globalThis.confirmDiagnosticsClear = false;
+    dialog.showMessageBox = async () => ({ response: globalThis.confirmDiagnosticsClear ? 1 : 0 });
     dialog.showOpenDialog = async (_owner, options) => ({
       canceled: false, filePaths: [options.title === 'Choose where to create the project folder' ? paths.projectParent : paths.project],
     });
@@ -38,7 +45,7 @@ async function launch() {
       if (!options.defaultPath?.startsWith('forge-logs-')) throw new Error('Expected a diagnostics archive picker');
       return { canceled: globalThis.cancelDiagnosticDownload, filePath: paths.exportPath };
     };
-  }, { project, projectParent, exportPath });
+  }, { project, projectParent, exportPath, capture: process.env.FORGE_LOGS_CAPTURE === '1' });
   return app;
 }
 
@@ -68,13 +75,24 @@ try {
   assert.match(correlationId, /^[0-9a-f-]{36}$/);
   value(await page.evaluate(input => window.forge.project.apply(input), { ...edit, baseRevision: 0 }));
   await chromeCommand(page, 'File', 'Logs');
-  await expect(page.getByRole('heading', { name: 'Local diagnostics' })).toBeVisible();
-  await expect(page.getByRole('cell', { name: 'Save Space change REVISION_CONFLICT' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Logs', exact: true })).toBeVisible();
+  const conflict = page.getByRole('button', { name: 'Add object REVISION_CONFLICT' });
+  await expect(conflict).toBeVisible();
+  await conflict.click();
+  const details = page.getByLabel('Event details', { exact: true });
+  await expect(details).toContainText(correlationId);
+  await expect(details).toContainText('The project changed after the operation was prepared.');
+  await expect(details).toContainText('Local time');
+  await expect(details).toContainText('App version');
+  await expect(details).toContainText('Duration');
+  if (process.env.FORGE_LOGS_CAPTURE === '1') await page.screenshot({ path: path.join(run, 'logs-details.png'), timeout: 5000 });
+  await page.getByRole('button', { name: 'Close event details' }).click();
+  await page.locator('.logs-project-history > summary').click();
   await expect(page.getByRole('heading', { name: 'Project history' })).toBeVisible();
   assert.equal(value(await page.evaluate(() => window.forge.project.exportLogs())), null);
   assert(!(await readdir(run)).includes('diagnostics.zip'));
   await app.evaluate(() => { globalThis.cancelDiagnosticDownload = false; });
-  await page.getByRole('button', { name: 'Download archived logs' }).click();
+  await page.getByRole('button', { name: 'Export ZIP' }).click();
   await expect(operationNotice(page, 'Export logs', 'success')).toBeVisible();
   await expect(page.getByRole('cell', { name: 'Export diagnostics archive', exact: true }).first()).toBeVisible();
   const savedBytes = await readFile(exportPath);
@@ -138,6 +156,9 @@ try {
       ...template, id: randomUUID(), observation: { ...template.observation, correlationId: randomUUID() },
     }));
   }
+  const expired = occurredAt - 9 * 24 * 60 * 60 * 1000;
+  insert.run(expired, JSON.stringify({ ...template, occurredAt: expired, id: randomUUID(),
+    observation: { ...template.observation, correlationId: randomUUID() } }));
   database.exec('COMMIT');
 } finally {
   database.close();
@@ -146,23 +167,65 @@ app = await launch();
 try {
   const page = await app.firstWindow();
   await chromeCommand(page, 'File', 'Logs');
-  await expect(page.getByRole('row')).toHaveCount(201);
+  await expect(page.getByRole('row')).toHaveCount(51);
   const initial = value(await page.evaluate(() => window.forge.project.logsPage(null)));
   const older = value(await page.evaluate(cursor => window.forge.project.logsPage(cursor), initial.older));
   assert(older.rows.some(row => row.correlationId === correlationId));
   assert.equal(new Set([...initial.rows, ...older.rows].map(row => row.id)).size, initial.rows.length + older.rows.length);
-  await page.getByRole('button', { name: 'Load older events' }).click();
-  await expect(page.getByRole('cell', { name: 'Save Space change REVISION_CONFLICT' })).toBeVisible();
+  await page.getByRole('button', { name: 'Older', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Newer', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Latest events' }).click();
-  await expect(page.getByRole('row')).toHaveCount(201);
-  const stream = page.getByLabel('Retained diagnostics');
+  await expect(page.getByRole('row')).toHaveCount(51);
+  const stream = page.locator('main.logs-page');
+  await expect(stream).toHaveCSS('scrollbar-width', 'none');
   const scrollTop = await stream.evaluate(list => { list.scrollTop = 200; return list.scrollTop; });
   assert(scrollTop > 0);
   value(await page.evaluate(() => window.forge.project.open()));
-  await expect(page.getByRole('button', { name: 'Show new events' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Refresh latest' })).toBeVisible();
   assert.equal(await stream.evaluate(list => list.scrollTop), scrollTop);
-  await page.getByRole('button', { name: 'Show new events' }).click();
+  await page.getByRole('button', { name: 'Refresh latest' }).click();
   await expect(page.getByRole('row').nth(1)).toContainText('Open project');
+  const converter = randomUUID();
+  const workflow = value(await page.evaluate(async ({ projectId, converter }) => {
+    const api = window.forge.project;
+    const view = await api.view();
+    const added = await api.apply({ projectId, baseRevision: view.value.revision, operationId: crypto.randomUUID(),
+      change: { kind: 'add', node: { id: converter, label: 'Test workflow node', position: { x: 0, y: 0 },
+        content: { kind: 'portal', plainId: crypto.randomUUID(), typeId: 'forge.converter', schemaVersion: 1, payload: '{}' } } }
+    });
+    return added.ok ? api.runWorkflow({ projectId, nodeId: converter }) : added;
+  }, { projectId, converter }));
+  assert.equal(workflow.failed, 1);
+  const steps = value(await page.evaluate(query => window.forge.project.logsPage({ before: null, query }), workflow.pulse));
+  const failed = steps.rows.find(row => row.action === 'workflow-step');
+  assert.equal(failed?.severity, 'error');
+  assert.equal(failed?.details?.nodeId, converter);
+  assert.equal(failed?.details?.trigger, 'manual');
+  assert.equal(failed?.error?.code, 'WORKFLOW_INPUT_MISSING');
+  assert(steps.rows.some(row => row.action === 'workflow-run' && row.severity === 'warning'));
+  await page.getByRole('button', { name: 'Error', exact: true }).click();
+  await page.getByRole('searchbox', { name: 'Search events' }).fill(correlationId);
+  await expect(page.getByRole('row')).toHaveCount(2);
+  await expect(page.getByRole('row').nth(1)).toContainText('REVISION_CONFLICT');
+  await page.getByRole('searchbox', { name: 'Search events' }).fill('');
+  await page.getByRole('button', { name: 'All', exact: true }).click();
+  await page.getByRole('button', { name: 'Log storage', exact: true }).click();
+  const storage = page.getByRole('dialog', { name: 'Log storage' });
+  await storage.getByLabel('Keep logs').selectOption('7');
+  await storage.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect(storage.getByRole('status')).toContainText('1 event removed');
+  await storage.getByRole('button', { name: 'Clean now', exact: true }).click();
+  await expect(storage.getByRole('status')).toContainText('0 events removed');
+  await storage.getByRole('button', { name: 'Clear logs…', exact: true }).click();
+  await expect(storage.getByRole('status')).toHaveText('Cleanup canceled.');
+  await app.evaluate(() => { globalThis.confirmDiagnosticsClear = true; });
+  await storage.getByRole('button', { name: 'Clear logs…', exact: true }).click();
+  await expect(storage.getByRole('status')).toContainText('reclaimed');
+  await storage.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(page.getByText('No retained events.', { exact: true })).toBeVisible();
+  const afterClear = value(await page.evaluate(() => window.forge.project.logsPage(null)));
+  assert.equal(afterClear.storage.eventCount, 0);
+  assert.equal(afterClear.storage.retentionDays, 7);
 } finally {
   await app.close();
 }
@@ -171,5 +234,6 @@ console.log(JSON.stringify({
   outcome: 'PASS', run, archiveSha256, zipMembers: members, retainedErrorCorrelated: true,
   firstExportExcludedItsOwnOutcome: true, forbiddenInputExcluded: true, reopenedAudit: true,
   pagingWithoutDuplicate: true, firstPageSize: 200, existingArchivePreserved: true, liveScrollAnchorPreserved: true,
-  auditWriteFailureVisible: true, projectWriteSurvived: true,
+  auditWriteFailureVisible: true, projectWriteSurvived: true, workflowStepCorrelated: true,
+  retentionApplied: true, cleanupConfirmed: true, scrollbarHidden: true,
 }, null, 2));

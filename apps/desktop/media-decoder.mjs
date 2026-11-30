@@ -14,26 +14,27 @@ export function mediaDecoderPid(projectId) {
 export function ffmpeg() {
   const file = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
   const configured = process.env.FORGE_MEDIA_FFMPEG;
-  const candidates = configured ? [configured] : (process.env.PATH ?? '').split(path.delimiter)
-    .filter(directory => path.isAbsolute(directory)).map(directory => path.join(directory, file));
+  const bundled = process.resourcesPath && path.join(process.resourcesPath, 'bin', 'metadata-tools', file);
+  const candidates = configured ? [configured] : [bundled, ...(process.env.PATH ?? '').split(path.delimiter)
+    .filter(directory => path.isAbsolute(directory)).map(directory => path.join(directory, file))].filter(Boolean);
   return candidates.find(candidate => path.isAbsolute(candidate) && statSync(candidate, { throwIfNoEntry: false })?.isFile());
 }
 
-export function compatibleVideo(copy, format, kind, isCurrent, projectId) {
+export function compatibleVideo(copy, format, kind, isCurrent, projectId, fullResolution = false) {
   // Poster requests and players share one converter so a gallery cannot start multiple software decoders at once.
-  const result = pending.then(() => isCurrent() && convert(copy, format, kind, projectId));
+  const result = pending.then(() => isCurrent() && convert(copy, format, kind, projectId, fullResolution));
   pending = result.catch(() => {});
   return result;
 }
 
-async function convert(copy, format, kind, projectId) {
+async function convert(copy, format, kind, projectId, fullResolution) {
   const executable = ffmpeg();
   if (!executable) throw new Error('FFmpeg is required to play this video codec.');
   const poster = kind === 'poster' || kind === 'scope';
   const forScope = kind === 'scope' || kind === 'scopePlayback';
   const inputFormat = format === 'mkv' || format === 'webm' ? 'matroska' : 'mov';
   const [width, height] = poster ? [360, 360] : [1920, 1080];
-  const sizing = forScope ? [] : ['-vf', "scale=w='min(iw," + width + ")':h='min(ih," + height +
+  const sizing = forScope || fullResolution && !poster ? [] : ['-vf', "scale=w='min(iw," + width + ")':h='min(ih," + height +
     ")':force_original_aspect_ratio=decrease:force_divisible_by=2"];
   const argumentsForVideo = [
     '-hide_banner', '-v', 'error', '-nostdin', '-max_alloc', '134217728', '-filter_threads', '1',
@@ -41,7 +42,8 @@ async function convert(copy, format, kind, projectId) {
     '-map', '0:V:0', '-map_metadata', '-1', '-map_chapters', '-1', ...sizing,
     ...(forScope
       ? ['-pix_fmt', 'yuv444p', '-c:v', 'libvpx-vp9', '-lossless', '1']
-      : ['-pix_fmt', 'yuv420p', '-c:v', 'libvpx', '-b:v', '2M']),
+      : fullResolution && !poster ? ['-pix_fmt', 'yuv420p', '-c:v', 'libvpx-vp9', '-crf', '17', '-b:v', '0']
+        : ['-pix_fmt', 'yuv420p', '-c:v', 'libvpx', '-b:v', '2M']),
     '-deadline', 'realtime', '-cpu-used', '6', '-threads', '2',
     ...(poster ? ['-frames:v', '1', '-an'] : ['-map', '0:a:0?', '-c:a', 'libopus']),
     '-fs', String(maxOutput), '-f', 'webm', 'fd:',

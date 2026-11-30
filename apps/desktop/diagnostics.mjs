@@ -1,14 +1,15 @@
+
 import { randomUUID } from 'node:crypto';
 import { CoreClient } from './core-client.mjs';
 
 const maxQueued = 64;
+const maintenanceInterval = 6 * 60 * 60 * 1000;
 const actions = new Set([
-  'create', 'open', 'open-recent', 'close', 'archive-restore', 'apply', 'import-assets', 'directory-change',
+  'create', 'open', 'open-recent', 'close', 'archive', 'archive-restore', 'apply', 'import-assets', 'directory-change',
   'edit-text-asset', 'replace-asset', 'open-edit-copy', 'import-edit-copy', 'discard-edit-copy',
   'open-asset', 'download-asset', 'run-palette', 'run-metadata', 'run-comparison',
-  'backup-export', 'backup-inspect', 'backup-restore', 'logs-export',
-  'dataset-read', 'dataset-export',
-  'scheme-read', 'scheme-export',
+  'backup-export', 'backup-inspect', 'backup-restore', 'logs-export', 'remove-project',
+  'dataset-read', 'dataset-export', 'scheme-read', 'scheme-export', 'pipeline-batch', 'workflow-run',
   'settings-save', 'settings-backup-export', 'settings-backup-inspect', 'settings-backup-restore',
 ]);
 const appActions = new Set([
@@ -16,21 +17,48 @@ const appActions = new Set([
   'settings-backup-export', 'settings-backup-inspect', 'settings-backup-restore',
 ]);
 const cancelWithNull = new Set([
-  'create', 'open', 'archive-restore', 'backup-export', 'backup-inspect', 'backup-restore',
-  'dataset-read',
-  'scheme-read',
-  'replace-asset', 'open-edit-copy', 'import-edit-copy', 'logs-export',
+  'create', 'open', 'archive', 'archive-restore', 'backup-export', 'backup-inspect', 'backup-restore',
+  'dataset-read', 'scheme-read', 'replace-asset', 'open-edit-copy', 'import-edit-copy', 'logs-export',
   'settings-backup-export', 'settings-backup-inspect', 'settings-backup-restore',
 ]);
 const cancelWithFalse = new Set(['directory-change', 'download-asset', 'discard-edit-copy', 'dataset-export', 'scheme-export']);
+const backgroundActions = new Map([
+  ['editor-open-canvas-image', 'pipeline-preview'], ['pipeline-scope-pixels', 'pipeline-preview'],
+  ['video-open', 'media-playback'], ['directory-video-open', 'media-playback'], ['viewer-asset', 'media-playback'],
+  ['audio-scope', 'audio-analysis'], ['model-open', 'model-preview'],
+]);
+const transientCodes = new Set(['CORE_BUSY', 'PROJECT_BUSY', 'PROJECT_CHANGED', 'SOURCE_CHANGED', 'PREVIEW_SUPERSEDED']);
+const levels = new Set(['debug', 'info', 'warning', 'error']);
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-
+const operationName = /^[a-zA-Z0-9.-]{1,48}$/;
+const internalCode = /^[A-Z0-9_]{1,64}$/;
+const validId = value => typeof value === 'string' && uuid.test(value) ? value : undefined;
+const count = value => Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+const codeName = value => typeof value === 'string' && internalCode.test(value) ? value : undefined;
+const name = value => typeof value === 'string' && operationName.test(value) ? value : undefined;
+const invalid = message => ({ ok: false, error: { code: 'INVALID_INPUT', message } });
 export const logsUnavailable = { ok: false, error: { code: 'LOGS_UNAVAILABLE', message: 'Forge diagnostics are unavailable.' } };
+
+function detailsFor(action, input, reply, started) {
+  const result = reply.value;
+  const change = action === 'apply' ? input?.change : undefined;
+  const nodeId = change?.target?.nodeId ?? change?.node?.id ?? change?.id ?? input?.targetId ?? input?.nodeId;
+  const imported = action === 'import-assets' && Array.isArray(result?.items)
+    ? result.items.filter(item => item?.asset).length : undefined;
+  return {
+    operation: name(change?.kind), nodeId: validId(nodeId),
+    revision: count(result?.revision ?? result?.view?.revision ?? input?.baseRevision),
+    durationMs: count(Math.round(performance.now() - started)),
+    completed: action === 'workflow-run' ? count(result?.success) : imported,
+    failed: action === 'workflow-run' ? count(result?.failed) : imported === undefined ? undefined : result.items.length - imported,
+  };
+}
 
 export class DesktopDiagnostics {
   #executable;
   #profile;
-  #onChange;
+  #onHealth;
+  #onStored;
   #core;
   #opening;
   #pending = 0;
@@ -38,79 +66,133 @@ export class DesktopDiagnostics {
   #fault = false;
   #spaceLow = false;
   #closing = false;
+  #timer;
+  #recentFailures = new Map();
 
-  constructor(executable, profile, onChange) {
+  constructor(executable, profile, onHealth, onStored = () => {}) {
     this.#executable = executable;
     this.#profile = profile;
-    this.#onChange = onChange;
+    this.#onHealth = onHealth;
+    this.#onStored = onStored;
   }
 
   async start() {
-    const result = await this.#enqueue(() => this.#write('start', 'success', null, null, randomUUID()));
-    if (!result.ok) this.#noticeLoss();
+    this.#timer ??= setInterval(() => {
+      void this.#enqueue(() => this.#request({ kind: 'diagnosticsMaintain' })).then(result => {
+        if (!result.ok && !this.#closing) this.#noticeLoss();
+        else if (result.ok) this.#onStored();
+      });
+    }, maintenanceInterval);
+    this.#timer.unref();
+    await this.#record('start', 'success', {});
   }
 
   async stop() {
     this.#closing = true;
+    clearInterval(this.#timer);
     await this.#queue;
     if (!this.#core) return;
     try {
-      await this.#write('exit', 'success', null, null, randomUUID());
+      await this.#write('exit', 'success', { occurredAt: Date.now() });
     } catch {
-      // The state-changing operation has already returned its audit health before shutdown.
+      // The shutdown continues when the diagnostics store is unavailable.
     } finally {
       this.#core?.close();
     }
   }
 
-  async deny() {
-    const result = await this.#enqueue(() => this.#write('access-denied', 'denied', null, 'FORBIDDEN', randomUUID()));
-    if (!result.ok) this.#noticeLoss();
+  deny() {
+    return this.#record('access-denied', 'denied', { errorCode: 'FORBIDDEN' });
   }
 
-  async observe(action, previousProjectId, reply) {
-    if (!actions.has(action)) return reply;
-    const code = reply.ok ? (reply.warning ? 'PROJECT_CATALOG' : null) : reply.error.code;
+  observe(command, previousProjectId, reply, input, started) {
+    let action = command === 'remove-recent' ? 'remove-project' : command;
+    if (!actions.has(action)) {
+      action = backgroundActions.get(command);
+      if (!action || reply.ok || transientCodes.has(reply.error.code)) return reply;
+      const key = JSON.stringify([action, codeName(reply.error.code)]);
+      const previous = this.#recentFailures.get(key);
+      const now = Date.now();
+      if (previous !== undefined && now - previous < 15_000) return reply;
+      this.#recentFailures.delete(key);
+      this.#recentFailures.set(key, now);
+      if (this.#recentFailures.size > 64) this.#recentFailures.delete(this.#recentFailures.keys().next().value);
+    }
+    const details = detailsFor(action, input, reply, started);
+    const code = reply.ok ? (details.failed ? (action === 'workflow-run' ? 'WORKFLOW_FAILED' : 'IMPORT_PARTIAL') :
+      reply.warning ? 'PROJECT_CATALOG' : null) : reply.error.code;
     const canceled = reply.ok
       ? (reply.value === null && cancelWithNull.has(action)) || (reply.value === false && cancelWithFalse.has(action))
       : code === 'CANCELLED' || code === 'IMPORT_CANCELED';
     const outcome = canceled ? 'canceled' : code === 'FORBIDDEN' ? 'denied' : reply.ok ? (code ? 'warning' : 'success') : 'error';
-    const projectId = appActions.has(action) ? null : reply.value?.space?.projectId ?? reply.value?.projectId ?? previousProjectId;
-    const correlation = randomUUID();
-    const saved = await this.#enqueue(() => this.#write(action, outcome, projectId, code, correlation));
-    if (!saved.ok) this.#noticeLoss();
-    return reply.ok ? reply : { ...reply, error: { ...reply.error, correlationId: correlation } };
+    const projectId = appActions.has(action) ? null :
+      reply.value?.space?.projectId ?? reply.value?.projectId ?? input?.projectId ?? previousProjectId;
+    const correlationId = validId(reply.value?.pulse) ?? validId(input?.operationId) ?? randomUUID();
+    void this.#record(action, outcome, { projectId, errorCode: code, correlationId, details });
+    return reply.ok ? reply : { ...reply, error: { ...reply.error, correlationId } };
   }
 
-  async page(before) {
+  workflowStep({ projectId, nodeId, type, pulse, trigger, duration, errorCode }) {
+    return this.#record('workflow-step', errorCode ? 'error' : 'success', {
+      projectId, correlationId: pulse, errorCode,
+      details: { nodeId: validId(nodeId), operation: name(type), trigger, durationMs: count(Math.round(duration)) },
+    });
+  }
+
+  processExit(action, reason) {
+    if (this.#closing || reason === 'clean-exit') return;
+    void this.#record(action, 'error', {
+      errorCode: action === 'renderer-exit' ? 'RENDERER_EXIT' : 'GPU_EXIT',
+      details: { operation: name(reason) },
+    });
+  }
+
+  async page(selection) {
+    const request = selection && Object.hasOwn(selection, 'before') ? selection : { before: selection ?? null };
+    const { before, level, query, limit } = request;
     if (before !== null && (!Number.isSafeInteger(before?.occurredAt) || before.occurredAt < 0 ||
-        !Number.isSafeInteger(before?.sequence) || before.sequence < 1)) {
-      return { ok: false, error: { code: 'INVALID_INPUT', message: 'Invalid log cursor.' } };
-    }
+        !Number.isSafeInteger(before?.sequence) || before.sequence < 1)) return invalid('Invalid log cursor.');
+    if ((level !== undefined && !levels.has(level)) ||
+        (query !== undefined && (typeof query !== 'string' || query.length > 96)) ||
+        (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 200))) return invalid('Invalid log filter.');
     const cursor = before === null ? null : { occurredAt: before.occurredAt, sequence: before.sequence };
-    const result = await this.#enqueue(() => this.#request({ kind: 'diagnosticsPage', before: cursor }));
+    const result = await this.#enqueue(() => this.#request({ kind: 'diagnosticsPage', before: cursor, filter: { level, query, limit } }));
     if (result.ok) this.#updateSpace(result.value?.spaceLow === true);
     return result.ok ? { ...result, value: { ...result.value, recordingIssue: this.#fault } } : result;
   }
 
-  async recordUpdate(job) {
+  async clean(maintenance) {
+    const result = await this.#enqueue(() => this.#request({ kind: 'diagnosticsClean', maintenance }));
+    if (result.ok) this.#onStored();
+    return result;
+  }
+
+  recordUpdate(job) {
     const staged = job.phase === 'staged';
     const failure = job.downloadHttpError && { stage: 'download', code: 'packageHttp', http: job.downloadHttpError };
-    const result = await this.#enqueue(() => this.#write('update-stage', staged ? 'success' : 'error', null,
-      staged ? null : 'UPDATE_PREPARATION_FAILED', job.id, failure));
-    if (!result.ok) this.#noticeLoss();
+    return this.#record('update-stage', staged ? 'success' : 'error', {
+      errorCode: staged ? null : 'UPDATE_PREPARATION_FAILED', correlationId: job.id, updateFailure: failure,
+    });
   }
 
   async recordUpdateMetadata(action, { code, http }) {
-    const correlation = randomUUID();
-    const result = await this.#enqueue(() => this.#write(action, 'error', null, 'UPDATE_CHANNEL_FAILED', correlation,
-      { stage: 'metadata', code, http }));
-    if (!result.ok) this.#noticeLoss();
-    return correlation;
+    const correlationId = randomUUID();
+    await this.#record(action, 'error', {
+      errorCode: 'UPDATE_CHANNEL_FAILED', correlationId, updateFailure: { stage: 'metadata', code, http },
+    });
+    return correlationId;
   }
 
   export(destination, update) {
     return this.#enqueue(() => this.#request({ kind: 'diagnosticsExport', destination, update }));
+  }
+
+  #record(action, outcome, fields) {
+    const observed = { occurredAt: Date.now(), ...fields };
+    return this.#enqueue(() => this.#write(action, outcome, observed)).then(result => {
+      if (!result.ok) this.#noticeLoss();
+      return result;
+    });
   }
 
   #enqueue(job) {
@@ -128,11 +210,7 @@ export class DesktopDiagnostics {
     }
     try {
       const opened = await this.#opening;
-      if (!opened.ok) {
-        this.#core.close();
-        this.#opening = undefined;
-        return logsUnavailable;
-      }
+      if (!opened.ok) throw new Error('Could not open diagnostics.');
       return await this.#core.request(command);
     } catch {
       this.#core.close();
@@ -141,28 +219,31 @@ export class DesktopDiagnostics {
     }
   }
 
-  async #write(action, outcome, projectId, errorCode, correlationId, updateFailure) {
+  async #write(action, outcome, fields) {
+    const { projectId, errorCode, correlationId, updateFailure, details, occurredAt } = fields;
     const result = await this.#request({
       kind: 'diagnosticsRecord',
       observation: {
-        action, outcome, correlationId,
-        projectId: typeof projectId === 'string' && uuid.test(projectId) ? projectId : null,
-        errorCode, updateFailure,
+        action, outcome, correlationId: validId(correlationId) ?? randomUUID(), projectId: validId(projectId),
+        errorCode: codeName(errorCode), updateFailure, details, occurredAt,
       },
     });
-    if (result.ok) this.#updateSpace(result.value?.spaceLow === true);
+    if (result.ok) {
+      this.#updateSpace(result.value?.spaceLow === true);
+      this.#onStored();
+    }
     return result;
   }
 
   #noticeLoss() {
     if (this.#fault) return;
     this.#fault = true;
-    this.#onChange({ recordingIssue: this.#fault, spaceLow: this.#spaceLow });
+    this.#onHealth({ recordingIssue: this.#fault, spaceLow: this.#spaceLow });
   }
 
   #updateSpace(value) {
     if (this.#spaceLow === value) return;
     this.#spaceLow = value;
-    this.#onChange({ recordingIssue: this.#fault, spaceLow: this.#spaceLow });
+    this.#onHealth({ recordingIssue: this.#fault, spaceLow: this.#spaceLow });
   }
 }

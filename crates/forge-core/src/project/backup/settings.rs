@@ -1,9 +1,11 @@
-use crate::settings::{Preferences, SETTINGS_SCHEMA};
 use std::io::Cursor;
+
+use crate::settings::{DesktopPreferences, Preferences, SETTINGS_SCHEMA};
 
 use super::*;
 
 pub(super) const SETTINGS: &str = "data/settings.json";
+const EXTENDED_SETTINGS_SCHEMA: u32 = 2;
 const LIMITS: ArchiveLimits = ArchiveLimits {
     zip: 64 * 1024,
     unpacked: 64 * 1024,
@@ -21,6 +23,8 @@ pub struct SettingsBackupInfo {
     pub archive_sha256: String,
     pub schema_version: u32,
     pub snap_to_grid: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<DesktopPreferences>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -136,15 +140,19 @@ fn inspect(file: impl Read + Seek, bytes: u64) -> Result<(SettingsBackupInfo, Pr
     {
         return Err(invalid_archive("Archive has an unsupported settings scope"));
     }
-    let preferences = read_snapshot(&mut zip, &manifest.members)?;
+    let Snapshot {
+        schema_version,
+        preferences,
+    } = read_versioned_snapshot(&mut zip, &manifest.members)?;
     Ok((
         SettingsBackupInfo {
             source_version: manifest.source_version,
             created_at: manifest.created_at,
             archive_bytes,
             archive_sha256,
-            schema_version: SETTINGS_SCHEMA,
+            schema_version,
             snap_to_grid: preferences.snap_to_grid,
+            desktop: (schema_version == EXTENDED_SETTINGS_SCHEMA).then_some(preferences.desktop),
         },
         preferences,
     ))
@@ -154,14 +162,25 @@ pub(super) fn write_snapshot<W: Write + Seek>(
     builder: &mut Builder<'_, W>,
     preferences: Preferences,
 ) -> Result<()> {
+    preferences.validate()?;
     builder.write(SETTINGS, |writer| {
-        serde_json::to_writer(
-            writer,
-            &Snapshot {
-                schema_version: SETTINGS_SCHEMA,
-                preferences,
-            },
-        )?;
+        if preferences.desktop == DesktopPreferences::default() {
+            serde_json::to_writer(
+                writer,
+                &serde_json::json!({
+                    "schemaVersion": SETTINGS_SCHEMA,
+                    "preferences": { "snapToGrid": preferences.snap_to_grid },
+                }),
+            )?;
+        } else {
+            serde_json::to_writer(
+                writer,
+                &Snapshot {
+                    schema_version: EXTENDED_SETTINGS_SCHEMA,
+                    preferences,
+                },
+            )?;
+        }
         Ok(None)
     })?;
     Ok(())
@@ -171,6 +190,13 @@ pub(super) fn read_snapshot<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     members: &BTreeMap<String, Member>,
 ) -> Result<Preferences> {
+    Ok(read_versioned_snapshot(zip, members)?.preferences)
+}
+
+fn read_versioned_snapshot<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    members: &BTreeMap<String, Member>,
+) -> Result<Snapshot> {
     let member = members
         .get(SETTINGS)
         .filter(|member| member.records.is_none() && valid_hash(&member.sha256))
@@ -190,8 +216,11 @@ pub(super) fn read_snapshot<R: Read + Seek>(
     checked.finish(member)?;
     let snapshot: Snapshot = serde_json::from_slice(&encoded)
         .map_err(|_| invalid_archive("Settings data does not match its schema"))?;
-    if snapshot.schema_version != SETTINGS_SCHEMA {
-        return Err(Error::UnsupportedSchema(snapshot.schema_version));
+    match snapshot.schema_version {
+        SETTINGS_SCHEMA if snapshot.preferences.desktop == DesktopPreferences::default() => {}
+        EXTENDED_SETTINGS_SCHEMA => {}
+        schema => return Err(Error::UnsupportedSchema(schema)),
     }
-    Ok(snapshot.preferences)
+    snapshot.preferences.validate()?;
+    Ok(snapshot)
 }

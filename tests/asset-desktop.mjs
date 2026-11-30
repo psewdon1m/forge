@@ -90,36 +90,43 @@ try {
     assert.deepEqual(await readFile(path.join(project, 'assets', 'asset-' + assets[index].versionId + '.txt')), bytes);
   }
   assert.deepEqual(await readdir(path.join(project, '.forge', 'staging')), []);
-  const cardSelector = '.react-flow__node[data-id="' + beforeRestart.value.space.nodes[0].id + '"]';
-  let card = page.locator(cardSelector);
-  await card.dblclick();
-  let details = page.getByRole('region', { name: 'File details' });
-  let download = details.getByRole('button', { name: 'Download original' });
-  await expect(details.getByText(assets[0].sha256)).toBeVisible();
-  await expect(details.getByLabel('Text preview')).toContainText('Привет');
+  const originalId = beforeRestart.value.space.nodes[0].id;
+  const projectId = beforeRestart.value.space.projectId;
+  const state = () => page.evaluate(() => window.forge.project.view()).then(reply => reply.value);
+  const node = id => page.locator('.react-flow__node[data-id="' + id + '"]');
+  const viewer = name => page.getByRole('dialog', { name, exact: true });
+  const close = async name => {
+    await page.keyboard.press('Escape');
+    await expect(viewer(name)).toHaveCount(0);
+  };
+  const select = (nodeId, versionId) => ({ projectId, nodeId, versionId });
+  const call = (name, input) => page.evaluate(([name, input]) => window.forge.project[name](input), [name, input]);
+  const write = async (name, selection, more) => call(name, {
+    ...selection, ...more, operationId: crypto.randomUUID(), baseRevision: (await state()).revision,
+  });
+  const original = select(originalId, assets[0].versionId);
+
+  await node(originalId).dblclick();
+  await expect(viewer('requirements.txt').getByText('Привет')).toBeVisible();
+  await expect(viewer('requirements.txt').getByRole('textbox')).toHaveCount(0);
+  await close('requirements.txt');
   await chooseDownload(app, null);
-  await download.click();
-  await expect(details.getByText('Download canceled')).toBeVisible();
+  assert.equal((await call('downloadAsset', original)).value, false);
   const exported = path.join(run, 'download.txt');
   await chooseDownload(app, exported);
-  await download.click();
-  await expect(details.getByText('Original downloaded')).toBeVisible();
+  assert.equal((await call('downloadAsset', original)).value, true);
   assert.deepEqual(await readFile(exported), await readFile(a));
-  await download.click();
-  await expect(details.getByRole('alert')).toHaveText('A file with that name exists. Choose another name');
+  assert.match((await call('downloadAsset', original)).error.message, /exists/);
   assert.deepEqual(await readFile(exported), await readFile(a));
-  assert.equal((await page.evaluate(() => window.forge.project.view())).value.revision, 1);
+  assert.equal((await state()).revision, 1);
   await app.close();
 
   app = await launch();
   page = await app.firstWindow();
-  card = page.locator(cardSelector);
-  details = page.getByRole('region', { name: 'File details' });
-  download = details.getByRole('button', { name: 'Download original' });
   await chromeCommand(page, 'File', 'Projects');
   await page.getByRole('region', { name: 'Recent projects' }).getByRole('button', { name: 'Asset fixture' }).click();
   await expect(page.getByText('2 objects · 0 links')).toBeVisible();
-  assert.deepEqual((await page.evaluate(() => window.forge.project.view())).value.space, beforeRestart.value.space);
+  assert.deepEqual((await state()).space, beforeRestart.value.space);
   const cdp = await page.context().newCDPSession(page);
   try {
     const data = { items: [], files: [dropped, image], dragOperationsMask: 1 };
@@ -127,121 +134,87 @@ try {
       await cdp.send('Input.dispatchDragEvent', { type, x: 550, y: 320, data });
     }
     await expect(operationNotice(page, 'Import', 'success')).toBeVisible();
-    const state = await page.evaluate(() => window.forge.project.view());
-    assert.equal(state.value.revision, 2);
-    assert.equal(state.value.space.nodes.find(node => node.label === 'dropped.md')?.content.asset.format, 'md');
-    const imageCard = state.value.space.nodes.find(node => node.content.asset.format === 'png');
-    assert.ok(imageCard);
+    const droppedState = await state();
+    assert.equal(droppedState.revision, 2);
+    assert.equal(droppedState.space.nodes.find(node => node.label === 'dropped.md').content.asset.format, 'md');
+    const imageCard = droppedState.space.nodes.find(node => node.content.asset.format === 'png');
     await page.getByRole('button', { name: 'Fit all', exact: true }).click();
-    await page.locator('.react-flow__node[data-id="' + imageCard.id + '"]').dblclick();
-    const preview = details.getByRole('img', { name: imageCard.label });
-    await expect(preview).toBeVisible();
-    await expect.poll(() => preview.evaluate(image => Math.max(image.naturalWidth, image.naturalHeight))).toBe(512);
-    await page.getByRole('button', { name: 'Back' }).click();
+    await node(imageCard.id).dblclick();
+    await expect(viewer(imageCard.label).getByRole('img')).toHaveCSS('object-fit', 'contain');
+    await close(imageCard.label);
   } finally {
     await cdp.detach();
   }
+
   const originalBlob = path.join(project, 'assets', 'asset-' + assets[0].versionId + '.txt');
   const replacementFile = path.join(inputs, 'updated.txt');
   await writeFile(replacementFile, 'Revised requirements\n');
-  await card.dblclick();
-  const replace = details.getByRole('button', { name: 'Replace file' });
   await pick(app, []);
-  await replace.click();
-  await expect(replace).toBeEnabled();
-  await expect(operationNotice(page, 'Replace file', 'success')).toHaveCount(0);
+  assert.equal((await write('replaceAsset', original)).value, null);
   await pick(app, [image]);
-  await replace.click();
-  await expectNoticeDetail(page, 'Replace file', 'failed', 'Choose a replacement with the original format');
-  assert.equal((await page.evaluate(() => window.forge.project.view())).value.revision, 2);
+  assert.match((await write('replaceAsset', original)).error.message, /original format/);
+  assert.equal((await state()).revision, 2);
   await pick(app, [replacementFile]);
-  await replace.click();
-  await expect(operationNotice(page, 'Replace file', 'success')).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'updated.txt' })).toBeFocused();
-  await expect(details.getByLabel('Text preview')).toContainText('Revised requirements');
-  const replaced = (await page.evaluate(() => window.forge.project.view())).value;
-  assert.equal(replaced.revision, 3);
-  assert.equal(replaced.space.nodes.length, 4);
-  const updated = replaced.space.nodes.find(node => node.id === beforeRestart.value.space.nodes[0].id);
+  assert.equal((await write('replaceAsset', original)).value.revision, 3);
+  const replaced = await state();
+  const updated = replaced.space.nodes.find(node => node.id === originalId);
   assert.equal(updated.content.asset.assetId, assets[0].assetId);
   assert.notEqual(updated.content.asset.versionId, assets[0].versionId);
   assert.deepEqual(await readFile(originalBlob), await readFile(a));
-  await page.getByRole('button', { name: 'Back' }).click();
+  await chromeCommand(page, 'File', 'Revert to Saved Project…');
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
-  await expect(card.getByText('requirements.txt')).toBeVisible();
-  const restored = (await page.evaluate(() => window.forge.project.view())).value;
+  await expect(node(originalId).getByText('requirements.txt')).toBeVisible();
+  const restored = await state();
   assert.equal(restored.revision, 4);
   assert.deepEqual(restored.space.nodes[0].content.asset, assets[0]);
-  await card.dblclick();
-  await expect(details.getByLabel('Text preview')).toContainText('Привет');
-  await page.getByRole('button', { name: 'Back' }).click();
+  await node(originalId).dblclick();
+  await expect(viewer('requirements.txt').getByText('Привет')).toBeVisible();
+  await close('requirements.txt');
+
   const changed = await readFile(originalBlob);
   changed[changed.length - 1] = 0x20;
   await writeFile(originalBlob, changed);
-  await card.dblclick();
-  await expect(details.getByRole('alert')).toHaveText('The stored file failed its integrity check');
-  await expect(details.getByLabel('Text preview')).toHaveCount(0);
+  await node(originalId).dblclick();
+  await expect(viewer('requirements.txt').getByRole('alert')).toHaveText('The stored file failed its integrity check');
+  await close('requirements.txt');
   const rejected = path.join(run, 'rejected.txt');
   await chooseDownload(app, rejected);
-  await download.click();
-  await expect(details.getByRole('alert')).toHaveCount(2);
+  assert.equal((await call('downloadAsset', original)).ok, false);
   await assert.rejects(readFile(rejected), error => error.code === 'ENOENT');
   assert.equal((await readdir(run)).filter(name => name.startsWith('.forge-export-')).length, 0);
-  assert.equal((await page.evaluate(() => window.forge.project.view())).value.revision, 4);
-  await page.getByRole('button', { name: 'Back' }).click();
-  const markdown = restored.space.nodes.find(node => node.label === 'dropped.md');
-  assert.ok(markdown);
-  const markdownCard = page.locator('.react-flow__node[data-id="' + markdown.id + '"]');
-  await markdownCard.dblclick();
-  await details.getByRole('button', { name: 'Edit text' }).click();
-  const field = details.getByLabel('File text');
-  await expect(field).toBeFocused();
-  await expect(field).toHaveValue('# Dropped fixture\n');
-  const saveText = details.getByRole('button', { name: 'Save text' });
-  await field.fill('𐍈'.repeat(65_537));
-  await expect(details.getByRole('alert')).toHaveText('Text exceeds the 256 KiB editor limit');
-  await expect(saveText).toBeDisabled();
-  const newText = '# Привет 𐍈\nSecond line\n';
-  await field.fill(newText);
-  await chromeCommand(page, 'File', 'Projects');
-  await expectNoticeDetail(page, 'Leave editor', 'warning', 'Save or discard the file changes before leaving.');
-  await expect(field).toHaveValue(newText);
 
+  const markdown = restored.space.nodes.find(node => node.label === 'dropped.md');
+  const markdownSelection = select(markdown.id, markdown.content.asset.versionId);
+  assert.equal((await write('editTextAsset', markdownSelection, { text: '𐍈'.repeat(65_537) })).ok, false);
+  const newText = '# Привет 𐍈\nSecond line\n';
+  const encodedText = '\uFEFF' + newText.replaceAll('\n', '\r\n');
   const writer = new DatabaseSync(path.join(project, '.forge', 'workspace.sqlite'));
   try {
     writer.exec('BEGIN IMMEDIATE');
-    await saveText.click();
-    await expectNoticeDetail(page, 'Save text', 'failed', 'PROJECT_IO_ERROR');
-    await expect(field).toHaveValue(newText);
-    assert.equal((await page.evaluate(() => window.forge.project.view())).value.revision, 4);
+    assert.equal((await write('editTextAsset', markdownSelection, { text: encodedText })).ok, false);
+    assert.equal((await state()).revision, 4);
   } finally {
     writer.close();
   }
-  await saveText.click();
-  await expect(operationNotice(page, 'Save text', 'success')).toBeVisible();
-  await expect(details.getByLabel('Text preview')).toContainText('# Привет 𐍈');
-  const afterEdit = (await page.evaluate(() => window.forge.project.view())).value;
-  assert.equal(afterEdit.revision, 5);
+  assert.equal((await write('editTextAsset', markdownSelection, { text: encodedText })).value.revision, 5);
+  const afterEdit = await state();
   const editedMarkdown = afterEdit.space.nodes.find(node => node.id === markdown.id).content.asset;
   assert.equal(editedMarkdown.assetId, markdown.content.asset.assetId);
   assert.notEqual(editedMarkdown.versionId, markdown.content.asset.versionId);
   const managedFile = asset => path.join(project, 'assets', 'asset-' + asset.versionId + '.md');
-  assert.equal(await readFile(managedFile(editedMarkdown), 'utf8'), '\uFEFF' + newText.replaceAll('\n', '\r\n'));
+  assert.equal(await readFile(managedFile(editedMarkdown), 'utf8'), encodedText);
   assert.equal(await readFile(managedFile(markdown.content.asset), 'utf8'), originalMarkdown);
   await writeFile(path.join(run, 'observations.json'), JSON.stringify({
     platform: process.platform, pickerCancellation: true, perFileBatchResults: true,
     singleRevisionForAcceptedFiles: 1, originalsPreserved: true, duplicateNameSeparateIds: true,
-    showsDigestInFileDetails: true, assetNodesAfterRestart: 2, trustedChromiumFileDrop: true,
-    utf8TextPreview: true, pngThumbnailMaximumEdge: 512, saveDialogCancellation: true,
-    downloadMatchesOriginal: true, existingDestinationPreserved: true,
-    sameLengthCorruptionRejectedInPreviewAndDownload: true, noStagedExportAfterRejection: true,
-    verifiedReadsDoNotChangeRevision: true,
-    replacementCancellationAndInvalidFormatDoNotChangeRevision: true, replacementKeepsCardAndAssetId: true,
-    replacementCreatesNewVersionInSingleRevision: true, undoRestoresOriginalVersionAndPreview: true,
-    editorRejectsOversizeUtf8: true, dirtyEditorBlocksNavigation: true, busyDatabaseKeepsDraft: true,
-    textSavePreservesBomAndCrlf: true, textSaveKeepsOriginalAndCreatesNewVersion: true,
+    readOnlyUtf8Viewer: true, assetNodesAfterRestart: 2, trustedChromiumFileDrop: true,
+    fitWithoutCropping: true, saveDialogCancellation: true, downloadMatchesOriginal: true,
+    existingDestinationPreserved: true, sameLengthCorruptionRejectedInPreviewAndDownload: true,
+    noStagedExportAfterRejection: true, verifiedReadsDoNotChangeRevision: true,
+    replacementKeepsCardAndAssetId: true, undoRestoresOriginalVersionAndPreview: true,
+    busyDatabaseDoesNotCommitText: true, textSavePreservesBomAndCrlf: true,
   }, null, 2) + '\n');
-  console.log('Asset import, preview, download, replacement and text editor PASS. Evidence: ' + run);
+  console.log('Asset import, read-only viewer, download and version APIs PASS. Evidence: ' + run);
 } finally {
   await app.close();
 }

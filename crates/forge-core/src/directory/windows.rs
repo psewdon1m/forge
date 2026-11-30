@@ -622,7 +622,7 @@ pub(super) fn read_file(
         Ok(())
     };
     inspect_file(&file)?;
-    if expected.bytes > limit || expected.bytes > crate::assets::MAX_FILE_BYTES {
+    if expected.bytes > limit {
         return Err(Error::Link(
             "LIMIT_EXCEEDED",
             "The Directory file exceeds the reading limit",

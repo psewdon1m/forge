@@ -1,10 +1,11 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { File, FileArchive, FileAudio, FileCode, FileImage, FileSpreadsheet, FileText, FileVideo, type LucideIcon } from 'lucide-react';
-import { fileThumbnail, formatBytes, type FileThumbnail } from './file-thumbnail';
+import { fileThumbnail, type FileThumbnail } from './file-thumbnail';
+import { formatBytes } from './byte-size';
 import { galleryReads } from './gallery-mosaic';
-import { ProjectDialog } from './project-chrome';
-import type { AnalysisTarget, AssetFormat, AssetRef, DocumentaryPage } from './project-api';
+import { FileViewer } from './file-viewer';
+import type { AnalysisTarget, AssetFormat, DocumentaryPage, SourceFile } from './project-api';
 import { imageFormat } from './data-links';
 import { vectorFormat } from './vector-preview';
 import { videoFormat } from './video-player';
@@ -13,10 +14,11 @@ import { defaultDocumentaryFolder, RevisionStatus, WorkflowControls, type Workfl
 const batchSize = 100;
 const archives = new Set<AssetFormat>(['zip', '7z', 'rar']);
 const executables = new Set<AssetFormat>(['dll', 'exe']);
-const documents = new Set<AssetFormat>(['txt', 'md', 'pdf', 'docx', 'odt']);
+const documents = new Set<AssetFormat>(['txt', 'md', 'pdf', 'docx', 'odt', 'pptx']);
 const audio = new Set<AssetFormat>(['mp3', 'flac', 'wav', 'aac', 'm4a']);
 
-function fileIcon(format: AssetFormat): LucideIcon {
+function fileIcon(format: AssetFormat | null): LucideIcon {
+  if (!format) return File;
   if (archives.has(format)) return FileArchive;
   if (executables.has(format) || format === 'json') return FileCode;
   if (documents.has(format)) return FileText;
@@ -35,9 +37,10 @@ function ThumbnailContents({ thumbnail }: { thumbnail: FileThumbnail }) {
   </tbody></table></div>;
 }
 
-function DocumentaryTile({ name, detail, icon: Icon, preview, thumbnail }: {
-  name: string; detail: string; icon: LucideIcon; preview?: ReactNode; thumbnail?: ReactNode;
+function DocumentaryTile({ file, projectId, nodeId, detail, icon: Icon, thumbnail }: {
+  file: SourceFile; projectId: string; nodeId: string; detail: string; icon: LucideIcon; thumbnail?: ReactNode;
 }) {
+  const name = file.name;
   const trigger = useRef<HTMLButtonElement>(null);
   const [opened, setOpened] = useState(false);
   function close() {
@@ -47,27 +50,18 @@ function DocumentaryTile({ name, detail, icon: Icon, preview, thumbnail }: {
 
   return <>
     <article className="documentary-tile" title={name}>
-      <div className="documentary-media" aria-hidden>{thumbnail ?? preview ?? <Icon size={28} />}</div>
+      <div className="documentary-media" aria-hidden>{thumbnail ?? <Icon size={28} />}</div>
       <div className="documentary-caption">
         <button type="button" ref={trigger} onClick={() => setOpened(true)} aria-haspopup="dialog">{name}</button>
         <span>{detail}</span>
       </div>
     </article>
-    {opened && <ProjectDialog title={name} description={detail} onClose={close}>
-      <div className="documentary-viewer" onKeyDown={event => {
-        event.stopPropagation();
-        if (event.key === 'Escape') { event.preventDefault(); close(); }
-      }}>
-        {(preview ?? thumbnail) ? <div className="documentary-viewer-media">{preview ?? thumbnail}</div> :
-          <p>No content preview available.</p>}
-        <button type="button" onClick={close} autoFocus>Close preview</button>
-      </div>
-    </ProjectDialog>}
+    {opened && <FileViewer asset={file} projectId={projectId} nodeId={nodeId} onClose={close} />}
   </>;
 }
 
-function DocumentaryFile({ file, projectId, targetId, sourceRevision }: AnalysisTarget & {
-  file: AssetRef; sourceRevision: string;
+export function DocumentaryFile({ file, projectId, targetId, sourceRevision }: AnalysisTarget & {
+  file: SourceFile; sourceRevision?: string;
 }) {
   const tile = useRef<HTMLDivElement>(null);
   const [thumbnail, setThumbnail] = useState<FileThumbnail>();
@@ -76,7 +70,7 @@ function DocumentaryFile({ file, projectId, targetId, sourceRevision }: Analysis
   useEffect(() => {
     const element = tile.current;
     const api = window.forge?.project;
-    if (!element || !api?.documentaryPreview || archives.has(format) || executables.has(format)) return;
+    if (!element || !api?.documentaryPreview || !format || archives.has(format) || executables.has(format)) return;
     const controller = new AbortController();
     const { signal } = controller;
     const observer = new IntersectionObserver(entries => {
@@ -84,7 +78,8 @@ function DocumentaryFile({ file, projectId, targetId, sourceRevision }: Analysis
       observer.disconnect();
       void galleryReads(async () => {
         if (signal.aborted) return;
-        const reply = await api.documentaryPreview({ projectId, targetId, sourceRevision, versionId });
+        const reply = await (sourceRevision ? api.documentaryPreview({ projectId, targetId, sourceRevision, versionId })
+          : api.viewerExcerpt({ projectId, nodeId: targetId, versionId }));
         if (signal.aborted || !reply.ok || !reply.value) return;
         const preview = await fileThumbnail(reply.value, signal);
         if (!signal.aborted) setThumbnail(preview);
@@ -95,7 +90,7 @@ function DocumentaryFile({ file, projectId, targetId, sourceRevision }: Analysis
   }, [format, projectId, targetId, versionId, sourceRevision]);
 
   return <div ref={tile} className="documentary-file">
-    <DocumentaryTile name={file.name} detail={[format.toUpperCase(), formatBytes(file.bytes)].join(' · ')}
+    <DocumentaryTile file={file} projectId={projectId} nodeId={targetId} detail={[format?.toUpperCase() ?? 'File', formatBytes(file.bytes)].join(' · ')}
       icon={fileIcon(format)} thumbnail={thumbnail && <ThumbnailContents thumbnail={thumbnail} />} />
   </div>;
 }
@@ -151,7 +146,7 @@ export function DocumentaryPlain({ projectId, targetId, outputVersion, settings,
         <span>Latest revision</span>
         {revision.archiveName ? <strong>{revision.archiveName}</strong> : revision.savedAt &&
           <time dateTime={revision.savedAt}>{new Date(revision.savedAt).toLocaleString()}</time>}
-      </header> : <p>No saved revision yet.</p>}
+      </header> : <p>No revision yet.</p>}
       {revision.items.map(file => <DocumentaryFile key={file.versionId}
         {...{ projectId, targetId, file }} sourceRevision={revision.sourceRevision} />)}
     </>}

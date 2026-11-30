@@ -3,7 +3,7 @@ import { ArrowPath } from './space-arrows';
 
 export const schemeLabels: Record<SchemeElement['kind'], string> = {
   rectangle: 'Rectangle', ellipse: 'Circle', diamond: 'Diamond', text: 'Note', line: 'Line',
-  note: 'Note', checklist: 'Checklist', arrow: 'Arrow', import: 'Import', export: 'Export', view: 'View',
+  note: 'Note', checklist: 'Checklist', asset: 'File', arrow: 'Arrow', import: 'Import', export: 'Export', view: 'View',
   vectorscope: 'Vectorscope', histogram: 'Histogram', rgbParade: 'RGB Parade', waveform: 'Waveform',
   background: 'Background', frame: 'Frame', transform: 'Transform', merge: 'Merge', editorText: 'Text',
   tonalAdjustment: 'Tonal Adjustment', chromaticAdjustment: 'Chromatic Adjustment', statisticalAdjustment: 'Statistical Adjustment',
@@ -67,11 +67,11 @@ export function arrowBox(points: ProjectPosition[]) {
     points: points.map(point => ({ x: (point.x - left) / width, y: (point.y - top) / height })) };
 }
 
-export function noteValues(graph: SchemeGraph) {
+export function noteValues(graph: SchemeGraph, assetTexts?: ReadonlyMap<string, string>) {
   const elements = new Map(graph.elements.map(item => [item.id, item]));
   const inputs = new Map<string, string[]>();
   for (const line of graph.lines) {
-    if (line.sourcePort !== 'text') continue;
+    if (line.sourcePort !== 'text' && line.sourcePort !== 'routed') continue;
     const sources = inputs.get(line.to) ?? [];
     sources.push(line.from);
     inputs.set(line.to, sources);
@@ -84,7 +84,7 @@ export function noteValues(graph: SchemeGraph) {
     const item = elements.get(id);
     if (!item || evaluating.has(id)) return '';
     evaluating.add(id);
-    const text = item.kind === 'checklist'
+    const text = item.asset ? assetTexts?.get(item.asset.versionId) ?? '' : item.kind === 'checklist'
       ? (item.items ?? []).map(task => '- [' + (task.done ? 'x' : ' ') + '] ' + task.label).join('\n')
       : [item.text, ...(inputs.get(id) ?? []).map(output)].filter(Boolean).join('\n\n').slice(0, 256 * 1024);
     evaluating.delete(id);
@@ -133,7 +133,7 @@ export function SchemePreview({ document }: { document: SchemeDocument }) {
   const margin = 12;
   return <svg className="scheme-preview" role="img" aria-label="Scheme preview"
     viewBox={`${bounds.x - margin} ${bounds.y - margin} ${bounds.width + margin * 2} ${bounds.height + margin * 2}`}>
-    {(document.groups ?? []).map(({ id, label, frame }) => frame && <g key={id}
+    {(document.groups ?? []).map(({ id, label, frame, color }) => frame && <g key={id} className="scheme-preview-group" data-space-color={color}
       transform={`translate(${frame.position.x} ${frame.position.y})`}>
       <rect className="scheme-check-frame" width={frame.size.width} height={frame.size.height} />
       {label && <text y={-3}>{label}</text>}
@@ -152,10 +152,14 @@ export function SchemePreview({ document }: { document: SchemeDocument }) {
         {line.text && <text x={mid} y={(start.y + end.y) / 2 - 3} textAnchor="middle">{line.text}</text>}
       </g>;
     })}
-    {document.elements.filter(item => !item.arrow).map(item => <g key={item.id}
+    {document.elements.filter(item => !item.arrow).map(item => <g key={item.id} data-space-color={item.color}
       transform={`translate(${item.position.x} ${item.position.y}) rotate(${item.angle ?? 0} ${item.width / 2} ${item.height / 2})`}>
       {isFigure(item) && <g className="scheme-figure"><FigureGeometry {...item} /></g>}
       {item.kind === 'checklist' && <rect className="scheme-check-frame" width={item.width} height={item.height} />}
+      {item.kind === 'junction' && <>
+        <rect className="scheme-check-frame" width={item.width} height={item.height} />
+        <text x={item.width / 2} y={item.height / 2} textAnchor="middle" dominantBaseline="central" className="junction-label">TextContent</text>
+      </>}
       {(item.kind === 'note' || item.kind === 'text') && <path className="scheme-note-rule" d={`M0 0 V${item.height}`} />}
       {(item.text || item.kind === 'checklist') && <foreignObject width={item.width} height={item.height}>
         {item.kind === 'checklist' ? <div className="scheme-check-preview">
@@ -164,6 +168,8 @@ export function SchemePreview({ document }: { document: SchemeDocument }) {
         </div> : <div className={'scheme-preview-text' + (isFigure(item) ? ' scheme-preview-centered' : '')}>{item.text}</div>}
       </foreignObject>}
     </g>)}
-    {document.elements.filter(item => item.arrow).map(item => <ArrowPath key={item.id} points={arrowPoints(item, elements)} />)}
+    {document.elements.filter(item => item.arrow).map(item => <g key={item.id} data-space-color={item.color}>
+      <ArrowPath points={arrowPoints(item, elements)} />
+    </g>)}
   </svg>;
 }

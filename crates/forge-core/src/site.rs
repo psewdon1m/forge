@@ -36,18 +36,7 @@ impl Site {
 
     fn validate(&self) -> Result<()> {
         if let Some(address) = &self.url {
-            let url = Url::parse(address).map_err(|_| Error::Invalid("Invalid Site URL"))?;
-            if address.len() > 4096
-                || url.as_str() != address
-                || url.scheme() != "https"
-                || !url.has_host()
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || url.fragment().is_some()
-                || url.query_pairs().any(|(key, _)| private_parameter(&key))
-            {
-                return Err(Error::Invalid("Site URLs require a public HTTPS address"));
-            }
+            validate_public_url(address)?;
         }
         let Some(reference) = &self.reference else {
             return Ok(());
@@ -101,6 +90,22 @@ impl Site {
         *payload = serde_json::to_string(&self)?;
         Ok(())
     }
+}
+
+pub(crate) fn validate_public_url(address: &str) -> Result<()> {
+    let url = Url::parse(address).map_err(|_| Error::Invalid("Invalid Site URL"))?;
+    if address.len() > 4096
+        || url.as_str() != address
+        || url.scheme() != "https"
+        || !url.has_host()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || url.query_pairs().any(|(key, _)| private_parameter(&key))
+    {
+        return Err(Error::Invalid("Site URLs require a public HTTPS address"));
+    }
+    Ok(())
 }
 
 fn private_parameter(key: &str) -> bool {

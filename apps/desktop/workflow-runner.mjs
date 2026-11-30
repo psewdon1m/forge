@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { constants, createReadStream } from 'node:fs';
-import { appendFile, copyFile, link, lstat, mkdir, mkdtemp, open, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, link, lstat, mkdir, mkdtemp, open, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { ffmpeg } from './media-decoder.mjs';
@@ -9,6 +9,8 @@ import { inspectVideo, nvencExecutable, videoDemuxer } from './video-acceleratio
 import { writeWorkflowDocx } from './workflow-docx.mjs';
 import { renderLayout } from './workflow-layout.mjs';
 import { convertWorkflowMarkdown, convertWorkflowPdf, printWorkflowPdf, schemePage, textPage } from './workflow-pdf.mjs';
+import { writeExternalArchive } from './workflow-archive.mjs';
+import { historyText, writeProjectHistory } from './project-history.mjs';
 
 const files = new Set(['FileCollection', 'ImageCollection']);
 const itemLimit = 5000;
@@ -18,8 +20,13 @@ const audio = ['wav', 'flac', 'mp3', 'aac', 'm4a'];
 const text = ['txt', 'md'];
 const documentsType = 'forge.documents';
 const converterType = 'forge.converter';
+const compressorType = 'forge.compressor';
+const compressible = new Set(['jpg', 'jpeg', 'png', 'webp', ...video]);
 const defaultDocumentaryFolder = '.docs/archive';
 const workflowLabel = node => node.content.typeId === documentsType && node.label === 'Documents' ? 'Documentary' : node.label;
+const historyEvents = new Map([
+  [documentsType, 'documentary'], [converterType, 'converter'], [compressorType, 'compressor'], ['forge.saver', 'saver'],
+]);
 const revisionSuffix = /_revision_\d{2}-\d{2}-\d{4}_\d{2}-\d{2}(?:_\d+)?\.zip$/i;
 const encoders = {
   jpg: ['-c:v', 'mjpeg'], jpeg: ['-c:v', 'mjpeg'], png: ['-c:v', 'png'], webp: ['-c:v', 'libwebp'],
@@ -53,15 +60,17 @@ const signalModes = new Map([
 ]);
 const legacySignal = 'forge.signal';
 const isSignal = type => type === legacySignal || signalModes.has(type);
-const runnable = new Set([documentsType, converterType, 'forge.compressor', 'forge.saver',
+const runnable = new Set([documentsType, converterType, compressorType, 'forge.saver',
   'forge.simple-editor', 'forge.layout', legacySignal, ...signalModes.keys()]);
-const timestamp = () => new Date().toISOString();
 const filenameExt = value => path.extname(value).slice(1).toLowerCase();
 const nameOf = value => path.basename(value, path.extname(value));
-const logText = value => String(value).replace(/[\r\n\t\x00-\x1f]+/g, ' ').slice(0, 450);
+
+function workflowError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
 
 function requireValue(reply) {
-  if (!reply.ok) throw new Error(reply.error.message);
+  if (!reply.ok) throw workflowError(reply.error.code, reply.error.message);
   return reply.value;
 }
 
@@ -80,7 +89,8 @@ function revisionFilename(title, date = new Date()) {
   const pad = value => String(value).padStart(2, '0');
   const day = [pad(date.getDate()), pad(date.getMonth() + 1), date.getFullYear()].join('-');
   const time = [pad(date.getHours()), pad(date.getMinutes())].join('-');
-  const filename = stem + '_revision_' + day + '_' + time + '.zip';
+  const instant = pad(date.getSeconds()) + String(date.getMilliseconds()).padStart(3, '0');
+  const filename = stem + '_revision_' + day + '_' + time + '_' + instant + '.zip';
   return safePart(reservedPart.test(filename) ? '_' + filename : filename);
 }
 
@@ -159,7 +169,7 @@ async function media(args, cwd, onProgress, executable = ffmpeg()) {
   try {
     await new Promise((resolve, reject) => {
       child.once('error', reject);
-      child.once('close', code => code === 0 ? resolve() : reject(new Error(logText(message || 'FFmpeg failed.'))));
+      child.once('close', code => code === 0 ? resolve() : reject(new Error(historyText(message || 'FFmpeg failed.'))));
     });
   } finally { clearTimeout(timer); }
 }
@@ -215,16 +225,18 @@ export class WorkflowRunner {
   #report;
   #rendererDirectory;
   #acceleration;
+  #diagnose;
   #schedule = new Map();
   #timer;
   #project;
 
-  constructor(request, resolve, report, rendererDirectory, acceleration = () => true) {
+  constructor(request, resolve, report, rendererDirectory, acceleration = () => true, diagnose = () => {}) {
     this.#request = request;
     this.#resolve = resolve;
     this.#report = report;
     this.#rendererDirectory = rendererDirectory;
     this.#acceleration = acceleration;
+    this.#diagnose = diagnose;
   }
 
   pause() {
@@ -307,25 +319,47 @@ export class WorkflowRunner {
       if (!start) throw new Error('Choose a workflow object in the open project.');
       signal = isSignal(start.content.typeId);
       if (signal) this.#report(projectId, nodeId, { state: 'running', pulse });
+      const mode = signalModes.get(start.content.typeId) ??
+        (start.content.typeId === legacySignal ? settings(start).mode ?? 'manual' : undefined);
+      const reason = cause !== 'Manual' || mode === 'manual' ? cause + ' · ' + workflowLabel(start) : cause;
+      const trigger = cause === 'Scheduled date' ? 'scheduled-date' : cause === 'Scheduled interval' ? 'scheduled-interval'
+        : mode === 'manual' ? 'signal-button' : 'manual';
       const links = initial.resolvedLinks ?? initial.space.links ?? [];
       const signalLinks = links.filter(link => link.dataType === 'Signal');
       const affected = new Set([nodeId]);
       for (const id of affected) for (const link of signalLinks) if (link.source.nodeId === id) affected.add(link.target.nodeId);
+      const nodes = new Map(initial.space.nodes.map(node => [node.id, node]));
+      const incoming = new Map();
+      for (const link of links) {
+        const target = link.target.nodeId;
+        if (!incoming.has(target)) incoming.set(target, []);
+        incoming.get(target).push(link.source.nodeId);
+      }
+      const dependencies = new Map();
+      for (const id of affected) {
+        const upstream = new Set(incoming.get(id));
+        // Pool provides live data, so wait for its producers when they run in this pulse.
+        for (const source of upstream) {
+          if (nodes.get(source)?.content.typeId !== 'forge.pool') continue;
+          for (const member of incoming.get(source) ?? []) upstream.add(member);
+        }
+        dependencies.set(id, [...upstream].filter(source => affected.has(source)));
+      }
       const queue = [...affected];
       const completed = new Set();
       const attempted = new Set();
       while (queue.length) {
-        const ready = queue.findIndex(id => links.every(link =>
-          link.target.nodeId !== id || !affected.has(link.source.nodeId) || attempted.has(link.source.nodeId)));
+        const ready = queue.findIndex(id => dependencies.get(id).every(source => attempted.has(source)));
         if (ready < 0) throw new Error('The signal graph has a cycle.');
         const id = queue.splice(ready, 1)[0];
         attempted.add(id);
-        if (id !== nodeId && !signalLinks.some(link => link.target.nodeId === id && completed.has(link.source.nodeId))) continue;
-        const node = initial.space.nodes.find(item => item.id === id);
+        if (dependencies.get(id).some(source => !completed.has(source))) continue;
+        const node = nodes.get(id);
         if (!node || !runnable.has(node.content.typeId)) continue;
         if (isSignal(node.content.typeId)) { completed.add(id); continue; }
         const progressKind = node.content.typeId === converterType ? 'conversion'
-          : node.content.typeId === documentsType ? 'revision' : undefined;
+          : node.content.typeId === documentsType ? 'revision'
+          : node.content.typeId === compressorType ? 'compression' : undefined;
         let progress = progressKind && { phase: 'preparing', startedAt: Date.now() };
         let lastProgress = performance.now();
         const report = (state, detail) => this.#report(projectId, node.id, { state, pulse, detail,
@@ -340,24 +374,24 @@ export class WorkflowRunner {
             report('running');
           }
         });
+        const started = performance.now();
+        const diagnose = errorCode => this.#diagnose({ projectId, nodeId: node.id, type: node.content.typeId, pulse, trigger,
+          duration: performance.now() - started, errorCode });
         report('running');
-        const reason = id === nodeId ? cause : cause + ' · ' + workflowLabel(start);
         try {
-          let detail = await this.#perform(root, initial, node, request, updateProgress);
-          try { await this.#history(root, reason, node, 'Success', pulse); }
-          catch (error) {
-            if (node.content.typeId !== documentsType) throw error;
-            detail = 'Revision saved. Could not write project history: ' + error.message;
-          }
+          const detail = await this.#perform(root, initial, node, request, updateProgress);
+          await this.#history(root, reason, node, 'Success', pulse);
           success++;
           completed.add(id);
           report('done', detail);
+          diagnose();
         } catch (error) {
           failed++;
           let detail = error.message;
           try { await this.#history(root, reason, node, 'Failed · ' + error.message, pulse); }
           catch (failure) { detail += ' · ' + failure.message; }
           report('error', detail);
+          diagnose(error.code ?? 'WORKFLOW_FAILED');
         }
       }
       const final = await request({ kind: 'view' });
@@ -376,12 +410,8 @@ export class WorkflowRunner {
   }
 
   async #history(root, reason, node, status, pulse) {
-    if (['forge.simple-editor', 'forge.layout'].includes(node.content.typeId)) return;
-    const folder = await folderIn(root, ['.history']);
-    const log = path.join(folder, timestamp().slice(0, 10) + '.txt');
-    const info = await lstat(log).catch(error => error.code === 'ENOENT' ? undefined : Promise.reject(error));
-    if (info && (!info.isFile() || info.isSymbolicLink())) throw new Error('The project history file is unavailable.');
-    await appendFile(log, [timestamp(), reason, workflowLabel(node), status + ' [' + pulse + ']'].map(logText).join(' — ') + '\n', 'utf8');
+    const event = historyEvents.get(node.content.typeId);
+    if (event) await writeProjectHistory(root, { event, reason, label: workflowLabel(node), result: status, pulse });
   }
 
   async #perform(root, initial, node, request, updateProgress) {
@@ -389,11 +419,13 @@ export class WorkflowRunner {
     const config = settings(node);
     const own = link => link.target.nodeId === node.id;
     const incoming = (initial.resolvedLinks ?? initial.space.links ?? []).filter(own);
-    let sourceLinks = incoming.filter(link => link.target.portId === 'files' && files.has(link.dataType));
+    const compressor = type === compressorType;
+    const sourceLinks = incoming.filter(link => link.target.portId === 'files' &&
+      (compressor ? link.dataType === 'FileCollection' : files.has(link.dataType)));
     const sources = new Map(initial.space.nodes.map(source => [source.id, source]));
     const rules = type === converterType ? conversionRules(config.rules) : undefined;
-    if (rules && !sourceLinks.length) throw new Error('Connect a file or Directory first.');
-    const revisionFolder = type === documentsType ? relativeFolder(config.folder, defaultDocumentaryFolder) : undefined;
+    if (rules && !sourceLinks.length) throw workflowError('WORKFLOW_INPUT_MISSING', 'Connect a file or Directory first.');
+    const documentary = type === documentsType;
     let saverDestination;
     if (type === 'forge.saver') {
       const pathLink = incoming.find(link => link.target.portId === 'exportPath' && link.dataType === 'ExportPath');
@@ -402,22 +434,6 @@ export class WorkflowRunner {
       const overrideFor = pathLink && JSON.stringify([pathLink.id, linkedFolder]);
       const folder = linkedFolder && config.exportPathOverrideFor !== overrideFor ? linkedFolder : config.folder;
       saverDestination = relativeFolder(folder, 'root');
-      const destination = path.join(root, ...saverDestination);
-      const isDestination = folder => path.relative(destination, path.join(root, ...relativeFolder(folder, defaultDocumentaryFolder))) === '';
-      const archived = sourceLinks.filter(link => {
-        const source = sources.get(link.source.nodeId);
-        return source?.content.typeId === documentsType &&
-          (isDestination(defaultDocumentaryFolder) || isDestination(linkedExportFolder(source)));
-      });
-      sourceLinks = sourceLinks.filter(link => !archived.includes(link));
-      if (archived.length && !sourceLinks.length) {
-        const view = await request({ kind: 'view' });
-        const archivedSources = new Set(archived.map(link => link.source.nodeId));
-        const hasRevision = view.space.nodes.some(source => archivedSources.has(source.id) &&
-          JSON.parse(source.content.payload).archiveName);
-        if (!hasRevision) throw new Error('Create a Documentary revision first.');
-        return 'Revision already saved as ZIP.';
-      }
     }
     const scratchBase = await folderIn(root, ['.forge', 'workflow-work']);
     const scratch = await mkdtemp(path.join(scratchBase, 'run-'));
@@ -456,19 +472,43 @@ export class WorkflowRunner {
           stagedFiles.push({ link, sourceRevision, versionId: file.versionId, name, relativePath });
         }
       }
-      const textLinks = revisionFolder ? incoming.filter(link => link.target.portId === 'files' && link.dataType === 'TextContent') : [];
-      const schemes = new Set(revisionFolder ? incoming.filter(link => link.dataType === 'GraphData' && ['files', 'scheme'].includes(link.target.portId))
-        .map(link => link.source.nodeId) : []);
+      const textLinks = documentary ? incoming.filter(link => link.target.portId === 'files' &&
+        link.dataType === 'TextContent' && link.source.portId !== 'url') : [];
+      const schemes = new Set();
+      const graphInputs = documentary ? incoming.filter(link => link.dataType === 'GraphData' && ['files', 'scheme'].includes(link.target.portId))
+        .map(link => link.source.nodeId) : [];
+      const visitedPools = new Set();
+      const graphLinks = initial.resolvedLinks ?? initial.space.links;
+      for (let index = 0; index < graphInputs.length; index++) {
+        const id = graphInputs[index];
+        if (sources.get(id)?.content.typeId !== 'forge.pool') schemes.add(id);
+        else if (!visitedPools.has(id)) {
+          visitedPools.add(id);
+          for (const link of graphLinks) if (link.dataType === 'GraphData' && link.target.nodeId === id && link.target.portId === 'assets') {
+            graphInputs.push(link.source.nodeId);
+          }
+        }
+      }
       const resourceCount = stagedFiles.length + textLinks.length + schemes.size;
-      if (revisionFolder && resourceCount > itemLimit) throw new Error('The revision exceeds 5000 files.');
+      if (documentary && resourceCount > itemLimit) throw new Error('The revision exceeds 5000 files.');
       const archivingFrom = .25, savingFrom = .85, committingAt = .99;
       const knownWorkStarted = performance.now();
-      const revisionProgress = revisionFolder && ((phase, fraction) => {
+      const revisionProgress = documentary && ((phase, fraction) => {
         const remainingMs = fraction > 0 && fraction < 1
           ? (performance.now() - knownWorkStarted) * (1 - fraction) / fraction : undefined;
         updateProgress({ phase, fraction, remainingMs });
       });
-      const prepared = count => revisionProgress && revisionProgress('preparing', archivingFrom * count / resourceCount);
+      let compressionFraction = 0;
+      const compressionProgress = compressor && ((phase, fraction) => {
+        if (fraction < compressionFraction) return;
+        compressionFraction = fraction;
+        const remainingMs = fraction > 0 && fraction < 1 ? (performance.now() - knownWorkStarted) * (1 - fraction) / fraction : undefined;
+        updateProgress({ phase, fraction, remainingMs });
+      });
+      const prepared = count => {
+        if (revisionProgress) revisionProgress('preparing', archivingFrom * count / resourceCount);
+        if (compressionProgress) compressionProgress('preparing', 0.15 * count / resourceCount);
+      };
       for (const { link, sourceRevision, versionId, name, relativePath } of stagedFiles) {
         const destination = path.join(await folderIn(scratch, ['input', String(input.length)]), name);
         await request({ kind: 'exportLinkedWorkflowFile', targetId: node.id, linkId: link.id, sourceRevision, versionId, destination });
@@ -487,9 +527,12 @@ export class WorkflowRunner {
           prepared(input.length);
         }
       }
-      if (!input.length && !rules && ![documentsType, 'forge.layout'].includes(type)) throw new Error('Connect a file or Directory first.');
+      if (!input.length && !rules && ![documentsType, 'forge.layout'].includes(type)) {
+        throw workflowError('WORKFLOW_INPUT_MISSING', 'Connect a file or Directory first.');
+      }
       const resultFile = async (name, index) => path.join(await folderIn(scratch, ['output', String(index)]), safePart(name));
       let outputs = [];
+      let archivePath;
       let unreadablePages = 0;
       if (type === documentsType) {
         outputs = input;
@@ -502,15 +545,14 @@ export class WorkflowRunner {
           outputs.push({ file, name, relativePath: [name] });
           prepared(outputs.length);
         }
-        if (!outputs.length) throw new Error('Connect at least one resource to Assets.');
+        if (!outputs.length) throw workflowError('WORKFLOW_INPUT_MISSING', 'Connect at least one resource to Assets.');
         const name = revisionFilename(initial.space.title);
-        const file = await resultFile(name, outputs.length);
+        archivePath = await resultFile(name, outputs.length);
         revisionProgress('archiving', archivingFrom);
-        await request({ kind: 'workflowZip', paths: archivePaths(outputs), destination: file, level: 6 }, {
+        await request({ kind: 'workflowZip', paths: archivePaths(outputs), destination: archivePath, level: 6 }, {
           onProgress: ({ bytes, total }) => revisionProgress('archiving', archivingFrom + (savingFrom - archivingFrom) * bytes / total),
         });
         revisionProgress('saving', savingFrom);
-        await this.#save(root, revisionFolder, [{ file, name, relativePath: [name] }], '', '', created, { alwaysCreate: true });
       } else if (type === 'forge.layout') {
         const frames = await renderLayout(config, input, async item => {
           const destination = path.join(await folderIn(scratch, ['rasters']), randomUUID() + '.png');
@@ -528,25 +570,44 @@ export class WorkflowRunner {
       } else if (type === 'forge.saver') {
         await this.#save(root, saverDestination, input, String(config.prefix ?? ''), String(config.suffix ?? ''), created);
         return;
-      } else if (type === 'forge.compressor') {
+      } else if (compressor) {
         const levels = { quality: 1, balanced: 6, size: 9 };
-        if (!config.name && input.every(item => ['jpg', 'jpeg', 'png', 'webp', 'mp4', 'mov', 'mkv', 'webm'].includes(item.format))) {
+        const mode = config.compressionMode ?? (config.name ? 'archive' : 'files');
+        if (mode === 'files') {
           const profile = ['quality', 'balanced', 'size'].includes(config.profile) ? config.profile : 'balanced';
-          for (const item of input) {
-            const file = await resultFile(item.name, outputs.length);
-            await this.#compressMedia(item, profile, file, scratch);
-            const [original, compressed] = await Promise.all([stat(item.file), stat(file)]);
-            outputs.push({ file: compressed.size < original.size ? file : item.file });
+          compressionProgress('compressing', 0.15);
+          for (const [index, item] of input.entries()) {
+            let file = item.file;
+            if (compressible.has(item.format)) {
+              const target = await resultFile(item.name, index);
+              await this.#compressMedia(item, profile, target, scratch, fraction => {
+                compressionProgress('compressing', 0.15 + 0.7 * (index + fraction) / input.length);
+              });
+              const [original, compressed] = await Promise.all([stat(item.file), stat(target)]);
+              if (compressed.size && compressed.size < original.size) file = target;
+            }
+            outputs.push({ file });
+            compressionProgress('compressing', 0.15 + 0.7 * (index + 1) / input.length);
           }
-        } else {
-          const name = safePart(String(config.name || (input.length === 1 ? nameOf(input[0].name) : 'Archive')) + '.zip');
+        } else if (mode === 'archive') {
+          const format = config.archiveFormat ?? 'zip';
+          if (!['zip', '7z', 'rar'].includes(format)) throw new Error('Choose ZIP, 7z or RAR.');
+          const stem = String(config.name ?? '').trim().replace(/\.(zip|7z|rar)$/i, '') ||
+            (input.length === 1 ? nameOf(input[0].name) : 'Archive');
+          const name = safePart(stem + '.' + format);
           const destination = await resultFile(name, 0);
-          await request({ kind: 'workflowZip', paths: archivePaths(input), destination, level: levels[config.profile] ?? 6 });
+          const paths = archivePaths(input);
+          const level = levels[config.profile] ?? 6;
+          const progress = fraction => compressionProgress('archiving', 0.15 + 0.7 * fraction);
+          progress(0);
+          if (format === 'zip') {
+            await request({ kind: 'workflowZip', paths, destination, level }, { onProgress: ({ bytes, total }) => progress(bytes / total) });
+          } else await writeExternalArchive(format, paths, destination, level, scratch, progress);
           outputs = [{ file: destination }];
-        }
+        } else throw new Error('Choose Individual files or Archive.');
       } else if (rules) {
         const matching = input.filter(item => rules.has(item.format) && rules.get(item.format) !== item.format);
-        if (!matching.length) throw new Error('No files matched the conversion rules.');
+        if (!matching.length) throw workflowError('WORKFLOW_NO_MATCH', 'No files matched the conversion rules.');
         const startedAt = performance.now();
         const total = matching.length;
         updateProgress({ phase: 'converting', fraction: 0 });
@@ -610,9 +671,11 @@ export class WorkflowRunner {
       }
       const publication = { kind: 'publishWorkflow', id: node.id, operationId: randomUUID(), baseRevision: view.revision,
         paths: outputs.map(item => item.file),
-        archiveName: type === documentsType ? path.basename(created.at(-1)) : undefined };
-      await request(publication, revisionProgress ? {
-        onProgress: ({ bytes, total }) => revisionProgress('saving', savingFrom + (committingAt - savingFrom) * bytes / total),
+        archivePath };
+      if (compressionProgress) compressionProgress('saving', savingFrom);
+      const savingProgress = revisionProgress || compressionProgress;
+      await request(publication, savingProgress ? {
+        onProgress: ({ bytes, total }) => savingProgress('saving', savingFrom + (committingAt - savingFrom) * bytes / total),
       } : undefined);
       if (unreadablePages) return 'Done · ' + unreadablePages + (unreadablePages === 1 ? ' page' : ' pages') + ' without readable text';
     } catch (error) {
@@ -626,7 +689,7 @@ export class WorkflowRunner {
     }
   }
 
-  async #save(root, destination, input, prefix, suffix, created, { alwaysCreate = false } = {}) {
+  async #save(root, destination, input, prefix, suffix, created) {
     if (prefix.length > 100 || suffix.length > 100) throw new Error('Use a shorter filename prefix or suffix.');
     for (const item of input) {
       const extension = path.extname(item.name);
@@ -646,10 +709,8 @@ export class WorkflowRunner {
           try { await link(staging, file); }
           catch (error) {
             if (error.code !== 'EEXIST') throw error;
-            if (!alwaysCreate) {
-              size ??= (await stat(staging)).size;
-              if (await alreadySaved(file, size, stagedDigest)) break;
-            }
+            size ??= (await stat(staging)).size;
+            if (await alreadySaved(file, size, stagedDigest)) break;
             continue;
           }
           created.push(file);
@@ -673,14 +734,14 @@ export class WorkflowRunner {
     await this.#encodeMedia(item, options, output, cwd, progress);
   }
 
-  async #compressMedia(item, profile, output, cwd) {
+  async #compressMedia(item, profile, output, cwd, onProgress) {
     const quality = ['quality', 'balanced', 'size'].indexOf(profile);
     const encoding = item.format === 'jpg' || item.format === 'jpeg' ? ['-q:v', String([2, 5, 10][quality])]
       : item.format === 'png' ? ['-compression_level', String([4, 7, 9][quality])]
       : item.format === 'webp' ? ['-quality', String([92, 82, 67][quality])]
       : ['-crf', String((item.format === 'webm' ? [22, 30, 40] : [18, 24, 32])[quality])];
     const options = [...(photo.includes(item.format) ? ['-frames:v', '1', '-an'] : []), ...encoders[item.format], ...encoding];
-    await this.#encodeMedia(item, options, output, cwd, undefined, profile);
+    await this.#encodeMedia(item, options, output, cwd, video.includes(item.format) ? onProgress : undefined, profile);
   }
 
   async #encodeMedia(item, options, output, cwd, progress, profile) {

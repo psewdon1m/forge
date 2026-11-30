@@ -81,25 +81,25 @@ try {
   const imageNode = projectState.space.nodes.find(node => node.content.asset.format === 'png');
   const pdfNode = projectState.space.nodes.find(node => node.content.asset.format === 'pdf');
   const card = node => page.locator('.react-flow__node[data-id="' + node.id + '"]');
-  const details = page.getByRole('region', { name: 'File details' });
-  const openButton = details.getByRole('button', { name: 'Open file', exact: true });
-  const back = page.getByRole('button', { name: 'Back', exact: true });
+  const viewer = node => page.getByRole('dialog', { name: node.label, exact: true });
+  const close = async node => {
+    await page.keyboard.press('Escape');
+    await expect(viewer(node)).toHaveCount(0);
+  };
+  const openExternal = node => page.evaluate(input => window.forge.project.openAsset(input), {
+    projectId: projectState.space.projectId, nodeId: node.id, versionId: node.content.asset.versionId,
+  });
   const privateCopies = async () => (await readdir(profile)).filter(name => name.startsWith('forge-open-'));
 
   await card(imageNode).dblclick();
-  await expect.poll(() => details.getByRole('img').evaluate(element => Math.max(element.naturalWidth, element.naturalHeight))).toBe(512);
-  await openButton.click();
-  const full = details.getByRole('region', { name: 'Full-size image' });
-  const visible = full.getByRole('img');
+  const visible = viewer(imageNode).getByRole('img');
   await expect(visible).toBeVisible();
   await expect.poll(() => visible.evaluate(element => [element.naturalWidth, element.naturalHeight])).toEqual([actualWidth, actualHeight]);
   const src = await visible.getAttribute('src');
   assert.match(src, /^forge-image:\/\/view\/[a-f0-9-]+$/);
   const [imageCopy] = await privateCopies();
   assert.deepEqual(await readFile(path.join(profile, imageCopy, 'document.png')), imageBytes);
-  await full.getByRole('button', { name: 'Actual size' }).click();
-  assert.equal(Math.round((await visible.boundingBox()).width), actualWidth);
-  await full.getByRole('button', { name: 'Fit image' }).click();
+  await expect(visible).toHaveCSS('object-fit', 'contain');
   const protectedFixture = await app.evaluate(async ({ BrowserWindow }, data) => {
     const foreign = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true } });
     try {
@@ -110,33 +110,28 @@ try {
     }
   }, { entry: path.join(root, 'dist', 'index.html'), src });
   assert.equal(protectedFixture, true, 'An image capability is unusable in another window of the same session');
-  await full.getByRole('button', { name: 'Close image' }).click();
-  await expect(openButton).toBeFocused();
+  await close(imageNode);
   await expect.poll(privateCopies).toEqual([]);
-  await openButton.click();
+  await card(imageNode).dblclick();
   await expect.poll(() => visible.evaluate(element => element.naturalWidth)).toBe(actualWidth);
-  await back.click();
+  await close(imageNode);
   await expect.poll(privateCopies).toEqual([]);
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
   for (const format of ['jpeg', 'webp']) {
-    await card(projectState.space.nodes.find(node => node.content.asset.format === format)).dblclick();
-    await openButton.click();
-    await expect.poll(() => visible.evaluate(element => [element.naturalWidth, element.naturalHeight])).toEqual([640, 240]);
-    await full.getByRole('button', { name: 'Close image' }).click();
-    await back.click();
+    const node = projectState.space.nodes.find(node => node.content.asset.format === format);
+    await card(node).dblclick();
+    await expect.poll(() => viewer(node).getByRole('img').evaluate(element => [element.naturalWidth, element.naturalHeight])).toEqual([640, 240]);
+    await close(node);
     await expect.poll(privateCopies).toEqual([]);
   }
 
-  await card(pdfNode).dblclick();
-  await openButton.click();
-  await expect(details.getByRole('alert')).toHaveText('Windows could not open the file. Set a default app for this format or download the original.');
+  assert.equal((await openExternal(pdfNode)).error?.code, 'VIEWER_UNAVAILABLE');
   await expect.poll(privateCopies).toEqual([]);
   await app.evaluate(({ BrowserWindow }, mode) => {
     globalThis.qualifiedOpen.mode = mode;
     if (mode === 'native') BrowserWindow.getAllWindows()[0].show();
   }, useNative ? 'native' : 'accept');
-  await openButton.click();
-  await expect(details.getByText('Sent to the default app')).toBeVisible();
+  assert.equal((await openExternal(pdfNode)).value?.kind, 'external');
   const attempts = await app.evaluate(() => globalThis.qualifiedOpen.attempts);
   assert.equal(attempts.length, 2);
   assert.equal(path.basename(attempts[1]), 'document.pdf');
@@ -149,19 +144,18 @@ try {
   const corrupt = await readFile(blob);
   corrupt[corrupt.indexOf(Buffer.from('Forge viewing'))] = 0x58;
   await writeFile(blob, corrupt);
-  await openButton.click();
-  await expect(details.getByRole('alert')).toHaveText('The stored file failed its integrity check');
+  await card(pdfNode).dblclick();
+  await expect(viewer(pdfNode).getByRole('alert')).toHaveText('The stored file failed its integrity check');
   assert.equal(await app.evaluate(() => globalThis.qualifiedOpen.attempts.length), 2);
   assert.equal((await page.evaluate(() => window.forge.project.view())).value.revision, 1);
-  await back.click();
+  await close(pdfNode);
   await card(imageNode).dblclick();
-  await openButton.click();
   await expect.poll(() => visible.evaluate(element => element.naturalWidth)).toBe(actualWidth);
   assert.equal((await privateCopies()).length, 2);
   observations = {
     platform: process.platform, fullImageWidth: actualWidth, fullImageHeight: actualHeight,
     testedFullImageFormats: ['png', 'jpeg', 'webp'],
-    fitAndActualSizeVerified: true, fullImageSourceBytesExact: true, secondWindowDenied: true,
+    fitWithoutCroppingVerified: true, fullImageSourceBytesExact: true, secondWindowDenied: true,
     imageCloseAndBackDeletePrivateCopies: true, expiredCopyReapedWithoutDeletingUnrelatedFiles: true,
     documentMode: useNative ? 'native OS association' : 'shell stub',
     pdfViewerMissingAndSuccessFeedback: true, privatePdfMatchesManagedBytes: true, privatePdfReadOnly: true,

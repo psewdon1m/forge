@@ -1,0 +1,24 @@
+.control-help {
+  position: fixed;
+  margin: 0;
+  inset: auto;
+  max-width: min(288px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  width: max-content;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 3px 10px #1414131c;
+  pointer-events: none;
+  user-select: none;
+  font: 12px/1.4 'Space Grotesk Variable', 'Segoe UI', sans-serif;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.control-help:popover-open { display: flex; gap: 7px; align-items: flex-start; }
+.control-help > svg { flex: none; margin-top: 1px; color: var(--muted); }
+.control-help > span { min-width: 0; }
+.control-help strong { font-weight: 650; }
+.control-help strong:not([hidden]) + span:not([hidden]) { display: block; margin-top: 2px; color: var(--muted); }

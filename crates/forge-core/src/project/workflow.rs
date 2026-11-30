@@ -184,7 +184,7 @@ impl Project {
         operation_id: Uuid,
         base_revision: i64,
         paths: Vec<PathBuf>,
-        archive_name: Option<String>,
+        archive_path: Option<PathBuf>,
         mut progress: impl FnMut(u64, u64) -> Result<()>,
     ) -> Result<i64> {
         let (space, head, _) = self.read_data_head()?;
@@ -208,34 +208,46 @@ impl Project {
             return Err(Error::Invalid("Invalid workflow output"));
         }
 
-        if archive_name.is_some() && type_id != crate::workflow::DOCUMENTS {
-            return Err(Error::Invalid("Choose a Documentary object"));
+        if archive_path.is_some() != (type_id == crate::workflow::DOCUMENTS) {
+            return Err(Error::Invalid(
+                "A Documentary revision requires one ZIP archive",
+            ));
         }
 
         let store = AssetStore::open(&self.root, &self.connection, true)?;
         store.recover(&self.connection)?;
         let result = (|| {
-            let mut remaining = paths.len() as u64 * MAX_SPACE_IMPORT_BYTES;
-            let mut assets = Vec::with_capacity(paths.len());
-            let (sizes, total) = work_sizes(paths.iter().map(PathBuf::as_path))?;
+            let all_paths = paths.iter().chain(archive_path.iter());
+            let count = paths.len() + usize::from(archive_path.is_some());
+            let mut remaining = count as u64 * MAX_SPACE_IMPORT_BYTES;
+            let mut assets = Vec::with_capacity(count);
+            let (sizes, total) = work_sizes(all_paths.clone().map(PathBuf::as_path))?;
             let mut completed = 0;
-            for (path, size) in paths.iter().zip(sizes) {
+            for (path, size) in all_paths.zip(sizes) {
                 assets.push(store.prepare_with_progress(
                     &self.connection,
                     path,
                     &mut remaining,
                     None,
+                    type_id == crate::workflow::COMPRESSOR,
                     |bytes, _| progress(completed + bytes.min(size), total),
                 )?);
                 completed += size;
             }
-            let output = assets
-                .iter()
-                .map(|asset| GalleryItem {
-                    asset_id: asset.asset_id,
-                    version_id: asset.version_id,
-                })
-                .collect();
+            let item = |asset: &AssetRef| GalleryItem {
+                asset_id: asset.asset_id,
+                version_id: asset.version_id,
+            };
+            let (archive, archive_name) = if archive_path.is_some() {
+                let archive = &assets[paths.len()];
+                if archive.format != AssetFormat::Zip {
+                    return Err(Error::Invalid("The revision archive must be a ZIP"));
+                }
+                (Some(item(archive)), Some(archive.name.clone()))
+            } else {
+                (None, None)
+            };
+            let output = assets[..paths.len()].iter().map(item).collect();
             self.apply_edit(
                 EditRequest {
                     operation_id,
@@ -243,6 +255,7 @@ impl Project {
                     change: Change::PublishWorkflow {
                         id,
                         output,
+                        archive,
                         archive_name,
                     },
                 },

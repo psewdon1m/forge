@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { formatBytes } from './byte-size';
 import { timestamp } from './research-audio';
 import type { AnalysisTarget, TranscriptionLanguage, TranscriptionResult, TranscriptionReview } from './project-api';
 
@@ -79,7 +80,7 @@ export function ResearchTranscription({ projectId, targetId, recording, busy, on
       <button type="button" disabled={!provider} onClick={() => { void prepare(); }}>Review recording</button>
     </fieldset>}
     {review && <section aria-label="Recording transfer review">
-      <h4>{review.asset.name} · {new Intl.NumberFormat().format(review.asset.bytes)} bytes</h4>
+      <h4>{review.asset.name} · {formatBytes(review.asset.bytes)}</h4>
       <p>{review.provider} · {review.endpoint} · {timestamp(review.durationMs)}</p>
       <p>Recording version <code>{review.asset.versionId}</code></p>
       <p>Research revision <code>{review.revision}</code></p>

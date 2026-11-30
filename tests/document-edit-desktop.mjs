@@ -1,4 +1,4 @@
-import { chromeCommand, operationNotice, expectNoticeDetail } from './chrome-command.mjs';
+import { chromeCommand, operationNotice } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises';
@@ -61,10 +61,6 @@ async function enable(app, confirmation, chooser = 'chosen') {
   await app.evaluate((_electron, data) => { Object.assign(globalThis.editFixture, data); }, { confirmation, chooser: selection });
 }
 
-function editActions(page) {
-  return page.getByRole('region', { name: 'Document editing' });
-}
-
 async function openCard(page, id) {
   await page.locator('.react-flow__node[data-id="' + id + '"]').dblclick();
 }
@@ -79,10 +75,6 @@ const originalPath = asset => path.join(directory, 'assets', 'asset-' + asset.ve
 let app = await launch();
 try {
   let page = await app.firstWindow();
-  await chromeCommand(page, 'File', 'Documentation');
-  await expect(page.getByRole('heading', { name: 'Edit PDF and DOCX copies' })).toBeVisible();
-  await expect(page.getByText(/Save in the original format, then use Import changes/)).toBeVisible();
-  await expect(page.getByText(/If Windows cannot open an editor, download the file, edit it separately and use Replace file/)).toContainText('Open copy folder');
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Document edit fixture');
   await page.getByRole('button', { name: 'Create project' }).click();
@@ -94,29 +86,37 @@ try {
   const docxNode = baseline.space.nodes.find(node => node.content.asset.format === 'docx');
   const pdfAsset = pdfNode.content.asset;
   const docxAsset = docxNode.content.asset;
-  await openCard(page, pdfNode.id);
-  const startEdit = () => editActions(page).getByRole('button', { name: 'Edit copy', exact: true });
-  const importEdit = () => editActions(page).getByRole('button', { name: 'Import changes', exact: true });
-  const removeCopy = () => editActions(page).getByRole('button', { name: 'Discard copy', exact: true });
-  const back = () => page.getByRole('button', { name: 'Back', exact: true });
+  const call = async (name, nodeId) => {
+    const view = await projectView(page);
+    const asset = view.space.nodes.find(node => node.id === nodeId).content.asset;
+    const input = { projectId: view.space.projectId, nodeId, versionId: asset.versionId,
+      baseRevision: view.revision, operationId: randomUUID() };
+    return page.evaluate(([name, input]) => window.forge.project[name](input), [name, input]);
+  };
+  const startEdit = () => call('openEditCopy', pdfNode.id);
+  const importEdit = () => call('importEditCopy', pdfNode.id);
+  const removeCopy = () => call('discardEditCopy', pdfNode.id);
 
-  await startEdit().click();
-  await expect(editActions(page).getByText('Editor selection canceled')).toBeVisible();
+  await openCard(page, pdfNode.id);
+  const viewer = page.getByRole('dialog', { name: pdfAsset.name, exact: true });
+  await expect(viewer.getByLabel('Page 1')).toBeVisible();
+  await expect(viewer.getByRole('button', { name: 'Edit copy' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
+
+  assert.equal((await startEdit()).value, null);
   assert.equal(await app.evaluate(() => globalThis.editFixture.selections.length), 0);
   assert.deepEqual(await openEditDirectories(), []);
   await enable(app, 1, 'canceled');
-  await startEdit().click();
-  await expect(editActions(page).getByText('Editor selection canceled')).toBeVisible();
-  await expect.poll(() => app.evaluate(() => globalThis.editFixture.selections.length)).toBe(1);
-  await expect.poll(openEditDirectories).toEqual([]);
+  assert.equal((await startEdit()).value, null);
+  assert.equal(await app.evaluate(() => globalThis.editFixture.selections.length), 1);
+  assert.deepEqual(await openEditDirectories(), []);
   await enable(app, 1, { outcome: 'failed', windowsFailure: { operation: 'chooser', hresult: '0x80070005' } });
-  await startEdit().click();
-  await expect(editActions(page).getByRole('alert')).toContainText('The Windows editor chooser returned 0x80070005.');
-  await expect(editActions(page).getByRole('alert')).toContainText('Replace file.');
+  assert.match((await startEdit()).error.message, /chooser returned 0x80070005/);
   assert.deepEqual(await openEditDirectories(), []);
   await enable(app, 1);
   await app.evaluate(() => { globalThis.editFixture.deferChoice = true; });
-  await startEdit().click();
+  const pending = startEdit();
   await expect.poll(() => app.evaluate(() => typeof globalThis.editFixture.finishChoice)).toBe('function');
   try {
     const viewport = { x: 42, y: -17, zoom: 1.2 };
@@ -140,27 +140,24 @@ try {
       state.deferChoice = false;
     });
   }
-  await expect(importEdit()).toBeVisible();
+  assert.ok((await pending).value);
   const pdfCopy = await app.evaluate(() => globalThis.editFixture.selections.at(-1));
   assert.equal(path.basename(pdfCopy), 'document.pdf');
   assert.equal(path.dirname(path.dirname(pdfCopy)).toLowerCase(), profile.toLowerCase());
   assert.ok((await stat(pdfCopy)).mode & 0o200);
   assert.deepEqual(await readFile(pdfCopy), pdfOriginal);
   await enable(app, 1, { outcome: 'failed', windowsFailure: { operation: 'initialize', hresult: '0x80010106' } });
-  await editActions(page).getByRole('button', { name: 'Reopen in editor', exact: true }).click();
-  await expect(editActions(page).getByRole('alert')).toContainText('Windows editor selection setup returned 0x80010106.');
-  await expect(editActions(page).getByRole('alert')).toContainText('Open copy folder');
+  const reopen = await startEdit();
+  assert.match(reopen.error.message, /selection setup returned 0x80010106/);
+  assert.match(reopen.error.message, /Open copy folder/);
   assert.deepEqual(await readFile(pdfCopy), pdfOriginal);
 
   await enable(app, 0);
-  await importEdit().click();
-  await expect(operationNotice(page, 'Import edit', 'success')).toHaveCount(0);
+  assert.equal((await importEdit()).value, null);
   await enable(app, 1);
-  await importEdit().click();
-  await expectNoticeDetail(page, 'Import edit', 'failed', 'The edit copy is unchanged');
+  assert.match((await importEdit()).error.message, /unchanged/);
   await writeFile(pdfCopy, 'Invalid file contents');
-  await importEdit().click();
-  await expectNoticeDetail(page, 'Import edit', 'failed', 'Invalid PDF header');
+  assert.match((await importEdit()).error.message, /Invalid PDF header/);
   assert.equal((await projectView(page)).revision, 1);
   await writeFile(pdfCopy, pdfEdited);
 
@@ -169,13 +166,11 @@ try {
   page = await app.firstWindow();
   await chromeCommand(page, 'File', 'Projects');
   await page.getByRole('region', { name: 'Recent projects' }).getByRole('button', { name: 'Document edit fixture' }).click();
-  await page.getByRole('button', { name: 'Fit all', exact: true }).click();
-  await openCard(page, pdfNode.id);
-  await expect(importEdit()).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Import files', exact: true })).toBeEnabled();
+  const recovered = await call('documentEditState', pdfNode.id);
+  assert.ok(recovered.value, JSON.stringify(recovered.error));
   await enable(app, 1);
-  await importEdit().click();
-  await expect(operationNotice(page, 'Import edit', 'success')).toBeVisible();
-  await expect(editActions(page).getByText(/The card has a newer version/)).toBeVisible();
+  assert.equal((await importEdit()).value.revision, 2);
   const editedPdf = (await projectView(page)).space.nodes.find(node => node.id === pdfNode.id).content.asset;
   assert.equal(editedPdf.name, pdfAsset.name);
   assert.equal(editedPdf.assetId, pdfAsset.assetId);
@@ -184,42 +179,25 @@ try {
   assert.deepEqual(await readFile(originalPath(editedPdf)), pdfEdited);
   assert.deepEqual(await readFile(pdfCopy), pdfEdited);
   await enable(app, 0);
-  await removeCopy().click();
-  await expect(removeCopy()).toBeEnabled();
+  assert.equal((await removeCopy()).value, false);
   assert.deepEqual(await readFile(pdfCopy), pdfEdited);
   await enable(app, 1);
-  await removeCopy().click();
-  await expect(startEdit()).toBeVisible();
+  assert.equal((await removeCopy()).value, true);
   assert.deepEqual(await openEditDirectories(), []);
 
-  await back().click();
-  await openCard(page, docxNode.id);
-  await startEdit().click();
-  await expect(importEdit()).toBeVisible();
+  assert.ok((await call('openEditCopy', docxNode.id)).value);
   const docxCopy = await app.evaluate(() => globalThis.editFixture.selections.at(-1));
   assert.deepEqual(await readFile(docxCopy), docxOriginal);
   await writeFile(docxCopy, docxEdited);
-  await page.getByRole('button', { name: 'Replace file', exact: true }).click();
-  await expect(operationNotice(page, 'Replace file', 'success')).toBeVisible();
-  await expect(editActions(page).getByText(/The card has a newer version/)).toBeVisible();
-  await expect(importEdit()).toHaveCount(0);
-  const replaced = await projectView(page);
-  const replacedDocx = replaced.space.nodes.find(node => node.id === docxNode.id).content.asset;
-  const forbidden = await page.evaluate(input => window.forge.project.importEditCopy(input), {
-    projectId: replaced.space.projectId, nodeId: docxNode.id, versionId: replacedDocx.versionId,
-    operationId: randomUUID(), baseRevision: replaced.revision,
-  });
-  assert.equal(forbidden.error.code, 'EDIT_COPY_STALE');
-  await editActions(page).getByRole('button', { name: 'Open copy folder' }).click();
-  await expect.poll(() => app.evaluate(() => globalThis.editFixture.folders.at(-1))).toBe(path.dirname(docxCopy));
+  assert.equal((await call('replaceAsset', docxNode.id)).value.revision, 3);
+  assert.equal((await call('importEditCopy', docxNode.id)).error.code, 'EDIT_COPY_STALE');
+  assert.ok((await call('revealEditCopy', docxNode.id)).ok);
+  assert.equal(await app.evaluate(() => globalThis.editFixture.folders.at(-1)), path.dirname(docxCopy));
   assert.deepEqual(await readFile(docxCopy), docxEdited);
-  assert.equal((await projectView(page)).revision, 3);
-  await back().click();
+  await chromeCommand(page, 'File', 'Revert to Saved Project…');
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(page.locator('.react-flow__node[data-id="' + docxNode.id + '"]').getByText(docxAsset.name)).toBeVisible();
-  await openCard(page, docxNode.id);
-  await importEdit().click();
-  await expect(operationNotice(page, 'Import edit', 'success')).toBeVisible();
+  assert.equal((await call('importEditCopy', docxNode.id)).value.revision, 5);
   const finished = await projectView(page);
   const editedDocx = finished.space.nodes.find(node => node.id === docxNode.id).content.asset;
   assert.equal(finished.revision, 5);

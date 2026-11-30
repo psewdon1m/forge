@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { formatBytes } from './byte-size';
 import { dataPorts, type LinkNode } from './data-links';
 import type { AnalysisTarget, DataLink, ModelManifestItem, ModelPick, ModelProvider, ModelResult, ModelReview, ModelSelection } from './project-api';
 
@@ -22,7 +23,7 @@ const providerName = (provider: ModelProvider) => provider === 'ollama' ? 'Ollam
 const tableFormat = 'Return only one JSON object with columns (an array of column names) and rows (an array of arrays in column order). Each cell must be a string, number, boolean, or null. Example: {"columns":["Item","Count"],"rows":[["Camera",2]]}.';
 
 function Provenance({ item }: { item: ModelManifestItem }) {
-  return <><p>{item.kind} · {item.bytes} bytes · {item.extraction}</p>
+  return <><p>{item.kind} · {formatBytes(item.bytes)} · {item.extraction}</p>
     <p>Revision <code>{item.revision}</code></p>
     <p>Content SHA-256 <code>{item.contentSha256}</code></p>
     {item.citations.length > 0 && <ul>{item.citations.map(citation => <li key={citation.id}>Citation {citation.id} · bytes {citation.start}–{citation.end}</li>)}</ul>}</>;
@@ -158,10 +159,10 @@ export default function IntelligentPlain({ projectId, targetId, revision, links,
     </fieldset>
     {working === 'review' && <p role="status">Preparing context…</p>}
     {review && <section aria-label="Exact model context">
-      <h3>Review before sending</h3><p>{providerName(review.provider)} · {review.model} · {review.bytes} of {review.limit} bytes</p>
+      <h3>Review before sending</h3><p>{providerName(review.provider)} · {review.model} · {formatBytes(review.bytes)} of {formatBytes(review.limit)}</p>
       {review.endpoint && <p>{review.endpoint}</p>}
       {destination && <p>{tableFormat}</p>}
-      {review.materials.map(({ manifest, text }, index) => <details key={index}><summary>{index + 1}. @{manifest.title} · {manifest.kind} · {manifest.bytes} bytes</summary>
+      {review.materials.map(({ manifest, text }, index) => <details key={index}><summary>{index + 1}. @{manifest.title} · {manifest.kind} · {formatBytes(manifest.bytes)}</summary>
         <Provenance item={manifest} /><pre>{text}</pre></details>)}
       {review.requiresSiteApproval && <label className="model-check"><input type="checkbox" checked={approveSite} onChange={event => setApproveSite(event.currentTarget.checked)} /> Allow the Site quotes in this review</label>}
       <button className="primary" disabled={review.requiresSiteApproval && !approveSite} onClick={() => { void send(); }}>Send</button>

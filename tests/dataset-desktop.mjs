@@ -437,7 +437,7 @@ try {
   async function connect(sourceId, targetId, linkCount) {
     await chromeCommand(page, 'View', 'Data Links…');
     const panel = page.getByRole('region', { name: 'Data Links' });
-    await panel.getByLabel('Source port').selectOption(sourceId + ':data');
+    await panel.getByLabel('Source port').selectOption(sourceId + (sourceId === intelligent.id ? ':data' : ':file'));
     await panel.getByLabel('Target port').selectOption(targetId + ':data');
     await button(panel, 'Connect').click();
     await expect(page.getByText('6 objects · ' + linkCount + ' links', { exact: true })).toBeVisible();

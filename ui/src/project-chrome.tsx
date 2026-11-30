@@ -3,6 +3,7 @@ import { ArrowLeft, ChevronRight, Plus, Redo2, Undo2, X } from 'lucide-react';
 
 export type Command = {
   label: string;
+  help?: string;
   key?: string;
   run?: () => void;
   icon?: ReactNode;
@@ -184,7 +185,7 @@ export function CommandMenus({ menus, onOpenChange }: { menus: Menu[]; onOpenCha
       ref={panel} style={{ left: placement }} onKeyDown={onPanelKey}>
       {groups.map((group, index) => <div className="command-group" role="group" aria-label={group.heading} key={group.heading ?? index}>
         {group.heading && <div className="command-group-title" aria-hidden="true">{group.heading}</div>}
-        {group.items.map(item => <button type="button" key={item.key ?? item.label} data-command={item.label}
+        {group.items.map(item => <button type="button" key={item.key ?? item.label} data-command={item.label} data-help={item.help}
           role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
           aria-checked={item.checked} aria-haspopup={item.children ? 'menu' : undefined}
           tabIndex={-1} disabled={item.disabled} onClick={() => {

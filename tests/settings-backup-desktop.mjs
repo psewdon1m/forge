@@ -1,4 +1,4 @@
-import { chromeCommand, operationNotice, expectNoticeDetail } from './chrome-command.mjs';
+import { chromeCommand, openSettings, operationNotice, expectNoticeDetail } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -51,8 +51,8 @@ function value(reply) {
   return reply.value;
 }
 
-const enter = (page, name) => name === 'Projects' || name === 'Settings'
-  ? chromeCommand(page, 'File', name)
+const enter = (page, name) => name === 'Settings' ? openSettings(page, 'Storage & backups') : name === 'Projects'
+  ? chromeCommand(page, 'File', 'Projects')
   : page.getByRole('button', { name: name === 'Space' ? 'Back to Space' : name, exact: true }).click();
 const snapButton = page => page.getByRole('button', { name: 'Snap to grid', exact: true });
 const readSettings = async page => value(await page.evaluate(() => window.forge.project.readSettings()));

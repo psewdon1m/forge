@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
-export function SiteCardPreview({ projectId, nodeId, address, visible }: {
-  projectId: string; nodeId: string; address?: string; visible: boolean;
+export function SiteCardPreview({ projectId, nodeId, address, visible, still = false }: {
+  projectId: string; nodeId: string; address?: string; visible: boolean; still?: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const [frame, setFrame] = useState<string>();
@@ -14,18 +14,24 @@ export function SiteCardPreview({ projectId, nodeId, address, visible }: {
     let active = true;
     let intersecting = false;
     let reading = false;
+    let attempts = 0;
+    let captured = false;
     let timer: ReturnType<typeof setTimeout>;
     const tick = async () => {
-      if (!active || !intersecting || reading || document.visibilityState !== 'visible') return;
+      if (!active || !intersecting || reading || (still && (captured || attempts >= 20)) || document.visibilityState !== 'visible') return;
       reading = true;
+      attempts++;
       try {
-        const reply = await api.sitePreview({ projectId, nodeId });
-        if (active && intersecting && reply.ok) setFrame(reply.value ?? undefined);
+        const reply = await api.sitePreview({ projectId, nodeId, loaded: still });
+        if (active && intersecting && reply.ok) {
+          captured = Boolean(reply.value);
+          setFrame(reply.value ?? undefined);
+        }
       } catch {
         // A new frame can be requested when the browser view becomes available.
       } finally {
         reading = false;
-        if (active && intersecting) timer = setTimeout(tick, 100);
+        if (active && intersecting && !(still && captured)) timer = setTimeout(tick, still ? 400 : 100);
       }
     };
     const observer = new IntersectionObserver(([entry]) => {
@@ -42,7 +48,7 @@ export function SiteCardPreview({ projectId, nodeId, address, visible }: {
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', visibility);
     };
-  }, [address, nodeId, projectId, visible]);
+  }, [address, nodeId, projectId, still, visible]);
 
   return <div ref={host} className="site-card-preview" aria-hidden="true">
     {frame && <img src={frame} alt="" draggable={false} />}

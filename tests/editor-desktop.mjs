@@ -103,7 +103,7 @@ try {
     await button(panel, 'Connect').click();
     await button(panel, 'Close links').click();
   }
-  await link(png.id + ':images', targetId + ':images');
+  await link(png.id + ':file', targetId + ':images');
   await link(targetId + ':image', palette.id + ':images');
   const outputLink = (await view(page)).space.links.find(item => item.source.nodeId === targetId);
   const output = () => api(page, 'linkedAssets', {
@@ -211,7 +211,7 @@ try {
   await button(page, 'Back').click();
   await expect(preview).toBeVisible();
   const previousSrc = await preview.getAttribute('src');
-  await link(jpeg.id + ':files', targetId + ':images');
+  await link(jpeg.id + ':file', targetId + ':images');
   assert.equal((await view(page)).space.links.filter(item => item.target.nodeId === targetId).length, 1);
   assert.deepEqual((await output()).items, [jpeg.content.asset]);
   await expect(preview).not.toHaveAttribute('src', previousSrc);
@@ -225,7 +225,8 @@ try {
   const occupiedBottom = Math.max(...beforeViewer.elements.map(item => item.position.y + item.height));
   const emptyY = occupiedBottom + 48;
   assert.ok(emptyY < surface.height - 40, 'The new View must start in empty canvas space');
-  await page.mouse.click(surface.x + 224, surface.y + emptyY, { button: 'right' });
+  await page.mouse.click(surface.x + 224, surface.y + emptyY);
+  await page.keyboard.press('Tab');
   await canvas.getByRole('menuitem', { name: 'View', exact: true }).click();
   const viewer = node('View');
   const original = viewer.locator('.editor-view-body img');

@@ -31,7 +31,9 @@ async function removeCopy(directory) {
   if (!info.isDirectory() || info.isSymbolicLink()) return;
   for (const name of await readdir(directory)) {
     const document = name.startsWith('document.') && supportedAssetFormats.includes(name.slice('document.'.length));
-    if (!document && name !== 'document.rgba' && name !== 'playback.webm' && !ownedExport.test(name)) continue;
+    const generated = ['document.rgba', 'playback.webm', 'playback.flac', 'alembic.json', 'step-mesh.json'].includes(name)
+      || /^frame-(0|[1-9]\d{0,2})\.glb$/.test(name);
+    if (!document && !generated && !ownedExport.test(name)) continue;
     const file = path.join(directory, name);
     const entry = await lstat(file);
     if (entry.isFile()) await chmod(file, 0o600);
@@ -64,9 +66,9 @@ export class AssetOpen {
     }
   }
 
-  async copy(format, exportAsset) {
+  async copy(format, exportAsset, workingDirectory = this.#profile) {
     if (format !== 'rgba' && !supportedAssetFormats.includes(format)) throw new Error('Unsupported file format');
-    const directory = await mkdtemp(path.join(this.#profile, copyPrefix));
+    const directory = await mkdtemp(path.join(workingDirectory, copyPrefix));
     const file = path.join(directory, 'document.' + format);
     try {
       const result = await exportAsset(file);
@@ -136,12 +138,21 @@ export class AssetOpen {
     return this.#presentMedia(this.#videos, videoScheme + '://play/', { ...copy, nodeId, retained }, mime);
   }
 
+  async presentViewerMedia(copy, mime, nodeId) {
+    const scope = mime.startsWith('audio/') ? 'play' : 'document';
+    return this.#presentMedia(this.#videos, videoScheme + '://' + scope + '/', { ...copy, nodeId, retained: true }, mime);
+  }
+
+  mediaCopy(src) {
+    return this.#videos.get(src);
+  }
+
   async #presentMedia(copies, prefix, copy, mime) {
     const info = await lstat(copy.file);
     if (!info.isFile() || info.isSymbolicLink() || info.size === 0) throw new Error('Media copy is unavailable');
     const src = prefix + randomUUID();
-    const timer = setTimeout(() => { void this.#releaseMedia(copies, src); }, previewLifetime);
-    timer.unref();
+    const timer = copy.retained ? undefined : setTimeout(() => { void this.#releaseMedia(copies, src); }, previewLifetime);
+    timer?.unref();
     copies.set(src, { ...copy, size: info.size, timer, mime, streams: new Set() });
     const disposable = [...copies].filter(([, entry]) => !entry.retained);
     if (disposable.length > 4) await this.#releaseMedia(copies, disposable[0][0]);

@@ -1,4 +1,5 @@
 mod assets;
+mod byte_size;
 mod calendar;
 mod checklist;
 mod data_links;
@@ -19,6 +20,7 @@ mod site;
 mod storage;
 mod video;
 mod wav;
+mod web_sources;
 mod workflow;
 
 use std::{error, fmt, io};

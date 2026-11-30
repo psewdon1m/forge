@@ -7,6 +7,8 @@ The checked-in npm and Cargo lockfiles constrain development builds. The Windows
 | Electron | 45.4.1 | MIT, with separate Chromium and bundled third-party notices | Windows shell, local renderer and isolated Site process |
 | React / React DOM | 19.3.1 | MIT | Application UI |
 | React Flow | 12.12.1 | MIT | Space and Scheme geometry and interaction |
+| Three.js | 0.187.0 | MIT | Read-only 3D viewport, materials, cameras, lighting and animation |
+| occt-import-js | 0.0.23 | LGPL-2.1 with separate Open CASCADE notices | Local STEP triangulation in a bounded Node worker |
 | Lucide React | 1.77.0 | ISC as declared by package, with bundled notices | Interface icons |
 | Space Grotesk Variable / IBM Plex Mono | 5.3.0 wrappers | OFL-1.1 | Locally packaged fonts |
 | TypeScript / Vite | 6.0.3 / 8.3.8 | Apache-2.0 / MIT | Type checking and local UI build |
@@ -33,6 +35,22 @@ The checked-in npm and Cargo lockfiles constrain development builds. The Windows
 | windows-sys | 0.61.2 | MIT OR Apache-2.0 | Windows COM and Shell bindings and Job Object limits for the PDF worker |
 
 The build downloads dependencies from the pinned registries. Run the recorded license and provenance checks, including transitive dependencies and Electron notices, against the final distributable. Supplied image rights require qualification before public distribution. [SQLite 3.54.1 release notes](https://sqlite.org/releaselog/3_54_1.html)
+
+## Windows runtime tools
+
+| Function | Dependency and availability |
+| --- | --- |
+| Video playback fallback, video scope and palette sources, conversion, media compression | Bundled FFmpeg 9.1 Essentials. FFprobe from the same build reads stream and color properties. The Electron Chromium FFmpeg DLL serves a separate purpose. [Pinned FFmpeg build](https://www.gyan.dev/ffmpeg/builds/) |
+| Extended Metadata, including camera tags, RAW and embedded previews | Bundled ExifTool 13.64 with its Strawberry Perl runtime. Forge verifies the vendor archive and extracts it into the user profile. The archive layout is compatible with earlier Forge launchers. |
+| Site proxy | Electron supports HTTP, HTTPS and SOCKS proxy routes. Bundled Xray-core 26.11.9 handles VLESS. [Site profiles and VLESS](site-profile.md) |
+| Archives | The Rust ZIP implementation covers project archives and ZIP workflows. 7z creation uses installed 7-Zip or Windows tar. Extended 7z metadata needs the 7-Zip CLI. RAR creation uses a separately installed WinRAR CLI. [7-Zip](https://www.7-zip.org/) [WinRAR](https://www.rarlab.com/rar_archiver.htm) |
+| Pipeline and image color | Forge Core includes `flashraw` (RAW), `exr` (OpenEXR), `moxcms` (ICC) and `wgpu` (Pipeline compute on DirectX 12). The four scopes can use Electron WebGPU. Both compute paths fall back to CPU. |
+| Video GPU | Chromium hardware decode depends on Windows and the GPU driver. The Compressor NVENC trial encodes a frame to check driver compatibility before using it. FFmpeg 9.1 Essentials requires NVIDIA driver 610.00 or newer for NVENC. |
+| Documents and graphics | PDF.js renders PDFs, Core uses lopdf for embedded text, and Windows OCR uses the installed language packs. LibreOffice optionally renders Office layouts. Ghostscript enables rasterization of EPS files that lack an embedded preview. |
+| Alembic | The viewer uses an installed Blender executable or the absolute path configured in `FORGE_BLENDER`. It displays baked meshes in a temporary geometry cache of up to 240 frames and 256 MiB. |
+| Local AI | Intelligent uses a separately configured Ollama server and automatic transcription uses a separately configured whisper.cpp server. |
+
+The package records tool versions and digests in the SBOM and build provenance. The archive includes upstream license and build notices for Xray, FFmpeg and ExifTool. Public redistribution of the GPL Gyan build also requires a corresponding-source publication plan for that exact build, including its linked dependencies. [FFmpeg licensing](https://ffmpeg.org/legal.html)
 
 ## Data recipients
 

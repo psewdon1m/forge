@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { AudioLines, FileText, Film, Image as ImageIcon } from 'lucide-react';
 import { imageFormat } from './data-links';
 import { vectorFormat } from './vector-preview';
-import { fileThumbnail, formatBytes, type FileThumbnail } from './file-thumbnail';
+import { fileThumbnail, type FileThumbnail } from './file-thumbnail';
+import { formatBytes } from './byte-size';
 import type { AnalysisTarget, ExifLocation, MetadataArchiveEntry, MetadataCollection, MetadataDistribution, MetadataField, MetadataFile, MetadataSummary } from './project-api';
 
 type ResultSelection = AnalysisTarget & { resultId: string };
@@ -146,7 +147,7 @@ function generalFields(file: MetadataFile): MetadataField[] {
   const data: MetadataField[] = [
     { group: 'General', origin: 'filesystem', label: 'Name', value: asset.name },
     { group: 'General', origin: 'derived', label: 'Format', value: formatOf(file) },
-    { group: 'General', origin: 'filesystem', label: 'Size', value: asset.bytes.toLocaleString() + ' bytes' },
+    { group: 'General', origin: 'filesystem', label: 'Size', value: formatBytes(asset.bytes) },
   ];
   if (inspection) data.push({ group: 'General', origin: 'derived', label: 'MIME type', value: inspection.mime });
   if (asset.sha256) data.push({ group: 'General', origin: 'derived', label: 'File SHA-256', value: asset.sha256 });
@@ -157,7 +158,9 @@ function generalFields(file: MetadataFile): MetadataField[] {
       ...image.fields.map(({ label, value }) => ({ group: 'Camera', origin: 'embedded' as const, label, value })),
     );
   }
-  return [...data, ...(inspection?.fields ?? [])];
+  return [...data, ...(inspection?.fields ?? []).map(field => field.label.endsWith(' bytes') && /^\d+$/.test(field.value)
+    ? { ...field, label: field.label.replace(/ bytes$/, ' size'), value: formatBytes(BigInt(field.value)) }
+    : field)];
 }
 
 function EmbeddedImage({ projectId, targetId, resultId, versionId, label }: ResultSelection & { versionId: string; label: string }) {

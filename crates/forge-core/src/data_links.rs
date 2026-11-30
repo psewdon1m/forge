@@ -14,6 +14,7 @@ pub const PALETTE: &str = "forge.palette";
 pub const METADATA: &str = "forge.metadata";
 pub const COMPARISON: &str = "forge.comparison";
 pub(crate) const JUNCTION: &str = "forge.junction";
+pub(crate) const POOL: &str = "forge.pool";
 const MAX_LINKS: usize = 50_000;
 const MAX_ITEMS: usize = 5_000;
 
@@ -35,6 +36,24 @@ pub enum DataType {
     LinkCollection,
     Signal,
     ExportPath,
+}
+
+const POOL_TYPES: &[DataType] = &[
+    DataType::FileCollection,
+    DataType::ImageCollection,
+    DataType::TextContent,
+    DataType::TableSource,
+    DataType::TabularData,
+    DataType::GraphData,
+    DataType::ColorPalette,
+    DataType::MetadataCollection,
+    DataType::ChecklistCompletionRecords,
+    DataType::CalendarRecords,
+    DataType::LinkCollection,
+];
+
+fn poolable(kind: DataType) -> bool {
+    POOL_TYPES.contains(&kind)
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Hash, Serialize)]
@@ -71,6 +90,100 @@ pub(crate) fn junction_type(content: &Content) -> Option<DataType> {
         } if type_id == JUNCTION => serde_json::from_str(payload).ok(),
         _ => None,
     }
+}
+
+pub(crate) fn pool_type(content: &Content) -> Option<DataType> {
+    match content {
+        Content::Portal {
+            type_id,
+            schema_version: 1,
+            payload,
+            ..
+        } if type_id == POOL => serde_json::from_str::<Option<DataType>>(payload)
+            .ok()
+            .flatten(),
+        _ => None,
+    }
+}
+
+fn is_pool_output(content: &Content, port: &str) -> bool {
+    port == "out" && portal_type(content) == Some(POOL)
+}
+
+fn provides(content: &Content, port: &str, kind: DataType) -> bool {
+    if is_pool_output(content, port) {
+        poolable(kind)
+    } else {
+        output(content, port) == Some(kind)
+    }
+}
+
+fn pool_output_type(
+    nodes: &[Node],
+    links: &[DataLink],
+    source: Uuid,
+    target: &Content,
+    port: &str,
+) -> Option<DataType> {
+    if let Some(kind) = junction_type(target) {
+        return poolable(kind).then_some(kind);
+    }
+    match (portal_type(target), port) {
+        (Some(crate::web_sources::TYPE_ID), "links") => return Some(DataType::LinkCollection),
+        (Some(crate::dataset::TYPE_ID), "data") | (Some(POOL), "assets") => {
+            return Some(DataType::FileCollection);
+        }
+        _ => {}
+    }
+    let compatible = || {
+        POOL_TYPES
+            .iter()
+            .copied()
+            .filter(|kind| input(target, port, *kind).is_some())
+    };
+    let first = compatible().next()?;
+    if compatible().nth(1).is_none() {
+        return Some(first);
+    }
+
+    let known: HashMap<_, _> = nodes.iter().map(|node| (node.id, &node.content)).collect();
+    let resolved = resolved_links(nodes, links);
+    let mut inputs = HashMap::<_, Vec<_>>::new();
+    for link in resolved
+        .iter()
+        .filter(|link| link.target.port_id == "assets")
+    {
+        inputs.entry(link.target.node_id).or_default().push(link);
+    }
+    let mut pending = vec![source];
+    let mut visited = HashSet::new();
+    let mut available = Vec::new();
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        for link in inputs.get(&id).into_iter().flatten() {
+            let Some(content) = known.get(&link.source.node_id) else {
+                continue;
+            };
+            if is_pool_output(content, &link.source.port_id) {
+                pending.push(link.source.node_id);
+                continue;
+            }
+            available.push(link.data_type);
+            if let Content::Asset { asset } = content {
+                available.push(DataType::FileCollection);
+                if matches!(asset.format, AssetFormat::Txt | AssetFormat::Md) {
+                    available.push(DataType::TextContent);
+                }
+            } else if link.data_type == DataType::ImageCollection {
+                available.push(DataType::FileCollection);
+            }
+        }
+    }
+    compatible()
+        .find(|kind| available.contains(kind))
+        .or(Some(first))
 }
 
 /// Resolve each connected destination to the original output, retaining the destination wire's ID.
@@ -242,6 +355,13 @@ pub(crate) fn set_gallery(node: &mut Node, gallery: &Gallery) -> Result<()> {
 }
 
 fn output(content: &Content, port: &str) -> Option<DataType> {
+    if portal_type(content) == Some(POOL) {
+        return match port {
+            "out" => pool_type(content),
+            "count" | "totalSize" => Some(DataType::TextContent),
+            _ => None,
+        };
+    }
     if port == "out" && portal_type(content) == Some(JUNCTION) {
         return junction_type(content);
     }
@@ -287,7 +407,9 @@ fn output(content: &Content, port: &str) -> Option<DataType> {
             (Some(crate::research::TYPE_ID), "sources") => Some(DataType::ResearchSources),
             (Some(crate::calendar::TYPE_ID), "data") => Some(DataType::CalendarRecords),
             (Some(crate::calendar::TYPE_ID), "tasks") => Some(DataType::CalendarTasks),
-            (Some(crate::calendar::SOURCES), "links") => Some(DataType::LinkCollection),
+            (Some(crate::web_sources::TYPE_ID), "links") => Some(DataType::LinkCollection),
+            (Some(crate::web_sources::TYPE_ID), "linkCount") => Some(DataType::TextContent),
+            (Some(crate::workflow::DOCUMENTS), "archive") => Some(DataType::FileCollection),
             (Some(kind), "files") if crate::workflow::produces_files(kind) => {
                 Some(DataType::FileCollection)
             }
@@ -337,16 +459,22 @@ pub(crate) fn inline_text<'a>(content: &'a Content, port: &str) -> Result<Option
 }
 
 fn input(content: &Content, port: &str, data_type: DataType) -> Option<usize> {
+    if portal_type(content) == Some(POOL) {
+        return (port == "assets" && poolable(data_type)).then_some(64);
+    }
     if portal_type(content) == Some(JUNCTION) {
         return (port == "in" && junction_type(content) == Some(data_type)).then_some(1);
     }
     if matches!(content, Content::Note { .. })
         && port == "text"
-        && data_type == DataType::TextContent
+        && matches!(data_type, DataType::TextContent | DataType::LinkCollection)
     {
         return Some(8);
     }
     match (portal_type(content), port, data_type) {
+        (Some(kind), "audio", DataType::FileCollection) if crate::workflow::audio_scope(kind) => {
+            Some(1)
+        }
         (Some(kind), "media", DataType::FileCollection | DataType::ImageCollection)
             if crate::workflow::scope(kind) =>
         {
@@ -355,15 +483,18 @@ fn input(content: &Content, port: &str, data_type: DataType) -> Option<usize> {
         (Some(kind), "trigger", DataType::Signal)
             if crate::workflow::known(kind) && !crate::workflow::signal(kind) =>
         {
-            Some(16)
+            Some(1)
         }
         (
             Some(crate::workflow::EDITOR),
             "files",
             DataType::FileCollection | DataType::ImageCollection,
         ) => Some(1),
+        (Some(crate::workflow::COMPRESSOR), "files", DataType::FileCollection) => Some(64),
         (Some(kind), "files", DataType::FileCollection | DataType::ImageCollection)
-            if crate::workflow::known(kind) && !crate::workflow::signal(kind) =>
+            if kind != crate::workflow::COMPRESSOR
+                && crate::workflow::known(kind)
+                && !crate::workflow::signal(kind) =>
         {
             Some(64)
         }
@@ -378,7 +509,7 @@ fn input(content: &Content, port: &str, data_type: DataType) -> Option<usize> {
         (Some(crate::workflow::DOCUMENTS), "directory", DataType::FileCollection) => Some(1),
         (Some(crate::checklist::CHECKLIST_TYPE), "tasks", DataType::CalendarTasks) => Some(1),
         (
-            Some(crate::calendar::SOURCES),
+            Some(crate::web_sources::TYPE_ID),
             "links",
             DataType::TextContent | DataType::LinkCollection,
         ) => Some(64),
@@ -414,7 +545,9 @@ fn input(content: &Content, port: &str, data_type: DataType) -> Option<usize> {
         (
             Some(crate::dataset::TYPE_ID),
             "data",
-            DataType::TableSource
+            DataType::FileCollection
+            | DataType::TableSource
+            | DataType::TabularData
             | DataType::ColorPalette
             | DataType::ChecklistCompletionRecords
             | DataType::MetadataCollection
@@ -440,21 +573,19 @@ fn gallery_source(content: &Content, port: &str) -> bool {
     }
 }
 
+fn audio_scope_format(format: AssetFormat) -> bool {
+    matches!(
+        format,
+        AssetFormat::Wav
+            | AssetFormat::Mp3
+            | AssetFormat::Flac
+            | AssetFormat::Aac
+            | AssetFormat::M4a
+    ) || crate::video::is_video(format)
+}
+
 pub(crate) fn comparison_format(format: AssetFormat) -> bool {
-    format.is_vector()
-        || matches!(
-            format,
-            AssetFormat::Jpeg
-                | AssetFormat::Png
-                | AssetFormat::Tiff
-                | AssetFormat::Raw
-                | AssetFormat::Heic
-                | AssetFormat::Psd
-                | AssetFormat::Webp
-                | AssetFormat::Mp4
-                | AssetFormat::Mov
-                | AssetFormat::Mkv
-        )
+    is_gallery_media(format)
 }
 
 pub(crate) fn comparison_source(content: &Content, port: &str) -> bool {
@@ -462,6 +593,7 @@ pub(crate) fn comparison_source(content: &Content, port: &str) -> bool {
         Content::Asset { asset } => {
             matches!(port, "files" | "images") && comparison_format(asset.format)
         }
+        Content::Portal { type_id, .. } if type_id == POOL => port == "out",
         _ => matches!(
             (portal_type(content), port),
             (Some(GALLERY), "images" | "files")
@@ -472,12 +604,16 @@ pub(crate) fn comparison_source(content: &Content, port: &str) -> bool {
 
 fn opaque(content: &Content) -> bool {
     matches!(content, Content::Portal { .. })
-        && !portal_type(content)
-            .is_some_and(|kind| crate::workflow::known(kind) || crate::workflow::scope(kind))
+        && !portal_type(content).is_some_and(|kind| {
+            crate::workflow::known(kind)
+                || crate::workflow::scope(kind)
+                || crate::workflow::audio_scope(kind)
+        })
         && !matches!(
             portal_type(content),
             Some(
                 JUNCTION
+                    | POOL
                     | GALLERY
                     | PALETTE
                     | METADATA
@@ -491,7 +627,7 @@ fn opaque(content: &Content) -> bool {
                     | crate::intelligent::TYPE_ID
                     | crate::editor::TYPE_ID
                     | crate::calendar::TYPE_ID
-                    | crate::calendar::SOURCES
+                    | crate::web_sources::TYPE_ID
             )
         )
 }
@@ -533,15 +669,18 @@ pub(crate) fn validate_links(nodes: &[Node], links: &[DataLink]) -> Result<()> {
         {
             return Err(Error::Link("LINK_CONTRACT", "Invalid link contract"));
         }
-        if !opaque(source) && output(source, &link.source.port_id) != Some(link.data_type) {
+        if !opaque(source) && !provides(source, &link.source.port_id, link.data_type) {
             return Err(Error::Link(
                 "LINK_INCOMPATIBLE",
                 "The source does not provide that data type",
             ));
         }
+        if portal_type(source) == Some(POOL) && link.source.port_id == "out" {
+            check_endpoints(source, &link.source.port_id, target, &link.target.port_id)?;
+        }
         if is_gallery_input(target, &link.target.port_id)
             && !opaque(source)
-            && portal_type(source) != Some(JUNCTION)
+            && !matches!(portal_type(source), Some(JUNCTION | POOL))
             && !gallery_source(source, &link.source.port_id)
         {
             return Err(Error::Link(
@@ -552,10 +691,16 @@ pub(crate) fn validate_links(nodes: &[Node], links: &[DataLink]) -> Result<()> {
         let count = counts.entry(&link.target).or_insert(0);
         *count += 1;
         if !opaque(target) {
-            let limit = input(target, &link.target.port_id, link.data_type).ok_or(Error::Link(
-                "LINK_INCOMPATIBLE",
-                "The target port does not accept this data type",
-            ))?;
+            // An older snapshot may still contain an image wire to Compressor.
+            let legacy_compressor_wire = portal_type(target) == Some(crate::workflow::COMPRESSOR)
+                && link.target.port_id == "files"
+                && link.data_type == DataType::ImageCollection;
+            let limit = input(target, &link.target.port_id, link.data_type)
+                .or(legacy_compressor_wire.then_some(64))
+                .ok_or(Error::Link(
+                    "LINK_INCOMPATIBLE",
+                    "The target port does not accept this data type",
+                ))?;
             if *count > limit {
                 return Err(Error::Link(
                     "LINK_CARDINALITY",
@@ -564,7 +709,9 @@ pub(crate) fn validate_links(nodes: &[Node], links: &[DataLink]) -> Result<()> {
             }
         }
         // Table inputs copy snapshots on connection or explicit result save.
-        if link.data_type == DataType::TableSource && portal_type(target) != Some(JUNCTION) {
+        if link.data_type == DataType::TableSource
+            && !matches!(portal_type(target), Some(JUNCTION | POOL))
+        {
             continue;
         }
         indegree.entry(link.source.node_id).or_default();
@@ -623,12 +770,17 @@ fn retype_junctions(
 ) -> Result<()> {
     let junctions: HashSet<_> = nodes
         .iter()
-        .filter(|node| portal_type(&node.content) == Some(JUNCTION))
+        .filter(|node| portal_type(&node.content) == Some(JUNCTION) || node.id == root)
+        .map(|node| node.id)
+        .collect();
+    let compressors: HashSet<_> = nodes
+        .iter()
+        .filter(|node| portal_type(&node.content) == Some(crate::workflow::COMPRESSOR))
         .map(|node| node.id)
         .collect();
     let mut outgoing = HashMap::<Uuid, Vec<usize>>::new();
     for (index, link) in links.iter().enumerate() {
-        if junctions.contains(&link.source.node_id) {
+        if junctions.contains(&link.source.node_id) && link.source.port_id != "count" {
             outgoing.entry(link.source.node_id).or_default().push(index);
         }
     }
@@ -640,6 +792,16 @@ fn retype_junctions(
         }
         for &index in outgoing.get(&id).into_iter().flatten() {
             let link = &mut links[index];
+            if data_type == DataType::ImageCollection
+                && link.data_type != data_type
+                && link.target.port_id == "files"
+                && compressors.contains(&link.target.node_id)
+            {
+                return Err(Error::Link(
+                    "LINK_INCOMPATIBLE",
+                    "Compressor accepts file collections",
+                ));
+            }
             link.data_type = data_type;
             if junctions.contains(&link.target.node_id) {
                 pending.push(link.target.node_id);
@@ -661,7 +823,7 @@ pub(crate) fn connect(
     nodes: &mut [Node],
     links: &mut Vec<DataLink>,
     id: Uuid,
-    source: LinkPort,
+    mut source: LinkPort,
     target: LinkPort,
 ) -> Result<()> {
     if source.node_id == target.node_id {
@@ -676,13 +838,55 @@ pub(crate) fn connect(
     };
     let provider = find(&source)?;
     let recipient = find(&target)?;
+    if source.port_id == "file" && matches!(provider, Content::Asset { .. }) {
+        let preferred = match (portal_type(recipient), target.port_id.as_str()) {
+            (Some(PALETTE | crate::editor::TYPE_ID), _) => ["images", "files", "text", "data"],
+            (Some(JUNCTION), "in") => ["images", "text", "data", "files"],
+            (Some(POOL), "assets") => ["files", "images", "text", "data"],
+            _ => ["files", "images", "text", "data"],
+        };
+        let options = preferred
+            .into_iter()
+            .filter_map(|port| output(provider, port).map(|kind| (port, kind)));
+        let selected = if portal_type(recipient) == Some(JUNCTION) {
+            options
+                .clone()
+                .find(|(_, kind)| Some(*kind) == junction_type(recipient))
+                .or_else(|| options.into_iter().next())
+        } else if portal_type(recipient) == Some(POOL) {
+            options.into_iter().next()
+        } else {
+            options.into_iter().find(|(port, kind)| {
+                input(recipient, &target.port_id, *kind).is_some()
+                    && check_endpoints(provider, port, recipient, &target.port_id).is_ok()
+            })
+        };
+        source.port_id = selected
+            .ok_or(Error::Link(
+                "LINK_INCOMPATIBLE",
+                "The file cannot feed this input",
+            ))?
+            .0
+            .into();
+    }
     if portal_type(provider) != Some(JUNCTION) {
         check_endpoints(provider, &source.port_id, recipient, &target.port_id)?;
     }
-    let data_type = output(provider, &source.port_id)
-        .ok_or(Error::Link("LINK_INCOMPATIBLE", "Unknown source port"))?;
+    let data_type = (if is_pool_output(provider, &source.port_id) {
+        pool_output_type(nodes, links, source.node_id, recipient, &target.port_id)
+    } else {
+        output(provider, &source.port_id)
+    })
+    .ok_or(Error::Link("LINK_INCOMPATIBLE", "Unknown source port"))?;
     let junction_input = portal_type(recipient) == Some(JUNCTION) && target.port_id == "in";
-    let retype = junction_input && junction_type(recipient) != Some(data_type);
+    let pool_input = portal_type(recipient) == Some(POOL) && target.port_id == "assets";
+    let documentary_input =
+        portal_type(recipient) == Some(crate::workflow::DOCUMENTS) && target.port_id == "files";
+    let pool_source = is_pool_output(provider, &source.port_id);
+    let previous_urls =
+        (junction_input || pool_input || pool_source).then(|| documentary_urls(nodes, links));
+    let retype =
+        (junction_input && junction_type(recipient) != Some(data_type)).then_some(data_type);
     let junction_id = target.node_id;
     let capacity = if junction_input {
         1
@@ -712,10 +916,64 @@ pub(crate) fn connect(
     } else {
         links.push(connection);
     }
-    if retype {
-        retype_junctions(nodes, links, junction_id, data_type)?;
+    if let Some(kind) = retype {
+        retype_junctions(nodes, links, junction_id, kind)?;
+    }
+    if (documentary_input || junction_input || pool_input || pool_source)
+        && documentary_urls(nodes, links).iter().any(|link| {
+            link.0 == id
+                || previous_urls
+                    .as_ref()
+                    .is_some_and(|previous| !previous.contains(link))
+        })
+    {
+        return Err(Error::Link(
+            "LINK_INCOMPATIBLE",
+            "Documentary Assets does not accept URLs",
+        ));
     }
     Ok(())
+}
+
+fn documentary_urls(nodes: &[Node], links: &[DataLink]) -> HashSet<(Uuid, Uuid)> {
+    let documentary: HashSet<_> = nodes
+        .iter()
+        .filter(|node| portal_type(&node.content) == Some(crate::workflow::DOCUMENTS))
+        .map(|node| node.id)
+        .collect();
+    let pools: HashSet<_> = nodes
+        .iter()
+        .filter(|node| portal_type(&node.content) == Some(POOL))
+        .map(|node| node.id)
+        .collect();
+    let resolved = resolved_links(nodes, links);
+    let mut blocked = HashSet::new();
+    for link in resolved.iter().filter(|link| {
+        link.data_type == DataType::TextContent
+            && link.target.port_id == "files"
+            && documentary.contains(&link.target.node_id)
+    }) {
+        let mut pending = vec![&link.source];
+        let mut visited = HashSet::new();
+        while let Some(port) = pending.pop() {
+            if port.port_id == "url" {
+                blocked.insert((link.id, port.node_id));
+            } else if port.port_id == "out"
+                && pools.contains(&port.node_id)
+                && visited.insert(port.node_id)
+            {
+                pending.extend(
+                    resolved
+                        .iter()
+                        .filter(|wire| {
+                            wire.target.node_id == port.node_id && wire.target.port_id == "assets"
+                        })
+                        .map(|wire| &wire.source),
+                );
+            }
+        }
+    }
+    blocked
 }
 
 fn check_endpoints(
@@ -724,6 +982,21 @@ fn check_endpoints(
     recipient: &Content,
     target_port: &str,
 ) -> Result<()> {
+    if is_pool_output(provider, source_port) {
+        return Ok(());
+    }
+    if portal_type(recipient) == Some(crate::dataset::TYPE_ID)
+        && target_port == "data"
+        && matches!(
+            output(provider, source_port),
+            Some(DataType::FileCollection)
+        )
+    {
+        return Err(Error::Link(
+            "LINK_INCOMPATIBLE",
+            "Connect a table or Pool to Dataset",
+        ));
+    }
     if portal_type(recipient) == Some(crate::editor::TYPE_ID)
         && target_port == crate::editor::INPUT_PORT
         && !match provider {
@@ -743,11 +1016,12 @@ fn check_endpoints(
             "Pipeline accepts JPG, PNG, RAW or OpenEXR",
         ));
     }
-    if portal_type(recipient) == Some(crate::calendar::SOURCES)
-        && !matches!(
-            portal_type(provider),
-            Some(crate::site::TYPE_ID | crate::calendar::SOURCES)
-        )
+    if portal_type(recipient) == Some(crate::web_sources::TYPE_ID)
+        && (source_port == "linkCount"
+            || !matches!(
+                portal_type(provider),
+                Some(crate::site::TYPE_ID | crate::web_sources::TYPE_ID | POOL)
+            ))
     {
         return Err(Error::Link(
             "LINK_INCOMPATIBLE",
@@ -781,6 +1055,15 @@ fn check_endpoints(
             "Connect an image, video file, or Gallery to Palette",
         ));
     }
+    if target_port == "audio"
+        && portal_type(recipient).is_some_and(crate::workflow::audio_scope)
+        && !matches!(provider, Content::Asset { asset } if audio_scope_format(asset.format))
+    {
+        return Err(Error::Link(
+            "LINK_INCOMPATIBLE",
+            "Connect one audio or video file",
+        ));
+    }
     if target_port == "media"
         && portal_type(recipient).is_some_and(crate::workflow::scope)
         && !matches!(provider, Content::Asset { asset }
@@ -797,7 +1080,7 @@ fn check_endpoints(
     {
         return Err(Error::Link(
             "LINK_INCOMPATIBLE",
-            "Choose a supported media file or Gallery for Comparison",
+            "Connect media files to Comparison directly or through a Gallery or Pool",
         ));
     }
     if portal_type(provider) == Some(COMPARISON) {
@@ -825,14 +1108,88 @@ fn check_endpoints(
 }
 
 pub(crate) fn readable_link(source: &Node, target: &Node, link: &DataLink) -> bool {
-    output(&source.content, &link.source.port_id) == Some(link.data_type)
+    provides(&source.content, &link.source.port_id, link.data_type)
         && input(&target.content, &link.target.port_id, link.data_type).is_some()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Position;
+    use crate::{Position, Space, workflow};
+
+    #[test]
+    fn workflow_signal_inputs_replace_one_wire_and_restore_older_graphs() {
+        let kinds = [
+            "forge.signal-button",
+            "forge.signal-timer",
+            workflow::DOCUMENTS,
+            workflow::SAVER,
+            workflow::COMPRESSOR,
+            workflow::CONVERTER,
+            workflow::LAYOUT,
+            workflow::EDITOR,
+        ];
+        let nodes: Vec<_> = kinds
+            .into_iter()
+            .map(|kind| Node {
+                id: Uuid::new_v4(),
+                label: kind.into(),
+                position: Position { x: 0.0, y: 0.0 },
+                size: None,
+                color: None,
+                content: Content::Portal {
+                    plain_id: Uuid::new_v4(),
+                    type_id: kind.into(),
+                    schema_version: 1,
+                    payload: "{}".into(),
+                },
+            })
+            .collect();
+        let mut space = Space {
+            project_id: Uuid::new_v4(),
+            title: "Signal ports".into(),
+            nodes,
+            groups: Vec::new(),
+            links: Vec::new(),
+        };
+        let button = space.nodes[0].id;
+        let timer = space.nodes[1].id;
+        let targets: Vec<_> = space.nodes[2..].iter().map(|node| node.id).collect();
+        let connect_signal = |space: &mut Space, source, target| {
+            connect(
+                &mut space.nodes,
+                &mut space.links,
+                Uuid::new_v4(),
+                LinkPort {
+                    node_id: source,
+                    port_id: "signal".into(),
+                },
+                LinkPort {
+                    node_id: target,
+                    port_id: "trigger".into(),
+                },
+            )
+            .unwrap();
+        };
+        for &target in &targets {
+            connect_signal(&mut space, button, target);
+        }
+        space.validate().unwrap();
+        let first = space.links.clone();
+        for &target in &targets {
+            connect_signal(&mut space, timer, target);
+        }
+        assert_eq!(space.links.len(), targets.len());
+        assert!(space.links.iter().all(|link| link.source.node_id == timer));
+        space.validate().unwrap();
+
+        let second = std::mem::replace(&mut space.links, first.clone());
+        space.links.extend(second);
+        assert_eq!(space.validate().unwrap_err().code(), "LINK_CARDINALITY");
+        space.remove_retired_links();
+        assert_eq!(space.links, first);
+        space.validate().unwrap();
+    }
 
     #[test]
     fn opaque_portals_keep_known_link_shapes_but_cannot_form_cycles() {

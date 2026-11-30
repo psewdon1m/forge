@@ -1408,7 +1408,7 @@ fn recovery_removes_only_uncommitted_asset_and_preserves_committed_revision() {
     let record =
         "INSERT INTO asset_intents(version_id,suffix,bytes,sha256) VALUES (?1,'mp4',?2,?3)";
     let checksum = "0".repeat(64);
-    let limit = 1024_i64 * 1024 * 1024;
+    let limit = 10 * 1024_i64 * 1024 * 1024;
     transaction
         .execute(record, params![Uuid::new_v4().to_string(), limit, checksum])
         .unwrap();

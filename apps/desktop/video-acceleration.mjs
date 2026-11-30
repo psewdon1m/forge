@@ -21,12 +21,31 @@ export async function inspectVideo(executable, item, cwd) {
     const { stdout } = await run(probe, [
       '-v', 'error', '-protocol_whitelist', 'file', '-max_alloc', '268435456',
       '-f', videoDemuxer(item.format), '-select_streams', 'V:0',
-      '-show_entries', 'stream=codec_name,pix_fmt,color_transfer,width,height', '-of', 'json', item.file,
+      '-show_entries', 'stream=codec_name,pix_fmt,color_transfer,width,height,avg_frame_rate,r_frame_rate,nb_frames', '-of', 'json', item.file,
     ], { cwd, env: environment(cwd), windowsHide: true, timeout: 5000, maxBuffer: 32 * 1024 });
     return JSON.parse(stdout).streams?.[0];
   } catch {
     return undefined;
   }
+}
+
+function parseRate(value) {
+  if (typeof value !== 'string' || !/^\d+\/\d+$/.test(value)) return;
+  const [numerator, denominator] = value.split('/').map(Number);
+  const rate = numerator / denominator;
+  return Number.isFinite(rate) && rate > 0 ? rate : undefined;
+}
+
+export async function videoFrameInfo(executable, item, cwd) {
+  const stream = await inspectVideo(executable, item, cwd);
+  if (!stream) return;
+  const averageRate = parseRate(stream.avg_frame_rate);
+  const nominalRate = parseRate(stream.r_frame_rate);
+  const rate = averageRate ?? nominalRate;
+  if (!rate) return;
+  const count = Number(stream.nb_frames);
+  return { rate, count: Number.isSafeInteger(count) && count > 0 ? count : undefined,
+    estimated: !averageRate || !nominalRate || averageRate !== nominalRate };
 }
 
 export async function nvencExecutable(executable, cwd) {

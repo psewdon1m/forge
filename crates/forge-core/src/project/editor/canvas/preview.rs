@@ -2,13 +2,104 @@ use std::collections::VecDeque;
 
 use super::*;
 
-const EDGE: u32 = 768;
-const CACHE_IMAGES: usize = 8;
+pub(super) const DRAFT_EDGE: u32 = 768;
+pub(super) const DISPLAY_EDGE: u32 = 2304;
+const SOURCE_BYTES: u64 = 96 * 1024 * 1024;
+const STAGE_BYTES: u64 = 128 * 1024 * 1024;
 const CACHE_HEADERS: usize = 32;
 
 thread_local! {
     static HEADERS: RefCell<VecDeque<(Vec<u8>, Frame)>> = const { RefCell::new(VecDeque::new()) };
-    static IMAGES: RefCell<VecDeque<(Vec<u8>, Rc<WorkingImage>)>> = const { RefCell::new(VecDeque::new()) };
+    static PROJECT: RefCell<Option<(Uuid, PathBuf)>> = const { RefCell::new(None) };
+    static IMAGES: RefCell<Images<Vec<u8>>> = const { RefCell::new(Images::new(SOURCE_BYTES)) };
+    static STAGES: RefCell<Images<Uuid>> = const { RefCell::new(Images::new(STAGE_BYTES)) };
+}
+
+struct Images<K> {
+    entries: VecDeque<(K, Rc<WorkingImage>)>,
+    bytes: u64,
+    limit: u64,
+}
+
+impl<K: PartialEq> Images<K> {
+    const fn new(limit: u64) -> Self {
+        Self {
+            entries: VecDeque::new(),
+            bytes: 0,
+            limit,
+        }
+    }
+
+    fn get(&mut self, key: &K) -> Option<Rc<WorkingImage>> {
+        let index = self.entries.iter().position(|(saved, _)| saved == key)?;
+        let entry = self.entries.remove(index).expect("cached image");
+        let image = Rc::clone(&entry.1);
+        self.entries.push_back(entry);
+        Some(image)
+    }
+
+    fn insert(&mut self, key: K, image: Rc<WorkingImage>) {
+        let size = image.area() * 4;
+        if size > self.limit {
+            return;
+        }
+        while self.bytes + size > self.limit || self.entries.len() >= 48 {
+            let (_, entry) = self.entries.pop_front().expect("cache capacity");
+            self.bytes -= entry.area() * 4;
+        }
+        self.bytes += size;
+        self.entries.push_back((key, image));
+    }
+}
+
+pub(super) fn get_stage(key: Uuid) -> Option<Rc<WorkingImage>> {
+    STAGES.with_borrow_mut(|stages| stages.get(&key))
+}
+
+pub(super) fn store_stage(key: Uuid, image: Rc<WorkingImage>) {
+    STAGES.with_borrow_mut(|stages| stages.insert(key, image));
+}
+
+pub(super) fn start_project(id: Uuid, directory: &Path) {
+    PROJECT.with_borrow_mut(|project| {
+        if !project
+            .as_ref()
+            .is_some_and(|(saved, path)| *saved == id && path == directory)
+        {
+            *project = Some((id, directory.to_path_buf()));
+            HEADERS.with_borrow_mut(VecDeque::clear);
+            IMAGES.set(Images::new(SOURCE_BYTES));
+            STAGES.set(Images::new(STAGE_BYTES));
+            #[cfg(windows)]
+            gpu::discard_source();
+        }
+    });
+}
+
+pub(super) fn stage_keys(steps: &[Step], scale: f64) -> Result<Vec<Uuid>> {
+    let mut keys = Vec::with_capacity(steps.len());
+    let zero = vec![0; steps.len()];
+    for step in steps {
+        let inputs = step.inputs().map(|input| input.map(|index| keys[index]));
+        let mut operation = step.clone();
+        operation.remap(&zero);
+        let fonts = matches!(operation, Step::Source(RenderSource::Text { .. }))
+            .then(editor::font_revision);
+        keys.push(render_version(&encode(&(operation, inputs, scale, fonts))?));
+    }
+    Ok(keys)
+}
+
+fn source_image(
+    key: Vec<u8>,
+    load: impl FnOnce() -> Result<Rc<WorkingImage>>,
+) -> Result<Rc<WorkingImage>> {
+    if let Some(image) = IMAGES.with_borrow_mut(|images| images.get(&key)) {
+        return Ok(image);
+    }
+    let image = load()?;
+    IMAGES.with_borrow_mut(|images| images.insert(key, image.clone()));
+    Ok(image)
 }
 
 fn hold<T>(
@@ -45,15 +136,15 @@ pub(super) fn frame(db: &Connection, root: &Dir, source: &RenderSource) -> Resul
     HEADERS.with_borrow_mut(|cache| hold(cache, key, CACHE_HEADERS, || source.frame(db, root)))
 }
 
-pub(super) fn scale(db: &Connection, root: &Dir, steps: &[Step]) -> Result<f64> {
-    let mut largest = EDGE;
+pub(super) fn scale(db: &Connection, root: &Dir, steps: &[Step], edge: u32) -> Result<f64> {
+    let mut largest = edge;
     for step in steps {
         if let Step::Source(source) = step {
             let size = frame(db, root, source)?;
             largest = largest.max(size.width.max(size.height));
         }
     }
-    Ok(f64::from(EDGE) / f64::from(largest))
+    Ok(f64::from(edge) / f64::from(largest))
 }
 
 fn size(width: u32, height: u32, scale: f64) -> (u32, u32) {
@@ -68,9 +159,10 @@ fn scaled(frame: Frame, scale: f64) -> Frame {
 
 fn small_float(image: &Rgba32FImage, scale: f64) -> Rgba32FImage {
     let (width, height) = size(image.width(), image.height(), scale);
-    if (width, height) == image.dimensions() {
-        return image.clone();
-    }
+    reduced_float(image, width, height)
+}
+
+fn reduced_float(image: &Rgba32FImage, width: u32, height: u32) -> Rgba32FImage {
     // Preserve unclamped linear samples and weight RGB by coverage over each pixel area.
     let columns: Vec<_> = (0..width)
         .map(|x| x * image.width() / width..(x + 1) * image.width() / width)
@@ -126,35 +218,40 @@ pub(super) fn pixels(
     }
     if let RenderSource::Raw { asset, settings } = source {
         let key = encode(&(asset, settings.balance, scale))?;
-        let base = IMAGES.with_borrow_mut(|cache| {
-            hold(cache, key, CACHE_IMAGES, || {
-                let developed = RAW_FRAME.with_borrow(|cached| {
-                    cached.as_ref().and_then(|cached| {
-                        (cached.asset == *asset && cached.settings.balance == settings.balance)
-                            .then(|| (cached.image.clone(), cached.settings.exposure))
-                    })
-                });
-                let (original, exposure) = match developed {
-                    Some(existing) => existing,
-                    None => {
-                        let image = AssetStore::open(root, db, false)?.develop_raw(
-                            asset,
-                            editor::RawDevelop {
-                                exposure: 0.,
-                                balance: settings.balance,
-                            },
-                        )?;
-                        (Rc::new(WorkingImage::Float(image, true)), 0.)
-                    }
+        let frame = frame(db, root, source)?;
+        let master_scale =
+            f64::from(DISPLAY_EDGE) / f64::from(frame.width.max(frame.height).max(DISPLAY_EDGE));
+        let master = || {
+            source_image(encode(&(asset, settings.balance))?, || {
+                let developed = AssetStore::open(root, db, false)?.develop_raw(
+                    asset,
+                    editor::RawDevelop {
+                        exposure: 0.,
+                        balance: settings.balance,
+                    },
+                )?;
+                let image = if master_scale < 1. {
+                    small_float(&developed, master_scale)
+                } else {
+                    developed
                 };
-                let WorkingImage::Float(image, _) = original.as_ref() else {
-                    unreachable!("RAW is linear float")
-                };
-                let mut image = small_float(image, scale);
-                expose(&mut image, -exposure);
                 Ok(Rc::new(WorkingImage::Float(image, true)))
             })
-        })?;
+        };
+        let base = if scale == master_scale {
+            master()?
+        } else {
+            source_image(key, || {
+                let master = master()?;
+                let WorkingImage::Float(image, _) = master.as_ref() else {
+                    unreachable!("RAW is linear float")
+                };
+                let (width, height) = size(frame.width, frame.height, scale);
+                let pixels =
+                    reduced_float(image, width.min(image.width()), height.min(image.height()));
+                Ok(Rc::new(WorkingImage::Float(pixels, true)))
+            })?
+        };
         if settings.exposure == 0. {
             return Ok(base);
         }
@@ -165,27 +262,24 @@ pub(super) fn pixels(
         return Ok(Rc::new(WorkingImage::Float(image, true)));
     }
     let key = encode(&(source, scale))?;
-    IMAGES.with_borrow_mut(|cache| {
-        hold(cache, key, CACHE_IMAGES, || {
-            let image = match source {
-                RenderSource::ExrPass { asset, pass } => {
-                    let (image, linear) =
-                        AssetStore::open(root, db, false)?.exr_pass(asset, pass)?;
-                    WorkingImage::Float(small_float(&image, scale), linear)
-                }
-                _ => {
-                    let image = source.pixels(db, root)?;
-                    let (width, height) = size(image.width(), image.height(), scale);
-                    let image = if scale == 1. {
-                        image
-                    } else {
-                        editor::resize(&image, width, height, &mut || Ok(()))?
-                    };
-                    WorkingImage::Bytes(image)
-                }
-            };
-            Ok(Rc::new(image))
-        })
+    source_image(key, || {
+        let image = match source {
+            RenderSource::ExrPass { asset, pass } => {
+                let (image, linear) = AssetStore::open(root, db, false)?.exr_pass(asset, pass)?;
+                WorkingImage::Float(small_float(&image, scale), linear)
+            }
+            _ => {
+                let image = source.pixels(db, root)?;
+                let (width, height) = size(image.width(), image.height(), scale);
+                let image = if scale == 1. {
+                    image
+                } else {
+                    editor::resize(&image, width, height, &mut || Ok(()))?
+                };
+                WorkingImage::Bytes(image)
+            }
+        };
+        Ok(Rc::new(image))
     })
 }
 
@@ -204,6 +298,33 @@ fn expose(image: &mut Rgba32FImage, stops: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_keys_reuse_unchanged_ancestors_and_ignore_plan_indices() {
+        let image = |width| {
+            Step::Source(RenderSource::Generator(Generator {
+                frame: Frame { width, height: 256 },
+                background: None,
+            }))
+        };
+        let grade = |source, gain| Step::Grade {
+            source,
+            reference: None,
+            settings: Grade {
+                gain,
+                ..Grade::default()
+            },
+            mode: GradeMode::Tonal,
+            controls: ProcessingControls::default(),
+        };
+        let original = [image(384), grade(0, 1.4), grade(1, 2.)];
+        let other_view = [image(320), image(384), grade(1, 1.4), grade(2, 3.)];
+        let first = stage_keys(&original, 0.5).unwrap();
+        let second = stage_keys(&other_view, 0.5).unwrap();
+        assert_eq!(&first[..2], &second[1..3]);
+        assert_ne!(first[2], second[3]);
+        assert_ne!(first, stage_keys(&original, 1.).unwrap());
+    }
 
     #[test]
     fn linear_preview_preserves_highlights_and_transparent_edges() {

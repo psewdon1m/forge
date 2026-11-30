@@ -29,7 +29,7 @@ pub struct Curves {
     alpha: Vec<Point>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct CurveOperation {
     color_space: CurveColorSpace,
     color: [Option<Vec<Point>>; 3],

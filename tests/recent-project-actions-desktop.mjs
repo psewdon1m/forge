@@ -56,6 +56,7 @@ try {
     ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: profile,
   } });
   const page = await app.firstWindow();
+  const version = await app.evaluate(({ app }) => app.getVersion());
   const recent = page.getByRole('region', { name: 'Recent projects' });
   const card = item => recent.getByRole('button', { name: item.title, exact: true });
   await expect(card(keep)).toBeVisible();
@@ -83,6 +84,7 @@ try {
   }
   const forget = 'Remove from recent projects';
   const deleteAction = 'Delete permanently';
+  const removedHistory = path.join(keep.directory, '.history');
   for (const action of [forget, deleteAction]) {
     const confirmation = await choose(keep, action, 0);
     assert.deepEqual(confirmation.buttons, ['Cancel', action]);
@@ -90,11 +92,17 @@ try {
     assert.equal(confirmation.cancelId, 0);
     await expect(card(keep)).toBeEnabled();
     assert.equal(await exists(keep.directory), true);
+    assert.equal(await exists(removedHistory), false);
   }
   await choose(keep, forget, 1);
   await expect(card(keep)).toHaveCount(0);
   assert.equal(await exists(path.join(keep.directory, '.forge', 'workspace.sqlite')), true);
   assert.ok(!JSON.parse(await readFile(catalog, 'utf8')).projects.some(item => item.id === keep.id));
+  const [first] = await readdir(removedHistory);
+  assert(first?.includes('_remove-from-recent_'));
+  const removal = await readFile(path.join(removedHistory, first), 'utf8');
+  assert(removal.includes(' — Manual — Remove from recent projects — Success ['));
+  assert(removal.endsWith(' — Forge ' + version + '\n'));
   await app.evaluate(({ dialog }, folder) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
   }, keep.directory);
@@ -124,6 +132,9 @@ try {
   await expect(card(keep)).toHaveCount(0);
   await expect(page).toHaveTitle(/No project$/);
   assert.equal(await exists(path.join(keep.directory, '.forge', 'workspace.sqlite')), true);
+  const entries = await readdir(removedHistory);
+  assert.equal(entries.length, 2);
+  assert(entries.every(name => name.includes('_remove-from-recent_')));
   console.log('Recent project filtering, both confirmations, re-open, writer lock and permanent deletion PASS.');
 } finally {
   core.close();

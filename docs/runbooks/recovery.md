@@ -3,14 +3,14 @@
 ## Save a backup
 
 1. Open the project and finish any outstanding edits, imports and file operations. Close external edits to files in the working tree.
-2. Open **Settings → Backup** and select **Export project**. Choose a new `.zip` filename outside the project folder.
+2. Open **Settings → Storage & backups** and select **Export project**. Choose a new `.zip` filename outside the project folder.
 3. Wait for the message giving the verified revision. Forge writes a temporary ZIP in the destination parent, checks the closed archive and publishes it without overwriting an existing file.
 
 The backup includes the current Space, its viewport and all revisions, project file versions, successful analysis records and their provenance, import receipts, working files and empty folders. User-saved notes and quotes are project data. The backup uses logical records. SQLite files, locks, staging folders, caches, Git metadata, recognized credential paths, application settings and browser sessions are outside project scope. The path exclusions also cover `.env` variants and filenames ending in `.key`, `.pem`, `.pfx` or `.p12`. Review the working tree before exporting. Ordinary files copied by Forge may contain sensitive content, and the ZIP uses no encryption.
 
 ## Inspect and restore a copy
 
-1. Open **Settings → Backup** from any screen. Select **Inspect archive** and choose the ZIP.
+1. Open **Settings → Storage & backups** from any screen. Select **Inspect archive** and choose the ZIP.
 2. Verify the source title, revision and member counts in the inspection summary. Select **Restore as copy** and choose a parent outside any existing project. Forge creates a new `Forge restored …` folder and lists the project under **Projects**.
 3. Open the copy from **Projects**. Confirm that its Space, files and analysis results are available and that the original is still present.
 
@@ -18,9 +18,9 @@ The copy receives a new project ID. The metadata records the immediate source pr
 
 ## Save and restore application settings
 
-1. Choose the **Snap to grid** state in Space. Forge saves this preference in the current OS-user profile.
-2. Open **Settings → Backup → Application settings** and select **Export settings**. Choose a new ZIP filename and wait for the verified save message.
-3. In the destination profile, select **Inspect settings archive** and open the ZIP. Check its name, schema, version and saved grid preference. Select **Restore settings** and confirm the application-preference replacement in the native dialog. The preference applies immediately and survives restart.
+1. Set your startup, canvas, preview and playback preferences. Forge saves them in the current OS-user profile.
+2. Open **Settings → Storage & backups → Application settings** and select **Export settings**. Choose a new ZIP filename and wait for the verified save message.
+3. In the destination profile, select **Inspect settings archive** and open the ZIP. Check its name, schema, version and preference summary. Select **Restore settings** and confirm the replacement in the native dialog. The restored preferences survive restart.
 
 The settings scope contains the portable application preference. Project files, project history, the Recent Projects catalog, browser profiles and operational diagnostics each have a separate lifecycle. The shared backup manifest declares `scope: settings` and lists `data/settings.json` with its byte count and SHA-256. The restore transaction compares the selected archive hash and the destination settings revision. If either changes after inspection, inspect the archive again before confirming.
 

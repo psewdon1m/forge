@@ -8,16 +8,17 @@ type DatasetInputs = [nodeId: string, sources: Source[]][];
 export const LiveDatasets = createContext<ReadonlyMap<string, DatasetWorkbook>>(new Map());
 
 export function useLiveDatasetWorkbooks(projectId: string, links: DataLink[], palettes: ReturnType<typeof useLivePalettes>,
-  metadata: ReturnType<typeof useLiveMetadata>, revision: number, paused: boolean) {
+  metadata: ReturnType<typeof useLiveMetadata>, sourceVersions: ReadonlyMap<string, string>, revision: number, paused: boolean) {
   const [cache, setCache] = useState<{ projectId: string; revision: number; key: string; workbooks: Map<string, DatasetWorkbook> }>();
   const inputs = new Map<string, Source[]>();
   for (const link of links) {
+    const pooledTable = ['TableSource', 'FileCollection'].includes(link.dataType) && link.source.portId === 'out';
     if (link.target.portId !== 'data' ||
-      !['ColorPalette', 'ChecklistCompletionRecords', 'MetadataCollection', 'CalendarRecords'].includes(link.dataType)) continue;
+      (!pooledTable && !['TabularData', 'ColorPalette', 'ChecklistCompletionRecords', 'MetadataCollection', 'CalendarRecords'].includes(link.dataType))) continue;
     const id = link.target.nodeId;
     const list = inputs.get(id) ?? [];
     const result = link.dataType === 'MetadataCollection' ? metadata.get(link.source.nodeId) : undefined;
-    const resultId = link.dataType === 'ColorPalette' ? palettes.get(link.source.nodeId)?.summary?.id
+    const resultId = pooledTable ? sourceVersions.get(link.source.nodeId) : link.dataType === 'ColorPalette' ? palettes.get(link.source.nodeId)?.summary?.id
       : result && !result.pending ? result.summary?.id : undefined;
     list.push([link.id, resultId]);
     inputs.set(id, list);

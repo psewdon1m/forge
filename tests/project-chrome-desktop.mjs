@@ -102,7 +102,7 @@ try {
   });
   const manifest = JSON.parse(await readFile(path.join(first, '.forge', 'project.json'), 'utf8'));
   assert.equal(manifest.projectId, (await state()).space.projectId);
-  assert.deepEqual(await readdir(path.join(run, 'profile', 'Draft Projects')), []);
+  await assert.rejects(readdir(path.join(run, 'profile', 'Draft Projects')), { code: 'ENOENT' });
   const duplicate = await page.evaluate(() => window.forge.project.create('First project'));
   assert.equal(duplicate.error?.code, 'PROJECT_FOLDER_EXISTS');
   assert.equal((await state()).space.projectId, manifest.projectId);

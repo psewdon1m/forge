@@ -123,9 +123,11 @@ export type PipelineSourceInfo = {
   raw?: { camera: string; profile: string; whiteBalance: boolean; width: number; height: number };
   exr?: { deepParts: number; passes: { id: string; label: string; channels: string[]; width: number; height: number; color: boolean }[] };
 };
-export type SchemeKind = 'rectangle' | 'ellipse' | 'diamond' | 'text' | 'line' | 'note' | 'checklist' | 'arrow' | 'import' | 'export' | 'view' | 'vectorscope' | 'histogram' | 'rgbParade' | 'waveform' | 'background' | 'frame' | 'transform' | 'merge' | 'editorText' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | 'tonalAdjustment' | 'chromaticAdjustment' | 'statisticalAdjustment' | 'processingControls' | 'rawDevelop' | 'exrSlicer' | 'junction';
+export type SchemeKind = 'rectangle' | 'ellipse' | 'diamond' | 'text' | 'line' | 'note' | 'checklist' | 'asset' | 'arrow' | 'import' | 'export' | 'view' | 'vectorscope' | 'histogram' | 'rgbParade' | 'waveform' | 'background' | 'frame' | 'transform' | 'merge' | 'editorText' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | 'tonalAdjustment' | 'chromaticAdjustment' | 'statisticalAdjustment' | 'processingControls' | 'rawDevelop' | 'exrSlicer' | 'junction';
 export type SchemeElement = {
   id: string; kind: SchemeKind; position: ProjectPosition; width: number; height: number; text: string; angle?: number;
+  color?: SpaceColor;
+  asset?: AssetRef;
   items?: ChecklistItem[];
   background?: EditorBackground;
   frame?: EditorFrame;
@@ -148,10 +150,12 @@ export type SchemeConnection = { id: string; from: string; to: string; route: 's
 export type SchemeGraph = { elements: SchemeElement[]; lines: SchemeConnection[]; groups?: ProjectGroup[] };
 export type SchemeDocument = SchemeGraph & { viewport: ProjectViewport };
 export type VideoFormat = 'webm' | 'mp4' | 'mov' | 'mkv';
+export type ModelFormat = 'obj' | 'fbx' | 'gltf' | 'glb' | 'usd' | 'abc' | 'step';
+export type ModelAsset = { id: string; src: string; base: string; animation?: { start: number; count: number; rate: number } };
 export type AssetFormat = 'png' | 'jpeg' | 'webp' | 'gif' | 'exr' | 'raw' | 'tiff' | 'heic' | 'psd'
-  | 'txt' | 'md' | 'json' | 'svg' | 'svgz' | 'pdf' | 'ai' | 'eps' | 'docx' | 'odt' | 'csv' | 'tsv' | 'xlsx'
+  | 'txt' | 'md' | 'json' | 'svg' | 'svgz' | 'pdf' | 'ai' | 'eps' | 'docx' | 'odt' | 'pptx' | 'csv' | 'tsv' | 'xlsx'
   | 'wav' | 'mp3' | 'flac' | 'aac' | 'm4a' | 'zip' | '7z' | 'rar' | 'exe' | 'dll'
-  | 'ttf' | 'otf' | 'ttc' | 'woff' | 'woff2' | VideoFormat;
+  | 'ttf' | 'otf' | 'ttc' | 'woff' | 'woff2' | 'opaque' | VideoFormat | ModelFormat;
 export type AssetRef = { assetId: string; versionId: string; name: string; format: AssetFormat; bytes: number; sha256: string };
 export type ClipboardFile = { asset: AssetRef; base64: string };
 export type GalleryItem = Pick<AssetRef, 'assetId' | 'versionId'>;
@@ -230,6 +234,7 @@ export type MetadataPage = { total: number; nextOffset: number | null; files: Me
 export type ExifLocation = { latitude: number; longitude: number; altitude?: number; direction?: number; directionReference?: string };
 export type ComparisonChoice = { name: string; asset: SourceFile | null };
 export type ComparisonMediaSelection = AnalysisTarget & { linkId: string; sourceRevision: string; versionId: string; format: AssetFormat };
+export type ComparisonVideoFrames = { rate: number; count?: number; estimated: boolean };
 export type PixelComparison = { state: 'compared'; width: number; height: number; changedPixels: number }
   | { state: 'dimensionsDiffer' | 'pixelLimit' };
 export type ComparisonSelection = { linkId: string; sourceRevision: string; versionId: string | null };
@@ -243,7 +248,9 @@ export type ComparisonLines = {
   total: number; nextOffset: number | null;
   lines: { kind: 'context' | 'added' | 'removed'; leftLine: number | null; rightLine: number | null; text: string; terminated: boolean }[];
 };
-export type PalettePage = { total: number; nextOffset: number | null; files: { asset: AssetRef; swatches: Swatch[] }[] };
+export type PalettePage = { total: number; nextOffset: number | null; files: { asset: SourceFile; swatches: Swatch[] }[] };
+export type AudioScopeData = { duration: number; sampleRate: number; channels: number; columns: number;
+  bands: number; step: number; spectrum: string; envelope: string };
 export type AssetSelection = { projectId: string; nodeId: string; versionId: string };
 export type VideoSelection = AssetSelection & { format: VideoFormat; sourceRevision?: string };
 export type VideoPlayback = { compatibility?: 'poster' | 'scope' | 'playback' | 'scopePlayback' };
@@ -321,6 +328,7 @@ export type ProjectChange =
   | { kind: 'moveSelection'; placements: { id: string; position: ProjectPosition }[] }
   | { kind: 'resizeNode'; id: string; size: ProjectNodeSize }
   | { kind: 'setSpaceColor'; id: string; color: SpaceColor | null }
+  | { kind: 'setSpaceColors'; ids: string[]; color: SpaceColor | null }
   | { kind: 'renameProject'; title: string }
   | { kind: 'editNote'; id: string; text: string }
   | { kind: 'setDirectoryFolder'; id: string; folder: string[] }
@@ -331,6 +339,7 @@ export type ProjectChange =
   | { kind: 'editScheme'; id: string; document: SchemeDocument }
   | { kind: 'editWorkflow'; id: string; config: import('./workflow-controls').WorkflowConfig }
   | { kind: 'editCalendar'; id: string; entries: CalendarEntry[] }
+  | { kind: 'editSources'; id: string; links: SourceBookmark[] }
   | { kind: 'editSite'; id: string; site: SiteData }
   | { kind: 'editResearch'; id: string; action: ResearchAction }
   | { kind: 'editEditor'; id: string; graph: EditorGraph; selection?: EditorSelection }
@@ -353,12 +362,18 @@ export type ProjectRevision = { revision: number; actor: string; reason: string;
 export type RecentProject = { id: string; title: string; openedAt: string; createdAt?: string; revisedAt?: string;
   graph?: { nodes: { id: string; x: number; y: number; width: number; height: number }[]; links: [string, string][] }; };
 export type Reply<T> = { ok: true; value: T; warning?: string } | { ok: false; error: ProjectError };
-export type FileDrop = { clientX: number; clientY: number; galleryId?: string; datasetCell?: DatasetCellAddress; reply: Reply<string> };
+export type FileDrop = { clientX: number; clientY: number; galleryId?: string; schemeId?: string; datasetCell?: DatasetCellAddress; reply: Reply<string> };
 export type BackupInfo = {
   title: string; revision: number; createdAt: string; sourceVersion: string;
   archiveBytes: number; files: number; revisions: number; analyses: number;
 };
-export type SettingsState = { revision: number; preferences: { snapToGrid: boolean } };
+export type DesktopPreferences = {
+  startup: 'home' | 'lastProject'; gridStep: number; minimap: boolean; resourceIndicators: boolean;
+  previewQuality: 'fast' | 'balanced' | 'detail'; playbackVolume: number; loopMedia: boolean;
+};
+export type Preferences = { snapToGrid: boolean; desktop: DesktopPreferences };
+export type PreferencesPatch = { snapToGrid?: boolean; desktop?: Partial<DesktopPreferences> };
+export type SettingsState = { revision: number; preferences: Preferences };
 export type HardwareAcceleration = { enabled: boolean; restartRequired: boolean };
 export type UpdateCandidate = { version: string; notes: string; packageBytes: number; packageSha256: string; canStage: boolean };
 export type UpdateSelection = Pick<UpdateCandidate, 'version' | 'packageSha256'>;
@@ -376,12 +391,22 @@ export type UpdateStatus = { installedVersion: string; lastJob?: UpdateJob | nul
 );
 export type SettingsBackupInfo = {
   name: string; archiveBytes: number; createdAt: string; sourceVersion: string; schemaVersion: number; snapToGrid: boolean;
+  desktop?: DesktopPreferences;
 };
 export type LogsCursor = { occurredAt: number; sequence: number };
+export type LogLevel = 'debug' | 'info' | 'warning' | 'error';
+export type LogStorage = { eventCount: number; bytes: number; retentionDays: number; maxEvents: number; maxBytes: number };
+export type LogsFilter = { before: LogsCursor | null; level?: LogLevel; query?: string; limit?: number };
+export type LogsMaintenance = { action: 'clear' | 'prune' } | { action: 'retention'; days: number };
+export type LogsCleanup = { removedEvents: number; reclaimedBytes: number; storage: LogStorage };
 export type LogsRow = {
   id: string; occurredAt: number; outcome: 'success' | 'canceled' | 'error' | 'denied' | 'warning';
   summary: string; actor: string; target: string; targetId: string | null; correlationId: string;
-  error: { code: string } | null;
+  severity: LogLevel; action: string; appVersion: string | null; component: string; transport: string;
+  details: { operation?: string; durationMs?: number; revision?: number; nodeId?: string; completed?: number; failed?: number;
+    trigger?: 'manual' | 'signal-button' | 'scheduled-date' | 'scheduled-interval' } | null;
+  context: { stage: string; code: string; http?: { status: number; endpoint: string } } | null;
+  error: { code: string; message?: string | null } | null;
 };
 export type LogsHealth = { recordingIssue: boolean; spaceLow: boolean };
 export type SitePage = { url: string; title: string };
@@ -391,6 +416,7 @@ export type CalendarEntry = {
   done?: boolean; completion?: ChecklistItem['completion'];
 };
 export type SiteData = { reference: SiteReference | null; url?: string; anonymous?: boolean };
+export type SourceBookmark = { url: string; title?: string };
 export type TranscriptSegment = { startMs: number; endMs: number; text: string };
 export type TranscriptionLanguage = 'auto' | 'en' | 'ru';
 export type TranscriptOrigin = { provider: 'whisper.cpp'; sourceRevision: string; requestedLanguage: TranscriptionLanguage;
@@ -445,7 +471,7 @@ export type SiteState = {
   canBack: boolean; canForward: boolean; hasPage: boolean; loginOrigin: string | null; loginOpen: boolean; clearing: boolean;
   download: { phase: 'approval' | 'choosing' | 'saving' | 'saved' | 'error' | 'canceled'; message: string; name: string | null; bytes: number | null } | null;
 };
-export type LogsPage = LogsHealth & { rows: LogsRow[]; older: LogsCursor | null };
+export type LogsPage = LogsHealth & { rows: LogsRow[]; older: LogsCursor | null; storage: LogStorage };
 
 declare global {
   interface Window {
@@ -478,7 +504,7 @@ declare global {
         merge(input: { projectId: string; baseRevision: number }): Promise<Reply<ProjectView | null>>;
         close(): Promise<Reply<null>>;
         resources(input: { projectId: string }): Promise<Reply<ProjectResourceUsage>>;
-        view(): Promise<Reply<ProjectView>>;
+        view(options?: { renderEditorOutputs?: boolean }): Promise<Reply<ProjectView>>;
         archive(input: { projectId: string; baseRevision: number }): Promise<Reply<string>>;
         restoreArchive(): Promise<Reply<ProjectView | null>>;
         exportBackup(input: { projectId: string; baseRevision: number }): Promise<Reply<BackupInfo | null>>;
@@ -487,11 +513,13 @@ declare global {
         readSettings(): Promise<Reply<SettingsState>>;
         readHardwareAcceleration(): Promise<Reply<HardwareAcceleration>>;
         saveHardwareAcceleration(enabled: boolean): Promise<Reply<HardwareAcceleration>>;
-        saveSettings(input: { baseRevision: number; snapToGrid: boolean }): Promise<Reply<SettingsState>>;
+        saveSettings(input: { baseRevision: number } & ({ snapToGrid: boolean } | { preferences: PreferencesPatch })): Promise<Reply<SettingsState>>;
         exportSettingsBackup(): Promise<Reply<{ name: string } | null>>;
         inspectSettingsBackup(): Promise<Reply<{ token: string; info: SettingsBackupInfo } | null>>;
         restoreSettingsBackup(token: string): Promise<Reply<SettingsState | null>>;
-        logsPage(before: LogsCursor | null): Promise<Reply<LogsPage>>;
+        logsPage(request: LogsCursor | LogsFilter | null): Promise<Reply<LogsPage>>;
+        cleanLogs(request: LogsMaintenance): Promise<Reply<LogsCleanup | null>>;
+        onLogsChanged(listener: () => void): () => void;
         exportLogs(): Promise<Reply<true | null>>;
         onLogsHealth(listener: (health: LogsHealth) => void): () => void;
         chooseExportPath(input: { projectId: string; folder: string }): Promise<Reply<string | null>>;
@@ -504,17 +532,22 @@ declare global {
         saveViewport(input: { projectId: string; viewport: ProjectViewport; nodeId?: string }): Promise<Reply<null>>;
         plainViewport(input: { projectId: string; nodeId: string }): Promise<Reply<ProjectViewport | null>>;
         history(before?: number): Promise<Reply<ProjectRevision[]>>;
-        importAssets(input: { projectId: string; operationId: string; baseRevision: number; position: ProjectPosition; dropToken?: string; galleryId?: string; datasetCell?: DatasetCellAddress; clipboardImageToken?: string }): Promise<Reply<ImportResult | null>>;
+        importAssets(input: { projectId: string; operationId: string; baseRevision: number; position: ProjectPosition; dropToken?: string; galleryId?: string; schemeId?: string; datasetCell?: DatasetCellAddress; clipboardImageToken?: string }): Promise<Reply<ImportResult | null>>;
         galleryPage(input: { projectId: string; nodeId: string; sourceRevision?: string; offset: number; limit: number; includeImageDimensions?: boolean }): Promise<Reply<AssetPage>>;
         galleryPreview(input: { projectId: string; nodeId: string; sourceRevision: string; versionId: string; thumbnailEdge?: number }): Promise<Reply<AssetPreview>>;
         galleryOpenImage(input: AssetSelection & { sourceRevision: string; format: AssetFormat }): Promise<Reply<{ src: string }>>;
-        videoOpen(input: VideoSelection & VideoPlayback): Promise<Reply<{ src: string }>>;
+        videoOpen(input: VideoSelection & VideoPlayback & { viewer?: boolean; inline?: boolean; countFrames?: boolean }):
+          Promise<Reply<{ src: string; frames?: { rate: number; count?: number; estimated?: boolean } }>>;
         videoRelease(src: string): Promise<Reply<null>>;
+        audioScope(input: AssetSelection): Promise<Reply<AudioScopeData>>;
+        mediaWaveform(src: string): Promise<Reply<{ src: string; sampleRate?: number } | null>>;
+        modelOpen(input: AssetSelection & { thumbnail?: boolean }): Promise<Reply<ModelAsset>>;
+        modelRelease(id: string): Promise<Reply<null>>;
         linkedAssets(input: { projectId: string; targetId: string; linkId: string; sourceRevision?: string; offset: number; limit: number }): Promise<Reply<LinkedFilePage>>;
         converterFormats(input: AnalysisTarget): Promise<Reply<import('./workflow-controls').ConverterFormat[]>>;
         documentaryFiles(input: AnalysisTarget & { sourceRevision?: string; offset: number; limit: number }): Promise<Reply<DocumentaryPage>>;
         documentaryPreview(input: AnalysisTarget & { sourceRevision: string; versionId: string }): Promise<Reply<MetadataPreview | null>>;
-        linkedText(input: { projectId: string; targetId: string; linkId: string; sourceRevision?: string }): Promise<Reply<{ sourceRevision: string; text: string }>>;
+        linkedText(input: { projectId: string; targetId: string; linkId: string; sourceRevision?: string }): Promise<Reply<{ sourceRevision: string; text: string; displayText?: string }>>;
         researchStatus(input: AnalysisTarget): Promise<Reply<ResearchStatus>>;
         modelReview(input: AnalysisTarget & { provider: ModelProvider; model: string; outputTokens: number; prompt: string; selections: ModelSelection[]; datasetTargetId?: string }): Promise<Reply<ModelReview>>;
         modelSend(input: AnalysisTarget & { planId: string; approveSite: boolean }): Promise<Reply<ModelResult>>;
@@ -540,11 +573,12 @@ declare global {
         schemeRead(input: { projectId: string }): Promise<Reply<{ name: string; document: SchemeDocument } | null>>;
         schemeGraph(input: { projectId: string; nodeId: string; sourceRevision?: string }): Promise<Reply<SchemeGraph & { sourceRevision: string }>>;
         schemeExport(input: { projectId: string; nodeId: string; baseRevision: number }): Promise<Reply<boolean>>;
-        siteAttach(input: { projectId: string; nodeId: string; lease: string }): Promise<Reply<boolean>>;
+        siteAttach(input: { projectId: string; nodeId: string; lease: string; sourceUrl?: string }): Promise<Reply<boolean>>;
         siteDetach(lease: string): Promise<Reply<boolean>>;
         siteBounds(input: { lease: string; bounds: SiteBounds | null }): Promise<Reply<boolean>>;
         siteCommand(input: { lease: string } & SiteCommand): Promise<Reply<boolean>>;
-        sitePreview(input: { projectId: string; nodeId: string }): Promise<Reply<string | null>>;
+        sitePreview(input: { projectId: string; nodeId: string; loaded?: boolean }): Promise<Reply<string | null>>;
+        sourcePreview(input: { projectId: string; nodeId: string; url: string }): Promise<Reply<{ image: string; title: string } | null>>;
         onSiteState(listener: (value: { lease: string; state: SiteState }) => void): () => void;
         onSiteEscape(listener: (lease: string) => void): () => void;
         onSiteWheelBack(listener: (lease: string) => void): () => void;
@@ -560,9 +594,10 @@ declare global {
         metadataPreview(input: AnalysisTarget & { resultId: string; versionId: string; embedded?: boolean }): Promise<Reply<MetadataPreview | null>>;
         metadataLocation(input: AnalysisTarget & { resultId: string; versionId: string }): Promise<Reply<ExifLocation | null>>;
         comparisonChoices(input: AnalysisTarget & { linkId: string; sourceRevision?: string; offset: number; limit: number }): Promise<Reply<ComparisonChoices>>;
-        comparisonMedia(input: AnalysisTarget & { linkId: string }): Promise<Reply<{ sourceRevision: string; items: AssetRef[] }>>;
+        comparisonMedia(input: AnalysisTarget & { linkId: string }): Promise<Reply<{ sourceRevision: string; items: (SourceFile & { format: AssetFormat })[] }>>;
         comparisonThumbnail(input: ComparisonMediaSelection): Promise<Reply<AssetPreview>>;
-        comparisonMediaOpen(input: ComparisonMediaSelection & VideoPlayback): Promise<Reply<{ src: string }>>;
+        comparisonMediaOpen(input: ComparisonMediaSelection & VideoPlayback & { countFrames?: boolean }):
+          Promise<Reply<{ src: string; frames?: ComparisonVideoFrames }>>;
         runComparison(input: AnalysisRun & { left: ComparisonSelection; right: ComparisonSelection }): Promise<Reply<ComparisonSummary>>;
         editorPreview(input: AnalysisRun & { graph: EditorGraph; selection?: EditorSelection }): Promise<Reply<EditorPreview>>;
         editorExport(input: EditorExportInput): Promise<Reply<ImportResult | null>>;
@@ -583,14 +618,18 @@ declare global {
         gitDiff(input: GitCard & { path: string; side: GitSide; revision: string }): Promise<Reply<GitPatch>>;
         gitMutate(input: GitCard & { action: GitAction; revision: string }): Promise<Reply<GitSnapshot>>;
         changeDirectory(input: { projectId: string; nodeId: string; baseRevision: number; change: DirectoryChange }): Promise<Reply<boolean>>;
-        pipelineScopePixels(input: { projectId: string; targetId: string; scopeId: string }): Promise<Reply<{ src: string }>>;
+        pipelineScopePixels(input: { projectId: string; targetId: string; scopeId: string; draft?: SchemeDocument }): Promise<Reply<{ src: string }>>;
         scopePixels(input: AssetSelection): Promise<Reply<{ src: string }>>;
         previewAsset(input: AssetSelection): Promise<Reply<AssetPreview>>;
+        viewerAsset(input: AssetSelection & { audioCompatibility?: boolean }): Promise<Reply<{ src: string; media: boolean; bytes: number; pdf?: boolean }>>;
+        officePages(input: AssetSelection): Promise<Reply<string[]>>;
+        viewerExcerpt(input: AssetSelection): Promise<Reply<MetadataPreview | null>>;
+        poolContents(input: { projectId: string; nodeId: string }): Promise<Reply<{ files: SourceFile[]; text?: string | null }>>;
         openAsset(input: AssetSelection): Promise<Reply<{ kind: 'image'; src: string } | { kind: 'external' }>>;
         editorOpenImage(input: AssetSelection): Promise<Reply<{ src: string }>>;
         runPipelineBatch(input: { projectId: string; nodeId: string; operationId: string; baseRevision: number }): Promise<Reply<ProjectView>>;
         pipelineSourceInfo(input: AssetSelection): Promise<Reply<PipelineSourceInfo>>;
-        editorOpenCanvasImage(input: { projectId: string; targetId: string; viewId: string; draft?: SchemeDocument }): Promise<Reply<{ src: string }>>;
+        editorOpenCanvasImage(input: { projectId: string; targetId: string; viewId: string; draft?: SchemeDocument; previewEdge?: number }): Promise<Reply<{ src: string }>>;
         editorImageDimensions(input: AssetSelection): Promise<Reply<[number, number]>>;
         editorFonts(input: { projectId: string }): Promise<Reply<EditorFontFamily[]>>;
         editorCorrectorScopes(input: { projectId: string; targetId: string; correctorId: string }): Promise<Reply<EditorCorrectorScopes | null>>;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import executablePath from 'electron';
@@ -24,6 +24,7 @@ try {
     });
   }, { parent: run, project: directory });
   const page = await app.firstWindow();
+  const version = await app.evaluate(({ app }) => app.getVersion());
   page.setDefaultTimeout(12_000);
   const button = (name, within = page) => within.getByRole('button', { name, exact: true });
   const api = (method, input) => page.evaluate(([method, input]) => window.forge.project[method](input), [method, input]);
@@ -63,9 +64,28 @@ try {
     lines: [],
     viewport: { x: 0, y: 0, zoom: 1 },
   }));
-  const noteLink = await connect(note, 'text', target, 'files');
   const schemeLink = await connect(scheme, 'graph', target, 'files');
   await connect(signal, 'signal', target, 'trigger');
+  const site = await add('Site', 1070, portal('site', { reference: null, url: 'https://example.com/' }));
+  const rejectsUrl = async (nodeId, portId, recipient, input) => {
+    const before = await view();
+    const reply = await api('apply', {
+      projectId, operationId: randomUUID(), baseRevision: before.revision,
+      change: { kind: 'connect', id: randomUUID(), source: { nodeId, portId }, target: { nodeId: recipient, portId: input } },
+    });
+    assert.equal(reply.ok, false);
+    assert.equal(reply.error.code, 'LINK_INCOMPATIBLE');
+    assert.deepEqual((await view()).space.links, before.space.links);
+  };
+  await rejectsUrl(site, 'url', target, 'files');
+  const junction = await add('Junction', 1160, portal('junction', 'TextContent'));
+  await connect(site, 'url', junction, 'in');
+  await rejectsUrl(junction, 'out', target, 'files');
+  await connect(note, 'text', junction, 'in');
+  const branch = await connect(junction, 'out', target, 'files');
+  await rejectsUrl(site, 'url', junction, 'in');
+  await apply({ kind: 'disconnect', id: branch });
+  const noteLink = await connect(note, 'text', target, 'files');
   await chromeCommand(page, 'File', 'Close Project');
   await button('Open project').click();
 
@@ -83,20 +103,33 @@ try {
   const archives = (folder = defaultArchiveFolder) => readdir(path.join(directory, folder));
   const noteThumbnail = () => gallery.locator('article[title="Notes.txt"] .documentary-text');
   await openDocumentary();
-  await expect(gallery.getByText('No saved revision yet.')).toBeVisible();
+  await expect(gallery.getByText('No revision yet.')).toBeVisible();
   await assert.rejects(archives(), { code: 'ENOENT' });
 
   await page.evaluate(targetId => {
     window.revisionProgressEvents = [];
+    window.signalEvents = [];
     window.forge.project.onWorkflow(event => {
+      if (event.status) window.signalEvents.push({ nodeId: event.nodeId, ...event.status });
       if (event.nodeId === targetId && event.status?.revision) window.revisionProgressEvents.push(event.status);
     });
   }, target);
+  const signalEvents = pulse => page.evaluate(pulse => window.signalEvents.filter(event => event.pulse === pulse), pulse);
   assert.equal((await runSignal()).success, 1);
   await expect(noteThumbnail()).toHaveText('First revision text');
   await expect(gallery.locator('article[title="Drawing.pdf"] img')).toBeVisible();
   const firstRevision = await list();
   assert.deepEqual(firstRevision.items.map(file => file.name), ['Notes.txt', 'Drawing.pdf']);
+  await assert.rejects(archives(), { code: 'ENOENT' });
+  const archiveSaver = await add('Archive Saver', 1480, portal('saver'));
+  const archiveLink = await connect(target, 'archive', archiveSaver, 'files');
+  const pathLink = await connect(target, 'exportPath', archiveSaver, 'exportPath');
+  assert.equal((await view()).space.links.find(link => link.id === pathLink).dataType, 'ExportPath');
+  const runArchiveSaver = () => ok(api('runWorkflow', { projectId, nodeId: archiveSaver }));
+  const archiveFiles = () => ok(api('linkedAssets', { projectId, targetId: archiveSaver, linkId: archiveLink, offset: 0, limit: 24 }));
+  assert.deepEqual((await archiveFiles()).items.map(file => file.name), [firstRevision.archiveName]);
+  assert.equal((await runArchiveSaver()).success, 1);
+  assert.equal((await runArchiveSaver()).success, 1);
   assert.deepEqual(await archives(), [firstRevision.archiveName]);
   const zip = await readFile(path.join(directory, defaultArchiveFolder, firstRevision.archiveName));
   assert.equal(zip.readUInt32LE(0), 0x04034b50);
@@ -126,18 +159,64 @@ try {
   assert.notEqual(secondRevision.sourceRevision, firstRevision.sourceRevision);
   assert.deepEqual(secondRevision.items.map(file => file.name), ['Notes.txt']);
   assert.notEqual(secondRevision.archiveName, firstRevision.archiveName);
+  assert.deepEqual(await archives(), [firstRevision.archiveName]);
+  assert.deepEqual((await archiveFiles()).items.map(file => file.name), [secondRevision.archiveName]);
+  assert.equal((await runArchiveSaver()).success, 1);
   assert.deepEqual(new Set(await archives()), new Set([firstRevision.archiveName, secondRevision.archiveName]));
   await expect(revisionLabel).toContainText(secondRevision.archiveName);
 
   await apply({ kind: 'disconnect', id: noteLink });
+  const relay = await add('Signal Junction', 1720, portal('junction', 'Signal'));
+  await connect(target, 'signal', relay, 'in');
+  let saverSignal = await connect(relay, 'out', archiveSaver, 'trigger');
   const failed = await runSignal();
   assert.equal(failed.failed, 1);
   assert.equal(failed.success, 0);
+  assert(!(await signalEvents(failed.pulse)).some(event => event.nodeId === archiveSaver));
   assert.equal((await archives()).length, 2);
   await expect(revisionLabel).toContainText(secondRevision.archiveName);
   await expect(noteThumbnail()).toHaveText('Second revision text');
   assert.deepEqual(await list(), secondRevision);
+  assert.deepEqual((await archiveFiles()).items.map(file => file.name), [secondRevision.archiveName]);
   await expect(gallery.getByText('Connect at least one resource to Assets.')).toBeVisible();
+
+  const direct = await connect(signal, 'signal', archiveSaver, 'trigger');
+  assert.deepEqual((await view()).space.links.filter(link => link.target.nodeId === archiveSaver && link.dataType === 'Signal')
+    .map(link => link.id), [direct]);
+  const pool = await add('Archive Pool', 1840, portal('pool', 'FileCollection'));
+  const pooledSaver = await add('Pooled Saver', 1960, portal('saver', { config: { folder: 'Pooled' } }));
+  await connect(target, 'archive', pool, 'assets');
+  await connect(pool, 'out', pooledSaver, 'files');
+  const pooledTrigger = await connect(signal, 'signal', pooledSaver, 'trigger');
+  const standalone = await add('Independent Saver', 2080, portal('saver', { config: { folder: 'Independent' } }));
+  await mkdir(path.join(directory, 'Independent input'));
+  await writeFile(path.join(directory, 'Independent input', 'Input.txt'), 'Independent branch');
+  const independentInput = await add('Independent input', 2200, portal('directory', { folder: ['Independent input'] }));
+  await connect(independentInput, 'files', standalone, 'files');
+  const independentTrigger = await connect(signal, 'signal', standalone, 'trigger');
+  const branched = await runSignal();
+  assert.deepEqual([branched.success, branched.failed], [1, 1]);
+  const branchedEvents = await signalEvents(branched.pulse);
+  assert(!branchedEvents.some(event => [archiveSaver, pooledSaver].includes(event.nodeId)));
+  assert(branchedEvents.some(event => event.nodeId === standalone && event.state === 'done'));
+  const history = path.join(directory, '.history');
+  const recordsFor = async pulse => {
+    const names = await readdir(history);
+    const records = await Promise.all(names.map(async name => ({ name, text: await readFile(path.join(history, name), 'utf8') })));
+    return records.filter(record => record.text.includes('[' + pulse + ']'));
+  };
+  const failureRecords = await recordsFor(branched.pulse);
+  assert.equal(failureRecords.length, 2);
+  assert(failureRecords.some(record => record.name.includes('_documentary_') &&
+    record.text.includes('Manual · Signal — Documentary — Failed')));
+  assert(failureRecords.some(record => record.name.includes('_saver_') &&
+    record.text.includes('Manual · Signal — Independent Saver — Success')));
+  assert.equal(await readFile(path.join(directory, 'Independent', 'Input.txt'), 'utf8'), 'Independent branch');
+  await assert.rejects(archives('Pooled'), { code: 'ENOENT' });
+  saverSignal = await connect(relay, 'out', archiveSaver, 'trigger');
+  assert.deepEqual((await view()).space.links.filter(link => link.target.nodeId === archiveSaver && link.dataType === 'Signal')
+    .map(link => link.id), [saverSignal]);
+  for (const id of [pooledTrigger, independentTrigger]) await apply({ kind: 'disconnect', id });
 
   await button('Back').click();
   await chromeCommand(page, 'File', 'Close Project');
@@ -149,12 +228,11 @@ try {
   await expect(exportPath).toHaveValue(defaultArchiveFolder);
   const saver = await add('Saver', 1290, portal('saver', { config: { folder: 'Fallback', prefix: 'Saved', suffix: 'v1' } }));
   await connect(target, 'files', saver, 'files');
-  const pathLink = await connect(target, 'exportPath', saver, 'exportPath');
-  assert.equal((await view()).space.links.find(link => link.id === pathLink).dataType, 'ExportPath');
   const runSaver = () => ok(api('runWorkflow', { projectId, nodeId: saver }));
   assert.equal((await runSaver()).success, 1);
   const savedNotes = folder => readFile(path.join(directory, folder, 'Saved_Notes_v1.txt'), 'utf8');
-  assert.equal((await runSaver()).success, 1);
+  assert.equal(await savedNotes('Fallback'), 'Second revision text');
+  assert.deepEqual(await readdir(path.join(directory, 'Fallback')), ['Saved_Notes_v1.txt']);
   assert.deepEqual(new Set(await archives()), new Set([firstRevision.archiveName, secondRevision.archiveName]));
 
   const invalidPath = await api('apply', { projectId, operationId: randomUUID(), baseRevision: (await view()).revision,
@@ -170,17 +248,40 @@ try {
   assert.deepEqual(await list(), secondRevision);
 
   const nextNoteLink = await connect(note, 'text', target, 'files');
-  const saverSignal = await connect(target, 'signal', saver, 'trigger');
-  assert.equal((await runSignal()).success, 2);
+  const succeeded = await runSignal();
+  assert.equal(succeeded.success, 2);
+  const successEvents = await signalEvents(succeeded.pulse);
+  const documentaryDone = successEvents.findIndex(event => event.nodeId === target && event.state === 'done');
+  const saverStarted = successEvents.findIndex(event => event.nodeId === archiveSaver && event.state === 'running');
+  assert(documentaryDone >= 0 && saverStarted > documentaryDone);
+  const successRecords = await recordsFor(succeeded.pulse);
+  assert.equal(successRecords.length, 2);
+  assert(successRecords.some(record => record.name.includes('_documentary_') &&
+    record.text.includes('Manual · Signal — Documentary — Success')));
+  assert(successRecords.some(record => record.name.includes('_saver_') &&
+    record.text.includes('Manual · Signal — Archive Saver — Success')));
+  assert(successRecords.every(record => record.text.split('\n').length === 2 && record.text.endsWith(' — Forge ' + version + '\n')));
   const customRevision = await list();
   assert.deepEqual(await archives(customPath), [customRevision.archiveName]);
   assert.equal((await archives()).length, 2);
   await expect(revisionLabel).toContainText(customRevision.archiveName);
   await expect(exportPath).toHaveValue(customPath);
 
-  await apply({ kind: 'disconnect', id: pathLink });
-  assert.equal((await runSaver()).success, 1);
-  assert.equal(await savedNotes('Fallback'), 'Second revision text');
+  const savedHistory = path.join(directory, 'History fixture backup');
+  await rename(history, savedHistory);
+  try {
+    await writeFile(history, 'This file blocks the workflow history directory', { flag: 'wx' });
+    const failedHistory = await runSignal();
+    assert.deepEqual([failedHistory.success, failedHistory.failed], [0, 1]);
+    const historyEvents = await signalEvents(failedHistory.pulse);
+    assert(historyEvents.some(event => event.nodeId === target && event.state === 'error'));
+    assert(!historyEvents.some(event => event.nodeId === archiveSaver));
+    assert.deepEqual(await archives(customPath), [customRevision.archiveName]);
+  } finally {
+    await unlink(history);
+    await rename(savedHistory, history);
+  }
+
   await apply({ kind: 'disconnect', id: saverSignal });
   await apply({ kind: 'disconnect', id: nextNoteLink });
 
@@ -209,6 +310,8 @@ try {
 
   await button('Back').click();
   await expect(documentaryCard.getByRole('progressbar', { name: 'Revision progress' })).toHaveAttribute('value', '100');
+  await expect(documentaryCard.getByText('Archive', { exact: true })).toBeVisible();
+  await expect(documentaryCard.getByText('Patch', { exact: true })).toBeVisible();
   await button('Fit all').click();
   const prefix = page.locator('.react-flow__node[data-id="' + saver + '"]').getByRole('textbox', { name: 'Prefix', exact: true });
   await prefix.click();

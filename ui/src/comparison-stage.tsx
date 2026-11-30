@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } fr
 import { Pause, Play } from 'lucide-react';
 import { supportedSize } from './video-player';
 import { vectorFormat, visualPreview } from './vector-preview';
-import type { ComparisonMediaSelection } from './project-api';
+import type { ComparisonMediaSelection, ComparisonVideoFrames } from './project-api';
 
 export type ComparisonMode = 'sideBySide' | 'horizontal' | 'vertical' | 'opacity';
 export type ComparisonFile = { name: string; kind: 'image' | 'video'; selection: ComparisonMediaSelection };
@@ -37,8 +37,9 @@ function setAspect(media: HTMLImageElement | HTMLVideoElement) {
   if (width && height) media.style.setProperty('--comparison-aspect', String(width / height));
 }
 
-function useFile(file: ComparisonFile, compact: boolean) {
+function useFile(file: ComparisonFile, compact: boolean, countFrames = false) {
   const [src, setSrc] = useState<string>();
+  const [frames, setFrames] = useState<ComparisonVideoFrames>();
   const [error, setError] = useState('');
   const [compatible, setCompatible] = useState(false);
   const [failedMessage, setFailedMessage] = useState('');
@@ -52,6 +53,7 @@ function useFile(file: ComparisonFile, compact: boolean) {
     let lease: string | undefined;
     const release = (url: string) => file.kind === 'video' ? api.videoRelease(url) : api.releaseImage(url);
     setSrc(undefined);
+    setFrames(undefined);
     setError('');
     async function load() {
       try {
@@ -64,13 +66,15 @@ function useFile(file: ComparisonFile, compact: boolean) {
           else if (active) setError(selection.format === 'eps' ? 'EPS preview needs Ghostscript or embedded TIFF artwork.' : 'Image unavailable.');
           return;
         }
-        const result = await api!.comparisonMediaOpen({ ...selection, compatibility: compatible ? 'playback' : undefined });
+        const result = await api!.comparisonMediaOpen({ ...selection, compatibility: compatible ? 'playback' : undefined,
+          countFrames: countFrames && file.kind === 'video' });
         if (!result.ok) {
           if (active) setError(result.error.message);
           return;
         }
         if (!active) { await release(result.value.src); return; }
         lease = result.value.src;
+        setFrames(result.value.frames);
         setSrc(lease);
       } catch {
         if (active) setError('Media unavailable.');
@@ -82,8 +86,8 @@ function useFile(file: ComparisonFile, compact: boolean) {
       controller.abort();
       if (lease) void release(lease).catch(() => {});
     };
-  }, [compact, compatible, failedMessage, file.kind, selection, thumbnail]);
-  return { src, error: failedMessage || error, failed(message?: string) {
+  }, [compact, compatible, countFrames, failedMessage, file.kind, selection, thumbnail]);
+  return { src, frames, error: failedMessage || error, failed(message?: string) {
     if (file.kind === 'video' && !compatible) setCompatible(true);
     else setFailedMessage(message ?? 'Media could not be decoded.');
     setSrc(undefined);
@@ -123,13 +127,12 @@ function Divider({ mode, amount, onAmount, compact }: {
 
 const playheads = new Map<string, number>();
 
-export function ComparisonStage({ pair, mode, amount, onAmount, compact, camera, onCamera, offset, onOffset }: {
+export function ComparisonStage({ pair, mode, amount, onAmount, compact, camera, onCamera }: {
   pair: [ComparisonFile, ComparisonFile]; mode: ComparisonMode;
   amount: number; onAmount: (amount: number) => void; compact: boolean;
   camera: ComparisonCamera; onCamera: (change: (current: ComparisonCamera) => ComparisonCamera) => void;
-  offset: number; onOffset: (offset: number) => void;
 }) {
-  const a = useFile(pair[0], compact);
+  const a = useFile(pair[0], compact, !compact);
   const b = useFile(pair[1], compact);
   const videos = pair[0].kind === 'video';
   const first = useRef<HTMLVideoElement>(null);
@@ -139,10 +142,26 @@ export function ComparisonStage({ pair, mode, amount, onAmount, compact, camera,
   const [durations, setDurations] = useState<[number, number]>([0, 0]);
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
+  const [presentedFrame, setPresentedFrame] = useState<number>();
   const playbackKey = [pair[0].selection.projectId, pair[0].selection.targetId, ...pair.map(file => file.selection.versionId)].join(':');
-  const startA = Math.max(0, -offset);
-  const startB = Math.max(0, offset);
-  const duration = Math.max(0, Math.min(durations[0] - startA, durations[1] - startB));
+  const duration = Math.min(...durations);
+  const rate = a.frames?.rate;
+  const sourceFrames = a.frames?.count;
+  const totalFrames = rate && duration ? (duration === durations[0] && sourceFrames
+    ? sourceFrames : Math.max(1, Math.ceil(duration * rate - 1e-6))) : undefined;
+  const currentFrame = rate && totalFrames ? Math.min(totalFrames, presentedFrame ?? Math.floor(time * rate) + 1) : undefined;
+  const frameCount = currentFrame && totalFrames ? (a.frames?.estimated ? '≈' : '') + currentFrame + ' / ' + totalFrames : '—';
+
+  useEffect(() => {
+    const video = first.current;
+    if (!video || !a.src || !rate) return;
+    const update: VideoFrameRequestCallback = (_now, { mediaTime }) => {
+      setPresentedFrame(Math.round(mediaTime * rate) + 1);
+      callback = video.requestVideoFrameCallback(update);
+    };
+    let callback = video.requestVideoFrameCallback(update);
+    return () => video.cancelVideoFrameCallback(callback);
+  }, [a.src, rate]);
 
   useEffect(() => {
     const element = stage.current;
@@ -190,11 +209,14 @@ export function ComparisonStage({ pair, mode, amount, onAmount, compact, camera,
 
   function seek(position: number) {
     if (first.current && second.current) {
-      first.current.currentTime = position + startA;
-      second.current.currentTime = position + startB;
+      first.current.currentTime = position;
+      second.current.currentTime = position;
     }
     playheads.set(playbackKey, position);
-    if (!compact) setTime(position);
+    if (!compact) {
+      setPresentedFrame(undefined);
+      setTime(position);
+    }
   }
 
   function pause() {
@@ -205,7 +227,7 @@ export function ComparisonStage({ pair, mode, amount, onAmount, compact, camera,
 
   function play() {
     if (!first.current || !second.current || !duration) return;
-    if (first.current.currentTime - startA >= duration - .02) seek(0);
+    if (first.current.currentTime >= duration - .02) seek(0);
     setPlaying(true);
     void Promise.all([first.current.play(), second.current.play()]).catch(pause);
   }
@@ -217,8 +239,8 @@ export function ComparisonStage({ pair, mode, amount, onAmount, compact, camera,
     const left = first.current;
     const right = second.current;
     const initial = compact && position >= duration - .02 ? 0 : position;
-    left.currentTime = initial + startA;
-    right.currentTime = initial + startB;
+    left.currentTime = initial;
+    right.currentTime = initial;
     if (compact) {
       void Promise.all([left.play(), right.play()]).catch(() => { left.pause(); right.pause(); });
     } else {
@@ -226,7 +248,7 @@ export function ComparisonStage({ pair, mode, amount, onAmount, compact, camera,
       setTime(position);
     }
     return () => { left.pause(); right.pause(); };
-  }, [compact, duration, playbackKey, promiseReady, startA, startB]);
+  }, [compact, duration, playbackKey, promiseReady]);
 
   function stopAtEnd() {
     if (!first.current || !second.current || !duration) return;
@@ -238,9 +260,9 @@ export function ComparisonStage({ pair, mode, amount, onAmount, compact, camera,
     const lead = first.current;
     const follower = second.current;
     if (!lead || !follower || !duration) return;
-    const position = Math.max(0, Math.min(lead.currentTime - startA, duration));
+    const position = Math.max(0, Math.min(lead.currentTime, duration));
     if (!lead.paused && position >= duration) { stopAtEnd(); return; }
-    if (Math.abs(follower.currentTime - position - startB) > .12) follower.currentTime = position + startB;
+    if (Math.abs(follower.currentTime - position) > .12) follower.currentTime = position;
     playheads.set(playbackKey, position);
     if (!compact) setTime(position);
   }
@@ -272,7 +294,7 @@ export function ComparisonStage({ pair, mode, amount, onAmount, compact, camera,
 
   return <div className="comparison-view">
     {!compact && <div className="comparison-selection" aria-label="Selected files">
-      {pair.map((file, index) => <span key={file.selection.versionId} title={file.name}>{index === 0 ? 'A' : 'B'} · {file.name}</span>)}
+      {(['A', 'B'] as const).map((label, index) => <span key={label} title={pair[index].name}>{label} · {pair[index].name}</span>)}
     </div>}
     <div ref={stage} className="comparison-stage" data-mode={mode} data-zoomed={!compact && camera.scale > 1 || undefined}
       tabIndex={compact ? undefined : 0} aria-label={compact ? undefined : 'Comparison canvas'}
@@ -289,17 +311,13 @@ export function ComparisonStage({ pair, mode, amount, onAmount, compact, camera,
         aria-label={playing ? 'Pause comparison' : 'Play comparison'}>
         {playing ? <Pause size={16} aria-hidden /> : <Play size={16} aria-hidden />}
       </button>
-      <input type="range" aria-label="Comparison playback position" min={0} max={duration || 1} step=".01"
+      <input className="comparison-slider" type="range" aria-label="Comparison playback position" min={0} max={duration || 1} step="any"
         value={Math.min(time, duration)} disabled={!promiseReady} onChange={event => seek(event.currentTarget.valueAsNumber)} />
       <span>{seconds(time)} / {seconds(duration)}</span>
-      <label title="Positive offsets advance file B">B offset (s)
-        <input type="number" aria-label="File B time offset in seconds" step="0.01" value={offset}
-          onChange={event => {
-            const value = event.currentTarget.valueAsNumber;
-            if (Number.isFinite(value)) { pause(); onOffset(Math.max(-86400, Math.min(86400, value))); }
-          }} />
-      </label>
-      {durations.every(Boolean) && !duration && <span role="status">No overlapping time.</span>}
+      <output className="comparison-frame-count" aria-label="Frame counter" aria-live="off"
+        title={rate ? 'File A · ' + rate.toLocaleString('en', { maximumFractionDigits: 3 }) + ' fps' : 'Frame rate unavailable'}>
+        Frame {frameCount}
+      </output>
     </div>}
   </div>;
 }

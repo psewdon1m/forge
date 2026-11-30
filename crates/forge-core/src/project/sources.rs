@@ -99,6 +99,42 @@ pub(super) fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
+pub(super) fn pool_sources<'a, 'b>(
+    space: &'a Space,
+    links: &'b [DataLink],
+    root: Uuid,
+) -> Result<Vec<(&'a Node, &'b DataLink)>> {
+    let nodes: HashMap<_, _> = space.nodes.iter().map(|node| (node.id, node)).collect();
+    let mut inputs: HashMap<Uuid, Vec<&DataLink>> = HashMap::new();
+    for link in links.iter().filter(|link| link.target.port_id == "assets") {
+        inputs.entry(link.target.node_id).or_default().push(link);
+    }
+    let mut pending = vec![root];
+    let mut visited = std::collections::HashSet::new();
+    let mut origins = Vec::new();
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        for &link in inputs.get(&id).into_iter().flatten() {
+            let Some(node) = nodes.get(&link.source.node_id) else {
+                continue;
+            };
+            if matches!(&node.content, Content::Portal { type_id, .. } if type_id == data_links::POOL)
+                && link.source.port_id == "out"
+            {
+                pending.push(node.id);
+            } else {
+                if origins.len() >= 5_000 {
+                    return Err(Error::Limit);
+                }
+                origins.push((*node, link));
+            }
+        }
+    }
+    Ok(origins)
+}
+
 pub(super) fn linked_text<'a>(
     db: &Connection,
     root: &Dir,
@@ -106,13 +142,31 @@ pub(super) fn linked_text<'a>(
     node: &'a Node,
     port: &str,
 ) -> Result<Option<SourceText<'a>>> {
+    if matches!(&node.content, Content::Portal { type_id, .. } if type_id == data_links::POOL) {
+        if port == "out" {
+            return note_output(db, root, space, node, port).map(Some);
+        }
+        if matches!(port, "count" | "totalSize") {
+            let value = pool_file_metric(db, root, space, node.id, port, &mut 50_000)?;
+            return Ok(Some(SourceText {
+                text: Cow::Owned(value),
+                includes_site_quote: false,
+            }));
+        }
+    }
     if let Content::Note { .. } = &node.content
         && space
             .links
             .iter()
             .any(|link| link.target.node_id == node.id)
     {
-        return note_output(db, root, space, node).map(Some);
+        return note_output(db, root, space, node, port).map(Some);
+    }
+    if is_link_count(&node.content, port) {
+        return Ok(Some(SourceText {
+            text: Cow::Owned(crate::web_sources::count(space, node.id)?.to_string()),
+            includes_site_quote: false,
+        }));
     }
     Ok(
         direct_text(db, root, &node.content, port)?.map(|text| SourceText {
@@ -127,46 +181,98 @@ pub(super) struct SourceText<'a> {
     pub(super) includes_site_quote: bool,
 }
 
+fn is_link_count(content: &Content, port: &str) -> bool {
+    port == "linkCount"
+        && matches!(content, Content::Portal { type_id, .. } if type_id == crate::web_sources::TYPE_ID)
+}
+
+pub(super) fn size_metric_text(port: &str, value: &str) -> Option<String> {
+    let label = match port {
+        "folderSize" => "Folder size",
+        "totalSize" => "Total size",
+        _ => return None,
+    };
+    let bytes = value.parse().ok()?;
+    Some(format!("{label} {}", crate::byte_size::format_bytes(bytes)))
+}
+
+pub(super) fn link_collection_text(space: &Space, source: Uuid) -> Result<String> {
+    let mut text = String::new();
+    for url in crate::web_sources::urls(space, source)? {
+        append_text(&mut text, "", &url)?;
+    }
+    Ok(text)
+}
+
 fn note_output<'a>(
     db: &Connection,
     root: &Dir,
     space: &'a Space,
     note: &'a Node,
+    port: &str,
 ) -> Result<SourceText<'a>> {
     let nodes: HashMap<_, _> = space.nodes.iter().map(|node| (node.id, node)).collect();
     let mut inputs: HashMap<_, Vec<_>> = HashMap::new();
     for link in &space.links {
-        if link.data_type == DataType::TextContent
-            && link.target.port_id == "text"
-            && let (Some(&source), Some(&target)) = (
-                nodes.get(&link.source.node_id),
-                nodes.get(&link.target.node_id),
-            )
-            && matches!(target.content, Content::Note { .. })
+        if let (Some(&source), Some(&target)) = (
+            nodes.get(&link.source.node_id),
+            nodes.get(&link.target.node_id),
+        ) && (matches!(target.content, Content::Note { .. })
+            || matches!(&target.content, Content::Portal { type_id, .. } if type_id == data_links::POOL))
             && readable_link(source, target, link)
         {
+            let port = link.source.port_id.as_str();
+            let input = match (link.target.port_id.as_str(), link.data_type) {
+                ("text", DataType::TextContent | DataType::LinkCollection)
+                | ("assets", DataType::TextContent | DataType::LinkCollection) => {
+                    (port, link.data_type)
+                }
+                ("assets", DataType::FileCollection) => match &source.content {
+                    Content::Asset { asset }
+                        if matches!(asset.format, AssetFormat::Txt | AssetFormat::Md) =>
+                    {
+                        ("text", DataType::TextContent)
+                    }
+                    Content::Portal { type_id, .. }
+                        if type_id == data_links::POOL && port == "out" =>
+                    {
+                        (port, DataType::TextContent)
+                    }
+                    _ => continue,
+                },
+                _ => continue,
+            };
             inputs
                 .entry(target.id)
                 .or_default()
-                .push((source, link.source.port_id.as_str()));
+                .push((source, input.0, input.1));
         }
     }
 
-    let mut stack = vec![(note, "text")];
+    let mut stack = vec![(note, port, DataType::TextContent)];
     let mut text = String::new();
     let mut includes_site_quote = false;
     let mut leaves = HashMap::new();
     // The saved graph is acyclic. Visit in input order without recursion, with a work
     // budget for shared subgraphs that can be expanded more than once.
     let mut remaining = 50_000;
-    while let Some((node, port)) = stack.pop() {
+    while let Some((node, port, data_type)) = stack.pop() {
         if remaining == 0 {
             return Err(Error::Limit);
         }
         remaining -= 1;
 
         if let Content::Note { text: own_text } = &node.content {
-            append_text(&mut text, "", own_text, "")?;
+            append_text(&mut text, "", own_text)?;
+            if let Some(links) = inputs.get(&node.id) {
+                stack.extend(links.iter().rev().copied());
+            }
+            continue;
+        }
+        if port == "out"
+            && data_type == DataType::TextContent
+            && matches!(&node.content, Content::Portal { type_id, .. } if type_id == data_links::POOL)
+        {
             if let Some(links) = inputs.get(&node.id) {
                 stack.extend(links.iter().rev().copied());
             }
@@ -176,17 +282,39 @@ fn note_output<'a>(
         use std::collections::hash_map::Entry;
         let value = match leaves.entry((node.id, port)) {
             Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) if data_type == DataType::LinkCollection => {
+                entry.insert(Some(Cow::Owned(link_collection_text(space, node.id)?)))
+            }
+            Entry::Vacant(entry) if is_link_count(&node.content, port) => entry.insert(Some(
+                Cow::Owned(crate::web_sources::count(space, node.id)?.to_string()),
+            )),
+            Entry::Vacant(entry)
+                if matches!(port, "count" | "totalSize")
+                    && matches!(&node.content, Content::Portal { type_id, .. } if type_id == data_links::POOL) =>
+            {
+                entry.insert(Some(Cow::Owned(pool_file_metric(
+                    db,
+                    root,
+                    space,
+                    node.id,
+                    port,
+                    &mut remaining,
+                )?)))
+            }
             Entry::Vacant(entry) => entry.insert(direct_text(db, root, &node.content, port)?),
         };
         if let Some(value) = value {
-            let (label, unit) = match port {
-                "fileCount" => ("File count ", ""),
-                "folderSize" => ("Folder size ", " bytes"),
-                "imageCount" => ("Image count ", ""),
-                "totalSize" => ("Total size ", " bytes"),
-                _ => ("", ""),
-            };
-            append_text(&mut text, label, value, unit)?;
+            if let Some(display) = size_metric_text(port, value) {
+                append_text(&mut text, "", &display)?;
+            } else {
+                let label = match port {
+                    "fileCount" => "File count ",
+                    "imageCount" => "Image count ",
+                    "linkCount" => "Link count ",
+                    _ => "",
+                };
+                append_text(&mut text, label, value)?;
+            }
             includes_site_quote |= port == "quote";
         }
     }
@@ -196,12 +324,12 @@ fn note_output<'a>(
     })
 }
 
-fn append_text(output: &mut String, prefix: &str, text: &str, suffix: &str) -> Result<()> {
+fn append_text(output: &mut String, prefix: &str, text: &str) -> Result<()> {
     if text.is_empty() {
         return Ok(());
     }
     let separate = !output.is_empty() && !output.ends_with('\n');
-    if output.len() + usize::from(separate) + prefix.len() + text.len() + suffix.len()
+    if output.len() + usize::from(separate) + prefix.len() + text.len()
         > crate::model::MAX_NOTE_BYTES
     {
         return Err(Error::Limit);
@@ -211,7 +339,6 @@ fn append_text(output: &mut String, prefix: &str, text: &str, suffix: &str) -> R
     }
     output.push_str(prefix);
     output.push_str(text);
-    output.push_str(suffix);
     Ok(())
 }
 
@@ -261,15 +388,112 @@ fn direct_text<'a>(
 pub(super) enum LinkedCollection<'a> {
     Managed(ManagedCollection<'a>),
     Directory(Uuid, directory::FileCollection),
+    Pool {
+        files: Vec<SourceFile>,
+        folders: Vec<(Uuid, directory::FileCollection)>,
+        revision: String,
+    },
+}
+
+fn pool_folders(
+    root: &Dir,
+    space: &Space,
+    links: &[DataLink],
+    node_id: Uuid,
+) -> Result<Vec<(Uuid, directory::FileCollection)>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut folders = Vec::new();
+    for (source, link) in pool_sources(space, links, node_id)? {
+        if link.data_type == DataType::FileCollection
+            && matches!(&source.content, Content::Portal { type_id, .. } if type_id == DIRECTORY_TYPE)
+            && seen.insert(source.id)
+        {
+            let directory = directory::Directory::from_content(&source.content)?;
+            folders.push((source.id, directory::file_collection(root, &directory)?));
+        }
+    }
+    Ok(folders)
+}
+
+fn pool_file_metric(
+    db: &Connection,
+    root: &Dir,
+    space: &Space,
+    node_id: Uuid,
+    port: &str,
+    budget: &mut usize,
+) -> Result<String> {
+    let collection = LinkedCollection::pool_with_budget(db, root, space, node_id, budget)?;
+    if port == "count" {
+        return Ok(collection.len().to_string());
+    }
+    let bytes = collection
+        .files(db, 0..collection.len())?
+        .iter()
+        .try_fold(0u64, |sum, file| {
+            sum.checked_add(file.bytes()).ok_or(Error::Limit)
+        })?;
+    Ok(bytes.to_string())
 }
 
 impl<'a> LinkedCollection<'a> {
+    pub(super) fn pool(project: &Project, space: &'a Space, node_id: Uuid) -> Result<Self> {
+        Self::pool_with_budget(
+            &project.connection,
+            &project.root,
+            space,
+            node_id,
+            &mut 50_000,
+        )
+    }
+
+    fn pool_with_budget(
+        db: &Connection,
+        root: &Dir,
+        space: &'a Space,
+        node_id: Uuid,
+        budget: &mut usize,
+    ) -> Result<Self> {
+        let links = data_links::resolved_links(&space.nodes, &space.links);
+        let managed = ManagedCollection::pool(db, root, space, &links, node_id, budget)?;
+        let folders = pool_folders(root, space, &links, node_id)?;
+        if folders.is_empty() {
+            return Ok(Self::Managed(managed));
+        }
+        let mut files: Vec<_> = managed
+            .assets(db, 0..managed.len())?
+            .into_iter()
+            .map(SourceFile::Managed)
+            .collect();
+        let mut seen: std::collections::HashSet<_> =
+            files.iter().map(SourceFile::version_id).collect();
+        for (_, entries) in &folders {
+            for file in &entries.files {
+                if seen.insert(file.version_id) {
+                    if files.len() >= 5_000 {
+                        return Err(Error::Limit);
+                    }
+                    files.push(SourceFile::Directory(file.clone()));
+                }
+            }
+        }
+        let revision = digest(&encode(&files)?);
+        Ok(Self::Pool {
+            files,
+            folders,
+            revision,
+        })
+    }
+
     pub(super) fn from_link(
         project: &Project,
         space: &'a Space,
         node: &'a Node,
         link: &DataLink,
     ) -> Result<Self> {
+        if matches!(&node.content, Content::Portal { type_id, .. } if type_id == data_links::POOL) {
+            return Self::pool(project, space, node.id);
+        }
         if matches!(&node.content, Content::Portal { type_id, schema_version: 1, .. } if type_id == DIRECTORY_TYPE)
             && link.data_type == DataType::FileCollection
         {
@@ -285,6 +509,7 @@ impl<'a> LinkedCollection<'a> {
         match self {
             Self::Managed(files) => files.len(),
             Self::Directory(_, files) => files.files.len(),
+            Self::Pool { files, .. } => files.len(),
         }
     }
 
@@ -292,6 +517,7 @@ impl<'a> LinkedCollection<'a> {
         match self {
             Self::Managed(files) => files.revision(),
             Self::Directory(_, files) => files.revision.clone(),
+            Self::Pool { revision, .. } => revision.clone(),
         }
     }
 
@@ -299,6 +525,10 @@ impl<'a> LinkedCollection<'a> {
         match self {
             Self::Managed(_) => 0,
             Self::Directory(_, files) => files.unavailable_count,
+            Self::Pool { folders, .. } => folders
+                .iter()
+                .map(|(_, files)| files.unavailable_count)
+                .sum(),
         }
     }
 
@@ -314,6 +544,7 @@ impl<'a> LinkedCollection<'a> {
                 .cloned()
                 .map(SourceFile::Directory)
                 .collect()),
+            Self::Pool { files, .. } => Ok(files[range].to_vec()),
         }
     }
 
@@ -326,16 +557,24 @@ impl<'a> LinkedCollection<'a> {
                 .find(|item| item.version_id == id)
                 .cloned()
                 .map(SourceFile::Directory)),
+            Self::Pool { files, .. } => {
+                Ok(files.iter().find(|file| file.version_id() == id).cloned())
+            }
         }
     }
 
     pub(super) fn verify_revision(&self, project: &Project) -> Result<()> {
-        if let Self::Directory(node_id, old) = self {
+        let folders = match self {
+            Self::Managed(_) => return Ok(()),
+            Self::Directory(id, files) => vec![(*id, files)],
+            Self::Pool { folders, .. } => folders.iter().map(|(id, files)| (*id, files)).collect(),
+        };
+        for (node_id, old) in folders {
             let (space, _, _) = project.read_data_head()?;
             let node = space
                 .nodes
                 .iter()
-                .find(|node| node.id == *node_id)
+                .find(|node| node.id == node_id)
                 .ok_or(Error::Link(
                     "SOURCE_CHANGED",
                     "The source changed. Refresh to read its current version",

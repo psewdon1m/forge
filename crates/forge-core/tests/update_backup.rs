@@ -8,7 +8,7 @@ use std::{
 use forge_core::{
     Change, Content, EditRequest, ImportRequest, Node, Position, Project, RecoveredUpdateBackup,
     UpdateBackupReceipt, UpdateBackupScope, open_update_backup, prepare_update_backup,
-    settings::{Preferences, ProfileSettings},
+    settings::{DesktopPreferences, Preferences, PreviewQuality, ProfileSettings},
 };
 use uuid::Uuid;
 use zip::ZipArchive;
@@ -109,6 +109,7 @@ fn scoped_update_zip_reopens_exact_saved_bytes_and_stages_original_project_ident
             0,
             Preferences {
                 snap_to_grid: false,
+                ..Preferences::default()
             },
         )
         .unwrap();
@@ -128,7 +129,13 @@ fn scoped_update_zip_reopens_exact_saved_bytes_and_stages_original_project_ident
     let mut second_settings = ProfileSettings::open(&profile).unwrap();
     assert!(
         second_settings
-            .replace(1, Preferences { snap_to_grid: true })
+            .replace(
+                1,
+                Preferences {
+                    snap_to_grid: true,
+                    ..Preferences::default()
+                }
+            )
             .is_err()
     );
     let user_zip = fixture.0.join("update.zip");
@@ -184,7 +191,13 @@ fn scoped_update_zip_reopens_exact_saved_bytes_and_stages_original_project_ident
     drop(prepared);
 
     second_settings
-        .replace(1, Preferences { snap_to_grid: true })
+        .replace(
+            1,
+            Preferences {
+                snap_to_grid: true,
+                ..Preferences::default()
+            },
+        )
         .unwrap();
     let mut recovered = open_update_backup(&user_zip, &receipt).unwrap();
     let staged = fixture.0.join("Ready for rollback");
@@ -275,20 +288,38 @@ fn update_preparation_rejects_mismatched_scope_changed_source_and_oversize() {
 fn settings_only_candidate_uses_the_same_receipt_and_recovery_path() {
     let fixture = Fixture::new();
     let mut settings = ProfileSettings::open(&fixture.0.join("Profile")).unwrap();
-    let mut prepared = prepare_update_backup(&mut settings, scope(0, &[]), Vec::new()).unwrap();
+    let desktop = DesktopPreferences {
+        grid_step: 32,
+        preview_quality: PreviewQuality::Detail,
+        playback_volume: 43,
+        ..DesktopPreferences::default()
+    };
+    let previous = settings
+        .replace(
+            0,
+            Preferences {
+                desktop,
+                ..Preferences::default()
+            },
+        )
+        .unwrap();
+    let mut prepared =
+        prepare_update_backup(&mut settings, scope(previous.revision, &[]), Vec::new()).unwrap();
     assert!(prepared.info().projects().is_empty());
     let output = fixture.0.join("settings-only-update.zip");
     let receipt = prepared.save(&output).unwrap();
     let verified = prepared.for_install(&receipt).unwrap();
     let recovered = RecoveredUpdateBackup::from_bytes(verified.to_vec(), &receipt).unwrap();
     assert!(recovered.preferences().snap_to_grid);
+    assert_eq!(recovered.preferences().desktop, desktop);
     drop(prepared);
 
     let current = settings
         .replace(
-            0,
+            previous.revision,
             Preferences {
                 snap_to_grid: false,
+                ..Preferences::default()
             },
         )
         .unwrap();
@@ -308,7 +339,9 @@ fn settings_only_candidate_uses_the_same_receipt_and_recovery_path() {
     drop(settings);
 
     let mut reopened = ProfileSettings::open(&fixture.0.join("Profile")).unwrap();
-    assert!(reopened.read().unwrap().preferences.snap_to_grid);
+    let persisted = reopened.read().unwrap().preferences;
+    assert!(persisted.snap_to_grid);
+    assert_eq!(persisted.desktop, desktop);
     let check = reopened.begin_replacement(restored.revision).unwrap();
     assert_eq!(
         check.restored_revision(job).unwrap(),

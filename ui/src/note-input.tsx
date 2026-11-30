@@ -8,7 +8,8 @@ export const NoteInputContext = createContext({
 });
 const directoryTextPorts = dataPorts('directory').outputs.filter(port => port.types.includes('TextContent'));
 const galleryTextPorts = dataPorts('gallery').outputs.filter(port => port.types.includes('TextContent'));
-const metricPorts = [...directoryTextPorts, ...galleryTextPorts];
+const sourceCount = dataPorts('sources').outputs.filter(port => port.types.includes('TextContent'));
+const metricPorts = [...directoryTextPorts, ...galleryTextPorts, ...sourceCount];
 const refreshDelay = 2000;
 let pendingReads = Promise.resolve();
 
@@ -17,7 +18,7 @@ export function liveNoteLinks(links: DataLink[]) {
   const queue: DataLink[] = [];
   for (const link of links) {
     if (link.dataType !== 'TextContent' || link.target.portId !== 'text') continue;
-    if (directoryTextPorts.some(port => port.id === link.source.portId)) queue.push(link);
+    if (directoryTextPorts.some(port => port.id === link.source.portId) || link.source.portId === 'totalSize') queue.push(link);
     else if (link.source.portId === 'text') {
       const outputs = noteOutputs.get(link.source.nodeId) ?? [];
       outputs.push(link);
@@ -49,7 +50,7 @@ function LinkedNoteValue({ nodeId, linkId, sourcePort, projectId, revision, enab
   nodeId: string; linkId: string; sourcePort: string | null; projectId: string; revision: number; enabled: boolean; live: boolean;
 }) {
   const metricPort = metricPorts.find(port => port.id === sourcePort);
-  const [value, setValue] = useState<string>();
+  const [value, setValue] = useState<{ text: string; displayText?: string }>();
   const [problem, setProblem] = useState('');
 
   useEffect(() => {
@@ -68,7 +69,7 @@ function LinkedNoteValue({ nodeId, linkId, sourcePort, projectId, revision, enab
         const reply = await api.linkedText({ projectId, targetId: nodeId, linkId });
         if (disposed) return;
         if (reply.ok) {
-          setValue(reply.value.text);
+          setValue(reply.value);
           setProblem('');
         } else {
           setProblem(reply.error.message);
@@ -85,8 +86,7 @@ function LinkedNoteValue({ nodeId, linkId, sourcePort, projectId, revision, enab
   }, [projectId, nodeId, linkId, revision, enabled, live]);
 
   if (problem) return <span className="note-linked-value" title={problem}>Source unavailable</span>;
-  if (!value) return null;
-  const unit = sourcePort === 'folderSize' || sourcePort === 'totalSize' ? ' bytes' : '';
-  const text = metricPort ? metricPort.label + ' ' + value + unit : value;
+  if (!value?.text) return null;
+  const text = value.displayText ?? (metricPort ? metricPort.label + ' ' + value.text : value.text);
   return <span className="note-linked-value" data-final-line={text.endsWith('\n') || undefined}>{text}</span>;
 }

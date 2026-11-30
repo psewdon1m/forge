@@ -156,7 +156,7 @@ try {
   await picker(app, [textPath, imagePath, pdfPath, scanPath, brokenPath, longPath, audioPath, malformedWav]);
   await button(page, 'Import files').click();
   await expectNoticeDetail(page, 'Import', 'partial', 'Imported 7 of 8 files.');
-  await expectNoticeDetail(page, 'Import', 'partial', 'broken.wav: Use a mono or stereo PCM WAV file with a readable header');
+  await expectNoticeDetail(page, 'Import', 'partial', 'broken.wav: Use a WAV file with a readable PCM or floating-point audio stream');
 
   const first = await view(page);
   const research = first.space.nodes.find(node => node.content.typeId === 'forge.research');
@@ -382,6 +382,8 @@ try {
   await writeFile(path.join(run, 'research-panel.txt'), await panel(page).ariaSnapshot());
   await button(page, 'Back').click();
   await chromeCommand(page, 'File', 'Documentation');
+  await page.getByRole('searchbox', { name: 'Search documentation' }).fill('Research sources and citations');
+  await page.getByRole('searchbox', { name: 'Search documentation' }).press('Enter');
   await expect(page.getByRole('heading', { name: 'Research sources and citations' })).toBeVisible();
   await writeFile(path.join(run, 'observations.json'), JSON.stringify({
     outcome: 'PASS', projectRevision: before.revision, sources: 7,

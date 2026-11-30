@@ -5,13 +5,15 @@ pub(super) fn live_sources(space: &Space, target: Uuid) -> impl Iterator<Item = 
     space.links.iter().filter(move |link| {
         link.target.node_id == target
             && link.target.port_id == "data"
-            && matches!(
+            && (matches!(
                 link.data_type,
                 DataType::ColorPalette
                     | DataType::ChecklistCompletionRecords
                     | DataType::CalendarRecords
                     | DataType::MetadataCollection
-            )
+                    | DataType::TabularData
+            ) || (matches!(link.data_type, DataType::TableSource | DataType::FileCollection) && space.nodes.iter().any(|node| node.id == link.source.node_id &&
+                matches!(&node.content, Content::Portal { type_id, .. } if type_id == data_links::POOL))))
     })
 }
 
@@ -21,40 +23,102 @@ impl Project {
         space: &Space,
         node: &Node,
     ) -> Result<(String, dataset::Workbook)> {
+        self.dataset_output_at_depth(space, node, 0)
+    }
+
+    fn dataset_output_at_depth(
+        &self,
+        space: &Space,
+        node: &Node,
+        depth: usize,
+    ) -> Result<(String, dataset::Workbook)> {
+        if depth >= 32 {
+            return Err(Error::Limit);
+        }
         let mut workbook = dataset::Workbook::from_content(&node.content)?;
         let editable_count = workbook.sheets.len();
         for link in live_sources(space, node.id) {
-            match link.data_type {
-                DataType::ColorPalette => {
-                    let (source, _) = linked_source(space, node.id, link.id)?;
-                    let status = self.palette_status_at(space, source.id)?;
-                    let colors = status
-                        .latest
-                        .as_ref()
-                        .filter(|_| status.state == "current")
-                        .map_or(&[][..], |summary| summary.aggregate.as_slice());
-                    workbook.append_palette(&source.label, colors)?;
-                }
-                DataType::ChecklistCompletionRecords => {
-                    let (source, _) = linked_source(space, node.id, link.id)?;
-                    workbook
-                        .append_checklist(&source.label, Checklist::from_content(&source.content)?);
-                }
-                DataType::CalendarRecords => {
-                    let (source, _) = linked_source(space, node.id, link.id)?;
-                    let Content::Portal { payload, .. } = &source.content else {
-                        unreachable!()
+            let (source, _) = linked_source(space, node.id, link.id)?;
+            let pooled = matches!(&source.content, Content::Portal { type_id, .. } if type_id == data_links::POOL);
+            let origins = if pooled {
+                let collection = LinkedCollection::pool(self, space, source.id)?;
+                for mut file in collection.files(&self.connection, 0..collection.len())? {
+                    let Some(format) = file.format().filter(|format| format.is_table()) else {
+                        continue;
                     };
-                    workbook.append_calendar(
-                        &source.label,
-                        crate::calendar::Calendar::entries_for_output(space, source.id, payload)?,
-                    );
+                    let table = match &file {
+                        SourceFile::Managed(asset) => {
+                            let store = AssetStore::open(&self.root, &self.connection, false)?;
+                            dataset::table_asset(&store, asset)?
+                        }
+                        SourceFile::Directory(_) => {
+                            let mut bytes = Vec::new();
+                            file.verify(
+                                self,
+                                &mut bytes,
+                                crate::assets::MAX_FILE_BYTES,
+                                || Ok(()),
+                            )?;
+                            let name = Path::new(file.name())
+                                .file_stem()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or(file.name());
+                            dataset::table_file(bytes.as_slice(), format, name)?
+                        }
+                    };
+                    workbook.append_pool_sheets(table)?;
                 }
-                DataType::MetadataCollection => {
-                    let (source, _) = linked_source(space, node.id, link.id)?;
-                    workbook.append_metadata(&source.label, self.metadata_table(space, source.id)?);
+                sources::pool_sources(space, &space.links, source.id)?
+            } else {
+                vec![(source, link)]
+            };
+            for (source, wire) in origins {
+                match wire.data_type {
+                    DataType::TabularData => {
+                        let (_, upstream) =
+                            self.dataset_output_at_depth(space, source, depth + 1)?;
+                        workbook.append_pool_sheets(upstream)?;
+                    }
+                    DataType::TableSource if !pooled => {
+                        if let Content::Asset { asset } = &source.content
+                            && asset.format.is_table()
+                        {
+                            let store = AssetStore::open(&self.root, &self.connection, false)?;
+                            workbook.append_pool_sheets(dataset::table_asset(&store, asset)?)?;
+                        }
+                    }
+                    DataType::ColorPalette => {
+                        let status = self.palette_status_at(space, source.id)?;
+                        let colors = status
+                            .latest
+                            .as_ref()
+                            .filter(|_| status.state == "current")
+                            .map_or(&[][..], |summary| summary.aggregate.as_slice());
+                        workbook.append_palette(&source.label, colors)?;
+                    }
+                    DataType::ChecklistCompletionRecords => {
+                        workbook.append_checklist(
+                            &source.label,
+                            Checklist::from_content(&source.content)?,
+                        );
+                    }
+                    DataType::CalendarRecords => {
+                        let Content::Portal { payload, .. } = &source.content else {
+                            unreachable!()
+                        };
+                        workbook.append_calendar(
+                            &source.label,
+                            crate::calendar::Calendar::entries_for_output(
+                                space, source.id, payload,
+                            )?,
+                        );
+                    }
+                    DataType::MetadataCollection => {
+                        workbook
+                            .append_metadata(&source.label, self.metadata_table(space, source.id)?);
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
         let revision = if workbook.sheets.len() == editable_count {

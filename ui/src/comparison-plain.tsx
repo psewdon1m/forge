@@ -11,8 +11,8 @@ const modes = [
 const fileBatch = 96;
 const viewUpdates = new EventTarget();
 
-type View = { a?: string; b?: string; mode: ComparisonMode; horizontal: number; vertical: number; opacity: number; camera: ComparisonCamera; offset: number };
-const defaultView: View = { mode: 'sideBySide', horizontal: 50, vertical: 50, opacity: 50, camera: comparisonFit, offset: 0 };
+type View = { a?: string; b?: string; mode: ComparisonMode; horizontal: number; vertical: number; opacity: number; camera: ComparisonCamera };
+const defaultView: View = { mode: 'sideBySide', horizontal: 50, vertical: 50, opacity: 50, camera: comparisonFit };
 
 function readView(key: string): View {
   try {
@@ -20,7 +20,6 @@ function readView(key: string): View {
     const percentage = (n: number | undefined) => typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 50;
     return { a: value.a, b: value.b, mode: modes.find(([mode]) => mode === value.mode)?.[0] ?? defaultView.mode,
       horizontal: percentage(value.horizontal), vertical: percentage(value.vertical), opacity: percentage(value.opacity),
-      offset: Number.isFinite(value.offset) ? Math.max(-86400, Math.min(86400, value.offset!)) : 0,
       camera: value.camera ? comparisonCamera(value.camera.scale, value.camera.x, value.camera.y) : comparisonFit };
   } catch {
     return defaultView;
@@ -67,8 +66,9 @@ function selectedPair(files: ComparisonFile[], aVersion?: string, bVersion?: str
   const a = files.find(file => file.selection.versionId === aVersion);
   const b = files.find(file => file.selection.versionId === bVersion);
   const other = (file: ComparisonFile) => files.find(item => item !== file && item.kind === file.kind);
+  if (a && b) return [a, b];
   if (a) {
-    const partner = b && b !== a && b.kind === a.kind ? b : other(a);
+    const partner = other(a);
     if (partner || !bVersion) return [a, partner];
   }
   if (b) {
@@ -105,11 +105,12 @@ function FileList({ files, pair, slot, onSlot, onPick }: {
       <h3>{files.length} {files.length === 1 ? 'file' : 'files'}</h3>
     </div>
     <ul>{files.slice(0, limit).map(file => {
-      const position = file === pair[0] ? 'A' : file === pair[1] ? 'B' : null;
+      const positions = [file === pair[0] ? 'A' : '', file === pair[1] ? 'B' : ''].filter(Boolean);
       const Icon = file.kind === 'video' ? Film : ImageIcon;
-      return <li key={file.selection.versionId}><button type="button" aria-label={file.name} aria-pressed={Boolean(position)}
-        title={file.name} data-slot={position ?? undefined} onClick={() => onPick(file)}>
-        <Icon size={14} aria-hidden /><span>{file.name}</span>{position && <small aria-hidden>{position}</small>}
+      return <li key={file.selection.versionId}><button type="button" aria-label={file.name} aria-pressed={positions.length > 0}
+        data-slots={positions.join(' ') || undefined} title={file.name} onClick={() => onPick(file)}>
+        <Icon size={14} aria-hidden /><span>{file.name}</span>
+        {positions.length > 0 && <small aria-hidden>{positions.map(position => <span key={position} data-slot={position}>{position}</span>)}</small>}
       </button></li>;
     })}{limit < files.length && <li className="comparison-list-end" ref={end} aria-hidden />}</ul>
   </nav>;
@@ -188,25 +189,17 @@ function ComparisonView({ projectId, targetId, compact = false, shortcuts = true
   }, [compact, fitAll, pairKey, shortcuts]);
 
   function choose(file: ComparisonFile) {
-    const opposite = pair[slot === 0 ? 1 : 0];
-    if (file === opposite) {
-      setSlot(slot === 0 ? 1 : 0);
-      return;
-    }
-    const partner = opposite?.kind === file.kind ? opposite : files.find(item => item !== file && item.kind === file.kind);
-    const next = [file, partner].map(item => item?.selection.versionId);
-    update({ ...view, a: next[slot], b: next[slot === 0 ? 1 : 0] });
-    setSlot(slot === 0 ? 1 : 0);
+    const next = file.selection.versionId;
+    update(previous => ({ ...previous, a: slot === 0 ? next : a?.selection.versionId, b: slot === 1 ? next : b?.selection.versionId }));
   }
 
   const amount = view.mode === 'sideBySide' ? 50 : view[view.mode];
   const setAmount = (value: number) => update({ ...view, [view.mode]: value });
   const stage = a && b && a.kind === b.kind ? <ComparisonStage key={pairKey} pair={[a, b]} mode={view.mode}
-    amount={amount} onAmount={setAmount} compact={compact} camera={view.camera} onCamera={updateCamera}
-    offset={view.offset} onOffset={offset => update(previous => ({ ...previous, offset }))} />
+    amount={amount} onAmount={setAmount} compact={compact} camera={view.camera} onCamera={updateCamera} />
     : <p className="comparison-empty" role={compact ? undefined : 'status'}>
       {connected && !current ? 'Loading media…' : current?.unavailable ? 'A connected source is unavailable.' :
-        files.length < 2 ? 'Connect at least two media files or a Gallery.' : 'Choose two images or two videos.'}
+        files.length < 2 ? 'Connect at least two media files, directly or through a Gallery or Pool.' : 'Choose two images or two videos.'}
     </p>;
 
   if (compact) return <div className="comparison-card-preview" aria-label="Comparison preview">{stage}</div>;
@@ -217,7 +210,7 @@ function ComparisonView({ projectId, targetId, compact = false, shortcuts = true
         <div role="group" aria-label="Comparison mode">{modes.map(([mode, label]) =>
           <button type="button" key={mode} aria-pressed={mode === view.mode} onClick={() => update({ ...view, mode })}>{label}</button>)}</div>
         {view.mode === 'opacity' && <label>Opacity
-          <input aria-label="Top file opacity" type="range" min={0} max={100} value={amount}
+          <input className="comparison-slider" aria-label="Top file opacity" type="range" min={0} max={100} value={amount}
             onChange={event => setAmount(event.currentTarget.valueAsNumber)} />
           <output>{amount}%</output>
         </label>}

@@ -11,7 +11,6 @@ use crate::{
 };
 
 pub(crate) const TYPE_ID: &str = "forge.calendar";
-pub(crate) const SOURCES: &str = "forge.sources";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

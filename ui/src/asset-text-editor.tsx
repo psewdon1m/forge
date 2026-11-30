@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { formatBytes } from './byte-size';
 import type { AssetSelection } from './project-api';
 
 const maxTextBytes = 256 * 1024;
@@ -67,7 +68,7 @@ export function AssetTextEditor({ selection, busy, onDirtyChange, onClose, onSav
       setDraft(value);
       onDirtyChange(value !== file.initial);
     }} /></label>
-    <span>{new Intl.NumberFormat().format(bytes)} bytes · 256 KiB limit</span>
+    <span>{formatBytes(bytes)} · 256 KiB limit</span>
     {file.mixedEndings && <p>Saving converts mixed line endings to LF.</p>}
     {invalid && <p role="alert">{invalid}</p>}
     <div className="file-actions">

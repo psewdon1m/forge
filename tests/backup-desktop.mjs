@@ -1,4 +1,4 @@
-import { chromeCommand, expectNoticeDetail } from './chrome-command.mjs';
+import { chromeCommand, openSettings, expectNoticeDetail } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
@@ -67,7 +67,7 @@ try {
   await expect(reopened.getByRole('heading', { name: 'Backup test project' })).toBeVisible();
   original = value(await reopened.evaluate(() => window.forge.project.view()));
   originalHistory = value(await reopened.evaluate(() => window.forge.project.history()));
-  await chromeCommand(reopened, 'File', 'Settings');
+  await openSettings(reopened, 'Storage & backups');
   await reopened.getByRole('button', { name: 'Export project', exact: true }).click();
   await expectNoticeDetail(reopened, 'Export project', 'success', 'Exported and verified revision 1');
   await chromeCommand(reopened, 'File', 'Close Project');
@@ -94,7 +94,7 @@ let restored;
 let restoredFolder;
 try {
   const page = await app.firstWindow();
-  await chromeCommand(page, 'File', 'Settings');
+  await openSettings(page, 'Storage & backups');
   await expect(page.getByRole('button', { name: 'Export project', exact: true })).toBeDisabled();
   await app.evaluate((_, file) => { globalThis.backupPicker = file; }, damaged);
   await page.getByRole('button', { name: 'Inspect archive', exact: true }).click();

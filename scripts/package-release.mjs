@@ -4,6 +4,7 @@ import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/pr
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeCargoNotices } from './cargo-notices.mjs';
+import { stageReleaseMetadata } from './stage-metadata-tools.mjs';
 import { stageXray } from './stage-xray.mjs';
 import { xrayRelease, xraySource } from '../apps/desktop/xray-release.mjs';
 import { bootstrapName, canonical, commitFormat, fileDigest, packageName, stableVersion } from './release-format.mjs';
@@ -75,7 +76,7 @@ async function copyNpmNotices() {
   }
 }
 
-function components(cargoNotices) {
+function components(cargoNotices, metadataTools) {
   const result = new Map();
   const track = item => result.set(item['bom-ref'], item);
   for (const [entry, item] of runtimeNpmPackages) {
@@ -103,6 +104,17 @@ function components(cargoNotices) {
     externalReferences: [{ type: 'vcs', url: xraySource }],
     properties: [{ name: 'forge:bundled-notices', value: 'notices/xray' }],
   });
+  for (const tool of metadataTools) {
+    for (const binary of tool.binaries) {
+      const name = binary.name.replace(/\.exe$/, '');
+      const purl = 'pkg:generic/' + name + '@' + tool.version;
+      track({ type: 'application', 'bom-ref': purl, name, version: tool.version, purl,
+        licenses: [{ expression: tool.license }], hashes: [{ alg: 'SHA-256', content: binary.sha256 }],
+        externalReferences: [{ type: 'vcs', url: tool.source }, { type: 'distribution', url: tool.url }],
+        properties: [{ name: 'forge:bundled-notices', value: tool.notices }],
+      });
+    }
+  }
   return [...result.keys()].sort().map(key => result.get(key));
 }
 
@@ -110,6 +122,7 @@ try {
   await mkdir(path.join(staging, 'resources', 'bin'), { recursive: true });
   await mkdir(app);
   const xray = await stageXray();
+  const metadataTools = await stageReleaseMetadata(staging);
   const xrayNotices = path.join(staging, 'notices', 'xray');
   const xrayRuntime = path.join(staging, 'resources', 'bin', 'xray');
   await Promise.all([mkdir(xrayNotices, { recursive: true }), mkdir(xrayRuntime)]);
@@ -132,8 +145,16 @@ try {
     cp(path.join(root, 'dist'), path.join(app, 'dist'), { recursive: true }),
     cp(path.join(root, 'apps'), path.join(app, 'apps'), { recursive: true, filter: file => {
       const relative = path.relative(path.join(root, 'apps'), file);
-      return relative === '' || relative === 'desktop' || (relative.startsWith('desktop' + path.sep) && /\.(?:mjs|cjs|png|ico)$/.test(relative));
+      return relative === '' || relative === 'desktop' || relative === path.join('desktop', 'alembic-preview.py')
+        || (relative.startsWith('desktop' + path.sep) && /\.(?:mjs|cjs|png|ico)$/.test(relative));
     } }),
+    cp(path.join(root, 'node_modules', 'occt-import-js'), path.join(app, 'node_modules', 'occt-import-js'), {
+      recursive: true, filter: file => {
+        const relative = path.relative(path.join(root, 'node_modules', 'occt-import-js'), file).split(path.sep).join('/');
+        return ['', 'package.json', 'LICENSE.md', 'dist', 'dist/occt-import-js.js', 'dist/occt-import-js.wasm',
+          'dist/license.occt-import-js.txt', 'dist/license.occt.txt'].includes(relative);
+      },
+    }),
   ]);
   await writeJson(path.join(app, 'package.json'), {
     name: 'forge-desktop', productName: 'Forge', version, type: 'module', main: 'apps/desktop/main.mjs', private: true,
@@ -152,7 +173,7 @@ try {
   await writeJson(path.join(output, 'forge-sbom.cdx.json'), {
     bomFormat: 'CycloneDX', specVersion: '1.6', version: 1,
     metadata: { component: { type: 'application', name: 'Forge', version } },
-    components: components(cargoNotices),
+    components: components(cargoNotices, metadataTools),
   });
   const files = [bundle, bootstrap, 'forge-sbom.cdx.json', 'release-notes.md'];
   const subjects = await Promise.all(files.map(async name => ({ name, digest: { sha256: await fileDigest(path.join(output, name)) } })));
@@ -164,9 +185,12 @@ try {
       source: { repository: 'https://github.com/psewdon1m/forge', commitSha },
       releasePublicKeySha256: createHash('sha256').update(Buffer.from(anchor, 'hex')).digest('hex'),
       builder: { workflow: process.env.GITHUB_WORKFLOW_REF ?? 'local qualification', run: process.env.GITHUB_RUN_ID ?? null },
-      materials: await Promise.all(['Cargo.lock', 'package-lock.json'].map(async name => ({
-        name, sha256: await fileDigest(path.join(root, name)),
-      }))),
+      materials: [
+        ...await Promise.all(['Cargo.lock', 'package-lock.json'].map(async name => ({
+          name, sha256: await fileDigest(path.join(root, name)),
+        }))),
+        ...metadataTools.map(tool => ({ name: tool.url, sha256: tool.archiveSha256 })),
+      ],
       runtime: { platform: 'windows-x64', electronVersion, node: process.versions.node, xrayVersion: xrayRelease.version },
     },
   });

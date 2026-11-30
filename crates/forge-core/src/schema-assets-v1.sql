@@ -6,7 +6,7 @@ CREATE TABLE IF NOT EXISTS asset_versions (
 CREATE TABLE IF NOT EXISTS asset_intents (
   version_id TEXT PRIMARY KEY,
   suffix TEXT NOT NULL,
-  bytes INTEGER CHECK (bytes > 0 AND bytes <= 1073741824),
+  bytes INTEGER CHECK (bytes > 0 AND bytes <= 10737418240),
   sha256 TEXT CHECK (length(sha256) = 64),
   relative_path TEXT,
   CHECK ((bytes IS NULL) = (sha256 IS NULL))

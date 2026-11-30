@@ -1,18 +1,12 @@
 import { useEffect, useState } from 'react';
+import { formatBytes } from './byte-size';
 import type { ProjectResourceUsage } from './project-api';
 
-const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'] as const;
-const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const percent = new Intl.NumberFormat(undefined, { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 });
-
-function formatBytes(bytes: number | null | undefined) {
-  if (bytes == null) return '—';
-  const unit = bytes > 0 ? Math.min(units.length - 1, Math.floor(Math.log2(bytes) / 10)) : 0;
-  return number.format(bytes / 1024 ** unit) + ' ' + units[unit];
-}
 
 export function SpaceProjectResources({ projectId }: { projectId: string }) {
   const [usage, setUsage] = useState<ProjectResourceUsage>();
+  const [fps, setFps] = useState<number>();
   useEffect(() => {
     const api = window.forge?.project;
     if (!api?.resources) return;
@@ -40,9 +34,49 @@ export function SpaceProjectResources({ projectId }: { projectId: string }) {
     };
   }, [projectId]);
 
+  useEffect(() => {
+    let frame: number | undefined;
+    let startedAt: number | undefined;
+    let frames = 0;
+
+    function measure(now: number) {
+      if (startedAt === undefined) startedAt = now;
+      else {
+        frames++;
+        const elapsed = now - startedAt;
+        if (elapsed >= 1_000) {
+          setFps(Math.round(frames * 1_000 / elapsed));
+          startedAt = now;
+          frames = 0;
+        }
+      }
+      frame = window.requestAnimationFrame(measure);
+    }
+
+    function syncVisibility() {
+      if (frame !== undefined) window.cancelAnimationFrame(frame);
+      startedAt = undefined;
+      frames = 0;
+      setFps(undefined);
+      frame = document.hidden ? undefined : window.requestAnimationFrame(measure);
+    }
+
+    syncVisibility();
+    document.addEventListener('visibilitychange', syncVisibility);
+    return () => {
+      if (frame !== undefined) window.cancelAnimationFrame(frame);
+      document.removeEventListener('visibilitychange', syncVisibility);
+    };
+  }, []);
+
+  const responsiveness = fps === undefined ? 'Measuring' : fps >= 50 ? 'Smooth' : fps >= 30 ? 'Slow' : 'Very slow';
   return <div className="space-project-resources" role="group" aria-label="Active project resource usage">
     <div>CPU {usage?.cpuPercent == null ? '—' : percent.format(usage.cpuPercent / 100)}</div>
     <div>RAM {formatBytes(usage?.ramBytes)}</div>
     <div>Disk {usage?.disk?.partial ? '≥ ' : ''}{formatBytes(usage?.disk?.bytes)}</div>
+    <div className="canvas-performance">
+      <span className="canvas-performance-dot" data-state={responsiveness} role="img" aria-label={responsiveness} />
+      <span>{fps ?? '—'} FPS</span>
+    </div>
   </div>;
 }

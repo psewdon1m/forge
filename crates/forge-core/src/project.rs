@@ -147,6 +147,8 @@ pub struct AssetPage {
 pub struct LinkedText {
     pub source_revision: String,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_text: Option<String>,
 }
 
 struct Navigation {
@@ -553,6 +555,10 @@ impl Project {
     }
 
     pub fn view(&self) -> Result<ProjectView> {
+        self.view_with_editor_outputs(true)
+    }
+
+    pub fn view_with_editor_outputs(&self, render_editor_outputs: bool) -> Result<ProjectView> {
         let (space, revision, viewport) = self.read_head()?;
         let navigation = navigation_for(&self.connection, revision)?;
         let data = resolved_space(&space);
@@ -566,7 +572,7 @@ impl Project {
         }).collect();
         Ok(ProjectView {
             editor_outputs: space.nodes.iter().filter_map(|node| {
-                if !matches!(&node.content, Content::Portal { type_id, .. } if type_id == crate::editor::TYPE_ID) {
+                if !render_editor_outputs || !matches!(&node.content, Content::Portal { type_id, .. } if type_id == crate::editor::TYPE_ID) {
                     return None;
                 }
                 let document = crate::editor::Document::from_content(&node.content).ok()?;
@@ -927,6 +933,29 @@ impl Project {
             .map(|node| &node.content)
         {
             Some(Content::Asset { asset }) => asset.clone(),
+            Some(Content::Portal {
+                type_id, payload, ..
+            }) if type_id == scheme::TYPE_ID => scheme::Document::decode(payload)?
+                .elements
+                .into_iter()
+                .filter_map(|item| item.asset)
+                .find(|asset| asset.version_id == version_id)
+                .ok_or(Error::AssetUnavailable)?,
+            Some(content @ Content::Portal { type_id, .. })
+                if type_id == crate::workflow::DOCUMENTS =>
+            {
+                let document = crate::workflow::Document::from_content(content)?;
+                let item = document
+                    .output
+                    .iter()
+                    .find(|item| item.version_id == version_id)
+                    .ok_or(Error::AssetUnavailable)?;
+                managed_item(&mut self.connection.prepare(ASSET_METADATA_QUERY)?, item)?
+            }
+            Some(Content::Portal { type_id, .. }) if type_id == data_links::POOL => self
+                .pool_collection(&space, node_id)?
+                .version(&self.connection, version_id)?
+                .ok_or(Error::AssetUnavailable)?,
             Some(Content::Portal { type_id, .. }) if type_id == GALLERY => {
                 let node = space
                     .nodes
@@ -960,20 +989,117 @@ impl Project {
         AssetStore::open(&self.root, &self.connection, false)?.preview(&asset)
     }
 
+    pub fn office_pages(&self, node_id: Uuid, version_id: Uuid) -> Result<Vec<String>> {
+        let mut source = self.viewer_selection(node_id, version_id)?;
+        let format = source.format().ok_or(Error::AssetUnavailable)?;
+        let mut bytes = Vec::new();
+        source.verify(self, &mut bytes, MAX_FILE_BYTES, || Ok(()))?;
+        AssetStore::office_pages(bytes, format)
+    }
+
+    fn viewer_selection(&self, node_id: Uuid, version_id: Uuid) -> Result<SourceFile> {
+        let (space, _, _) = self.read_data_head()?;
+        if space.nodes.iter().any(|node| node.id == node_id &&
+            matches!(&node.content, Content::Portal { type_id, .. } if type_id == data_links::POOL)) {
+            return LinkedCollection::pool(self, &space, node_id)?.version(&self.connection, version_id)?
+                .ok_or(Error::AssetUnavailable);
+        }
+        self.asset_details(node_id, version_id)
+            .map(SourceFile::Managed)
+    }
+
+    pub fn viewer_details(&self, node_id: Uuid, version_id: Uuid) -> Result<serde_json::Value> {
+        let source = self.viewer_selection(node_id, version_id)?;
+        let mut details = serde_json::json!({ "format": source.format(), "bytes": source.bytes() });
+        if source.format().is_some_and(AssetFormat::is_model) {
+            let path = match &source {
+                SourceFile::Managed(asset) => {
+                    crate::assets::AssetLocations::load(&self.connection)?.path(asset)
+                }
+                SourceFile::Directory(file) => file.relative_path.join("/"),
+            };
+            details["relativePath"] = path.into();
+            details["name"] = source.name().into();
+        }
+        Ok(details)
+    }
+
+    fn pool_collection<'a>(
+        &self,
+        space: &'a Space,
+        node_id: Uuid,
+    ) -> Result<ManagedCollection<'a>> {
+        let resolved = data_links::resolved_links(&space.nodes, &space.links);
+        ManagedCollection::pool(
+            &self.connection,
+            &self.root,
+            space,
+            &resolved,
+            node_id,
+            &mut 50_000,
+        )
+    }
+
+    pub fn pool_contents(&self, node_id: Uuid) -> Result<serde_json::Value> {
+        let (space, _, _) = self.read_data_head()?;
+        let node = space.nodes.iter().find(|node| node.id == node_id &&
+            matches!(&node.content, Content::Portal { type_id, .. } if type_id == data_links::POOL))
+            .ok_or(Error::Invalid("Choose a Pool object"))?;
+        let collection = LinkedCollection::pool(self, &space, node_id)?;
+        let text = sources::linked_text(&self.connection, &self.root, &space, node, "out")?
+            .map(|value| value.text.into_owned())
+            .filter(|text| !text.is_empty());
+        Ok(serde_json::json!({
+            "files": collection.files(&self.connection, 0..collection.len())?,
+            "text": text,
+        }))
+    }
+
     pub fn export_scope_pixels(
         &self,
         node_id: Uuid,
         version_id: Uuid,
         destination: &Path,
     ) -> Result<()> {
-        let asset = self.asset_details(node_id, version_id)?;
-        AssetStore::open(&self.root, &self.connection, false)?
-            .export_scope_pixels(&asset, destination)
+        let mut source = self.viewer_selection(node_id, version_id)?;
+        if let SourceFile::Managed(asset) = &source {
+            return AssetStore::open(&self.root, &self.connection, false)?
+                .export_scope_pixels(asset, destination);
+        }
+        let format = source.format().ok_or(Error::AssetUnavailable)?;
+        let mut bytes = Vec::new();
+        source.verify(self, &mut bytes, crate::assets::MAX_FILE_BYTES, || Ok(()))?;
+        AssetStore::export_scope_pixel_bytes(bytes, format, destination)
     }
 
     pub fn export_asset(&self, node_id: Uuid, version_id: Uuid, destination: &Path) -> Result<()> {
         let asset = self.asset_details(node_id, version_id)?;
         AssetStore::open(&self.root, &self.connection, false)?.export(&asset, destination)
+    }
+
+    pub fn export_viewer_asset(
+        &self,
+        node_id: Uuid,
+        version_id: Uuid,
+        destination: &Path,
+    ) -> Result<()> {
+        let source = self.viewer_selection(node_id, version_id)?;
+        self.export_source_for_viewing(source, destination)
+    }
+
+    fn export_source_for_viewing(&self, mut source: SourceFile, destination: &Path) -> Result<()> {
+        let format = source.format().ok_or(Error::AssetUnavailable)?;
+        if format.needs_display_image() {
+            let mut bytes = Vec::new();
+            source.verify(self, &mut bytes, MAX_FILE_BYTES, || Ok(()))?;
+            return AssetStore::write_display_bytes(bytes, format, destination, None);
+        }
+        if !destination.is_absolute() || AssetFormat::from_path(destination)? != format {
+            return Err(Error::Invalid("Save the file with its original format"));
+        }
+        crate::assets::publish_export(destination, |output| {
+            source.verify(self, output, MAX_SPACE_IMPORT_BYTES, || Ok(()))
+        })
     }
 
     pub fn read_asset_text(&self, node_id: Uuid, version_id: Uuid) -> Result<String> {
@@ -1143,7 +1269,7 @@ impl Project {
         gallery_id: Option<Uuid>,
         observe: impl FnMut(ImportProgress) -> Result<()>,
     ) -> Result<ImportResult> {
-        self.import_to_with_progress(request, gallery_id, None, observe)
+        self.import_to_with_progress(request, gallery_id, None, None, observe)
     }
 
     pub fn import_to_with_progress(
@@ -1151,6 +1277,7 @@ impl Project {
         request: ImportRequest,
         gallery_id: Option<Uuid>,
         cell: Option<dataset::CellAddress>,
+        scheme_id: Option<Uuid>,
         mut observe: impl FnMut(ImportProgress) -> Result<()>,
     ) -> Result<ImportResult> {
         if request.operation_id.is_nil()
@@ -1164,11 +1291,20 @@ impl Project {
             return Err(Error::Invalid("Choose one file for the cell"));
         }
         request.position.validate()?;
-        let fingerprint = match (gallery_id, &cell) {
-            (Some(_), Some(_)) => return Err(Error::Invalid("Choose one target for the import")),
-            (Some(id), None) => digest(&encode(&("galleryImport", id, &request))?),
-            (None, Some(cell)) => digest(&encode(&("datasetAttachment", cell, &request))?),
-            (None, None) => digest(&encode(&request)?),
+        if scheme_id.is_some() && (gallery_id.is_some() || cell.is_some()) {
+            return Err(Error::Invalid("Choose one target for the import"));
+        }
+        let fingerprint = if let Some(id) = scheme_id {
+            digest(&encode(&("schemeImport", id, &request))?)
+        } else {
+            match (gallery_id, &cell) {
+                (Some(_), Some(_)) => {
+                    return Err(Error::Invalid("Choose one target for the import"));
+                }
+                (Some(id), None) => digest(&encode(&("galleryImport", id, &request))?),
+                (None, Some(cell)) => digest(&encode(&("datasetAttachment", cell, &request))?),
+                (None, None) => digest(&encode(&request)?),
+            }
         };
         let operation_id = request.operation_id.to_string();
         if let Some(result) = batch_replay(&self.connection, &operation_id, &fingerprint)? {
@@ -1210,6 +1346,7 @@ impl Project {
                     .and_then(gallery)
             })
             .transpose()?;
+        let mut scheme = scheme_id.map(|id| load_scheme(&space, id)).transpose()?;
         let store = AssetStore::open(&self.root, &self.connection, true)?;
         store.recover(&self.connection)?;
         let finish = (|| {
@@ -1283,6 +1420,16 @@ impl Project {
                             None
                         } else if cell.is_some() {
                             None
+                        } else if let Some(document) = &mut scheme {
+                            let id = Uuid::new_v4();
+                            document
+                                .elements
+                                .push(serde_json::from_value(serde_json::json!({
+                                    "id": id, "kind": "asset", "position": position,
+                                    "width": 232, "height": 144, "text": name, "asset": asset,
+                                }))?);
+                            changed = true;
+                            Some(id)
                         } else {
                             let id = Uuid::new_v4();
                             space.nodes.push(Node {
@@ -1323,6 +1470,9 @@ impl Project {
                     .find(|node| node.id == id)
                     .ok_or(Error::Invalid("Gallery is not in this project"))?;
                 set_gallery(node, gallery)?;
+            }
+            if let (Some(id), Some(document)) = (scheme_id, scheme) {
+                document.store(&mut space.node_mut(id)?.content)?;
             }
             if let Some(cell) = &cell
                 && let Some(asset) = items.iter().find_map(|item| item.asset.clone())
@@ -1544,7 +1694,9 @@ impl Project {
     ) -> Result<LinkedText> {
         let (space, _, _) = self.read_data_head()?;
         let (source, link) = linked_source(&space, target_id, link_id)?;
-        if link.data_type != DataType::TextContent {
+        let is_link_list =
+            link.data_type == DataType::LinkCollection && link.target.port_id == "text";
+        if link.data_type != DataType::TextContent && !is_link_list {
             return Err(Error::Link(
                 "LINK_INCOMPATIBLE",
                 "This link does not provide text",
@@ -1557,22 +1709,27 @@ impl Project {
         if let Some(revision) = &asset_revision {
             check_source_revision(revision, expected)?;
         }
-        let text = sources::linked_text(
-            &self.connection,
-            &self.root,
-            &space,
-            source,
-            &link.source.port_id,
-        )?
-        .ok_or(Error::Link(
-            "SOURCE_NOT_FOUND",
-            "The linked text is unavailable",
-        ))?
-        .text;
+        let text = if is_link_list {
+            Cow::Owned(sources::link_collection_text(&space, source.id)?)
+        } else {
+            sources::linked_text(
+                &self.connection,
+                &self.root,
+                &space,
+                source,
+                &link.source.port_id,
+            )?
+            .ok_or(Error::Link(
+                "SOURCE_NOT_FOUND",
+                "The linked text is unavailable",
+            ))?
+            .text
+        };
         let source_revision = asset_revision.unwrap_or_else(|| digest(text.as_bytes()));
         check_source_revision(&source_revision, expected)?;
         Ok(LinkedText {
             source_revision,
+            display_text: sources::size_metric_text(&link.source.port_id, &text),
             text: text.into_owned(),
         })
     }
@@ -1832,15 +1989,20 @@ fn ensure_asset_schema(db: &Connection) -> Result<()> {
         [],
         |row| row.get(0),
     )?;
-    if intents.contains("bytes <= 134217728") {
+    if !intents.contains("bytes <= 10737418240") {
+        let has_path: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('asset_intents') WHERE name='relative_path')",
+            [], |row| row.get(0),
+        )?;
         let migration = db.unchecked_transaction()?;
         migration.execute_batch("ALTER TABLE asset_intents RENAME TO asset_intents_legacy;")?;
         migration.execute_batch(schema)?;
-        migration.execute_batch(
-            "INSERT INTO asset_intents(version_id, suffix, bytes, sha256)
-             SELECT version_id, suffix, bytes, sha256 FROM asset_intents_legacy;
-             DROP TABLE asset_intents_legacy;",
-        )?;
+        let path_column = if has_path { "relative_path" } else { "NULL" };
+        migration.execute_batch(&format!(
+            "INSERT INTO asset_intents(version_id, suffix, bytes, sha256, relative_path)
+             SELECT version_id, suffix, bytes, sha256, {path_column} FROM asset_intents_legacy;
+             DROP TABLE asset_intents_legacy;"
+        ))?;
         migration.commit()?;
     }
     let has_path: bool = db.query_row(
@@ -1859,6 +2021,13 @@ fn validate_asset_refs(db: &Connection, space: &Space) -> Result<()> {
         if let Content::Asset { asset } = &node.content {
             validate_asset_ref(&mut statement, asset)?;
         }
+        if matches!(&node.content, Content::Portal { type_id, .. } if type_id == scheme::TYPE_ID) {
+            for element in load_scheme(space, node.id)?.elements {
+                if let Some(asset) = element.asset {
+                    validate_asset_ref(&mut statement, &asset)?;
+                }
+            }
+        }
         if Dataset::payload(&node.content).is_ok() {
             for asset in dataset::Workbook::from_content(&node.content)?.assets() {
                 validate_asset_ref(&mut statement, asset)?;
@@ -1867,6 +2036,14 @@ fn validate_asset_refs(db: &Connection, space: &Space) -> Result<()> {
         if let Ok(document) = crate::workflow::Document::from_content(&node.content) {
             for item in document.output {
                 managed_item(&mut statement, &item)?;
+            }
+            if let Some(archive) = document.archive {
+                let asset = managed_item(&mut statement, &archive)?;
+                if asset.format != AssetFormat::Zip
+                    || document.archive_name.as_ref() != Some(&asset.name)
+                {
+                    return Err(Error::Invalid("Invalid Documentary archive reference"));
+                }
             }
         }
         if matches!(&node.content, Content::Portal { type_id, schema_version: 1, .. } if type_id == GALLERY)
@@ -2053,6 +2230,48 @@ enum ManagedCollection<'a> {
 }
 
 impl<'a> ManagedCollection<'a> {
+    fn pool(
+        db: &Connection,
+        root: &Dir,
+        space: &'a Space,
+        links: &[DataLink],
+        root_id: Uuid,
+        budget: &mut usize,
+    ) -> Result<Self> {
+        let mut items = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let origins = sources::pool_sources(space, links, root_id)?;
+        *budget = budget.checked_sub(origins.len()).ok_or(Error::Limit)?;
+        for (source, link) in origins {
+            let collection = if let Content::Asset { asset } = &source.content {
+                Self::File(Cow::Borrowed(asset))
+            } else if link.source.port_id == "images"
+                && matches!(&source.content, Content::Portal { type_id, .. } if type_id == GALLERY)
+            {
+                Self::all_gallery_media(source)?
+            } else if matches!(
+                link.data_type,
+                DataType::ImageCollection | DataType::FileCollection
+            ) && !matches!(&source.content, Content::Portal { type_id, .. } if type_id == crate::directory::DIRECTORY_TYPE)
+            {
+                Self::from_link(db, root, space, source, link)?
+            } else {
+                continue;
+            };
+            for asset in collection.assets(db, 0..collection.len())? {
+                if seen.insert(asset.version_id) {
+                    if items.len() >= 5_000 {
+                        return Err(Error::Limit);
+                    }
+                    items.push(GalleryItem {
+                        asset_id: asset.asset_id,
+                        version_id: asset.version_id,
+                    });
+                }
+            }
+        }
+        Ok(Self::from_items(items))
+    }
     fn all_gallery_media(node: &Node) -> Result<Self> {
         let collection = gallery(node).map_err(|_| {
             Error::Link("SOURCE_NOT_FOUND", "The collection provider is unavailable")
@@ -2073,6 +2292,28 @@ impl<'a> ManagedCollection<'a> {
         }
     }
 
+    fn still_images(mut self, db: &Connection, include_vectors: bool) -> Result<Self> {
+        if let Self::Gallery {
+            collection,
+            skipped_videos,
+            ..
+        } = &mut self
+        {
+            let mut statement = db.prepare(ASSET_METADATA_QUERY)?;
+            let mut images = Vec::with_capacity(collection.items.len());
+            for item in &collection.items {
+                let asset = gallery_asset(&mut statement, item)?;
+                if is_video(asset.format) {
+                    *skipped_videos += 1;
+                } else if !asset.format.is_vector() || include_vectors {
+                    images.push(*item);
+                }
+            }
+            collection.items = images;
+        }
+        Ok(self)
+    }
+
     fn from_link(
         db: &Connection,
         root: &Dir,
@@ -2091,6 +2332,10 @@ impl<'a> ManagedCollection<'a> {
         }
         match &node.content {
             Content::Asset { asset } => Ok(Self::File(Cow::Borrowed(asset))),
+            Content::Portal { type_id, .. } if type_id == data_links::POOL => {
+                let links = data_links::resolved_links(&space.nodes, &space.links);
+                Self::pool(db, root, space, &links, node.id, &mut 50_000)
+            }
             Content::Portal { type_id, .. }
                 if type_id == crate::editor::TYPE_ID && link.source.port_id == "batch" =>
             {
@@ -2103,9 +2348,13 @@ impl<'a> ManagedCollection<'a> {
                     .map_or(Self::Empty, |asset| Self::File(Cow::Owned(asset))))
             }
             Content::Portal { type_id, .. } if crate::workflow::produces_files(type_id) => {
-                Ok(Self::from_items(
-                    crate::workflow::Document::from_content(&node.content)?.output,
-                ))
+                let document = crate::workflow::Document::from_content(&node.content)?;
+                let items = if link.source.port_id == "archive" {
+                    document.archive.into_iter().collect()
+                } else {
+                    document.output
+                };
+                Ok(Self::from_items(items))
             }
             _ if link.target.port_id == "files"
                 && space.nodes.iter().any(|target| {
@@ -2113,29 +2362,12 @@ impl<'a> ManagedCollection<'a> {
                         && matches!(&target.content, Content::Portal { type_id, .. } if matches!(type_id.as_str(), crate::workflow::DOCUMENTS | crate::workflow::CONVERTER))
                 }) => Self::all_gallery_media(node),
             _ => {
-                let mut collection = gallery(node).map_err(|_| {
-                    Error::Link("SOURCE_NOT_FOUND", "The collection provider is unavailable")
-                })?;
-                let revision = collection.revision();
-                let mut skipped_videos = 0;
+                let collection = Self::all_gallery_media(node)?;
                 if link.data_type == DataType::ImageCollection {
-                    let mut statement = db.prepare(ASSET_METADATA_QUERY)?;
-                    let mut images = Vec::with_capacity(collection.items.len());
-                    for item in collection.items {
-                        let asset = gallery_asset(&mut statement, &item)?;
-                        if is_video(asset.format) {
-                            skipped_videos += 1;
-                        } else if !asset.format.is_vector() || link.target.port_id == "files" {
-                            images.push(item);
-                        }
-                    }
-                    collection.items = images;
+                    collection.still_images(db, link.target.port_id == "files")
+                } else {
+                    Ok(collection)
                 }
-                Ok(Self::Gallery {
-                    collection,
-                    revision,
-                    skipped_videos,
-                })
             }
         }
     }
@@ -2301,7 +2533,7 @@ fn reason(edit: &Change) -> &'static str {
         Change::Move { .. } => "move",
         Change::MoveSelection { .. } => "moveSelection",
         Change::ResizeNode { .. } => "resizeNode",
-        Change::SetSpaceColor { .. } => "setSpaceColor",
+        Change::SetSpaceColor { .. } | Change::SetSpaceColors { .. } => "setSpaceColor",
         Change::RenameProject { .. } => "renameProject",
         Change::RenameNode { .. } => "renameNode",
         Change::EditNote { .. } => "editNote",
@@ -2313,6 +2545,7 @@ fn reason(edit: &Change) -> &'static str {
         Change::EditDataset { .. } => "editDataset",
         Change::EditScheme { .. } => "editScheme",
         Change::EditCalendar { .. } => "editCalendar",
+        Change::EditSources { .. } => "editSources",
         Change::EditWorkflow { .. } => "editWorkflow",
         Change::PublishWorkflow { .. } => "runWorkflow",
         Change::EditSite { .. } => "editSite",

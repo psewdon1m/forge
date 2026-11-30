@@ -30,7 +30,7 @@ pub(crate) struct Selection {
     pub pick: Pick,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",

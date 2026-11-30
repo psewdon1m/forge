@@ -147,6 +147,9 @@ jobs:
       - name: Verify unsaved project closure and inline notes
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-desktop' }}
         run: node tests/unsaved-project-desktop.mjs
+      - name: Verify draft storage, recovery and publication
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-desktop' }}
+        run: node tests/draft-lifecycle-desktop.mjs
       - name: Verify Checklist editing, completion, reorder and text output
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-desktop' }}
         run: node tests/checklist-desktop.mjs
@@ -189,6 +192,15 @@ jobs:
       - name: Verify Documentary revisions, progress, and Saver
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
         run: node tests/documentary-desktop.mjs
+      - name: Verify file import parity and mixed Pool outputs
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
+        run: node tests/file-pool-desktop.mjs
+      - name: Verify Sources previews and URL collections
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
+        run: node tests/sources-desktop.mjs
+      - name: Verify Compressor modes, naming, and Saver handoff
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
+        run: node tests/compressor-desktop.mjs
       - name: Verify application settings export and restore across desktop profiles
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
         run: node tests/settings-backup-desktop.mjs

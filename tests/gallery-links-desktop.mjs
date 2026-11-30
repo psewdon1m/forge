@@ -127,7 +127,7 @@ try {
   const beforeViewer = await windowState();
   await tile('red.png').click();
   const viewer = page.getByRole('dialog', { name: 'red.png', exact: true });
-  await expect.poll(async () => (await windowState()).fullscreen).toBe(true);
+  await expect.poll(windowState).toEqual(beforeViewer);
   await expect(viewer.getByRole('img', { name: 'red.png' })).toHaveAttribute('src', /^forge-image:\/\//);
   await expect.poll(() => viewer.getByRole('img').evaluate(image => image.complete && image.naturalWidth > 0)).toBe(true);
   assert.ok(await viewer.evaluate(dialog => dialog.clientWidth === innerWidth && dialog.clientHeight === innerHeight));
@@ -139,7 +139,7 @@ try {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setFullScreen(true));
   await expect.poll(async () => (await windowState()).fullscreen).toBe(true);
   await tile('red.png').click();
-  await viewer.getByRole('button', { name: 'Close image', exact: true }).click();
+  await viewer.evaluate(element => element.dispatchEvent(new WheelEvent('wheel', { altKey: true, deltaY: 30, bubbles: true, cancelable: true })));
   await expect(viewer).toHaveCount(0);
   await expect.poll(async () => (await windowState()).fullscreen).toBe(true);
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setFullScreen(false));
@@ -182,7 +182,7 @@ try {
   await page.getByRole('button', { name: 'Back' }).click();
 
   const manager = () => page.getByRole('region', { name: 'Data Links' });
-  await expect(card(gallery.id).getByText('Images', { exact: true })).toBeVisible();
+  await expect(card(gallery.id).getByText('Visuals', { exact: true })).toBeVisible();
   await expect(card(gallery.id).getByText('Image count', { exact: true })).toBeVisible();
   const mosaic = card(gallery.id).locator('.gallery-mosaic-preview');
   await expect(mosaic.locator('.gallery-tile')).toHaveCount(27);
@@ -222,7 +222,7 @@ try {
   await manager().getByLabel('Source port').selectOption(gallery.id + ':images');
   await manager().getByLabel('Target port').selectOption(palette.id + ':images');
   await manager().getByRole('button', { name: 'Connect', exact: true }).press('Enter');
-  await expect(manager().getByText('Gallery · images → Palette · Media')).toBeVisible();
+  await expect(manager().getByText('Gallery · Visuals → Palette · Media')).toBeVisible();
   await manager().getByRole('button', { name: 'Close links' }).click();
   for (const handle of [galleryImages(), paletteInput()]) {
     await expect(handle).toHaveAttribute('data-connected', 'true');

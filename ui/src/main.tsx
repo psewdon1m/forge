@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { formatBytes } from './byte-size';
 import { createRoot } from 'react-dom/client';
 import {
   BaseEdge, MarkerType, Position, ReactFlow, ReactFlowProvider,
-  SelectionMode, getNodesBounds, getSmoothStepPath, getViewportForBounds, useEdgesState, useKeyPress, useNodesState, useReactFlow, useStoreApi,
+  SelectionMode, getNodesBounds, getSmoothStepPath, getViewportForBounds, useEdgesState, useKeyPress, useNodesState, useReactFlow, useStoreApi, useUpdateNodeInternals,
   type Edge, type EdgeChange, type EdgeProps, type Node, type NodeChange, type NodeProps,
 } from '@xyflow/react';
 import {
-  Archive, ArchiveRestore, PanelsTopLeft, Activity, ChartNoAxesColumn, CircleDot, AudioLines, CalendarDays, CalendarClock, Timer, Bookmark, Files, Zap, FileCog, Package, ArrowDownToLine as SaveToDisk, ArrowDownToLine, ArrowLeft, ArrowUpRight, Box, Columns2, Crosshair, FileText, FolderOpen, GitBranch, Globe, Grid2X2, ListChecks, Maximize,
-  Minus, Network, Palette, Play, Plus, SlidersHorizontal, X, Link2, Scan, Square, Spline, ZoomIn, ZoomOut, FilePlus, Folder, History, Info, Power, Save, SaveAll, Scissors, Copy, ClipboardPaste, Trash2, Undo2, Redo2,
+  Archive, ArchiveRestore, PanelsTopLeft, Activity, ChartSpline, Waves, ChartNoAxesColumn, CircleDot, AudioLines, CalendarDays, CalendarClock, Timer, Bookmark, Files, Zap, FileCog, Package, ArrowDownToLine as SaveToDisk, ArrowDownToLine, ArrowLeft, ArrowUpRight, Box, Columns2, Crosshair, FileText, FolderOpen, GitBranch, Globe, Grid2X2, ListChecks, Maximize,
+  Minus, Network, Palette, Play, Plus, SlidersHorizontal, X, Link2, Scan, Square, Spline, ZoomIn, ZoomOut, FilePlus, Folder, History, Info, Power, Save, SaveAll, Scissors, Copy, ClipboardPaste, Trash2, Undo2, Redo2, RotateCcw,
 } from 'lucide-react';
 import '@fontsource-variable/space-grotesk';
 import '@fontsource/ibm-plex-mono/400.css';
@@ -15,16 +16,18 @@ import '@xyflow/react/dist/style.css';
 import './style.css';
 import { CalendarCardPreview, CalendarPlain } from './calendar-plain';
 import { SourcesPlain, type WebSource } from './sources-plain';
-import { ConverterControls, defaultDocumentaryFolder, RevisionStatus, SimpleEditor, WorkflowControls, workflowCardOnly, workflowTypes, type LinkedExportPath, type WorkflowKind, type WorkflowConfig, type WorkflowStatus } from './workflow-controls';
+import { CompressorControls, ConverterControls, defaultDocumentaryFolder, RevisionStatus, SimpleEditor, WorkflowControls, workflowCardOnly, workflowTypes, type LinkedExportPath, type WorkflowKind, type WorkflowConfig, type WorkflowStatus } from './workflow-controls';
 import { isSignalKind, legacySignalKind, SignalControls } from './signal-controls';
 import { SpaceScope } from './space-scopes';
+import { audioScopeKind, audioScopeLabels, audioScopeTypes, SpaceAudioScope, type AudioScopeKind } from './space-audio-scopes';
+import { audioScopeFormat, type AudioScopeSource } from './audio-scope-media';
 import { updateScopeVideoSources, type ScopeSource } from './scope-media';
-import { VideoPlayer, videoFormat } from './video-player';
+import { videoFormat } from './video-player';
 import { LayoutPlain } from './layout-plain';
 import { DocumentaryPlain } from './documentary-plain';
 import { Welcome } from './welcome';
 import { WebSearch } from './web-search';
-import type { CalendarEntry, AssetPreview, AssetRef, DataType, ChecklistData, ChecklistItem, DataLink, DatasetCellAddress, DatasetWorkbook, EditorDocument, FileDrop, GalleryItem, ImportProgress, LinkPort, ModelResult, PaletteColors, ProjectChange, ProjectGroup, ProjectGroupFrame, ProjectNode, ProjectNodeSize, ProjectPosition, ProjectView, ProjectViewport, RecentProject, ResearchDocument, SchemeDocument, SiteData, SpaceColor } from './project-api';
+import type { CalendarEntry, AssetRef, DataType, ChecklistData, ChecklistItem, DataLink, DatasetCellAddress, DatasetWorkbook, EditorDocument, FileDrop, GalleryItem, ImportProgress, LinkPort, ModelResult, PaletteColors, ProjectChange, ProjectGroup, ProjectGroupFrame, ProjectNode, ProjectNodeSize, ProjectPosition, ProjectView, ProjectViewport, RecentProject, ResearchDocument, SchemeDocument, SiteData, SourceBookmark, SpaceColor } from './project-api';
 import { ProjectHistory } from './project-history';
 import { LinkedNoteValues, NoteInputContext, liveNoteLinks } from './note-input';
 import { checklistSummary, checklistType } from './checklist';
@@ -36,28 +39,30 @@ import { SchemePreview } from './scheme-canvas';
 import { SiteCardPreview } from './site-preview';
 import { enclosingGroupFrame, groupMembersIn, offsetGroup, SpaceGroupDraw } from './space-groups';
 import { decodeSpaceClipboard, encodeSpaceClipboard } from './space-clipboard';
-import { AssetDetails } from './asset-details';
+import { FileViewer } from './file-viewer';
+import { PoolPlain, PoolPreview } from './pool-plain';
 import { DatasetPreview, datasetFromPayload } from './dataset-preview';
 import { LiveDatasets, useLiveDatasetWorkbooks } from './dataset-links';
 import { DirectoryPlain, directoryType } from './directory-plain';
 import { DirectoryCardPreview, directoryPathKey, directoryScope, notifyDirectoryRefresh, rootDirectoryScope, type DirectoryScope } from './directory-preview';
 import { GalleryCardPreview, GalleryPlain, galleryType } from './gallery-plain';
-import { junctionType, linkCompatibility, scopeKind, scopeSource, scopeTypes, type ScopeKind, AnalysisSources, LinkPanel, analysisTypes, comparisonSource, dataPorts, displayInputPort, editorSource, gallerySource, imageFormat, type AnalysisKind } from './data-links';
+import { junctionType, poolType, linkCompatibility, scopeKind, scopeSource, audioScopeSource, scopeTypes, type ScopeKind, AnalysisSources, LinkPanel, analysisTypes, comparisonSource, dataPorts, displayInputPort, editorSource, gallerySource, imageFormat, type AnalysisKind, type Port } from './data-links';
 import { editorImages, legacyEditorCanvas, newEditorCanvas } from './editor-graph';
 import { defaultPaletteColors, PaletteCardPreview, PalettePlain, readPaletteColors, useLivePalettes } from './palette-plain';
 import { MetadataCardPreview, MetadataPlain, useLiveMetadata } from './metadata-plain';
 import { ComparisonCardPreview, ComparisonPlain, ComparisonSources } from './comparison-plain';
-import { vectorFormat, visualPreview } from './vector-preview';
-import { BackupSettings } from './backup-settings';
+import { CanvasFilePreview } from './canvas-file-preview';
 import { DiagnosticsLogs } from './diagnostics-logs';
-import { useHardwareAcceleration, useSettings } from './use-settings';
-import { HotkeySettings, useHotkeys } from './hotkeys';
+import { DesktopPreferencesContext, useHardwareAcceleration, useSettings } from './use-settings';
+import { useHotkeys } from './hotkeys';
 import { OperationNotice, useOperationNotices } from './notifications';
-import { SpaceCommandMenu, SpaceMinimap, spaceNodeSize } from './space-navigation';
+import { SpaceCommandMenu, SpaceMinimap, spaceColors, spaceNodeSize } from './space-navigation';
 import { useSpacePreviewVisibility } from './space-preview-visibility';
 import { SpaceProjectResources } from './project-resources';
-import { UpdateSettings } from './update-settings';
-import { UninstallSettings } from './uninstall-settings';
+import { SettingsWorkspace, type SettingsSection } from './settings-workspace';
+import { DocumentationWorkspace } from './documentation-workspace';
+import { ControlHelp } from './control-help';
+import { nodeSummaries } from './documentation-nodes';
 import { CommandMenus, ProjectChrome, ProjectDialog, type Command, type CommandGroup, type ProjectTab } from './project-chrome';
 import { isPlainBackWheel, PlainPane, plainWheelPause } from './plain-pane';
 const DatasetPlain = React.lazy(() => import('./dataset-plain').then(module => ({ default: module.DatasetPlain })));
@@ -76,14 +81,14 @@ const gitType = 'forge.git';
 const appVersion = window.forge?.build.version;
 const appChannel = window.forge?.build.channel ?? 'Development';
 
-type CardKind = ScopeKind | WorkflowKind | 'calendar' | 'sources' | 'notes' | 'asset' | 'checklist' | 'directory' | 'gallery' | 'dataset' | 'scheme' | 'site' | 'research' | 'intelligent' | 'editor' | 'git' | 'collection' | 'analysis' | AnalysisKind | 'arrow' | 'group' | 'junction' | 'unresolved';
-type CardData = { kind: CardKind; title: string; description: string; color?: SpaceColor; routedType?: DataType; calendar?: CalendarEntry[]; workflow?: { config: WorkflowConfig; count: number; outputVersion?: string }; provisional?: boolean; size?: ProjectNodeSize; previewLines?: string[]; arrow?: ArrowDrawing; checklist?: ChecklistData; directoryScope?: DirectoryScope; dataset?: DatasetWorkbook; datasetSheetSources?: Record<number, string>; scheme?: SchemeDocument; site?: SiteData; research?: ResearchDocument; results?: ModelResult[]; editor?: EditorDocument; editorOutput?: AssetRef; pipelineInput?: [string, AssetRef]; images?: GalleryItem[]; paletteColors?: PaletteColors; asset?: AssetRef; groupId?: string };
-type AddKind = ScopeKind | WorkflowKind | 'calendar' | 'sources' | 'note' | 'checklist' | 'directory' | 'gallery' | 'dataset' | 'scheme' | 'site' | 'research' | 'intelligent' | 'editor' | 'git' | AnalysisKind;
+type CardKind = ScopeKind | AudioScopeKind | WorkflowKind | 'calendar' | 'sources' | 'notes' | 'asset' | 'checklist' | 'directory' | 'gallery' | 'dataset' | 'scheme' | 'site' | 'research' | 'intelligent' | 'editor' | 'git' | 'collection' | 'analysis' | AnalysisKind | 'arrow' | 'group' | 'junction' | 'pool' | 'unresolved';
+type CardData = { kind: CardKind; title: string; description: string; color?: SpaceColor; routedType?: DataType; poolOutputs?: Port[]; calendar?: CalendarEntry[]; sources?: SourceBookmark[]; workflow?: { config: WorkflowConfig; count: number; outputVersion?: string }; provisional?: boolean; size?: ProjectNodeSize; previewLines?: string[]; arrow?: ArrowDrawing; checklist?: ChecklistData; directoryScope?: DirectoryScope; dataset?: DatasetWorkbook; datasetSheetSources?: Record<number, string>; scheme?: SchemeDocument; site?: SiteData; research?: ResearchDocument; results?: ModelResult[]; editor?: EditorDocument; editorOutput?: AssetRef; pipelineInput?: [string, AssetRef]; images?: GalleryItem[]; paletteColors?: PaletteColors; asset?: AssetRef; groupId?: string };
+type AddKind = ScopeKind | AudioScopeKind | WorkflowKind | 'calendar' | 'sources' | 'note' | 'checklist' | 'directory' | 'gallery' | 'dataset' | 'scheme' | 'site' | 'research' | 'intelligent' | 'editor' | 'git' | 'pool' | AnalysisKind;
 type CardNode = Node<CardData, 'card' | 'groupFrame'>;
 type Destination = 'Welcome' | 'Projects' | 'Space' | 'Settings' | 'Logs' | 'Documentation';
 type SpaceMenu = { mode: 'context' | 'objects'; screen: ProjectPosition }
-  | { mode: 'selection'; screen: ProjectPosition; targetId?: string; selectionIds: string[] }
-  | { mode: 'color'; screen: ProjectPosition; targetId: string }
+  | { mode: 'selection'; screen: ProjectPosition; selectionIds: string[] }
+  | { mode: 'color'; screen: ProjectPosition; selectionIds: string[] }
   | { mode: 'link'; screen: ProjectPosition; linkId: string }
   | { mode: 'compatible'; screen: ProjectPosition; port: LinkPort; direction: 'source' | 'target' };
 type CloseIntent = { kind: 'project'; id?: string } | { kind: 'window' | 'quit' };
@@ -97,22 +102,22 @@ const CardResizeContext = React.createContext<{
 
 const kindLabel: Record<CardKind, string> = {
   vectorscope: 'Vectorscope', histogram: 'Histogram', rgbParade: 'RGB Parade', waveform: 'Waveform',
+  ...audioScopeLabels,
   layout: 'Layout', documents: 'Documentary', converter: 'Converter', compressor: 'Compressor', saver: 'Saver',
   signalButton: 'Signal Button', signalSchedule: 'Signal Schedule', signalTimer: 'Signal Timer', simpleEditor: 'Editor',
   calendar: 'Calendar', sources: 'Sources', notes: 'Note', asset: 'File', checklist: 'Checklist', directory: 'Directory', gallery: 'Gallery', dataset: 'Dataset', scheme: 'Scheme', site: 'Site', collection: 'Gallery',
-  research: 'Research', intelligent: 'Intelligent', editor: 'Pipeline', git: 'Git', analysis: 'Palette', palette: 'Palette', metadata: 'Metadata', comparison: 'Comparison', arrow: 'Arrow', group: 'Group', junction: 'Junction', unresolved: 'Unavailable Plain',
+  research: 'Research', intelligent: 'Intelligent', editor: 'Pipeline', git: 'Git', analysis: 'Palette', palette: 'Palette', metadata: 'Metadata', comparison: 'Comparison', arrow: 'Arrow', group: 'Group', junction: 'Junction', pool: 'Pool', unresolved: 'Unavailable Plain',
 };
-const spaceColors: readonly SpaceColor[] = ['red', 'amber', 'green', 'teal', 'blue', 'violet'];
 const kindIcon = {
   vectorscope: CircleDot, histogram: ChartNoAxesColumn, rgbParade: AudioLines, waveform: Activity,
+  frequencySpectrum: ChartSpline, spectrogram: ChartNoAxesColumn, audioWaveform: Waves,
   layout: PanelsTopLeft, documents: Files, converter: FileCog, compressor: Package, saver: SaveToDisk,
   signalButton: Zap, signalSchedule: CalendarClock, signalTimer: Timer, simpleEditor: SlidersHorizontal,
   calendar: CalendarDays, sources: Bookmark, notes: FileText, asset: FileText, checklist: ListChecks, directory: FolderOpen, gallery: Grid2X2, dataset: Grid2X2, scheme: Network, site: Globe, collection: Grid2X2,
-  research: FileText, intelligent: Network, editor: SlidersHorizontal, git: GitBranch, analysis: Network, palette: Network, metadata: ListChecks, comparison: Columns2, arrow: ArrowUpRight, group: Square, junction: Network, unresolved: Box,
+  research: FileText, intelligent: Network, editor: SlidersHorizontal, git: GitBranch, analysis: Network, palette: Network, metadata: ListChecks, comparison: Columns2, arrow: ArrowUpRight, group: Square, junction: Network, pool: Files, unresolved: Box,
 };
-const plainTypes: Record<Exclude<AddKind, 'note'>, string> = { ...scopeTypes, ...workflowTypes, calendar: 'forge.calendar', sources: 'forge.sources', checklist: checklistType, directory: directoryType, gallery: galleryType, dataset: datasetType, scheme: schemeType, site: siteType, research: researchType, intelligent: intelligentType, editor: editorType, git: gitType, ...analysisTypes };
+const plainTypes: Record<Exclude<AddKind, 'note'>, string> = { ...scopeTypes, ...audioScopeTypes, ...workflowTypes, calendar: 'forge.calendar', sources: 'forge.sources', checklist: checklistType, directory: directoryType, gallery: galleryType, dataset: datasetType, scheme: schemeType, site: siteType, research: researchType, intelligent: intelligentType, editor: editorType, git: gitType, pool: poolType, ...analysisTypes };
 const fixture = new URLSearchParams(location.search).get('fixture');
-const spaceGrid = 16;
 const fitShortcutInterval = 320;
 const isSpaceKey = ({ code, key }: Pick<KeyboardEvent, 'code' | 'key'>) => code === 'Space' || key === ' ';
 const fitShortcutLabel = 'Space × 2';
@@ -145,24 +150,6 @@ function initialEdges(): Edge[] {
   });
 }
 
-function AssetCardPreview({ projectId, id, asset, active }: { projectId: string; id: string; asset: AssetRef; active: boolean }) {
-  const [preview, setPreview] = useState<AssetPreview>();
-  useEffect(() => {
-    if (!active || (!imageFormat(asset.format) && !vectorFormat(asset.format) && asset.format !== 'txt' && asset.format !== 'md')) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    void window.forge?.project.previewAsset({ projectId, nodeId: id, versionId: asset.versionId }).then(async reply => {
-      if (signal.aborted || !reply.ok) return;
-      const src = await visualPreview(reply.value, signal, 448);
-      if (!signal.aborted) setPreview(src ? { kind: 'image', src } : reply.value);
-    }).catch(() => {});
-    return () => controller.abort();
-  }, [active, projectId, id, asset.format, asset.versionId]);
-  if (preview?.kind === 'image') return <img className="asset-card-preview" src={preview.src} alt="" draggable={false} />;
-  if (preview?.kind === 'text') return <p className="asset-card-text">{previewText(preview.text)}</p>;
-  return null;
-}
-
 const PalettePreviewContext = React.createContext<ReturnType<typeof useLivePalettes>>(new Map());
 const MetadataPreviewContext = React.createContext<ReturnType<typeof useLiveMetadata>>(new Map());
 const WorkflowActionsContext = React.createContext<{
@@ -172,11 +159,17 @@ const WorkflowActionsContext = React.createContext<{
   save: (id: string, config: WorkflowConfig) => Promise<boolean>; run: (id: string, afterWrites?: boolean) => void;
 } | undefined>(undefined);
 const ScopeSourceContext = React.createContext<ReadonlyMap<string, ScopeSource>>(new Map());
+const AudioScopeSourceContext = React.createContext<ReadonlyMap<string, AudioScopeSource>>(new Map());
 const WebSourcesContext = React.createContext<ReadonlyMap<string, WebSource[]>>(new Map());
 const CalendarTasksContext = React.createContext<ReadonlyMap<string, ReadonlySet<string>>>(new Map());
 const EditorImagesContext = React.createContext<ReturnType<typeof editorImages>>(new Map());
 
 function Card({ id, data, selected, width, height, positionAbsoluteX, positionAbsoluteY }: NodeProps<CardNode>) {
+  const updateNodeInternals = useUpdateNodeInternals();
+  const poolHandleKey = data.poolOutputs?.map(port => port.id).join(',');
+  useLayoutEffect(() => {
+    if (poolHandleKey !== undefined) updateNodeInternals(id);
+  }, [id, poolHandleKey, updateNodeInternals]);
   const Icon = kindIcon[data.kind];
   const isNote = data.kind === 'notes';
   const isChecklist = data.kind === 'checklist';
@@ -192,9 +185,11 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
   const workflow = React.useContext(WorkflowActionsContext);
   const revisionStatus = data.kind === 'documents' ? workflow?.status.get(id) : undefined;
   const scopeSource = React.useContext(ScopeSourceContext).get(id);
-  const isScope = Object.hasOwn(scopeTypes, data.kind);
-  const preview = useSpacePreviewVisibility(Boolean(data.asset || data.editor || data.images || data.dataset || isScope || isNote ||
-    data.kind === 'directory' || data.kind === 'metadata' || data.kind === 'comparison' || data.kind === 'converter'));
+  const isScope = scopeKind(data.kind);
+  const audioSource = React.useContext(AudioScopeSourceContext).get(id);
+  const isAudioScope = audioScopeKind(data.kind);
+  const preview = useSpacePreviewVisibility(Boolean(data.asset || data.editor || data.images || data.dataset || isScope || isAudioScope || isNote ||
+    data.kind === 'directory' || data.kind === 'metadata' || data.kind === 'comparison' || data.kind === 'converter' || data.kind === 'pool'));
   const resizing = useCardResize(data.kind === 'junction' ? 24 : data.arrow ? 40 : isChecklist ? 224 : 152, getZoom,
     next => sizing?.resize(id, next) ?? Promise.resolve(false), isNote, sizing?.grid, positionAbsoluteX, positionAbsoluteY);
   const dimensions = resizing.preview ?? data.size;
@@ -227,9 +222,9 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
     size={dimensions && { width: dimensions.width, minHeight: isNote ? undefined : dimensions.height }}
     resizeHandle={resizeHandle} noteValues={isNote && <LinkedNoteValues nodeId={id} active={preview.near} />}
     connectable={!data.provisional} spaceColor={data.color} />;
-  const ports = dataPorts(data.kind, data.asset?.format);
-  const outputs = data.kind === 'collection' ? [undefined] : ports.outputs;
-  const labeledInputs = ports.inputs.some(port => port.types.includes('Signal')) ? ports.inputs : undefined;
+  const ports = dataPorts(data.kind, data.asset?.format, data.routedType);
+  const outputs = data.kind === 'collection' ? [undefined] : [...(data.poolOutputs ?? []), ...ports.outputs];
+  const labeledInputs = data.kind === 'pool' || ports.inputs.some(port => port.types.includes('Signal')) ? ports.inputs : undefined;
   const sideInputs = labeledInputs || data.kind === 'gallery' || data.kind === 'editor' ? [] : ports.inputs;
   const showOutputRows = outputs.length > 0;
   return <article ref={resizing.card} className={'card'
@@ -246,6 +241,7 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
     <div className="card-body" ref={preview.observe}>
       {data.kind === 'directory' && sizing?.projectId ? <DirectoryCardPreview projectId={sizing.projectId} nodeId={id}
           scope={data.directoryScope ?? rootDirectoryScope} active={preview.near && sizing.visible && !sizing.disabled} />
+        : data.kind === 'pool' && sizing?.projectId ? <PoolPreview projectId={sizing.projectId} nodeId={id} revision={workflow?.revision ?? 0} active={preview.near && sizing.visible} />
         : data.images && sizing?.projectId ? <GalleryCardPreview projectId={sizing.projectId} nodeId={id} items={data.images}
           active={preview.near && sizing.visible && !sizing.disabled} />
         : data.kind === 'palette' ? <PaletteCardPreview result={palette} />
@@ -257,6 +253,8 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
           editableSheetCount={data.dataset.sheets.length} nearby={preview.near} />
         : isScope ? <SpaceScope id={id} projectId={sizing?.projectId ?? ''} kind={data.kind as ScopeKind}
           source={scopeSource} active={preview.near && Boolean(sizing?.visible)} />
+        : isAudioScope ? <SpaceAudioScope kind={data.kind as AudioScopeKind} source={audioSource}
+          active={preview.near && Boolean(sizing?.visible)} />
         : data.workflow && workflow && isSignalKind(data.kind) ? <SignalControls kind={data.kind}
           settings={data.workflow.config} nextAt={workflow.signalSchedules[id]}
           disabled={workflow.busy || (data.kind === 'signalButton' ? workflow.signalLocked : Boolean(sizing?.disabled))}
@@ -264,6 +262,9 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
         : data.workflow && workflow && data.kind === 'converter' ? <ConverterControls
           projectId={sizing?.projectId} targetId={id} revision={workflow.revision} active={preview.near && Boolean(sizing?.visible)}
           connected={workflow.converterInputs.has(id)} directory={workflow.converterInputs.get(id) === true}
+          settings={data.workflow.config} status={workflow.status.get(id)} disabled={workflow.busy || Boolean(sizing?.disabled)}
+          onSave={config => workflow.save(id, config)} />
+        : data.workflow && workflow && data.kind === 'compressor' ? <CompressorControls
           settings={data.workflow.config} status={workflow.status.get(id)} disabled={workflow.busy || Boolean(sizing?.disabled)}
           onSave={config => workflow.save(id, config)} />
         : data.workflow && workflow && workflowCardOnly(data.kind) ? <WorkflowControls kind={data.kind as WorkflowKind}
@@ -277,20 +278,19 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
         </div>
         : data.calendar && sizing?.projectId ? <CalendarCardPreview projectId={sizing.projectId} nodeId={id}
           entries={data.calendar} done={calendarTasks} />
-        : data.kind === 'sources' ? <div className="card-preview"><span>{webSources?.length ?? 0} links</span>
-          {webSources?.slice(0, 4).map(item => <div key={item.url}>{item.title}</div>)}</div>
+        : data.kind === 'sources' ? <div className="card-preview">{webSources?.length ?? 0} {webSources?.length === 1 ? 'link' : 'links'}</div>
         : data.site ? <SiteCardPreview projectId={sizing?.projectId ?? ''} nodeId={id}
           address={data.site.url ?? data.site.reference?.url} visible={Boolean(sizing?.visible)} />
         : data.scheme ? <SchemePreview document={data.scheme} />
-        : data.editor ? editedImage && sizing?.projectId && <AssetCardPreview
-          key={editedImage.asset.versionId} projectId={sizing.projectId} id={editedImage.nodeId} asset={editedImage.asset} active={preview.visited} />
+        : data.editor ? editedImage && sizing?.projectId && <CanvasFilePreview
+          key={editedImage.asset.versionId} projectId={sizing.projectId} nodeId={editedImage.nodeId} asset={editedImage.asset}
+          active={preview.visited && sizing.visible} />
         : <div className="card-preview">
           <span>{data.description}</span>
           {data.previewLines?.length ? <ul>{data.previewLines.map((line, index) => <li key={index}>{line}</li>)}</ul> : null}
-          {data.asset && sizing?.projectId && (videoFormat(data.asset.format)
-            ? sizing.visible && <VideoPlayer key={data.asset.versionId} card active={preview.near} projectId={sizing.projectId} nodeId={id}
-              versionId={data.asset.versionId} format={data.asset.format} name={data.asset.name} />
-            : <AssetCardPreview key={data.asset.versionId} projectId={sizing.projectId} id={id} asset={data.asset} active={preview.visited} />)}
+          {data.asset && sizing?.projectId && <CanvasFilePreview key={data.asset.versionId}
+            projectId={sizing.projectId} nodeId={id} asset={data.asset} active={preview.visited && sizing.visible}
+            player={{ visible: sizing.visible, near: preview.near }} />}
         </div>}
     </div>
     {resizeHandle}
@@ -377,6 +377,17 @@ function groupCard(group: ProjectGroup, frame: ProjectGroupFrame, selected: bool
 const edgeTypes = { orthogonal: OrthogonalEdge };
 const defaultEdgeOptions = { type: 'orthogonal', markerEnd: { type: MarkerType.ArrowClosed, color: '#292927' } };
 
+function poolOutputId(link: DataLink) {
+  return 'pool-' + link.id;
+}
+
+function poolOutputLabel(link: DataLink, target?: CardData) {
+  if (target && audioScopeKind(target.kind)) return 'Audio';
+  if (target?.kind === 'dataset' && link.target.portId === 'data') return 'Tables';
+  if (target && (scopeKind(target.kind) || ['comparison', 'palette', 'gallery', 'editor'].includes(target.kind))) return 'Visuals';
+  return link.dataType;
+}
+
 function dataLinkEdges(links: DataLink[], nodes: CardNode[]): Edge[] {
   const incoming = new Map<string, DataLink[]>();
   const cards = new Map(nodes.map(node => [node.id, node.data]));
@@ -388,7 +399,10 @@ function dataLinkEdges(links: DataLink[], nodes: CardNode[]): Edge[] {
     if (cards.get(link.target.nodeId)?.kind === 'comparison' && source && source.kind !== 'junction' &&
       !comparisonSource(source.kind, source.asset?.format, link.source.portId)) continue;
     const targetKind = cards.get(link.target.nodeId)?.kind;
-    if (targetKind && scopeKind(targetKind) && source && source.kind !== 'junction' && !scopeSource(source.kind, source.asset?.format, link.source.portId)) continue;
+    if (targetKind && scopeKind(targetKind) && source && source.kind !== 'junction' && source.kind !== 'pool' &&
+      !scopeSource(source.kind, source.asset?.format, link.source.portId)) continue;
+    if (targetKind && audioScopeKind(targetKind) && source && source.kind !== 'junction' && source.kind !== 'pool' &&
+      !audioScopeSource(source.kind, source.asset?.format, link.source.portId)) continue;
     if (targetKind === 'documents' && link.target.portId === 'directory') continue;
     const key = link.target.nodeId + ':' + displayInputPort(targetKind, link.target.portId);
     const group = incoming.get(key);
@@ -397,7 +411,9 @@ function dataLinkEdges(links: DataLink[], nodes: CardNode[]): Edge[] {
   }
   return [...incoming.values()].flatMap(group => group.map((link, index) => {
     const source = cards.get(link.source.nodeId);
-    const sourceHandle = source?.kind === 'gallery' && link.source.portId === 'files' &&
+    const poolOutput = source?.kind === 'pool' && link.source.portId === 'out';
+    const sourceHandle = poolOutput ? poolOutputId(link) :
+      source?.kind === 'asset' ? 'file' : source?.kind === 'gallery' && link.source.portId === 'files' &&
       cards.get(link.target.nodeId)?.kind === 'comparison' ? 'images' : link.source.portId;
     const port = group.length > 1 && source
       ? dataPorts(source.kind, source.asset?.format).outputs.find(port => port.id === sourceHandle)
@@ -405,7 +421,8 @@ function dataLinkEdges(links: DataLink[], nodes: CardNode[]): Edge[] {
     return {
       id: link.id, source: link.source.nodeId, sourceHandle,
       target: link.target.nodeId, targetHandle: displayInputPort(cards.get(link.target.nodeId)?.kind, link.target.portId), type: 'orthogonal',
-      label: source?.kind === 'junction' || cards.get(link.target.nodeId)?.kind === 'junction' ? undefined : port ? outputLabel(port) : link.dataType,
+      label: source?.kind === 'junction' || cards.get(link.target.nodeId)?.kind === 'junction' ? undefined :
+        poolOutput ? poolOutputLabel(link, cards.get(link.target.nodeId)) : port ? outputLabel(port) : link.dataType,
       data: group.length > 1 ? { inputBranch: { index, count: group.length } } : undefined,
     };
   }));
@@ -426,6 +443,9 @@ function projectCardContent(node: ProjectNode, groupId?: string): CardNode {
   if (content.kind === 'portal' && content.typeId === junctionType && content.schemaVersion === 1) {
     return { ...base, data: { kind: 'junction', title: node.label, description: '', routedType: JSON.parse(content.payload) as DataType, groupId } };
   }
+  if (content.kind === 'portal' && content.typeId === poolType && content.schemaVersion === 1) {
+    return { ...base, data: { kind: 'pool', title: node.label, description: '', poolOutputs: [], groupId } };
+  }
   if (content.kind === 'portal' && content.typeId === arrowType && content.schemaVersion === 1) {
     const arrow = readArrow(content.payload);
     if (arrow) return { ...base, data: { kind: 'arrow', arrow, title: node.label, description: '', groupId } };
@@ -434,7 +454,7 @@ function projectCardContent(node: ProjectNode, groupId?: string): CardNode {
     const { asset } = content;
     return { ...base, data: {
       kind: 'asset', title: node.label, asset, groupId,
-      description: asset.format.toUpperCase() + ' · ' + new Intl.NumberFormat().format(asset.bytes) + ' bytes',
+      description: asset.format.toUpperCase() + ' · ' + formatBytes(asset.bytes),
     } };
   }
   if (content.kind === 'portal' && content.typeId === checklistType && content.schemaVersion === 1) {
@@ -455,6 +475,8 @@ function projectCardContent(node: ProjectNode, groupId?: string): CardNode {
   if (content.kind === 'portal' && content.schemaVersion === 1) {
     const scopeKind = (Object.keys(scopeTypes) as ScopeKind[]).find(kind => scopeTypes[kind] === content.typeId);
     if (scopeKind) return { ...base, data: { title: node.label, kind: scopeKind, description: '', groupId } };
+    const audioScope = (Object.keys(audioScopeTypes) as AudioScopeKind[]).find(kind => audioScopeTypes[kind] === content.typeId);
+    if (audioScope) return { ...base, data: { title: node.label, kind: audioScope, description: '', groupId } };
     const workflowKind = (Object.keys(workflowTypes) as WorkflowKind[]).find(kind => workflowTypes[kind] === content.typeId);
     if (workflowKind || content.typeId === 'forge.signal') {
       const document = JSON.parse(content.payload) as { config?: WorkflowConfig; output?: GalleryItem[] };
@@ -470,7 +492,8 @@ function projectCardContent(node: ProjectNode, groupId?: string): CardNode {
     return { ...base, data: { title: node.label, kind: 'calendar', calendar: entries, groupId, description: '' } };
   }
   if (content.kind === 'portal' && content.typeId === plainTypes.sources && content.schemaVersion === 1) {
-    return { ...base, data: { title: node.label, kind: 'sources', groupId, description: '' } };
+    const { links = [] } = JSON.parse(content.payload) as { links?: SourceBookmark[] };
+    return { ...base, data: { title: node.label, kind: 'sources', sources: links, groupId, description: '' } };
   }
   if (content.kind === 'portal' && content.typeId === siteType && content.schemaVersion === 1) {
     const site = JSON.parse(content.payload) as SiteData;
@@ -524,6 +547,7 @@ function Workspace() {
   const [startingNodes] = useState(initialNodes);
   const [startingEdges] = useState(initialEdges);
   const [nodes, setNodes, onNodesChange] = useNodesState<CardNode>(startingNodes);
+  const [directoryEpoch, setDirectoryEpoch] = useState(0);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(startingEdges);
   const [destination, setDestination] = useState<Destination>(() => window.forge && !fixture ? 'Welcome' : 'Space');
   const [diagnosticHealth, setDiagnosticHealth] = useState({ recordingIssue: false, spaceLow: false });
@@ -548,6 +572,10 @@ function Workspace() {
   const [renameTitle, setRenameTitle] = useState('');
   const nameDraft = useRef<string | undefined>(undefined);
   const [recent, setRecent] = useState<RecentProject[]>([]);
+  const [recentLoaded, setRecentLoaded] = useState(false);
+  const launchPreferencesApplied = useRef(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('workspace');
+  const [documentationPage, setDocumentationPage] = useState('quick-start');
   const [recentMenu, setRecentMenu] = useState<{ id: string; screen: ProjectPosition }>();
   const recentMenuAnchor = useRef<HTMLButtonElement>(null);
   const closeRecentMenu = useCallback((focus: boolean) => {
@@ -600,6 +628,8 @@ function Workspace() {
   }, [closeIntent, notify, projectDialog, projectMessage]);
   const hotkeys = useHotkeys();
   const snap = settings.snap;
+  const desktopPreferences = settings.preferences.desktop;
+  const spaceGrid = desktopPreferences.gridStep;
   const [zoom, setZoom] = useState(1);
   const { zoomIn, zoomOut, setViewport, getViewport, setCenter, screenToFlowPosition } = useReactFlow();
   const copyDrag = useCanvasCopyDrag(screenToFlowPosition, snap ? spaceGrid : undefined);
@@ -635,6 +665,28 @@ function Workspace() {
       canvasElement.current?.focus({ preventScroll: true });
     }
   }, [destination, opened]);
+  const pendingPipelineOutput = useRef<string>(undefined);
+  useEffect(() => {
+    const api = window.forge?.project;
+    const id = projectId.current;
+    if (!api || destination !== 'Space' || opened || pendingWrites || pendingPipelineOutput.current !== id) return;
+    pendingPipelineOutput.current = undefined;
+    const previous = revision.current;
+    void api.view().then(reply => {
+      if (projectId.current !== id) return;
+      if (!reply.ok || reply.value.revision !== previous || revision.current !== previous) {
+        pendingPipelineOutput.current ??= id;
+        return;
+      }
+      const outputs = reply.value.editorOutputs;
+      setNodes(current => current.map(card => {
+        if (!card.data.editor) return card;
+        const editorOutput = outputs?.[card.id];
+        return card.data.editorOutput?.versionId === editorOutput?.versionId ? card
+          : { ...card, data: { ...card.data, editorOutput } };
+      }));
+    }).catch(() => { if (projectId.current === id) pendingPipelineOutput.current ??= id; });
+  }, [opened, destination, pendingWrites, setNodes]);
   const openedNode = nodes.find(node => node.id === opened);
   const nodeCanvasOpened = openedNode?.data.kind === 'scheme' || openedNode?.data.kind === 'editor';
   const [schemeActions, setSchemeActions] = useState<HTMLDivElement | null>(null);
@@ -727,8 +779,11 @@ function Workspace() {
   useLayoutEffect(() => { requestedWindowClose.current = windowCommand; });
   useEffect(() => window.forge?.onCloseRequested(action => requestedWindowClose.current(action)), []);
   useEffect(() => window.forge?.project.onLogsHealth(setDiagnosticHealth), []);
-  useEffect(() => window.forge?.project.onDirectoryChanged?.(notifyDirectoryRefresh), []);
-  useEffect(() => window.forge?.updates.onRestarted(() => setDestination('Settings')), []);
+  useEffect(() => window.forge?.project.onDirectoryChanged?.(id => {
+    notifyDirectoryRefresh(id);
+    if (id === projectId.current) setDirectoryEpoch(epoch => epoch + 1);
+  }), []);
+  useEffect(() => window.forge?.updates.onRestarted(() => { setSettingsSection('updates'); setDestination('Settings'); }), []);
 
   useEffect(() => {
     closeRecentMenu(false);
@@ -749,9 +804,19 @@ function Workspace() {
       } else {
         setRecentMessage('Could not read the recent projects list.');
       }
-    }).catch(() => { if (valid) setRecentMessage('Could not read the recent projects list.'); });
+    }).catch(() => { if (valid) setRecentMessage('Could not read the recent projects list.'); })
+      .finally(() => { if (valid) setRecentLoaded(true); });
     return () => { valid = false; };
   }, [destination, projectTitle, recentRefresh]);
+
+  const restoreLastProject = useEffectEvent(() => {
+    if (launchPreferencesApplied.current || !settings.loaded || !recentLoaded) return;
+    launchPreferencesApplied.current = true;
+    if (destination === 'Welcome' && !workingProject.current && recent[0] && desktopPreferences.startup === 'lastProject') {
+      void chooseProject({ recentId: recent[0].id });
+    }
+  });
+  useEffect(() => { restoreLastProject(); }, [settings.loaded, recentLoaded]);
 
   useEffect(() => {
     if ((destination !== 'Projects' && destination !== 'Welcome') || !window.forge) return;
@@ -771,9 +836,9 @@ function Workspace() {
     const action = label ?? (change.kind === 'add' ? (change.node.content.kind === 'note' ? 'Add note' : 'Add object')
       : ({ undo: 'Undo', redo: 'Redo', paste: 'Paste', move: 'Move', moveSelection: 'Move', resizeNode: 'Resize', groupSelection: 'Group', renameGroup: 'Rename group', resizeGroup: 'Resize group',
         ungroup: 'Ungroup', deleteSelection: 'Delete', renameProject: 'Rename project',
-        addConnected: 'Add linked object', editCalendar: 'Edit Calendar', connect: 'Create link', disconnect: 'Remove link', restoreRevision: 'Restore revision',
+        addConnected: 'Add linked object', editCalendar: 'Edit Calendar', editSources: 'Edit Sources', connect: 'Create link', disconnect: 'Remove link', restoreRevision: 'Restore revision',
         setDirectoryFolder: 'Select Directory folder', setDirectoryExclusion: 'Change Directory indexing',
-        setPaletteColors: 'Set Palette colors', setSpaceColor: 'Set color' } as Record<string, string>)[change.kind] ?? 'Save');
+        setPaletteColors: 'Set Palette colors', setSpaceColor: 'Set color', setSpaceColors: 'Set color' } as Record<string, string>)[change.kind] ?? 'Save');
     notify(action, 'running');
     setPendingWrites(count => count + 1);
     const saving = writeQueue.current.then(async () => {
@@ -813,6 +878,7 @@ function Workspace() {
         kind: 'portal', plainId: crypto.randomUUID(), typeId: plainTypes[kind],
         schemaVersion: 1, payload: kind === 'dataset' ? '{"columns":[],"rows":[]}'
           : kind === 'calendar' ? '{"entries":[]}'
+          : kind === 'pool' ? 'null'
           : kind === 'scheme' ? '{"elements":[],"lines":[],"viewport":{"x":0,"y":0,"zoom":1}}'
           : kind === 'site' ? JSON.stringify(site ?? { reference: null })
           : kind === 'research' ? '{"sources":[],"citations":[],"conclusions":[]}'
@@ -896,6 +962,15 @@ function Workspace() {
       card.data.pipelineInput = view.pipelineInputs?.[node.id];
       return { ...card, selected: selectedIds.has(node.id) };
     });
+    const cards = new Map(restored.map(node => [node.id, node.data]));
+    const graph = view.space.links ?? [];
+    for (const link of graph) {
+      const source = cards.get(link.source.nodeId);
+      if (source?.poolOutputs && link.source.portId === 'out') {
+        source.poolOutputs.push({ id: poolOutputId(link), label: poolOutputLabel(link, cards.get(link.target.nodeId)),
+          types: [link.dataType], occupied: true });
+      }
+    }
     setNodes(current => {
       // Retain known card bounds while Chromium skips layout of offscreen previews.
       const previous = keepMeasurements ? new Map(current.map(node => [node.id, node])) : undefined;
@@ -914,26 +989,25 @@ function Workspace() {
     });
     setOpened(current => current && restored.some(node => node.id === current) ? current : undefined);
     setHistoryActions({ canUndo: view.canUndo, canRedo: view.canRedo });
-    const graph = view.space.links ?? [];
     setWireLinks(graph);
     setLinks(view.resolvedLinks ?? graph);
     setEdges(dataLinkEdges(graph, restored));
   }
 
-  function importFiles(screen: ProjectPosition, dropToken?: string, galleryId?: string, clipboardImageToken?: string, datasetCell?: DatasetCellAddress) {
+  function importFiles(screen: ProjectPosition, dropToken?: string, galleryId?: string, clipboardImageToken?: string, datasetCell?: DatasetCellAddress, schemeId?: string) {
     const api = window.forge?.project;
-    const target = galleryId ?? datasetCell?.nodeId;
+    const target = schemeId ?? galleryId ?? datasetCell?.nodeId;
     if (!api || !realProject || pendingWrites > 0 || working || activeImport.current ||
-      (target ? openedNode?.id !== target || openedNode.data.kind !== (galleryId ? 'gallery' : 'dataset') : opened)) return;
+      (target ? openedNode?.id !== target || openedNode.data.kind !== (schemeId ? 'scheme' : galleryId ? 'gallery' : 'dataset') : opened)) return;
     const importingProject = projectId.current;
     const operation = { projectId: importingProject, operationId: crypto.randomUUID() };
     activeImport.current = operation;
-    const position = datasetCell ? { x: 0, y: 0 } : screenToFlowPosition(screen, { snapToGrid: snap });
+    const position = datasetCell ? { x: 0, y: 0 } : schemeId ? screen : screenToFlowPosition(screen, { snapToGrid: snap });
     setPendingWrites(count => count + 1);
     setLinkPanel(false);
     notify('Import', 'running');
     writeQueue.current = writeQueue.current.then(async () => {
-      const reply = await api.importAssets({ ...operation, baseRevision: revision.current, position, dropToken, galleryId, datasetCell, clipboardImageToken });
+      const reply = await api.importAssets({ ...operation, baseRevision: revision.current, position, dropToken, galleryId, datasetCell, clipboardImageToken, schemeId });
       if (!reply.ok) {
         if (reply.error.code === 'IMPORT_CANCELED') notify('Cancel import', 'success');
         else notify('Import', 'failed', reply.error.message);
@@ -987,49 +1061,24 @@ function Workspace() {
     }
   }
 
-  const receiveFileDrop = useEffectEvent(({ clientX, clientY, reply, galleryId, datasetCell }: FileDrop) => {
+  const receiveFileDrop = useEffectEvent(({ clientX, clientY, reply, galleryId, schemeId, datasetCell }: FileDrop) => {
     if (destination !== 'Space' || projectDialog || closeIntent) return;
     if (!reply.ok) notify('Import', 'failed', reply.error.message);
-    else importFiles({ x: clientX, y: clientY }, reply.value, galleryId, undefined, datasetCell);
+    else if (schemeId) {
+      const canvas = document.querySelector('.scheme-canvas[data-forge-scheme-drop]');
+      const viewport = canvas?.querySelector('.react-flow__viewport');
+      if (!canvas || !viewport) return;
+      const bounds = canvas.getBoundingClientRect();
+      const transform = new DOMMatrix(getComputedStyle(viewport).transform);
+      const point = new DOMPoint(clientX - bounds.left, clientY - bounds.top).matrixTransform(transform.inverse());
+      const round = (value: number) => snap ? Math.round(value / spaceGrid) * spaceGrid : value;
+      importFiles({ x: round(point.x), y: round(point.y) }, reply.value, undefined, undefined, undefined, schemeId);
+    } else importFiles({ x: clientX, y: clientY }, reply.value, galleryId, undefined, datasetCell);
   });
   useEffect(() => {
     if (destination !== 'Space' || !realProject || !window.forge) return;
     return window.forge.project.onFileDrop(drop => receiveFileDrop(drop));
   }, [destination, realProject]);
-
-  function updateFile(nodeId: string, versionId: string, change: 'replace' | 'importEdit' | { text: string }) {
-    const api = window.forge?.project;
-    if (!api || !realProject || pendingWrites > 0 || workingProject.current) return;
-    const selection = { projectId: projectId.current, nodeId, versionId };
-    const action = change === 'replace' ? 'Replace file' : change === 'importEdit' ? 'Import edit' : 'Save text';
-    setPendingWrites(count => count + 1);
-    notify(action, 'running');
-    writeQueue.current = writeQueue.current.then(async () => {
-      const request = { ...selection, operationId: crypto.randomUUID(), baseRevision: revision.current };
-      const result = change === 'replace' ? await api.replaceAsset(request)
-        : change === 'importEdit' ? await api.importEditCopy(request)
-        : await api.editTextAsset({ ...request, text: change.text });
-      if (!result.ok) {
-        notify(action, 'failed', result.error.message);
-        return;
-      }
-      if (!result.value) {
-        notify(action, 'canceled');
-        return;
-      }
-      revision.current = result.value.revision;
-      lastSaveFailed.current = false;
-      markPlainDirty(nodeId, false);
-      const view = await api.view();
-      if (!view.ok || view.value.space.projectId !== selection.projectId) {
-        notify(action, 'warning', 'File saved. Reopen the project to refresh Space.');
-        return;
-      }
-      syncSpace(view.value, new Set([nodeId]));
-      notify(action, 'success');
-    }).catch(() => notify(action, 'failed', 'Could not confirm the file save. Reopen the project to check its current revision.'))
-      .finally(() => setPendingWrites(count => count - 1));
-  }
 
   async function projectOperation(run: () => Promise<void>) {
     if (workingProject.current || activeImport.current) return;
@@ -1175,13 +1224,21 @@ function Workspace() {
       dirtyPlainsRef.current.size > 0 || nameDraft.current !== undefined;
   }
 
+  function isBulkClose(intent: CloseIntent) {
+    return intent.kind === 'quit' || intent.kind === 'project' && !intent.id;
+  }
+
+  function otherDraftToClose(intent: CloseIntent) {
+    return isBulkClose(intent) && tabs.find(tab => tab.temporary && tab.id !== projectId.current);
+  }
+
   function requestClose(intent: CloseIntent) {
     if (projectDialog || closeIntent || savingToClose || preparingProject.current) return;
     if (intent.kind !== 'window' && (workingProject.current || activeImport.current)) {
       notify('Close', 'warning', 'Finish or cancel the current operation before closing.');
       return;
     }
-    if (hasUnsavedEdits() || temporaryProject.current && (revision.current > 0 || pendingWrites > 0)) {
+    if (hasUnsavedEdits() || otherDraftToClose(intent) || temporaryProject.current && (revision.current > 0 || pendingWrites > 0)) {
       setProjectMessage('');
       setCloseIntent(intent);
     } else void finishClose(intent);
@@ -1190,35 +1247,40 @@ function Workspace() {
   async function finishClose(intent: CloseIntent, discard = false) {
     const api = window.forge?.project;
     if (!api || (!discard && hasUnsavedEdits())) return false;
-    const draft = temporaryProject.current && (discard || intent.kind === 'project' && revision.current === 0)
-      ? projectId.current : undefined;
-    async function discardDraft() {
-      if (!draft) return true;
-      const result = await api!.discardDraft(draft);
-      if (!result.ok) { setProjectMessage(result.error.message); return false; }
-      if (result.warning) notify('Close project', 'warning', result.warning);
-      setRecentRefresh(count => count + 1);
-      return true;
-    }
-    if (draft && intent.kind !== 'project') {
-      flushViewport();
-      await writeQueue.current;
-      if (!await discardDraft()) return false;
-      clearProject();
-      setTabs(current => current.filter(item => item.id !== draft));
-    }
-    if (intent.kind === 'window') {
-      const closed = await performWindowAction('close');
-      if (closed && discard) {
-        resetInlineEditors();
-        resetPlains();
-        nameDraft.current = undefined;
-        setRenameTitle(projectTitle);
-      } else if (closed) dismissInlineEditor();
-      return closed;
-    }
     let closed = false;
     await projectOperation(async () => {
+      const inactiveDraft = otherDraftToClose(intent);
+      if (!discard && inactiveDraft) {
+        const result = await api.activate(inactiveDraft.id);
+        if (!result.ok) setProjectMessage(result.error.message);
+        else adoptProject(result.value, result.warning);
+        return;
+      }
+      const active = projectId.current;
+      const draftIds = isBulkClose(intent)
+        ? tabs.filter(tab => tab.id === active ? temporaryProject.current : tab.temporary).map(tab => tab.id)
+        : temporaryProject.current ? [active] : [];
+      for (const id of draftIds) {
+        const result = await api.discardDraft(id);
+        if (!result.ok) { setProjectMessage(result.error.message); return; }
+        if (result.warning) notify('Close project', 'warning', result.warning);
+        if (id === active) {
+          clearProject();
+          setDestination('Welcome');
+        }
+        setTabs(current => current.filter(item => item.id !== id));
+      }
+      if (draftIds.length) setRecentRefresh(count => count + 1);
+      if (intent.kind === 'window') {
+        closed = await performWindowAction('close');
+        if (closed && discard) {
+          resetInlineEditors();
+          resetPlains();
+          nameDraft.current = undefined;
+          setRenameTitle(projectTitle);
+        } else if (closed) dismissInlineEditor();
+        return;
+      }
       if (intent.kind === 'quit') {
         closed = await performWindowAction('quit');
         return;
@@ -1232,12 +1294,13 @@ function Workspace() {
         if (!result.ok) { setProjectMessage(result.error.message); return; }
         adoptProject(result.value, result.warning);
       } else {
-        const result = await api.close();
-        if (!result.ok) { setProjectMessage(result.error.message); return; }
+        if (projectId.current) {
+          const result = await api.close();
+          if (!result.ok) { setProjectMessage(result.error.message); return; }
+        }
         clearProject();
         setDestination('Welcome');
       }
-      await discardDraft();
       setTabs(current => id ? current.filter(item => item.id !== id) : []);
       closed = true;
     });
@@ -1472,7 +1535,7 @@ function Workspace() {
     await projectOperation(async () => {
       if (projectId.current !== id) return;
       const result = await api.archive({ projectId: id, baseRevision: revision.current });
-      if (result.ok) notify('Archive', 'success', result.value);
+      if (result.ok) notify('Archive', result.warning ? 'warning' : 'success', result.warning ?? result.value);
       else notify('Archive', 'failed', result.error.message);
     });
   }
@@ -1974,7 +2037,7 @@ function Workspace() {
     const point = screen ?? spacePointer.current ?? { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
     if (mode === 'selection') {
       const selectionIds = targetId && !selection.some(node => node.id === targetId) ? [targetId] : selection.map(node => node.id);
-      setSpaceMenu({ mode, screen: point, targetId, selectionIds });
+      setSpaceMenu({ mode, screen: point, selectionIds });
     } else {
       setSpaceMenu({ mode, screen: point });
     }
@@ -2195,6 +2258,42 @@ function Workspace() {
     return inputs;
   }, [links, nodes]);
 
+  const scopePoolIds = useMemo(() => {
+    const cards = new Map(nodes.map(node => [node.id, node.data.kind]));
+    return JSON.stringify([...new Set(links.filter(link => link.source.portId === 'out' && cards.get(link.source.nodeId) === 'pool' &&
+      ((link.target.portId === 'media' && scopeKind(cards.get(link.target.nodeId) ?? '')) ||
+       (link.target.portId === 'audio' && audioScopeKind(cards.get(link.target.nodeId) ?? '')))).map(link => link.source.nodeId))]);
+  }, [links, nodes]);
+  const [scopePoolFiles, setScopePoolFiles] = useState<ReadonlyMap<string, { visual?: ScopeSource; audio?: AudioScopeSource }>>(new Map());
+  const scopePoolProject = realProject ? projectId.current : '';
+  const scopePoolRevision = revision.current;
+  useEffect(() => {
+    const api = window.forge?.project;
+    if (!api || !scopePoolProject || scopePoolIds === '[]') return;
+    let active = true;
+    const pools: string[] = JSON.parse(scopePoolIds);
+    for (const nodeId of pools) {
+      void api.poolContents({ projectId: scopePoolProject, nodeId }).then(reply => {
+        if (!active) return;
+        const files = reply.ok ? reply.value.files : [];
+        const visuals = files.filter(file => file.format && (imageFormat(file.format) || videoFormat(file.format)));
+        const sounds = files.filter(file => file.format && audioScopeFormat(file.format));
+        const file = visuals.length === 1 ? visuals[0] : undefined;
+        const sound = sounds.length === 1 ? sounds[0] : undefined;
+        const selection = (versionId: string) => ({ projectId: scopePoolProject, nodeId, versionId });
+        setScopePoolFiles(previous => {
+          const next = new Map(previous);
+          next.set(nodeId, {
+            visual: file?.format ? { ...selection(file.versionId), asset: { name: file.name, format: file.format }, viewer: true } : undefined,
+            audio: sound ? { ...selection(sound.versionId), name: sound.name } : undefined,
+          });
+          return next;
+        });
+      }).catch(() => {});
+    }
+    return () => { active = false; };
+  }, [scopePoolIds, scopePoolProject, scopePoolRevision, directoryEpoch]);
+
   const scopeSources = useMemo(() => {
     const cards = new Map(nodes.map(node => [node.id, node.data]));
     const inputs = new Map<string, ScopeSource>();
@@ -2204,16 +2303,40 @@ function Workspace() {
       const asset = source?.asset;
       if (asset && scopeSource(source.kind, asset.format, link.source.portId)) {
         inputs.set(link.target.nodeId, { projectId: projectId.current, nodeId: link.source.nodeId, asset, versionId: asset.versionId });
+      } else if (source?.kind === 'pool' && link.source.portId === 'out') {
+        const file = scopePoolFiles.get(link.source.nodeId)?.visual;
+        if (file?.projectId === projectId.current) inputs.set(link.target.nodeId, file);
       }
     }
     return inputs;
-  }, [links, nodes]);
+  }, [links, nodes, scopePoolFiles]);
+
+  const audioScopeSources = useMemo(() => {
+    const cards = new Map(nodes.map(node => [node.id, node.data]));
+    const inputs = new Map<string, AudioScopeSource>();
+    for (const link of links) {
+      if (link.target.portId !== 'audio' || !audioScopeKind(cards.get(link.target.nodeId)?.kind ?? '')) continue;
+      const source = cards.get(link.source.nodeId);
+      const asset = source?.asset;
+      if (asset && audioScopeSource(source.kind, asset.format, link.source.portId)) {
+        inputs.set(link.target.nodeId, { projectId: projectId.current, nodeId: link.source.nodeId,
+          name: asset.name, versionId: asset.versionId });
+      } else if (source?.kind === 'pool' && link.source.portId === 'out') {
+        const file = scopePoolFiles.get(link.source.nodeId)?.audio;
+        if (file?.projectId === projectId.current) inputs.set(link.target.nodeId, file);
+      }
+    }
+    return inputs;
+  }, [links, nodes, scopePoolFiles]);
 
   const webCollections = useMemo(() => {
     const byId = new Map(nodes.map(node => [node.id, node.data]));
     const incoming = new Map<string, string[]>();
     for (const link of links) {
-      if (link.target.portId !== 'links') continue;
+      const provider = byId.get(link.source.nodeId)?.kind;
+      const pooledLink = link.target.portId === 'assets' && (link.dataType === 'LinkCollection' ||
+        (provider === 'pool' && link.source.portId === 'out') || (provider === 'site' && link.source.portId === 'url'));
+      if (link.target.portId !== 'links' && !pooledLink) continue;
       const providers = incoming.get(link.target.nodeId) ?? [];
       providers.push(link.source.nodeId);
       incoming.set(link.target.nodeId, providers);
@@ -2223,15 +2346,21 @@ function Workspace() {
       if (node.data.kind !== 'sources') continue;
       const visited = new Set<string>();
       const urls = new Map<string, WebSource>();
-      const queue = [...(incoming.get(node.id) ?? [])];
+      const queue = [node.id];
       for (let index = 0; index < queue.length; index++) {
         const id = queue[index];
         if (visited.has(id)) continue;
         visited.add(id);
         const source = byId.get(id);
+        for (const item of source?.sources ?? []) {
+          if (!urls.has(item.url)) urls.set(item.url, { ...item, nodeId: id, saved: true });
+        }
         const url = source?.site?.url ?? source?.site?.reference?.url;
-        if (source && url && !urls.has(url)) urls.set(url, { nodeId: id, title: source.site?.reference?.title ?? new URL(url).hostname, url });
-        if (source?.kind === 'sources') queue.push(...(incoming.get(id) ?? []));
+        if (source && url && !urls.has(url)) {
+          const title = source.site?.reference?.title ?? (source.title === kindLabel.site ? new URL(url).hostname : source.title);
+          urls.set(url, { nodeId: id, title, url });
+        }
+        if (source?.kind === 'sources' || source?.kind === 'pool') queue.push(...(incoming.get(id) ?? []));
       }
       result.set(node.id, [...urls.values()]);
     }
@@ -2257,6 +2386,8 @@ function Workspace() {
     return (
       Object.hasOwn(scopeTypes, node.data.kind) ? <SpaceScope id={node.id} projectId={projectId.current} kind={node.data.kind as ScopeKind}
         source={scopeSources.get(node.id)} active={visible} expanded />
+        : audioScopeKind(node.data.kind) ? <SpaceAudioScope kind={node.data.kind}
+          source={audioScopeSources.get(node.id)} active={visible} expanded />
         : node.data.workflow && node.data.kind === 'layout' ? <LayoutPlain key={node.id} projectId={projectId.current}
           config={node.data.workflow.config} busy={workflowBusy || pendingWrites > 0} status={workflowStatus.get(node.id)}
           sources={nodes.flatMap(source => source.data.asset && imageFormat(source.data.asset.format) &&
@@ -2275,11 +2406,14 @@ function Workspace() {
         : node.data.calendar ? <CalendarPlain key={node.id} projectId={projectId.current} nodeId={node.id}
         entries={node.data.calendar} busy={pendingWrites > 0} done={calendarTasks.get(node.id)}
         onSave={entries => applySpaceChange({ kind: 'editCalendar', id: node.id, entries }, true)} />
-        : node.data.kind === 'sources' ? <SourcesPlain items={webCollections.get(node.id) ?? []} onOpen={id => {
-          const card = nodes.find(item => item.id === id);
-          const trigger = document.activeElement;
-          if (card && trigger instanceof HTMLElement) openCard(card, trigger);
-        }} />
+        : node.data.kind === 'sources' ? <SourcesPlain key={node.id} projectId={projectId.current} nodeId={node.id}
+          items={webCollections.get(node.id) ?? []} saved={node.data.sources ?? []} busy={pendingWrites > 0 || working} visible={visible}
+          onSave={links => applySpaceChange({ kind: 'editSources', id: node.id, links }, true)}
+          onOpen={id => {
+            const card = nodes.find(item => item.id === id);
+            const trigger = document.activeElement;
+            if (card && trigger instanceof HTMLElement) openCard(card, trigger);
+          }} />
         : node.data.site ? <React.Suspense fallback={<p role="status">Loading Site…</p>}><SitePlain key={node.id} projectId={projectId.current} nodeId={node.id}
             savedUrl={node.data.site.url ?? node.data.site.reference?.url ?? ''} busy={pendingWrites > 0}
             visible={visible} onEscape={leavePlainOnEscape} onWheelBack={leaveCardFromWheel}
@@ -2294,24 +2428,25 @@ function Workspace() {
             editorId={node.data.editor ? node.id : undefined}
             onRunBatch={node.data.editor ? () => void runPipelineBatch(node.id) : undefined}
             document={node.data.scheme ?? node.data.editor?.canvas ?? legacyEditorCanvas}
+            onImportFiles={position => importFiles(position, undefined, undefined, undefined, undefined, node.id)}
+            onSaveCanvas={async () => {
+              const result = await window.forge?.project.schemeExport({ projectId: projectId.current, nodeId: node.id, baseRevision: revision.current });
+              if (result && !result.ok) return result.error.message;
+            }}
             imageEditor={node.data.editor ? editorSources.get(node.id) ?? {} : undefined}
             busy={pendingWrites > 0 || working} inspectorBusy={working} matchHotkey={hotkeys.match} onMenuOpen={menuVisibility}
             snap={snap} toggleSnap={settings.canToggle ? () => { void settings.toggleSnap(); } : undefined}
             onSave={async document => {
               let saved: SchemeDocument | undefined;
               await commit({ kind: node.data.editor ? 'editEditorCanvas' : 'editScheme', id: node.id, document }, async () => {
-                const reply = await window.forge?.project.view();
+                const reply = await window.forge?.project.view({ renderEditorOutputs: false });
                 const stored = reply?.ok && reply.value.space.nodes.find(item => item.id === node.id);
                 const data = stored && projectCard(stored).data;
                 saved = data ? data.scheme ?? data.editor?.canvas : undefined;
                 if (!data || !saved) throw new Error('Could not refresh canvas');
-                const outputs = reply?.ok ? reply.value.editorOutputs : undefined;
-                setNodes(current => current.map(card => {
-                  const editorOutput = outputs?.[card.id];
-                  if (card.id === node.id) return { ...card, data: { ...card.data, scheme: data.scheme, editor: data.editor, editorOutput } };
-                  return card.data.editor && card.data.editorOutput?.versionId !== editorOutput?.versionId
-                    ? { ...card, data: { ...card.data, editorOutput } } : card;
-                }));
+                if (node.data.editor) pendingPipelineOutput.current = projectId.current;
+                setNodes(current => current.map(card => card.id === node.id
+                  ? { ...card, data: { ...card.data, scheme: data.scheme, editor: data.editor } } : card));
               });
               return saved;
             }} /></React.Suspense>
@@ -2352,14 +2487,8 @@ function Workspace() {
                 done?.();
               });
             }} /></React.Suspense>
-        : node.data.asset
-        ? <AssetDetails key={`${projectId.current}:${node.id}:${node.data.asset.versionId}`}
-            projectId={projectId.current} nodeId={node.id} asset={node.data.asset}
-            description={node.data.description} busy={pendingWrites > 0} visible={visible}
-            onReplace={(id, version) => updateFile(id, version, 'replace')}
-            onSaveText={(id, version, text) => updateFile(id, version, { text })}
-            onImportEdit={(id, version) => updateFile(id, version, 'importEdit')}
-            onDirtyChange={setPaneDirty} />
+        : node.data.kind === 'pool'
+          ? <PoolPlain projectId={projectId.current} nodeId={node.id} revision={revision.current} />
         : node.data.kind === 'directory'
           ? <DirectoryPlain key={node.id} projectId={projectId.current} nodeId={node.id} revision={revision.current}
             scope={node.data.directoryScope ?? rootDirectoryScope} busy={pendingWrites > 0} visible={visible}
@@ -2401,6 +2530,43 @@ function Workspace() {
   const hasDesktop = Boolean(window.forge);
   const canvasShown = destination === 'Space' && !openedNode;
   const projectLocked = working || Boolean(importProgress);
+  const sourceVersions = useMemo(() => {
+    const cards = new Map(nodes.map(node => [node.id, node.data]));
+    const poolInputs = new Map<string, DataLink[]>();
+    for (const link of links) {
+      const id = link.target.nodeId;
+      if (cards.get(id)?.kind !== 'pool' || link.target.portId !== 'assets') continue;
+      const group = poolInputs.get(id) ?? [];
+      group.push(link);
+      poolInputs.set(id, group);
+    }
+    const sourceVersion = (source?: CardData) => source?.asset?.versionId ??
+      source?.images?.map(item => item.versionId).join(',') ?? source?.editorOutput?.versionId ??
+      source?.workflow?.outputVersion ??
+      (source?.directoryScope ? JSON.stringify([source.directoryScope, directoryEpoch]) : '');
+    const poolVersions = new Map<string, string>();
+    function poolVersion(id: string) {
+      const cached = poolVersions.get(id);
+      if (cached !== undefined) return cached;
+      const pending = [id];
+      const visited = new Set<string>();
+      const versions: string[] = [];
+      for (const pool of pending) {
+        if (visited.has(pool)) continue;
+        visited.add(pool);
+        for (const input of poolInputs.get(pool) ?? []) {
+          const sourceId = input.source.nodeId;
+          const source = cards.get(sourceId);
+          versions.push(input.id + ':' + sourceId + ':' + sourceVersion(source));
+          if (source?.kind === 'pool') pending.push(sourceId);
+        }
+      }
+      const key = versions.join('|');
+      poolVersions.set(id, key);
+      return key;
+    }
+    return new Map(nodes.map(node => [node.id, node.data.kind === 'pool' ? poolVersion(node.id) : sourceVersion(node.data)]));
+  }, [nodes, links, directoryEpoch]);
   const comparisonInputs = useMemo(() => {
     const cards = new Map(nodes.map(node => [node.id, node.data]));
     const inputs = new Map<string, { linkId: string; source: string }[]>();
@@ -2410,11 +2576,11 @@ function Workspace() {
       if (cards.get(target)?.kind !== 'comparison' || !source || link.target.portId !== 'sources' ||
         !comparisonSource(source.kind, source.asset?.format, link.source.portId)) continue;
       const group = inputs.get(target) ?? [];
-      group.push({ linkId: link.id, source: source.asset?.versionId ?? source.images?.map(item => item.versionId).join(',') ?? '' });
+      group.push({ linkId: link.id, source: sourceVersions.get(link.source.nodeId) ?? '' });
       inputs.set(target, group);
     }
     return inputs;
-  }, [nodes, links]);
+  }, [nodes, links, sourceVersions]);
   const paletteInputs = useMemo(() => {
     const cards = new Map(nodes.map(node => [node.id, node.data]));
     return links.flatMap(link => {
@@ -2422,13 +2588,13 @@ function Workspace() {
       const source = cards.get(link.source.nodeId);
       if (target?.kind !== 'palette' || !source || link.target.portId !== 'images') return [];
       const asset = source.asset;
-      const versions = source.images?.map(item => item.versionId).join(',') ?? asset?.versionId ?? source.editorOutput?.versionId ?? '';
+      const versions = sourceVersions.get(link.source.nodeId) ?? '';
       const video = asset && videoFormat(asset.format)
         ? { projectId: projectId.current, nodeId: link.source.nodeId, versionId: asset.versionId, asset }
         : undefined;
       return [{ id: link.target.nodeId, colors: target.paletteColors, source: link.id + ':' + versions, video }];
     });
-  }, [nodes, links]);
+  }, [nodes, links, sourceVersions]);
   useEffect(() => updateScopeVideoSources([
     ...scopeSources.values(), ...paletteInputs.flatMap(input => input.video ? [input.video] : []),
   ]), [scopeSources, paletteInputs]);
@@ -2440,16 +2606,16 @@ function Workspace() {
       const source = cards.get(link.source.nodeId);
       if (cards.get(link.target.nodeId)?.kind !== 'metadata' || !source || link.target.portId !== 'files') return [];
       return [{ id: link.target.nodeId, directory: source.kind === 'directory',
-        source: JSON.stringify([link.id, source.asset?.versionId, source.images?.map(item => item.versionId), source.directoryScope]) }];
+        source: JSON.stringify([link.id, sourceVersions.get(link.source.nodeId)]) }];
     });
-  }, [nodes, links]);
+  }, [nodes, links, sourceVersions]);
   const datasetNeedsMetadata = openedNode?.data.kind === 'dataset' &&
     links.some(link => link.target.nodeId === openedNode.id && link.dataType === 'MetadataCollection');
   const metadataResults = useLiveMetadata(realProject ? projectId.current : '', metadataInputs, revision,
     (!canvasShown && openedNode?.data.kind !== 'metadata' && !datasetNeedsMetadata) || destination !== 'Space' ||
       projectLocked || pendingWrites > 0 || Boolean(closeIntent || projectDialog));
   const datasetWorkbooks = useLiveDatasetWorkbooks(destination === 'Space' && realProject ? projectId.current : '',
-    links, palettes, metadataResults, revision.current, projectLocked || pendingWrites > 0);
+    links, palettes, metadataResults, sourceVersions, revision.current, projectLocked || pendingWrites > 0);
   const canReadNoteValues = realProject && canvasShown && !projectLocked && pendingWrites === 0;
   const liveLinks = useMemo(() => liveNoteLinks(links), [links]);
   const noteInputScope = useMemo(() => ({ projectId: projectId.current, revision: revision.current, enabled: canReadNoteValues, liveLinks }),
@@ -2463,7 +2629,7 @@ function Workspace() {
     grid: snap ? spaceGrid : undefined,
     resize: (id: string, size: ProjectNodeSize) => commit({ kind: 'resizeNode', id, size }, () =>
       setNodes(current => current.map(node => node.id === id ? { ...node, data: { ...node.data, size } } : node))),
-  }), [canvasShown, commit, pendingWrites, projectId.current, projectLocked, savingToClose, setNodes, snap]);
+  }), [canvasShown, commit, pendingWrites, projectId.current, projectLocked, savingToClose, setNodes, snap, spaceGrid]);
   const plainCanUseHistory = openedNode?.data.kind === 'gallery' || nodeCanvasOpened ||
     (openedNode?.data.kind === 'dataset' && dirtyPlains.size === 0);
   const canEditHistory = canEditGraph || (realProject && destination === 'Space' && plainCanUseHistory &&
@@ -2550,6 +2716,7 @@ function Workspace() {
   ];
   const objectCommands = (screen?: ProjectPosition) => (Object.keys(plainTypes) as Exclude<AddKind, 'note'>[]).map(kind => ({
       label: 'Add ' + (kind === 'checklist' ? 'checklist' : kindLabel[kind]),
+      help: nodeSummaries.get(kind),
       icon: React.createElement(kindIcon[kind], { size: 15 }),
       disabled: projectLocked || pendingWrites > 0,
       run: () => addObject(kind, screen),
@@ -2575,6 +2742,7 @@ function Workspace() {
     const types = port?.types ?? [];
     const junctions: Command[] = types.map(type => ({
       label: 'Add Junction' + (types.length > 1 ? ' · ' + type.replace(/([a-z])([A-Z])/g, '$1 $2') : ''),
+      help: nodeSummaries.get('junction'),
       icon: <Network size={15} />, disabled: !canEditGraph, run: () => addJunction(menu, type),
     }));
     const kinds: AddKind[] = ['note', ...Object.keys(plainTypes) as Exclude<AddKind, 'note'>[]];
@@ -2584,31 +2752,35 @@ function Workspace() {
       const matches = menu.direction === 'source' ? ports.inputs.filter(port => compatiblePorts(existing, menu.port.portId, candidate, port.id, menu.port.nodeId))
         : ports.outputs.filter(port => compatiblePorts(candidate, port.id, existing, menu.port.portId, undefined, existing.id));
       return matches.map(port => ({ label: kindLabel[candidate.kind] + ' · ' + (port.label ?? port.id),
+        help: port.description ?? nodeSummaries.get(candidate.kind),
         icon: React.createElement(kindIcon[candidate.kind], { size: 15 }), disabled: !canEditGraph,
         run: () => addObject(kind, menu.screen, undefined, { port: menu.port, direction: menu.direction, otherPort: port.id }),
       }));
     }));
   }
-  const colorTarget = spaceMenu?.mode === 'color' || spaceMenu?.mode === 'selection'
-    ? nodes.find(node => node.id === (spaceMenu.targetId ?? (selection.length === 1 ? selected?.id : undefined)))
-    : undefined;
-  function setSpaceColor(target: CardNode, color: SpaceColor | null) {
-    if (target.data.color !== (color ?? undefined)) void applySpaceChange({ kind: 'setSpaceColor', id: target.id, color }, true);
+  const colorIds = spaceMenu?.mode === 'color' || spaceMenu?.mode === 'selection' ? new Set(spaceMenu.selectionIds) : undefined;
+  const colorTargets = colorIds ? nodes.filter(node => colorIds.has(node.id) && !node.data.provisional) : [];
+  function setSpaceColor(color: SpaceColor | null) {
+    if (colorTargets.some(node => node.data.color !== (color ?? undefined))) {
+      const ids = colorTargets.map(node => node.id);
+      void applySpaceChange({ kind: 'setSpaceColors', ids, color }, colorIds);
+    }
   }
-  const popupCommands = spaceMenu?.mode === 'color' ? (colorTarget && !colorTarget.data.provisional ? spaceColors.map(color => ({
+  const popupCommands = spaceMenu?.mode === 'color' ? (colorTargets.length ? spaceColors.map(color => ({
     label: color[0].toUpperCase() + color.slice(1),
     icon: <span className="space-color-swatch" data-space-color={color} />,
-    checked: colorTarget.data.color === color,
+    checked: colorTargets.every(node => node.data.color === color),
     disabled: !canEditGraph,
-    run: () => setSpaceColor(colorTarget, color),
+    run: () => setSpaceColor(color),
   })) : []) : spaceMenu?.mode === 'link' ? [
     { label: 'Remove link', icon: <Trash2 size={15} />, shortcut: 'Ctrl+Click', disabled: !canEditGraph,
       run: () => removeLink(spaceMenu.linkId) },
   ] : spaceMenu?.mode === 'selection' ? [
-    ...(colorTarget && !colorTarget.data.provisional ? [
+    ...(colorTargets.length ? [
       { label: 'Color', icon: <Palette size={15} />, disabled: !canEditGraph,
-        run: () => setSpaceMenu({ mode: 'color', screen: spaceMenu.screen, targetId: colorTarget.id }) },
-      ...(colorTarget.data.color ? [{ label: 'Reset color', disabled: !canEditGraph, run: () => setSpaceColor(colorTarget, null) }] : []),
+        run: () => setSpaceMenu({ mode: 'color', screen: spaceMenu.screen, selectionIds: colorTargets.map(node => node.id) }) },
+      ...(colorTargets.some(node => node.data.color) ? [{ label: 'Reset color', icon: <RotateCcw size={15} />, disabled: !canEditGraph,
+        run: () => setSpaceColor(null) }] : []),
     ] : []),
     ...(selection.length === 1 && selected?.data.kind === 'documents' ? [{ label: 'Create revision', icon: <Play size={15} />,
       disabled: !canEditGraph || workflowBusy, run: () => void runWorkflow(selected.id) }] : []),
@@ -2711,7 +2883,7 @@ function Workspace() {
     } else lastFitSpace.current = now;
   }
 
-  return <div className="app" onBlurCapture={resetFitShortcut} onPointerDownCapture={resetFitShortcut}
+  return <DesktopPreferencesContext.Provider value={desktopPreferences}><div className="app" onBlurCapture={resetFitShortcut} onPointerDownCapture={resetFitShortcut}
     onKeyUpCapture={finishSpaceShortcut} onKeyDownCapture={event => {
     beginSpaceShortcut(event);
     if (!event.defaultPrevented && event.key === 'Enter' && !projectDialog && !closeIntent && !opened &&
@@ -2821,7 +2993,8 @@ function Workspace() {
         setWebSearchLocation(undefined);
       }} />}
     {closeIntent && projectDialog !== 'save-draft' && <ProjectDialog title="Unsaved changes" onClose={() => { if (!savingToClose) { setCloseIntent(undefined); setProjectMessage(''); } }}>
-      <p>Save your changes before closing, or discard them.</p>
+      <p>{otherDraftToClose(closeIntent) ? 'Review each unsaved project before closing, or discard all unsaved projects.'
+        : 'Save your changes before closing, or discard them.'}</p>
       {projectMessage && <p role="alert">{projectMessage}</p>}
       <div className="dialog-actions">
         <button autoFocus disabled={savingToClose} onClick={() => { setCloseIntent(undefined); setProjectMessage(''); }}>Cancel</button>
@@ -2886,7 +3059,7 @@ function Workspace() {
     {destination === 'Space' && <>
       <ComparisonSources.Provider value={comparisonInputs}>
       <main className="workspace">
-        <div ref={canvasElement} className="canvas" tabIndex={0} hidden={!!openedNode} aria-label="Space canvas"
+        <div ref={canvasElement} className="canvas space-canvas" tabIndex={0} hidden={!!openedNode} aria-label="Space canvas"
           data-space-pan={spacePanning || undefined}
           data-extend-selection={extendSelection || undefined}
           data-group-selected={selection.some(node => node.data.kind === 'group') || undefined}
@@ -2916,6 +3089,7 @@ function Workspace() {
           <MetadataPreviewContext.Provider value={metadataResults}>
           <EditorImagesContext.Provider value={editorSources}>
           <ScopeSourceContext.Provider value={scopeSources}>
+          <AudioScopeSourceContext.Provider value={audioScopeSources}>
           <WebSourcesContext.Provider value={webCollections}>
           <CalendarTasksContext.Provider value={calendarTasks}>
           <WorkflowActionsContext.Provider value={{ status: workflowStatus, signalSchedules, busy: workflowBusy,
@@ -3007,14 +3181,15 @@ function Workspace() {
           </WorkflowActionsContext.Provider>
           </CalendarTasksContext.Provider>
           </WebSourcesContext.Provider>
+          </AudioScopeSourceContext.Provider>
           </ScopeSourceContext.Provider>
           </EditorImagesContext.Provider>
           </MetadataPreviewContext.Provider>
           </PalettePreviewContext.Provider>
           </GroupEditingContext.Provider>
           </CardResizeContext.Provider>
-          {realProject && canvasShown && <SpaceProjectResources key={projectId.current} projectId={projectId.current} />}
-          <SpaceMinimap nodes={nodes} edges={edges} navigate={point => changeView(setCenter(point.x, point.y, { zoom: getViewport().zoom }))} />
+          {desktopPreferences.resourceIndicators && realProject && canvasShown && <SpaceProjectResources key={projectId.current} projectId={projectId.current} />}
+          {desktopPreferences.minimap && <SpaceMinimap nodes={nodes} edges={edges} navigate={point => changeView(setCenter(point.x, point.y, { zoom: getViewport().zoom }))} />}
           {drawingGroup && <>
             <SpaceGroupDraw screenToPosition={point => screenToFlowPosition(point, { snapToGrid: snap })}
               onCreate={frame => createGroup(frame, groupMembersIn(frame, nodes))} onCancel={() => setDrawingGroup(false)} />
@@ -3036,7 +3211,9 @@ function Workspace() {
           {linkPanel && <LinkPanel nodes={linkNodes} links={wireLinks} busy={pendingWrites > 0}
             onConnect={connectPorts} onRemove={removeLink} onClose={() => setLinkPanel(false)} />}
         </div>
-        {openedNode && <PlainPane key={openedNode.id} id={openedNode.id} title={openedNode.data.title}
+        {openedNode?.data.asset ? <FileViewer key={openedNode.id} projectId={projectId.current} nodeId={openedNode.id}
+          asset={openedNode.data.asset} onClose={() => leaveCard(true)} /> :
+          openedNode && <PlainPane key={openedNode.id} id={openedNode.id} title={openedNode.data.title}
           site={Boolean(openedNode.data.site)} assetVersion={openedNode.data.asset?.versionId}
           mediaDrop={realProject && openedNode.data.kind === 'gallery' && !projectLocked && pendingWrites === 0 && !projectDialog && !closeIntent}
           onBack={() => leaveCard(true)} onWheelBack={leaveCardFromWheel} wheelEnabled={openMenuCount === 0 && !projectDialog && !closeIntent}
@@ -3055,8 +3232,19 @@ function Workspace() {
       </footer>}
     </>}
 
-    {destination !== 'Space' && destination !== 'Welcome' && <main className="secondary">
-      <div className="eyebrow">Forge</div><h1>{destination}</h1>
+    {destination === 'Settings' && <SettingsWorkspace section={settingsSection} onSection={setSettingsSection} settings={settings}
+      gpu={gpu} hotkeys={hotkeys} busy={pendingWrites > 0 || working} version={appVersion} channel={appChannel}
+      project={realProject ? { projectId: projectId.current, baseRevision: revision.current } : undefined}
+      onOpenLogs={() => setDestination('Logs')} notify={notify} />}
+    {destination === 'Documentation' && <DocumentationWorkspace page={documentationPage} onPage={setDocumentationPage} onAction={action => {
+      if (action === 'logs') navigate('Logs');
+      else {
+        setSettingsSection(action);
+        navigate('Settings');
+      }
+    }} />}
+    {destination !== 'Space' && destination !== 'Welcome' && destination !== 'Settings' && destination !== 'Documentation' && <main className={'secondary' + (destination === 'Logs' ? ' logs-page' : '')}>
+      {destination !== 'Logs' && <div className="eyebrow">Forge</div>}<h1>{destination}</h1>
       {destination === 'Projects' && <section className="panel projects">
         <form onSubmit={event => { event.preventDefault(); void chooseProject('create'); }}>
           <label>Project name<input value={requestedTitle} maxLength={240} onChange={event => setRequestedTitle(event.currentTarget.value)} /></label>
@@ -3090,60 +3278,15 @@ function Workspace() {
           <button disabled={working || pendingWrites > 0 || !renameTitle.trim() || renameTitle === projectTitle}>Rename project</button>
         </form>}
       </section>}
-      {destination === 'Settings' && <>
-        <section className="panel" aria-labelledby="performance-settings">
-          <h2 id="performance-settings">Performance</h2>
-          <label className="hardware-acceleration-setting">
-            <input type="checkbox" checked={gpu.value?.enabled ?? true} disabled={!gpu.value || gpu.busy}
-              onChange={event => { void gpu.update(event.currentTarget.checked); }} />
-            Hardware acceleration
-          </label>
-          {gpu.value?.restartRequired && <p role="status">Restart Forge to apply the change to rendering and video playback.</p>}
-          {gpu.error && <p role="alert">{gpu.error}</p>}
-        </section>
-        <HotkeySettings hotkeys={hotkeys} />
-        <BackupSettings disabled={pendingWrites > 0 || working || settings.busy}
-          project={realProject ? { projectId: projectId.current, baseRevision: revision.current } : undefined}
-          onSettingsRestored={settings.adopt} notify={notify} />
-        {settings.message && <button disabled={settings.busy} onClick={() => { void settings.refresh(); }}>Reload settings</button>}
-        <UpdateSettings version={appVersion} busy={pendingWrites > 0 || working || settings.busy} hasProject={realProject} />
-        <UninstallSettings busy={pendingWrites > 0 || working || settings.busy} notify={notify} />
-      </>}
       {destination === 'Logs' && <>
         <DiagnosticsLogs health={diagnosticHealth} busy={pendingWrites > 0 || working} notify={notify} />
-        {realProject && <ProjectHistory key={projectId.current} revision={revision.current} busy={pendingWrites > 0} onRestore={restoreRevision} />}
+        {realProject && <details className="logs-project-history"><summary>Project history</summary>
+          <ProjectHistory key={projectId.current} revision={revision.current} busy={pendingWrites > 0} onRestore={restoreRevision} />
+        </details>}
       </>}
-      {destination === 'Documentation' && <section className="panel">
-        <h2>Space navigation</h2>
-        <p>Double-click a card or zoom in with the pointer over it. Notes are edited directly on Space. Drag the minimap to move around Space. Press Space twice quickly on the canvas to fit all objects in view. Right-click the canvas for creation and import commands. Configure keyboard shortcuts in Settings.</p>
-        <p>Open an object to work in its Plain. Press Esc or choose Back next to its name to return to Space with Fit all.</p>
-        <p>Choose Import files or drop files from the filesystem onto an open Space. Forge keeps the original and reports the result of each file.</p>
-        <p>In Gallery, choose Import media to add images and videos. Scroll down to browse the whole mosaic. Choose a tile to view it and press Escape to return. Right-click a tile to remove it from Gallery. Palette uses the still images in Gallery. For a video palette, connect the video file directly and choose a frame in the player.</p>
-        <h3>Edit PDF and DOCX copies</h3>
-        <p>Choose Edit copy and select an installed Windows editor. Save in the original format, then use Import changes in Forge to create a new version.</p>
-        <p>If Windows cannot open an editor, download the file, edit it separately and use Replace file. If you already have a working copy, use Open copy folder to recover it.</p>
-        <h3>Site references</h3>
-        <p>Open a Site card and enter an HTTPS address. Its URL updates as you browse. Use the flame button to clear that card's browser session.</p>
-        <h3>Research sources and citations</h3>
-        <p>Link a text file, saved Site quote or image to a Research card in Space. Choose Capture source to save its current version. Select text in a saved version and choose Save selected text as citation. Use Search saved sources to find a version by title or text. The indexed count updates as versions are saved.</p>
-        <p>Capture latest version keeps existing citations available and marks conclusions based on an earlier context. If a link is removed, the saved material stays readable. Project ZIPs include saved sources, citations and conclusions.</p>
-        <p>For a linked PDF, Capture source reads its text layer locally. Use Enter PDF text when a scan or a file outside the extraction limits needs a manual excerpt. Forge keeps that text with the selected PDF version.</p>
-        <p>For a linked PCM WAV recording, Capture source saves playable audio. Add transcript records literal text and ordered start and end times. Select a saved time range to seek in the recording.</p>
-        <p>With a local whisper.cpp server on port 8080, use Transcribe automatically to review an eligible WAV up to 16 MiB. Choose the language and approve sending that recording. Review the result and choose Save automatic transcript to keep a new version.</p>
-        <h3>Intelligent context review</h3>
-        <p>Connect sources to Intelligent, select exact materials and choose Review context. The review shows the provider, model, source revisions and the text that will be sent. Approve Site quotes separately. Save result to project keeps the answer and its provenance in project backups.</p>
-        <h3>Compare files and images</h3>
-        <p>Connect two media files or a Gallery to Comparison. Choose two images or two videos in the file list and compare them side by side, with a horizontal or vertical split, or with an opacity overlay.</p>
-        <h3>Edit images</h3>
-        <p>Connect an image or Gallery to Editor using View → Data Links and select the input version. Add and order processing nodes, then choose Render preview to check the result. Save recipe and confirm Export image to create a new PNG or JPEG in Space. Repeat export uses the recorded recipe and input version.</p>
-        <p>In Git, choose the root folder of a local repository. Review staged and unstaged diffs, select changes to stage, then enter the author and message for a local commit. Switch branches from a clean working tree. Open remote hosting in Site.</p>
-        <h3>Stable updates</h3>
-        <p>Open Forge from its installed launcher. In Settings, check for updates and review the signed release notes. Choose Install and save a new backup ZIP. Forge verifies the download, restarts and shows the installed version and startup result in Updates.</p>
-        <p>After a completed update, choose Roll back to when the previous version is available. Select the original update ZIP to restore its application settings and restart.</p>
-      </section>}
     </main>}
     </div>
-  </div>;
+  </div></DesktopPreferencesContext.Provider>;
 }
 
-createRoot(document.getElementById('root')!).render(<ReactFlowProvider><Workspace /></ReactFlowProvider>);
+createRoot(document.getElementById('root')!).render(<ReactFlowProvider><Workspace /><ControlHelp /></ReactFlowProvider>);

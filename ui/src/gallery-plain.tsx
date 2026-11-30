@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { Trash2, X } from 'lucide-react';
+import { Trash2 } from 'lucide-react';
 import { SpaceCommandMenu } from './space-navigation';
 import type { Command } from './project-chrome';
 import type { AssetRef, GalleryItem } from './project-api';
 import { GalleryMosaic, galleryReads, type GalleryCatalog } from './gallery-mosaic';
-import { VideoPlayer, videoFormat } from './video-player';
-import { vectorFormat, visualPreview } from './vector-preview';
+import { FileViewer } from './file-viewer';
+import { videoFormat } from './video-player';
+
 
 export const galleryType = 'forge.gallery';
 const catalogBatchSize = 100;
@@ -69,82 +70,6 @@ export function GalleryCardPreview(props: GallerySource) {
   </div>;
 }
 
-type ViewerSource = GalleryScope & { asset: AssetRef; sourceRevision: string };
-
-function GalleryOriginal({ asset, projectId, nodeId, sourceRevision }: ViewerSource) {
-  const [src, setSrc] = useState<string>();
-  const [error, setError] = useState('');
-  useEffect(() => {
-    const api = window.forge?.project;
-    if (!api) return;
-    if (vectorFormat(asset.format)) {
-      const controller = new AbortController();
-      const { signal } = controller;
-      void api.galleryPreview({ projectId, nodeId, sourceRevision, versionId: asset.versionId, thumbnailEdge: 1536 })
-        .then(async reply => {
-          if (signal.aborted) return;
-          if (!reply.ok) { setError(reply.error.message); return; }
-          const image = await visualPreview(reply.value, signal, 1536);
-          if (signal.aborted) return;
-          if (image) setSrc(image);
-          else setError(asset.format === 'eps' ? 'EPS preview needs Ghostscript or embedded TIFF artwork.' : 'The artwork preview is unavailable.');
-        }).catch(() => { if (!signal.aborted) setError('The artwork could not be displayed.'); });
-      return () => controller.abort();
-    }
-    let active = true;
-    let lease: string | undefined;
-    void api.galleryOpenImage({ projectId, nodeId, sourceRevision, versionId: asset.versionId, format: asset.format })
-      .then(reply => {
-        if (!reply.ok) { if (active) setError(reply.error.message); return; }
-        lease = reply.value.src;
-        if (active) setSrc(lease);
-        else void api.releaseImage(lease).catch(() => {});
-      }).catch(() => { if (active) setError('The image could not be opened.'); });
-    return () => {
-      active = false;
-      if (lease) void api.releaseImage(lease).catch(() => {});
-    };
-  }, [asset.format, asset.versionId, projectId, nodeId, sourceRevision]);
-  if (error) return <p role="alert">{error}</p>;
-  if (!src) return <p role="status">Opening image…</p>;
-  return <img className="gallery-original" src={src} alt={asset.name} onError={() => setError('The image could not be displayed.')} />;
-}
-
-function GalleryViewer({ asset, projectId, nodeId, sourceRevision, poster, onClose }: ViewerSource & {
-  poster?: string | null; onClose: () => void;
-}) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const format = asset.format;
-  const isVideo = videoFormat(format);
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
-  useEffect(() => {
-    const setFullscreen = window.forge?.setGalleryImageFullscreen;
-    if (isVideo || !setFullscreen) return;
-    void setFullscreen(true).catch(() => {});
-    return () => { void setFullscreen(false).catch(() => {}); };
-  }, [isVideo]);
-  return <dialog ref={dialog} className="gallery-viewer" aria-label={asset.name}
-    onCancel={event => { event.preventDefault(); onClose(); }}
-    onKeyDown={event => {
-      event.stopPropagation();
-      if (event.key === 'Escape' && !event.repeat) { event.preventDefault(); onClose(); }
-    }}>
-    {isVideo
-      ? <VideoPlayer projectId={projectId} nodeId={nodeId} sourceRevision={sourceRevision} versionId={asset.versionId}
-          format={format} name={asset.name} poster={poster} onClose={onClose} />
-      : <>
-        <GalleryOriginal asset={asset} projectId={projectId} nodeId={nodeId} sourceRevision={sourceRevision} />
-        <button type="button" className="gallery-close-image" autoFocus aria-label="Close image" onClick={onClose}>
-          <X size={18} aria-hidden />
-        </button>
-      </>}
-  </dialog>;
-}
-
 type Props = GalleryScope & {
   items: GalleryItem[]; busy: boolean; visible: boolean;
   onImport: () => void; onChange: (items: GalleryItem[]) => void;
@@ -193,7 +118,7 @@ export function GalleryPlain({ projectId, nodeId, items, busy, visible, onImport
     {menu && menuCommands.length > 0 && createPortal(<SpaceCommandMenu title="Gallery actions" screen={menu.screen} commands={menuCommands}
       onClose={focus => { if (focus) menu.trigger.focus({ preventScroll: true }); setMenu(undefined); }}
       onSelect={command => { section.current?.focus({ preventScroll: true }); setMenu(undefined); command.run?.(); }} />, document.body)}
-    {viewer && <GalleryViewer asset={viewer.asset} sourceRevision={viewer.sourceRevision} projectId={projectId} nodeId={nodeId}
+    {viewer && <FileViewer asset={viewer.asset} sourceRevision={viewer.sourceRevision} projectId={projectId} nodeId={nodeId}
       poster={viewer.poster} onClose={() => {
         setViewer(undefined);
         requestAnimationFrame(() => (viewer.trigger.isConnected ? viewer.trigger : section.current)?.focus({ preventScroll: true }));

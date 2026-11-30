@@ -18,11 +18,15 @@ use crate::{
 
 mod archive;
 
-const AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+const RETENTION_DAYS: u32 = 30;
+#[cfg(test)]
+const AGE_MS: i64 = RETENTION_DAYS as i64 * DAY_MS;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const AUDIT_EVENTS: i64 = 10_000;
 const AUDIT_BYTES: usize = 64 * 1024 * 1024;
 const DIRECTORY_BYTES: u64 = 64 * 1024 * 1024;
+const DB_BYTES: u64 = 16 * 1024 * 1024;
+const COMPACT_MIN_BYTES: u64 = 512 * 1024;
 const EVENT_BYTES: usize = 8 * 1024;
 const AUDIT_EVENT_BYTES: usize = AUDIT_BYTES / AUDIT_EVENTS as usize;
 const FILE_BYTES: u64 = 5 * 1024 * 1024;
@@ -66,13 +70,117 @@ pub enum Action {
     SettingsBackupInspect,
     SettingsBackupRestore,
     LogsExport,
+    RemoveProject,
+    PipelineBatch,
+    WorkflowRun,
+    WorkflowStep,
+    PipelinePreview,
+    MediaPlayback,
+    AudioAnalysis,
+    ModelPreview,
+    RendererExit,
+    GpuExit,
     UpdateCheck,
     UpdateStage,
 }
 
 impl Action {
     fn operational(self) -> bool {
-        matches!(self, Self::Start | Self::Exit)
+        matches!(
+            self,
+            Self::Start | Self::Exit | Self::RendererExit | Self::GpuExit
+        )
+    }
+
+    fn component(self) -> &'static str {
+        match self {
+            Self::Start | Self::Exit | Self::AccessDenied | Self::RendererExit | Self::GpuExit => {
+                "Desktop"
+            }
+            Self::Apply | Self::SchemeRead | Self::SchemeExport => "Canvas",
+            Self::PipelinePreview | Self::PipelineBatch => "Pipeline",
+            Self::WorkflowRun | Self::WorkflowStep => "Workflow",
+            Self::RunPalette | Self::RunMetadata | Self::RunComparison | Self::AudioAnalysis => {
+                "Analysis"
+            }
+            Self::MediaPlayback | Self::ModelPreview => "Viewer",
+            Self::EditTextAsset
+            | Self::ReplaceAsset
+            | Self::OpenEditCopy
+            | Self::ImportEditCopy
+            | Self::DiscardEditCopy
+            | Self::OpenAsset
+            | Self::DownloadAsset
+            | Self::ImportAssets => "Files",
+            Self::DatasetRead | Self::DatasetExport => "Dataset",
+            Self::UpdateCheck | Self::UpdateStage => "Updates",
+            Self::SettingsSave
+            | Self::SettingsBackupExport
+            | Self::SettingsBackupInspect
+            | Self::SettingsBackupRestore => "Settings",
+            Self::LogsExport => "Diagnostics",
+            _ => "Project",
+        }
+    }
+
+    fn operation(self, operation: &str) -> Option<(&'static str, &'static str)> {
+        let known: &[(&str, &str)] = match self {
+            Self::Apply => &[
+                ("add", "Add object"),
+                ("addConnected", "Add linked object"),
+                ("deleteNode", "Delete object"),
+                ("deleteSelection", "Delete selection"),
+                ("archiveNode", "Archive object"),
+                ("archiveSelection", "Archive selection"),
+                ("move", "Move object"),
+                ("moveSelection", "Move selection"),
+                ("resizeNode", "Resize object"),
+                ("resizeGroup", "Resize group"),
+                ("renameGroup", "Rename group"),
+                ("groupSelection", "Group selection"),
+                ("ungroup", "Ungroup"),
+                ("connect", "Connect ports"),
+                ("disconnect", "Disconnect ports"),
+                ("editNote", "Edit note"),
+                ("paste", "Paste selection"),
+                ("editEditorCanvas", "Edit Pipeline graph"),
+                ("editScheme", "Edit Scheme graph"),
+                ("editDataset", "Edit Dataset"),
+                ("editChecklist", "Edit Checklist"),
+                ("editCalendar", "Edit Calendar"),
+                ("editGallery", "Edit Gallery"),
+                ("editSources", "Edit Sources"),
+                ("editSite", "Edit Site"),
+                ("editWorkflow", "Edit workflow settings"),
+                ("setSpaceColors", "Set object colors"),
+                ("setSpaceColor", "Set object color"),
+                ("renameProject", "Rename project"),
+                ("restoreRevision", "Restore revision"),
+                ("undo", "Undo change"),
+                ("redo", "Redo change"),
+                ("setDirectoryFolder", "Select Directory folder"),
+                ("setDirectoryExclusion", "Change Directory exclusions"),
+            ],
+            Self::WorkflowStep => &[
+                ("forge.documents", "Create Documentary revision"),
+                ("forge.converter", "Convert files"),
+                ("forge.compressor", "Compress files"),
+                ("forge.saver", "Save workflow files"),
+                ("forge.simple-editor", "Process files in Editor"),
+                ("forge.layout", "Render layout"),
+            ],
+            Self::RendererExit | Self::GpuExit => &[
+                ("crashed", "Process crashed"),
+                ("oom", "Process ran out of memory"),
+                ("killed", "Process was killed"),
+                ("launch-failed", "Process failed to start"),
+                ("abnormal-exit", "Process exited abnormally"),
+                ("integrity-failure", "Process integrity check failed"),
+                ("memory-eviction", "Process evicted from memory"),
+            ],
+            _ => &[],
+        };
+        known.iter().copied().find(|(key, _)| *key == operation)
     }
 
     fn summary(self) -> &'static str {
@@ -110,6 +218,16 @@ impl Action {
             Self::SettingsBackupInspect => "Inspect settings backup",
             Self::SettingsBackupRestore => "Restore settings backup",
             Self::LogsExport => "Export diagnostics archive",
+            Self::RemoveProject => "Remove project",
+            Self::PipelineBatch => "Run Pipeline batch",
+            Self::WorkflowRun => "Run workflow",
+            Self::WorkflowStep => "Run workflow action",
+            Self::PipelinePreview => "Render Pipeline preview",
+            Self::MediaPlayback => "Open media playback",
+            Self::AudioAnalysis => "Analyze audio",
+            Self::ModelPreview => "Render 3D preview",
+            Self::RendererExit => "Renderer stopped unexpectedly",
+            Self::GpuExit => "GPU process stopped unexpectedly",
             Self::UpdateCheck => "Check Stable release metadata",
             Self::UpdateStage => "Prepare signed update",
         }
@@ -142,6 +260,38 @@ pub struct Observation {
     error_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     update_failure: Option<UpdateFailureContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    details: Option<EventDetails>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    occurred_at: Option<i64>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EventDetails {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    node_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    completed: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failed: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trigger: Option<Trigger>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Trigger {
+    Manual,
+    SignalButton,
+    ScheduledDate,
+    ScheduledInterval,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -290,6 +440,20 @@ fn stable_version(value: &str) -> bool {
 
 impl Observation {
     fn sanitize(&mut self) {
+        if let Some(details) = self.details.as_mut() {
+            details.operation = details
+                .operation
+                .as_deref()
+                .and_then(|operation| self.action.operation(operation))
+                .map(|(key, _)| key.to_owned());
+            details.duration_ms = details
+                .duration_ms
+                .filter(|value| *value <= 7 * DAY_MS as u64);
+            details.revision = details.revision.filter(|value| *value >= 0);
+            details.node_id = details.node_id.filter(|value| !value.is_nil());
+            details.completed = details.completed.filter(|value| *value <= 100_000);
+            details.failed = details.failed.filter(|value| *value <= 100_000);
+        }
         if !matches!(self.action, Action::UpdateCheck | Action::UpdateStage)
             || !matches!(self.outcome, Outcome::Error)
             || self.update_failure.as_ref().is_some_and(|failure| {
@@ -312,6 +476,8 @@ fn safe_error(value: Option<&str>) -> &'static str {
     const CODES: &[&str] = &[
         "ASSET_INTEGRITY",
         "ASSET_UNAVAILABLE",
+        "ARCHIVE_INVALID",
+        "AUDIO_SCOPE_UNAVAILABLE",
         "BACKUP_CHANGED",
         "BACKUP_CHECKSUM",
         "BACKUP_INVALID",
@@ -320,6 +486,7 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "BACKUP_SELECTION",
         "COLOR_PROFILE_UNSUPPORTED",
         "COMPARISON_UNSUPPORTED",
+        "CORE_BUSY",
         "CORE_UNAVAILABLE",
         "DIRECTORY_CHANGED",
         "DATASET_ENCODING",
@@ -329,9 +496,11 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "EDIT_COPY_IO_ERROR",
         "EDIT_COPY_STALE",
         "EDIT_COPY_UNAVAILABLE",
+        "EDITOR_RENDER",
         "EDITOR_UNAVAILABLE",
         "EXPORT_EXISTS",
         "FORBIDDEN",
+        "IMPORT_PARTIAL",
         "INVALID_INPUT",
         "LIMIT_EXCEEDED",
         "LINK_CARDINALITY",
@@ -341,6 +510,7 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "LINK_ENDPOINT",
         "LINK_INCOMPATIBLE",
         "LOGS_UNAVAILABLE",
+        "MODEL_UNAVAILABLE",
         "OPEN_IO_ERROR",
         "PROJECT_BUSY",
         "PROJECT_CATALOG",
@@ -351,6 +521,8 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "PROJECT_LOCKED",
         "PROJECT_NOT_RECENT",
         "PROJECT_UNAVAILABLE",
+        "RENDERER_EXIT",
+        "GPU_EXIT",
         "REVISION_CONFLICT",
         "SCHEMA_UNSUPPORTED",
         "SCHEME_INVALID",
@@ -362,7 +534,11 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "STORAGE_FULL",
         "UPDATE_CHANNEL_FAILED",
         "UPDATE_PREPARATION_FAILED",
+        "VIDEO_UNAVAILABLE",
         "VIEWER_UNAVAILABLE",
+        "WORKFLOW_FAILED",
+        "WORKFLOW_INPUT_MISSING",
+        "WORKFLOW_NO_MATCH",
     ];
     CODES
         .iter()
@@ -371,12 +547,53 @@ fn safe_error(value: Option<&str>) -> &'static str {
         .unwrap_or("UNCLASSIFIED")
 }
 
+fn error_message(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "ASSET_INTEGRITY" => "The stored file did not match its integrity check.",
+        "ASSET_UNAVAILABLE" => "The source file or asset version could not be read.",
+        "CORE_UNAVAILABLE" => "The desktop service could not reach Forge Core.",
+        "CORE_BUSY" | "PROJECT_BUSY" => "The service was busy with another operation.",
+        "DIRECTORY_CHANGED" | "SOURCE_CHANGED" => {
+            "The source changed while the operation was running."
+        }
+        "EDITOR_RENDER" => "The Pipeline graph could not render the requested image.",
+        "EXPORT_EXISTS" => "A file already exists at the destination.",
+        "FORBIDDEN" => "The request did not have permission to run.",
+        "IMPORT_PARTIAL" => "Some selected files could not be imported.",
+        "INVALID_INPUT" => "The operation received an invalid selection or setting.",
+        "LINK_CARDINALITY" => "The input has no free connection slots.",
+        "LINK_INCOMPATIBLE" => "The ports do not accept the same data type.",
+        "PROJECT_CHANGED" => "The active project changed before the operation completed.",
+        "PROJECT_LOCKED" => "The project is locked by another process.",
+        "PROJECT_CATALOG" => "The operation completed, but updating Recent Projects failed.",
+        "REVISION_CONFLICT" => "The project changed after the operation was prepared.",
+        "STORAGE_FULL" => "The operation reached a disk space limit.",
+        "VIDEO_UNAVAILABLE" => "The video could not be opened or decoded.",
+        "MODEL_UNAVAILABLE" => "The 3D viewer could not load or prepare the model.",
+        "WORKFLOW_FAILED" => {
+            "The workflow action failed. Check the node status and its input connections."
+        }
+        "WORKFLOW_INPUT_MISSING" => {
+            "The workflow node has no usable input. Connect the required files or assets."
+        }
+        "WORKFLOW_NO_MATCH" => "No input files match the conversion rules.",
+        "RENDERER_EXIT" | "GPU_EXIT" => "An application process stopped unexpectedly.",
+        "UPDATE_CHANNEL_FAILED" | "UPDATE_PREPARATION_FAILED" => {
+            "Forge could not check or prepare the requested update."
+        }
+        "UNCLASSIFIED" => "The operation did not return a recognized diagnostic code.",
+        _ => return None,
+    })
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StoredEvent {
     id: Uuid,
     occurred_at: i64,
     observation: Observation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    app_version: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -384,7 +601,10 @@ struct StoredEvent {
 struct Event<'a> {
     id: Uuid,
     occurred_at: i64,
-    severity: &'static str,
+    severity: Level,
+    component: &'static str,
+    app_version: Option<&'a str>,
+    details: Option<&'a EventDetails>,
     outcome: Outcome,
     action: Action,
     actor: &'static str,
@@ -412,26 +632,54 @@ struct EventError<'a> {
 impl StoredEvent {
     fn event(&self) -> Event<'_> {
         let row = &self.observation;
+        let operation = row
+            .details
+            .as_ref()
+            .and_then(|details| details.operation.as_deref());
         let severity = match row.outcome {
-            Outcome::Error | Outcome::Denied => "error",
-            Outcome::Warning => "warning",
-            Outcome::Success | Outcome::Canceled => "info",
+            Outcome::Error | Outcome::Denied => Level::Error,
+            Outcome::Warning => Level::Warning,
+            Outcome::Success
+                if matches!(
+                    operation,
+                    Some("move" | "moveSelection" | "resizeNode" | "resizeGroup")
+                ) =>
+            {
+                Level::Debug
+            }
+            Outcome::Success | Outcome::Canceled => Level::Info,
         };
+        let automatic = row.action.operational()
+            || row.details.as_ref().is_some_and(|details| {
+                matches!(
+                    details.trigger,
+                    Some(Trigger::ScheduledDate | Trigger::ScheduledInterval)
+                )
+            });
         Event {
             id: self.id,
             occurred_at: self.occurred_at,
             severity,
+            component: row.action.component(),
+            app_version: self
+                .app_version
+                .as_deref()
+                .filter(|value| stable_version(value)),
+            details: row.details.as_ref(),
             outcome: row.outcome,
             action: row.action,
-            actor: "local OS user",
-            actor_type: "os-user",
+            actor: if automatic { "Forge" } else { "local OS user" },
+            actor_type: if automatic { "system" } else { "os-user" },
             target: if row.project_id.is_some() {
                 "Project"
             } else {
                 "Forge"
             },
             target_id: row.project_id,
-            summary: row.action.summary(),
+            summary: operation
+                .and_then(|key| row.action.operation(key))
+                .map(|(_, label)| label)
+                .unwrap_or_else(|| row.action.summary()),
             correlation_id: row.correlation_id,
             transport: if row.action.operational() {
                 "desktop"
@@ -446,7 +694,7 @@ impl StoredEvent {
                     "OperationError"
                 },
                 code,
-                message: None,
+                message: error_message(code),
                 cause: None,
                 stack_trace: None,
             }),
@@ -464,9 +712,53 @@ pub struct Cursor {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
+    storage: StorageStats,
     rows: Vec<serde_json::Value>,
     older: Option<Cursor>,
     space_low: bool,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    Debug,
+    Info,
+    Warning,
+    Error,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Filter {
+    level: Option<Level>,
+    query: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageStats {
+    event_count: u64,
+    bytes: u64,
+    retention_days: u32,
+    max_events: i64,
+    max_bytes: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Maintenance {
+    Prune,
+    Clear,
+    Retention { days: u32 },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cleanup {
+    removed_events: u64,
+    reclaimed_bytes: u64,
+    storage: StorageStats,
 }
 
 struct Segment {
@@ -481,6 +773,7 @@ pub struct Diagnostics {
     _lock: File,
     active: Option<Segment>,
     maintenance_day: i64,
+    retention_days: u32,
     space_checked: Option<(i64, bool)>,
 }
 
@@ -525,6 +818,8 @@ impl Diagnostics {
              PRAGMA journal_mode = DELETE;
              PRAGMA synchronous = FULL;
              PRAGMA page_size = 4096;
+             PRAGMA cache_size = -1024;
+             PRAGMA secure_delete = ON;
              PRAGMA max_page_count = 4096;
              CREATE TABLE IF NOT EXISTS events (
                  sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -532,7 +827,14 @@ impl Diagnostics {
                  payload TEXT NOT NULL CHECK(length(CAST(payload AS BLOB)) <= 6710)
              ) STRICT;
              CREATE INDEX IF NOT EXISTS events_time ON events(occurred_at DESC, sequence DESC);
+             CREATE TABLE IF NOT EXISTS log_preferences (id INTEGER PRIMARY KEY CHECK(id=1), retention_days INTEGER NOT NULL CHECK(retention_days IN (7, 14, 30))) STRICT;
+             INSERT OR IGNORE INTO log_preferences VALUES (1, 30);
              PRAGMA user_version = 1;",
+        )?;
+        let retention_days = db.query_row(
+            "SELECT retention_days FROM log_preferences WHERE id=1",
+            [],
+            |row| row.get(0),
         )?;
         let mut store = Self {
             db,
@@ -540,16 +842,22 @@ impl Diagnostics {
             _lock: lock,
             active: None,
             maintenance_day: -1,
+            retention_days,
             space_checked: None,
         };
-        store.prune(now()?)?;
+        store.maintain(now()?)?;
         Ok(store)
     }
 
-    pub fn record(&mut self, observation: Observation) -> Result<bool> {
+    pub fn record(&mut self, mut observation: Observation) -> Result<bool> {
         let at = now()?;
         self.maintain(at)?;
-        self.record_at(observation, at)?;
+        let observed = observation
+            .occurred_at
+            .take()
+            .filter(|time| (at - 300_000..=at).contains(time))
+            .unwrap_or(at);
+        self.record_at(observation, observed)?;
         Ok(self.space_low(at))
     }
 
@@ -559,6 +867,7 @@ impl Diagnostics {
             id: Uuid::new_v4(),
             occurred_at,
             observation,
+            app_version: Some(env!("CARGO_PKG_VERSION").into()),
         };
         if event.observation.action.operational() {
             let mut encoded = serde_json::to_vec(&event)?;
@@ -566,25 +875,31 @@ impl Diagnostics {
             if encoded.len() > EVENT_BYTES {
                 return Err(unavailable());
             }
-            return self.append_operational(&encoded, occurred_at);
+            self.append_operational(&encoded, occurred_at)?;
         }
         let encoded = serde_json::to_string(&event)?;
         if encoded.len() > AUDIT_EVENT_BYTES {
             return Err(unavailable());
         }
+        let cutoff = self.cutoff(occurred_at);
         let change = self.db.transaction()?;
         change.execute(
             "INSERT INTO events(occurred_at, payload) VALUES (?1, ?2)",
             params![occurred_at, encoded],
         )?;
-        prune_audit(&change, occurred_at)?;
+        prune_audit(&change, cutoff)?;
         change.commit()?;
         Ok(())
     }
 
+    fn cutoff(&self, at: i64) -> i64 {
+        at - i64::from(self.retention_days) * DAY_MS
+    }
+
     fn prune(&mut self, at: i64) -> Result<()> {
+        let cutoff = self.cutoff(at);
         let change = self.db.transaction()?;
-        prune_audit(&change, at)?;
+        prune_audit(&change, cutoff)?;
         change.commit()?;
         self.prune_segments(at, FILE_COUNT)?;
         self.maintenance_day = at / DAY_MS;
@@ -594,6 +909,7 @@ impl Diagnostics {
     fn maintain(&mut self, at: i64) -> Result<()> {
         if self.maintenance_day != at / DAY_MS {
             self.prune(at)?;
+            self.compact(COMPACT_MIN_BYTES)?;
         }
         Ok(())
     }
@@ -677,7 +993,7 @@ impl Diagnostics {
         let entries = self.segments()?;
         let excess = entries.len().saturating_sub(limit);
         for (index, entry) in entries.into_iter().enumerate() {
-            if index < excess || entry.started_at < at - AGE_MS || entry.bytes > FILE_BYTES {
+            if index < excess || entry.started_at < self.cutoff(at) || entry.bytes > FILE_BYTES {
                 fs::remove_file(&entry.path)?;
                 if self
                     .active
@@ -691,36 +1007,125 @@ impl Diagnostics {
         Ok(())
     }
 
-    pub fn page(&mut self, cursor: Option<Cursor>) -> Result<Page> {
+    pub fn maintain_now(&mut self) -> Result<()> {
+        self.maintain(now()?)
+    }
+
+    fn storage(&self) -> Result<StorageStats> {
+        let events: i64 = self
+            .db
+            .query_row("SELECT count(*) FROM events", [], |row| row.get(0))?;
+        let mut bytes = 0u64;
+        for name in ["audit.sqlite", "audit.sqlite-journal"] {
+            let file = self.root.join(name);
+            regular_if_present(&file)?;
+            bytes = bytes.saturating_add(fs::metadata(file).map(|info| info.len()).unwrap_or(0));
+        }
+        for segment in self.segments()? {
+            bytes = bytes.saturating_add(segment.bytes);
+        }
+        Ok(StorageStats {
+            event_count: events as u64,
+            bytes,
+            retention_days: self.retention_days,
+            max_events: AUDIT_EVENTS,
+            max_bytes: DIRECTORY_BYTES,
+        })
+    }
+
+    fn compact(&self, minimum: u64) -> Result<()> {
+        let pages: i64 = self
+            .db
+            .pragma_query_value(None, "freelist_count", |row| row.get(0))?;
+        let page_size: i64 = self
+            .db
+            .pragma_query_value(None, "page_size", |row| row.get(0))?;
+        if pages != 0
+            && pages.saturating_mul(page_size).unsigned_abs() >= minimum
+            && available_bytes(&self.root).is_ok_and(|free| free >= DB_BYTES * 2)
+        {
+            self.db.execute_batch("VACUUM")?;
+        }
+        Ok(())
+    }
+
+    pub fn clean(&mut self, action: Maintenance) -> Result<Cleanup> {
+        let at = now()?;
+        let before = self.storage()?;
+        match action {
+            Maintenance::Clear => {
+                let segments = self.segments()?;
+                self.db.execute("DELETE FROM events", [])?;
+                self.active = None;
+                for segment in segments {
+                    fs::remove_file(segment.path)?;
+                }
+            }
+            Maintenance::Retention { days } => {
+                if ![7, 14, RETENTION_DAYS].contains(&days) {
+                    return Err(Error::Invalid("Choose 7, 14 or 30 days."));
+                }
+                let change = self.db.transaction()?;
+                change.execute(
+                    "UPDATE log_preferences SET retention_days=?1 WHERE id=1",
+                    [days],
+                )?;
+                prune_audit(&change, at - i64::from(days) * DAY_MS)?;
+                change.commit()?;
+                self.retention_days = days;
+                self.prune_segments(at, FILE_COUNT)?;
+            }
+            Maintenance::Prune => self.prune(at)?,
+        }
+        self.compact(0)?;
+        let storage = self.storage()?;
+        Ok(Cleanup {
+            removed_events: before.event_count.saturating_sub(storage.event_count),
+            reclaimed_bytes: before.bytes.saturating_sub(storage.bytes),
+            storage,
+        })
+    }
+
+    pub fn page(&mut self, cursor: Option<Cursor>, filter: Filter) -> Result<Page> {
         let at = now()?;
         self.maintain(at)?;
         let space_low = self.space_low(at);
-        let cutoff = at - AGE_MS;
-        let mut output = Vec::with_capacity(PAGE);
+        let storage = self.storage()?;
+        let limit = filter.limit.unwrap_or(PAGE);
+        let query = filter.query.unwrap_or_default().trim().to_lowercase();
+        if !(1..=PAGE).contains(&limit) || query.chars().count() > 96 {
+            return Err(Error::Invalid("Invalid log filter."));
+        }
+        let mut output = Vec::with_capacity(limit);
         let mut page_cursor = None;
-        let mut query = self.db.prepare(
+        let mut statement = self.db.prepare(
             "SELECT occurred_at, sequence, payload FROM events
              WHERE occurred_at >= ?1 AND (occurred_at, sequence) < (?2, ?3)
-             ORDER BY occurred_at DESC, sequence DESC LIMIT ?4",
+             ORDER BY occurred_at DESC, sequence DESC",
         )?;
         let cursor = cursor.unwrap_or(Cursor {
             occurred_at: i64::MAX,
             sequence: i64::MAX,
         });
-        let mut rows = query.query(params![
-            cutoff,
+        let mut rows = statement.query(params![
+            self.cutoff(at),
             cursor.occurred_at,
-            cursor.sequence,
-            PAGE as i64 + 1
+            cursor.sequence
         ])?;
         let mut older = None;
         while let Some(row) = rows.next()? {
-            if output.len() == PAGE {
+            let record = parse_record(&row.get::<_, String>(2)?)?;
+            let event = record.event();
+            if filter.level.is_some_and(|level| event.severity != level)
+                || !search_matches(&event, &query)
+            {
+                continue;
+            }
+            if output.len() == limit {
                 older = page_cursor;
                 break;
             }
-            let event = parse_record(&row.get::<_, String>(2)?)?;
-            output.push(serde_json::to_value(event.event())?);
+            output.push(serde_json::to_value(event)?);
             page_cursor = Some(Cursor {
                 occurred_at: row.get(0)?,
                 sequence: row.get(1)?,
@@ -730,12 +1135,39 @@ impl Diagnostics {
             rows: output,
             older,
             space_low,
+            storage,
         })
     }
 }
 
-fn prune_audit(db: &Connection, at: i64) -> Result<()> {
-    db.execute("DELETE FROM events WHERE occurred_at < ?1", [at - AGE_MS])?;
+fn search_matches(event: &Event<'_>, query: &str) -> bool {
+    query.is_empty()
+        || [
+            Some(event.summary),
+            Some(event.component),
+            event.app_version,
+            event.error.as_ref().map(|error| error.code),
+            event.error.as_ref().and_then(|error| error.message),
+            event
+                .details
+                .and_then(|details| details.operation.as_deref()),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|field| field.to_lowercase().contains(query))
+        || [
+            Some(event.id),
+            Some(event.correlation_id),
+            event.target_id,
+            event.details.and_then(|details| details.node_id),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|id| id.to_string().contains(query))
+}
+
+fn prune_audit(db: &Connection, cutoff: i64) -> Result<()> {
+    db.execute("DELETE FROM events WHERE occurred_at < ?1", [cutoff])?;
     db.execute(
         "DELETE FROM events WHERE (occurred_at, sequence) < (
             SELECT occurred_at, sequence FROM events ORDER BY occurred_at DESC, sequence DESC
@@ -751,6 +1183,7 @@ fn parse_record(encoded: &str) -> Result<StoredEvent> {
         return Err(unavailable());
     }
     let mut event: StoredEvent = serde_json::from_str(encoded)?;
+    event.observation.occurred_at = None;
     event.observation.sanitize();
     Ok(event)
 }
@@ -796,6 +1229,8 @@ mod tests {
     fn observation(action: Action, outcome: Outcome, code: Option<&str>) -> Observation {
         Observation {
             update_failure: None,
+            details: None,
+            occurred_at: None,
             action,
             outcome,
             correlation_id: Uuid::new_v4(),
@@ -825,6 +1260,7 @@ mod tests {
             id: Uuid::new_v4(),
             occurred_at: at,
             observation: observation(Action::Apply, Outcome::Success, None),
+            app_version: None,
         })
         .unwrap();
         store.db.execute(
@@ -847,12 +1283,12 @@ mod tests {
             .query_row("SELECT count(*) FROM events", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, AUDIT_EVENTS);
-        let page = store.page(None).unwrap();
+        let page = store.page(None, Filter::default()).unwrap();
         assert_eq!(page.rows.len(), PAGE);
         assert_eq!(page.rows[0]["error"]["code"], "UNCLASSIFIED");
         let first_cursor = page.older.unwrap();
         assert_eq!(first_cursor.occurred_at, at);
-        let next = store.page(Some(first_cursor)).unwrap();
+        let next = store.page(Some(first_cursor), Filter::default()).unwrap();
         assert_eq!(
             next.older.unwrap().sequence,
             first_cursor.sequence - PAGE as i64
@@ -866,6 +1302,70 @@ mod tests {
             )
             .unwrap();
         assert_eq!(aged, 0);
+    }
+
+    #[test]
+    fn filters_typed_details_and_removes_expired_or_cleared_events() {
+        let profile = Profile::new();
+        let mut store = Diagnostics::open(&profile.0).unwrap();
+        let at = now().unwrap();
+        store
+            .record_at(
+                observation(Action::Archive, Outcome::Success, None),
+                at - DAY_MS * 9,
+            )
+            .unwrap();
+        store
+            .record_at(observation(Action::Start, Outcome::Success, None), at)
+            .unwrap();
+        let mut moved = observation(Action::Apply, Outcome::Success, None);
+        moved.details = Some(EventDetails {
+            operation: Some("move".into()),
+            duration_ms: Some(24),
+            ..Default::default()
+        });
+        store.record_at(moved, at).unwrap();
+        let mut rejected = observation(Action::Apply, Outcome::Error, Some("REVISION_CONFLICT"));
+        rejected.details = Some(EventDetails {
+            operation: Some("secret filename".into()),
+            ..Default::default()
+        });
+        store.record_at(rejected, at).unwrap();
+        let filter = Filter {
+            level: Some(Level::Debug),
+            query: Some("MOVE OBJECT".into()),
+            limit: Some(1),
+        };
+        let page = store.page(None, filter).unwrap();
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0]["details"]["durationMs"], 24);
+        assert_eq!(page.rows[0]["appVersion"], env!("CARGO_PKG_VERSION"));
+        assert!(page.older.is_none());
+        let redacted = store
+            .page(
+                None,
+                Filter {
+                    query: Some("secret filename".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(redacted.rows.is_empty());
+        let result = store.clean(Maintenance::Retention { days: 7 }).unwrap();
+        assert_eq!(result.removed_events, 1);
+        assert_eq!(result.storage.event_count, 3);
+        let preserved = store.root.join("outside-log-store.txt");
+        fs::write(&preserved, "keep").unwrap();
+        let cleared = store.clean(Maintenance::Clear).unwrap();
+        assert_eq!(cleared.removed_events, 3);
+        assert_eq!(cleared.storage.event_count, 0);
+        assert!(store.segments().unwrap().is_empty());
+        assert_eq!(fs::read_to_string(preserved).unwrap(), "keep");
+        drop(store);
+        let mut reopened = Diagnostics::open(&profile.0).unwrap();
+        let page = reopened.page(None, Filter::default()).unwrap();
+        assert_eq!(page.storage.retention_days, 7);
+        assert!(page.rows.is_empty());
     }
 
     #[test]

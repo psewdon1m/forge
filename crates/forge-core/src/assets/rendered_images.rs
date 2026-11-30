@@ -514,7 +514,11 @@ fn open_raw(bytes: &[u8]) -> Result<FlashRaw<'_>> {
     Ok(raw)
 }
 
-pub(super) fn decode_raw(bytes: &[u8], thumbnail_edge: Option<u32>) -> Result<DynamicImage> {
+pub(super) fn decode_raw(
+    bytes: &[u8],
+    thumbnail_edge: Option<u32>,
+    full_resolution: bool,
+) -> Result<DynamicImage> {
     let raw = open_raw(bytes)?;
     if let Some(edge) = thumbnail_edge {
         let preview = raw
@@ -535,7 +539,11 @@ pub(super) fn decode_raw(bytes: &[u8], thumbnail_edge: Option<u32>) -> Result<Dy
     let options = DecodeOptions {
         output: OutputFormat::Rgba8,
         threads: Some(1),
-        demosaic: Demosaic::HalfSize,
+        demosaic: if full_resolution {
+            Demosaic::Bilinear
+        } else {
+            Demosaic::HalfSize
+        },
         limits: raw_limits(),
         corruption_policy: CorruptionPolicy::Strict,
         preview_fallback: true,

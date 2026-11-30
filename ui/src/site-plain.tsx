@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
+import { formatBytes } from './byte-size';
 import { ArrowLeft, ArrowRight, Flame, Network, Search, Volume2, VolumeX } from 'lucide-react';
 import type { SiteBounds, SiteCommand, SiteState } from './project-api';
 import { ProjectDialog } from './project-chrome';
@@ -7,11 +8,12 @@ type Props = {
   projectId: string;
   nodeId: string;
   savedUrl: string;
+  sourceUrl?: string;
   busy: boolean;
   visible: boolean;
   onEscape: () => void;
   onWheelBack: () => void;
-  onSaveUrl: (url: string) => void;
+  onSaveUrl?: (url: string) => void;
 };
 
 function clippedBounds(host: HTMLElement): SiteBounds | null {
@@ -25,7 +27,7 @@ function clippedBounds(host: HTMLElement): SiteBounds | null {
   return width > 0 && height > 0 ? { x, y, width, height } : null;
 }
 
-export default function SitePlain({ projectId, nodeId, savedUrl, busy, visible, onEscape, onWheelBack, onSaveUrl }: Props) {
+export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, busy, visible, onEscape, onWheelBack, onSaveUrl }: Props) {
   const api = window.forge?.project;
   const [lease] = useState(() => crypto.randomUUID());
   const [connected, setConnected] = useState(false);
@@ -42,7 +44,7 @@ export default function SitePlain({ projectId, nodeId, savedUrl, busy, visible, 
   const lastBounds = useRef('');
   const backOnEscape = useEffectEvent(onEscape);
   const backOnWheel = useEffectEvent(onWheelBack);
-  const saveUrl = useEffectEvent(onSaveUrl);
+  const saveUrl = useEffectEvent((url: string) => onSaveUrl?.(url));
 
   useEffect(() => {
     if (!api) return;
@@ -68,7 +70,7 @@ export default function SitePlain({ projectId, nodeId, savedUrl, busy, visible, 
     const unsubscribeWheel = api.onSiteWheelBack(eventLease => {
       if (mounted && eventLease === lease) backOnWheel();
     });
-    void api.siteAttach({ projectId, nodeId, lease }).then(reply => {
+    void api.siteAttach({ projectId, nodeId, lease, sourceUrl }).then(reply => {
       if (!mounted) return;
       if (reply.ok) setConnected(true);
       else setError(reply.error.message);
@@ -80,7 +82,7 @@ export default function SitePlain({ projectId, nodeId, savedUrl, busy, visible, 
       unsubscribeWheel();
       void api.siteDetach(lease).catch(() => {});
     };
-  }, [api, lease, nodeId, projectId]);
+  }, [api, lease, nodeId, projectId, sourceUrl]);
 
   useLayoutEffect(() => {
     const host = stage.current;
@@ -175,7 +177,7 @@ export default function SitePlain({ projectId, nodeId, savedUrl, busy, visible, 
     </div>}
     {download && <div className="site-decision">
       <p role={download.phase === 'error' ? 'alert' : 'status'}>{download.message}
-        {download.name && <> <strong>{download.name}</strong> · {new Intl.NumberFormat().format(download.bytes ?? 0)} bytes.</>}
+        {download.name && <> <strong>{download.name}</strong> · {formatBytes(download.bytes)}.</>}
       </p>
       {download.phase === 'approval' && <button disabled={locked} onClick={() => { void run({ action: 'save-download' }); }}>Save download</button>}
       {(download.phase === 'approval' || download.phase === 'saving') &&

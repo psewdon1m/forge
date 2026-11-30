@@ -59,6 +59,49 @@ pub(super) fn validate(file: &mut File, format: AssetFormat) -> Result<()> {
         Ttc => header.starts_with(b"ttcf"),
         Woff => header.starts_with(b"wOFF"),
         Woff2 => header.starts_with(b"wOF2"),
+        Obj => {
+            !header.contains(&0)
+                && std::str::from_utf8(&header)
+                    .err()
+                    .is_none_or(|error| error.error_len().is_none())
+                && header.split(|byte| *byte == b'\n').any(|line| {
+                    let line = line.trim_ascii_start();
+                    [b"v ".as_slice(), b"v\t", b"o ", b"g ", b"mtllib "]
+                        .iter()
+                        .any(|token| line.starts_with(token))
+                })
+        }
+        Fbx => {
+            header.starts_with(b"Kaydara FBX Binary  \0\x1a\0")
+                || header
+                    .windows(b"FBXHeaderExtension:".len())
+                    .any(|part| part == b"FBXHeaderExtension:")
+        }
+        Gltf => {
+            file.rewind()?;
+            return serde_json::from_reader::<_, GltfHeader>(BufReader::new(file))
+                .ok()
+                .filter(|document| document.asset.version == "2.0")
+                .map(|_| ())
+                .ok_or(Error::Invalid("Expected a glTF 2.0 document"));
+        }
+        Glb => {
+            header.starts_with(b"glTF\x02\0\0\0")
+                && header
+                    .get(8..12)
+                    .and_then(|value| value.try_into().ok())
+                    .map(u32::from_le_bytes)
+                    .is_some_and(|size| {
+                        u64::from(size) == file.metadata().map_or(0, |value| value.len())
+                    })
+        }
+        Usd => {
+            header.starts_with(b"#usda")
+                || header.starts_with(b"PXR-USDC")
+                || header.starts_with(b"PK\x03\x04")
+        }
+        Abc => header.starts_with(b"Ogawa") || header.starts_with(b"\x89HDF\r\n\x1a\n"),
+        Step => header.trim_ascii_start().starts_with(b"ISO-10303-21;"),
         _ => false,
     };
     if valid {
@@ -66,6 +109,16 @@ pub(super) fn validate(file: &mut File, format: AssetFormat) -> Result<()> {
     } else {
         Err(Error::Invalid("File data does not match the extension"))
     }
+}
+
+#[derive(serde::Deserialize)]
+struct GltfHeader {
+    asset: GltfVersion,
+}
+
+#[derive(serde::Deserialize)]
+struct GltfVersion {
+    version: String,
 }
 
 fn has_brand(header: &[u8], brands: &[&[u8; 4]]) -> bool {

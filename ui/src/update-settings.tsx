@@ -1,8 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { formatBytes } from './byte-size';
 import { ArrowDownToLine, Settings2 } from 'lucide-react';
 import type { UpdateJob, UpdateSelection, UpdateStatus } from './project-api';
 
-type Props = { version?: string; busy: boolean; hasProject: boolean };
+type Props = { version?: string; channel: string; busy: boolean; hasProject: boolean; onProjectBackup: () => void };
 
 const jobLabel: Record<UpdateJob['phase'], string> = {
   preparing: 'Creating update backup…',
@@ -67,7 +68,7 @@ function UpdateConfirmation({ title, description, onCancel, children }: {
   </dialog>;
 }
 
-export function UpdateSettings({ version, busy, hasProject }: Props) {
+export function UpdateSettings({ version, channel, busy, hasProject, onProjectBackup }: Props) {
   const updates = window.forge?.updates;
   const [status, setStatus] = useState<UpdateStatus>();
   const [checking, setChecking] = useState(false);
@@ -81,7 +82,7 @@ export function UpdateSettings({ version, busy, hasProject }: Props) {
   const installAction = useRef<HTMLButtonElement>(null);
   const rollbackAction = useRef<HTMLButtonElement>(null);
   const continueAction = useRef<HTMLButtonElement>(null);
-  const focusAfterOperation = useRef<'install' | 'rollback' | 'projectBackup' | null>(null);
+  const focusAfterOperation = useRef<'install' | 'rollback' | null>(null);
   const following = staging || jobInProgress(job);
   const unavailable = { state: 'unavailable' as const, installedVersion: version ?? '',
     message: 'The updater is unavailable. Open Forge through its installed launcher.' };
@@ -124,10 +125,6 @@ export function UpdateSettings({ version, busy, hasProject }: Props) {
     const destination = focusAfterOperation.current;
     if (!destination || selection || rollback || following) return;
     focusAfterOperation.current = null;
-    if (destination === 'projectBackup') {
-      (document.getElementById('export-project-backup') ?? sectionHeading.current)?.focus();
-      return;
-    }
     if (document.activeElement !== document.body) return;
     const action = destination === 'install' ? continueAction.current ?? installAction.current : rollbackAction.current;
     (action && !action.disabled ? action : sectionHeading.current)?.focus();
@@ -201,9 +198,10 @@ export function UpdateSettings({ version, busy, hasProject }: Props) {
     : status?.state === 'incompatible' ? `Forge ${status.version} requires a different Windows, updater or project schema version.`
     : '';
   return <section className="panel updates-panel" aria-label="Updates">
-    <h2 ref={sectionHeading} tabIndex={-1}><Settings2 size={17} aria-hidden="true" /> Updates</h2>
+    <h2 ref={sectionHeading} tabIndex={-1}><Settings2 size={17} aria-hidden="true" /> Software update</h2>
     <dl className="updates-facts">
       <div><dt>Installed version</dt><dd>{status?.installedVersion || version || '—'}</dd></div>
+      <div><dt>Release channel</dt><dd>{channel}</dd></div>
       <div><dt>Release source</dt><dd>Stable · GitHub Releases</dd></div>
       {checkedAt && <div><dt>Last check</dt><dd><time dateTime={checkedAt.toISOString()}>{checkedAt.toLocaleTimeString()}</time></dd></div>}
     </dl>
@@ -217,7 +215,7 @@ export function UpdateSettings({ version, busy, hasProject }: Props) {
     </button>
     {!checking && status?.state === 'available' && <div className="updates-notes">
       <h3>Forge {status.candidate.version}</h3>
-      <p>{new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(status.candidate.packageBytes / 1024 / 1024)} MiB</p>
+      <p>{formatBytes(status.candidate.packageBytes)}</p>
       <p className="updates-release-notes">{status.candidate.notes}</p>
       {status.candidate.canStage && job?.phase !== 'staged' && job?.phase !== 'recoveryRequired' && <button ref={installAction} disabled={following || busy} onClick={() => {
         const { version, packageSha256 } = status.candidate;
@@ -249,10 +247,7 @@ export function UpdateSettings({ version, busy, hasProject }: Props) {
     {rollback && <UpdateConfirmation title={`Roll back to Forge ${rollback.sourceVersion}?`}
       description="Forge will restore the settings from the original update ZIP. This replaces changes to application settings made since the backup."
       onCancel={() => setRollback(undefined)}>
-      {hasProject && <button disabled={busy} onClick={() => {
-        focusAfterOperation.current = 'projectBackup';
-        setRollback(undefined);
-      }}>Go to project backup</button>}
+      {hasProject && <button disabled={busy} onClick={onProjectBackup}>Go to project backup</button>}
       <button className="primary" disabled={busy} onClick={() => void restart(rollback, true)}>Choose original ZIP and roll back</button>
     </UpdateConfirmation>}
     {problem && <p role="alert"><span>{problem.message}</span>

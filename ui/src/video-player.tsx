@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Pause, Play } from 'lucide-react';
+import { publishAudioPosition } from './audio-scope-media';
+import { useDesktopPreferences } from './use-settings';
+import { MediaControls, useMediaWaveform } from './media-controls';
 import { getScopeMedia, publishScopeVideoFrame, sampleScopeFrame, scopeMediaKey, tracksScopeVideo, type ScopeSource } from './scope-media';
 import type { AssetFormat, DirectoryVideoSelection, VideoFormat, VideoPlayback, VideoSelection } from './project-api';
 
@@ -42,7 +44,7 @@ function firstFrame<T>(src: string, signal: AbortSignal, capture: (video: HTMLVi
   });
 }
 
-async function readFirstVideoFrame<T>(input: VideoSelection | DirectoryVideoSelection, signal: AbortSignal,
+async function readFirstVideoFrame<T>(input: (VideoSelection & { viewer?: boolean }) | DirectoryVideoSelection, signal: AbortSignal,
   fallback: 'poster' | 'scope', capture: (video: HTMLVideoElement) => T) {
   const api = window.forge?.project;
   if (!api || signal.aborted) return null;
@@ -87,23 +89,23 @@ export async function loadVideoScopeFrame({ asset, ...selection }: ScopeSource) 
   return { time: 0, pixels };
 }
 
-type VideoPlayerProps = VideoSelection & { name: string; poster?: string | null } & (
+type VideoPlayerProps = VideoSelection & { name: string; poster?: string | null; viewer?: boolean } & (
   { card: true; active?: boolean; onClose?: never } | { card?: false; active?: never; onClose: () => void }
 );
 
-function playbackTime(time: number) {
-  const seconds = Math.floor(time);
-  return Math.floor(seconds / 60) + ':' + (seconds % 60).toString().padStart(2, '0');
-}
-
-export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevision, name, poster, onClose, card, active = true }: VideoPlayerProps) {
+export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevision, name, poster, onClose, card, viewer, active = true }: VideoPlayerProps) {
   const [src, setSrc] = useState<string>();
   const [error, setError] = useState('');
   const [closing, setClosing] = useState(false);
-  const [requested, setRequested] = useState(!card);
+  const [requested, setRequested] = useState(!card || active);
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const { playbackVolume, loopMedia } = useDesktopPreferences();
+  const [volume, setVolume] = useState(playbackVolume / 100);
+  const [muted, setMuted] = useState(false);
+  const [frames, setFrames] = useState<{ rate: number; count?: number; estimated?: boolean }>();
+  const customControls = card || viewer;
   const [compatibility, setCompatibility] = useState<VideoPlayback['compatibility']>();
   const lease = useRef<string | undefined>(undefined);
   const player = useRef<HTMLVideoElement>(null);
@@ -112,8 +114,10 @@ export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevisi
   const mediaKey = scopeMediaKey({ projectId, nodeId, versionId });
   const tracked = tracksScopeVideo(mediaKey);
   const api = window.forge?.project;
+  const waveform = useMediaWaveform(customControls ? src : undefined);
   useEffect(() => {
-    if (card && !active) {
+    if (card && active) setRequested(true);
+    else if (card) {
       playOnLoad.current = false;
       player.current?.pause();
     }
@@ -124,7 +128,7 @@ export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevisi
     setSrc(undefined);
     setError('');
     if (card) setPlaying(false);
-    void api.videoOpen({ projectId, nodeId, versionId, format, sourceRevision, compatibility }).then(reply => {
+    void api.videoOpen({ projectId, nodeId, versionId, format, sourceRevision, compatibility, viewer, inline: card, countFrames: customControls }).then(reply => {
       if (!reply.ok) {
         if (current) {
           setError(reply.error.message);
@@ -134,6 +138,7 @@ export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevisi
       }
       if (!current) { void api.videoRelease(reply.value.src).catch(() => {}); return; }
       lease.current = reply.value.src;
+      setFrames(reply.value.frames);
       setSrc(reply.value.src);
     }).catch(() => {
       if (!current) return;
@@ -145,7 +150,18 @@ export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevisi
       if (lease.current) void api.videoRelease(lease.current).catch(() => {});
       lease.current = undefined;
     };
-  }, [api, projectId, nodeId, versionId, format, sourceRevision, compatibility, requested, card]);
+  }, [api, projectId, nodeId, versionId, format, sourceRevision, compatibility, requested, card, viewer, customControls]);
+
+  useEffect(() => {
+    const video = player.current;
+    if (!video || !src || !customControls || !playing) return;
+    const update = (_now: number, frame: VideoFrameCallbackMetadata) => {
+      setTime(frame.mediaTime);
+      callback = video.requestVideoFrameCallback(update);
+    };
+    let callback = video.requestVideoFrameCallback(update);
+    return () => video.cancelVideoFrameCallback(callback);
+  }, [src, customControls, playing]);
 
   useEffect(() => {
     const video = player.current;
@@ -214,7 +230,7 @@ export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevisi
   }
 
   function playCard(video: HTMLVideoElement) {
-    video.muted = true;
+    video.muted = Boolean(card) || muted;
     void video.play().catch(error => {
       if (error?.name === 'AbortError' || player.current !== video) return;
       playOnLoad.current = false;
@@ -239,53 +255,56 @@ export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevisi
     }
   }
 
-  const video = src && <video ref={player} aria-label={name} controls={!card} muted={card} playsInline crossOrigin={tracked ? 'anonymous' : undefined}
+  const video = src && <video ref={player} aria-label={name} controls={!customControls} muted={Boolean(card) || muted} loop={loopMedia} playsInline crossOrigin={tracked ? 'anonymous' : undefined}
       preload={tracked ? 'auto' : 'metadata'} poster={poster ?? undefined} src={src}
       disablePictureInPicture disableRemotePlayback controlsList="nodownload noremoteplayback"
       onLoadedMetadata={event => {
         const video = event.currentTarget;
+        if (!card) video.volume = volume;
         if (!supportedSize(video)) { failed('The video has no supported picture or exceeds the playback dimensions.'); return; }
         const time = tracked ? getScopeMedia(mediaKey)?.frame?.time : undefined;
-        if (time && time < video.duration) video.currentTime = time;
+        if (card && time && time < video.duration) video.currentTime = time;
         if (card && active && playOnLoad.current) playCard(video);
       }}
-      onDurationChange={card ? ({ currentTarget: video }) =>
+      onDurationChange={customControls ? ({ currentTarget: video }) =>
         setDuration(Number.isFinite(video.duration) ? video.duration : 0) : undefined}
-      onTimeUpdate={card ? ({ currentTarget: video }) => setTime(video.currentTime) : undefined}
-      onPlay={card ? () => setPlaying(true) : undefined}
-      onPause={card ? () => setPlaying(false) : undefined}
-      onEnded={card ? () => { playOnLoad.current = false; setPlaying(false); } : undefined}
+      onTimeUpdate={({ currentTarget: video }) => {
+        if (customControls) setTime(video.currentTime);
+        if (!video.paused) publishAudioPosition(projectId, versionId, video.currentTime);
+      }}
+      onSeeked={({ currentTarget: video }) => publishAudioPosition(projectId, versionId, video.currentTime)}
+      onPlay={customControls ? () => setPlaying(true) : undefined}
+      onPause={customControls ? () => setPlaying(false) : undefined}
+      onEnded={customControls ? () => setPlaying(false) : undefined}
       onError={() => {
         if (compatibility) failed('The local decoder could not play this video.');
         else setCompatibility(tracked ? 'scopePlayback' : 'playback');
       }} />;
 
-  if (card) {
+  if (customControls) {
     const opening = requested && !src && !error;
     const isPlaying = Boolean(src && playing);
-    const PlayIcon = isPlaying ? Pause : Play;
-    return <section className="space-video-preview" aria-label="Video preview">
+    const count = frames && (frames.count ?? Math.round(duration * frames.rate));
+    const frame = frames && (frames.estimated ? '~' : '') + 'Frame ' +
+      Math.min(count || Infinity, 1 + Math.floor(time * frames.rate)) + (count ? '/' + count : '');
+    return <section className={'space-video-preview' + (viewer ? ' file-viewer-video' : '')} aria-label={viewer ? 'Video player' : 'Video preview'}>
       <div className="space-video-picture" aria-busy={opening}>
-        {video}
+        {video || (poster && <img className="space-video-poster" src={poster} alt="" draggable={false} />)}
         {opening && <span role="status">{compatibility ? 'Preparing video…' : 'Opening video…'}</span>}
       </div>
-      <div className="space-video-controls nodrag nopan"
-        onClick={event => event.stopPropagation()}
-        onDoubleClick={event => event.stopPropagation()}
-        onKeyDown={event => event.stopPropagation()}>
-        <button type="button" aria-label={isPlaying ? 'Pause video' : 'Play video'} disabled={opening}
-          onClick={toggleCardPlayback}><PlayIcon size={14} aria-hidden /></button>
-        <input type="range" aria-label="Seek video" min={0} max={duration || 1} step="any"
-          aria-valuetext={playbackTime(time) + ' / ' + playbackTime(duration)}
-          value={duration ? Math.min(time, duration) : 0} disabled={!src || !duration}
-          onChange={event => {
-            if (!player.current) return;
-            const next = event.currentTarget.valueAsNumber;
-            player.current.currentTime = next;
-            setTime(next);
-          }} />
-        <span className="space-video-time" aria-hidden>{playbackTime(time)}</span>
-      </div>
+      <MediaControls media="video" time={time} duration={src ? duration : 0} opening={opening}
+        playing={isPlaying} frame={frame} waveform={waveform?.src} onPlayPause={toggleCardPlayback} onSeek={next => {
+          if (!player.current) return;
+          player.current.currentTime = next;
+          setTime(next);
+          publishAudioPosition(projectId, versionId, next);
+        }} sound={viewer ? { volume, muted, onVolume: next => {
+          if (player.current) player.current.volume = next;
+          setVolume(next);
+        }, onMute: () => {
+          if (player.current) player.current.muted = !muted;
+          setMuted(!muted);
+        } } : undefined} />
       {error && <p className="space-video-error" role="alert">{error}</p>}
     </section>;
   }

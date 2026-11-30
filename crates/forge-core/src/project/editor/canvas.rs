@@ -21,7 +21,7 @@ enum GpuStep {
     Tonal(Grade, ProcessingControls),
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 enum Step {
     Source(RenderSource),
     Grade {
@@ -244,6 +244,7 @@ fn linear_to_srgb(value: f32) -> f32 {
 
 struct Plan {
     preview_scale: Option<f64>,
+    preview_keys: Option<Vec<Uuid>>,
     output: usize,
     steps: Vec<Step>,
 }
@@ -329,6 +330,7 @@ impl Plan {
         }
         Ok(Some(Self {
             preview_scale: None,
+            preview_keys: None,
             output: indices[output],
             steps,
         }))
@@ -437,9 +439,15 @@ impl Plan {
         mut scopes: Option<&mut CorrectorScopes>,
     ) -> Result<Rc<WorkingImage>> {
         let mut uses = vec![0usize; self.steps.len()];
+        let mut images: Vec<Option<Rc<WorkingImage>>> = vec![None; self.steps.len()];
+        let keys = self.preview_keys.as_deref().filter(|_| scopes.is_none());
         uses[output] = 1;
         for (index, step) in self.steps.iter().enumerate().rev() {
             if uses[index] == 0 {
+                continue;
+            }
+            if let Some(image) = keys.and_then(|keys| preview::get_stage(keys[index])) {
+                images[index] = Some(image);
                 continue;
             }
             for input in step.inputs().into_iter().flatten() {
@@ -447,11 +455,11 @@ impl Plan {
             }
         }
         let mut working_pixels = 0u64;
-        let mut images: Vec<Option<Rc<WorkingImage>>> = vec![None; self.steps.len()];
         for (index, step) in self.steps.iter().enumerate() {
             if uses[index] == 0 {
                 continue;
             }
+            let cached = images[index].take();
             let mut take = |input: usize| {
                 uses[input] -= 1;
                 if uses[input] == 0 {
@@ -465,7 +473,10 @@ impl Plan {
                         .clone()
                 }
             };
-            let image = if let (Some(scale), Step::Source(source)) = (self.preview_scale, step) {
+            let cache_stage = cached.is_none() && !matches!(step, Step::Source(_));
+            let image = if let Some(image) = cached {
+                image
+            } else if let (Some(scale), Step::Source(source)) = (self.preview_scale, step) {
                 preview::pixels(db, root, source, scale)?
             } else if let Step::Source(RenderSource::Raw { asset, settings }) = step {
                 developed_raw(db, root, asset, *settings)?
@@ -589,6 +600,9 @@ impl Plan {
                     "EDITOR_RENDER",
                     "Too many full-resolution layers are in use at once",
                 ));
+            }
+            if cache_stage && let Some(keys) = keys {
+                preview::store_stage(keys[index], image.clone());
             }
             images[index] = Some(image);
         }
@@ -1298,9 +1312,10 @@ impl Project {
         directory: &Path,
         project_id: Uuid,
         target: Uuid,
-        view: Uuid,
+        preview: editor::PreviewTarget,
         draft: &scheme::Document,
         destination: &Path,
+        preview_edge: Option<u32>,
     ) -> Result<()> {
         draft.validate_editor_canvas()?;
         let (metadata, manifest) = read_project_manifest(directory, Some(project_id))?;
@@ -1331,13 +1346,33 @@ impl Project {
             &root,
             &space,
             target,
-            Target::View(view),
+            match preview {
+                editor::PreviewTarget::Scope(id) => Target::Scope(id),
+                editor::PreviewTarget::View(id) => Target::View(id),
+            },
             None,
             Some(draft),
         )?
         .ok_or(Error::AssetUnavailable)?;
         tx.commit()?;
-        plan.preview_scale = Some(preview::scale(&db, &root, &plan.steps)?);
+        preview::start_project(project_id, directory);
+        let edge = preview_edge.unwrap_or(preview::DRAFT_EDGE);
+        let scale = preview::scale(
+            &db,
+            &root,
+            &plan.steps,
+            edge.clamp(128, preview::DISPLAY_EDGE),
+        )?;
+        plan.preview_scale = Some(scale);
+        plan.preview_keys = Some(preview::stage_keys(&plan.steps, scale)?);
+        if matches!(preview, editor::PreviewTarget::Scope(_)) {
+            let image = plan.pixels(&db, &root, None)?;
+            return crate::assets::publish_export(destination, |output| {
+                crate::assets::write_scope_header(output, image.width(), image.height())?;
+                output.write_all(image.as_raw())?;
+                Ok(())
+            });
+        }
         let png = plan.render(&db, &root)?;
         crate::assets::publish_export(destination, |output| {
             output.write_all(&png)?;

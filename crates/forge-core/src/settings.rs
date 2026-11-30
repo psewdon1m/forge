@@ -14,6 +14,69 @@ pub const MAX_SETTINGS_REVISION: i64 = 9_007_199_254_740_991;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Preferences {
     pub snap_to_grid: bool,
+    #[serde(default)]
+    pub desktop: DesktopPreferences,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            snap_to_grid: true,
+            desktop: DesktopPreferences::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct DesktopPreferences {
+    pub startup: Startup,
+    pub grid_step: u8,
+    pub minimap: bool,
+    pub resource_indicators: bool,
+    pub preview_quality: PreviewQuality,
+    pub playback_volume: u8,
+    pub loop_media: bool,
+}
+
+impl Default for DesktopPreferences {
+    fn default() -> Self {
+        Self {
+            startup: Startup::Home,
+            grid_step: 16,
+            minimap: true,
+            resource_indicators: true,
+            preview_quality: PreviewQuality::Balanced,
+            playback_volume: 100,
+            loop_media: true,
+        }
+    }
+}
+
+impl Preferences {
+    pub(crate) fn validate(self) -> Result<()> {
+        if ![8, 16, 24, 32, 48, 64].contains(&self.desktop.grid_step)
+            || self.desktop.playback_volume > 100
+        {
+            return Err(Error::Invalid("Invalid canvas grid or playback volume"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Startup {
+    Home,
+    LastProject,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PreviewQuality {
+    Fast,
+    Balanced,
+    Detail,
 }
 
 #[derive(Serialize)]
@@ -71,6 +134,12 @@ impl ProfileSettings {
             SETTINGS_SCHEMA => {}
             unsupported => return Err(Error::UnsupportedSchema(unsupported)),
         }
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS desktop_preferences (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            payload TEXT NOT NULL CHECK (length(CAST(payload AS BLOB)) <= 4096)
+        ) STRICT;",
+        )?;
         let store = Self { db };
         store.read()?;
         Ok(store)
@@ -156,6 +225,7 @@ impl SettingsReplacement<'_> {
     }
 
     fn commit(self, preferences: Preferences, job: Option<Uuid>) -> Result<SettingsState> {
+        preferences.validate()?;
         let changed = self.tx.execute(
             "UPDATE preferences SET revision = revision + 1, snap_to_grid = ?1
              WHERE singleton = 1 AND revision = ?2",
@@ -167,6 +237,12 @@ impl SettingsReplacement<'_> {
                 "The settings changed. Refresh them before trying again.",
             ));
         }
+        let encoded = serde_json::to_string(&preferences.desktop)?;
+        self.tx.execute(
+            "INSERT INTO desktop_preferences (singleton, payload) VALUES (1, ?1)
+             ON CONFLICT (singleton) DO UPDATE SET payload = excluded.payload",
+            [encoded],
+        )?;
         let state = read(&self.tx)?;
         if let Some(job) = job {
             self.tx.execute_batch(
@@ -188,16 +264,24 @@ impl SettingsReplacement<'_> {
 }
 
 fn read(db: &Connection) -> Result<SettingsState> {
-    Ok(db.query_row(
-        "SELECT revision, snap_to_grid FROM preferences WHERE singleton = 1",
+    let (revision, snap_to_grid, payload): (i64, bool, Option<String>) = db.query_row(
+        "SELECT p.revision, p.snap_to_grid, desktop.payload FROM preferences p
+         LEFT JOIN desktop_preferences desktop ON desktop.singleton = p.singleton WHERE p.singleton = 1",
         [],
-        |row| {
-            Ok(SettingsState {
-                revision: row.get(0)?,
-                preferences: Preferences {
-                    snap_to_grid: row.get(1)?,
-                },
-            })
-        },
-    )?)
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    let desktop = payload
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or_default();
+    let preferences = Preferences {
+        snap_to_grid,
+        desktop,
+    };
+    preferences.validate()?;
+    Ok(SettingsState {
+        revision,
+        preferences,
+    })
 }

@@ -77,10 +77,14 @@ export function SpacePort({ type, port, connectable, top, name }: {
 }) {
   const connected = useNodeConnections({ handleType: type, handleId: port?.id }).length > 0;
   const types = port?.types.join(', ');
+  const help = port?.description ?? (type === 'source'
+    ? (types ? 'Provides ' + types + '. ' : '') + 'Drag to a compatible input.'
+    : (types ? 'Accepts ' + types + '. ' : '') + 'Connect a compatible output here.');
   const direction = type === 'source' ? 'Output' : 'Input';
   return <Handle id={port?.id} type={type} position={type === 'source' ? Position.Right : Position.Left}
-    className="space-port" isConnectable={connectable} style={top ? { top } : undefined}
-    data-connected={connected} title={port?.description ?? types}
+    className="space-port" isConnectable={port?.occupied ? false : connectable} style={top ? { top } : undefined}
+    data-connected={connected} data-required={type === 'target' ? port?.required : undefined} title={port?.description ?? types}
+    data-help={help}
     aria-label={(name ?? (types ? direction + ' · ' + types : direction)) + (connected ? ', connected' : ', unconnected')} />;
 }
 

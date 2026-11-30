@@ -2,14 +2,15 @@ import { useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactP
 import { useStore, type Edge, type Node as FlowNode } from '@xyflow/react';
 import { Check } from 'lucide-react';
 import type { Command } from './project-chrome';
-import type { ProjectPosition } from './project-api';
+import type { ProjectPosition, SpaceColor } from './project-api';
 import { arrowPathData, type ArrowDrawing } from './space-arrows';
 
 const mapWidth = 218;
 const mapHeight = 114;
 const margin = 8;
+export const spaceColors: readonly SpaceColor[] = ['red', 'amber', 'green', 'teal', 'blue', 'violet'];
 
-type SpaceNode = FlowNode<{ kind?: string; arrow?: ArrowDrawing; size?: { width: number; height: number } }>;
+type SpaceNode = FlowNode<{ kind?: string; color?: SpaceColor; arrow?: ArrowDrawing; size?: { width: number; height: number } }>;
 
 export function spaceNodeSize(node: SpaceNode) {
   return {
@@ -30,6 +31,7 @@ export function SpaceMinimap({ nodes, edges, navigate, label = 'Space minimap' }
     const boxes = nodes.map(node => ({
       id: node.id, x: node.position.x, y: node.position.y, selected: node.selected,
       ...spaceNodeSize(node),
+      color: node.data.color,
       arrow: node.data.arrow,
       isGroup: node.data.kind === 'group',
     }));
@@ -58,6 +60,7 @@ export function SpaceMinimap({ nodes, edges, navigate, label = 'Space minimap' }
   }
 
   return <svg className="space-minimap" aria-label={label} role="group" tabIndex={graph ? 0 : undefined}
+    data-help={graph ? 'Click or drag on the minimap to move the canvas view. Use the arrow keys when it has focus.' : 'off'}
     viewBox={'0 0 ' + mapWidth + ' ' + mapHeight}
     onPointerDown={event => {
       if (!graph || event.button !== 0) return;
@@ -88,12 +91,14 @@ export function SpaceMinimap({ nodes, edges, navigate, label = 'Space minimap' }
         const top = graph.offsetY + box.y * graph.scale;
         const width = box.width * graph.scale;
         const height = box.height * graph.scale;
-        if (box.arrow) return <path className="minimap-arrow" key={box.id} data-selected={Boolean(box.selected)}
+        if (box.arrow) return <path className="minimap-arrow" key={box.id} data-node-id={box.id} data-selected={Boolean(box.selected)}
+          data-space-color={box.color}
           d={arrowPathData(box.arrow.points.map(point => ({
             x: left + point.x * width, y: top + point.y * height,
           })))} />;
         const stroke = Math.min(box.selected ? 1.4 : .7, width / 4, height / 4);
         return <rect className={box.isGroup ? "minimap-node minimap-group" : "minimap-node"} data-node-id={box.id} data-selected={Boolean(box.selected)} key={box.id}
+          data-space-color={box.color}
           x={left + stroke / 2} y={top + stroke / 2}
           width={width - stroke} height={height - stroke} strokeWidth={stroke} />;
       })}
@@ -104,8 +109,9 @@ export function SpaceMinimap({ nodes, edges, navigate, label = 'Space minimap' }
   </svg>;
 }
 
-export function SpaceCommandMenu({ title, screen, commands, search = false, twoColumns = false, onClose, onSelect }: {
+export function SpaceCommandMenu({ title, screen, commands, search = false, twoColumns = false, hideScrollbar = false, onClose, onSelect }: {
   title: string; screen: ProjectPosition; commands: Command[]; search?: boolean; twoColumns?: boolean;
+  hideScrollbar?: boolean;
   onClose: (focus: boolean) => void; onSelect: (command: Command) => void;
 }) {
   const popup = useRef<HTMLDivElement>(null);
@@ -143,6 +149,7 @@ export function SpaceCommandMenu({ title, screen, commands, search = false, twoC
   }, [screen, title, onClose]);
 
   return <div className="command-popup space-command-menu" data-searchable={search || undefined} data-two-columns={twoColumns || undefined}
+    data-hide-scrollbar={hideScrollbar || undefined}
     ref={popup} tabIndex={-1} role="menu" aria-label={title}
     onKeyDown={event => {
       if (event.nativeEvent.isComposing) return;
@@ -199,7 +206,7 @@ export function SpaceCommandMenu({ title, screen, commands, search = false, twoC
       }} />}
     <div className="command-group" style={rows > 0 ? { gridTemplateRows: 'repeat(' + rows + ', auto)' } : undefined}>
       {matches.length === 0 && <p role="status" className="space-command-empty">{query.trim() ? 'No matching objects' : 'No compatible objects'}</p>}
-      {matches.map(command => <button key={command.label} type="button"
+      {matches.map(command => <button key={command.label} type="button" data-help={command.help}
         role={command.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={command.checked} disabled={command.disabled}
         onClick={() => onSelect(command)}>
         {command.icon && <span className="command-icon" aria-hidden="true">{command.icon}</span>}

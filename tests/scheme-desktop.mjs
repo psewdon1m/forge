@@ -175,7 +175,7 @@ try {
   } };
   await writeFile(file, JSON.stringify(legacy));
   await choose(app, file);
-  await button(page, 'Import files').click();
+  await button(page, 'Import canvas').click();
   await expect.poll(async () => (await document()).elements.some(item => item.text === 'Legacy label')).toBe(true);
 
   await button(panel, 'Reset view').click();
@@ -315,6 +315,7 @@ try {
     const opened = await page.evaluate(() => window.forge.project.view());
     return opened.ok ? opened.value.space.projectId : undefined;
   }).toBe(projectId);
+  await expect(button(page, 'Import files')).toBeEnabled();
   assert.deepEqual(await call(page, 'schemeGraph', { projectId, nodeId }), savedGraph);
 } finally {
   await app.close();

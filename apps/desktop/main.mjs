@@ -7,11 +7,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CoreBusyError, CoreClient } from './core-client.mjs';
 import { AssetOpen, audioScheme, imageScheme, pixelsScheme, videoScheme } from './asset-open.mjs';
-import { assetExtensions, displayImageFormats, imageFormats, supportedAssetFormats, vectorFormats, videoFormats } from './asset-formats.mjs';
-import { compatibleVideo, mediaDecoderPid } from './media-decoder.mjs';
+import { officeRenderer, renderOfficePdf } from './office-preview.mjs';
+import { assetExtensions, displayImageFormats, imageFormats, modelFormats, supportedAssetFormats, vectorFormats, videoFormats } from './asset-formats.mjs';
+import { captureModelCompanions, ModelPreview } from './model-preview.mjs';
+import { compatibleVideo, ffmpeg, mediaDecoderPid } from './media-decoder.mjs';
+import { videoFrameInfo } from './video-acceleration.mjs';
+import { analyzeAudioScope } from './audio-scope-analysis.mjs';
+import { compatibleAudio, mediaWaveform } from './media-waveform.mjs';
+import { bundledExifTool } from './bundled-metadata.mjs';
 import { DocumentEdits, chooseDocumentEditor, documentEditorFormat } from './document-edits.mjs';
 import { GitBindings } from './git-bindings.mjs';
 import { conversionTargets, relativeFolder, WorkflowRunner } from './workflow-runner.mjs';
+import { writeProjectHistory } from './project-history.mjs';
 import { ProjectResources } from './project-resources.mjs';
 import { RecentProjects, inspectRecentProject } from './recent-projects.mjs';
 import { DraftProjects } from './draft-projects.mjs';
@@ -64,6 +71,14 @@ if (installation) {
   if (!app.requestSingleInstanceLock()) app.exit(1);
 }
 const stopStartupWatch = startupChallenge ? watchStartup(startupChallenge.supervisorPid, () => app.exit(1)) : undefined;
+if (packaged && !process.env.FORGE_METADATA_EXIFTOOL) {
+  try {
+    const exiftool = await bundledExifTool(process.resourcesPath, app.getPath('userData'));
+    if (exiftool) process.env.FORGE_METADATA_EXIFTOOL = exiftool;
+  } catch {
+    // Core reports reduced metadata when the optional inspection tool is unavailable.
+  }
+}
 const hardwareSettingsFile = path.join(app.getPath('userData'), 'hardware-acceleration.json');
 const configuredHardwareAcceleration = () => {
   try { return JSON.parse(readFileSync(hardwareSettingsFile, 'utf8')).enabled !== false; }
@@ -81,6 +96,7 @@ const recentProjects = new RecentProjects(app.getPath('userData'));
 const draftProjects = new DraftProjects(app.getPath('userData'));
 const gitBindings = new GitBindings(app.getPath('userData'));
 const assetOpen = new AssetOpen(app.getPath('userData'));
+const modelPreview = new ModelPreview(directory => assetOpen.discard(directory));
 const documentEdits = new DocumentEdits(app.getPath('userData'));
 const projectResources = new ProjectResources(coreExecutable);
 const desktopUpdates = new DesktopUpdates({
@@ -90,7 +106,7 @@ const desktopUpdates = new DesktopUpdates({
 });
 protocol.registerSchemesAsPrivileged([imageScheme, audioScheme, videoScheme, pixelsScheme].map(scheme => ({
   scheme, privileges: { standard: true, secure: true, stream: true,
-    corsEnabled: scheme === videoScheme || scheme === pixelsScheme, supportFetchAPI: scheme === pixelsScheme },
+    corsEnabled: scheme === videoScheme || scheme === pixelsScheme, supportFetchAPI: scheme === videoScheme || scheme === pixelsScheme },
 })));
 
 let window;
@@ -107,6 +123,8 @@ const siteBrowsers = new Map();
 const openingSites = new Map();
 let core;
 let pipelinePreviewCore;
+let pipelinePreviewQueue = Promise.resolve();
+const pipelinePreviewRequests = new Map();
 let openedDirectory;
 let openedProjectId;
 const workflow = new WorkflowRunner((command, options) => coreRequestWhenAvailable({ projectId: openedProjectId }, command, options),
@@ -114,7 +132,7 @@ const workflow = new WorkflowRunner((command, options) => coreRequestWhenAvailab
   (projectId, nodeId, status, view, signalSchedules) => {
     if (view && openedDirectory && projectId === openedProjectId) void remember(view.space, openedDirectory, { ok: true, value: view });
     if (window && !window.isDestroyed()) window.webContents.send('forge:project:workflow-event', { projectId, nodeId, status, view, signalSchedules });
-  }, rendererDirectory, () => hardwareAcceleration);
+  }, rendererDirectory, () => hardwareAcceleration, event => diagnostics.workflowStep(event));
 let directoryWatcher;
 let directoryWatchTimer;
 const authorizedProjects = new Map();
@@ -125,7 +143,7 @@ const intelligent = new Intelligent({
 const transcription = new Transcription({
   prepare: (request, destination, operationId) => core.request({ kind: 'researchTranscription', request, destination, operationId }),
   currentProject: () => openedProjectId,
-  copy: exportAudio => assetOpen.copy('wav', exportAudio),
+  copy: exportAudio => copyProjectAsset(openedProjectId, 'wav', exportAudio),
   discard: directory => assetOpen.discard(directory),
   cancelCopy: operationId => core.cancelAnalysis(operationId),
   fixturePort: fixtureMode ? Number(process.env.FORGE_QUALIFICATION_TRANSCRIPTION_PORT) : undefined,
@@ -141,6 +159,11 @@ let settingsReady;
 let restartingForUpdate = false;
 const diagnostics = new DesktopDiagnostics(coreExecutable, app.getPath('userData'), health => {
   if (window && !window.isDestroyed()) window.webContents.send('forge:diagnostics:health', health);
+}, () => {
+  if (window && !window.isDestroyed()) window.webContents.send('forge:diagnostics:changed');
+});
+app.on('child-process-gone', (_event, details) => {
+  if (!quitting && details.type === 'GPU') diagnostics.processExit('gpu-exit', details.reason);
 });
 
 function primaryFrame(frame) {
@@ -168,7 +191,9 @@ function bridge(command, handler, { needsCore = true, observe = true } = {}) {
       void diagnostics.deny();
       return projectError('FORBIDDEN', 'This frame cannot access Forge projects.');
     }
+    if (quitting) return projectError('PROJECT_BUSY', 'Forge is closing.');
     const previousProjectId = openedProjectId;
+    const started = performance.now();
     let reply;
     try {
       if (needsCore && !existsSync(coreExecutable)) {
@@ -182,7 +207,7 @@ function bridge(command, handler, { needsCore = true, observe = true } = {}) {
         ? projectError('CORE_BUSY', error.message)
         : projectError('CORE_UNAVAILABLE', 'Forge Core is not responding.');
     }
-    return observe ? diagnostics.observe(command, previousProjectId, reply) : reply;
+    return observe ? diagnostics.observe(command, previousProjectId, reply, payload, started) : reply;
   });
 }
 
@@ -340,13 +365,34 @@ bridge('hardware-acceleration-save', enabled => {
   hardwareSettingsWrite = save.then(() => {}, () => {});
   return save;
 });
-bridge('settings-save', input => {
+const desktopSettingValidators = new Map(Object.entries({
+  startup: value => ['home', 'lastProject'].includes(value),
+  gridStep: value => [8, 16, 24, 32, 48, 64].includes(value),
+  minimap: value => typeof value === 'boolean',
+  resourceIndicators: value => typeof value === 'boolean',
+  previewQuality: value => ['fast', 'balanced', 'detail'].includes(value),
+  playbackVolume: value => Number.isInteger(value) && value >= 0 && value <= 100,
+  loopMedia: value => typeof value === 'boolean',
+}));
+bridge('settings-save', async input => {
   if (choosingDirectory) return projectError('PROJECT_BUSY', 'Wait for the current operation to finish.');
-  if (!Number.isSafeInteger(input?.baseRevision) || input.baseRevision < 0 || typeof input.snapToGrid !== 'boolean') {
+  const patch = input?.preferences ?? { snapToGrid: input?.snapToGrid };
+  const valid = patch && typeof patch === 'object' && !Array.isArray(patch) && Object.entries(patch).every(([key, value]) => {
+    if (key === 'snapToGrid') return typeof value === 'boolean';
+    return key === 'desktop' && value && typeof value === 'object' && !Array.isArray(value) &&
+      Object.entries(value).every(([option, setting]) => desktopSettingValidators.get(option)?.(setting));
+  });
+  const baseRevision = input?.baseRevision;
+  if (!Number.isSafeInteger(baseRevision) || baseRevision < 0 || !valid) {
     return projectError('INVALID_INPUT', 'Choose a valid setting and revision.');
   }
+  const current = await requestSettings({ kind: 'settingsRead' });
+  if (!current.ok) return current;
+  if (current.value.revision !== baseRevision) return projectError('SETTINGS_CHANGED', 'The settings changed. Refresh them before trying again.');
+  const preferences = current.value.preferences;
   return requestSettings({
-    kind: 'settingsSave', baseRevision: input.baseRevision, preferences: { snapToGrid: input.snapToGrid },
+    kind: 'settingsSave', baseRevision, preferences: { snapToGrid: patch.snapToGrid ?? preferences.snapToGrid,
+      desktop: { ...preferences.desktop, ...patch.desktop } },
   });
 });
 bridge('settings-backup-export', async () => {
@@ -466,7 +512,7 @@ async function adoptDirectory(result, directory, expectedProjectId) {
   if (expectedProjectId && expectedProjectId !== space.projectId) {
     return projectError('PROJECT_CHANGED', 'This folder now belongs to a different project. Use Open project to choose its location.');
   }
-  if (openedProjectId !== space.projectId) closeProjectSites();
+  if (openedProjectId !== space.projectId || openedDirectory !== directory) closeProjectSites();
   openedDirectory = directory;
   openedProjectId = space.projectId;
   workflow.observe(space.projectId, space);
@@ -540,13 +586,15 @@ bridge('discard-draft', async id => {
       const result = await closeProject();
       if (!result.ok) return result;
     }
+    let warning;
     try {
       await draftProjects.discard(directory, id);
     } catch {
-      return { ok: true, value: null, warning: 'The draft remains available in Projects.' };
+      warning = 'Some temporary project files could not be removed.';
     }
+    documentEdits.forgetProject(id);
     authorizedProjects.delete(id);
-    return { ok: true, value: null };
+    return { ok: true, value: null, warning };
   } finally {
     choosingDirectory = false;
   }
@@ -588,6 +636,18 @@ async function safeDeletionDirectory(entry) {
   return directory;
 }
 
+async function projectHistoryReply(reply, directory, event, label) {
+  if (!reply.ok) return reply;
+  if (directory) {
+    try {
+      await writeProjectHistory(directory, { event, label, reason: 'Manual', result: 'Success' });
+      return reply;
+    } catch { /* The project action has already completed. */ }
+  }
+  const warning = 'Forge could not write this action to the project history.';
+  return { ...reply, warning: reply.warning ? reply.warning + ' ' + warning : warning };
+}
+
 bridge('remove-recent', async input => {
   const { id, mode } = input ?? {};
   if (mode !== 'forget' && mode !== 'delete') return projectError('INVALID_INPUT', 'Choose a project removal action.');
@@ -600,10 +660,9 @@ bridge('remove-recent', async input => {
     if (!entry) return projectError('PROJECT_NOT_RECENT', 'This project is no longer in the recent list.');
     const erase = mode === 'delete';
     const active = openedProjectId === id;
-    let identity;
+    const identity = await inspectRecentProject(entry);
     let directory;
     if (erase) {
-      identity = await inspectRecentProject(entry);
       if (!identity) return projectError('PROJECT_UNAVAILABLE', 'The project folder is unavailable or belongs to a different project.');
       directory = await safeDeletionDirectory(entry).catch(() => undefined);
       if (!directory) return projectError('INVALID_INPUT', 'This folder contains Forge or another registered project.');
@@ -645,7 +704,10 @@ bridge('remove-recent', async input => {
       warning ??= 'Forge could not update its recent projects list. The unavailable folder will be hidden.';
     }
     authorizedProjects.delete(id);
-    return { ok: true, value: { removed: true, closed: active }, warning };
+    const reply = { ok: true, value: { removed: true, closed: active }, warning };
+    if (erase) return reply;
+    const historyDirectory = identity && identity === await inspectRecentProject(entry) ? entry.directory : undefined;
+    return await projectHistoryReply(reply, historyDirectory, 'remove-from-recent', 'Remove from recent projects');
   } finally {
     choosingDirectory = false;
     workflow.resume();
@@ -692,13 +754,27 @@ bridge('save-as', async input => {
     const id = openedProjectId;
     const published = await core.request({ kind: 'publishDraft', parent, title, baseRevision: input.baseRevision });
     if (!published.ok) return published;
+    let bindingWarning;
+    try {
+      const nodes = published.value.space.nodes.filter(node => node.content.typeId === 'forge.git');
+      if (nodes.length) {
+        for (const node of nodes) {
+          const directory = await readProjectGitBinding(id, node.id);
+          if (!directory) continue;
+          const binding = await gitBindings.candidate(directory);
+          if (binding) await gitBindings.save(id, node.id, binding);
+        }
+      }
+    } catch {
+      bindingWarning = 'The project was saved. Some Git bindings need to be selected again.';
+    }
     const result = await adoptDirectory(published, path.join(parent, title), id);
     try {
-      await draftProjects.discard(draft, id);
+      await draftProjects.discard(draft, id, true);
     } catch {
       return { ...result, warning: result.warning ?? 'The project was saved. The local draft could not be cleared.' };
     }
-    return result;
+    return bindingWarning ? { ...result, warning: result.warning ?? bindingWarning } : result;
   } finally {
     choosingDirectory = false;
   }
@@ -794,6 +870,7 @@ bridge('gallery-image-fullscreen', active => {
 async function closeProject() {
   const result = await core.request({ kind: 'close' });
   if (result.ok) {
+    void modelPreview.clear();
     closeProjectSites();
     stopDirectoryWatch();
     projectResources.clear();
@@ -818,12 +895,12 @@ bridge('resources', async input => {
   }
   const contents = window?.webContents;
   const renderer = contents && !contents.isDestroyed() ? contents.getOSProcessId() : undefined;
-  const pids = [core?.pid, renderer, mediaDecoderPid(projectId), ...Array.from(siteBrowsers.values()).flatMap(browser => browser.resourcePids())];
+  const pids = [core?.pid, pipelinePreviewCore?.pid, renderer, mediaDecoderPid(projectId), ...Array.from(siteBrowsers.values()).flatMap(browser => browser.resourcePids())];
   const value = await projectResources.read(projectId, pids);
   return value ? { ok: true, value } : projectError('PROJECT_CHANGED', 'Project resources are unavailable.');
 }, { needsCore: false, observe: false });
-bridge('view', async () => {
-  const result = await core.request({ kind: 'view' });
+bridge('view', async options => {
+  const result = await core.request({ kind: 'view', renderEditorOutputs: options?.renderEditorOutputs !== false });
   return result.ok && draftProjects.contains(openedDirectory)
     ? { ...result, value: { ...result.value, temporary: true } } : result;
 });
@@ -832,11 +909,15 @@ bridge('archive', async input => {
   if (!openedProjectId || input?.projectId !== openedProjectId || !Number.isSafeInteger(input.baseRevision)) {
     return projectError('PROJECT_CHANGED', 'Open the project again before archiving it.');
   }
+  if (!workflow.pause()) return projectError('PROJECT_BUSY', 'Wait for the current workflow to finish.');
+  const directory = openedDirectory;
   choosingDirectory = true;
   try {
-    return await core.request({ kind: 'archiveProject', baseRevision: input.baseRevision });
+    const result = await core.request({ kind: 'archiveProject', baseRevision: input.baseRevision });
+    return await projectHistoryReply(result, directory, 'create-project-archive', 'Create project archive');
   } finally {
     choosingDirectory = false;
+    workflow.resume();
   }
 });
 bridge('archive-restore', async () => {
@@ -863,7 +944,9 @@ bridge('archive-restore', async () => {
     const folder = (stem || 'Forge') + ' restored ' + randomUUID().slice(0, 8);
     const directory = path.join(choice.filePaths[0], folder);
     const result = await core.request({ kind: 'restoreArchive', path: archive, destination: directory });
-    return result.ok ? await adoptDirectory(result, directory) : result;
+    if (!result.ok) return result;
+    const restored = await adoptDirectory(result, directory);
+    return await projectHistoryReply(restored, directory, 'restore-project-archive', 'Restore project archive');
   } finally {
     choosingDirectory = false;
     workflow.resume();
@@ -930,7 +1013,24 @@ bridge('backup-restore', async token => {
     choosingDirectory = false;
   }
 });
-bridge('logs-page', before => diagnostics.page(before ?? null), { needsCore: false });
+bridge('logs-page', request => diagnostics.page(request), { needsCore: false, observe: false });
+bridge('logs-clean', async input => {
+  if (input?.action === 'prune') return diagnostics.clean({ action: 'prune' });
+  if (input?.action === 'retention' && [7, 14, 30].includes(input.days)) {
+    return diagnostics.clean({ action: 'retention', days: input.days });
+  }
+  if (input?.action !== 'clear') return projectError('INVALID_INPUT', 'Choose a log maintenance action.');
+  if (choosingDirectory) return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
+  choosingDirectory = true;
+  try {
+    const { response } = await dialog.showMessageBox(window, {
+      type: 'warning', title: 'Clear logs', message: 'Clear all local diagnostics?',
+      detail: 'This removes the retained events from File → Logs.',
+      buttons: ['Cancel', 'Clear logs'], defaultId: 0, cancelId: 0, noLink: true,
+    });
+    return response === 1 ? diagnostics.clean({ action: 'clear' }) : { ok: true, value: null };
+  } finally { choosingDirectory = false; }
+}, { needsCore: false, observe: false });
 bridge('logs-export', async () => {
   if (choosingDirectory) return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
   choosingDirectory = true;
@@ -973,7 +1073,7 @@ bridge('apply', async envelope => {
   const deleted = ['deleteSelection', 'archiveSelection'].includes(kind) ? request.change.ids ?? [] :
     ['deleteNode', 'archiveNode'].includes(kind) ? [request.change.id] : [];
   const restored = ['restoreRevision', 'undo', 'redo'].includes(kind);
-  const before = deleted.length || restored ? await core.request({ kind: 'view' }) : undefined;
+  const before = deleted.length || restored ? await core.request({ kind: 'view', renderEditorOutputs: false }) : undefined;
   if (before && !before.ok) return before;
   if (openedProjectId !== envelope.projectId) return projectError('PROJECT_CHANGED', 'The active project changed.');
   const result = request.change?.kind === 'paste' && request.change.clipboardFiles !== undefined
@@ -986,7 +1086,7 @@ bridge('apply', async envelope => {
     else if (change.kind === 'connect' && change.target.portId === 'files') await assetOpen.invalidateVideos(change.target.nodeId);
     else for (const id of deleted) await assetOpen.invalidateVideos(id);
     if (before) {
-      const after = restored ? await core.request({ kind: 'view' }) : undefined;
+      const after = restored ? await core.request({ kind: 'view', renderEditorOutputs: false }) : undefined;
       const remaining = after?.ok && after.value.space.projectId === envelope.projectId
         ? new Set(after.value.space.nodes.map(node => node.id)) : undefined;
       const sites = before.value.space.nodes.filter(({ id, content }) =>
@@ -996,7 +1096,7 @@ bridge('apply', async envelope => {
     }
   }
   if (!result.ok || !directory) return result;
-  const view = await core.request({ kind: 'view' });
+  const view = await core.request({ kind: 'view', renderEditorOutputs: false });
   if (view.ok && view.value.space.projectId === envelope.projectId &&
       view.value.revision === result.value.revision && openedDirectory === directory) {
     workflow.observe(envelope.projectId, view.value.space);
@@ -1043,7 +1143,7 @@ const clipboardHeader = 'FORGE-SPACE/1\n';
 const canvasClipboardHeader = /^FORGE-(?:SCHEME|EDITOR)\/1\n/;
 
 async function withClipboardDirectory(useDirectory) {
-  const directory = await mkdtemp(path.join(tmpdir(), 'forge-space-clipboard-'));
+  const directory = await mkdtemp(path.join(await projectWorkingDirectory(openedProjectId, tmpdir()), 'forge-space-clipboard-'));
   const files = [];
   try {
     return await useDirectory((index, suffix = '') => {
@@ -1227,7 +1327,7 @@ bridge('import-assets', async input => {
         return projectError('INVALID_INPUT', 'The clipboard image has expired. Paste again.');
       }
       pendingClipboardImage = undefined;
-      clipboardDirectory = await mkdtemp(path.join(tmpdir(), 'forge-clipboard-'));
+      clipboardDirectory = await mkdtemp(path.join(await projectWorkingDirectory(input.projectId, tmpdir()), 'forge-clipboard-'));
       clipboardFile = path.join(clipboardDirectory, 'Clipboard image.' + image.extension);
       await writeFile(clipboardFile, image.bytes, { flag: 'wx' });
       paths = [clipboardFile];
@@ -1240,7 +1340,7 @@ bridge('import-assets', async input => {
       paths = drop.paths;
     } else {
       const selected = await dialog.showOpenDialog(window, {
-        title: input.galleryId ? 'Import media into Gallery' : input.datasetCell ? 'Attach files to cell' : 'Import files into Space',
+        title: input.galleryId ? 'Import media into Gallery' : input.datasetCell ? 'Attach files to cell' : input.schemeId ? 'Import files into Scheme' : 'Import files into Space',
         properties: input.datasetCell ? ['openFile'] : ['openFile', 'multiSelections'],
         filters: [input.galleryId
           ? { name: 'Gallery media', extensions: galleryExtensions }
@@ -1256,6 +1356,7 @@ bridge('import-assets', async input => {
     const imported = await core.request({
       kind: 'importAssets',
       galleryId: input.galleryId,
+      schemeId: input.schemeId,
       datasetCell: input.datasetCell,
       request: { operationId: input.operationId, baseRevision: input.baseRevision, paths, position: input.position },
     }, {
@@ -1266,6 +1367,13 @@ bridge('import-assets', async input => {
         });
       },
     });
+    if (imported.ok && !input.galleryId && !input.datasetCell) {
+      for (const [index, { asset }] of imported.value.items.entries()) {
+        if (asset && modelFormats.includes(asset.format)) {
+          await captureModelCompanions(openedDirectory, paths[index], asset).catch(() => {});
+        }
+      }
+    }
     if (input.galleryId && imported.ok && imported.value.items.some(item => item.asset)) {
       await assetOpen.invalidateVideos(input.galleryId);
     }
@@ -1351,6 +1459,17 @@ function currentGit(input) {
   return current;
 }
 
+async function projectGitBindings(projectId) {
+  return draftProjects.contains(authorizedProjects.get(projectId))
+    ? new GitBindings(await draftProjects.staging(projectId)) : gitBindings;
+}
+
+async function readProjectGitBinding(projectId, nodeId) {
+  const repository = await (await projectGitBindings(projectId)).read(projectId, nodeId);
+  if (repository || !draftProjects.containsLegacy(authorizedProjects.get(projectId))) return repository;
+  return gitBindings.read(projectId, nodeId);
+}
+
 bridge('git-bind', async input => {
   const current = currentGit(input);
   if (!current.ok) return current;
@@ -1366,7 +1485,7 @@ bridge('git-bind', async input => {
     const binding = await gitBindings.candidate(choice.filePaths[0]);
     if (!binding) return projectError('GIT_REPOSITORY', 'Choose a Git working tree with its own .git directory.');
     const state = await core.request({ kind: 'gitRead', nodeId, repository: binding.directory });
-    if (state.ok) await gitBindings.save(projectId, nodeId, binding);
+    if (state.ok) await (await projectGitBindings(projectId)).save(projectId, nodeId, binding);
     return state;
   } finally {
     choosingDirectory = false;
@@ -1381,7 +1500,8 @@ bridge('git-unbind', async input => {
     const { projectId, nodeId } = input;
     const card = await core.request({ kind: 'gitCheck', nodeId });
     if (!card.ok) return card;
-    await gitBindings.remove(projectId, nodeId);
+    await (await projectGitBindings(projectId)).remove(projectId, nodeId);
+    if (draftProjects.containsLegacy(authorizedProjects.get(projectId))) await gitBindings.remove(projectId, nodeId);
     return { ok: true, value: null };
   } finally {
     choosingDirectory = false;
@@ -1392,7 +1512,7 @@ async function gitRequest(input, kind, fields = {}) {
   const current = currentGit(input);
   if (!current.ok) return current;
   const { projectId, nodeId } = input;
-  const repository = await gitBindings.read(projectId, nodeId);
+  const repository = await readProjectGitBinding(projectId, nodeId);
   const active = currentGit(input);
   if (!active.ok) return active;
   if (!repository) return kind === 'gitRead'
@@ -1428,7 +1548,7 @@ bridge('gallery-open-image', async input => {
   if (!imageFormats.includes(format)) return projectError('INVALID_INPUT', 'Choose a Gallery image.');
   try {
     const displayFormat = displayImageFormats.includes(format) ? 'png' : format;
-    const copy = await assetOpen.copy(displayFormat, destination =>
+    const copy = await copyProjectAsset(projectId, displayFormat, destination =>
       core.request({ kind: 'exportGalleryImage', nodeId, sourceRevision, versionId, destination }));
     if (!copy.ok) return copy;
     if (projectId !== openedProjectId) {
@@ -1446,31 +1566,33 @@ bridge('video-open', async input => {
   if (!current.ok) return current;
   const { nodeId, versionId, sourceRevision } = input;
   const command = sourceRevision === undefined
-    ? { kind: 'exportAsset', nodeId, versionId }
+    ? { kind: input.viewer === true ? 'exportViewerAsset' : 'exportAsset', nodeId, versionId }
     : { kind: 'exportGalleryVideo', nodeId, versionId, sourceRevision };
-  return presentProjectVideo(input, command);
+  return presentProjectVideo(input, command, input.viewer === true || input.inline === true, input.countFrames === true);
 });
 
-async function presentProjectVideo({ projectId, nodeId, format, compatibility }, command, retained = false) {
+async function presentProjectVideo({ projectId, nodeId, format, compatibility, viewer }, command, retained = false, countFrames = false) {
   if (!videoFormats.includes(format) || (compatibility !== undefined && !['poster', 'scope', 'playback', 'scopePlayback'].includes(compatibility))) {
     return projectError('INVALID_INPUT', 'Choose a WebM, MP4, MOV or MKV video.');
   }
   const seen = assetOpen.videoRevision(nodeId);
   const isCurrent = () => projectId === openedProjectId && seen === assetOpen.videoRevision(nodeId);
-  const copy = await assetOpen.copy(format, destination => core.request({ ...command, destination }));
+  const copy = await copyProjectAsset(projectId, format, destination => coreRequestWhenAvailable({ projectId }, { ...command, destination }));
   if (!copy.ok) return copy;
   try {
-    const media = compatibility ? await compatibleVideo(copy.value, format, compatibility, isCurrent, projectId) : copy.value;
+    const media = compatibility ? await compatibleVideo(copy.value, format, compatibility, isCurrent, projectId, viewer === true) : copy.value;
     if (!media || !isCurrent()) {
       await assetOpen.discard(copy.value.directory);
       return projectError('SOURCE_CHANGED', 'The video source changed. Choose it again.');
     }
-    const src = await assetOpen.presentVideo(media, compatibility ? 'webm' : format, nodeId, retained);
+    const playbackFormat = compatibility ? 'webm' : format;
+    const frames = countFrames ? await videoFrameInfo(ffmpeg(), { file: media.file, format: playbackFormat }, media.directory) : undefined;
+    const src = await assetOpen.presentVideo(media, playbackFormat, nodeId, retained);
     if (!isCurrent()) {
       await assetOpen.releaseVideo(src);
       return projectError('SOURCE_CHANGED', 'The video source changed. Choose it again.');
     }
-    return { ok: true, value: { src } };
+    return { ok: true, value: frames ? { src, frames } : { src } };
   } catch (error) {
     await assetOpen.discard(copy.value.directory);
     return projectError('VIDEO_UNAVAILABLE', compatibility ? error.message : 'Forge could not open the video.');
@@ -1479,6 +1601,60 @@ async function presentProjectVideo({ projectId, nodeId, format, compatibility },
 
 bridge('video-release', async src => {
   await assetOpen.releaseVideo(src);
+  return { ok: true, value: null };
+}, { needsCore: false });
+
+bridge('media-waveform', async src => ({ ok: true, value: await mediaWaveform(assetOpen.mediaCopy(src)) ?? null }), { needsCore: false });
+
+bridge('audio-scope', async input => {
+  const { projectId, nodeId, versionId } = input;
+  const details = await coreRequestWhenAvailable(input, { kind: 'viewerDetails', nodeId, versionId });
+  if (!details.ok) return details;
+  try {
+    return await analyzeAudioScope(details.value.format, async analyze => {
+      const copy = await copyProjectAsset(projectId, details.value.format, destination =>
+        coreRequestWhenAvailable(input, { kind: 'exportViewerAsset', nodeId, versionId, destination }));
+      if (!copy.ok) return copy;
+      try {
+        const value = await analyze(copy.value);
+        return projectId === openedProjectId ? { ok: true, value } :
+          projectError('PROJECT_CHANGED', 'Open the file again.');
+      } finally {
+        await assetOpen.discard(copy.value.directory);
+      }
+    });
+  } catch (error) {
+    return projectError('AUDIO_SCOPE_UNAVAILABLE', error.message);
+  }
+});
+
+bridge('model-open', async input => {
+  const root = openedDirectory;
+  const { nodeId, versionId, projectId } = input ?? {};
+  const details = await coreRequestWhenAvailable(input, { kind: 'viewerDetails', nodeId, versionId });
+  if (!details.ok) return details;
+  const { format, bytes } = details.value;
+  if (!modelFormats.includes(format) || bytes > 128 * 1024 * 1024) {
+    return projectError('MODEL_UNAVAILABLE', 'The 3D viewer supports models up to 128 MiB.');
+  }
+  const copy = await copyProjectAsset(projectId, format, destination =>
+    coreRequestWhenAvailable(input, { kind: 'exportViewerAsset', nodeId, versionId, destination }));
+  if (!copy.ok) return copy;
+  try {
+    const model = await modelPreview.present(copy.value, { ...details.value, versionId }, root, input.thumbnail === true);
+    if (root !== openedDirectory || projectId !== openedProjectId) {
+      await modelPreview.release(model.id);
+      return projectError('PROJECT_CHANGED', 'Open the model in its project.');
+    }
+    return { ok: true, value: model };
+  } catch (error) {
+    await assetOpen.discard(copy.value.directory);
+    return projectError('MODEL_UNAVAILABLE', error.message);
+  }
+});
+
+bridge('model-release', async id => {
+  await modelPreview.release(id);
   return { ok: true, value: null };
 }, { needsCore: false });
 
@@ -1616,7 +1792,7 @@ bridge('research-audio', async input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
   const { projectId, targetId, sourceId, revision } = input;
-  const result = await assetOpen.copy('wav', destination => core.request({
+  const result = await copyProjectAsset(projectId, 'wav', destination => core.request({
     kind: 'exportResearchAudio', projectId, targetId, sourceId, revision, destination,
   }));
   if (!result.ok) return result;
@@ -1730,11 +1906,11 @@ bridge('dataset-attachment-preview', async input => {
 bridge('open-dataset-attachment', async input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
-  const { cell, versionId, format } = input;
+  const { projectId, cell, versionId, format } = input;
   if (!supportedAssetFormats.includes(format) || format === 'exe' || format === 'dll') {
     return projectError('INVALID_INPUT', 'Unsupported attachment format.');
   }
-  const copy = await assetOpen.copy(format, destination =>
+  const copy = await copyProjectAsset(projectId, format, destination =>
     core.request({ kind: 'exportDatasetAttachment', cell, versionId, destination }));
   if (!copy.ok) return copy;
   if (await shell.openPath(copy.value.file)) {
@@ -1974,10 +2150,10 @@ bridge('comparison-media-open', async input => {
   if (!current.ok) return current;
   const { projectId, targetId, format } = input;
   const command = { kind: 'exportComparisonMedia', selection: comparisonMediaSelection(input) };
-  if (videoFormats.includes(format)) return presentProjectVideo({ ...input, nodeId: targetId }, command, true);
+  if (videoFormats.includes(format)) return presentProjectVideo({ ...input, nodeId: targetId }, command, true, input.countFrames === true);
   if (!imageFormats.includes(format)) return projectError('INVALID_INPUT', 'Choose supported media from Comparison.');
   const display = displayImageFormats.includes(format) ? 'png' : format;
-  const copy = await assetOpen.copy(display, destination => core.request({ ...command, destination }));
+  const copy = await copyProjectAsset(projectId, display, destination => core.request({ ...command, destination }));
   if (!copy.ok) return copy;
   if (projectId !== openedProjectId) {
     await assetOpen.discard(copy.value.directory);
@@ -2074,8 +2250,9 @@ bridge('open-edit-copy', async input => {
     if (!edit) {
       const confirmed = await confirmFileAction('Open a writable copy?', 'Select an installed editor in Windows. Save changes to the copy and return to Forge to import them.', 'Choose editor');
       if (!confirmed) return { ok: true, value: null };
+      const workingDirectory = draftProjects.contains(openedDirectory) ? await draftProjects.staging(input.projectId, true) : undefined;
       const prepared = await documentEdits.create(input, details.value.format, destination =>
-        core.request({ kind: 'exportAsset', nodeId, versionId, destination }));
+        core.request({ kind: 'exportAsset', nodeId, versionId, destination }), workingDirectory);
       if (!prepared.ok) return prepared;
       edit = prepared.value;
     }
@@ -2155,10 +2332,56 @@ bridge('discard-edit-copy', async input => {
 }, { needsCore: false });
 
 bridge('preview-asset', async input => {
+  const result = await coreRequestWhenAvailable(input, { kind: 'previewAsset', nodeId: input?.nodeId, versionId: input?.versionId });
+  return assetPreviewForRenderer(result);
+});
+
+bridge('pool-contents', input => coreRequestWhenAvailable(input, { kind: 'poolContents', nodeId: input?.nodeId }));
+bridge('office-pages', input => coreRequestWhenAvailable(input, { kind: 'officePages', nodeId: input?.nodeId, versionId: input?.versionId }));
+bridge('viewer-excerpt', async input => {
+  const result = await coreRequestWhenAvailable(input, { kind: 'viewerExcerpt', nodeId: input?.nodeId, versionId: input?.versionId });
+  return result.ok && result.value ? assetPreviewForRenderer(result) : result;
+});
+const viewerMediaMime = new Map([
+  ['pdf', 'application/pdf'], ['ai', 'application/pdf'],
+  ['gif', 'image/gif'], ['webp', 'image/webp'],
+  ['txt', 'text/plain'], ['md', 'text/plain'], ['json', 'application/json'],
+  ['wav', 'audio/wav'], ['mp3', 'audio/mpeg'], ['flac', 'audio/flac'],
+  ['aac', 'audio/aac'], ['m4a', 'audio/mp4'],
+]);
+bridge('viewer-asset', async input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
-  const result = await core.request({ kind: 'previewAsset', nodeId: input.nodeId, versionId: input.versionId });
-  return assetPreviewForRenderer(result);
+  const { nodeId, versionId, projectId } = input;
+  const details = await core.request({ kind: 'viewerDetails', nodeId, versionId });
+  if (!details.ok) return details;
+  const { format } = details.value;
+  const office = officeRenderer(format);
+  const mime = viewerMediaMime.get(format);
+  if (!office && !mime && !imageFormats.includes(format)) return projectError('VIEWER_UNAVAILABLE', 'This file has no visual preview.');
+  const displayFormat = displayImageFormats.includes(format) ? 'png' : format;
+  const copy = await copyProjectAsset(projectId, displayFormat, destination =>
+    core.request({ kind: 'exportViewerAsset', nodeId, versionId, destination }));
+  if (!copy.ok) return copy;
+  try {
+    const rendering = office ? await renderOfficePdf(office, copy.value, await projectWorkingDirectory(projectId, tmpdir())) : undefined;
+    if (projectId !== openedProjectId) {
+      await assetOpen.discard(copy.value.directory);
+      return projectError('PROJECT_CHANGED', 'Open the file again.');
+    }
+    if (rendering) {
+      const src = await assetOpen.presentViewerMedia({ ...copy.value, file: rendering.file }, 'application/pdf', nodeId);
+      return { ok: true, value: { src, media: true, pdf: true, bytes: rendering.bytes } };
+    }
+    const useCompatibleAudio = input.audioCompatibility === true && mime?.startsWith('audio/');
+    const samples = useCompatibleAudio ? await compatibleAudio({ ...copy.value, mime }) : copy.value;
+    const src = mime ? await assetOpen.presentViewerMedia(samples, useCompatibleAudio ? 'audio/flac' : mime, nodeId)
+      : await assetOpen.presentImage(copy.value, true);
+    return { ok: true, value: { src, media: Boolean(mime), bytes: details.value.bytes } };
+  } catch (error) {
+    await assetOpen.discard(copy.value.directory);
+    throw error;
+  }
 });
 
 function assetPreviewForRenderer(result) {
@@ -2170,7 +2393,7 @@ function assetPreviewForRenderer(result) {
 bridge('open-asset', async input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
-  const { nodeId, versionId } = input;
+  const { projectId, nodeId, versionId } = input;
   choosingDirectory = true;
   try {
     const details = await core.request({ kind: 'assetDetails', nodeId, versionId });
@@ -2179,7 +2402,7 @@ bridge('open-asset', async input => {
     if (format === 'exe' || format === 'dll') {
       return projectError('VIEWER_UNAVAILABLE', 'Use Download original for executable files and libraries.');
     }
-    const copy = await assetOpen.copy(format, destination => core.request({ kind: 'exportAsset', nodeId, versionId, destination }));
+    const copy = await copyProjectAsset(projectId, format, destination => core.request({ kind: 'exportAsset', nodeId, versionId, destination }));
     if (!copy.ok) return copy;
     if (copy.value.mime) {
       const src = await assetOpen.presentImage(copy.value);
@@ -2199,12 +2422,12 @@ bridge('open-asset', async input => {
   }
 });
 
-async function openScopePixels(input, command) {
+async function openScopePixels(input, command, render) {
   const current = currentAsset(input);
   if (!current.ok) return current;
   const directory = openedDirectory;
-  const copy = await assetOpen.copy('rgba', destination =>
-    coreRequestWhenAvailable(input, { ...command, destination }));
+  const copy = await copyProjectAsset(input.projectId, 'rgba', render ?? (destination =>
+    coreRequestWhenAvailable(input, { ...command, destination })));
   if (!copy.ok) return copy;
   if (input.projectId !== openedProjectId || directory !== openedDirectory) {
     await assetOpen.discard(copy.value.directory);
@@ -2217,9 +2440,14 @@ async function openScopePixels(input, command) {
 bridge('scope-pixels', input => openScopePixels(input, {
   kind: 'exportScopePixels', nodeId: input?.nodeId, versionId: input?.versionId,
 }));
-bridge('pipeline-scope-pixels', input => openScopePixels(input, {
-  kind: 'exportPipelineScopePixels', targetId: input?.targetId, scopeId: input?.scopeId,
-}));
+bridge('pipeline-scope-pixels', input => {
+  const { draft, scopeId } = input ?? {};
+  const directory = openedDirectory;
+  if (draft !== undefined && !validPipelineDraft(draft)) return pipelineDraftLimit();
+  return openScopePixels(input, {
+    kind: 'exportPipelineScopePixels', targetId: input?.targetId, scopeId,
+  }, draft && (destination => renderPipelinePreview({ ...input, viewId: scopeId, previewEdge: 1536 }, destination, directory, true)));
+});
 
 bridge('release-image', async src => {
   await assetOpen.releaseImage(src);
@@ -2242,7 +2470,7 @@ bridge('editor-open-image', async input => {
   if (format !== 'jpeg' && format !== 'png') {
     return projectError('VIEWER_UNAVAILABLE', 'Editor accepts JPG and PNG images.');
   }
-  const copy = await assetOpen.copy(format, destination => core.request({ kind: 'exportAsset', nodeId, versionId, destination }));
+  const copy = await copyProjectAsset(projectId, format, destination => core.request({ kind: 'exportAsset', nodeId, versionId, destination }));
   if (!copy.ok) return copy;
   if (projectId !== openedProjectId) {
     await assetOpen.discard(copy.value.directory);
@@ -2294,27 +2522,45 @@ bridge('pipeline-source-info', input => {
   return current.ok ? core.request({ kind: 'pipelineSourceInfo', nodeId: input.nodeId, versionId: input.versionId }) : current;
 });
 
+function validPipelineDraft(draft) {
+  return draft && typeof draft === 'object' && Buffer.byteLength(JSON.stringify(draft)) <= 512 * 1024;
+}
+
+function pipelineDraftLimit() {
+  return projectError('INVALID_INPUT', 'The Pipeline preview exceeds the canvas limit.');
+}
+
+function renderPipelinePreview(input, destination, directory, scope = false) {
+  const { projectId, targetId, viewId, draft, previewEdge } = input;
+  const key = JSON.stringify([projectId, targetId, viewId]);
+  const ticket = Symbol();
+  pipelinePreviewRequests.set(key, ticket);
+  const render = pipelinePreviewQueue.then(() => {
+    if (pipelinePreviewRequests.get(key) !== ticket) return projectError('PREVIEW_SUPERSEDED', 'A newer preview was requested.');
+    const current = currentAsset(input);
+    if (!current.ok) return current;
+    if (directory !== openedDirectory) return projectError('PROJECT_CHANGED', 'The image source changed.');
+    if (!pipelinePreviewCore?.pid) pipelinePreviewCore = new CoreClient(coreExecutable);
+    return pipelinePreviewCore.request({
+      kind: 'exportPipelineDraft', directory, projectId, targetId, viewId, destination, draft, hardwareAcceleration,
+      previewEdge: Number.isInteger(previewEdge) ? Math.max(128, Math.min(2304, previewEdge)) : undefined, scope,
+    });
+  });
+  pipelinePreviewQueue = render.catch(() => {});
+  return render.finally(() => {
+    if (pipelinePreviewRequests.get(key) === ticket) pipelinePreviewRequests.delete(key);
+  });
+}
+
 bridge('editor-open-canvas-image', async input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
   const { projectId, targetId, viewId, draft } = input;
-  if (draft !== undefined && (!draft || typeof draft !== 'object' || Buffer.byteLength(JSON.stringify(draft)) > 512 * 1024)) {
-    return projectError('INVALID_INPUT', 'The Pipeline preview exceeds the canvas limit.');
-  }
+  if (draft !== undefined && !validPipelineDraft(draft)) return pipelineDraftLimit();
   const directory = openedDirectory;
-  const copy = await assetOpen.copy('png', destination => {
-    if (!draft) return coreRequestWhenAvailable(input, { kind: 'exportEditorCanvasImage', targetId, viewId, destination });
-    if (!pipelinePreviewCore?.pid) pipelinePreviewCore = new CoreClient(coreExecutable);
-    const worker = pipelinePreviewCore;
-    return worker.whenAvailable(() => {
-      const current = currentAsset(input);
-      if (!current.ok) return current;
-      if (directory !== openedDirectory) return projectError('PROJECT_CHANGED', 'The image source changed.');
-      return worker.request({
-        kind: 'exportPipelineDraft', directory, projectId, targetId, viewId, destination, draft, hardwareAcceleration,
-      });
-    });
-  });
+  const copy = await copyProjectAsset(projectId, 'png', destination => draft
+    ? renderPipelinePreview(input, destination, directory)
+    : coreRequestWhenAvailable(input, { kind: 'exportEditorCanvasImage', targetId, viewId, destination }));
   if (!copy.ok) return copy;
   if (projectId !== openedProjectId || directory !== openedDirectory) {
     await assetOpen.discard(copy.value.directory);
@@ -2386,7 +2632,9 @@ const siteIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 function closeActiveSite() {
   const binding = activeSite;
   activeSite = undefined;
-  binding?.browser?.detach();
+  if (binding?.temporaryId) {
+    if (binding.browser) void purgeSiteBrowser(binding.projectId, binding.temporaryId, true, binding.browser).catch(() => {});
+  } else binding?.browser?.detach();
 }
 
 function closeSiteBrowser(nodeId) {
@@ -2401,8 +2649,8 @@ async function discardSiteBrowser(projectId, nodeId, content) {
   if (sameProject && activeSite?.nodeId === nodeId) closeActiveSite();
   const browser = sameProject ? siteBrowsers.get(nodeId) : undefined;
   if (sameProject) { openingSites.delete(nodeId); siteBrowsers.delete(nodeId); }
-  const { anonymous } = JSON.parse(content.payload);
-  await purgeSiteBrowser(projectId, content.plainId, anonymous, browser);
+  const { anonymous = false } = JSON.parse(content.payload);
+  await purgeSiteBrowser(projectId, content.plainId, anonymous || draftProjects.contains(authorizedProjects.get(projectId)), browser);
 }
 
 function closeProjectSites() {
@@ -2410,6 +2658,37 @@ function closeProjectSites() {
   openingSites.clear();
   for (const browser of siteBrowsers.values()) browser.close();
   siteBrowsers.clear();
+}
+
+async function savedSourceAddress(projectId, nodeId, address) {
+  if (typeof address !== 'string' || allowedSiteUrl(address) !== address ||
+      typeof nodeId !== 'string' || !siteIdPattern.test(nodeId) || openedProjectId !== projectId) return null;
+  const reply = await core.request({ kind: 'view' });
+  if (!reply.ok || openedProjectId !== projectId || reply.value.space.projectId !== projectId) return null;
+  const content = reply.value.space.nodes.find(node => node.id === nodeId)?.content;
+  return content?.typeId === 'forge.sources' && content.schemaVersion === 1
+    && JSON.parse(content.payload).links?.some(link => link.url === address) ? address : null;
+}
+
+function projectWorkingDirectory(projectId, fallback) {
+  return draftProjects.contains(authorizedProjects.get(projectId)) ? draftProjects.staging(projectId) : fallback;
+}
+
+async function copyProjectAsset(projectId, format, exportAsset) {
+  const changed = () => projectError('PROJECT_CHANGED', 'Open the file again.');
+  if (!projectId || projectId !== openedProjectId) return changed();
+  const directory = openedDirectory;
+  const workingDirectory = await projectWorkingDirectory(projectId, app.getPath('userData'));
+  if (directory !== openedDirectory) return changed();
+  return assetOpen.copy(format, destination => directory === openedDirectory ? exportAsset(destination) : changed(), workingDirectory);
+}
+
+function temporarySourceBrowser(projectId, plainId, profileDirectory, url) {
+  return new SiteBrowser(window, {
+    projectId, plainId, url, anonymous: true, profileDirectory, xrayExecutable,
+    configureTestCertificate: fixtureMode ? useFixtureCertificate : undefined,
+    trackAlt: trackLeftAlt, leftAltDown: () => leftAltPressed,
+  });
 }
 
 function browserForSite(projectId, nodeId, createEmpty = false) {
@@ -2429,9 +2708,13 @@ function browserForSite(projectId, nodeId, createEmpty = false) {
     }
     const { url, reference, anonymous } = JSON.parse(content.payload);
     if (!createEmpty && !(url || reference?.url)) return { ok: true, value: null };
+    const profileDirectory = await projectWorkingDirectory(projectId, app.getPath('userData'));
+    if (openedProjectId !== projectId || openingSites.get(nodeId) !== pending) {
+      return projectError('PROJECT_CHANGED', 'This Site no longer belongs to the open project.');
+    }
     const browser = new SiteBrowser(window, {
-      projectId, plainId: content.plainId, anonymous,
-      profileDirectory: app.getPath('userData'),
+      projectId, plainId: content.plainId, anonymous: anonymous === true || draftProjects.contains(openedDirectory),
+      profileDirectory,
       xrayExecutable,
       configureTestCertificate: fixtureMode ? useFixtureCertificate : undefined,
       trackAlt: trackLeftAlt, leftAltDown: () => leftAltPressed,
@@ -2454,16 +2737,26 @@ bridge('site-attach', async input => {
     return projectError('INVALID_INPUT', 'Choose a Site card from Space.');
   }
   closeActiveSite();
-  const binding = { lease: input.lease, nodeId: input.nodeId, projectId: openedProjectId };
+  const binding = { lease: input.lease, nodeId: input.nodeId, projectId: openedProjectId,
+    temporaryId: input.sourceUrl === undefined ? undefined : randomUUID() };
   activeSite = binding;
   try {
-    let reply = await browserForSite(binding.projectId, binding.nodeId, true);
-    if (reply.ok && !reply.value) reply = await browserForSite(binding.projectId, binding.nodeId, true);
-    if (!reply.ok) return reply;
-    if (!reply.value || activeSite !== binding || openedProjectId !== binding.projectId || choosingDirectory) {
+    if (binding.temporaryId) {
+      const address = await savedSourceAddress(binding.projectId, binding.nodeId, input.sourceUrl);
+      if (!address) return projectError('INVALID_INPUT', 'Choose a saved link from Sources.');
+      const profileDirectory = await projectWorkingDirectory(binding.projectId, app.getPath('userData'));
+      if (activeSite === binding && !choosingDirectory) {
+        binding.browser = temporarySourceBrowser(binding.projectId, binding.temporaryId, profileDirectory, address);
+      }
+    } else {
+      let reply = await browserForSite(binding.projectId, binding.nodeId, true);
+      if (reply.ok && !reply.value) reply = await browserForSite(binding.projectId, binding.nodeId, true);
+      if (!reply.ok) return reply;
+      binding.browser = reply.value;
+    }
+    if (!binding.browser || activeSite !== binding || openedProjectId !== binding.projectId || choosingDirectory) {
       return projectError('PROJECT_CHANGED', 'This Site is no longer open.');
     }
-    binding.browser = reply.value;
     binding.browser.attach({
       update: state => {
         if (activeSite === binding && !window.isDestroyed()) window.webContents.send('forge:site:state', { lease: binding.lease, state });
@@ -2513,7 +2806,28 @@ bridge('site-preview', async input => {
       activeSite?.nodeId === input.nodeId || choosingDirectory) return { ok: true, value: null };
   const reply = await browserForSite(input.projectId, input.nodeId);
   if (!reply.ok) return reply;
-  return { ok: true, value: await reply.value?.preview() ?? null };
+  return { ok: true, value: await reply.value?.preview(input.loaded === true) ?? null };
+}, { observe: false });
+
+bridge('source-preview', async input => {
+  if (!openedProjectId || choosingDirectory || window.isMinimized() || !window.isVisible()) return { ok: true, value: null };
+  const address = await savedSourceAddress(input?.projectId, input?.nodeId, input?.url);
+  if (!address || choosingDirectory) return { ok: true, value: null };
+  const plainId = randomUUID();
+  const profileDirectory = await projectWorkingDirectory(input.projectId, app.getPath('userData'));
+  if (openedProjectId !== input.projectId || choosingDirectory) return { ok: true, value: null };
+  const browser = temporarySourceBrowser(input.projectId, plainId, profileDirectory);
+  let deadline;
+  try {
+    const value = await Promise.race([
+      browser.snapshot(address),
+      new Promise(resolve => { deadline = setTimeout(() => resolve(null), 8000); }),
+    ]);
+    return { ok: true, value: openedProjectId === input.projectId ? value : null };
+  } finally {
+    clearTimeout(deadline);
+    await purgeSiteBrowser(input.projectId, plainId, true, browser).catch(() => {});
+  }
 }, { observe: false });
 
 bridge('site-command', async input => {
@@ -2707,7 +3021,10 @@ async function openWindow() {
   window.webContents.on('did-start-navigation', details => {
     if (details.isMainFrame && !details.isSameDocument) restoreGalleryWindow();
   });
-  window.webContents.on('render-process-gone', restoreGalleryWindow);
+  window.webContents.on('render-process-gone', (_event, details) => {
+    restoreGalleryWindow();
+    if (!quitting) diagnostics.processExit('renderer-exit', details.reason);
+  });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   if (offscreenBenchmark) window.webContents.setFrameRate(60);
   window.on('close', event => {
@@ -2742,14 +3059,19 @@ app.whenReady().then(async () => {
   }
   const profile = session.defaultSession;
   profile.webRequest.onBeforeRequest({ urls: [imageScheme, audioScheme, videoScheme, pixelsScheme].map(scheme => scheme + '://*/*') }, (details, callback) => {
-    const expected = details.url.startsWith(pixelsScheme + ':') ? 'xhr'
+    const modelResource = details.url.startsWith(videoScheme + '://model/');
+    const documentImage = details.resourceType === 'image' && details.url.startsWith(videoScheme + '://document/')
+      && assetOpen.mediaCopy(details.url)?.mime.startsWith('image/');
+    const expected = details.url.startsWith(pixelsScheme + ':') || details.url.startsWith(videoScheme + '://document/') ? 'xhr'
       : details.url.startsWith(imageScheme + ':') ? 'image' : 'media';
-    callback({ cancel: details.webContentsId !== window?.webContents?.id || details.resourceType !== expected || !primaryFrame(details.frame) });
+    const allowed = modelResource ? ['xhr', 'image'].includes(details.resourceType) : documentImage || details.resourceType === expected;
+    callback({ cancel: details.webContentsId !== window?.webContents?.id || !allowed || !primaryFrame(details.frame) });
   });
   profile.protocol.handle(imageScheme, request => assetOpen.response(request));
   profile.protocol.handle(pixelsScheme, request => assetOpen.response(request));
   profile.protocol.handle(audioScheme, request => assetOpen.audioResponse(request));
-  profile.protocol.handle(videoScheme, request => assetOpen.videoResponse(request));
+  profile.protocol.handle(videoScheme, request => new URL(request.url).hostname === 'model'
+    ? modelPreview.response(request) : assetOpen.videoResponse(request));
   if (startupChallenge) {
     await openWindow();
     await completeStartup(startupChallenge, window, coreExecutable);
@@ -2759,6 +3081,7 @@ app.whenReady().then(async () => {
     window.show();
   }
   void assetOpen.sweep().catch(() => {});
+  await draftProjects.sweep().catch(() => {});
   void sweepSiteDownloads(app.getPath('userData')).catch(() => {});
   await documentEdits.restore();
   if (!startupChallenge) await openWindow();
@@ -2782,7 +3105,8 @@ app.on('before-quit', event => {
   pipelinePreviewCore?.close();
   intelligent.clear();
   transcription.clear();
-  void Promise.allSettled([assetOpen.clearPreviews(), diagnostics.stop()]).then(() => {
+  closeProjectSites();
+  void Promise.allSettled([assetOpen.clearPreviews().finally(() => draftProjects.close()), modelPreview.clear(), diagnostics.stop()]).then(() => {
     // A blocked renderer cannot run the normal close handlers.
     if (unresponsiveQuitWindow && !unresponsiveQuitWindow.isDestroyed()) unresponsiveQuitWindow.destroy();
     app.quit();

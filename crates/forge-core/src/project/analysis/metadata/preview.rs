@@ -51,11 +51,22 @@ pub(super) fn render(project: &Project, file: MetadataFile) -> Result<Option<Met
 }
 
 pub(super) fn render_asset(project: &Project, asset: AssetRef) -> Result<Option<MetadataPreview>> {
-    let format = asset.format;
-    if is_image(format) || format.is_vector() {
+    render_source(project, SourceFile::Managed(asset))
+}
+
+pub(super) fn render_source(
+    project: &Project,
+    source: SourceFile,
+) -> Result<Option<MetadataPreview>> {
+    let Some(format) = source.format() else {
+        return Ok(None);
+    };
+    if (is_image(format) || format.is_vector())
+        && let SourceFile::Managed(asset) = &source
+    {
         return Ok(visual(
             AssetStore::open(&project.root, &project.connection, false)?
-                .visual_thumbnail(&asset, 384)?,
+                .visual_thumbnail(asset, 384)?,
         ));
     }
     let mime = match format {
@@ -64,6 +75,9 @@ pub(super) fn render_asset(project: &Project, asset: AssetRef) -> Result<Option<
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         }
         AssetFormat::Odt => "application/vnd.oasis.opendocument.text",
+        AssetFormat::Pptx => {
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        }
         AssetFormat::Xlsx => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         AssetFormat::Csv => "text/csv",
         AssetFormat::Tsv => "text/tab-separated-values",
@@ -83,9 +97,10 @@ pub(super) fn render_asset(project: &Project, asset: AssetRef) -> Result<Option<
         AssetFormat::Ttc => "font/collection",
         AssetFormat::Woff => "font/woff",
         AssetFormat::Woff2 => "font/woff2",
+        AssetFormat::Zip => "application/zip",
         _ => "",
     };
-    render_contents(project, SourceFile::Managed(asset), mime, None)
+    render_contents(project, source, mime, None)
 }
 
 fn visual(preview: AssetPreview) -> Option<MetadataPreview> {
@@ -156,14 +171,17 @@ fn render_contents(
     if matches!(
         mime,
         "application/zip" | "application/x-7z-compressed" | "application/vnd.rar"
-    ) {
-        return Ok(archive.and_then(excerpt));
+    ) && let Some(archive) = archive
+    {
+        return Ok(excerpt(archive));
     }
     let limit = match mime {
         "application/pdf" => MAX_PDF_BYTES,
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         | "application/vnd.oasis.opendocument.text"
+        | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
         | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        | "application/zip"
         | "text/plain"
         | "text/csv"
         | "text/tab-separated-values"
@@ -194,9 +212,12 @@ fn render_contents(
             })
         }
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => {
-            document(&bytes, true)
+            document(bytes, AssetFormat::Docx)
         }
-        "application/vnd.oasis.opendocument.text" => document(&bytes, false),
+        "application/vnd.oasis.opendocument.text" => document(bytes, AssetFormat::Odt),
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => {
+            document(bytes, AssetFormat::Pptx)
+        }
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => {
             crate::dataset::file_excerpt(&bytes, None).map(|rows| MetadataPreview::Table { rows })
         }
@@ -212,6 +233,7 @@ fn render_contents(
                     .or_else(|| excerpt(&text))
             })
         }
+        "application/zip" => zip_excerpt(&bytes),
         _ => details::text_data(&bytes).and_then(|(text, _)| excerpt(&text)),
     };
     Ok(thumbnail)
@@ -320,18 +342,18 @@ fn excerpt(text: &str) -> Option<MetadataPreview> {
     (!text.is_empty()).then_some(MetadataPreview::Text { text })
 }
 
-fn document(bytes: &[u8], word: bool) -> Option<MetadataPreview> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
+fn document(bytes: Vec<u8>, format: AssetFormat) -> Option<MetadataPreview> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes.as_slice())).ok()?;
     if archive.len() > 4096 {
         return None;
     }
-    let thumbnails: &[(&str, AssetFormat)] = if word {
+    let thumbnails: &[(&str, AssetFormat)] = if format == AssetFormat::Odt {
+        &[("Thumbnails/thumbnail.png", AssetFormat::Png)]
+    } else {
         &[
             ("docProps/thumbnail.jpeg", AssetFormat::Jpeg),
             ("docProps/thumbnail.png", AssetFormat::Png),
         ]
-    } else {
-        &[("Thumbnails/thumbnail.png", AssetFormat::Png)]
     };
     for &(name, format) in thumbnails {
         if let Some(data) = member(&mut archive, name)
@@ -340,12 +362,27 @@ fn document(bytes: &[u8], word: bool) -> Option<MetadataPreview> {
             return Some(preview);
         }
     }
-    let text = if word {
-        super::super::document_text::docx_text(bytes, &mut || Ok(())).ok()?
-    } else {
-        odt_text(&member(&mut archive, "content.xml")?)?
+    let text = match format {
+        AssetFormat::Docx => super::super::document_text::docx_text(&bytes, &mut || Ok(())).ok()?,
+        AssetFormat::Odt => odt_text(&member(&mut archive, "content.xml")?)?,
+        AssetFormat::Pptx => AssetStore::office_pages(bytes, format)
+            .ok()?
+            .into_iter()
+            .next()?,
+        _ => return None,
     };
     excerpt(&text)
+}
+
+fn zip_excerpt(bytes: &[u8]) -> Option<MetadataPreview> {
+    let archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
+    let names = archive
+        .file_names()
+        .filter_map(std::result::Result::ok)
+        .take(12)
+        .collect::<Vec<_>>()
+        .join("\n");
+    excerpt(&names)
 }
 
 fn member(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str) -> Option<Vec<u8>> {

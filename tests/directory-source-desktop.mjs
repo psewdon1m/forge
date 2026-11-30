@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import executablePath from 'electron';
 import { _electron, expect } from '@playwright/test';
+import { formatBytes } from '../ui/src/byte-size.ts';
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const parent = path.join(root, '.local', 'qualification');
@@ -268,7 +269,7 @@ try {
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
   const values = card(display).locator('.note-linked-value');
   const scopedBytes = await bytes([...names.filter(name => name.startsWith('materials/')), 'materials/outside-edit.txt']);
-  await expect(values).toHaveText(['File count 27', 'Folder size ' + scopedBytes + ' bytes', 'Text from another note']);
+  await expect(values).toHaveText(['File count 27', 'Folder size ' + formatBytes(scopedBytes), 'Text from another note']);
   await expect(card(display).locator('.react-flow__handle-left')).toHaveAttribute('data-connected', 'true');
   await expect(card(display).getByText('Folder summary', { exact: true })).toBeVisible();
   const noteGraph = await view();
@@ -303,7 +304,7 @@ try {
   await connect(display + ':text', repeated + ':text', 'Untitled note · text → Untitled note · text');
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
   const repeatedValue = card(repeated).locator('.note-linked-value');
-  const forwardedText = (count, bytes) => ['Folder summary', 'File count ' + count, 'Folder size ' + bytes + ' bytes', 'Text from another note'].join('\n');
+  const forwardedText = (count, bytes) => ['Folder summary', 'File count ' + count, 'Folder size ' + formatBytes(bytes), 'Text from another note'].join('\n');
   const repeatedGraph = await view();
   const forwardedLink = repeatedGraph.space.links.find(link => link.target.nodeId === repeated);
   const readForwarded = sourceRevision => api('linkedText', {
@@ -314,7 +315,7 @@ try {
   await expect.poll(() => repeatedValue.textContent()).toBe(forwardedText(27, scopedBytes));
 
   await writeFile(path.join(nested, 'note-live.txt'), 'more');
-  await expect(values).toHaveText(['File count 28', 'Folder size ' + (scopedBytes + 4) + ' bytes', 'Text from another note']);
+  await expect(values).toHaveText(['File count 28', 'Folder size ' + formatBytes(scopedBytes + 4), 'Text from another note']);
   await expect.poll(() => repeatedValue.textContent()).toBe(forwardedText(28, scopedBytes + 4));
   assert.equal((await readForwarded(previousText.sourceRevision)).error.code, 'SOURCE_CHANGED');
 
@@ -353,7 +354,7 @@ try {
   await page.keyboard.up('Control');
   await expect(countEdge).toHaveCount(0);
   await expect(sizeEdge).toHaveCount(1);
-  await expect(values).toHaveText(['Folder size ' + (scopedBytes + 4) + ' bytes', 'Text from another note']);
+  await expect(values).toHaveText(['Folder size ' + formatBytes(scopedBytes + 4), 'Text from another note']);
   await page.keyboard.press('Control+z');
   await expect(countEdge).toHaveCount(1);
 

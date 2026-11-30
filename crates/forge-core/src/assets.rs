@@ -29,7 +29,7 @@ pub(crate) mod vector;
 
 pub const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_BATCH_BYTES: u64 = 512 * 1024 * 1024;
-pub(crate) const MAX_SPACE_IMPORT_BYTES: u64 = 1024 * 1024 * 1024;
+pub(crate) const MAX_SPACE_IMPORT_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 pub const MAX_FILES: usize = 50;
 const MAX_PIXELS: u64 = 40_000_000;
 const MAX_IMAGE_ALLOC: u64 = 384 * 1024 * 1024;
@@ -54,6 +54,7 @@ pub enum AssetFormat {
     Pdf,
     Docx,
     Odt,
+    Pptx,
     Csv,
     Tsv,
     Xlsx,
@@ -82,9 +83,24 @@ pub enum AssetFormat {
     Ttc,
     Woff,
     Woff2,
+    Obj,
+    Fbx,
+    Gltf,
+    Glb,
+    Usd,
+    Abc,
+    Step,
+    Opaque,
 }
 
 impl AssetFormat {
+    pub(crate) fn is_model(self) -> bool {
+        matches!(
+            self,
+            Self::Obj | Self::Fbx | Self::Gltf | Self::Glb | Self::Usd | Self::Abc | Self::Step
+        )
+    }
+
     pub(crate) fn is_vector(self) -> bool {
         matches!(
             self,
@@ -135,6 +151,7 @@ impl AssetFormat {
             Some("pdf") => Ok(Self::Pdf),
             Some("docx") => Ok(Self::Docx),
             Some("odt") => Ok(Self::Odt),
+            Some("pptx") => Ok(Self::Pptx),
             Some("csv") => Ok(Self::Csv),
             Some("tsv") => Ok(Self::Tsv),
             Some("xlsx") => Ok(Self::Xlsx),
@@ -162,6 +179,13 @@ impl AssetFormat {
             Some("ttc" | "otc") => Ok(Self::Ttc),
             Some("woff") => Ok(Self::Woff),
             Some("woff2") => Ok(Self::Woff2),
+            Some("obj") => Ok(Self::Obj),
+            Some("fbx") => Ok(Self::Fbx),
+            Some("gltf") => Ok(Self::Gltf),
+            Some("glb") => Ok(Self::Glb),
+            Some("usd" | "usda" | "usdc" | "usdz") => Ok(Self::Usd),
+            Some("abc") => Ok(Self::Abc),
+            Some("step" | "stp") => Ok(Self::Step),
             _ => Err(Error::Invalid("Unsupported file format")),
         }
     }
@@ -182,6 +206,7 @@ impl AssetFormat {
             Self::Pdf => "pdf",
             Self::Docx => "docx",
             Self::Odt => "odt",
+            Self::Pptx => "pptx",
             Self::Csv => "csv",
             Self::Tsv => "tsv",
             Self::Xlsx => "xlsx",
@@ -209,7 +234,21 @@ impl AssetFormat {
             Self::Ttc => "ttc",
             Self::Woff => "woff",
             Self::Woff2 => "woff2",
+            Self::Obj => "obj",
+            Self::Fbx => "fbx",
+            Self::Gltf => "gltf",
+            Self::Glb => "glb",
+            Self::Usd => "usd",
+            Self::Abc => "abc",
+            Self::Step => "step",
+            Self::Opaque => "bin",
         }
+    }
+
+    fn is_storage_suffix(suffix: &str) -> bool {
+        suffix == Self::Opaque.suffix()
+            || Self::from_path(Path::new(&format!("file.{suffix}")))
+                .is_ok_and(|format| format.suffix() == suffix)
     }
 }
 
@@ -366,6 +405,106 @@ impl AssetStore {
         }
     }
 
+    pub(crate) fn office_pages(bytes: Vec<u8>, format: AssetFormat) -> Result<Vec<String>> {
+        use quick_xml::{Reader, events::Event};
+
+        if !matches!(
+            format,
+            AssetFormat::Pptx | AssetFormat::Docx | AssetFormat::Odt
+        ) || bytes.len() as u64 > MAX_FILE_BYTES
+        {
+            return Err(Error::Invalid(
+                "Document preview is unavailable for this file",
+            ));
+        }
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes))
+            .map_err(|_| Error::Invalid("Invalid document package"))?;
+        let mut parts = match format {
+            AssetFormat::Docx => vec![(0, "word/document.xml".to_owned())],
+            AssetFormat::Odt => vec![(0, "content.xml".to_owned())],
+            _ => zip
+                .file_names()
+                .filter_map(|name| {
+                    let name = name.ok()?;
+                    let slide = name
+                        .strip_prefix("ppt/slides/slide")?
+                        .strip_suffix(".xml")?;
+                    Some((slide.parse::<usize>().ok()?, name.into_owned()))
+                })
+                .collect::<Vec<_>>(),
+        };
+        parts.sort_by_key(|(order, _)| *order);
+        if parts.len() > 512 {
+            return Err(Error::Limit);
+        }
+        let mut pages = Vec::new();
+        let mut total = 0;
+        for (_, part) in parts {
+            let file = zip
+                .by_name(&part)
+                .map_err(|_| Error::Invalid("Missing document part"))?;
+            if file.size() > 16 * 1024 * 1024 {
+                return Err(Error::Limit);
+            }
+            let mut reader = Reader::from_reader(BufReader::new(file));
+            let mut buffer = Vec::new();
+            let mut page = String::new();
+            let mut in_text = false;
+            loop {
+                match reader
+                    .read_event_into(&mut buffer)
+                    .map_err(|_| Error::Invalid("Invalid document XML"))?
+                {
+                    Event::Start(element) if element.local_name().as_ref() == "t" => in_text = true,
+                    Event::End(element) if element.local_name().as_ref() == "t" => in_text = false,
+                    Event::End(element) if matches!(element.local_name().as_ref(), "p" | "h") => {
+                        page.push('\n')
+                    }
+                    Event::Empty(element)
+                        if element.local_name().as_ref() == "br"
+                            && element.attributes().flatten().any(|attribute| {
+                                attribute.key.local_name().as_ref() == "type"
+                                    && attribute.value.as_ref() == "page"
+                            }) =>
+                    {
+                        pages.push(std::mem::take(&mut page));
+                    }
+                    Event::Empty(element)
+                        if matches!(
+                            element.local_name().as_ref(),
+                            "soft-page-break" | "lastRenderedPageBreak"
+                        ) =>
+                    {
+                        pages.push(std::mem::take(&mut page));
+                    }
+                    Event::Text(text) if in_text || format == AssetFormat::Odt => {
+                        let value = text.xml10_content();
+                        total += value.len();
+                        if total > 4 * 1024 * 1024 {
+                            return Err(Error::Limit);
+                        }
+                        page.push_str(&value);
+                    }
+                    Event::GeneralRef(reference) if in_text || format == AssetFormat::Odt => {
+                        if let Some(character) =
+                            quick_xml::escape::resolve_predefined_entity(reference.as_ref())
+                        {
+                            page.push_str(character);
+                        }
+                    }
+                    Event::Eof => break,
+                    _ => {}
+                }
+                buffer.clear();
+                if pages.len() >= 512 {
+                    return Err(Error::Limit);
+                }
+            }
+            pages.push(page.trim().to_owned());
+        }
+        Ok(pages)
+    }
+
     pub(crate) fn image_dimensions(&self, asset: &AssetRef) -> Result<[u32; 2]> {
         let mut file = BufReader::new(self.open_asset_blob(asset)?);
         if asset.format == AssetFormat::Exr {
@@ -492,9 +631,35 @@ impl AssetStore {
             return Err(Error::Invalid("Choose an absolute image destination"));
         }
         let original = self.read_image_bytes(asset, || Ok(()))?;
-        let image = decode_display_image(&original, asset.format, None)?;
+        Self::export_display_bytes(original, asset.format, destination)
+    }
+
+    pub(crate) fn export_display_bytes(
+        original: Vec<u8>,
+        format: AssetFormat,
+        destination: &Path,
+    ) -> Result<()> {
+        Self::write_display_bytes(original, format, destination, Some(2560))
+    }
+
+    pub(crate) fn write_display_bytes(
+        original: Vec<u8>,
+        format: AssetFormat,
+        destination: &Path,
+        edge: Option<u32>,
+    ) -> Result<()> {
+        let image = match (edge, format) {
+            (None, AssetFormat::Raw) => rendered_images::decode_raw(&original, None, true)?,
+            (None, AssetFormat::Heic | AssetFormat::Psd) => {
+                formats::decode(&original, format, u32::MAX)?
+            }
+            _ => decode_display_image(&original, format, None)?,
+        };
         drop(original);
-        let image = resize_for_display(image, 2560);
+        let image = match edge {
+            Some(edge) => resize_for_display(image, edge),
+            None => image,
+        };
         publish_export(destination, |output| {
             image
                 .write_to(output, ImageFormat::Png)
@@ -619,19 +784,27 @@ impl AssetStore {
         asset: &AssetRef,
         checkpoint: &mut impl FnMut() -> Result<()>,
     ) -> Result<(DynamicImage, crate::palette::ColorSource)> {
+        let original = self.read_image_bytes(asset, &mut *checkpoint)?;
+        Self::analysis_image_bytes(original, asset.format, checkpoint)
+    }
+
+    pub(crate) fn analysis_image_bytes(
+        original: Vec<u8>,
+        format: AssetFormat,
+        checkpoint: &mut impl FnMut() -> Result<()>,
+    ) -> Result<(DynamicImage, crate::palette::ColorSource)> {
         use crate::palette::{ColorSource, PngColor};
 
-        let original = self.read_image_bytes(asset, &mut *checkpoint)?;
         checkpoint()?;
-        if asset.format.uses_alternate_decoder() {
-            let image = decode_display_image(&original, asset.format, None)?;
+        if format.uses_alternate_decoder() {
+            let image = decode_display_image(&original, format, None)?;
             checkpoint()?;
             return Ok((image, ColorSource::Decoder));
         }
-        let png_color = (asset.format == AssetFormat::Png)
+        let png_color = (format == AssetFormat::Png)
             .then(|| PngColor::read(&original))
             .transpose()?;
-        let mut decoder = image_reader(Cursor::new(original), asset.format)?
+        let mut decoder = image_reader(Cursor::new(original), format)?
             .into_decoder()
             .map_err(|_| Error::AssetIntegrity)?;
         let mut limit = Limits::default();
@@ -658,19 +831,27 @@ impl AssetStore {
     }
 
     pub(crate) fn export_scope_pixels(&self, asset: &AssetRef, destination: &Path) -> Result<()> {
+        let original = self.read_image_bytes(asset, || Ok(()))?;
+        Self::export_scope_pixel_bytes(original, asset.format, destination)
+    }
+
+    pub(crate) fn export_scope_pixel_bytes(
+        original: Vec<u8>,
+        format: AssetFormat,
+        destination: &Path,
+    ) -> Result<()> {
         use crate::palette::{ColorSource, PngColor, sample};
 
-        if !crate::data_links::is_image(asset.format) {
+        if !crate::data_links::is_image(format) {
             return Err(Error::Invalid("Connect an image to the scope"));
         }
-        let (mut image, color) = if matches!(asset.format, AssetFormat::Heic | AssetFormat::Psd) {
-            let original = self.read_image_bytes(asset, || Ok(()))?;
+        let (mut image, color) = if matches!(format, AssetFormat::Heic | AssetFormat::Psd) {
             (
-                formats::decode(&original, asset.format, u32::MAX)?,
+                formats::decode(&original, format, u32::MAX)?,
                 ColorSource::Decoder,
             )
         } else {
-            self.analysis_image(asset, &mut || Ok(()))?
+            Self::analysis_image_bytes(original, format, &mut || Ok(()))?
         };
         if matches!(color, ColorSource::Decoder) {
             image
@@ -822,7 +1003,7 @@ impl AssetStore {
         remaining: &mut u64,
         previous: Option<&AssetRef>,
     ) -> Result<AssetRef> {
-        self.prepare_with_progress(db, source, remaining, previous, |_, _| Ok(()))
+        self.prepare_with_progress(db, source, remaining, previous, false, |_, _| Ok(()))
     }
 
     pub(crate) fn prepare_with_progress(
@@ -831,10 +1012,14 @@ impl AssetStore {
         source: &Path,
         remaining: &mut u64,
         previous: Option<&AssetRef>,
+        allow_opaque: bool,
         mut progress: impl FnMut(u64, u64) -> Result<()>,
     ) -> Result<AssetRef> {
         let name = source_name(source)?;
-        let format = AssetFormat::from_path(source)?;
+        let format = match AssetFormat::from_path(source) {
+            Err(_) if allow_opaque => AssetFormat::Opaque,
+            other => other?,
+        };
         if previous.is_some_and(|asset| asset.format != format) {
             return Err(Error::Invalid(
                 "Choose a replacement with the original format",
@@ -928,7 +1113,7 @@ impl AssetStore {
         }
         if initial.len() > file_limit {
             return Err(Error::Invalid(if file_limit == MAX_SPACE_IMPORT_BYTES {
-                "The file exceeds the 1 GiB limit"
+                "The file exceeds the 10 GiB limit"
             } else {
                 "The file exceeds the 128 MiB limit"
             }));
@@ -1198,10 +1383,7 @@ impl AssetStore {
         for (id, suffix, size, sha256) in intents {
             let id_value =
                 Uuid::parse_str(&id).map_err(|_| Error::Corrupt("Invalid import intent ID"))?;
-            if id_value.is_nil()
-                || !AssetFormat::from_path(Path::new(&format!("file.{suffix}")))
-                    .is_ok_and(|format| format.suffix() == suffix)
-            {
+            if id_value.is_nil() || !AssetFormat::is_storage_suffix(&suffix) {
                 return Err(Error::Corrupt("Invalid import intent"));
             }
             if db
@@ -1469,6 +1651,16 @@ fn validate_content(file: &mut File, format: AssetFormat) -> Result<()> {
         }),
         AssetFormat::Svg | AssetFormat::Svgz | AssetFormat::Eps => vector::validate(file, format),
         AssetFormat::Docx => validate_docx(file),
+        AssetFormat::Pptx => {
+            let archive = zip::ZipArchive::new(file)
+                .map_err(|_| Error::Invalid("Invalid PowerPoint package"))?;
+            if archive.index_for_name("[Content_Types].xml").is_none()
+                || archive.index_for_name("ppt/presentation.xml").is_none()
+            {
+                return Err(Error::Invalid("Invalid PowerPoint presentation"));
+            }
+            Ok(())
+        }
         AssetFormat::Csv | AssetFormat::Tsv | AssetFormat::Xlsx => {
             crate::dataset::table_file(file, format, "Table").map(|_| ())
         }
@@ -1483,6 +1675,7 @@ fn validate_content(file: &mut File, format: AssetFormat) -> Result<()> {
                 .read_to_end(&mut prefix)?;
             crate::wav::duration(&prefix, bytes).map(|_| ())
         }
+        AssetFormat::Opaque => Ok(()),
         _ => formats::validate(file, format),
     }
 }
@@ -1493,6 +1686,17 @@ pub(crate) fn preview_image(original: Vec<u8>, format: AssetFormat) -> Result<As
         format,
         Some(IMAGE_PREVIEW_EDGE),
     )?)
+}
+
+pub(crate) fn visual_thumbnail_bytes(
+    original: Vec<u8>,
+    format: AssetFormat,
+    edge: u32,
+) -> Result<AssetPreview> {
+    if format.is_vector() {
+        return vector::preview(format, original, edge);
+    }
+    encode_image_thumbnail(decode_display_image(&original, format, Some(edge))?, edge)
 }
 
 pub(crate) fn encode_image_preview(image: DynamicImage) -> Result<AssetPreview> {
@@ -1525,7 +1729,7 @@ fn decode_display_image(
 ) -> Result<DynamicImage> {
     match format {
         AssetFormat::Exr => rendered_images::decode_exr(bytes),
-        AssetFormat::Raw => rendered_images::decode_raw(bytes, thumbnail_edge),
+        AssetFormat::Raw => rendered_images::decode_raw(bytes, thumbnail_edge, false),
         AssetFormat::Heic | AssetFormat::Psd => {
             formats::decode(bytes, format, thumbnail_edge.unwrap_or(2560))
         }

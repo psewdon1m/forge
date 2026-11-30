@@ -34,6 +34,7 @@ try {
     };
   }, { run, delivery, assetSource });
   const page = await app.firstWindow();
+  const version = await app.evaluate(({ app }) => app.getVersion());
   const button = name => page.getByRole('button', { name, exact: true });
   const api = async method => page.evaluate(method => window.forge.project[method](), method);
   async function request(method) {
@@ -61,8 +62,16 @@ try {
   await mkdir(path.join(source, 'Media', 'Empty'), { recursive: true });
   await writeFile(path.join(source, 'Media', 'brief.txt'), 'Working file from the archive');
   await writeFile(path.join(source, '.project-info'), 'Hidden working file');
+  const sourceHistory = path.join(source, '.history');
+  await mkdir(sourceHistory);
+  await writeFile(path.join(sourceHistory, 'previous.txt'), 'A previous history entry.\n');
   await chromeCommand(page, 'File', 'Archive');
   await expect(operationNotice(page, 'Archive', 'success')).toBeVisible();
+  const createdHistory = (await readdir(sourceHistory)).filter(name => name.includes('_create-project-archive_'));
+  assert.equal(createdHistory.length, 1);
+  const creation = await readFile(path.join(sourceHistory, createdHistory[0]), 'utf8');
+  assert(creation.includes(' — Manual — Create project archive — Success ['));
+  assert(creation.endsWith(' — Forge ' + version + '\n'));
   const archive = path.join(source, '.archive', (await readdir(path.join(source, '.archive')))[0]);
   const archived = await request('view');
   const history = await request('history');
@@ -92,6 +101,16 @@ try {
   assert.deepEqual((await request('history')).map(withoutDigest), history.map(withoutDigest));
   const [folder] = await readdir(delivery);
   const copy = path.join(delivery, folder);
+  const restoredHistory = path.join(copy, '.history');
+  const historyEntries = await readdir(restoredHistory);
+  assert.equal(historyEntries.length, 2);
+  assert.equal(await readFile(path.join(restoredHistory, 'previous.txt'), 'utf8'), 'A previous history entry.\n');
+  const receipt = historyEntries.find(name => name.includes('_restore-project-archive_'));
+  assert(receipt);
+  const restoration = await readFile(path.join(restoredHistory, receipt), 'utf8');
+  assert(restoration.includes(' — Manual — Restore project archive — Success ['));
+  assert(restoration.endsWith(' — Forge ' + version + '\n'));
+  assert.deepEqual(await readdir(sourceHistory), [...createdHistory, 'previous.txt'].sort());
   assert.equal(await readFile(path.join(copy, 'Media', 'brief.txt'), 'utf8'), 'Working file from the archive');
   assert.equal(await readFile(path.join(copy, '.project-info'), 'utf8'), 'Hidden working file');
   assert.deepEqual(await readdir(path.join(copy, 'Media', 'Empty')), []);

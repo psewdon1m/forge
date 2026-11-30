@@ -1,11 +1,5 @@
 import type { MetadataPreview } from './project-api';
 
-export function formatBytes(bytes: number) {
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const level = bytes > 0 ? Math.min(units.length - 1, Math.floor(Math.log10(bytes) / 3)) : 0;
-  return new Intl.NumberFormat(undefined, { maximumFractionDigits: level ? 1 : 0 }).format(bytes / 1000 ** level) + ' ' + units[level];
-}
-
 export type FileThumbnail = Extract<MetadataPreview, { kind: 'text' | 'table' }> | { kind: 'image'; src: string; label: string };
 
 function previewBytes(base64: string) {
@@ -28,9 +22,9 @@ async function fontThumbnail(base64: string, signal: AbortSignal) {
     context.fillStyle = '#161616';
     context.textAlign = 'center';
     context.textBaseline = 'middle';
-    context.font = '132px MetadataPreviewSample';
+    context.font = '132px FilePreviewSample';
     context.fillText('Aa', 160, 162, 290);
-    context.font = '66px MetadataPreviewSample';
+    context.font = '66px FilePreviewSample';
     context.fillText('0123', 160, 275, 290);
     return canvas.toDataURL('image/png');
   } finally {

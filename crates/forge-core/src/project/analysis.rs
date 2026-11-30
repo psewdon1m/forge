@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::*;
 use crate::{
+    assets::MAX_FILE_BYTES,
     data_links::PALETTE,
     palette::{self, Histogram, Swatch},
 };
@@ -127,7 +128,7 @@ pub struct PaletteSummary {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PaletteFile {
-    asset: AssetRef,
+    asset: SourceFile,
     swatches: Vec<Swatch>,
 }
 
@@ -237,7 +238,7 @@ impl Project {
         {
             return Err(Error::Invalid("The Palette color count changed"));
         }
-        let collection = input.assets(&self.connection)?;
+        let collection = input.palette_files(&self.connection)?;
         let mut frame_pixels = match (input.video_asset(), &request.frame) {
             (Some(asset), Some(frame)) => Some(frame.image(asset)?),
             (Some(_), None) => return Err(Error::Invalid("Choose a frame in the connected video")),
@@ -247,9 +248,9 @@ impl Project {
             (None, None) => None,
         };
         let frame_time_us = request.frame.as_ref().map(|frame| frame.time_us);
-        let skipped_videos = match &input.collection {
+        let mut skipped_videos = match &input.collection {
             LinkedCollection::Managed(collection) => collection.skipped_videos(),
-            LinkedCollection::Directory(..) => 0,
+            LinkedCollection::Directory(..) | LinkedCollection::Pool { .. } => 0,
         };
         let mut combined = Histogram::default();
         let mut files = Vec::with_capacity(collection.len());
@@ -258,13 +259,28 @@ impl Project {
             let store = AssetStore::open(&self.root, &self.connection, false)
                 .map_err(|_| Error::AssetIntegrity)?;
             let mut checkpoint = || observe(AnalysisPhase::Working);
-            for asset in collection {
+            for mut asset in collection {
                 checkpoint()?;
                 let (image, profile) = if let Some(image) = frame_pixels.take() {
-                    store.check_blob(&asset)?;
+                    if let SourceFile::Managed(asset) = &asset {
+                        store.check_blob(asset)?;
+                    }
                     (image, palette::ColorSource::Png(palette::PngColor::Srgb))
+                } else if let Some(format) = asset.format().filter(|format| is_video(*format)) {
+                    let Some(image) =
+                        pooled_palette_frame(self, &mut asset, format, &mut checkpoint)?
+                    else {
+                        skipped_videos += 1;
+                        continue;
+                    };
+                    (image, palette::ColorSource::Png(palette::PngColor::Srgb))
+                } else if let SourceFile::Managed(asset) = &asset {
+                    store.analysis_image(asset, &mut checkpoint)?
                 } else {
-                    store.analysis_image(&asset, &mut checkpoint)?
+                    let format = asset.format().ok_or(Error::AssetUnavailable)?;
+                    let mut bytes = Vec::new();
+                    asset.verify(self, &mut bytes, MAX_FILE_BYTES, &mut checkpoint)?;
+                    AssetStore::analysis_image_bytes(bytes, format, &mut checkpoint)?
                 };
                 let swatches = palette::image_palette(
                     image,
@@ -400,6 +416,81 @@ fn palette_colors(space: &Space, target_id: Uuid) -> Option<u8> {
         .and_then(|node| palette::configured_colors(&node.content))
 }
 
+fn pooled_palette_frame(
+    project: &Project,
+    source: &mut SourceFile,
+    format: AssetFormat,
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<Option<DynamicImage>> {
+    use std::{fs::File, process::Stdio, time::Duration};
+
+    use crate::local_tool::{Scratch, executable, run_raw};
+
+    let Some(ffmpeg) = executable("FORGE_MEDIA_FFMPEG", "ffmpeg") else {
+        return Ok(None);
+    };
+    let scratch = Scratch::new(source.name(), &[])?;
+    source.verify(
+        project,
+        &mut File::create(&scratch.file)?,
+        MAX_SPACE_IMPORT_BYTES,
+        &mut *checkpoint,
+    )?;
+    let demuxer = if matches!(format, AssetFormat::Webm | AssetFormat::Mkv) {
+        "matroska"
+    } else {
+        "mov"
+    };
+    let args = [
+        "-hide_banner",
+        "-v",
+        "error",
+        "-nostdin",
+        "-max_alloc",
+        "134217728",
+        "-filter_threads",
+        "1",
+        "-protocol_whitelist",
+        "fd,pipe",
+        "-f",
+        demuxer,
+        "-threads",
+        "2",
+        "-max_pixels",
+        "16777216",
+        "-i",
+        "fd:",
+        "-map",
+        "0:V:0",
+        "-an",
+        "-frames:v",
+        "1",
+        "-vf",
+        "scale=256:256:force_original_aspect_ratio=decrease",
+        "-c:v",
+        "png",
+        "-threads",
+        "1",
+        "-f",
+        "image2pipe",
+        "pipe:1",
+    ];
+    let frame = run_raw(
+        &ffmpeg,
+        &scratch.directory,
+        &args,
+        Stdio::from(File::open(&scratch.file)?),
+        (Duration::from_secs(12), 1024 * 1024),
+        checkpoint,
+    )?;
+    frame
+        .map(|bytes| {
+            image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+                .map_err(|_| Error::AssetIntegrity)
+        })
+        .transpose()
+}
+
 struct AnalysisInput<'a> {
     source: AnalysisSource,
     collection: LinkedCollection<'a>,
@@ -423,23 +514,32 @@ impl<'a> AnalysisInput<'a> {
             ))?;
         let (node, link) = linked_source(space, target, link.id)?;
         let collection = LinkedCollection::from_link(project, space, node, link)?;
+        let mut revision = collection.revision();
+        if matches!(kind, AnalysisKind::Palette)
+            && matches!(&node.content, Content::Portal { type_id, .. } if type_id == data_links::POOL)
+        {
+            revision = digest(format!("pool-visuals-v1:{revision}").as_bytes());
+        }
         let source = AnalysisSource {
             link_id: link.id,
             node_id: node.id,
             port_id: link.source.port_id.clone(),
             contract_version: link.contract_version,
-            revision: collection.revision(),
+            revision,
         };
         Ok(Self { source, collection })
     }
 
-    fn assets(&self, db: &Connection) -> Result<Vec<AssetRef>> {
-        match &self.collection {
-            LinkedCollection::Managed(collection) => collection.assets(db, 0..collection.len()),
-            LinkedCollection::Directory(..) => {
-                Err(Error::Invalid("Palette requires a managed image source"))
-            }
-        }
+    fn palette_files(&self, db: &Connection) -> Result<Vec<SourceFile>> {
+        Ok(self
+            .collection
+            .files(db, 0..self.collection.len())?
+            .into_iter()
+            .filter(|file| {
+                file.format()
+                    .is_some_and(|format| is_image(format) || is_video(format))
+            })
+            .collect())
     }
 
     fn video_asset(&self) -> Option<&AssetRef> {
@@ -457,8 +557,10 @@ impl<'a> AnalysisInput<'a> {
         {
             let store = AssetStore::open(&project.root, &project.connection, false)
                 .map_err(|_| Error::AssetIntegrity)?;
-            for asset in self.assets(&project.connection)? {
-                store.check_blob(&asset)?;
+            for file in self.palette_files(&project.connection)? {
+                if let SourceFile::Managed(asset) = file {
+                    store.check_blob(&asset)?;
+                }
             }
         }
         Ok(self.source)

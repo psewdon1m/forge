@@ -311,6 +311,17 @@ impl Workbook {
         }
     }
 
+    pub(crate) fn append_pool_sheets(&mut self, source: Self) -> Result<()> {
+        if self.sheets.len() + source.sheets.len() > MAX_SHEETS {
+            return Err(Error::Invalid("A Dataset can contain up to 16 worksheets"));
+        }
+        for mut sheet in source.sheets {
+            sheet.source_link_id = None;
+            self.append_sheet(sheet);
+        }
+        Ok(())
+    }
+
     pub(crate) fn file_sheet_indices(&self, link: Uuid) -> impl Iterator<Item = usize> + '_ {
         self.sheets
             .iter()

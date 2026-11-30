@@ -30,6 +30,7 @@ pub enum ShapeKind {
     Line,
     Note,
     Checklist,
+    Asset,
     Arrow,
     Import,
     Export,
@@ -104,6 +105,10 @@ pub struct Element {
     pub width: u32,
     pub height: u32,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset: Option<crate::AssetRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<crate::model::SpaceColor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub angle: Option<u16>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -285,6 +290,12 @@ impl Document {
         let mut endpoints = HashSet::new();
         let mut image_ports = HashSet::new();
         for element in &self.elements {
+            if (element.kind == ShapeKind::Asset) != element.asset.is_some() {
+                return Err(Error::Invalid("Invalid Scheme file reference"));
+            }
+            if let Some(asset) = &element.asset {
+                asset.validate()?;
+            }
             if let Some(grade) = element.grade {
                 grade.validate()?;
             }
@@ -319,7 +330,10 @@ impl Document {
                         | ShapeKind::Junction
                 );
             if (editor && element.kind != ShapeKind::Note && !image_node)
-                || (image_node && (!editor || !element.text.is_empty() || element.angle.is_some()))
+                || (image_node
+                    && ((!editor && element.kind != ShapeKind::Junction)
+                        || !element.text.is_empty()
+                        || element.angle.is_some()))
                 || (singleton && !image_ports.insert(element.kind))
                 || (element.kind == ShapeKind::Background) != element.background.is_some()
                 || (element.kind == ShapeKind::Frame) != element.frame.is_some()
@@ -478,6 +492,22 @@ impl Document {
         }
         let mut pairs = HashSet::new();
         let mut image_inputs = HashSet::new();
+        let text_assets: HashSet<_> = self
+            .elements
+            .iter()
+            .filter_map(|element| {
+                element
+                    .asset
+                    .as_ref()
+                    .filter(|asset| {
+                        matches!(
+                            asset.format,
+                            crate::AssetFormat::Txt | crate::AssetFormat::Md
+                        )
+                    })
+                    .map(|_| element.id)
+            })
+            .collect();
         let kinds: HashMap<_, _> = self
             .elements
             .iter()
@@ -580,29 +610,40 @@ impl Document {
                         "Each image port accepts one connection",
                     ));
                 }
-            } else if matches!(
-                line.source_port,
-                Some(
-                    SourcePort::Image
-                        | SourcePort::Controls
-                        | SourcePort::Layer(_)
-                        | SourcePort::Routed
-                )
-            ) || line.target_port.is_some()
-            {
-                return Err(Error::Link("SCHEME_INVALID", "Incompatible Scheme ports"));
-            }
-            if line.source_port.is_some() {
-                if !editor
-                    && (!matches!(
-                        kinds[&line.from],
-                        ShapeKind::Note | ShapeKind::Text | ShapeKind::Checklist
-                    ) || !matches!(kinds[&line.to], ShapeKind::Note | ShapeKind::Text))
-                {
+            } else {
+                let from = kinds[&line.from];
+                let to = kinds[&line.to];
+                let compatible = match line.source_port {
+                    None => {
+                        !matches!(from, ShapeKind::Junction | ShapeKind::Asset)
+                            && !matches!(to, ShapeKind::Junction | ShapeKind::Asset)
+                    }
+                    Some(SourcePort::Text) => {
+                        (matches!(
+                            from,
+                            ShapeKind::Note | ShapeKind::Text | ShapeKind::Checklist
+                        ) || text_assets.contains(&line.from))
+                            && matches!(to, ShapeKind::Note | ShapeKind::Text | ShapeKind::Junction)
+                    }
+                    Some(SourcePort::Routed) => {
+                        from == ShapeKind::Junction
+                            && matches!(to, ShapeKind::Note | ShapeKind::Text | ShapeKind::Junction)
+                    }
+                    _ => false,
+                };
+                if !compatible || line.target_port.is_some() {
                     return Err(Error::Link("SCHEME_INVALID", "Incompatible Scheme ports"));
                 }
+            }
+            if line.source_port.is_some() {
                 let count = incoming.entry(line.to).or_default();
                 *count += 1;
+                if !editor && kinds[&line.to] == ShapeKind::Junction && *count > 1 {
+                    return Err(Error::Link(
+                        "SCHEME_INVALID",
+                        "A Junction accepts one text input",
+                    ));
+                }
                 if !editor && *count > 8 {
                     return Err(Error::Link(
                         "SCHEME_INVALID",
@@ -901,6 +942,8 @@ mod tests {
                 width: 146,
                 height: 76,
                 text: text.into(),
+                asset: None,
+                color: None,
                 angle: None,
                 items: Vec::new(),
                 arrow: None,

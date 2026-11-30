@@ -1,0 +1,217 @@
+import type { DocChapter } from './documentation-types';
+
+export const applicationChapters: DocChapter[] = [
+  {
+    id: 'pipeline-reference', title: 'Pipeline nodes', group: 'Reference',
+    summary: 'Look up the processing stages available within a Pipeline and how to connect them.',
+    articles: [
+      {
+        id: 'pipeline-endpoints', title: 'Import, View and Export',
+        summary: 'Route an image into the graph, inspect intermediate results, and publish the chosen branch.',
+        sections: [
+          { title: 'Image endpoints', terms: [
+            ['Import', 'Supplies the current image from Pipeline’s input on Space. Reconnect Image on Space to switch to another individual File.'],
+            ['View', 'Shows the connected image. It passes the image through on Image out, so you can keep it in the main branch or attach it to an inspection branch. Transparency appears over a checkerboard.'],
+            ['Export', 'Publishes the image connected to its input through Pipeline’s Image output on Space. A pass-through graph can retain the source version. A disconnected Export supplies no image.'],
+          ] },
+          { title: 'Run a batch', paragraphs: [
+            'Connect a collection with supported images on Space. Run batch applies the graph to the images and exposes the produced files on Batch. To put those files in a project folder, connect Batch to Saver’s Files and trigger Saver after checking the batch result.',
+          ] },
+        ],
+        related: ['pipeline-graph', 'node-pipeline', 'node-saver'],
+      },
+      {
+        id: 'pipeline-compositing', title: 'Generate layers and composite',
+        summary: 'Set the frame, make layers and masks, position them and combine them with Merge.',
+        sections: [
+          { title: 'Frame and generators', terms: [
+            ['Frame', 'Sets the dimensions and can supply a transparent image. A Pipeline has one Frame. It can provide dimensions when you build a composition without a linked source.'],
+            ['Background', 'Generates a solid fill or gradient at the available frame size. The color controls include alpha.'],
+            ['Text', 'Creates an image layer using installed fonts. Adjust size, position, alignment, spacing and color. Place it over a Background with Merge.'],
+            ['Rectangle, Ellipse and Polygon masks', 'Create a mask with shape coverage in alpha. Adjust the geometry, feather, opacity or inversion. Connect Mask out to Merge’s Mask input.'],
+          ] },
+          { title: 'Position and combine', terms: [
+            ['Transform', 'Moves, scales, rotates or flips an image within its frame. Center is its placement and Pivot is the origin for geometric operations. Select a Transform to adjust placement in a connected View.'],
+            ['Merge', 'Connect the base to Background and the layer to Foreground. An optional Mask restricts the foreground. Merge uses alpha in a transparent mask and luminance for an opaque one. Apply Mode controls color blending, and Operator controls alpha combination.'],
+            ['Channels', 'Keep selected RGBA components. Alpha alone produces a white mask with the original coverage and can drive Merge’s Mask input.'],
+          ] },
+        ],
+        related: ['pipeline-endpoints', 'pipeline-color'],
+      },
+      {
+        id: 'pipeline-color', title: 'Color, tone and detail',
+        summary: 'Use dedicated adjustments in sequence. Add a View or scope on either side to compare the stages.',
+        sections: [
+          { title: 'Primary adjustments', terms: [
+            ['Tonal Adjustment', 'Set Gain, Lift, Gamma, Contrast, Brightness and input or output levels. Raising a black point changes the tonal range before later nodes run.'],
+            ['Chromatic Adjustment', 'Adjust hue, saturation, tint and chroma suppression. Use a Vectorscope or RGB Parade to check the result.'],
+            ['Statistical Adjustment', 'Work with the distribution of values. Use the optional Reference image for histogram matching when that mode is selected.'],
+            ['Processing Controls', 'Use the Controls connection to share channel selection, range, clipping, reverse or alpha behavior with compatible adjustments. Image connections still carry the pixels.'],
+          ] },
+          { title: 'Specialized stages', terms: [
+            ['Curves', 'Remap values with control points. Choose the color space and channel, and adjust the curve or set precise In and Out values. The diagonal preserves the values.'],
+            ['Blur', 'Choose a filter and pixel size. Lock the axes for an even blur or adjust them separately. Channels and Blend control the contribution of the result.'],
+            ['RAW Develop', 'Adjust developer controls such as white balance and exposure for a compatible RAW source.'],
+            ['EXR Slicer', 'Choose an available image pass from an OpenEXR source. The layer outputs depend on the passes present in the file.'],
+          ] },
+          { title: 'Work on an adjustment', paragraphs: [
+            'Connect Image in before changing controls. A preview at several points makes it easier to isolate the stage introducing a change. Ctrl + left click resets supported Pipeline parameters to their defaults.',
+          ] },
+        ],
+        related: ['pipeline-monitors', 'pipeline-graph', 'settings-performance'],
+      },
+      {
+        id: 'pipeline-monitors', title: 'Monitor a Pipeline stage',
+        summary: 'Attach the four image scopes directly to the stage you want to measure.',
+        sections: [
+          { title: 'Branch from Image out', terms: [
+            ['Vectorscope', 'Chroma magnitude and hue distribution.'],
+            ['Histogram', 'Distribution of values across luminance or color channels.'],
+            ['RGB Parade', 'Channel levels along the source image’s horizontal axis.'],
+            ['Waveform', 'Luminance levels along the source image’s horizontal axis.'],
+          ] },
+          { title: 'Compare two points', paragraphs: [
+            'Connect one instance before an adjustment and another after. The scopes render inside their Pipeline cards. On Space, the corresponding standalone scope has a larger Plain with a pointer readout.',
+          ] },
+        ],
+        related: ['node-vectorscope', 'node-histogram', 'node-rgb-parade', 'node-waveform'],
+      },
+    ],
+  },
+  {
+    id: 'settings-help', title: 'Settings', group: 'Application',
+    summary: 'Understand the seven settings families and what each option changes.',
+    articles: [
+      {
+        id: 'settings-startup', title: 'Startup preferences', action: 'startup',
+        summary: 'Select what Forge opens on launch.',
+        sections: [{ title: 'At startup', terms: [
+          ['Home', 'The default. Show the project picker.'],
+          ['Last project', 'Open the most recent available project. If there is no available recent project, Forge opens Home.'],
+        ] }],
+        related: ['project-lifecycle'],
+      },
+      {
+        id: 'settings-workspace', title: 'Workspace preferences', action: 'workspace',
+        summary: 'Set the grid and minimap for Space, Scheme and Pipeline.',
+        sections: [{ title: 'Canvas options', terms: [
+          ['Snap to grid', 'Off allows free placement. On aligns supported moves and sizes to the grid. You can also toggle it from the canvas.'],
+          ['Grid spacing', 'Choose 8, 16, 24, 32, 48 or 64 px. The default is 16 px. A larger step makes the snapping less fine.'],
+          ['Show minimap', 'Show the navigable overview on canvas. It is on by default.'],
+        ] }],
+        related: ['space-navigation'],
+      },
+      {
+        id: 'settings-performance', title: 'Performance preferences', action: 'performance',
+        summary: 'Control GPU acceleration, the detail used in Pipeline previews, and the resource overlay.',
+        keywords: 'gpu fps cpu ram hardware preview fast balanced detail',
+        sections: [{ title: 'Graphics and diagnostics', terms: [
+          ['Hardware acceleration', 'Use the GPU for supported graphics and media work. Forge may ask for a restart to fully apply a change. If a graphics issue persists, test it with this setting changed and attach diagnostic logs.'],
+          ['Pipeline preview quality', 'Fast uses smaller working previews. Balanced is the default. Detail uses larger previews where possible. This setting applies to View previews in the graph.'],
+          ['Show resource indicators', 'Display CPU, RAM, disk and FPS in Space and Pipeline. The dot reflects the canvas rendering rate. Turning this off removes the overlay and stops its sampling.'],
+        ] }],
+        related: ['pipeline-graph', 'diagnostic-logs'],
+      },
+      {
+        id: 'settings-playback', title: 'Playback preferences', action: 'playback',
+        summary: 'Set the starting volume and loop behavior for file players.',
+        sections: [{ title: 'Audio and video options', terms: [
+          ['Default volume', 'Choose the initial volume for expanded audio and video. The default is 100%. The expanded player also has its own volume and mute controls. Canvas video stays muted.'],
+          ['Loop audio and video', 'On by default. Playback repeats after reaching the end once you have started it. Disable it to stop at the end.'],
+        ] }],
+        related: ['file-viewer'],
+      },
+      {
+        id: 'settings-keyboard', title: 'Keyboard shortcuts', action: 'keyboard',
+        summary: 'Remap project, canvas and editing commands for the current profile.',
+        sections: [
+          { title: 'Change a shortcut', steps: [
+            'Open Settings → Keyboard, find the action, and choose Change.',
+            'Press the new key combination. If another action uses it, Forge names the conflict. Esc cancels recording.',
+            'Use Reset on one changed command, or Reset shortcuts to restore all defaults.',
+          ] },
+          { title: 'Useful defaults', terms: [
+            ['Tab', 'Open the creation menu over the canvas.'],
+            ['Ctrl+S and Ctrl+Shift+S', 'Save Project, or Save Project As for a draft and Save Version for a saved project.'],
+            ['Ctrl+Z and Ctrl+Shift+Z', 'Undo and Redo.'],
+            ['F11', 'Toggle full screen.'],
+          ] },
+        ],
+        related: ['space-navigation', 'project-revisions'],
+      },
+      {
+        id: 'settings-storage', title: 'Storage & backups preferences', action: 'storage',
+        summary: 'Export project or preference archives, inspect existing ZIPs and manage log storage.',
+        sections: [{ title: 'Available tools', terms: [
+          ['Project archives', 'Export the open project, or inspect a backup and restore it as a copy.'],
+          ['Application settings', 'Export or restore the profile’s startup, workspace, preview and playback preferences. Inspect a ZIP before confirming a restore.'],
+          ['Diagnostics', 'Open Logs or manage retention and cleanup. Forge defaults to 30 days and offers 7 or 14 days as shorter retention periods.'],
+        ] }],
+        related: ['backup-restore', 'diagnostic-logs'],
+      },
+      {
+        id: 'settings-updates', title: 'Updates and installation', action: 'updates',
+        summary: 'Check the installed version, review available releases, and recover from an update.',
+        sections: [
+          { title: 'Check and install', steps: [
+            'Start Forge through its installed launcher and open Settings → Updates. Check the version and release channel, then choose Check for updates.',
+            'Review the signed release’s notes and choose Install. Pick a destination for the settings backup ZIP. Keep the backup until the new version has started successfully.',
+            'If the job is prepared but waiting, reopen Updates and choose Continue installation with the original ZIP.',
+          ] },
+          { title: 'Roll back or uninstall', paragraphs: [
+            'When Roll back to is available, select it and choose the original update ZIP. Rollback restores the settings captured by that update backup. Export a new settings archive first if you need a copy of your current preferences.',
+            'On a managed installation, Uninstall Forge removes the app and its local profile data. Physical project folders and saved backups remain where you placed them.',
+          ] },
+        ],
+        related: ['backup-restore', 'diagnostic-logs'],
+      },
+    ],
+  },
+  {
+    id: 'recovery', title: 'Backups & diagnostics', group: 'Application',
+    summary: 'Protect project files, recover a project from an archive, and investigate problems.',
+    articles: [
+      {
+        id: 'backup-restore', title: 'Archive and restore a project',
+        summary: 'Keep a verified copy of the project and its history when moving or protecting work.',
+        sections: [
+          { title: 'Archive the project', steps: [
+            'Save pending edits. Use File → Archive for a full ZIP in the project’s .archive folder, or Settings → Storage & backups → Export project to choose a backup destination.',
+            'Keep the ZIP in a location you can reach after moving or losing the original project. The archive preserves project references and versions needed by the backed-up state.',
+          ] },
+          { title: 'Restore to a new location', steps: [
+            'Choose File → Restore Archive, select the archive, then select a destination. Forge verifies the archive, restores the project and opens it.',
+            'If you want to inspect a backup first, use Inspect archive under Storage & backups. Verify the project name and revision, then choose Restore as copy.',
+          ] },
+          { title: 'Match the backup to the job', terms: [
+            ['Project archive', 'Restores the project, files and history represented by that archive.'],
+            ['Documentary Archive', 'A ZIP of one node’s revision output. Use it to deliver that revision.'],
+            ['Settings backup', 'Restores the supported profile preferences through Inspect settings archive.'],
+            ['Update backup', 'The ZIP selected during installation. Use the original ZIP when the updater asks for it.'],
+          ] },
+        ],
+        related: ['project-revisions', 'node-documentary', 'settings-updates', 'settings-storage'],
+      },
+      {
+        id: 'diagnostic-logs', title: 'Read and manage Logs', action: 'logs',
+        summary: 'Use File → Logs to find warnings, errors and details about what Forge was doing.',
+        keywords: 'debug error warning info diagnostics logs retention cleanup export performance',
+        sections: [
+          { title: 'Investigate an event', steps: [
+            'Open Logs and filter by level or search by text. Debug and Info help reconstruct what happened. Warning and Error draw attention to failures or recoverable problems.',
+            'Select an event to inspect its local and UTC time, component, command, result and context where available.',
+            'Use Copy reference for a specific event or export the log archive when you need to share diagnostic evidence.',
+          ] },
+          { title: 'Keep local diagnostics bounded', paragraphs: [
+            'Use Log storage in Logs or Settings → Storage & backups. Select how many days to keep, clean expired entries immediately, or clear the diagnostic logs with confirmation.',
+            'Forge applies retention and rotates diagnostics at its storage limits. Project history and workflow .history files are separate from the profile logs.',
+          ] },
+        ],
+        related: ['workflow-history', 'workflow-troubleshooting', 'settings-storage'],
+      },
+    ],
+  },
+];
+
+export const pipelineNodeHelp = new Map(applicationChapters.find(chapter => chapter.id === 'pipeline-reference')?.articles
+  .flatMap(article => article.sections.flatMap(section => section.terms ?? [])));

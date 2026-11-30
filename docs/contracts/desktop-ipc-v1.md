@@ -83,7 +83,7 @@ On Windows, right-click the tray icon to show Forge's menu with its running stat
 | `onSiteWheelBack(listener)` | Reports left Alt and a downward wheel gesture from the active Site page with its lease. Forge returns through the shared Plain navigation handler. |
 | `siteCommand({lease,action,...})` | Perform a browser command for the matching active Site, apply mute or per-card VLESS settings with the bundled engine, show the trusted download picker, or clear the Site profile after confirmation in the Forge UI. |
 | `sitePreview({projectId,nodeId})` | Get a frame of the current page for a Site on Space. |
-| `saveSettings({baseRevision, snapToGrid})` | Commits the grid preference against the expected settings revision and returns the new state. |
+| `saveSettings({baseRevision, preferences})` | Applies a partial profile preference update against the expected settings revision and returns the new state. The legacy `{baseRevision, snapToGrid}` request also works. |
 | `exportSettingsBackup()` | Uses a native ZIP Save dialog and returns the saved filename after verification, or `null` if canceled. |
 | `inspectSettingsBackup()` | Returns the sanitized settings summary and an opaque token after validating the selected ZIP, or `null` if canceled. |
 | `restoreSettingsBackup(token)` | Confirms replacement in a native dialog, then checks the hash and destination settings revision captured at inspection. Returns committed state or `null` if canceled. |

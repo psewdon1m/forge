@@ -24,6 +24,11 @@ const definitions = {
 type Action = keyof typeof definitions;
 type Overrides = Partial<Record<Action, string>>;
 const actions = Object.keys(definitions) as Action[];
+const shortcutGroups: { label: string; actions: Action[] }[] = [
+  { label: 'Projects', actions: ['newProject', 'openProject', 'mergeProject', 'saveProject', 'saveCopy', 'closeProject', 'closeAll', 'projectSettings'] },
+  { label: 'Canvas and window', actions: ['addObject', 'webSearch', 'fullscreen'] },
+  { label: 'Editing', actions: ['undo', 'redo', 'undoAction', 'cut', 'copy', 'paste', 'delete'] },
+];
 const storageKey = 'forge.hotkeys.v1';
 const reserved = new Set(['Space', 'Alt+F4', 'Alt+Left', 'Alt+Right', 'Ctrl+Tab', 'Ctrl+Shift+Tab', 'Ctrl+Alt+Delete', 'Ctrl+Shift+Escape']);
 const valid = /^(?:(?:Ctrl|Alt|Shift)\+)*(?:[A-Z0-9]|F(?:[1-9]|1[0-2])|Tab|Backspace|Delete|Left|Right|Up|Down|Home|End|PageUp|PageDown|Insert|Space)$/;
@@ -95,20 +100,39 @@ export function useHotkeys() {
     return store({ ...overrides, [action]: chord });
   }
 
+  function resetAction(action: Action) {
+    for (const chord of definitions[action].keys) {
+      const owner = bindings.get(chord);
+      if (owner && owner !== action) {
+        setNotice(chord + ' is assigned to ' + definitions[owner].label + '. Change that shortcut or reset all shortcuts.');
+        return;
+      }
+    }
+    const next = { ...overrides };
+    delete next[action];
+    store(next);
+  }
+
   return {
-    rows: actions.map(action => ({ action, label: definitions[action].label, keys: keysFor(action, overrides) })),
+    rows: actions.map(action => ({ action, label: definitions[action].label, keys: keysFor(action, overrides), customized: Boolean(overrides[action]) })),
     label: (action: Action) => keysFor(action, overrides)[0],
     match: (event: KeyboardEvent) => bindings.get(chordFor(event)),
-    record, reset: () => store({}), notice, changeNotice: setNotice,
+    record, resetAction, reset: () => store({}), notice, changeNotice: setNotice,
   };
 }
 
 export function HotkeySettings({ hotkeys }: { hotkeys: ReturnType<typeof useHotkeys> }) {
   const [recording, setRecording] = useState<Action>();
   return <section className="panel hotkey-settings" aria-labelledby="hotkeys-title">
-    <h2 id="hotkeys-title">Keyboard shortcuts</h2>
-    <div className="hotkey-list">
-      {hotkeys.rows.map(({ action, label, keys }) => <div className="hotkey-setting" key={action}>
+    <div className="settings-shortcut-heading">
+      <h2 id="hotkeys-title">Keyboard shortcuts</h2>
+      <button type="button" disabled={!hotkeys.rows.some(row => row.customized)}
+        onClick={() => { setRecording(undefined); hotkeys.reset(); }}>Reset shortcuts</button>
+    </div>
+    {hotkeys.notice && <p className="settings-feedback" role="alert">{hotkeys.notice}</p>}
+    {shortcutGroups.map(group => <div className="hotkey-list" key={group.label}>
+      <h3>{group.label}</h3>
+      {hotkeys.rows.filter(row => group.actions.includes(row.action)).map(({ action, label, keys, customized }) => <div className="hotkey-setting" key={action}>
         <span>{label}</span>
         <kbd>{keys.join(' / ')}</kbd>
         <button type="button" aria-label={(recording === action ? 'Set shortcut for ' : 'Change shortcut for ') + label}
@@ -122,9 +146,8 @@ export function HotkeySettings({ hotkeys }: { hotkeys: ReturnType<typeof useHotk
           onBlur={() => setRecording(current => current === action ? undefined : current)}>
           {recording === action ? 'Press a key…' : 'Change'}
         </button>
+        {customized && <button type="button" aria-label={'Reset shortcut for ' + label} onClick={() => hotkeys.resetAction(action)}>Reset</button>}
       </div>)}
-    </div>
-    {hotkeys.notice && <p role="alert">{hotkeys.notice}</p>}
-    <button type="button" onClick={() => { setRecording(undefined); hotkeys.reset(); }}>Reset shortcuts</button>
+    </div>)}
   </section>;
 }

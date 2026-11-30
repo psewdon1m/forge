@@ -101,7 +101,7 @@ impl Diagnostics {
         for (index, segment) in self.segments()?.iter().enumerate() {
             let name = format!("raw/runtime-{:02}.jsonl", index + 1);
             start(&mut output, &name)?;
-            let records = write_operational(&mut output, segment, created_at - AGE_MS)?;
+            let records = write_operational(&mut output, segment, self.cutoff(created_at))?;
             members.insert(
                 name,
                 json!({ "records": records, "description": "Retained desktop lifecycle events" }),
@@ -117,7 +117,7 @@ impl Diagnostics {
         start(&mut output, "manifest.json")?;
         let mut manifest = json!({
             "format": "forge-diagnostics",
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "sourceVersion": env!("CARGO_PKG_VERSION"),
             "serviceRole": "forge-desktop",
             "createdAt": created_at,
@@ -127,7 +127,7 @@ impl Diagnostics {
             "limits": {
                 "auditCount": AUDIT_EVENTS,
                 "auditBytes": AUDIT_BYTES,
-                "ageDays": 30,
+                "ageDays": self.retention_days,
                 "eventBytes": EVENT_BYTES,
                 "runtimeFileBytes": FILE_BYTES,
                 "runtimeFiles": FILE_COUNT,

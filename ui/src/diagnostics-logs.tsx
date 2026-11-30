@@ -1,84 +1,252 @@
-import { useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine } from 'lucide-react';
-import type { Notify } from './notifications';
-import type { LogsCursor, LogsHealth, LogsPage } from './project-api';
 
-const time = new Intl.DateTimeFormat(undefined, {
-  year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', second: '2-digit',
+import { useEffect, useRef, useState } from 'react';
+import { ArrowDownToLine, ChevronLeft, ChevronRight, Copy, RotateCw, Trash2, X } from 'lucide-react';
+import { formatBytes } from './byte-size';
+import type { Notify } from './notifications';
+import type { LogLevel, LogStorage, LogsCursor, LogsHealth, LogsMaintenance, LogsPage, LogsRow } from './project-api';
+import { ProjectDialog } from './project-chrome';
+
+const clock = new Intl.DateTimeFormat(undefined, {
+  hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3, hourCycle: 'h23',
 });
+const date = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: '2-digit' });
+const fullTime = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  second: '2-digit', fractionalSecondDigits: 3, hourCycle: 'h23', timeZoneName: 'short',
+});
+const levels: LogLevel[] = ['debug', 'info', 'warning', 'error'];
+const names: Record<LogLevel | 'all', string> = {
+  all: 'All', debug: 'Debug', info: 'Info', warning: 'Warning', error: 'Error',
+};
+const triggers = {
+  manual: 'Manual', 'signal-button': 'Signal Button', 'scheduled-date': 'Scheduled date', 'scheduled-interval': 'Scheduled interval',
+};
+const numbers = new Intl.NumberFormat();
+const pageSize = 50;
+
+function duration(ms?: number) {
+  if (ms === undefined) return '—';
+  if (ms < 1000) return numbers.format(ms) + ' ms';
+  if (ms < 60_000) return numbers.format(Math.round(ms / 100) / 10) + ' s';
+  const seconds = Math.round(ms / 1000);
+  return Math.floor(seconds / 60) + ' min ' + seconds % 60 + ' s';
+}
+
+function Level({ value }: { value: LogLevel }) {
+  return <span className="logs-level" data-level={value}><span aria-hidden />{names[value]}</span>;
+}
+
+function EventDetails({ row, onClose }: { row: LogsRow; onClose: () => void }) {
+  const [copied, setCopied] = useState(false);
+  const info = row.details;
+  const fields = [
+    ['Local time', fullTime.format(row.occurredAt)],
+    ['UTC', new Date(row.occurredAt).toISOString()],
+    ['Component', row.component],
+    ['Result', row.outcome],
+    ['Duration', info?.durationMs === undefined ? undefined : duration(info.durationMs)],
+    ['Trigger', info?.trigger ? triggers[info.trigger] : undefined],
+    ['Project UUID', row.targetId],
+    ['Node UUID', info?.nodeId],
+    ['Revision', info?.revision],
+    ['Completed', info?.completed],
+    ['Failed', info?.failed],
+    ['App version', row.appVersion],
+    ['Actor', row.actor],
+    ['Transport', row.transport],
+    ['Command', info?.operation ?? row.action],
+    ['Stage', row.context?.stage],
+    ['Update code', row.context?.code],
+    ['HTTP status', row.context?.http?.status],
+    ['HTTP host', row.context?.http?.endpoint],
+    ['Event UUID', row.id],
+    ['Reference', row.correlationId],
+  ];
+  return <aside className="logs-details" aria-label="Event details">
+    <div className="logs-details-head">
+      <Level value={row.severity} />
+      <div className="logs-details-actions">
+        <button type="button" onClick={() => {
+          void navigator.clipboard?.writeText(row.correlationId).then(() => setCopied(true), () => setCopied(false));
+        }}><Copy size={14} aria-hidden />{copied ? 'Reference copied' : 'Copy reference'}</button>
+        <button type="button" className="logs-icon" aria-label="Close event details" onClick={onClose}><X size={16} /></button>
+      </div>
+    </div>
+    <h2>{row.summary}</h2>
+    {row.error && <div className="logs-error-detail" data-level={row.severity}>
+      <code>{row.error.code}</code>
+      {row.error.message && <p>{row.error.message}</p>}
+    </div>}
+    <dl className="logs-facts">
+      {fields.map(([label, value]) => value != null && <div key={label}>
+        <dt>{label}</dt><dd>{value}</dd>
+      </div>)}
+    </dl>
+  </aside>;
+}
+
+function LogStorageDialog({ stats, busy, onClose, onUpdate }: {
+  stats?: LogStorage; busy: boolean; onClose: () => void; onUpdate: () => void;
+}) {
+  const [days, setDays] = useState(stats?.retentionDays ?? 30);
+  const [storage, setStorage] = useState(stats);
+  const [pending, setPending] = useState<LogsMaintenance['action']>();
+  const [message, setMessage] = useState<{ error: boolean; text: string }>();
+  async function clean(action: LogsMaintenance) {
+    if (pending || !window.forge) return;
+    setPending(action.action);
+    setMessage(undefined);
+    try {
+      const reply = await window.forge.project.cleanLogs(action);
+      if (!reply.ok) setMessage({ error: true, text: reply.error.message });
+      else if (reply.value) {
+        setStorage(reply.value.storage);
+        const { removedEvents, reclaimedBytes } = reply.value;
+        setMessage({ error: false, text: numbers.format(removedEvents) + (removedEvents === 1 ? ' event removed' : ' events removed') + ' · ' + formatBytes(reclaimedBytes) + ' reclaimed' });
+        onUpdate();
+      } else setMessage({ error: false, text: 'Cleanup canceled.' });
+    } catch {
+      setMessage({ error: true, text: 'Could not confirm the cleanup.' });
+    } finally {
+      setPending(undefined);
+    }
+  }
+
+  return <ProjectDialog title="Log storage" onClose={() => { if (!pending) onClose(); }}>
+    <div className="logs-storage-body">
+      {storage && <dl className="logs-facts">
+        <div><dt>On disk</dt><dd>{formatBytes(storage.bytes)}</dd></div>
+        <div><dt>Events retained</dt><dd>{numbers.format(storage.eventCount)} / {numbers.format(storage.maxEvents)}</dd></div>
+        <div><dt>Disk budget</dt><dd>{Math.round(storage.maxBytes / (1024 * 1024))} MiB</dd></div>
+      </dl>}
+      <div className="logs-retention">
+        <label>Keep logs
+          <select value={days} onChange={event => setDays(Number(event.currentTarget.value))} disabled={!!pending || busy}>
+            {[7, 14, 30].map(value => <option value={value} key={value}>{value} days</option>)}
+          </select>
+        </label>
+        <button type="button" disabled={!!pending || busy || days === storage?.retentionDays}
+          onClick={() => { void clean({ action: 'retention', days }); }}>
+          {pending === 'retention' ? 'Applying…' : 'Apply'}
+        </button>
+      </div>
+      <p>Forge removes expired events automatically and rotates logs at their storage limits.</p>
+      {message && <p role={message.error ? 'alert' : 'status'}>{message.text}</p>}
+      <div className="file-actions">
+        <button type="button" disabled={!!pending || busy} onClick={() => { void clean({ action: 'prune' }); }}>
+          <RotateCw size={14} aria-hidden />{pending === 'prune' ? 'Cleaning…' : 'Clean now'}
+        </button>
+        <button type="button" className="logs-clear" disabled={!!pending || busy} onClick={() => { void clean({ action: 'clear' }); }}>
+          <Trash2 size={14} aria-hidden />{pending === 'clear' ? 'Clearing…' : 'Clear logs…'}
+        </button>
+        <button type="button" disabled={!!pending} onClick={onClose}>Done</button>
+      </div>
+    </div>
+  </ProjectDialog>;
+}
+
+export function LogStorageSettings({ busy, onOpenLogs }: { busy: boolean; onOpenLogs: () => void }) {
+  const api = window.forge?.project;
+  const [stats, setStats] = useState<LogStorage>();
+  const [revision, refresh] = useState(0);
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!api) return;
+    let current = true;
+    void api.logsPage({ before: null, limit: 1 }).then(reply => {
+      if (!current) return;
+      if (reply.ok) {
+        setStats(reply.value.storage);
+        setError('');
+      } else setError(reply.error.message);
+    }).catch(() => { if (current) setError('Could not read log storage.'); });
+    return () => { current = false; };
+  }, [api, revision]);
+  return <section className="panel" aria-labelledby="settings-diagnostics">
+    <h2 id="settings-diagnostics">Diagnostics</h2>
+    <p>Set automatic retention or clean up local diagnostic logs.</p>
+    {stats && <p className="settings-storage-summary">{formatBytes(stats.bytes)} on disk · {stats.retentionDays} days retention</p>}
+    {error && <p role="alert">{error}</p>}
+    <div className="backup-actions">
+      <button type="button" disabled={busy || !api} onClick={() => setOpen(true)}>Manage log storage</button>
+      <button type="button" onClick={onOpenLogs}>Open logs</button>
+    </div>
+    {open && <LogStorageDialog stats={stats} busy={busy} onClose={() => setOpen(false)} onUpdate={() => refresh(value => value + 1)} />}
+  </section>;
+}
 
 export function DiagnosticsLogs({ health, busy, notify }: { health: LogsHealth; busy: boolean; notify: Notify }) {
   const api = window.forge?.project;
-  const scroll = useRef<HTMLDivElement>(null);
-  const shown = useRef<LogsPage | undefined>(undefined);
-  const [before, setBefore] = useState<LogsCursor | null>(null);
+  const section = useRef<HTMLElement>(null);
+  const [cursors, setCursors] = useState<(LogsCursor | null)[]>([null]);
+  const before = cursors.at(-1) ?? null;
   const [revision, refresh] = useState(0);
+  const [level, setLevel] = useState<LogLevel | 'all'>('all');
+  const [query, setQuery] = useState('');
   const [page, setPage] = useState<LogsPage>();
   const [notice, setNotice] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(Boolean(api));
   const [exporting, setExporting] = useState(false);
+  const [storage, setStorage] = useState(false);
+  const [selected, setSelected] = useState<LogsRow>();
+  const inspecting = useRef(false);
+  inspecting.current = Boolean(selected);
 
   useEffect(() => {
     if (!api) return;
     let current = true;
     let pending = false;
-    setLoading(true);
-    setNotice(false);
-    async function read(replace = false) {
-      if (!api || pending || document.hidden) return;
+    let followup = false;
+    let timer: number | undefined;
+    async function read() {
+      if (!api || document.hidden || !current) return;
+      if (pending) { followup = true; return; }
       pending = true;
       try {
-        const answer = await api.logsPage(before);
+        const answer = await api.logsPage({ before, level: level === 'all' ? undefined : level, query: query.trim(), limit: pageSize });
         if (!current || document.hidden) return;
-        if (!answer.ok) {
-          setError(answer.error.message);
-          return;
-        }
+        if (!answer.ok) { setError(answer.error.message); return; }
         setError('');
-        const next = answer.value;
-        const old = shown.current;
-        const displaced = Boolean(scroll.current?.scrollTop);
-        if (!replace && old && displaced) {
-          setNotice(next.rows[0]?.id !== old.rows[0]?.id);
-          return;
-        }
-        if (!old || replace || old.rows[0]?.id !== next.rows[0]?.id ||
-            old.rows.at(-1)?.id !== next.rows.at(-1)?.id ||
-            old.recordingIssue !== next.recordingIssue || old.spaceLow !== next.spaceLow) {
-          shown.current = next;
-          setPage(next);
-        }
+        setPage(answer.value);
+        setNotice(false);
       } catch {
         if (current) setError('Could not read Forge diagnostics.');
       } finally {
         pending = false;
-        if (current) setLoading(false);
+        if (current) {
+          setLoading(false);
+          if (followup) { followup = false; changed(); }
+        }
       }
     }
-    void read(true);
-    let awaitingVisible = document.hidden;
-    const visible = () => {
-      if (document.hidden) {
-        awaitingVisible = true;
-      } else if (awaitingVisible || !before) {
-        void read(awaitingVisible && !shown.current);
-        awaitingVisible = false;
-      }
-    };
-    const timer = window.setInterval(() => { if (!before) void read(); }, 2500);
+
+    function changed() {
+      if (!current || before || document.hidden) return;
+      if (inspecting.current || (section.current?.closest('main')?.scrollTop ?? 0) > 80) { setNotice(true); return; }
+      // Coalesce bursts while keeping the newest page current.
+      if (timer !== undefined) return;
+      timer = window.setTimeout(() => { timer = undefined; void read(); }, 350);
+    }
+    setLoading(true);
+    setNotice(false);
+    timer = window.setTimeout(() => { timer = undefined; void read(); }, query ? 200 : 0);
+    const unsubscribe = api.onLogsChanged(changed);
+    const visible = () => { if (!document.hidden) void read(); };
     document.addEventListener('visibilitychange', visible);
     return () => {
       current = false;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
+      unsubscribe();
       document.removeEventListener('visibilitychange', visible);
     };
-  }, [api, before, revision]);
+  }, [api, before, level, query, revision]);
 
-  function request(cursor: LogsCursor | null) {
-    scroll.current?.scrollTo(0, 0);
-    setBefore(cursor);
+  function navigate(next: (LogsCursor | null)[]) {
+    section.current?.closest('main')?.scrollTo(0, 0);
+    setSelected(undefined);
+    setCursors(next);
     refresh(value => value + 1);
   }
 
@@ -93,7 +261,6 @@ export function DiagnosticsLogs({ health, busy, notify }: { health: LogsHealth; 
         notify('Export logs', 'failed', reply.error.message + reference);
       } else if (reply.value) {
         notify('Export logs', 'success', 'Diagnostics archive saved.');
-        if (!before && !scroll.current?.scrollTop) refresh(value => value + 1);
       } else notify('Export logs', 'canceled');
     } catch {
       notify('Export logs', 'failed', 'Could not confirm the diagnostics export.');
@@ -102,36 +269,64 @@ export function DiagnosticsLogs({ health, busy, notify }: { health: LogsHealth; 
     }
   }
 
-  return <section className="panel diagnostics-panel" aria-labelledby="diagnostics-heading">
-    <h2 id="diagnostics-heading">Local diagnostics</h2>
-    <div className="file-actions">
-      <button disabled={!api || exporting || busy} onClick={() => { void archive(); }}>
-        <ArrowDownToLine size={15} aria-hidden /> {exporting ? 'Saving archive…' : 'Download archived logs'}
-      </button>
-      {before && <button disabled={loading} onClick={() => request(null)}>Latest events</button>}
-      {notice && <button onClick={() => request(null)}>Show new events</button>}
+  const storageInfo = page?.storage;
+  const pager = <nav className="logs-pager" aria-label="Log pages">
+    {cursors.length > 1 && <button type="button" disabled={loading} onClick={() => navigate([null])}>Latest events</button>}
+    {cursors.length > 1 && <button type="button" disabled={loading} onClick={() => navigate(cursors.slice(0, -1))}><ChevronLeft size={14} /> Newer</button>}
+    {page?.older && <button type="button" disabled={loading} onClick={() => navigate([...cursors, page.older])}>
+      Older <ChevronRight size={14} />
+    </button>}
+  </nav>;
+
+  return <section ref={section} className="diagnostics-log" aria-label="Application logs">
+    <div className="logs-toolbar">
+      <div className="logs-filters" role="group" aria-label="Severity">
+        {(['all', ...levels] as const).map(value => <button type="button" key={value} aria-pressed={value === level}
+          onClick={() => { setLevel(value); navigate([null]); }}>{value === 'all' ? names.all : <Level value={value} />}</button>)}
+      </div>
+      <label className="logs-search">
+        <input type="search" placeholder="Search events" aria-label="Search events" value={query} maxLength={96}
+          onChange={event => { setQuery(event.currentTarget.value); navigate([null]); }} />
+      </label>
+      <div className="logs-actions">
+        <button type="button" disabled={!api || busy} onClick={() => setStorage(true)}>Log storage</button>
+        <button type="button" disabled={!api || exporting || busy} onClick={() => { void archive(); }}>
+          <ArrowDownToLine size={15} aria-hidden /> {exporting ? 'Saving archive…' : 'Export ZIP'}
+        </button>
+      </div>
     </div>
-    {(health.recordingIssue || page?.recordingIssue) && <p role="alert">Some diagnostics could not be recorded during this session.</p>}
-    {health.spaceLow && <p role="alert">The diagnostics drive has less than 64 MiB free.</p>}
-    {!api && <p>Diagnostics are available in the desktop app.</p>}
-    {loading && <p role="status">Loading diagnostics…</p>}
-    {error && <p role="alert">{error} <button onClick={() => request(before)}>Retry</button></p>}
-    {!loading && !error && page?.rows.length === 0 && <p>No retained events.</p>}
-    {Boolean(page?.rows.length) && <div ref={scroll} className="diagnostics-scroll" aria-label="Retained diagnostics" tabIndex={0}>
-      <table className="diagnostics-table">
-        <thead><tr><th scope="col">Outcome</th><th scope="col">Action</th><th scope="col">Target</th><th scope="col">Actor</th><th scope="col">Local time</th></tr></thead>
-        <tbody>{page?.rows.map(row => <tr key={row.id}>
-          <td><span data-outcome={row.outcome}>{row.outcome}</span></td>
-          <td><strong>{row.summary}</strong>{row.error && <small title={row.correlationId}>{row.error.code}</small>}</td>
-          <td title={row.targetId ?? undefined}>{row.target}{row.targetId ? ' ' + row.targetId.slice(0, 8) : ''}</td>
-          <td>{row.actor}</td>
-          <td><time dateTime={new Date(row.occurredAt).toISOString()}>{time.format(row.occurredAt)}</time></td>
+    <div className="logs-status">
+      <span>{storageInfo ? numbers.format(storageInfo.eventCount) + ' retained · ' + formatBytes(storageInfo.bytes) +
+        ' on disk · ' + storageInfo.retentionDays + ' days' : loading ? 'Loading events…' : ''}</span>
+      {notice && <button type="button" onClick={() => navigate([null])}><RotateCw size={14} aria-hidden /> Refresh latest</button>}
+      {pager}
+    </div>
+    {(health.recordingIssue || page?.recordingIssue) && <p role="alert" className="logs-alert">Some events could not be recorded during this session.</p>}
+    {(health.spaceLow || page?.spaceLow) && <p role="alert" className="logs-alert">The diagnostics drive has less than 64 MiB free.</p>}
+    {!api && <p>Logs are available in the desktop app.</p>}
+    {error && <p role="alert" className="logs-alert">{error} <button type="button" onClick={() => refresh(value => value + 1)}>Retry</button></p>}
+    {page?.rows.length === 0 && !loading && !error && <p className="logs-empty">{query || level !== 'all' ? 'No matching events.' : 'No retained events.'}</p>}
+    <div className={'logs-content' + (selected ? ' logs-content-inspecting' : '')}>
+      {selected && <EventDetails key={selected.id} row={selected} onClose={() => setSelected(undefined)} />}
+      {Boolean(page?.rows.length) && <table className="logs-table" aria-label="Log events" aria-busy={loading}>
+        <thead><tr><th scope="col">Local time</th><th scope="col">Level</th><th scope="col">Event</th>
+          <th scope="col">Component</th><th scope="col">Duration</th></tr></thead>
+        <tbody>{page?.rows.map(row => <tr key={row.id} data-selected={row.id === selected?.id}>
+          <td><time dateTime={new Date(row.occurredAt).toISOString()} className="logs-time">
+            <span>{clock.format(row.occurredAt)}</span><small>{date.format(row.occurredAt)}</small>
+          </time></td>
+          <td><Level value={row.severity} /></td>
+          <td><button type="button" className="logs-event" aria-pressed={row.id === selected?.id}
+            onClick={() => setSelected(row.id === selected?.id ? undefined : row)}>
+            <strong>{row.summary}</strong>
+            {row.error && <small>{row.error.code}</small>}
+            {!row.error && row.outcome === 'canceled' && <small>Canceled</small>}
+          </button></td>
+          <td>{row.component}</td>
+          <td>{duration(row.details?.durationMs)}</td>
         </tr>)}</tbody>
-      </table>
-    </div>}
-    {page?.older && <button disabled={loading} onClick={() => request(page.older)}>Load older events</button>}
-    <details><summary>Retention</summary>
-      <p>Audit events are kept for up to 30 days, 10,000 events and 64 MiB of retained payload. Each event is limited to 8 KiB. Forge keeps up to six runtime files of 5 MiB each, with a 64 MiB budget for the diagnostics directory. Each page shows up to 200 events.</p>
-    </details>
+      </table>}
+    </div>
+    {storage && <LogStorageDialog stats={storageInfo} busy={busy} onClose={() => setStorage(false)} onUpdate={() => navigate([null])} />}
   </section>;
 }

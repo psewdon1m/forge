@@ -10,7 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use forge_core::diagnostics::{Cursor, Diagnostics, Observation, UpdateArchiveContext};
+use forge_core::diagnostics::{
+    Cursor, Diagnostics, Filter, Maintenance, Observation, UpdateArchiveContext,
+};
 use forge_core::git;
 use forge_core::settings::{Preferences, ProfileSettings};
 use forge_core::{
@@ -102,7 +104,13 @@ enum Command {
     },
     DiagnosticsPage {
         before: Option<Cursor>,
+        #[serde(default)]
+        filter: Filter,
     },
+    DiagnosticsClean {
+        maintenance: Maintenance,
+    },
+    DiagnosticsMaintain,
     DiagnosticsExport {
         destination: PathBuf,
         update: Option<UpdateArchiveContext>,
@@ -124,7 +132,10 @@ enum Command {
         expected_project_id: Uuid,
     },
     Close,
-    View,
+    View {
+        #[serde(default = "default_enabled")]
+        render_editor_outputs: bool,
+    },
     PublishDraft {
         parent: PathBuf,
         title: String,
@@ -218,7 +229,7 @@ enum Command {
         operation_id: Uuid,
         base_revision: i64,
         paths: Vec<PathBuf>,
-        archive_name: Option<String>,
+        archive_path: Option<PathBuf>,
     },
     ExportClipboardAsset {
         version_id: Uuid,
@@ -231,7 +242,28 @@ enum Command {
     ImportAssets {
         request: ImportRequest,
         gallery_id: Option<Uuid>,
+        scheme_id: Option<Uuid>,
         dataset_cell: Option<forge_core::dataset::CellAddress>,
+    },
+    PoolContents {
+        node_id: Uuid,
+    },
+    OfficePages {
+        node_id: Uuid,
+        version_id: Uuid,
+    },
+    ViewerDetails {
+        node_id: Uuid,
+        version_id: Uuid,
+    },
+    ViewerExcerpt {
+        node_id: Uuid,
+        version_id: Uuid,
+    },
+    ExportViewerAsset {
+        node_id: Uuid,
+        version_id: Uuid,
+        destination: PathBuf,
     },
     GalleryPage {
         node_id: Uuid,
@@ -455,6 +487,9 @@ enum Command {
         draft: forge_core::scheme::Document,
         destination: PathBuf,
         hardware_acceleration: bool,
+        preview_edge: Option<u32>,
+        #[serde(default)]
+        scope: bool,
     },
     RunPipelineBatch {
         id: Uuid,
@@ -630,9 +665,16 @@ fn execute(
             let space_low = diagnostics_store(diagnostics)?.record(observation)?;
             Ok(json!({ "spaceLow": space_low }))
         }
-        Command::DiagnosticsPage { before } => Ok(serde_json::to_value(
-            diagnostics_store(diagnostics)?.page(before)?,
+        Command::DiagnosticsPage { before, filter } => Ok(serde_json::to_value(
+            diagnostics_store(diagnostics)?.page(before, filter)?,
         )?),
+        Command::DiagnosticsClean { maintenance } => Ok(serde_json::to_value(
+            diagnostics_store(diagnostics)?.clean(maintenance)?,
+        )?),
+        Command::DiagnosticsMaintain => {
+            diagnostics_store(diagnostics)?.maintain_now()?;
+            Ok(Value::Null)
+        }
         Command::DiagnosticsExport {
             destination,
             update,
@@ -652,15 +694,22 @@ fn execute(
             draft,
             destination,
             hardware_acceleration,
+            preview_edge,
+            scope,
         } => {
             forge_core::editor::set_hardware_acceleration(hardware_acceleration);
             Project::export_editor_canvas_preview(
                 &directory,
                 project_id,
                 target_id,
-                view_id,
+                if scope {
+                    forge_core::editor::PreviewTarget::Scope(view_id)
+                } else {
+                    forge_core::editor::PreviewTarget::View(view_id)
+                },
                 &draft,
                 &destination,
+                preview_edge,
             )?;
             Ok(Value::Null)
         }
@@ -728,7 +777,11 @@ fn execute(
         operation => {
             let project = state.as_mut().ok_or(Error::Invalid("No project is open"))?;
             match operation {
-                Command::View => Ok(serde_json::to_value(project.view()?)?),
+                Command::View {
+                    render_editor_outputs,
+                } => Ok(serde_json::to_value(
+                    project.view_with_editor_outputs(render_editor_outputs)?,
+                )?),
                 Command::VerifyProjectIntegrity => {
                     project.verify_integrity()?;
                     Ok(Value::Null)
@@ -853,9 +906,9 @@ fn execute(
                     operation_id,
                     base_revision,
                     paths,
-                    archive_name,
+                    archive_path,
                 } => Ok(
-                    json!({ "revision": project.publish_workflow(id, operation_id, base_revision, paths, archive_name, |bytes, total| {
+                    json!({ "revision": project.publish_workflow(id, operation_id, base_revision, paths, archive_path, |bytes, total| {
                         observe(CommandProgress::Workflow { bytes, total })
                     })? }),
                 ),
@@ -873,13 +926,36 @@ fn execute(
                 Command::ImportAssets {
                     request,
                     gallery_id,
+                    scheme_id,
                     dataset_cell,
                 } => Ok(serde_json::to_value(project.import_to_with_progress(
                     request,
                     gallery_id,
                     dataset_cell,
+                    scheme_id,
                     |progress| observe(CommandProgress::Import(progress)),
                 )?)?),
+                Command::PoolContents { node_id } => project.pool_contents(node_id),
+                Command::ViewerDetails {
+                    node_id,
+                    version_id,
+                } => project.viewer_details(node_id, version_id),
+                Command::ViewerExcerpt {
+                    node_id,
+                    version_id,
+                } => Ok(json!(project.viewer_excerpt(node_id, version_id)?)),
+                Command::OfficePages {
+                    node_id,
+                    version_id,
+                } => Ok(json!(project.office_pages(node_id, version_id)?)),
+                Command::ExportViewerAsset {
+                    node_id,
+                    version_id,
+                    destination,
+                } => {
+                    project.export_viewer_asset(node_id, version_id, &destination)?;
+                    Ok(json!(null))
+                }
                 Command::GalleryPage {
                     node_id,
                     source_revision,
@@ -1336,6 +1412,8 @@ fn execute(
                 | Command::DiagnosticsOpen { .. }
                 | Command::DiagnosticsRecord { .. }
                 | Command::DiagnosticsPage { .. }
+                | Command::DiagnosticsClean { .. }
+                | Command::DiagnosticsMaintain
                 | Command::DiagnosticsExport { .. }
                 | Command::SettingsOpen { .. }
                 | Command::SettingsRead
@@ -1510,6 +1588,10 @@ fn check_analysis(state: &AtomicU8, phase: AnalysisPhase) -> Result<()> {
     } else {
         Ok(())
     }
+}
+
+fn default_enabled() -> bool {
+    true
 }
 
 fn main() -> io::Result<()> {

@@ -1,6 +1,6 @@
 {
   "name": "forge-desktop",
-  "version": "0.0.7",
+  "version": "0.0.8",
   "private": true,
   "type": "module",
   "main": "apps/desktop/main.mjs",
@@ -20,14 +20,17 @@
     "@fontsource/ibm-plex-mono": "5.3.0",
     "@xyflow/react": "12.12.1",
     "lucide-react": "1.77.0",
+    "occt-import-js": "0.0.23",
     "pdfjs-dist": "6.5.438",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "three": "0.187.0"
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
+    "@types/three": "0.187.0",
     "@webgpu/types": "0.1.74",
     "electron": "45.4.1",
     "typescript": "6.0.3",

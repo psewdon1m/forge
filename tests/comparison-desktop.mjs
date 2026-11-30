@@ -17,7 +17,8 @@ const app = await _electron.launch({ executablePath, args: [root], env: {
 } });
 
 try {
-  await app.evaluate(({ dialog }, folder) => {
+  await app.evaluate(({ BrowserWindow, dialog }, folder) => {
+    BrowserWindow.getAllWindows().find(window => !window.getParentWindow())?.webContents.setBackgroundThrottling(false);
     globalThis.comparisonPicker = [];
     dialog.showOpenDialog = async (_owner, options) =>
       ({ canceled: false, filePaths: options.properties.includes('openDirectory') ? [folder] : globalThis.comparisonPicker });
@@ -79,29 +80,30 @@ try {
   const targetId = node('Comparison');
   const gallery = node('Gallery');
   const cardPreview = card(targetId).getByLabel('Comparison preview');
-  const connect = async (from, port, label) => {
+  const connect = async (from, port, label, target = { id: targetId, title: 'Comparison', port: 'sources', label: 'Media' }) => {
     await chromeCommand(page, 'View', 'Data Links…');
     await menu().getByLabel('Source port').selectOption(from + ':' + port);
-    await menu().getByLabel('Target port').selectOption(targetId + ':sources');
+    await menu().getByLabel('Target port').selectOption(target.id + ':' + target.port);
     await button(menu(), 'Connect').press('Enter');
-    await expect(menu().getByText(label + ' → Comparison · Media', { exact: true })).toBeVisible();
+    await expect(menu().getByText(label + ' → ' + target.title + ' · ' + target.label, { exact: true })).toBeVisible();
     await button(menu(), 'Close links').click();
   };
   await chromeCommand(page, 'View', 'Data Links…');
-  await menu().getByLabel('Source port').selectOption(node('notes.txt') + ':files');
+  await menu().getByLabel('Source port').selectOption(node('notes.txt') + ':file');
   await expect(menu().getByLabel('Target port').locator(`option[value="${targetId}:sources"]`)).toHaveCount(0);
   await button(menu(), 'Close links').click();
-  const rejected = await apply({ kind: 'connect', id: randomUUID(), source: { nodeId: node('notes.txt'), portId: 'files' },
+  const rejected = await apply({ kind: 'connect', id: randomUUID(), source: { nodeId: node('notes.txt'), portId: 'file' },
     target: { nodeId: targetId, portId: 'sources' } });
   assert.equal(rejected.error.code, 'LINK_INCOMPATIBLE');
 
-  await connect(node('A.png'), 'files', 'A.png · files');
+  await connect(node('A.png'), 'file', 'A.png · files');
   await open(targetId);
-  await expect(plane().getByText('Connect at least two media files or a Gallery.')).toBeVisible();
+  const mediaHint = 'Connect at least two media files, directly or through a Gallery or Pool.';
+  await expect(plane().getByText(mediaHint)).toBeVisible();
   await back();
-  await connect(node('B.png'), 'files', 'B.png · files');
-  await connect(node('C.png'), 'images', 'C.png · images');
-  await connect(node('One.mp4'), 'files', 'One.mp4 · files');
+  await connect(node('B.png'), 'file', 'B.png · files');
+  await connect(node('C.png'), 'file', 'C.png · files');
+  await connect(node('One.mp4'), 'file', 'One.mp4 · files');
   await open(targetId);
   const files = plane().getByRole('navigation', { name: 'Comparison files' });
   const stage = plane().locator('.comparison-stage');
@@ -132,10 +134,10 @@ try {
   const slotB = await button(files, 'Choose file B').boundingBox();
   assert.equal(slotA.y, slotB.y);
   assert.ok(slotA.x + slotA.width <= slotB.x);
-  for (const name of ['A.png', 'B.png']) {
-    await expect(button(files, name)).toHaveCSS('border-top-color', 'rgb(35, 96, 68)');
-    await expect(button(files, name)).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-  }
+  await expect(button(files, 'A.png')).toHaveCSS('border-top-color', 'rgb(35, 96, 68)');
+  await expect(button(files, 'A.png')).toHaveCSS('background-color', 'rgb(237, 244, 239)');
+  await expect(button(files, 'B.png')).toHaveCSS('border-top-color', 'rgb(49, 95, 155)');
+  await expect(button(files, 'B.png')).toHaveCSS('background-color', 'rgb(237, 243, 250)');
   await expect(zoom()).toHaveText('100%');
   await zoomMedia(-460);
   await expect(zoom()).not.toHaveText('100%');
@@ -153,10 +155,23 @@ try {
   await expect.poll(async () => (await layerTransforms(stage)).every(item => item.scale === 1 && !item.x && !item.y)).toBe(true);
   await button(files, 'One.mp4').click();
   await expect(plane().getByText('Choose two images or two videos.')).toBeVisible();
+  await expect(button(files, 'Choose file A')).toHaveAttribute('aria-pressed', 'true');
+  await expect(button(files, 'B.png')).toHaveAttribute('aria-pressed', 'true');
+  await button(files, 'B.png').click();
+  await expect(stage.getByRole('img', { name: 'A · B.png' })).toBeVisible();
+  await expect(stage.getByRole('img', { name: 'B · B.png' })).toBeVisible();
   await button(files, 'Choose file A').click();
   await button(files, 'C.png').click();
   await expect(stage.getByRole('img', { name: 'A · C.png' })).toBeVisible();
+  await expect(stage.getByRole('img', { name: 'B · B.png' })).toBeVisible();
+  await button(files, 'Choose file B').click();
+  await button(files, 'C.png').click();
+  await expect(stage.getByRole('img', { name: 'A · C.png' })).toBeVisible();
+  await button(files, 'A.png').click();
   await expect(stage.getByRole('img', { name: 'B · A.png' })).toBeVisible();
+  await expect(button(files, 'Choose file B')).toHaveAttribute('aria-pressed', 'true');
+  await expect(button(files, 'A.png')).toHaveCSS('border-top-color', 'rgb(49, 95, 155)');
+  await expect(button(files, 'C.png')).toHaveCSS('border-top-color', 'rgb(35, 96, 68)');
 
   await mode('Horizontal split').click();
   const horizontal = plane().getByRole('slider', { name: 'Horizontal divider' });
@@ -173,6 +188,8 @@ try {
   await expect(vertical).toHaveAttribute('aria-valuenow', '28');
   await mode('Opacity').click();
   const slider = plane().getByRole('slider', { name: 'Top file opacity' });
+  await expect(slider).toHaveClass('comparison-slider');
+  await expect(slider).toHaveCSS('appearance', 'none');
   await slider.press('Home');
   for (let i = 0; i < 3; i++) await slider.press('ArrowRight');
   await expect(stage.locator('.comparison-layer-b')).toHaveCSS('opacity', '0.03');
@@ -195,7 +212,7 @@ try {
   await open(gallery);
   await importFiles(['A.png', 'One.mp4', 'Two.mov'], true);
   await back();
-  await connect(gallery, 'images', 'Gallery · images');
+  await connect(gallery, 'images', 'Gallery · Visuals');
   const links = (await view()).space.links.filter(link => link.target.nodeId === targetId);
   for (const link of links.filter(link => link.source.nodeId !== gallery)) value(await apply({ kind: 'disconnect', id: link.id }));
   await chromeCommand(page, 'File', 'Revert to Saved Project…');
@@ -205,6 +222,18 @@ try {
   await mode('Side by side').click();
   await expect(stage.locator('video')).toHaveCount(2, { timeout: 20_000 });
   await expect(button(plane(), 'Play comparison')).toBeEnabled({ timeout: 20_000 });
+  const timeline = plane().getByRole('slider', { name: 'Comparison playback position' });
+  await expect(timeline).toHaveClass('comparison-slider');
+  const frames = plane().getByLabel('Frame counter', { exact: true });
+  await expect(frames).toBeVisible();
+  if (process.env.FORGE_MEDIA_FFMPEG) {
+    await timeline.press('Home');
+    await expect(frames).toHaveText('Frame 1 / 24');
+    await timeline.press('End');
+    await expect(frames).toHaveText('Frame 24 / 24');
+    await timeline.press('Home');
+    await expect(frames).toHaveText('Frame 1 / 24');
+  }
   await button(plane(), 'Play comparison').click();
   const clock = () => stage.locator('video').evaluateAll(elements => elements.map(video => video.currentTime));
   await zoomMedia(-450);
@@ -216,7 +245,7 @@ try {
   });
   await stage.focus();
   await resetWithSpace();
-  await plane().getByRole('slider', { name: 'Comparison playback position' }).press('Home');
+  await timeline.press('Home');
   await expect.poll(async () => Math.max(...await clock())).toBeLessThan(.1);
   await back();
   await fit();
@@ -238,14 +267,47 @@ try {
     await open(targetId);
     await button(files, 'Choose file A').click();
     await button(files, 'Alternative.mov').click();
+    await button(files, 'Choose file B').click();
     await button(files, 'Alternative.mkv').click();
     await expect(button(plane(), 'Play comparison')).toBeEnabled({ timeout: 25_000 });
     await expect(stage.getByLabel('A · Alternative.mov', { exact: true }).locator('video')).toBeVisible();
     await expect(stage.getByLabel('B · Alternative.mkv', { exact: true }).locator('video')).toBeVisible();
     await button(plane(), 'Play comparison').click();
     await expect.poll(async () => Math.min(...await clock())).toBeGreaterThan(.08);
+    await back();
   }
-  console.log('Comparison media, input changes, layouts and live video PASS:', run);
+
+  await importFiles(['Two.mov']);
+  await make('Pool');
+  const poolState = await view();
+  const pool = poolState.space.nodes.find(entry => entry.label === 'Pool').id;
+  const secondVideo = poolState.space.nodes.find(entry => entry.label === 'Two.mov').id;
+  const poolInput = { id: pool, title: 'Pool', port: 'assets', label: 'Assets' };
+  value(await apply({ kind: 'disconnect', id: collection.id }));
+  await chromeCommand(page, 'File', 'Revert to Saved Project…');
+  await connect(node('One.mp4'), 'file', 'One.mp4 · files', poolInput);
+  await connect(pool, 'out', 'Pool · Output');
+  await fit();
+  await expect(cardPreview.getByText(mediaHint)).toBeVisible();
+  await connect(secondVideo, 'file', 'Two.mov · files', poolInput);
+  await expect(cardPreview.locator('video')).toHaveCount(2, { timeout: 20_000 });
+  await open(targetId);
+  await expect(button(files, 'One.mp4')).toBeVisible();
+  await expect(button(files, 'Two.mov')).toBeVisible();
+  await expect(button(plane(), 'Play comparison')).toBeEnabled({ timeout: 20_000 });
+  await timeline.press('Home');
+  await button(plane(), 'Play comparison').click();
+  await expect.poll(async () => Math.min(...await clock())).toBeGreaterThan(.08);
+  await back();
+
+  await connect(gallery, 'images', 'Gallery · Visuals', poolInput);
+  const poolLink = (await view()).space.links.find(link => link.source.nodeId === pool && link.target.nodeId === targetId);
+  assert.equal(poolLink.dataType, 'FileCollection');
+  await open(targetId);
+  await expect(button(files, 'A.png')).toBeVisible();
+  await expect(button(files, 'One.mp4')).toHaveCount(1);
+  await expect(button(files, 'Two.mov')).toHaveCount(1);
+  console.log('Comparison media, input changes, layouts, Pool sources and live video PASS:', run);
 } finally {
   await app.close();
 }

@@ -198,6 +198,10 @@ pub enum Change {
         id: Uuid,
         color: Option<SpaceColor>,
     },
+    SetSpaceColors {
+        ids: Vec<Uuid>,
+        color: Option<SpaceColor>,
+    },
     RenameProject {
         title: String,
     },
@@ -251,11 +255,17 @@ pub enum Change {
         id: Uuid,
         output: Vec<GalleryItem>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        archive: Option<GalleryItem>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         archive_name: Option<String>,
     },
     EditCalendar {
         id: Uuid,
         entries: Vec<crate::calendar::Entry>,
+    },
+    EditSources {
+        id: Uuid,
+        links: Vec<crate::web_sources::Bookmark>,
     },
     EditSite {
         id: Uuid,
@@ -362,6 +372,20 @@ pub(crate) fn validate_label(label: &str) -> Result<()> {
 
 impl Space {
     pub(crate) fn remove_retired_links(&mut self) {
+        let signal_targets: HashSet<_> = self
+            .nodes
+            .iter()
+            .filter_map(|node| match &node.content {
+                Content::Portal {
+                    type_id,
+                    schema_version: 1,
+                    ..
+                } if crate::workflow::known(type_id) && !crate::workflow::signal(type_id) => {
+                    Some(node.id)
+                }
+                _ => None,
+            })
+            .collect();
         let savers: HashSet<_> = self
             .nodes
             .iter()
@@ -371,10 +395,15 @@ impl Space {
                 .then_some(node.id)
             })
             .collect();
-        if savers.is_empty() {
-            return;
-        }
+        let mut connected_signals = HashSet::new();
         self.links.retain(|link| {
+            if link.data_type == crate::DataType::Signal
+                && link.target.port_id == "trigger"
+                && signal_targets.contains(&link.target.node_id)
+            {
+                // Keep the first wire in saved graphs from before Signal used one input.
+                return connected_signals.insert(link.target.node_id);
+            }
             !(link.data_type == crate::DataType::TextContent
                 && link.target.port_id == "text"
                 && savers.contains(&link.target.node_id))
@@ -429,6 +458,9 @@ impl Space {
                     } else if type_id == data_links::JUNCTION && *schema_version == 1 {
                         data_links::junction_type(&node.content)
                             .ok_or(Error::Invalid("Invalid Junction data type"))?;
+                    } else if type_id == data_links::POOL && *schema_version == 1 {
+                        serde_json::from_str::<Option<data_links::DataType>>(payload)
+                            .map_err(|_| Error::Invalid("Invalid Pool data type"))?;
                     } else if type_id == crate::directory::DIRECTORY_TYPE && *schema_version == 1 {
                         crate::directory::Directory::decode(payload)?;
                     } else if type_id == dataset::TYPE_ID && *schema_version == 1 {
@@ -439,6 +471,8 @@ impl Space {
                         crate::workflow::Document::decode(payload)?;
                     } else if type_id == crate::calendar::TYPE_ID && *schema_version == 1 {
                         crate::calendar::Calendar::decode(payload)?;
+                    } else if type_id == crate::web_sources::TYPE_ID && *schema_version == 1 {
+                        crate::web_sources::Sources::decode(payload)?;
                     } else if type_id == site::TYPE_ID && *schema_version == 1 {
                         site::Site::decode(payload)?;
                     } else if type_id == research::TYPE_ID && *schema_version == 1 {
@@ -542,13 +576,8 @@ impl Space {
                 size.validate()?;
                 self.node_mut(id)?.size = Some(size);
             }
-            Change::SetSpaceColor { id, color } => {
-                if let Some(group) = self.groups.iter_mut().find(|group| group.id == id) {
-                    group.color = color;
-                } else {
-                    self.node_mut(id)?.color = color;
-                }
-            }
+            Change::SetSpaceColor { id, color } => self.set_colors(&[id], color)?,
+            Change::SetSpaceColors { ids, color } => self.set_colors(&ids, color)?,
             Change::RenameProject { title } => self.title = title,
             Change::RenameNode { id, label } => self.node_mut(id)?.label = label,
             Change::EditNote { id, text } => match &mut self.node_mut(id)?.content {
@@ -604,19 +633,25 @@ impl Space {
                 Some(config),
                 None,
                 None,
+                None,
             )?,
             Change::PublishWorkflow {
                 id,
                 output,
+                archive,
                 archive_name,
             } => crate::workflow::Document::update(
                 &mut self.node_mut(id)?.content,
                 None,
                 Some(output),
+                archive,
                 archive_name,
             )?,
             Change::EditCalendar { id, entries } => {
                 crate::calendar::Calendar::edit(&mut self.node_mut(id)?.content, entries)?
+            }
+            Change::EditSources { id, links } => {
+                crate::web_sources::Sources::edit(&mut self.node_mut(id)?.content, links)?
             }
             Change::EditSite { id, site } => site.store(&mut self.node_mut(id)?.content)?,
             Change::Connect { id, source, target } => {
@@ -694,6 +729,31 @@ impl Space {
             .iter_mut()
             .find(|node| node.id == id)
             .ok_or(Error::Invalid("Object does not exist"))
+    }
+
+    fn set_colors(&mut self, ids: &[Uuid], color: Option<SpaceColor>) -> Result<()> {
+        if ids.is_empty() || ids.len() > MAX_NODES {
+            return Err(Error::Invalid("Select objects to color"));
+        }
+        let targets: HashSet<_> = ids.iter().copied().collect();
+        let entries: Vec<_> = self
+            .nodes
+            .iter_mut()
+            .map(|node| (node.id, &mut node.color))
+            .chain(
+                self.groups
+                    .iter_mut()
+                    .map(|group| (group.id, &mut group.color)),
+            )
+            .filter_map(|(id, color)| targets.contains(&id).then_some(color))
+            .collect();
+        if entries.len() != targets.len() {
+            return Err(Error::Invalid("Object does not exist"));
+        }
+        for entry in entries {
+            *entry = color;
+        }
+        Ok(())
     }
 
     fn group_mut(&mut self, id: Uuid) -> Result<&mut Group> {

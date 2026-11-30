@@ -21,6 +21,13 @@ pub(crate) fn scope(kind: &str) -> bool {
     )
 }
 
+pub(crate) fn audio_scope(kind: &str) -> bool {
+    matches!(
+        kind,
+        "forge.frequency-spectrum" | "forge.spectrogram" | "forge.audio-waveform"
+    )
+}
+
 pub(crate) const EDITOR: &str = "forge.simple-editor";
 
 pub(crate) fn known(kind: &str) -> bool {
@@ -40,6 +47,8 @@ pub(crate) fn produces_files(kind: &str) -> bool {
 pub(crate) struct Document {
     pub config: Value,
     pub output: Vec<GalleryItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archive: Option<GalleryItem>,
     #[serde(rename = "archiveName", skip_serializing_if = "Option::is_none")]
     pub archive_name: Option<String>,
 }
@@ -62,6 +71,17 @@ impl Document {
                 return Err(Error::Invalid("Invalid Documentary revision name"));
             }
         }
+        if let Some(archive) = document.archive
+            && (document.archive_name.is_none()
+                || archive.asset_id.is_nil()
+                || archive.version_id.is_nil()
+                || document
+                    .output
+                    .iter()
+                    .any(|item| item.version_id == archive.version_id))
+        {
+            return Err(Error::Invalid("Invalid Documentary archive"));
+        }
         Ok(document)
     }
 
@@ -81,6 +101,7 @@ impl Document {
         content: &mut Content,
         config: Option<Value>,
         output: Option<Vec<GalleryItem>>,
+        archive: Option<GalleryItem>,
         archive_name: Option<String>,
     ) -> Result<()> {
         let mut document = Self::from_content(content)?;
@@ -89,6 +110,7 @@ impl Document {
         }
         if let Some(output) = output {
             document.output = output;
+            document.archive = archive;
             document.archive_name = archive_name;
         }
         let payload = serde_json::to_string(&document)?;

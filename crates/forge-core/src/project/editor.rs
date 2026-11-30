@@ -13,7 +13,7 @@ use crate::{
 
 const MAX_TRANSFORMS: usize = 16;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 enum RenderSource {
     Asset(AssetRef),
     Raw {

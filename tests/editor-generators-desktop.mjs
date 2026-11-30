@@ -210,7 +210,7 @@ try {
   for (const [name, width, height] of inputs) {
     const asset = (await state()).space.nodes.find(node => node.content.asset?.name === name);
     await chromeCommand(page, 'View', 'Data Links…');
-    await links.getByLabel('Source port').selectOption(asset.id + ':images');
+    await links.getByLabel('Source port').selectOption(asset.id + ':file');
     await links.getByLabel('Target port').selectOption(editorId + ':images');
     await button(links, 'Connect').click();
     await button(links, 'Close links').click();

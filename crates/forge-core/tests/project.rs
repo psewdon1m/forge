@@ -295,6 +295,7 @@ fn settings_backup_is_portable_and_applies_only_to_the_expected_revision() {
             0,
             Preferences {
                 snap_to_grid: false,
+                ..Preferences::default()
             },
         )
         .unwrap();
@@ -352,6 +353,7 @@ fn settings_backup_rejects_changed_member_and_future_envelope_before_restore() {
         &archive,
         Preferences {
             snap_to_grid: false,
+            ..Preferences::default()
         },
     )
     .unwrap();
