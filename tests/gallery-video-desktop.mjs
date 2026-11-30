@@ -182,19 +182,21 @@ try {
   const network = await page.context().newCDPSession(page);
   try {
     const responses = new Map();
-    network.on('Network.responseReceived', ({ requestId, response }) => responses.set(response.url, requestId));
+    network.on('Network.responseReceived', ({ requestId, response }) => {
+      if (response.url.startsWith('forge-video://document/') && response.mimeType === 'image/gif') responses.set(response.url, requestId);
+    });
     await network.send('Network.enable');
     await button(gallery(), 'Open image Animated.gif').click();
-    const originalGif = gifViewer.getByRole('img', { name: 'Animated.gif', exact: true });
-    await expect(originalGif).toBeVisible();
-    const source = await originalGif.evaluate(async image => {
-      await image.decode();
-      return { url: image.currentSrc, width: image.naturalWidth };
-    });
-    assert.equal(source.width, 1);
-    assert.match(source.url, /^forge-image:/);
-    await expect.poll(() => responses.has(source.url)).toBe(true);
-    const response = await network.send('Network.getResponseBody', { requestId: responses.get(source.url) });
+    const gifCanvas = gifViewer.locator('canvas[aria-label="Animated.gif"]');
+    await expect(gifCanvas).toBeVisible();
+    const pixel = () => gifCanvas.evaluate(canvas => [...canvas.getContext('2d').getImageData(0, 0, 1, 1).data]);
+    await expect(button(gifViewer, 'Play animation')).toBeVisible();
+    await expect.poll(pixel).toEqual([255, 0, 0, 255]);
+    assert.equal(await gifCanvas.evaluate(canvas => canvas.width), 1);
+    await gifViewer.getByRole('slider', { name: 'Seek animation' }).press('End');
+    await expect.poll(pixel).toEqual([0, 0, 255, 255]);
+    await expect.poll(() => responses.size).toBe(1);
+    const response = await network.send('Network.getResponseBody', { requestId: responses.values().next().value });
     assert.equal(response.base64Encoded, true);
     const original = Buffer.from(response.body, 'base64');
     assert.equal(digest(original), digest(await readFile(gif)));
@@ -250,7 +252,9 @@ try {
   const inline = page.locator(`.react-flow__node[data-id="${source.id}"]`).getByRole('region', { name: 'Video preview', exact: true });
   const inlineVideo = inline.locator('video');
   const seek = inline.getByRole('slider', { name: 'Seek video' });
-  await expect(inlineVideo).toHaveCount(0);
+  await expect(inlineVideo).toBeVisible();
+  await expect.poll(() => inlineVideo.evaluate(element => element.readyState)).toBeGreaterThanOrEqual(2);
+  assert.equal(await inlineVideo.evaluate(element => element.paused && element.currentTime < .12), true);
   await button(inline, 'Play video').click();
   await expect.poll(() => inlineVideo.evaluate(element => element.currentTime)).toBeGreaterThan(.08);
   assert.equal(await inlineVideo.evaluate(element => element.muted && !element.controls), true);

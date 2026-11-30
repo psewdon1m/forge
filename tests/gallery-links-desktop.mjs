@@ -127,7 +127,7 @@ try {
   const beforeViewer = await windowState();
   await tile('red.png').click();
   const viewer = page.getByRole('dialog', { name: 'red.png', exact: true });
-  await expect.poll(windowState).toEqual(beforeViewer);
+  await expect.poll(async () => (await windowState()).fullscreen).toBe(true);
   await expect(viewer.getByRole('img', { name: 'red.png' })).toHaveAttribute('src', /^forge-image:\/\//);
   await expect.poll(() => viewer.getByRole('img').evaluate(image => image.complete && image.naturalWidth > 0)).toBe(true);
   assert.ok(await viewer.evaluate(dialog => dialog.clientWidth === innerWidth && dialog.clientHeight === innerHeight));
@@ -230,7 +230,7 @@ try {
   }
   await expect(galleryCount()).toHaveAttribute('data-connected', 'false');
 
-  const source = port(redNode.id, 'source', 'files');
+  const source = port(redNode.id, 'source', 'file');
   const target = port(metadata.id, 'target', 'files');
   await fit();
   await expect(source).toBeVisible();
@@ -247,7 +247,7 @@ try {
   await expect(page.getByText('4 objects · 2 links')).toBeVisible();
   await expect(source).toHaveAttribute('data-connected', 'true');
   await expect(target).toHaveAttribute('data-connected', 'true');
-  await expect(port(redNode.id, 'source', 'images')).toHaveAttribute('data-connected', 'false');
+  await expect(card(redNode.id).locator('.space-port.source')).toHaveCount(1);
   const linked = await view();
   const paletteLink = linked.space.links.find(link => link.target.nodeId === palette.id);
   const old = await page.evaluate(input => window.forge.project.linkedAssets(input), {
@@ -312,7 +312,7 @@ try {
   await fit();
   const galleryInput = port(gallery.id, 'target', 'files');
   await expect(galleryInput).toHaveAttribute('data-connected', 'false');
-  await dragLink(port(redNode.id, 'source', 'images'), galleryInput);
+  await dragLink(port(redNode.id, 'source', 'file'), galleryInput);
   await expect(page.getByText('4 objects · 3 links')).toBeVisible();
   await expect(galleryInput).toHaveAttribute('data-connected', 'true');
   const linkedGallery = await page.evaluate(input => window.forge.project.galleryPage(input), {
