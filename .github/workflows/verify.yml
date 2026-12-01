@@ -133,6 +133,9 @@ jobs:
         timeout-minutes: 8
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-editor' }}
         run: node tests/live-imports-desktop.mjs
+      - name: Verify downstream Editor file output
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-editor' }}
+        run: node tests/live-editor-output-windows.mjs
       - name: Verify project restart
         timeout-minutes: 8
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-desktop' }}

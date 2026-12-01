@@ -227,21 +227,28 @@ try {
     await expect(card(id).locator('.card-output-label')).toHaveText(label);
     await expect(port(id, 'source', label.toLowerCase())).toBeVisible();
   }
-  for (const handle of [galleryImages(), galleryCount(), paletteInput()]) {
+  for (const handle of [galleryImages(), galleryCount()]) {
     await expect(handle).toHaveAttribute('data-connected', 'false');
     await expect(handle).toHaveCSS('background-color', 'rgb(255, 255, 255)');
     await expect(handle).toHaveCSS('border-left-width', '1px');
   }
+  await expect(paletteInput()).toHaveAttribute('data-connected', 'false');
+  const paletteGlyph = paletteInput().locator('.space-port-circle');
+  await expect(paletteGlyph).toBeVisible();
+  await expect(paletteGlyph).toHaveCSS('fill', 'rgb(255, 255, 255)');
+  await expect(paletteGlyph).toHaveCSS('stroke', 'rgb(17, 17, 16)');
+  assert.equal(await paletteGlyph.evaluate(glyph => getComputedStyle(glyph).width),
+    await paletteGlyph.evaluate(glyph => getComputedStyle(glyph).height));
   await chromeCommand(page, 'View', 'Data Links…');
   await manager().getByLabel('Source port').selectOption(gallery.id + ':images');
   await manager().getByLabel('Target port').selectOption(palette.id + ':images');
   await manager().getByRole('button', { name: 'Connect', exact: true }).press('Enter');
   await expect(manager().getByText('Gallery · Visuals → Palette · Media')).toBeVisible();
   await manager().getByRole('button', { name: 'Close links' }).click();
-  for (const handle of [galleryImages(), paletteInput()]) {
-    await expect(handle).toHaveAttribute('data-connected', 'true');
-    await expect(handle).toHaveCSS('background-color', 'rgb(17, 17, 16)');
-  }
+  await expect(galleryImages()).toHaveAttribute('data-connected', 'true');
+  await expect(galleryImages()).toHaveCSS('background-color', 'rgb(17, 17, 16)');
+  await expect(paletteInput()).toHaveAttribute('data-connected', 'true');
+  await expect(paletteGlyph).toHaveCSS('fill', 'rgb(17, 17, 16)');
   await expect(galleryCount()).toHaveAttribute('data-connected', 'false');
 
   const source = port(redNode.id, 'source', 'file');
