@@ -188,13 +188,14 @@ try {
   await page.getByLabel('Current project name').fill(renameTitle);
   await page.getByRole('button', { name: 'Rename project' }).click();
   await expect(recent.getByRole('button', { name: renameTitle })).toBeVisible();
-  await chromeCommand(page, 'File', 'Logs');
-  await page.locator('.logs-project-history > summary').click();
-  const history = page.getByRole('region', { name: 'Project history' });
-  await expect(history.getByText('Renamed project', { exact: false })).toBeVisible();
-  await history.getByRole('button', { name: 'Restore revision ' + latest.value.revision, exact: true }).click();
-  await history.getByRole('button', { name: 'Restore as new revision' }).click();
-  await expect(page.getByRole('heading', { name: title })).toBeVisible();
+  const history = await page.evaluate(() => window.forge.project.history());
+  assert.equal(history.ok, true);
+  assert.ok(history.value.some(item => item.reason === 'renameProject'));
+  const restoration = await page.evaluate(({ projectId, revision }) => window.forge.project.apply({
+    projectId, operationId: crypto.randomUUID(), baseRevision: revision + 1,
+    change: { kind: 'restoreRevision', revision },
+  }), { projectId: manifest.projectId, revision: latest.value.revision });
+  assert.equal(restoration.ok, true, JSON.stringify(restoration.error));
   const afterRestore = await page.evaluate(() => window.forge.project.view());
   assert.equal(afterRestore.ok, true);
   assert.equal(afterRestore.value.revision, latest.value.revision + 2);

@@ -1,10 +1,10 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowRight, Gauge, Grid2X2, HardDrive, Keyboard, Play, RefreshCw, Rocket, Search, X } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { ArrowRight, BookOpen, Gauge, Grid2X2, HardDrive, Keyboard, Play, RefreshCw, Rocket, Search, X } from 'lucide-react';
 import { BackupSettings } from './backup-settings';
 import { LogStorageSettings } from './diagnostics-logs';
 import { HotkeySettings, type useHotkeys } from './hotkeys';
 import type { Notify } from './notifications';
-import type { DesktopPreferences } from './project-api';
+import type { DesktopPreferences, ProjectLocation } from './project-api';
 import { UninstallSettings } from './uninstall-settings';
 import { UpdateSettings } from './update-settings';
 import type { useHardwareAcceleration, useSettings } from './use-settings';
@@ -13,16 +13,16 @@ import './settings-workspace.css';
 const sections = [
   { id: 'startup', title: 'Startup', icon: Rocket, description: 'Choose what Forge opens when it starts.',
     fields: ['At startup', 'Home', 'Last project'] },
-  { id: 'workspace', title: 'Workspace', icon: Grid2X2, description: 'Set up the Space, Scheme and Pipeline canvases.',
-    fields: ['Snap to grid', 'Grid spacing', 'Show minimap'] },
+  { id: 'workspace', title: 'Workspace', icon: Grid2X2, description: 'Set up the canvases and choose when imported files update.',
+    fields: ['Snap to grid', 'Grid spacing', 'Show minimap', 'Auto-refresh imported files', 'Source changes'] },
   { id: 'performance', title: 'Performance', icon: Gauge, description: 'Control graphics acceleration, preview quality and resource indicators.',
-    fields: ['Hardware acceleration', 'Pipeline preview quality', 'Show resource indicators', 'GPU', 'FPS'] },
+    fields: ['Hardware acceleration', 'Pipeline preview quality', 'Show resource indicators', 'GPU', 'NVENC', 'CUDA', 'CPU', 'FPS', 'Editor render', 'View render logs'] },
   { id: 'playback', title: 'Playback', icon: Play, description: 'Choose how Forge plays audio and video files.',
     fields: ['Default volume', 'Loop audio and video'] },
   { id: 'keyboard', title: 'Keyboard', icon: Keyboard, description: 'Customize keyboard shortcuts and restore their defaults.',
     fields: ['Keyboard shortcuts', 'Reset shortcuts'] },
-  { id: 'storage', title: 'Storage & backups', icon: HardDrive, description: 'Export and restore archives or manage local diagnostic logs.',
-    fields: ['Export project', 'Inspect archive', 'Export settings', 'Inspect settings archive', 'Log storage', 'Retention'] },
+  { id: 'storage', title: 'Storage & backups', icon: HardDrive, description: 'Choose where projects start, manage backups, and control log storage.',
+    fields: ['Default project folder', 'First save', 'Documents', 'Export project', 'Inspect archive', 'Export settings', 'Inspect settings archive', 'Log storage', 'Retention'] },
   { id: 'updates', title: 'Updates', icon: RefreshCw, description: 'Check your installed version, manage updates and uninstall Forge.',
     fields: ['Installed version', 'Release channel', 'Check for updates', 'Roll back', 'Uninstall Forge'] },
 ] as const;
@@ -32,7 +32,7 @@ type Props = {
   section: SettingsSection; onSection: (section: SettingsSection) => void;
   settings: ReturnType<typeof useSettings>; gpu: ReturnType<typeof useHardwareAcceleration>; hotkeys: ReturnType<typeof useHotkeys>;
   busy: boolean; version?: string; channel: string;
-  project?: { projectId: string; baseRevision: number }; onOpenLogs: () => void; notify: Notify;
+  project?: { projectId: string; baseRevision: number }; onOpenLogs: (query?: string) => void; onOpenGuide: (section: SettingsSection) => void; notify: Notify;
 };
 
 function SettingRow({ title, description, children }: { title: string; description: string; children: ReactNode }) {
@@ -42,13 +42,64 @@ function SettingRow({ title, description, children }: { title: string; descripti
   </label>;
 }
 
-function Toggle({ title, description, checked, disabled, change }: {
-  title: string; description: string; checked: boolean; disabled?: boolean; change: (checked: boolean) => void;
+function Toggle({ title, description, help, checked, disabled, change }: {
+  title: string; description: string; help?: string; checked: boolean; disabled?: boolean; change: (checked: boolean) => void;
 }) {
   return <SettingRow title={title} description={description}>
-    <input type="checkbox" role="switch" aria-label={title} className="settings-switch" checked={checked} disabled={disabled}
+    <input type="checkbox" role="switch" aria-label={title} data-help={help} className="settings-switch" checked={checked} disabled={disabled}
       onChange={event => change(event.currentTarget.checked)} />
   </SettingRow>;
+}
+
+function ProjectLocationSetting({ disabled }: { disabled: boolean }) {
+  const api = window.forge?.project;
+  const [location, setLocation] = useState<ProjectLocation>();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!api) return;
+    let current = true;
+    void api.readProjectLocation().then(reply => {
+      if (!current) return;
+      if (reply.ok) setLocation(reply.value);
+      else setError(reply.error.message);
+    }).catch(() => { if (current) setError('Could not read the default project folder.'); });
+    return () => { current = false; };
+  }, [api]);
+
+  async function change(reset: boolean) {
+    if (!api || pending) return;
+    setPending(true);
+    setError('');
+    try {
+      const reply = await api.changeProjectLocation(reset);
+      if (reply.ok && reply.value) setLocation(reply.value);
+      else if (!reply.ok) setError(reply.error.message);
+    } catch {
+      setError('Could not change the default project folder.');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const folder = location?.folder ?? 'Documents';
+  return <section className="settings-row settings-project-location" aria-label="Default project folder">
+    <div className="settings-row-text">
+      <span>Default project folder</span>
+      <small>Start here when saving a new project for the first time. This folder is specific to this device.</small>
+      {location && <output title={folder}>{folder}</output>}
+      {location?.available === false && <small role="status">This folder is unavailable. The save dialog will open in Documents.</small>}
+      {error && <small role="alert">{error}</small>}
+    </div>
+    <div className="settings-project-location-actions">
+      <button type="button" disabled={disabled || pending || !api}
+        data-help="Choose the folder Forge opens when saving a new project for the first time."
+        onClick={() => void change(false)}>Choose…</button>
+      <button type="button" disabled={disabled || pending || !location?.folder}
+        data-help="Use Documents as the starting folder for the first save."
+        onClick={() => void change(true)}>Reset</button>
+    </div>
+  </section>;
 }
 
 function Volume({ value, disabled, change }: { value: number; disabled: boolean; change: (value: number) => void }) {
@@ -58,7 +109,7 @@ function Volume({ value, disabled, change }: { value: number; disabled: boolean;
     setDragValue(undefined);
     if (next !== value) change(next);
   }
-  return <SettingRow title="Default volume" description="Starting volume when you open an audio or video file.">
+  return <SettingRow title="Default volume" description="Set the volume of audio previews and the starting volume in the expanded player. Video previews on the canvas are muted.">
     <span className="settings-volume">
       <input type="range" min={0} max={100} aria-label="Default volume" aria-valuetext={preview + '%'}
         value={preview} disabled={disabled} onChange={event => {
@@ -78,7 +129,7 @@ function Volume({ value, disabled, change }: { value: number; disabled: boolean;
   </SettingRow>;
 }
 
-export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, busy, version, channel, project, onOpenLogs, notify }: Props) {
+export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, busy, version, channel, project, onOpenLogs, onOpenGuide, notify }: Props) {
   const [query, setQuery] = useState('');
   const content = useRef<HTMLElement>(null);
   const focusBackup = useRef(false);
@@ -139,7 +190,10 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
           </button>)}
         </div> : <p role="status">No settings match “{query.trim()}”.</p>}
       </> : <>
-        <header className="settings-header"><Icon size={22} aria-hidden /><div><h2>{entry.title}</h2><p>{entry.description}</p></div></header>
+        <header className="settings-header"><Icon size={22} aria-hidden /><div><h2>{entry.title}</h2><p>{entry.description}</p></div>
+          <button type="button" className="settings-guide" data-help="Open the documentation for this settings section."
+            onClick={() => onOpenGuide(section)}><BookOpen size={15} aria-hidden /> Section guide</button>
+        </header>
         {settings.message && <div className="settings-feedback" role="alert">
           <span>{settings.message}</span><button type="button" disabled={settings.busy} onClick={() => void settings.refresh()}>Reload settings</button>
         </div>}
@@ -161,10 +215,16 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
           </SettingRow>
           <Toggle title="Show minimap" description="Show the overview in Space, Scheme and Pipeline."
             disabled={disabled} checked={desktop.minimap} change={minimap => change({ minimap })} />
+          <Toggle title="Auto-refresh imported files" description="Update imported file cards and their outputs when the source changes on disk."
+            help="Update Space and Scheme file cards when the original changes. Directory keeps reading its selected folder live."
+            disabled={disabled} checked={desktop.refreshImportedFiles !== false}
+            change={refreshImportedFiles => change({ refreshImportedFiles })} />
         </div>}
         {section === 'performance' && <div className="settings-rows">
           <Toggle title="Hardware acceleration" description={gpu.value?.restartRequired
-            ? 'Restart Forge to apply the graphics change fully.' : 'Use the GPU for supported image and video operations.'}
+            ? 'New video renders use this setting now. Restart Forge to apply it fully to the interface.'
+            : 'Use the GPU for supported image operations and Editor video renders. Forge falls back to CPU when needed.'}
+            help="Controls GPU processing for new Editor renders. The completed render event in Logs shows the GPU or CPU path used."
             disabled={busy || gpu.busy || !gpu.value} checked={gpu.enabled ?? false}
             change={enabled => { void gpu.update(enabled); }} />
           {gpu.error && <p className="settings-feedback" role="alert">{gpu.error}</p>}
@@ -175,17 +235,24 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
           </SettingRow>
           <Toggle title="Show resource indicators" description="Display CPU, RAM, disk and FPS in Space and Pipeline."
             disabled={disabled} checked={desktop.resourceIndicators} change={resourceIndicators => change({ resourceIndicators })} />
+          <div className="backup-actions settings-render-actions">
+            <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs('Render Editor video')}>
+              View render logs
+            </button>
+          </div>
         </div>}
         {section === 'playback' && <div className="settings-rows">
           <Volume value={desktop.playbackVolume} disabled={disabled}
             change={playbackVolume => change({ playbackVolume })} />
           <Toggle title="Loop audio and video" description="Replay files from the beginning when they finish."
             disabled={disabled} checked={desktop.loopMedia} change={loopMedia => change({ loopMedia })} />
+          <p className="settings-behavior">File playback continues when you open another view in the same project. Reopen the source player to pause it.</p>
         </div>}
         {section === 'keyboard' && <HotkeySettings hotkeys={hotkeys} />}
         {section === 'storage' && <>
+          <ProjectLocationSetting disabled={busy} />
           <BackupSettings project={project} disabled={busy || settings.busy} onSettingsRestored={settings.adopt} notify={notify} />
-          <LogStorageSettings busy={busy} onOpenLogs={onOpenLogs} />
+          <LogStorageSettings busy={busy} onOpenLogs={() => onOpenLogs()} />
         </>}
         {section === 'updates' && <>
           <UpdateSettings version={version} channel={channel} busy={busy} hasProject={Boolean(project)} onProjectBackup={() => {

@@ -224,6 +224,30 @@ enum Command {
         version_id: Uuid,
         destination: PathBuf,
     },
+    LiveEditorInput {
+        id: Uuid,
+    },
+    LiveEditorOutput {
+        id: Uuid,
+        version: Uuid,
+        file: Option<PathBuf>,
+    },
+    LiveEditorExcerpt {
+        id: Uuid,
+        version: Uuid,
+    },
+    LiveEditorTable {
+        id: Uuid,
+        version: Uuid,
+        file: PathBuf,
+    },
+    WriteLiveEditorTable {
+        id: Uuid,
+        version: Uuid,
+        workbook: forge_core::dataset::Workbook,
+        edit: forge_core::dataset::WorkbookEdit,
+        destination: PathBuf,
+    },
     PublishWorkflow {
         id: Uuid,
         operation_id: Uuid,
@@ -245,6 +269,12 @@ enum Command {
         scheme_id: Option<Uuid>,
         dataset_cell: Option<forge_core::dataset::CellAddress>,
     },
+    ImportedAssetSources {
+        known_revision: Option<i64>,
+    },
+    RefreshImportedAssets {
+        request: forge_core::RefreshImportedAssets,
+    },
     PoolContents {
         node_id: Uuid,
     },
@@ -259,6 +289,13 @@ enum Command {
     ViewerExcerpt {
         node_id: Uuid,
         version_id: Uuid,
+    },
+    ViewerTable {
+        node_id: Uuid,
+        version_id: Uuid,
+        sheet: usize,
+        row: usize,
+        column: usize,
     },
     ExportViewerAsset {
         node_id: Uuid,
@@ -901,6 +938,31 @@ fn execute(
                     )?;
                     Ok(Value::Null)
                 }
+                Command::LiveEditorInput { id } => {
+                    Ok(serde_json::to_value(project.live_editor_input(id)?)?)
+                }
+                Command::LiveEditorOutput { id, version, file } => Ok(serde_json::to_value(
+                    project.set_live_editor_output(id, version, file)?,
+                )?),
+                Command::LiveEditorExcerpt { id, version } => Ok(serde_json::to_value(
+                    project.live_editor_excerpt(id, version)?,
+                )?),
+                Command::LiveEditorTable { id, version, file } => Ok(serde_json::to_value(
+                    project.live_editor_table(id, version, &file)?,
+                )?),
+                Command::WriteLiveEditorTable {
+                    id,
+                    version,
+                    workbook,
+                    edit,
+                    destination,
+                } => Ok(serde_json::to_value(project.write_live_editor_table(
+                    id,
+                    version,
+                    workbook,
+                    edit,
+                    &destination,
+                )?)?),
                 Command::PublishWorkflow {
                     id,
                     operation_id,
@@ -935,6 +997,12 @@ fn execute(
                     scheme_id,
                     |progress| observe(CommandProgress::Import(progress)),
                 )?)?),
+                Command::ImportedAssetSources { known_revision } => Ok(serde_json::to_value(
+                    project.imported_asset_sources(known_revision)?,
+                )?),
+                Command::RefreshImportedAssets { request } => Ok(serde_json::to_value(
+                    project.refresh_imported_assets(request)?,
+                )?),
                 Command::PoolContents { node_id } => project.pool_contents(node_id),
                 Command::ViewerDetails {
                     node_id,
@@ -944,6 +1012,15 @@ fn execute(
                     node_id,
                     version_id,
                 } => Ok(json!(project.viewer_excerpt(node_id, version_id)?)),
+                Command::ViewerTable {
+                    node_id,
+                    version_id,
+                    sheet,
+                    row,
+                    column,
+                } => Ok(serde_json::to_value(
+                    project.viewer_table(node_id, version_id, sheet, row, column)?,
+                )?),
                 Command::OfficePages {
                     node_id,
                     version_id,

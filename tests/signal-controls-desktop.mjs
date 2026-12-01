@@ -1,0 +1,319 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import electron from 'electron';
+import { _electron, expect } from '@playwright/test';
+import { chromeCommand, openSpaceNode } from './chrome-command.mjs';
+
+const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
+const qualification = path.join(root, '.local', 'qualification');
+await mkdir(qualification, { recursive: true });
+const run = await mkdtemp(path.join(qualification, 'signal-controls-'));
+const app = await _electron.launch({ executablePath: electron, args: [root], env: {
+  ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile'),
+} });
+try {
+  const page = await app.firstWindow();
+  const window = await app.browserWindow(page);
+  await window.evaluate(window => { window.show(); window.webContents.setBackgroundThrottling(false); });
+  await window.dispose();
+  await app.evaluate(({ dialog }, folder) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
+  }, run);
+  const button = (owner, name) => owner.getByRole('button', { name, exact: true });
+  const call = (method, args) => page.evaluate(([method, args]) => window.forge.project[method](args), [method, args]);
+  async function value(method, args) {
+    const reply = await call(method, args);
+    assert.equal(reply.ok, true, JSON.stringify(reply.error));
+    return reply.value;
+  }
+  async function apply(change) {
+    const view = await value('view');
+    return value('apply', { projectId: view.space.projectId, baseRevision: view.revision, operationId: randomUUID(), change });
+  }
+  await chromeCommand(page, 'File', 'Projects');
+  await page.getByLabel('Project name').fill('Signals');
+  await button(page, 'Create project').click();
+  await expect(page.getByRole('heading', { name: 'Signals', exact: true })).toBeVisible();
+  await expect(button(page, 'Import files')).toBeEnabled();
+  const instruments = [
+    ['signal-button', 'Signal Button', { width: 350, height: 230 }, 'red'],
+    ['signal-schedule', 'Signal Schedule', { width: 205, height: 185 }, 'blue'],
+    ['signal-timer', 'Signal Timer', undefined, 'teal'],
+  ];
+  for (const [index, [type, label, size]] of instruments.entries()) {
+    await apply({ kind: 'add', node: { id: randomUUID(), label, position: { x: index * 270, y: 100 }, size, content: {
+        kind: 'portal', typeId: 'forge.' + type, plainId: randomUUID(), schemaVersion: 1, payload: '{}',
+      } },
+    });
+  }
+  await chromeCommand(page, 'File', 'Revert to Saved Project…');
+  await button(page, 'Fit all').click();
+  const article = name => page.getByRole('article', { name, exact: true });
+  for (const [, label, , color] of instruments) {
+    const instrument = article(label);
+    await expect(instrument).toHaveCSS('width', '232px');
+    await expect(instrument).toHaveCSS('height', '232px');
+    await expect(instrument).toHaveCSS('border-top-width', '1px');
+    await expect(instrument).toHaveCSS('box-shadow', 'none');
+    await expect(instrument.locator('.signal-case')).toHaveCount(0);
+    await expect(instrument.locator('.card-head, .card-resize')).toHaveCount(0);
+    const parts = await instrument.evaluate(element => {
+      const box = element.getBoundingClientRect();
+      return [...element.querySelectorAll('button, input, select, .signal-footer, .space-port, .signal-face')].every(part => {
+        const member = part.getBoundingClientRect();
+        return member.left >= box.left && member.top >= box.top && member.right <= box.right && member.bottom <= box.bottom &&
+          getComputedStyle(part).boxShadow === 'none';
+      });
+    });
+    assert(parts, 'Visible controls and output stay inside ' + label);
+    const surface = instrument.locator('.signal-surface');
+    await expect(surface).toHaveCSS('border-top-left-radius', label === 'Signal Schedule' ? '0px' : '50%');
+    await expect(instrument.locator('.signal-wireframe, .signal-indicator')).toHaveCount(0);
+    await expect(instrument.locator('.signal-footer')).toHaveCSS('border-top-width', '0px');
+    const face = await surface.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      const card = element.closest('.signal-instrument').getBoundingClientRect();
+      return { width: bounds.width / card.width, centerX: bounds.left + bounds.width / 2 - card.left - card.width / 2 };
+    });
+    assert(face.width >= .60 && face.width <= .70 && Math.abs(face.centerX) < 1, 'The face is centered at 60–70% of card width');
+    const initial = await surface.evaluate(element => getComputedStyle(element).borderTopColor);
+    await instrument.click({ button: 'right', position: { x: 15, y: 15 } });
+    await page.getByRole('menuitem', { name: 'Color', exact: true }).click();
+    await page.getByRole('menuitemradio', { name: color[0].toUpperCase() + color.slice(1), exact: true }).click();
+    await expect(instrument).toHaveAttribute('data-space-color', color);
+    await expect(surface).not.toHaveCSS('border-top-color', initial);
+    const accent = await surface.evaluate(element => getComputedStyle(element).borderTopColor);
+    for (const port of await instrument.locator('.space-port').all()) await expect(port).toHaveCSS('border-top-color', accent);
+    await expect(instrument.locator('button').first()).toHaveCSS('border-top-color', accent);
+  }
+
+  await chromeCommand(page, 'Add object', 'Add Indicator');
+  const indicator = article('Indicator');
+  await expect(indicator).toBeVisible();
+  await expect(indicator).toHaveCSS('border-top-width', '0px');
+  const indicatorLens = indicator.locator('.signal-indicator-lens');
+  await expect(indicatorLens).toHaveCSS('box-shadow', 'none');
+  await expect(indicatorLens).toHaveCSS('border-top-width', '1px');
+  await expect(indicatorLens).toHaveCSS('background-image', 'none');
+  await expect(indicator.locator('.card-head, .card-title, .card-resize, .space-port.source')).toHaveCount(0);
+  const signalInput = indicator.locator('.space-port.target');
+  await expect(signalInput).toHaveCount(1);
+  await expect(signalInput).toHaveAttribute('data-required', 'true');
+  const graph = (await value('view')).space;
+  const indicatorId = graph.nodes.find(node => node.content.typeId === 'forge.indicator').id;
+  const buttonId = graph.nodes.find(node => node.content.typeId === 'forge.signal-button').id;
+  await chromeCommand(page, 'View', 'Data Links…');
+  const indicatorLinks = page.getByRole('region', { name: 'Data Links' });
+  await indicatorLinks.getByLabel('Source port').selectOption(buttonId + ':signal');
+  await indicatorLinks.getByLabel('Target port').selectOption(indicatorId + ':trigger');
+  await button(indicatorLinks, 'Connect').click();
+  await button(indicatorLinks, 'Close links').click();
+  await expect(signalInput).toHaveAttribute('data-connected', 'true');
+  await page.evaluate(() => {
+    window.testIndicatorFlashes = [];
+    document.addEventListener('animationstart', event => {
+      if (event.animationName !== 'indicator-flash') return;
+      const flash = getComputedStyle(event.target);
+      window.testIndicatorFlashes.push([flash.backgroundColor, flash.animationIterationCount, flash.animationDuration]);
+    });
+  });
+  const flashes = () => page.evaluate(() => window.testIndicatorFlashes);
+  const history = path.join(run, 'Signals', '.history');
+  const indicatorRecords = async () => (await readdir(history)).filter(name => name.includes('_indicator_')).sort();
+  const flash = indicator.locator('.signal-indicator-flash');
+  const send = button(article('Signal Button'), 'Send signal');
+  await send.click();
+  await expect(article('Signal Button')).toHaveAttribute('data-state', 'done');
+  await expect.poll(flashes).toEqual([['rgb(255, 255, 255)', '1', '0.45s']]);
+  await expect(flash).toHaveCount(0);
+  await indicator.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Color', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: 'Blue', exact: true }).click();
+  await expect(indicator).toHaveAttribute('data-space-color', 'blue');
+  await expect(indicatorLens).toHaveCSS('border-top-color', 'rgb(49, 95, 155)');
+  await send.click();
+  await expect.poll(flashes).toEqual([['rgb(255, 255, 255)', '1', '0.45s'], ['rgb(49, 95, 155)', '1', '0.45s']]);
+  await expect(flash).toHaveCount(0);
+  await expect(article('Signal Button')).toHaveAttribute('data-state', 'done');
+  const records = await indicatorRecords();
+  assert.equal(records.length, 2);
+  const pulses = new Set();
+  for (const name of records) {
+    const line = await readFile(path.join(history, name), 'utf8');
+    const match = /^(\S+) — Manual · Signal Button — Indicator — Success \[([\da-f-]{36})\] — Forge .+\n$/.exec(line);
+    assert(match, line);
+    assert(Number.isFinite(Date.parse(match[1])), line);
+    pulses.add(match[2]);
+  }
+  assert.equal(pulses.size, 2);
+  await expect(article('Signal Button').getByText('Pulse sent')).toHaveCount(0);
+  const timer = article('Signal Timer');
+  const interval = timer.getByLabel('Every (minutes)');
+  await expect(interval).toHaveAttribute('type', 'text');
+  await interval.click();
+  await expect(interval).toBeFocused();
+  await page.keyboard.type('5');
+  await expect(interval).toBeFocused();
+  await expect(interval).toHaveValue('5');
+  await button(timer, 'Save signal settings').click();
+  await expect(timer.getByLabel('Time until next pulse')).toHaveText(/00:0[45]:[0-5][0-9]/);
+  const schedule = article('Signal Schedule');
+  const dateField = schedule.getByLabel('Date and time');
+  await dateField.click();
+  await page.keyboard.type('2099-06-16 14:30');
+  await expect(dateField).toBeFocused();
+  await expect(dateField).toHaveValue('2099-06-16 14:30');
+  await button(schedule, 'Open date picker').click();
+  const picker = page.getByRole('dialog', { name: 'Choose date and time' });
+  await expect(button(picker, '2099-06-16')).toHaveAttribute('aria-pressed', 'true');
+  await button(picker, '2099-06-17').click();
+  await picker.getByLabel('Time', { exact: true }).fill('15:45');
+  if (process.env.FORGE_SIGNAL_CAPTURE === '1') await page.screenshot({ path: path.join(run, 'signal-date-picker.png') });
+  await button(picker, 'Use date').click();
+  await expect(dateField).toHaveValue('2099-06-17 15:45');
+  await button(schedule, 'Save signal settings').click();
+  await expect(schedule.locator('time')).toHaveAttribute('datetime', /^2099-06-17T/);
+  const final = await value('view');
+  const scheduleId = final.space.nodes.find(node => node.label === 'Signal Schedule').id;
+  const config = label => JSON.parse(final.space.nodes.find(node => node.label === label).content.payload).config;
+  assert.equal(config('Signal Timer').minutes, 5);
+  assert.match(config('Signal Schedule').date, /^2099-06-17T/);
+  if (process.env.FORGE_SIGNAL_CAPTURE === '1') {
+    await page.screenshot({ path: path.join(run, 'signal-controls.png') });
+  }
+  await interval.fill('');
+  await button(timer, 'Save signal settings').click();
+  await expect(timer.getByLabel('Time until next pulse')).toHaveText('--:--:--');
+
+  const calendarId = randomUUID();
+  const ordinaryMark = { id: randomUUID(), date: '2099-06-17', label: 'Regular mark', color: 'blue', task: false };
+  await apply({ kind: 'add', node: { id: calendarId, label: 'Calendar', position: { x: 270, y: 510 },
+    content: { kind: 'portal', typeId: 'forge.calendar', plainId: randomUUID(), schemaVersion: 1,
+      payload: JSON.stringify({ entries: [ordinaryMark] }) } } });
+  await chromeCommand(page, 'File', 'Revert to Saved Project…');
+  await button(page, 'Fit all').click();
+  await openSpaceNode(page, page.locator('.react-flow__node[data-id="' + calendarId + '"]'));
+  const dateLabel = await page.evaluate(() => {
+    const date = new Date();
+    return new Date(date - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  });
+  const calendar = page.getByRole('region', { name: 'Calendar', exact: true });
+  await button(calendar, dateLabel).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Add schedule mark', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: 'Add schedule mark' });
+  await editor.getByLabel('Title').fill('Nightly check');
+  await editor.getByLabel('Date', { exact: true }).fill('2099-06-17');
+  await editor.getByLabel('Time', { exact: true }).fill('27:80');
+  await expect(button(editor, 'Add entry')).toBeDisabled();
+  await editor.getByLabel('Time', { exact: true }).fill('23:10');
+  await button(editor, 'Add entry').click();
+  await expect(editor).toHaveCount(0);
+  await button(page, 'Back').click();
+  await expect(button(page, 'Import files')).toBeEnabled();
+  const readEntries = async () => {
+    const { space } = await value('view');
+    return JSON.parse(space.nodes.find(node => node.id === calendarId).content.payload).entries;
+  };
+  const mark = (await readEntries()).find(entry => entry.label === 'Nightly check');
+  assert.equal(mark.scheduleTime, '23:10');
+  await page.evaluate(() => {
+    window.forge.project.onWorkflow(event => {
+      if (event.signalSchedules) window.testSignalSchedules = event.signalSchedules;
+    });
+  });
+  await chromeCommand(page, 'View', 'Data Links…');
+  const links = page.getByRole('region', { name: 'Data Links' });
+  await links.getByLabel('Source port').selectOption(calendarId + ':schedules');
+  await links.getByLabel('Target port').selectOption(scheduleId + ':schedule');
+  await button(links, 'Connect').click();
+  const select = schedule.getByLabel('Calendar mark');
+  await expect(select).toBeVisible();
+  await expect(select.locator('option')).toHaveCount(2);
+  await button(links, 'Close links').click();
+  await select.selectOption(mark.id);
+  await button(schedule, 'Save signal settings').click();
+  const expectedTime = time => new Date(mark.date + 'T' + time).valueOf();
+  const armed = () => page.evaluate(id => window.testSignalSchedules?.[id] ?? null, scheduleId);
+  await expect.poll(armed).toBe(expectedTime('23:10'));
+  await expect(schedule.locator('time')).toHaveAttribute('datetime', new Date(expectedTime('23:10')).toISOString());
+  const savedSchedule = (await value('view')).space;
+  const selection = JSON.parse(savedSchedule.nodes.find(node => node.id === scheduleId).content.payload).config;
+  assert.equal(selection.scheduleEntryId, mark.id);
+  const wire = savedSchedule.links.find(link => link.target.nodeId === scheduleId && link.target.portId === 'schedule');
+  assert.equal(wire.dataType, 'CalendarSchedules');
+  await apply({ kind: 'disconnect', id: wire.id });
+  await expect.poll(armed).toBe(null);
+  await apply({ kind: 'connect', id: randomUUID(), source: wire.source, target: wire.target });
+  await expect.poll(armed).toBe(expectedTime('23:10'));
+  await apply({ kind: 'editCalendar', id: calendarId, entries: [ordinaryMark, { ...mark, scheduleTime: '23:11' }] });
+  await expect.poll(armed).toBe(expectedTime('23:11'));
+  await apply({ kind: 'editCalendar', id: calendarId, entries: [ordinaryMark] });
+  await expect.poll(armed).toBe(null);
+  await apply({ kind: 'editCalendar', id: calendarId, entries: [ordinaryMark, mark] });
+  await expect.poll(armed).toBe(expectedTime('23:10'));
+  await app.evaluate((_, near) => {
+    const now = Date.now;
+    const offset = near - now();
+    Date.now = () => now() + offset;
+  }, expectedTime('23:12') - 4000);
+  await apply({ kind: 'editCalendar', id: calendarId, entries: [ordinaryMark, { ...mark, scheduleTime: '23:12' }] });
+  await expect(schedule).toHaveAttribute('data-state', 'done', { timeout: 10_000 });
+  await expect.poll(armed).toBe(null);
+  const completed = (await readEntries()).find(entry => entry.id === mark.id);
+  assert.equal(completed.done, true);
+  assert.ok(completed.completion.revision > 0);
+  assert.match(completed.completion.occurredAt, /^\d{4}-\d\d-\d\dT.+Z$/);
+  assert.equal((await readEntries()).find(entry => entry.id === ordinaryMark.id).done, undefined);
+  const completionEvents = async () => (await value('logsPage', { before: null, query: 'Complete Calendar schedule mark' })).rows;
+  await expect.poll(async () => (await completionEvents()).length).toBe(1);
+  const [completionEvent] = await completionEvents();
+  assert.equal(completionEvent.severity, 'info');
+  assert.equal(completionEvent.details.trigger, 'scheduled-date');
+  assert.equal(completionEvent.details.nodeId, calendarId);
+  assert.equal(completionEvent.details.revision, completed.completion.revision);
+
+  const calendarNode = page.locator('.react-flow__node[data-id="' + calendarId + '"]');
+  await page.evaluate(({ projectId, calendarId }) => {
+    localStorage.setItem(`forge.calendar-month:${projectId}:${calendarId}`, '2099-06');
+  }, { projectId: savedSchedule.projectId, calendarId });
+  await openSpaceNode(page, calendarNode);
+  const doneMark = calendar.getByRole('button', { name: 'Nightly check, Schedule mark, Done', exact: true });
+  await expect(doneMark.first().getByText('Done', { exact: true })).toBeVisible();
+  await button(page, 'Back').click();
+  await chromeCommand(page, 'File', 'Close Project');
+  const recent = page.getByRole('region', { name: 'Recent projects' });
+  await button(recent, 'Signals').click();
+  await expect(async () => {
+    if (!await calendar.isVisible()) await openSpaceNode(page, calendarNode);
+    await expect(doneMark.first()).toBeVisible({ timeout: 600 });
+  }).toPass({ timeout: 6000 });
+  assert.deepEqual((await readEntries()).find(entry => entry.id === mark.id).completion, completed.completion);
+  await button(page, 'Back').click();
+
+  const saver = randomUUID();
+  await apply({ kind: 'add', node: { id: saver, label: 'Saver', position: { x: 560, y: 510 },
+    content: { kind: 'portal', typeId: 'forge.saver', plainId: randomUUID(), schemaVersion: 1, payload: '{}' } } });
+  await apply({ kind: 'connect', id: randomUUID(), source: { nodeId: scheduleId, portId: 'signal' },
+    target: { nodeId: saver, portId: 'trigger' } });
+  await apply({ kind: 'connect', id: randomUUID(), source: { nodeId: saver, portId: 'signal' },
+    target: { nodeId: indicatorId, portId: 'trigger' } });
+  await app.evaluate((_, near) => {
+    const now = Date.now;
+    const offset = near - now();
+    Date.now = () => now() + offset;
+  }, expectedTime('23:13') - 4000);
+  await apply({ kind: 'editCalendar', id: calendarId, entries: [ordinaryMark, { ...completed, scheduleTime: '23:13' }] });
+  await expect(schedule.locator('.signal-status')).toHaveText('One or more workflow actions failed.', { timeout: 10_000 });
+  const pending = (await readEntries()).find(entry => entry.id === mark.id);
+  assert.equal(pending.done, undefined);
+  assert.equal(pending.completion, undefined);
+  assert.equal((await completionEvents()).length, 1);
+  assert.equal((await flashes()).length, 2, 'A failed Saver must not send a pulse');
+  assert.deepEqual(await indicatorRecords(), records, 'A blocked pulse must not be recorded as an Indicator activation');
+  console.log('Signal controls, Indicator flashes, Calendar completion, reopening and failure behavior PASS. Evidence: ' + run);
+} finally {
+  await app.close();
+}

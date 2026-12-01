@@ -47,6 +47,7 @@ pub enum Action {
     ArchiveRestore,
     Apply,
     ImportAssets,
+    RefreshImportedFiles,
     DirectoryChange,
     EditTextAsset,
     ReplaceAsset,
@@ -111,7 +112,8 @@ impl Action {
             | Self::DiscardEditCopy
             | Self::OpenAsset
             | Self::DownloadAsset
-            | Self::ImportAssets => "Files",
+            | Self::ImportAssets
+            | Self::RefreshImportedFiles => "Files",
             Self::DatasetRead | Self::DatasetExport => "Dataset",
             Self::UpdateCheck | Self::UpdateStage => "Updates",
             Self::SettingsSave
@@ -162,12 +164,41 @@ impl Action {
                 ("setDirectoryExclusion", "Change Directory exclusions"),
             ],
             Self::WorkflowStep => &[
+                (
+                    "completeCalendarSchedule",
+                    "Complete Calendar schedule mark",
+                ),
                 ("forge.documents", "Create Documentary revision"),
                 ("forge.converter", "Convert files"),
                 ("forge.compressor", "Compress files"),
                 ("forge.saver", "Save workflow files"),
-                ("forge.simple-editor", "Process files in Editor"),
+                ("forge.simple-editor", "Run Editor workflow step"),
+                ("editorRenderManual", "Render Editor video · Render button"),
+                ("editorRenderSignal", "Render Editor video · Signal"),
+                ("editorRenderSaver", "Render Editor video · Saver request"),
                 ("forge.layout", "Render layout"),
+            ],
+            Self::AudioAnalysis => &[
+                ("audioOverview", "Analyze audio overview"),
+                ("oscilloscopeSamples", "Read Oscilloscope samples"),
+                ("playbackWaveform", "Build playback waveform"),
+            ],
+            Self::SettingsSave => &[
+                ("chooseProjectFolder", "Set default project folder"),
+                ("resetProjectFolder", "Reset default project folder"),
+                ("enableHardwareAcceleration", "Enable hardware acceleration"),
+                (
+                    "disableHardwareAcceleration",
+                    "Disable hardware acceleration",
+                ),
+                (
+                    "enableImportedFileRefresh",
+                    "Enable imported file auto-refresh",
+                ),
+                (
+                    "disableImportedFileRefresh",
+                    "Disable imported file auto-refresh",
+                ),
             ],
             Self::RendererExit | Self::GpuExit => &[
                 ("crashed", "Process crashed"),
@@ -195,6 +226,7 @@ impl Action {
             Self::ArchiveRestore => "Restore project archive",
             Self::Apply => "Save Space change",
             Self::ImportAssets => "Import files",
+            Self::RefreshImportedFiles => "Refresh imported files",
             Self::DirectoryChange => "Change working tree",
             Self::EditTextAsset => "Save file as a new version",
             Self::ReplaceAsset => "Replace file",
@@ -283,6 +315,30 @@ struct EventDetails {
     failed: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     trigger: Option<Trigger>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    render_backend: Option<RenderBackend>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    render_fallback: Option<bool>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum RenderBackend {
+    NvencCuda,
+    Nvenc,
+    CpuCuda,
+    Cpu,
+}
+
+impl RenderBackend {
+    fn search_text(self) -> &'static str {
+        match self {
+            Self::NvencCuda => "gpu nvenc cuda",
+            Self::Nvenc => "gpu nvenc cpu decode",
+            Self::CpuCuda => "cpu encode gpu cuda",
+            Self::Cpu => "cpu software",
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -446,6 +502,13 @@ impl Observation {
                 .as_deref()
                 .and_then(|operation| self.action.operation(operation))
                 .map(|(key, _)| key.to_owned());
+            if !matches!(
+                details.operation.as_deref(),
+                Some("editorRenderManual" | "editorRenderSignal" | "editorRenderSaver")
+            ) {
+                details.render_backend = None;
+                details.render_fallback = None;
+            }
             details.duration_ms = details
                 .duration_ms
                 .filter(|value| *value <= 7 * DAY_MS as u64);
@@ -478,6 +541,7 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "ASSET_UNAVAILABLE",
         "ARCHIVE_INVALID",
         "AUDIO_SCOPE_UNAVAILABLE",
+        "AUDIO_TRACK_MISSING",
         "BACKUP_CHANGED",
         "BACKUP_CHECKSUM",
         "BACKUP_INVALID",
@@ -497,6 +561,7 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "EDIT_COPY_STALE",
         "EDIT_COPY_UNAVAILABLE",
         "EDITOR_RENDER",
+        "EDITOR_VIDEO_RENDER",
         "EDITOR_UNAVAILABLE",
         "EXPORT_EXISTS",
         "FORBIDDEN",
@@ -511,6 +576,7 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "LINK_INCOMPATIBLE",
         "LOGS_UNAVAILABLE",
         "MODEL_UNAVAILABLE",
+        "MEDIA_WAVEFORM_UNAVAILABLE",
         "OPEN_IO_ERROR",
         "PROJECT_BUSY",
         "PROJECT_CATALOG",
@@ -537,6 +603,8 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "VIDEO_UNAVAILABLE",
         "VIEWER_UNAVAILABLE",
         "WORKFLOW_FAILED",
+        "IMPORTED_REFRESH_REJECTED",
+        "CALENDAR_COMPLETION_FAILED",
         "WORKFLOW_INPUT_MISSING",
         "WORKFLOW_NO_MATCH",
     ];
@@ -551,22 +619,37 @@ fn error_message(code: &str) -> Option<&'static str> {
     Some(match code {
         "ASSET_INTEGRITY" => "The stored file did not match its integrity check.",
         "ASSET_UNAVAILABLE" => "The source file or asset version could not be read.",
+        "AUDIO_SCOPE_UNAVAILABLE" => {
+            "Forge could not decode or analyze the audio. Check the file and local media tools."
+        }
+        "AUDIO_TRACK_MISSING" => "The connected file has no audio track.",
         "CORE_UNAVAILABLE" => "The desktop service could not reach Forge Core.",
         "CORE_BUSY" | "PROJECT_BUSY" => "The service was busy with another operation.",
         "DIRECTORY_CHANGED" | "SOURCE_CHANGED" => {
             "The source changed while the operation was running."
         }
         "EDITOR_RENDER" => "The Pipeline graph could not render the requested image.",
+        "EDITOR_VIDEO_RENDER" => {
+            "Editor could not render or publish the video. Open Editor to inspect the failure and retry."
+        }
         "EXPORT_EXISTS" => "A file already exists at the destination.",
         "FORBIDDEN" => "The request did not have permission to run.",
         "IMPORT_PARTIAL" => "Some selected files could not be imported.",
+        "IMPORTED_REFRESH_REJECTED" => {
+            "Forge could not apply one or more source changes. Check that the replacement is readable and still uses the original file format."
+        }
+        "CALENDAR_COMPLETION_FAILED" => {
+            "The workflow ran, but Forge could not mark the Calendar entry as complete."
+        }
         "INVALID_INPUT" => "The operation received an invalid selection or setting.",
         "LINK_CARDINALITY" => "The input has no free connection slots.",
         "LINK_INCOMPATIBLE" => "The ports do not accept the same data type.",
+        "MEDIA_WAVEFORM_UNAVAILABLE" => "Forge could not extract audio for the player timeline.",
         "PROJECT_CHANGED" => "The active project changed before the operation completed.",
         "PROJECT_LOCKED" => "The project is locked by another process.",
         "PROJECT_CATALOG" => "The operation completed, but updating Recent Projects failed.",
         "REVISION_CONFLICT" => "The project changed after the operation was prepared.",
+        "SETTINGS_UNAVAILABLE" => "Forge could not read or save the local application preferences.",
         "STORAGE_FULL" => "The operation reached a disk space limit.",
         "VIDEO_UNAVAILABLE" => "The video could not be opened or decoded.",
         "MODEL_UNAVAILABLE" => "The 3D viewer could not load or prepare the model.",
@@ -1151,6 +1234,13 @@ fn search_matches(event: &Event<'_>, query: &str) -> bool {
             event
                 .details
                 .and_then(|details| details.operation.as_deref()),
+            event
+                .details
+                .and_then(|details| details.render_backend.map(RenderBackend::search_text)),
+            event
+                .details
+                .filter(|details| details.render_fallback == Some(true))
+                .map(|_| "fallback"),
         ]
         .into_iter()
         .flatten()

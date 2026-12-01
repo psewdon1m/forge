@@ -80,9 +80,10 @@ function DatasetImport({ projectId, file, replacing, busy, onSave, onCancel }: {
   </section>;
 }
 
-export function DatasetPlain({ projectId, nodeId, workbook, editableSheetCount, sheetSources, busy, onSave, onDirty, onAttach }: {
+export function DatasetPlain({ projectId, nodeId, workbook, editableSheetCount, sheetSources, busy, onSave, onDirty, onAttach, embedded }: {
   projectId: string; nodeId: string; workbook: DatasetWorkbook; editableSheetCount: number; sheetSources?: Record<number, string>; busy: boolean; onSave: Save; onDirty: (dirty: boolean) => void;
-  onAttach: (cell: DatasetCellAddress, source?: DatasetAttachmentSource) => void;
+  onAttach?: (cell: DatasetCellAddress, source?: DatasetAttachmentSource) => void;
+  embedded?: 'table' | 'workbook';
 }) {
   const api = window.forge?.project;
   const [sheetCountBeforeAdd, setSheetCountBeforeAdd] = useState<number>();
@@ -188,12 +189,12 @@ export function DatasetPlain({ projectId, nodeId, workbook, editableSheetCount, 
           }} />
         {renameDirty && <button type="submit" className="dataset-cell-commit" tabIndex={-1} data-project-save aria-label="Save table name" />}
       </form>
-      <button type="button" disabled={locked || cellDirty} onClick={() => { void readFile(); }}>
+      {!embedded && <><button type="button" disabled={locked || cellDirty} onClick={() => { void readFile(); }}>
         <ArrowDownToLine size={15} aria-hidden /> Import
       </button>
       <button type="button" disabled={locked || cellDirty || !populated} onClick={() => { void exportFile(); }}>
         <ArrowUpFromLine size={15} aria-hidden /> Export
-      </button>
+      </button></>}
     </div>
     {issue && <p className="dataset-status" role="alert">{issue}</p>}
     {sheet ? <DatasetGrid key={sheet.name} projectId={projectId} nodeId={nodeId} sheetIndex={sheetIndex} sheet={sheet} busy={locked} readOnly={readOnly}
@@ -219,10 +220,10 @@ export function DatasetPlain({ projectId, nodeId, workbook, editableSheetCount, 
             else removeSheet(index);
           }}><X size={13} aria-hidden /></button>}
       </div>)}
-      <button type="button" aria-label="Add worksheet" disabled={locked || cellDirty || editableSheetCount >= 16}
+      {embedded !== 'table' && <button type="button" aria-label="Add worksheet" disabled={locked || cellDirty || editableSheetCount >= 16}
         onClick={() => onSave({ kind: 'addSheet' }, () => setSheetCountBeforeAdd(editableSheetCount))}>
         <Plus size={15} aria-hidden />
-      </button>
+      </button>}
     </div>
     {removeSheetIndex !== undefined && workbook.sheets[removeSheetIndex] && <ProjectDialog title="Remove worksheet"
       onClose={() => { if (!locked) setRemoveSheetIndex(undefined); }}>

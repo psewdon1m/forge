@@ -76,6 +76,9 @@
 .settings-header > svg { margin-top: 6px; }
 .settings-header h2 { margin: 0; font-size: 27px; font-weight: 650; letter-spacing: -.025em; }
 .settings-header p { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
+.settings-guide { margin-inline-start: auto; flex: none; border-color: transparent; font-size: 13px; }
+.settings-render-actions { margin-top: 16px; }
+.settings-behavior { margin: 16px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .settings-row {
   min-height: 79px;
   display: grid;
@@ -87,6 +90,9 @@
 }
 .settings-row-text { display: grid; gap: 5px; font-size: 15px; font-weight: 580; }
 .settings-row-text small, .settings-results small { color: var(--muted); font-size: 13px; font-weight: 400; line-height: 1.4; }
+.settings-project-location { margin-bottom: 24px; }
+.settings-project-location output { font: 12px var(--mono); overflow-wrap: anywhere; }
+.settings-project-location-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .settings-row select {
   min-width: 112px;
   max-width: 100%;
@@ -158,4 +164,5 @@
   .settings-sidebar nav button { min-height: 36px; border-left: 0; border-bottom: 2px solid transparent; }
   .settings-sidebar nav button[aria-current] { border-bottom-color: var(--ink); }
   .settings-content { padding: 18px 16px; }
+  .settings-header { flex-wrap: wrap; }
 }

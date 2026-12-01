@@ -88,6 +88,8 @@ async function assertPlayback(area, name) {
   const video = player.locator('video');
   await expect(video).toBeVisible();
   await expect(video).toHaveAttribute('aria-label', name);
+  await expect(player.locator('.space-video-picture')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(video).toHaveCSS('object-fit', 'contain');
   await expect.poll(() => video.evaluate(element => element.readyState), { timeout: 8000 }).toBeGreaterThanOrEqual(1);
   assert.equal(await video.evaluate(element => element.videoWidth), 128);
   assert.equal(await video.evaluate(element => element.videoHeight), 64);
@@ -174,6 +176,11 @@ try {
     await expect(button(gifViewer, 'Play animation')).toBeVisible();
     await expect.poll(pixel).toEqual([255, 0, 0, 255]);
     assert.equal(await gifCanvas.evaluate(canvas => canvas.width), 1);
+    await page.keyboard.press('Space');
+    await expect(button(gifViewer, 'Pause animation')).toBeVisible();
+    await expect.poll(async () => Number(await gifViewer.getByRole('slider', { name: 'Seek animation' }).inputValue())).toBeGreaterThan(0);
+    await page.keyboard.press('Space');
+    await expect(button(gifViewer, 'Play animation')).toBeVisible();
     await gifViewer.getByRole('slider', { name: 'Seek animation' }).press('End');
     await expect.poll(pixel).toEqual([0, 0, 255, 255]);
     await expect.poll(() => responses.size).toBe(1);
@@ -211,6 +218,38 @@ try {
   const media = value(await api(page, 'galleryPage', { projectId, nodeId: galleryId, offset: 0, limit: 24 }));
   assert.deepEqual(media.items.map(item => item.format), ['mp4', 'png', 'gif', 'webm', 'webm', 'mov']);
   assert.equal(media.items[0].versionId, source.content.asset.versionId);
+
+  const orderedNames = media.items.map(item => item.name);
+  await button(gallery(), 'Open video ' + orderedNames[0]).click();
+  const browsing = page.locator('dialog.file-viewer');
+  const browsingDialog = await browsing.elementHandle();
+  assert.ok(browsingDialog);
+  const initialVideo = await assertPlayback(browsing, orderedNames[0]);
+  await page.keyboard.press('ArrowLeft');
+  await expect(browsing).toHaveAccessibleName(orderedNames[0]);
+  const timeline = browsing.getByRole('slider', { name: 'Seek video' });
+  const seekBefore = Number(await timeline.inputValue());
+  await timeline.press('ArrowRight');
+  await expect(browsing).toHaveAccessibleName(orderedNames[0]);
+  await expect.poll(async () => Number(await timeline.inputValue())).toBeGreaterThan(seekBefore);
+  await button(browsing, 'Play video').focus();
+  for (const name of orderedNames.slice(1)) {
+    await page.keyboard.press('ArrowRight');
+    await expect(browsing).toHaveAccessibleName(name);
+    assert.equal(await browsingDialog.evaluate(dialog => dialog.isConnected && dialog.open), true);
+    if (name === 'Still.png') await browsing.getByRole('img', { name, exact: true }).click();
+  }
+  await expect.poll(() => videoResponseStatus(app, initialVideo)).toBe(404);
+  await page.keyboard.press('ArrowRight');
+  await expect(browsing).toHaveAccessibleName(orderedNames.at(-1));
+  for (const name of orderedNames.slice(1, -1).reverse()) {
+    await page.keyboard.press('ArrowLeft');
+    await expect(browsing).toHaveAccessibleName(name);
+  }
+  await page.keyboard.press('Escape');
+  await expect(browsing).toHaveCount(0);
+  await expect(button(gallery(), 'Open image Still.png')).toBeFocused();
+
   for (const name of names) {
     await button(gallery(), 'Open video ' + name).click();
     const viewer = page.getByRole('dialog', { name, exact: true });

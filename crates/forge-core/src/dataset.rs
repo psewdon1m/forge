@@ -15,8 +15,10 @@ use crate::{
 
 pub(crate) const TYPE_ID: &str = "forge.dataset";
 mod linked_sheets;
+pub(crate) mod viewer;
 mod workbook;
 mod xlsx;
+pub use viewer::TablePage;
 pub use workbook::{CellAddress, Workbook, WorkbookEdit};
 pub use xlsx::read_xlsx;
 const MAX_INPUT: usize = 512 * 1024;
@@ -537,9 +539,29 @@ fn read_records(
     delimiter: char,
     row_limit: usize,
 ) -> std::result::Result<Vec<PreviewRow>, Issue> {
+    let mut rows = Vec::new();
+    scan_records(text, delimiter, true, |record| {
+        if rows.len() > MAX_ROWS {
+            return Err(Issue {
+                line: record.line,
+                column: None,
+                message: "A Dataset can contain up to 2,000 data rows",
+            });
+        }
+        rows.push(record);
+        Ok(rows.len() < row_limit)
+    })?;
+    Ok(rows)
+}
+
+fn scan_records(
+    text: &str,
+    delimiter: char,
+    dataset_limits: bool,
+    mut visit: impl FnMut(PreviewRow) -> std::result::Result<bool, Issue>,
+) -> std::result::Result<(), Issue> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut input = text.chars().peekable();
-    let mut rows = Vec::new();
     let mut cells = Vec::new();
     let mut field = String::new();
     let mut state = State::Start;
@@ -569,7 +591,7 @@ fn read_records(
             }
         } else if ch == delimiter {
             cells.push(std::mem::take(&mut field));
-            if cells.len() >= MAX_COLUMNS {
+            if dataset_limits && cells.len() >= MAX_COLUMNS {
                 return Err(Issue {
                     line,
                     column: Some(cells.len() + 1),
@@ -581,9 +603,12 @@ fn read_records(
             if ch == '\r' {
                 input.next_if_eq(&'\n');
             }
-            push_record(&mut rows, &mut cells, &mut field, row_line)?;
-            if rows.len() == row_limit {
-                return Ok(rows);
+            cells.push(std::mem::take(&mut field));
+            if !visit(PreviewRow {
+                line: row_line,
+                cells: std::mem::take(&mut cells),
+            })? {
+                return Ok(());
             }
             state = State::Start;
             pending = false;
@@ -601,7 +626,7 @@ fn read_records(
                 }
             }
         }
-        if field.len() > MAX_CELL {
+        if dataset_limits && field.len() > MAX_CELL {
             return Err(Issue {
                 line,
                 column: Some(cells.len() + 1),
@@ -617,29 +642,12 @@ fn read_records(
         });
     }
     if pending {
-        push_record(&mut rows, &mut cells, &mut field, row_line)?;
+        cells.push(field);
+        visit(PreviewRow {
+            line: row_line,
+            cells,
+        })?;
     }
-    Ok(rows)
-}
-
-fn push_record(
-    rows: &mut Vec<PreviewRow>,
-    cells: &mut Vec<String>,
-    field: &mut String,
-    line: usize,
-) -> std::result::Result<(), Issue> {
-    if rows.len() > MAX_ROWS {
-        return Err(Issue {
-            line,
-            column: None,
-            message: "A Dataset can contain up to 2,000 data rows",
-        });
-    }
-    cells.push(std::mem::take(field));
-    rows.push(PreviewRow {
-        line,
-        cells: std::mem::take(cells),
-    });
     Ok(())
 }
 

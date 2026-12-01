@@ -1,6 +1,6 @@
 
 import { useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ChevronLeft, ChevronRight, Copy, RotateCw, Trash2, X } from 'lucide-react';
+import { ArrowDownToLine, BookOpen, ChevronLeft, ChevronRight, Copy, RotateCw, Trash2, X } from 'lucide-react';
 import { formatBytes } from './byte-size';
 import type { Notify } from './notifications';
 import type { LogLevel, LogStorage, LogsCursor, LogsHealth, LogsMaintenance, LogsPage, LogsRow } from './project-api';
@@ -20,6 +20,10 @@ const names: Record<LogLevel | 'all', string> = {
 };
 const triggers = {
   manual: 'Manual', 'signal-button': 'Signal Button', 'scheduled-date': 'Scheduled date', 'scheduled-interval': 'Scheduled interval',
+};
+const renderBackends = {
+  'nvenc-cuda': 'NVIDIA NVENC · CUDA decoding', nvenc: 'NVIDIA NVENC · CPU decoding',
+  'cpu-cuda': 'CPU encoding · CUDA decoding', cpu: 'CPU encoding and decoding',
 };
 const numbers = new Intl.NumberFormat();
 const pageSize = 50;
@@ -46,6 +50,8 @@ function EventDetails({ row, onClose }: { row: LogsRow; onClose: () => void }) {
     ['Result', row.outcome],
     ['Duration', info?.durationMs === undefined ? undefined : duration(info.durationMs)],
     ['Trigger', info?.trigger ? triggers[info.trigger] : undefined],
+    ['Video processing', info?.renderBackend && renderBackends[info.renderBackend]],
+    ['Fallback', info?.renderFallback ? 'A different GPU or CPU path was used.' : undefined],
     ['Project UUID', row.targetId],
     ['Node UUID', info?.nodeId],
     ['Revision', info?.revision],
@@ -126,6 +132,7 @@ function LogStorageDialog({ stats, busy, onClose, onUpdate }: {
           </select>
         </label>
         <button type="button" disabled={!!pending || busy || days === storage?.retentionDays}
+          data-help="Save this retention period and remove events older than the selected limit."
           onClick={() => { void clean({ action: 'retention', days }); }}>
           {pending === 'retention' ? 'Applying…' : 'Apply'}
         </button>
@@ -176,14 +183,16 @@ export function LogStorageSettings({ busy, onOpenLogs }: { busy: boolean; onOpen
   </section>;
 }
 
-export function DiagnosticsLogs({ health, busy, notify }: { health: LogsHealth; busy: boolean; notify: Notify }) {
+export function DiagnosticsLogs({ initialQuery, health, busy, onOpenGuide, notify }: {
+  initialQuery: string; health: LogsHealth; busy: boolean; onOpenGuide: () => void; notify: Notify;
+}) {
   const api = window.forge?.project;
   const section = useRef<HTMLElement>(null);
   const [cursors, setCursors] = useState<(LogsCursor | null)[]>([null]);
   const before = cursors.at(-1) ?? null;
   const [revision, refresh] = useState(0);
   const [level, setLevel] = useState<LogLevel | 'all'>('all');
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(initialQuery);
   const [page, setPage] = useState<LogsPage>();
   const [notice, setNotice] = useState(false);
   const [error, setError] = useState('');
@@ -292,9 +301,11 @@ export function DiagnosticsLogs({ health, busy, notify }: { health: LogsHealth; 
       </div>
       <label className="logs-search">
         <input type="search" placeholder="Search events" aria-label="Search events" value={query} maxLength={96}
+          data-help="Search event names, error codes, render backends such as NVENC, or a copied reference to find related steps."
           onChange={event => { setQuery(event.currentTarget.value); navigate([null]); }} />
       </label>
       <div className="logs-actions">
+        <button type="button" onClick={onOpenGuide}><BookOpen size={15} aria-hidden /> Logs guide</button>
         <button type="button" disabled={!api || busy} onClick={() => setStorage(true)}>Log storage</button>
         <button type="button" disabled={!api || exporting || busy} onClick={() => { void archive(); }}>
           <ArrowDownToLine size={15} aria-hidden /> {exporting ? 'Saving archive…' : 'Export ZIP'}

@@ -3,7 +3,8 @@ import { createPortal } from 'react-dom';
 import { Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, SelectionMode, applyNodeChanges, getViewportForBounds,
   useReactFlow, useStore, useUpdateNodeInternals, type Connection, type Edge, type Node, type NodeChange, type NodeProps } from '@xyflow/react';
 import { Activity, AudioLines, ChartNoAxesColumn, ArrowDownToLine, ArrowRight, ArrowUpRight, Circle, CircleDot, ClipboardPaste, Contrast, Copy, Crosshair, Diamond, Droplets, FileText, Frame, Grid2X2, Image as ImageIcon, Save,
-  Layers2, ListChecks, Maximize, Minus, Move, Network, PaintBucket, Palette, Plus, RotateCcw, RotateCw, Scissors, SlidersHorizontal, Spline, Split, Square, Trash2, Type } from 'lucide-react';
+  Layers2, ListChecks, Maximize, Move, Network, PaintBucket, Palette, Plus, RotateCcw, RotateCw, Scissors, SlidersHorizontal, Spline, Split, Square, Trash2, Type } from 'lucide-react';
+import { CanvasStatusBar } from './canvas-status-bar';
 import { CanvasTextCard, InlineEditingContext, SpacePort } from './canvas-text-card';
 import { CanvasCopyPreview, useCanvasCopyDrag } from './canvas-copy-drag';
 import { resizeDimension, useCardResize } from './card-resize';
@@ -1711,14 +1712,9 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
       </div>
     </div>
     {viewer && <FileViewer projectId={projectId} nodeId={canvasId} asset={viewer} onClose={() => setViewer(undefined)} />}
-    <footer className="statusbar">
-      <span>{graph.elements.length} objects · {graph.lines.length + connected} links</span>
-      <div className="zoom">
-        <button aria-label="Zoom out" onClick={() => zoomCamera(zoomOut)}><Minus size={14} /></button>
-        <output aria-label="Zoom level">{Math.round(viewport.zoom * 100)}%</output>
-        <button aria-label="Zoom in" onClick={() => zoomCamera(zoomIn)}><Plus size={14} /></button>
-      </div>
-    </footer>
+    {!viewer && <CanvasStatusBar canvas={canvasName} objects={graph.elements.length}
+      links={graph.lines.length + connected} zoom={viewport.zoom}
+      onZoomOut={() => zoomCamera(zoomOut)} onZoomIn={() => zoomCamera(zoomIn)} />}
   </section>;
 }
 

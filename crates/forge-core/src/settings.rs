@@ -33,6 +33,8 @@ pub struct DesktopPreferences {
     pub startup: Startup,
     pub grid_step: u8,
     pub minimap: bool,
+    #[serde(skip_serializing_if = "is_enabled")]
+    pub refresh_imported_files: bool,
     pub resource_indicators: bool,
     pub preview_quality: PreviewQuality,
     pub playback_volume: u8,
@@ -45,12 +47,17 @@ impl Default for DesktopPreferences {
             startup: Startup::Home,
             grid_step: 16,
             minimap: true,
+            refresh_imported_files: true,
             resource_indicators: true,
             preview_quality: PreviewQuality::Balanced,
             playback_volume: 100,
             loop_media: true,
         }
     }
+}
+
+fn is_enabled(value: &bool) -> bool {
+    *value
 }
 
 impl Preferences {

@@ -25,7 +25,7 @@ function displayPorts(kind: string): { inputs: Port[]; outputs: Port[] } {
       ...first, types: [...new Set(outputs.flatMap(port => port.types))], description: 'The format and target determine what the File port can supply.',
     })) };
   }
-  return dataPorts(kind);
+  return dataPorts(kind, kind === 'simpleEditor' ? 'mp4' : undefined);
 }
 
 function portLabel(port: Port) {

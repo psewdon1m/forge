@@ -102,7 +102,13 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
   if (scopeKind(kind)) return {
     inputs: [{ id: 'media', types: fileCollections, label: 'Media', description: 'One image or video file', required: true }], outputs: [],
   };
-  if (isSignalKind(kind)) return { inputs: [], outputs: [signalPort] };
+  if (isSignalKind(kind)) return { inputs: kind === 'signalSchedule'
+    ? [{ id: 'schedule', types: ['CalendarSchedules'], label: 'Schedule', description: 'Choose a dated schedule mark from a Calendar' }]
+    : [], outputs: [signalPort] };
+  if (kind === 'indicator') return {
+    inputs: [{ ...signalInput, required: true, description: 'Flashes once per incoming signal. A new connection replaces the current one.' }],
+    outputs: [],
+  };
   if (kind === 'documents') return {
     inputs: [
       { id: 'files', types: [...fileCollections, 'GraphData', 'TextContent'], label: 'Assets', description: 'Files, collections, Scheme Data, or text', required: true },
@@ -114,10 +120,19 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
       signalPort, exportPathPort,
     ],
   };
-  if (['converter', 'compressor', 'saver', 'simpleEditor', 'layout'].includes(kind)) {
+  if (kind === 'simpleEditor') {
+    const renderable = format !== undefined && videoFormat(format);
+    return {
+      inputs: [{ id: 'files', types: ['FileCollection'], label: 'Files', description: 'One imported file in a supported format', required: true },
+        ...(renderable ? [{ ...signalInput, description: 'Video only. A pulse renders the current edit. A new Signal connection replaces the previous one.' }] : [])],
+      outputs: [{ id: 'files', types: ['FileCollection'], label: 'Files', description: 'Current edited file, with its original name and extension' },
+        ...(renderable ? [{ ...signalPort, description: 'Video only. Sends a pulse after Render or an incoming Signal makes Files ready. A render failure stops the pulse.' }] : [])],
+    };
+  }
+  if (['converter', 'compressor', 'saver', 'layout'].includes(kind)) {
     const inputs: Port[] = [
       { id: 'files', types: kind === 'compressor' ? ['FileCollection'] : fileCollections, label: 'Files', required: kind !== 'layout' },
-      { ...signalInput, required: kind !== 'layout' && kind !== 'simpleEditor' },
+      { ...signalInput, required: kind !== 'layout' },
     ];
     if (kind === 'saver') inputs.push(exportPathPort);
     const outputs: Port[] = kind === 'saver' ? [signalPort] : [
@@ -128,6 +143,7 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
   if (kind === 'calendar') return { inputs: [], outputs: [
     { id: 'data', types: ['CalendarRecords'], label: 'Data', description: 'Calendar entries and task completion' },
     { id: 'tasks', types: ['CalendarTasks'], label: 'Tasks' },
+    { id: 'schedules', types: ['CalendarSchedules'], label: 'Schedules', description: 'Dated schedule marks with a local time' },
   ] };
   if (kind === 'sources') return { inputs: [{ id: 'links', types: ['TextContent', 'LinkCollection'], label: 'Links' }],
     outputs: [{ id: 'links', types: ['LinkCollection'], label: 'Links' },
@@ -215,7 +231,8 @@ export function linkCompatibility(nodes: ReadonlyMap<string, PortObject>, links:
     if (!source) return true;
     if (target.kind === 'dataset' && type === 'FileCollection' && source.kind !== 'pool') return false;
     if (target.kind === 'layout' && input === 'files' && (!source.format || !imageFormat(source.format))) return false;
-    if (target.kind === 'simpleEditor' && input === 'files' && source.kind !== 'asset') return false;
+    if (target.kind === 'simpleEditor' && input === 'files') return source.kind === 'asset' && Boolean(source.format &&
+      ['txt', 'md', 'json', 'pdf', 'docx', 'xlsx', 'csv', 'tsv', 'jpeg', 'png', 'webp', 'tiff', 'mp4', 'mov', 'mkv', 'webm'].includes(source.format));
     const assetPort = type === 'ImageCollection' ? 'images' : type === 'TextContent' ? 'text' : type === 'TableSource' ? 'data' : 'files';
     return acceptsSource(source, source.kind === 'asset' && output === 'file' ? assetPort : output, target);
   }

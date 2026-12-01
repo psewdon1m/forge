@@ -1,5 +1,7 @@
-import { useEffect, useState, type CSSProperties } from 'react';
-import { CalendarClock, Save, Zap } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { CalendarDays } from 'lucide-react';
+import { CalendarDatePicker, localScheduleDate } from './calendar-plain';
+import type { CalendarEntry, SpaceColor } from './project-api';
 import type { WorkflowConfig, WorkflowStatus } from './workflow-controls';
 
 export const signalTypes = {
@@ -8,6 +10,43 @@ export const signalTypes = {
   signalTimer: 'forge.signal-timer',
 } as const;
 export type SignalKind = keyof typeof signalTypes;
+export const signalInstrumentSize = { width: 232, height: 232 };
+export const indicatorType = 'forge.indicator';
+export const indicatorSize = { width: 84, height: 66 };
+const flashDuration = 450;
+
+function IndicatorFlash({ signalAt }: { signalAt: number }) {
+  const [elapsed] = useState(() => Math.max(0, Date.now() - signalAt));
+  const [expired, setExpired] = useState(false);
+  const flash = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const element = flash.current;
+    if (expired || !element) return;
+    const finish = () => setExpired(true);
+    const timer = window.setTimeout(finish, flashDuration - elapsed);
+    element.addEventListener('animationcancel', finish);
+    return () => {
+      window.clearTimeout(timer);
+      element.removeEventListener('animationcancel', finish);
+    };
+  }, [elapsed, expired]);
+  if (expired || elapsed >= flashDuration) return null;
+  return <span ref={flash} className="signal-indicator-flash" onAnimationEnd={() => setExpired(true)}
+    style={{ animationDuration: flashDuration + 'ms', animationDelay: -elapsed + 'ms' }} />;
+}
+
+export function SignalIndicator({ title, color, selected, status, input }: {
+  title: string; color?: SpaceColor; selected?: boolean; status?: WorkflowStatus; input: ReactNode;
+}) {
+  return <article className="card signal-indicator" aria-label={title} data-kind="indicator"
+    data-space-color={color} data-selected={selected} style={indicatorSize}>
+    <div className="signal-indicator-lens" aria-hidden="true">
+      {status?.pulse && status.signalAt !== undefined && <IndicatorFlash key={status.pulse} signalAt={status.signalAt} />}
+    </div>
+    {input}
+  </article>;
+}
+
 export function isSignalKind(kind: string): kind is SignalKind {
   return Object.hasOwn(signalTypes, kind);
 }
@@ -18,6 +57,12 @@ export function legacySignalKind(config: WorkflowConfig): SignalKind {
 
 type SignalControlsProps = {
   kind: SignalKind;
+  title: string;
+  color?: SpaceColor;
+  selected?: boolean;
+  input?: ReactNode;
+  output: ReactNode;
+  schedules?: readonly CalendarEntry[];
   settings: WorkflowConfig;
   status?: WorkflowStatus;
   nextAt?: number;
@@ -26,7 +71,7 @@ type SignalControlsProps = {
   onRun: () => void;
 };
 
-function Countdown({ nextAt, interval }: { nextAt?: number; interval: number }) {
+function Countdown({ nextAt }: { nextAt?: number }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (nextAt === undefined) return;
@@ -38,75 +83,100 @@ function Countdown({ nextAt, interval }: { nextAt?: number; interval: number }) 
   const days = Math.floor(seconds / 86400);
   const time = [Math.floor(seconds / 3600) % 24, Math.floor(seconds / 60) % 60, seconds % 60]
     .map(part => String(part).padStart(2, '0')).join(':');
-  const remaining = nextAt !== undefined && interval > 0 ? Math.min(1, seconds / (interval * 60)) : 0;
-  return <div className="signal-timer-face" style={{ '--signal-remaining': remaining * 100 + '%' } as CSSProperties}>
-    <div className="signal-timer-screen">
-      <span className="signal-timer-label">Next pulse</span>
-      <time aria-label="Time until next pulse">
-        {days > 0 && <small>{days}d</small>}
-        {nextAt !== undefined ? time : '--:--:--'}
-      </time>
-    </div>
+  return <div className="signal-surface signal-timer-face">
+    <span className="signal-timer-label">Next pulse</span>
+    <time aria-label="Time until next pulse" data-help="Shows the time remaining until the timer sends its next pulse.">
+      {days > 0 && <small>{days}d</small>}
+      {nextAt !== undefined ? time : '--:--:--'}
+    </time>
   </div>;
 }
 
 function localDate(value: string | number | undefined) {
   const date = new Date(String(value ?? ''));
-  return Number.isFinite(date.valueOf()) ? new Date(date.valueOf() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16) : '';
+  return Number.isFinite(date.valueOf())
+    ? new Date(date.valueOf() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16).replace('T', ' ') : '';
 }
 
-function ScheduleFace({ value }: { value: string | number | undefined }) {
-  const date = new Date(String(value ?? ''));
-  const configured = Number.isFinite(date.valueOf());
-  return <div className="signal-schedule-face">
-    {configured ? <time dateTime={date.toISOString()}>
-      <strong>{date.getDate()}</strong>
-      <span className="signal-schedule-details">
-        <span>{date.toLocaleDateString(undefined, { month: 'short', year: 'numeric' })}</span>
-        <span>{date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</span>
-      </span>
-    </time> : <div className="signal-schedule-empty"><CalendarClock size={20} aria-hidden /><span>No date</span></div>}
+function ScheduleFace({ date, waiting }: { date?: Date; waiting: boolean }) {
+  return <div className="signal-surface signal-schedule-face" aria-label="Schedule display"
+    data-help="Shows the saved date and time in your local time zone.">
+    {date ? <time dateTime={date.toISOString()}>
+      <span>{date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</span>
+      <span>{date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', hour12: false })}</span>
+    </time> : <span className="signal-schedule-empty">{waiting ? 'Select mark' : 'No date'}</span>}
   </div>;
 }
 
-export function SignalControls({ kind, settings, status, nextAt, disabled, onSave, onRun }: SignalControlsProps) {
+export function SignalControls({ kind, title, color, selected, input, output, schedules, settings, status, nextAt, disabled, onSave, onRun }: SignalControlsProps) {
   const scheduled = kind === 'signalSchedule';
-  const saved = scheduled ? localDate(settings.date) : String(settings.minutes ?? '');
+  const linked = scheduled && schedules !== undefined;
+  const saved = scheduled ? linked ? String(settings.scheduleEntryId ?? '') : localDate(settings.date) : String(settings.minutes ?? '');
   const [draft, setDraft] = useState(saved);
   const [saving, setSaving] = useState(false);
-  useEffect(() => { setDraft(saved); }, [saved, kind]);
+  const [pickingDate, setPickingDate] = useState(false);
+  useEffect(() => { setDraft(saved); setPickingDate(false); }, [saved, kind, linked]);
   const busy = disabled || saving || status?.state === 'running';
-  const timestamp = Date.parse(draft);
+  const [day = '', time = ''] = draft.split(' ');
+  const typedDate = scheduled && !linked ? localScheduleDate(day, time) : undefined;
+  const chosen = schedules?.find(entry => entry.id === settings.scheduleEntryId);
+  const liveDate = linked ? chosen && localScheduleDate(chosen.date, chosen.scheduleTime ?? '')
+    : settings.scheduleEntryId ? undefined : new Date(String(settings.date ?? ''));
+  const displayDate = liveDate && Number.isFinite(liveDate.valueOf()) ? liveDate : undefined;
   const minutes = Number(draft);
-  const valid = !draft || (scheduled ? Number.isFinite(timestamp) : Number.isInteger(minutes) && minutes >= 1 && minutes <= 525600);
-  const statusText = status?.state === 'running' ? 'Running…' : status?.state === 'error' ? status.detail || 'Failed'
-    : status?.state === 'done' ? 'Pulse sent' : '';
+  const valid = !draft || (scheduled ? linked ? schedules.some(entry => entry.id === draft) : Boolean(typedDate)
+    : /^\d+$/.test(draft) && Number.isInteger(minutes) && minutes >= 1 && minutes <= 525600);
+  const statusText = status?.state === 'running' ? 'Running…' : status?.state === 'error' ? status.detail || 'Failed' : '';
 
-  return <div className="signal-controls" data-kind={kind}>
-    <div className="signal-instrument" data-active={status?.state === 'running' || nextAt !== undefined}>
-      {kind === 'signalButton' ? <button type="button" className="signal-button nodrag nopan nokey"
-        disabled={busy} aria-label="Send signal" onClick={onRun}>
-        <span className="signal-button-cap"><Zap size={22} aria-hidden /><span>Pulse</span></span>
-      </button> : scheduled ? <ScheduleFace value={settings.date} />
-        : <Countdown nextAt={nextAt} interval={Number(settings.minutes)} />}
+  return <article className={'card signal-instrument' + (selected ? ' selected' : '')} data-kind={kind} data-space-color={color}
+    data-state={status?.state}
+    aria-label={title} style={signalInstrumentSize}>
+    <div className="signal-face">
+      {kind === 'signalButton' ? <button type="button" className="signal-surface signal-button nodrag nopan nokey"
+        disabled={busy} aria-label="Send signal" onClick={event => { event.stopPropagation(); onRun(); }}>
+        Pulse
+      </button> : scheduled ? <ScheduleFace date={displayDate} waiting={linked} />
+        : <Countdown nextAt={nextAt} />}
     </div>
-    {kind !== 'signalButton' && <form className="signal-settings nodrag nopan nowheel nokey" onSubmit={event => {
+    {kind !== 'signalButton' && <form className="signal-settings nodrag nopan nowheel nokey"
+      onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onSubmit={event => {
         event.preventDefault();
         if (busy || draft === saved || !valid) return;
         const config = scheduled
-          ? { ...settings, date: draft ? new Date(timestamp).toISOString() : '' }
+          ? { ...settings, date: typedDate?.toISOString() ?? '', scheduleEntryId: linked ? draft : '' }
           : { ...settings, minutes: draft ? minutes : '' };
         setSaving(true);
         void onSave(config).finally(() => setSaving(false));
       }}>
-        <label>{scheduled ? 'Date and time' : 'Every (minutes)'}
-          {scheduled ? <input type="datetime-local" value={draft} disabled={busy}
-            onChange={event => setDraft(event.currentTarget.value)} />
-            : <input type="number" min={1} max={525600} step={1} value={draft} disabled={busy}
-              onChange={event => setDraft(event.currentTarget.value)} />}
-        </label>
-        <button type="submit" disabled={busy || draft === saved || !valid} aria-label="Save signal settings"><Save size={14} aria-hidden /></button>
+        {linked ? <label>Calendar mark
+          <select aria-label="Calendar mark" value={draft} disabled={saving}
+            data-help="Choose a mark from the connected Calendar, then press Save. The mark’s date and time control the pulse."
+            onChange={event => setDraft(event.currentTarget.value)}>
+            <option value="">{schedules.length ? 'Select mark' : 'No schedule marks'}</option>
+            {saved && !chosen && <option value={saved} disabled>Mark unavailable</option>}
+            {schedules.map(entry => <option key={entry.id} value={entry.id}>{entry.label} · {entry.date} {entry.scheduleTime}</option>)}
+          </select>
+        </label> : <div className="signal-settings-field">
+          <label>{scheduled ? 'Date and time' : 'Every (minutes)'}
+            <input type="text" inputMode={scheduled ? undefined : 'numeric'} maxLength={scheduled ? 16 : 6}
+              placeholder={scheduled ? 'YYYY-MM-DD HH:mm' : undefined} value={draft} disabled={saving}
+              onChange={event => setDraft(event.currentTarget.value)} />
+          </label>
+          {scheduled && <button type="button" className="signal-picker-trigger" aria-label="Open date picker"
+            aria-haspopup="dialog" disabled={saving} onClick={() => setPickingDate(true)}><CalendarDays size={13} /></button>}
+        </div>}
+        <button type="submit" disabled={busy || draft === saved || !valid} aria-label="Save signal settings">Save</button>
       </form>}
-    {statusText && <output className="workflow-status" data-state={status?.state}>{statusText}</output>}
-  </div>;
+    <div className="signal-footer">
+      {input && <span>Schedule</span>}
+      <output className="signal-status" title={statusText}>{statusText}</output>
+      <span>Signal</span>
+    </div>
+    {input}
+    {output}
+    {pickingDate && !linked && <CalendarDatePicker initial={draft} onSelect={value => {
+      setDraft(value);
+      setPickingDate(false);
+    }} onClose={() => setPickingDate(false)} />}
+  </article>;
 }

@@ -56,7 +56,7 @@ type Props = {
   active: boolean;
   interactive: boolean;
   busy?: boolean;
-  onOpen?: (asset: AssetRef, trigger: HTMLButtonElement, poster: string | null | undefined) => void;
+  onOpen?: (asset: AssetRef, poster: string | null | undefined) => void;
   onMenu?: (event: MouseEvent<HTMLButtonElement>, asset: AssetRef) => void;
 };
 
@@ -174,7 +174,7 @@ export function GalleryMosaic({ projectId, nodeId, catalog, active, interactive,
         return interactive
           ? <div key={asset.assetId} role="listitem" className="gallery-cell">
             <button className="gallery-tile" data-version={asset.versionId} aria-label={(video ? 'Open video ' : 'Open image ') + asset.name}
-              aria-haspopup="dialog" disabled={busy} onClick={event => onOpen?.(asset, event.currentTarget, src)}
+              aria-haspopup="dialog" disabled={busy} onClick={() => onOpen?.(asset, src)}
               onContextMenu={event => onMenu?.(event, asset)}>
               {artwork}
             </button>

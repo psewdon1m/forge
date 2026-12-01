@@ -84,7 +84,8 @@ export function BackupSettings({ project, disabled, onSettingsRestored, notify }
       <strong>{selection.info.name}</strong>
       <p>Settings schema {selection.info.schemaVersion} · Snap to grid {selection.info.snapToGrid ? 'on' : 'off'}</p>
       {selection.info.desktop && <p>Grid {selection.info.desktop.gridStep} px · Pipeline preview {selection.info.desktop.previewQuality}
-        {' · '}Volume {selection.info.desktop.playbackVolume}%</p>}
+        {' · '}Volume {selection.info.desktop.playbackVolume}%
+        {' · '}Imported file auto-refresh {selection.info.desktop.refreshImportedFiles === false ? 'off' : 'on'}</p>}
       <ArchiveDetails info={selection.info} />
       <button disabled={locked} onClick={() => {
         if (api) void run('Restore settings', () => api.restoreSettingsBackup(selection.token), value => {

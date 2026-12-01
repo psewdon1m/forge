@@ -250,7 +250,9 @@ impl Project {
         let frame_time_us = request.frame.as_ref().map(|frame| frame.time_us);
         let mut skipped_videos = match &input.collection {
             LinkedCollection::Managed(collection) => collection.skipped_videos(),
-            LinkedCollection::Directory(..) | LinkedCollection::Pool { .. } => 0,
+            LinkedCollection::Editor(_)
+            | LinkedCollection::Directory(..)
+            | LinkedCollection::Pool { .. } => 0,
         };
         let mut combined = Histogram::default();
         let mut files = Vec::with_capacity(collection.len());

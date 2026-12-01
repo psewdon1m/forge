@@ -93,6 +93,8 @@ contextBridge.exposeInMainWorld('forge', {
     inspectBackup: () => ipcRenderer.invoke('forge:project:backup-inspect'),
     restoreBackup: token => ipcRenderer.invoke('forge:project:backup-restore', token),
     readSettings: () => ipcRenderer.invoke('forge:project:settings-read'),
+    readProjectLocation: () => ipcRenderer.invoke('forge:project:project-location-read'),
+    changeProjectLocation: reset => ipcRenderer.invoke('forge:project:project-location-change', reset),
     readHardwareAcceleration: () => ipcRenderer.invoke('forge:project:hardware-acceleration-read'),
     saveHardwareAcceleration: enabled => ipcRenderer.invoke('forge:project:hardware-acceleration-save', enabled),
     saveSettings: input => ipcRenderer.invoke('forge:project:settings-save', input),
@@ -133,6 +135,7 @@ contextBridge.exposeInMainWorld('forge', {
     videoOpen: input => ipcRenderer.invoke('forge:project:video-open', input),
     videoRelease: src => ipcRenderer.invoke('forge:project:video-release', src),
     audioScope: input => ipcRenderer.invoke('forge:project:audio-scope', input),
+    oscilloscopeSegment: input => ipcRenderer.invoke('forge:project:oscilloscope-segment', input),
     mediaWaveform: src => ipcRenderer.invoke('forge:project:media-waveform', src),
     modelOpen: input => ipcRenderer.invoke('forge:project:model-open', input),
     modelRelease: id => ipcRenderer.invoke('forge:project:model-release', id),
@@ -215,6 +218,11 @@ contextBridge.exposeInMainWorld('forge', {
       ipcRenderer.on('forge:project:import-progress', handler);
       return () => ipcRenderer.removeListener('forge:project:import-progress', handler);
     },
+    onImportedFilesChanged: listener => {
+      const handler = (_event, projectId, view) => listener(projectId, view);
+      ipcRenderer.on('forge:project:imported-files-changed', handler);
+      return () => ipcRenderer.removeListener('forge:project:imported-files-changed', handler);
+    },
     directoryList: input => ipcRenderer.invoke('forge:project:directory-list', input),
     onDirectoryChanged: listener => {
       const handler = (_event, projectId) => listener(projectId);
@@ -234,7 +242,17 @@ contextBridge.exposeInMainWorld('forge', {
     scopePixels: input => ipcRenderer.invoke('forge:project:scope-pixels', input),
     previewAsset: input => ipcRenderer.invoke('forge:project:preview-asset', input),
     viewerAsset: input => ipcRenderer.invoke('forge:project:viewer-asset', input),
+    liveEditorOpen: input => ipcRenderer.invoke('forge:project:live-editor-open', input),
+    liveEditorUpdate: input => ipcRenderer.invoke('forge:project:live-editor-update', input),
+    liveEditorCardPreview: input => ipcRenderer.invoke('forge:project:live-editor-card-preview', input),
+    onLiveEditorChanged: listener => {
+      const handler = (_event, projectId, nodeId) => listener(projectId, nodeId);
+      ipcRenderer.on('forge:project:live-editor-changed', handler);
+      return () => ipcRenderer.removeListener('forge:project:live-editor-changed', handler);
+    },
+    liveEditorDocument: input => ipcRenderer.invoke('forge:project:live-editor-update', input),
     officePages: input => ipcRenderer.invoke('forge:project:office-pages', input),
+    viewerTable: input => ipcRenderer.invoke('forge:project:viewer-table', input),
     viewerExcerpt: input => ipcRenderer.invoke('forge:project:viewer-excerpt', input),
     poolContents: input => ipcRenderer.invoke('forge:project:pool-contents', input),
     openAsset: input => ipcRenderer.invoke('forge:project:open-asset', input),

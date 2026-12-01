@@ -20,6 +20,12 @@ pub struct Entry {
     pub label: String,
     pub color: String,
     pub task: bool,
+    #[serde(
+        rename = "scheduleTime",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub schedule_time: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -47,7 +53,7 @@ impl Calendar {
         let mut ids = HashSet::new();
         for entry in &self.entries {
             validate_label(&entry.label)?;
-            if !entry.task && entry.done.is_some()
+            if !entry.task && entry.schedule_time.is_none() && entry.done.is_some()
                 || entry.completion.as_ref().is_some_and(|stamp| {
                     entry.done != Some(true)
                         || stamp.revision <= 0
@@ -75,6 +81,13 @@ impl Calendar {
             {
                 return Err(Error::Invalid("Invalid Calendar entry"));
             }
+            if let Some(time) = &entry.schedule_time
+                && (entry.task || !valid_schedule(&entry.date, time))
+            {
+                return Err(Error::Invalid(
+                    "Choose a valid date and time for the schedule mark",
+                ));
+            }
         }
         Ok(())
     }
@@ -95,15 +108,55 @@ impl Calendar {
         let previous: HashMap<_, _> = Self::decode(payload)?
             .entries
             .into_iter()
-            .filter(|entry| entry.task)
             .map(|entry| (entry.id, entry))
             .collect();
         for entry in &mut entries {
-            let existing = previous.get(&entry.id).filter(|_| entry.task);
+            let existing = previous.get(&entry.id).filter(|previous| {
+                (entry.task && previous.task)
+                    || (entry.schedule_time.is_some()
+                        && entry.schedule_time == previous.schedule_time
+                        && entry.date == previous.date)
+            });
             entry.done = existing.and_then(|item| item.done);
             entry.completion = existing.and_then(|item| item.completion.clone());
         }
         Self { entries }.store(content)
+    }
+
+    pub(crate) fn complete_schedule(
+        content: &mut Content,
+        entry_id: Uuid,
+        date: &str,
+        time: &str,
+        stamp: &ChecklistCompletion,
+    ) -> Result<()> {
+        let Content::Portal {
+            type_id,
+            schema_version: 1,
+            payload,
+            ..
+        } = content
+        else {
+            return Err(Error::Invalid("Choose a Calendar"));
+        };
+        if type_id != TYPE_ID {
+            return Err(Error::Invalid("Choose a Calendar"));
+        }
+        let mut calendar = Self::decode(payload)?;
+        let entry = calendar
+            .entries
+            .iter_mut()
+            .find(|entry| {
+                entry.id == entry_id
+                    && entry.date == date
+                    && entry.schedule_time.as_deref() == Some(time)
+            })
+            .ok_or(Error::Invalid("The Calendar schedule mark changed"))?;
+        if entry.done != Some(true) {
+            entry.done = Some(true);
+            entry.completion = Some(stamp.clone());
+        }
+        calendar.store(content)
     }
 
     pub(crate) fn entries_for_output(
@@ -169,6 +222,41 @@ impl Calendar {
         *payload = serde_json::to_string(self)?;
         Ok(())
     }
+}
+
+fn valid_schedule(date: &str, time: &str) -> bool {
+    let bytes = time.as_bytes();
+    if bytes.len() != 5
+        || bytes[2] != b':'
+        || !bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| index == 2 || byte.is_ascii_digit())
+        || time[..2].parse::<u8>().unwrap_or(24) > 23
+        || time[3..].parse::<u8>().unwrap_or(60) > 59
+    {
+        return false;
+    }
+    // Calendar::validate has already checked the date format and the basic month and day ranges.
+    let year = date[..4].parse::<u16>().unwrap_or(0);
+    let month = date[5..7].parse::<usize>().unwrap_or(0);
+    let day = date[8..].parse::<u8>().unwrap_or(0);
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    year >= 1000 && day <= days[month - 1]
 }
 
 fn calendar_links(space: &Space) -> HashMap<Uuid, Uuid> {

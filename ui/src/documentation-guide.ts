@@ -47,7 +47,7 @@ export const guide: DocChapter[] = [
         sections: [
           { title: 'Undo and saved revisions', paragraphs: [
             'Use Undo and Redo from the toolbar or Edit menu. Undoing an edit can restore a removed node or connection. Save Project commits pending work. Save Version creates a revision you can identify later.',
-            'Use File → Revert to Saved Project to go back to a saved project state. Use Project history in Logs to review project revisions and restore the revision you choose. Make a copy with a project archive when you want another folder and identity.',
+            'Use File → Revert to Saved Project to go back to the saved project state. Use a project archive to recover an older saved copy in a separate folder.',
           ] },
           { title: 'Three records with different purposes', terms: [
             ['Project revision', 'A version of the project state, including objects and links.'],
@@ -72,6 +72,7 @@ export const guide: DocChapter[] = [
             ['Pan and zoom', 'Hold Space and drag with the left mouse button to pan. Use the wheel to zoom. Drag the viewport rectangle in the minimap to move a long distance.'],
             ['Fit all and Reset view', 'Fit all frames the content. Press Space twice quickly on the canvas to invoke it. Reset view returns to the canvas origin and 100% zoom.'],
             ['Open a Plain', 'Use the arrow in a node header, double-click the node, or focus it and press Enter. Back, Esc or Alt + mouse wheel returns to the parent view where supported.'],
+            ['Canvas footer', 'Space, Scheme and Pipeline show their own object and link counts and zoom controls. Other views use that area for their content.'],
             ['Control hints', 'Rest the pointer on a button, field or port for about a second to see a short explanation. Move the pointer to dismiss it.'],
           ] },
           { title: 'Create and arrange objects', paragraphs: [
@@ -136,7 +137,27 @@ export const guide: DocChapter[] = [
             'Review the import report for individual failures. You can cancel a copy while it is running. Finishing import indicates that Forge is completing the commit.',
           ] },
         ],
-        related: ['file-formats', 'file-viewer', 'node-directory', 'backup-restore'],
+        related: ['live-file-sources', 'file-formats', 'file-viewer', 'backup-restore'],
+      },
+      {
+        id: 'live-file-sources', title: 'Keep imported files up to date',
+        summary: 'Save a replacement at the original path and Forge updates its file cards, previews and live outputs.',
+        keywords: 'source path auto refresh watcher png replacement same name external directory',
+        sections: [
+          { title: 'Files imported onto Space or Scheme', paragraphs: [
+            'Forge tracks files chosen through Import files or dropped onto either canvas. Save new contents at the same path in a compatible format. The existing cards update and their connections stay in place, including when multiple cards use the same original.',
+            'Settings → Workspace → Auto-refresh imported files controls this behavior for the current profile. It is on by default. Turn it off to pause these updates, then turn it back on to pick up later changes.',
+            'Source paths outside the project are remembered in this device’s profile. If an older external import has no recorded source, or the original moved, import it again from the intended path. A brief gap during replacement can resolve when the file returns.',
+          ] },
+          { title: 'Folders, snapshots and recovery', terms: [
+            ['Directory', 'Reads its selected project folder and eligible subfolders live. Its outputs reflect file additions, replacements and removals independently of the file-card setting.'],
+            ['Gallery and Dataset attachments', 'Directly imported attachments are snapshots. Import the updated file to replace a captured copy.'],
+            ['Replace file and document edits', 'Replacing a Space file manually, editing its text in Forge or importing changes from a writable copy switches the card to the version you selected.'],
+            ['Backups', 'An archive contains the current contents of a linked project file. Use an earlier backup to recover bytes that were overwritten at the original path.'],
+            ['Logs', 'Search for Refresh imported files to see successful updates and rejected source changes. Check the source path and file format if a replacement does not appear.'],
+          ] },
+        ],
+        related: ['settings-workspace', 'node-directory', 'diagnostic-logs', 'backup-restore'],
       },
       {
         id: 'file-formats', title: 'Supported formats',
@@ -160,6 +181,7 @@ export const guide: DocChapter[] = [
           ] },
           { title: 'Why two files can behave differently', paragraphs: [
             'The extension describes the container. A decoder must also support the stream, camera compression, embedded preview, or features used by the file. Metadata can still show the file’s name, size and signature when a media preview is unavailable.',
+            'WAV import accepts structurally valid WAV containers, including PCM, floating-point audio, and compressed WAV encodings. Playback depends on the audio decoder. Research has its own WAV requirements for capture and transcription.',
             'When a preview depends on a local renderer, the app can report a missing dependency. FFmpeg and FFprobe handle many media formats, ExifTool exposes embedded metadata, and some documents and models need format-specific tools.',
           ] },
         ],
@@ -170,12 +192,20 @@ export const guide: DocChapter[] = [
         summary: 'Open a file from Space, Scheme, Gallery, Documentary or Pool. The viewer fits available media within the window and preserves its aspect ratio.',
         sections: [
           { title: 'Images and pages', paragraphs: [
-            'Open a still image, scroll to zoom and press Space twice to reset its view. Use the page controls to move through a multipage document. Text previews show an excerpt. The full text view uses pages for longer files.',
+            'The viewer fits the complete picture and uses its normal background around the media. Bars encoded in a file keep their original appearance. Open a still image, scroll to zoom and press Space twice to reset its view.',
+            'Use the page controls to move through a multipage document. Text previews show an excerpt. The full text view uses pages for longer files.',
+            'DOCX opens as a read-only document with its page layout, fonts, paragraph formatting, tables and images. Scroll to read the next page. Forge shows a notice when a font needs a substitute.',
+            'Hold Ctrl while scrolling to zoom in a DOCX or PDF, both in the file viewer and in Editor.',
+            'For XLSX, choose a worksheet in the Sheet menu. CSV and TSV open as single tables. The Rows and Columns controls move through large tables. Enter a page number and press Enter to jump directly.',
             'Use Esc or Alt + mouse wheel to leave the file viewer. To work on a copy in another application, use the available file actions such as Download original or, for eligible documents, Edit copy and Import changes.',
           ] },
           { title: 'Playback and 3D', terms: [
-            ['Audio and video', 'Inline controls start, pause and seek. Video starts paused at its poster and stays muted on the canvas. The expanded player has volume, mute, time, frame or sample indicators and an audio waveform when available.'],
-            ['Loop', 'Playback starts when you press Play. If Loop audio and video is enabled in Settings, it repeats when it reaches the end.'],
+            ['Audio and video', 'Inline controls start, pause and seek. Video starts paused at its poster and stays muted on the canvas. The frame indicator tracks video position and the sample indicator tracks audio position when available. The waveform shows audio peaks and can seek the player. A silent video shows its video timeline alone.'],
+            ['Preparing playback', 'Forge retries when Core is busy. Play and seek become available when the source is ready. If preparation fails, the player displays the error.'],
+            ['Space bar', 'In the expanded file viewer, press Space once to play audio, video, animated images or a 3D animation. Press it again to pause.'],
+            ['Keep playing across views', 'A playing source continues when you enter a Plain, such as an Oscilloscope, in the same project. Return to its original player to pause it. Switching projects ends those playback sessions.'],
+            ['Gallery navigation', 'Press Left or Right in the expanded viewer to move in Gallery order. Arrows adjust a focused timeline or volume control. Switching to a different tile stops playback of the previous tile.'],
+            ['Loop', 'If Loop audio and video is enabled in Settings, playback repeats when it reaches the end.'],
             ['3D', 'Orbit, pan and zoom in the expanded viewer. Available textures, lights, cameras and animation depend on the file and its dependencies. Use the timeline when the model has supported animation.'],
           ] },
         ],
@@ -215,6 +245,7 @@ export const guide: DocChapter[] = [
             ['TableSource and TabularData', 'A source that can become a worksheet or a complete Dataset workbook. CSV, TSV and XLSX can supply table data through File.'],
             ['MetadataCollection and ColorPalette', 'Extracted file fields and calculated color samples. Dataset can expose each as a live worksheet.'],
             ['GraphData, CalendarRecords and CalendarTasks', 'A Scheme diagram, Calendar entries or tasks exposed to Checklist. Checklist also publishes completion records.'],
+            ['CalendarSchedules', 'Dated marks with local times. Connect Calendar’s Schedules to Signal Schedule and choose one mark.'],
             ['ResearchSources', 'Saved research versions and citations that Intelligent can use as reviewed context.'],
             ['ExportPath and Signal', 'A project-relative folder and a pulse that starts work. Connect both result data and Signal to automate a dependent operation.'],
           ] },
@@ -234,7 +265,7 @@ export const guide: DocChapter[] = [
       {
         id: 'signal-chain', title: 'Build a sequential signal chain',
         summary: 'A Signal starts a task. The next task starts after a successful result has been published.',
-        keywords: 'trigger signal documentary saver compressor converter schedule workflow history tutorial',
+        keywords: 'trigger signal documentary saver compressor converter schedule workflow history tutorial editor video render nvenc',
         sections: [
           { title: 'Example · Documentary to Saver', steps: [
             'Connect a File, Directory’s Files, or Scheme’s Data to Documentary’s Assets.',
@@ -242,20 +273,32 @@ export const guide: DocChapter[] = [
             'Choose Patch if you want the individual revision files, or Archive if you want one ZIP. Connect that output to Saver’s Files input.',
             'Set Saver’s destination or wire Documentary’s Export path to Saver. Press Pulse and wait for Documentary to finish. Saver then receives the signal and saves its chosen result.',
           ] },
+          { title: 'Example · Render Editor video and save it', steps: [
+            'Connect one video File card to Editor’s Files input. Edit the clips in the workbench. The editing preview updates as you work.',
+            'Connect Signal Button → Editor → Saver with Signal wires. Connect Editor’s Files output to Saver’s Files input and choose a destination in Saver.',
+            'Press Pulse on Space or Render inside Editor. Editor passes Signal to Saver when Files is ready. You can also trigger Saver directly to request the pending render.',
+            'Open File → Logs and search Render Editor video to see the request, duration and GPU or CPU path. A copied reference finds related steps from the same run.',
+          ] },
           { title: 'Order and failure behavior', paragraphs: [
             'Each Signal input accepts one incoming connection. A new connection replaces the old one. You can fan out one Signal to multiple tasks when they can run independently.',
             'A task that fails stops its downstream Signal branch. If one task depends on another, connect the second task to the first task’s Signal output and data output, then read the first reported error before retrying.',
-            'Use Signal Schedule for a date and time, or Signal Timer for a repeating interval. The app schedules workflow work for the active project while Forge is running.',
+            'Use Signal Schedule for a date and time, or Signal Timer for a repeating interval. Enter and save the value inside the button body. The app schedules workflow work for the active project while Forge is running.',
+          ] },
+          { title: 'Run a workflow from Calendar', steps: [
+            'In Calendar, right-click a future day and choose Add schedule mark. Enter a title and local time, then save the entry.',
+            'Connect Calendar’s Schedules output to the button’s Schedule input. Choose the mark, press Save and connect the button’s Signal output to the workflow.',
+            'After a successful run the entry reads Done in Calendar. If a task fails, the mark stays pending. To schedule another attempt, fix the failing task and set a new future date or time on the mark.',
+            'In Logs, open Complete Calendar schedule mark and use its reference to find the workflow actions from the same pulse.',
           ] },
         ],
-        related: ['node-documentary', 'node-saver', 'node-signal-schedule', 'workflow-history'],
+        related: ['node-documentary', 'node-editor', 'node-saver', 'node-signal-schedule', 'workflow-history', 'diagnostic-logs'],
       },
       {
         id: 'workflow-history', title: 'Read workflow history',
         summary: 'Find one text file per supported event in the project’s .history folder. Use Logs for detailed application diagnostics.',
         sections: [
           { title: 'Which events are recorded', paragraphs: [
-            'History includes the Space operations Documentary, Converter, Compressor and Saver. Creating or restoring a full project archive and removing a project from Forge also have entries where the project folder is available.',
+            'History includes the Space operations Documentary, Converter, Compressor and Saver, along with each Indicator activation. Creating or restoring a full project archive and removing a project from Forge also have entries where the project folder is available.',
             'Each line records the event time, cause, action or node, result, run UUID and Forge version. Documentary and Saver have separate files even when the same pulse triggered both.',
           ] },
           { title: 'Identify the trigger', terms: [
@@ -273,6 +316,7 @@ export const guide: DocChapter[] = [
           { title: 'Check the inputs', terms: [
             ['No output files', 'Check the input collection and run the producer. Stateful workflow nodes publish a result after a successful run.'],
             ['Converter shows Skip or Unavailable', 'Choose a supported target for each source format you want to convert. The list is based on the connected files and available conversion routes.'],
+            ['Editor did not send Signal', 'Check that a supported video is connected and that the render finished. The editing preview can be ahead of Files while the render is pending. Inspect Render Editor video in Logs and retry from Editor.'],
             ['Saver did not run', 'Connect a successful upstream Signal and a Files output. Check that the destination is inside the project and that the folder and volume support saving.'],
             ['Stored file failed its integrity check', 'Check whether the original was moved or changed outside Forge. Restore a verified copy or import the intended version again.'],
             ['No video frame or metadata', 'Try the file viewer. Check whether the format, stream and dependencies are available. FFprobe provides stream information and ExifTool reads embedded tags.'],

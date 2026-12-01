@@ -312,6 +312,52 @@ impl Project {
         preview::render_source(self, self.viewer_selection(node, version)?)
     }
 
+    pub fn viewer_table(
+        &self,
+        node: Uuid,
+        version: Uuid,
+        sheet: usize,
+        row: usize,
+        column: usize,
+    ) -> Result<crate::dataset::TablePage> {
+        use crate::dataset::viewer;
+        let mut source = self.viewer_selection(node, version)?;
+        let format = source
+            .format()
+            .filter(|format| format.is_table())
+            .ok_or(Error::Invalid("Open a CSV, TSV or Excel workbook"))?;
+        let mut bytes = Vec::new();
+        source.verify(self, &mut bytes, viewer::MAX_FILE_BYTES, || Ok(()))?;
+        if format == AssetFormat::Xlsx {
+            return viewer::workbook(&bytes, sheet, row, column);
+        }
+        let (text, _) = details::text_data(&bytes)
+            .ok_or(Error::Invalid("Could not decode this CSV or TSV file"))?;
+        let separator = if format == AssetFormat::Tsv {
+            '\t'
+        } else {
+            details::infer_delimiter(&text)
+        };
+        viewer::delimited(&text, separator, row, column)
+    }
+
+    pub fn live_editor_excerpt(
+        &self,
+        node: Uuid,
+        version: Uuid,
+    ) -> Result<Option<MetadataPreview>> {
+        let (space, _, _) = self.read_data_head()?;
+        if crate::project::live_editor::input(&space, node)
+            .is_none_or(|(_, asset)| asset.version_id != version)
+        {
+            return Err(Error::Link("SOURCE_CHANGED", "The Editor input changed"));
+        }
+        let asset = self
+            .live_editor_asset(&space, node)
+            .ok_or(Error::AssetUnavailable)?;
+        preview::render_asset(self, asset)
+    }
+
     pub fn documentary_preview(
         &self,
         target: Uuid,
@@ -371,15 +417,7 @@ fn read_metadata(
     budget: &mut u64,
     checkpoint: &mut impl FnMut() -> Result<()>,
 ) -> Result<MetadataFile> {
-    let (path, file) = match &asset {
-        SourceFile::Managed(asset) => {
-            AssetStore::open(&project.root, &project.connection, false)?.inspection(asset)?
-        }
-        SourceFile::Directory(file) => (
-            file.relative_path.join("/"),
-            cap_std::fs::File::from_std(crate::directory::inspection_file(&project.root, file)?),
-        ),
-    };
+    let (path, file) = asset.open_for_inspection(project)?;
     let filesystem = file.metadata()?;
     #[cfg(windows)]
     let rights = windows::access(&file, filesystem.permissions().readonly());
@@ -407,7 +445,11 @@ fn read_metadata(
     }
     let format = details::detect(&prefix, asset.name());
     let mut inspection = Inspection::new(format, fingerprint);
-    details::filesystem(&mut inspection, &path, &filesystem);
+    if let Some(path) = path {
+        details::filesystem(&mut inspection, &path, &filesystem);
+    } else {
+        inspection.field("General", Origin::Derived, "Source", "Live Editor output");
+    }
     if let Some(rights) = rights {
         inspection.field(
             "General",
@@ -524,8 +566,13 @@ fn read_video_metadata(
     let keep_exif = asset.bytes() <= MAX_FILE_BYTES
         && (matches!(asset, SourceFile::Managed(_)) || asset.bytes() <= *budget);
     let input = match &mut asset {
-        SourceFile::Managed(file) => AssetStore::open(&project.root, &project.connection, false)?
-            .open_verified_blob(file, &mut *checkpoint)?,
+        SourceFile::Managed(file) => {
+            match project.open_verified_live_editor_asset(file, checkpoint)? {
+                Some(input) => input,
+                None => AssetStore::open(&project.root, &project.connection, false)?
+                    .open_verified_blob(file, &mut *checkpoint)?,
+            }
+        }
         SourceFile::Directory(file) => {
             let input = crate::directory::inspection_file(&project.root, file)?;
             if keep_exif {

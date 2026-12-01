@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState, useSyncExternalStore } from 'react';
-import { CalendarDays, Check, ChevronLeft, ChevronRight, Circle, Square, X } from 'lucide-react';
+import { CalendarClock, CalendarDays, Check, ChevronLeft, ChevronRight, Circle, Square, X } from 'lucide-react';
 import type { CalendarEntry } from './project-api';
 import { ProjectDialog } from './project-chrome';
 import { SpaceCommandMenu } from './space-navigation';
@@ -9,6 +9,14 @@ const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 function dateKey(date: Date) {
   return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((part, index) => String(part).padStart(index ? 2 : 4, '0')).join('-');
+}
+
+export function localScheduleDate(date: string, time: string) {
+  if (!/^[1-9]\d{3}-\d{2}-\d{2}$/.test(date) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) return;
+  const result = new Date(date + 'T' + time);
+  if (!Number.isFinite(result.valueOf())) return;
+  const localTime = [result.getHours(), result.getMinutes()].map(part => String(part).padStart(2, '0')).join(':');
+  if (dateKey(result) === date && localTime === time) return result;
 }
 
 const selectedMonths = new Map<string, string>();
@@ -46,7 +54,7 @@ function monthName(date: Date) {
   return date.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
 }
 
-function calendarMonth(date: Date, entries: CalendarEntry[]) {
+function calendarMonth(date: Date, entries: CalendarEntry[] = []) {
   const year = date.getFullYear();
   const month = date.getMonth();
   const first = new Date(year, month, 1);
@@ -69,13 +77,66 @@ function calendarMonth(date: Date, entries: CalendarEntry[]) {
 type CalendarViewProps = { projectId: string; nodeId: string; entries: CalendarEntry[]; done?: ReadonlySet<string> };
 
 function CalendarEntryLabel({ entry, complete }: { entry: CalendarEntry; complete: boolean }) {
-  const Icon = entry.task ? complete ? Check : Square : Circle;
-  return <><Icon size={12} aria-hidden /><span>{entry.label}</span></>;
+  const schedule = Boolean(entry.scheduleTime);
+  const Icon = schedule ? complete ? Check : CalendarClock : entry.task ? complete ? Check : Square : Circle;
+  return <><Icon size={12} aria-hidden /><span>{entry.scheduleTime ? entry.scheduleTime + ' ' : ''}{entry.label}</span>
+    {schedule && complete && <span className="calendar-entry-done">Done</span>}</>;
 }
 
 function CalendarWeekdays() {
   return <div className="calendar-weekdays">
     {weekdays.map(day => <strong key={day}>{day}</strong>)}
+  </div>;
+}
+
+export function CalendarDatePicker({ initial, onSelect, onClose }: {
+  initial: string; onSelect: (value: string) => void; onClose: () => void;
+}) {
+  const [initialDay, initialTime] = initial.split(' ');
+  const today = dateKey(new Date());
+  const [day, setDay] = useState(() => localScheduleDate(initialDay, '12:00') ? initialDay : today);
+  const [time, setTime] = useState(initialTime ?? '09:00');
+  const [date, setDate] = useState(() => localScheduleDate(day, '12:00') ?? new Date());
+  const { start, days } = calendarMonth(date);
+  const year = date.getFullYear();
+  const month = date.getMonth();
+  return <div className="signal-date-picker nodrag nopan nowheel nokey"
+    onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
+    <ProjectDialog title="Choose date and time" onClose={onClose}>
+      <form onSubmit={event => {
+        event.preventDefault();
+        if (localScheduleDate(day, time)) onSelect(day + ' ' + time);
+      }}>
+        <div className="calendar-surface calendar-picker">
+          <header>
+            <button type="button" aria-label="Previous month" onClick={() => setDate(new Date(year, month - 1, 1))}><ChevronLeft size={16} /></button>
+            <h3 aria-live="polite">{monthName(date)}</h3>
+            <button type="button" aria-label="Next month" onClick={() => setDate(new Date(year, month + 1, 1))}><ChevronRight size={16} /></button>
+            <button type="button" data-help="Select today’s date in this picker."
+              onClick={() => { setDay(today); setDate(new Date()); }}>Today</button>
+          </header>
+          <CalendarWeekdays />
+          <div className="calendar-grid">
+            {Array.from({ length: start }, (_, index) => <div key={index} aria-hidden />)}
+            {days.map(({ key, value }) => <button key={key} type="button" className="calendar-day"
+              aria-label={key} aria-current={key === today ? 'date' : undefined}
+              aria-pressed={key === day} data-active={key === day} onClick={() => setDay(key)}>
+              {value.getDate()}
+            </button>)}
+          </div>
+        </div>
+        <label className="calendar-picker-time">Time <input type="text" maxLength={5} placeholder="HH:mm"
+          data-help="Enter the local time in 24-hour format."
+          value={time} onChange={event => setTime(event.currentTarget.value)} /></label>
+        <div className="dialog-actions">
+          <button type="button" data-help="Empty the date and time field. Press Save on the Signal Schedule to remove the schedule."
+            onClick={() => onSelect('')}>Clear</button>
+          <button type="button" onClick={onClose}>Cancel</button>
+          <button className="primary" data-help="Copy this date and time into Signal Schedule. Press Save there to activate it."
+            disabled={!localScheduleDate(day, time)}>Use date</button>
+        </div>
+      </form>
+    </ProjectDialog>
   </div>;
 }
 
@@ -102,7 +163,7 @@ export function CalendarCardPreview({ projectId, nodeId, entries, done }: Calend
 function CalendarEntryButton({ entry, complete, onEdit }: {
   entry: CalendarEntry; complete: boolean; onEdit: (entry: CalendarEntry, trigger: HTMLButtonElement) => void;
 }) {
-  const type = entry.task ? complete ? 'Completed task' : 'Task' : 'Mark';
+  const type = entry.scheduleTime ? 'Schedule mark' + (complete ? ', Done' : '') : entry.task ? complete ? 'Completed task' : 'Task' : 'Mark';
   return <button type="button" className="calendar-entry" data-color={entry.color}
     aria-label={entry.label + ', ' + type} title={entry.label} onClick={event => onEdit(entry, event.currentTarget)}>
     <CalendarEntryLabel entry={entry} complete={complete} />
@@ -135,9 +196,10 @@ export function CalendarPlain({ projectId, nodeId, entries, done, busy, onSave }
     setMenu({ day, x, y });
   }
 
-  function addEntry(task: boolean) {
+  function addEntry(type: 'mark' | 'task' | 'schedule') {
     if (!menu || busy) return;
-    setDraft({ id: '', date: menu.day, label: '', task, color: task ? 'green' : 'blue' });
+    setDraft({ id: '', date: menu.day, label: '', task: type === 'task', color: type === 'task' ? 'green' : type === 'schedule' ? 'violet' : 'blue',
+      scheduleTime: type === 'schedule' ? '' : undefined });
     setMenu(undefined);
   }
 
@@ -155,6 +217,9 @@ export function CalendarPlain({ projectId, nodeId, entries, done, busy, onSave }
     return <CalendarEntryButton key={entry.id} entry={entry} complete={entry.done ?? done?.has(entry.id) ?? false} onEdit={editEntry} />;
   }
 
+  const schedule = draft?.scheduleTime !== undefined;
+  const validEntry = draft && draft.label.trim() && (!schedule || localScheduleDate(draft.date, draft.scheduleTime ?? ''));
+
   return <section className="calendar-workbench" aria-label="Calendar">
     <div className="calendar-surface">
       <header>
@@ -169,8 +234,8 @@ export function CalendarPlain({ projectId, nodeId, entries, done, busy, onSave }
       </header>
       <CalendarWeekdays />
       <div className="calendar-grid">
-        {Array.from({ length: start }, (_, index) => <div key={'empty' + index} />)}
-        {days.map(({ key, value, items }) => <div key={key} className="calendar-day" data-color={items.at(-1)?.color}
+        {days.map(({ key, value, items }, index) => <div key={key} className="calendar-day" data-color={items.at(-1)?.color}
+          style={index === 0 ? { gridColumnStart: start + 1 } : undefined}
           data-active={activeDay === key}
           onContextMenu={event => {
             event.preventDefault();
@@ -191,7 +256,7 @@ export function CalendarPlain({ projectId, nodeId, entries, done, busy, onSave }
     </div>
     <aside className="calendar-agenda" aria-label="Month agenda">
       <h3>Marks and tasks</h3>
-      {monthEntries.length === 0 && <p>No marks or tasks this month.</p>}
+      {monthEntries.length === 0 && <p>No entries this month.</p>}
       {monthEntries.map(({ key, value, items }) => <div className="calendar-agenda-day" key={key}>
         <time dateTime={key}>{value.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}</time>
         {items.map(renderEntry)}
@@ -199,28 +264,35 @@ export function CalendarPlain({ projectId, nodeId, entries, done, busy, onSave }
     </aside>
     {menu && <div className="calendar-menu-layer">
       <SpaceCommandMenu title={'Calendar ' + menu.day} screen={menu} onClose={closeMenu} commands={[
-        { label: 'Add mark', icon: <Circle size={14} />, disabled: busy, run: () => addEntry(false) },
-        { label: 'Add task', icon: <Square size={14} />, disabled: busy, run: () => addEntry(true) },
+        { label: 'Add mark', icon: <Circle size={14} />, disabled: busy, run: () => addEntry('mark') },
+        { label: 'Add task', icon: <Square size={14} />, disabled: busy, run: () => addEntry('task') },
+        { label: 'Add schedule mark', icon: <CalendarClock size={14} />, disabled: busy, run: () => addEntry('schedule') },
       ]} onSelect={command => command.run?.()} />
     </div>}
-    {draft && <ProjectDialog title={draft.id ? 'Edit entry' : draft.task ? 'Add task' : 'Add mark'}
+    {draft && <ProjectDialog title={draft.id ? 'Edit entry' : schedule ? 'Add schedule mark' : draft.task ? 'Add task' : 'Add mark'}
       description={draft.id ? undefined : draft.date} onClose={closeEditor}>
       <form className="calendar-form" onSubmit={event => {
         event.preventDefault();
-        if (busy || !draft.label.trim()) return;
+        if (busy || !validEntry) return;
         const item = { ...draft, label: draft.label.trim(), id: draft.id || crypto.randomUUID() };
         onSave(draft.id ? entries.map(entry => entry.id === item.id ? item : entry) : [...entries, item]);
         closeEditor();
       }}>
         <label>Title <input autoFocus required maxLength={240} value={draft.label}
           onChange={event => setDraft({ ...draft, label: event.currentTarget.value })} /></label>
-        {draft.id && <>
-          <label>Date <input type="date" required value={draft.date}
-            onChange={event => setDraft({ ...draft, date: event.currentTarget.value })} /></label>
-          <label>Type <select value={draft.task ? 'task' : 'mark'} onChange={event => setDraft({ ...draft, task: event.currentTarget.value === 'task' })}>
-            <option value="mark">Mark</option><option value="task">Task</option>
-          </select></label>
-        </>}
+        {(draft.id || schedule) && <label>Date {schedule
+          ? <input type="text" aria-label="Date" required maxLength={10} placeholder="YYYY-MM-DD" value={draft.date}
+            onChange={event => setDraft({ ...draft, date: event.currentTarget.value })} />
+          : <input type="date" required value={draft.date} onChange={event => setDraft({ ...draft, date: event.currentTarget.value })} />}
+        </label>}
+        {schedule && <label>Time <input type="text" required maxLength={5} placeholder="HH:mm" value={draft.scheduleTime}
+          onChange={event => setDraft({ ...draft, scheduleTime: event.currentTarget.value })} /></label>}
+        {draft.id && <label>Type <select value={schedule ? 'schedule' : draft.task ? 'task' : 'mark'} onChange={event => {
+          const kind = event.currentTarget.value;
+          setDraft({ ...draft, task: kind === 'task', scheduleTime: kind === 'schedule' ? '' : undefined });
+        }}>
+          <option value="mark">Mark</option><option value="task">Task</option><option value="schedule">Schedule mark</option>
+        </select></label>}
         <label>Color <select value={draft.color} onChange={event => setDraft({ ...draft, color: event.currentTarget.value as CalendarEntry['color'] })}>
           {colors.map(color => <option key={color}>{color}</option>)}
         </select></label>
@@ -230,7 +302,7 @@ export function CalendarPlain({ projectId, nodeId, entries, done, busy, onSave }
             closeEditor();
           }}><X size={14} /> Delete</button>}
           <button type="button" onClick={closeEditor}>Cancel</button>
-          <button className="primary" disabled={busy || !draft.label.trim()}>{draft.id ? 'Save changes' : 'Add entry'}</button>
+          <button className="primary" disabled={busy || !validEntry}>{draft.id ? 'Save changes' : 'Add entry'}</button>
         </div>
       </form>
     </ProjectDialog>}

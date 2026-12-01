@@ -79,6 +79,7 @@ impl Workbook {
 
     pub(crate) fn append_calendar(&mut self, name: &str, mut entries: Vec<crate::calendar::Entry>) {
         entries.sort_by(|a, b| (&a.date, &a.label, a.id).cmp(&(&b.date, &b.label, b.id)));
+        let has_schedule = entries.iter().any(|entry| entry.schedule_time.is_some());
         let rows = entries
             .into_iter()
             .map(|entry| Row {
@@ -86,9 +87,16 @@ impl Workbook {
                 cells: vec![
                     entry.date,
                     entry.label,
-                    if entry.task { "Task" } else { "Mark" }.into(),
+                    if entry.task {
+                        "Task"
+                    } else if entry.schedule_time.is_some() {
+                        "Schedule mark"
+                    } else {
+                        "Mark"
+                    }
+                    .into(),
                     entry.color,
-                    match (entry.task, entry.done) {
+                    match (entry.task || entry.schedule_time.is_some(), entry.done) {
                         (true, Some(true)) => "Done",
                         (true, _) => "Not done",
                         (false, _) => "",
@@ -97,7 +105,10 @@ impl Workbook {
                     entry
                         .completion
                         .map_or_else(String::new, |stamp| stamp.occurred_at),
-                ],
+                ]
+                .into_iter()
+                .chain(has_schedule.then(|| entry.schedule_time.unwrap_or_default()))
+                .collect(),
             })
             .collect();
         self.append_rows(
@@ -109,7 +120,9 @@ impl Workbook {
                 ("Color", ColumnKind::String),
                 ("Status", ColumnKind::String),
                 ("Completed at (UTC)", ColumnKind::String),
-            ],
+            ]
+            .into_iter()
+            .chain(has_schedule.then_some(("Local time", ColumnKind::String))),
             rows,
         );
     }

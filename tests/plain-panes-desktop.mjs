@@ -47,6 +47,12 @@ try {
   const canvas = page.getByLabel('Space canvas', { exact: true });
   const camera = () => canvas.locator('.react-flow__viewport').evaluate(element => element.style.transform);
   const nextPaint = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const fillsContent = locator => locator.evaluate(element => {
+    const bounds = element.getBoundingClientRect();
+    const content = element.closest('.plain-content');
+    return bounds.height > 0 &&
+      Math.abs(bounds.bottom - content.getBoundingClientRect().bottom + parseFloat(getComputedStyle(content).paddingBottom)) <= 1;
+  });
   const wheelOver = async (target, distance, modifier) => {
     const position = await target.boundingBox();
     assert.ok(position);
@@ -76,12 +82,14 @@ try {
     await expect(page.getByLabel('Open beside', { exact: true })).toHaveCount(0);
     await expect(page.getByRole('group', { name: 'Shown panel', exact: true })).toHaveCount(0);
     await expect(page.locator('.plain-workbench')).toHaveCount(1);
+    await expect(page.locator('.statusbar')).toHaveCount(0);
     const [buttonBounds, headingBounds, contentBounds] = await Promise.all([
       back().boundingBox(), header.getByRole('heading').boundingBox(), pane.locator('.plain-content').boundingBox(),
     ]);
     assert.ok(buttonBounds && headingBounds && contentBounds);
     assert.ok(buttonBounds.x < headingBounds.x && buttonBounds.y + buttonBounds.height <= contentBounds.y);
     assert.ok(Math.abs(buttonBounds.y + buttonBounds.height / 2 - headingBounds.y - headingBounds.height / 2) <= 1);
+    assert.ok(Math.abs(contentBounds.y + contentBounds.height - await page.evaluate(() => window.innerHeight)) <= 1);
     return pane;
   };
 
@@ -169,6 +177,7 @@ try {
   const siteHeader = await sitePanel.locator('.plain-header').boundingBox();
   assert.ok(siteHeader && siteBounds.y >= siteHeader.y + siteHeader.height);
   assert.ok(siteBounds.x >= 0 && siteBounds.width > 1200 && siteBounds.x + siteBounds.width <= 1440);
+  assert.ok(Math.abs(siteBounds.y + siteBounds.height - await page.evaluate(() => window.innerHeight)) <= 1);
   await resize(760, 700);
   await expect.poll(async () => {
     const view = await native();
@@ -257,6 +266,27 @@ try {
   await page.evaluate(() => document.activeElement.blur());
   assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
   await leaveAndCheckView(() => page.keyboard.press('Escape'));
+  await expect(page.getByLabel('Space status', { exact: true })).toBeVisible();
+
+  await chromeCommand(page, 'Add object', 'Add Layout');
+  const layout = (await view()).space.nodes.find(node => node.content.typeId === 'forge.layout');
+  assert.ok(layout);
+  const layoutPane = await open(layout.id, 'Layout');
+  await expect.poll(() => fillsContent(layoutPane.locator('.layout-frame-view'))).toBe(true);
+  await back().click();
+  await chromeCommand(page, 'Add object', 'Add Calendar');
+  const calendar = (await view()).space.nodes.find(node => node.content.typeId === 'forge.calendar');
+  assert.ok(calendar);
+  const calendarPane = await open(calendar.id, 'Calendar');
+  const monthGrid = calendarPane.locator('.calendar-grid');
+  await expect.poll(() => fillsContent(monthGrid)).toBe(true);
+  await page.clock.setFixedTime(new Date(2026, 10, 10, 12));
+  await button(calendarPane, 'Today').click();
+  await expect(monthGrid.locator(':scope > *')).toHaveCount(30);
+  await expect(monthGrid.locator('.calendar-day').first()).toHaveCSS('grid-column-start', '7');
+  await button(calendarPane, 'Next month').click();
+  await expect(monthGrid.locator(':scope > *')).toHaveCount(31);
+  await expect(monthGrid.locator('.calendar-day').first()).toHaveCSS('grid-column-start', '2');
 
   await writeFile(path.join(run, 'observations.json'), JSON.stringify({ outcome: 'PASS', wide, narrow,
     commonHeader: true, fixedBack: true, onePane: true, draftSurvivedResize: true, protectedClosingDirtyPanel: true,

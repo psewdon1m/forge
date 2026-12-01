@@ -1,0 +1,952 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import electron from 'electron';
+import { _electron, expect } from '@playwright/test';
+import { PDFDocument, PDFName } from 'pdf-lib';
+import { chromeCommand, expectNoticeDetail, openSpaceNode, zoomDocument } from './chrome-command.mjs';
+import { onePagePdf, oneParagraphDocx, oneWorksheetXlsx } from './document-fixtures.mjs';
+
+const workspace = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const qualification = path.join(workspace, '.local', 'qualification');
+await mkdir(qualification, { recursive: true });
+const run = await mkdtemp(path.join(qualification, 'live-editor-'));
+const title = 'Live Editor';
+const folder = path.join(run, title);
+const outside = path.join(run, 'External.md');
+const app = await _electron.launch({ executablePath: electron, args: [workspace], env: {
+  ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile'),
+} });
+try {
+  const page = await app.firstWindow();
+  const window = await app.browserWindow(page);
+  await window.evaluate(window => { window.showInactive(); window.webContents.setBackgroundThrottling(false); });
+  await window.dispose();
+  page.setDefaultTimeout(18_000);
+  const button = (owner, name) => owner.getByRole('button', { name, exact: true });
+  const card = id => page.locator('.react-flow__node[data-id="' + id + '"]');
+  const editor = page.getByRole('region', { name: 'Editor workbench' });
+  const call = (method, args) => page.evaluate(([method, args]) => window.forge.project[method](args), [method, args]);
+  async function value(method, args) {
+    const reply = await call(method, args);
+    assert.equal(reply.ok, true, JSON.stringify(reply.error));
+    return reply.value;
+  }
+  const coreView = () => value('view');
+  async function apply(change) {
+    const view = await coreView();
+    return call('apply', { projectId: view.space.projectId, baseRevision: view.revision, operationId: randomUUID(), change });
+  }
+  const connect = (source, portId, target, targetPort) => apply({ kind: 'connect', id: randomUUID(),
+    source: { nodeId: source, portId }, target: { nodeId: target, portId: targetPort } });
+  const mustConnect = async (...args) => {
+    let reply = await connect(...args);
+    for (let attempt = 0; attempt < 3 && reply.error?.code === 'REVISION_CONFLICT'; attempt++) {
+      reply = await connect(...args);
+    }
+    assert.equal(reply.ok, true, JSON.stringify(reply.error));
+  };
+  function file(name) { return path.join(folder, name); }
+  const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+  const refresh = async () => {
+    await chromeCommand(page, 'File', 'Revert to Saved Project…');
+    await button(page, 'Fit all').click();
+  };
+  await app.evaluate(({ dialog }, folder) => {
+    dialog.showOpenDialog = async (_owner, options) => ({
+      canceled: false, filePaths: options.title === 'Choose where to create the project folder' ? [folder] : globalThis.editorFiles,
+    });
+  }, run);
+  await chromeCommand(page, 'File', 'Projects');
+  await page.getByLabel('Project name').fill(title);
+  await button(page, 'Create project').click();
+  await expect(button(page, 'Import files')).toBeEnabled();
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 160;
+    canvas.height = 120;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#96a64a';
+    context.fillRect(0, 0, 160, 120);
+    return canvas.toDataURL().split(',')[1];
+  });
+  const documents = {
+    'notes.txt': 'original text\n', 'notes.md': '# Original', 'data.json': '{"status":"original"}',
+    'grid.csv': 'name,count\nFirst,3\n',
+    'book.xlsx': oneWorksheetXlsx('First entry'),
+    'sample.png': Buffer.from(png, 'base64'), 'hidden.pdf': onePagePdf('PRIVATE CONTENT'),
+    'letter.docx': oneParagraphDocx('Original letter'),
+    'no.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20"/></svg>',
+  };
+  await Promise.all(Object.entries(documents).map(([name, data]) => writeFile(file(name), data)));
+  await writeFile(outside, '# External\n' + '0123456789\n'.repeat(27_000));
+  execFileSync(process.env.FORGE_MEDIA_FFMPEG, ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=96x64:r=12:d=4',
+    '-f', 'lavfi', '-i', 'sine=frequency=500:duration=4', '-c:v', 'libx264', '-c:a', 'aac', file('clip.mp4')]);
+  execFileSync(process.env.FORGE_MEDIA_FFMPEG, ['-loglevel', 'error', '-i', file('clip.mp4'), '-map', '0:v', '-c', 'copy', file('silent.mp4')]);
+  execFileSync(process.env.FORGE_MEDIA_FFMPEG, ['-loglevel', 'error', '-i', file('clip.mp4'), '-c', 'copy', file('clip.mkv')]);
+  execFileSync(process.env.FORGE_MEDIA_FFMPEG, ['-loglevel', 'error', '-i', file('clip.mp4'), '-c', 'copy', file('clip.mov')]);
+  execFileSync(process.env.FORGE_MEDIA_FFMPEG, ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=0x505050:s=96x64:r=12:d=4',
+    '-f', 'lavfi', '-i', 'sine=frequency=500:duration=4', '-c:v', 'libx264', '-c:a', 'aac', file('independent.mp4')]);
+  execFileSync(process.env.FORGE_MEDIA_FFMPEG, ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=24:d=12',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '29', file('render-signal.mp4')]);
+  const imported = [...Object.keys(documents), 'clip.mp4', 'silent.mp4', 'clip.mkv', 'clip.mov', 'independent.mp4', 'render-signal.mp4'];
+  await app.evaluate((_, files) => { globalThis.editorFiles = files; }, [...imported.map(file), outside]);
+  await button(page, 'Import files').click();
+  await expectNoticeDetail(page, 'Import', 'success', 'Imported ' + (imported.length + 1) + ' of ' + (imported.length + 1) + ' files');
+  const view = await coreView();
+  const projectId = view.space.projectId;
+  const assets = new Map(view.space.nodes.filter(node => node.content.asset).map(node => [node.content.asset.name, node.id]));
+  const currentAsset = async name => (await coreView()).space.nodes.find(node => node.id === assets.get(name)).content.asset;
+  const add = async (type, label, x) => {
+    const id = randomUUID();
+    const reply = await apply({ kind: 'add', node: { id, label, position: { x, y: -220 }, content: {
+      kind: 'portal', typeId: type, plainId: randomUUID(), schemaVersion: 1, payload: '{}',
+    } } });
+    assert.equal(reply.ok, true, JSON.stringify(reply.error));
+    return id;
+  };
+  const editorId = await add('forge.simple-editor', 'Editor', 20);
+  const saverId = await add('forge.saver', 'Saver', 320);
+  const pulse = await add('forge.signal-button', 'Signal Button', 620);
+  assert.equal((await connect(assets.get('no.svg'), 'file', editorId, 'files')).error.code, 'LINK_INCOMPATIBLE');
+  assert.equal((await connect(pulse, 'signal', editorId, 'trigger')).ok, false);
+  await mustConnect(editorId, 'files', saverId, 'files');
+  await mustConnect(pulse, 'signal', saverId, 'trigger');
+  assert.equal((await apply({ kind: 'editWorkflow', id: saverId, config: { folder: 'root' } })).ok, true);
+
+  const cardPreview = card(editorId).getByRole('group', { name: 'Editor file preview' });
+  const cardVideo = cardPreview.locator('video');
+  async function open(name, beforeOpen) {
+    const sourceId = assets.get(name);
+    if (!(await coreView()).space.links.some(link => link.source.nodeId === sourceId &&
+        link.target.nodeId === editorId && link.target.portId === 'files')) {
+      await mustConnect(sourceId, 'file', editorId, 'files');
+    }
+    await refresh();
+    await beforeOpen?.();
+    await openSpaceNode(page, card(editorId));
+    await expect(editor).toBeVisible();
+  }
+  const leave = () => button(page, 'Back').click();
+  async function save() {
+    const result = await value('runWorkflow', { projectId, nodeId: pulse });
+    assert.equal(result.failed, 0);
+    assert.equal(result.success, 1);
+  }
+  const ready = () => expect(editor.getByText('Files ready')).toBeVisible({ timeout: 40_000 });
+  async function previewPixel(locator, position = .5) {
+    const box = await locator.boundingBox();
+    const area = { x: Math.floor(box.x + box.width * position), y: Math.floor(box.y + box.height * position), width: 1, height: 1 };
+    return app.evaluate(async ({ BrowserWindow }, rect) => {
+      const image = await BrowserWindow.getAllWindows()[0].webContents.capturePage(rect, { stayHidden: true, stayAwake: true });
+      const [blue, green, red, alpha] = image.toBitmap();
+      return [red, green, blue, alpha];
+    }, area);
+  }
+
+  async function verifyEditingTools() {
+    await open('notes.txt');
+    assert.equal(await editor.getByRole('button', { name: 'Render output' }).count(), 0);
+    const text = editor.getByRole('textbox', { name: 'File text' });
+    await expect(text).toHaveValue(documents['notes.txt']);
+    await text.click();
+    await expect(text).toBeFocused();
+    await expect(text).toHaveCSS('outline-style', 'none');
+    await text.fill('Changed without a render button\n');
+    await ready();
+    assert.equal(await readFile(file('notes.txt'), 'utf8'), documents['notes.txt']);
+    const oldText = await currentAsset('notes.txt');
+    await leave();
+    await expect(cardPreview).toContainText('Changed without a render button');
+    await expect(cardPreview).toHaveCSS('pointer-events', 'none');
+    await save();
+    assert.equal(await readFile(file('notes.txt'), 'utf8'), 'Changed without a render button\n');
+    await expect.poll(async () => (await currentAsset('notes.txt')).versionId, { timeout: 18_000 }).not.toBe(oldText.versionId);
+    await openSpaceNode(page, card(editorId));
+    await expect(text).toHaveValue('Changed without a render button\n');
+    await leave();
+    assert.equal((await apply({ kind: 'editWorkflow', id: saverId, config: { replace: 2 } })).ok, true);
+    await open('External.md');
+    await expect.poll(async () => (await text.inputValue()).length).toBeGreaterThan(256 * 1024);
+    const originalExternal = await readFile(outside);
+    await text.fill('# Updated external source');
+    await leave();
+    await writeFile(file('External.md'), '# Old exported copy');
+    await save();
+    assert.equal(await readFile(file('External.md'), 'utf8'), '# Updated external source');
+    assert.deepEqual(await readFile(outside), originalExternal);
+
+    await open('data.json');
+    await text.fill('{"status":');
+    await expect(editor.getByRole('alert')).toContainText('JSON syntax');
+    await text.fill('{"status":"changed"}');
+    await ready();
+    await leave();
+    await expect(cardPreview).toContainText('{"status":"changed"}');
+    await save();
+    assert.equal(JSON.parse(await readFile(file('data.json'), 'utf8')).status, 'changed');
+
+    await open('sample.png');
+    await expect(editor.locator('.live-editor-header')).toHaveCount(0);
+    const picture = editor.getByRole('img', { name: 'sample.png' });
+    const source = await picture.getAttribute('src');
+    const framing = button(editor, 'Crop & rotate');
+    const frame = editor.locator('.live-media-frame');
+    const cropFrame = editor.getByLabel('Crop frame', { exact: true });
+    const resetEdits = button(editor, 'Reset edits');
+    async function dragCropFrom(target, dx, dy, keys = [], pressAfterMove = false) {
+      const bounds = await frame.boundingBox();
+      const handle = await target.boundingBox();
+      const x = handle.x + handle.width / 2;
+      const y = handle.y + handle.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      if (!pressAfterMove) for (const key of keys) await page.keyboard.down(key);
+      try {
+        await page.mouse.move(x + bounds.width * dx, y + bounds.height * dy, { steps: 4 });
+        if (pressAfterMove) for (const key of keys) await page.keyboard.down(key);
+        const result = await cropFrame.boundingBox();
+        return {
+          x: (result.x - bounds.x) / bounds.width, y: (result.y - bounds.y) / bounds.height,
+          width: result.width / bounds.width, height: result.height / bounds.height,
+        };
+      } finally {
+        await page.mouse.up();
+        for (const key of keys) await page.keyboard.up(key);
+      }
+    }
+    const dragCrop = (name, dx, dy, keys, pressAfterMove) =>
+      dragCropFrom(button(editor, 'Crop ' + name), dx, dy, keys, pressAfterMove);
+    const checkCrop = (actual, expected) => {
+      for (const [dimension, value] of Object.entries(expected)) expect(actual[dimension]).toBeCloseTo(value, 2);
+    };
+    await framing.click();
+    const crop = editor.getByRole('button', { name: 'Crop left', exact: true });
+    const box = await frame.boundingBox();
+    const grip = await crop.boundingBox();
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(grip.x + grip.width / 2 + box.width * .15, grip.y + grip.height / 2, { steps: 5 });
+    await expect(editor.getByText('136 px', { exact: true })).toBeVisible();
+    await expect(editor.locator('.live-editor-status')).toHaveCount(0);
+    await page.keyboard.press('Enter');
+    await expect(cropFrame).toHaveCount(0);
+    await expect(framing).toHaveAttribute('aria-pressed', 'false');
+    await ready();
+    await page.mouse.up();
+    await framing.click();
+    await resetEdits.click();
+    await button(editor, 'Crop top').press('Tab');
+    const corner = button(editor, 'Crop top right');
+    await expect(corner).toBeFocused();
+    assert(await corner.evaluate(element => element.matches(':focus-visible')));
+    await expect(corner).toHaveCSS('outline-style', 'none');
+    checkCrop(await dragCrop('right', -.2, 0, ['Shift'], true), { x: 0, y: .1, width: .8, height: .8 });
+    checkCrop(await dragCropFrom(cropFrame, .1, .05), { x: .1, y: .15, width: .8, height: .8 });
+    checkCrop(await dragCropFrom(cropFrame, .3, .25), { x: .2, y: .2, width: .8, height: .8 });
+    checkCrop(await dragCropFrom(cropFrame, -.5, -.5), { x: 0, y: 0, width: .8, height: .8 });
+    await resetEdits.click();
+    checkCrop(await dragCrop('left', .15, 0, ['Alt']), { x: .15, y: 0, width: .7, height: 1 });
+    await resetEdits.click();
+    checkCrop(await dragCrop('left', .15, 0, []), { x: .15, y: 0, width: .85, height: 1 });
+    assert(await button(editor, 'Crop bottom right').evaluate(handle => {
+      const box = handle.getBoundingClientRect();
+      const crop = handle.parentElement.getBoundingClientRect();
+      const line = getComputedStyle(handle, '::after');
+      const { e, f } = new DOMMatrix(line.transform);
+      const scale = box.width / handle.offsetWidth;
+      const right = (box.x + box.width / 2) + (e + parseFloat(line.width)) * scale;
+      const bottom = (box.y + box.height / 2) + (f + parseFloat(line.height)) * scale;
+      return Math.abs(right - crop.right) < .5 && Math.abs(bottom - crop.bottom) < .5;
+    }));
+    const rotate = editor.getByRole('button', { name: 'Rotate image', exact: true });
+    const rotationAngle = editor.getByRole('textbox', { name: 'Rotation angle', exact: true });
+    const handle = await rotate.boundingBox();
+    const center = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const start = { x: handle.x + handle.width / 2, y: handle.y + handle.height / 2 };
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.keyboard.down('Shift');
+    const sweep = Math.atan2(start.y - center.y, start.x - center.x);
+    const radius = Math.hypot(start.y - center.y, start.x - center.x) * .7;
+    await page.mouse.move(center.x + radius * Math.cos(sweep + Math.PI / 2),
+      center.y + radius * Math.sin(sweep + Math.PI / 2), { steps: 6 });
+    await expect(rotationAngle).toHaveValue('90.0');
+    await page.keyboard.up('Shift');
+    await page.mouse.up();
+    await rotationAngle.click();
+    await page.keyboard.type('-12,5');
+    await rotationAngle.press('Enter');
+    await expect(rotationAngle).toHaveValue('-12.5');
+    await expect(cropFrame).toBeVisible();
+    await expect(editor.locator('.live-media-plane')).toHaveAttribute('style', /rotate\(-12\.5deg\)/);
+    await rotationAngle.fill('28.4');
+    await rotationAngle.press('Escape');
+    await expect(rotationAngle).toHaveValue('-12.5');
+    await rotationAngle.fill('90');
+    await rotationAngle.press('Tab');
+    await expect(rotationAngle).toHaveValue('90.0');
+    await framing.click();
+    const viewport = editor.locator('.live-media-view');
+    await viewport.hover();
+    await page.mouse.wheel(0, -180);
+    await expect(viewport).toHaveAttribute('data-zoomed', 'true');
+    await page.keyboard.press('Space');
+    await page.keyboard.press('Space');
+    await expect(viewport).toHaveAttribute('data-zoomed', 'false');
+    const exposure = editor.getByRole('slider', { name: 'Exposure', exact: true });
+    const beforeExposure = await previewPixel(frame);
+    const slider = await exposure.boundingBox();
+    await page.mouse.move(slider.x + slider.width * .65, slider.y + slider.height / 2);
+    await page.mouse.down();
+    await expect.poll(async () => (await previewPixel(frame))[0]).toBeGreaterThan(beforeExposure[0] + 20);
+    await expect(picture).toHaveAttribute('src', source);
+    await expect(picture).toHaveCSS('filter', /^url/);
+    await page.mouse.up();
+    await exposure.click({ modifiers: ['Control'] });
+    await expect(exposure).toHaveValue('0');
+    const vignette = editor.getByRole('slider', { name: 'Vignette', exact: true });
+    const beforeVignette = await previewPixel(frame, .15);
+    await vignette.fill('1');
+    await expect.poll(async () => (await previewPixel(frame, .15))[0]).toBeLessThan(beforeVignette[0] - 12);
+    await vignette.click({ modifiers: ['Control'] });
+    await exposure.fill('.50');
+    await editor.getByLabel('Shadows color').fill('#5678aa');
+    await ready();
+    assert.equal(sha(await readFile(file('sample.png'))), sha(documents['sample.png']));
+    await leave();
+    const cardPhoto = cardPreview.locator('img');
+    await expect(cardPhoto).toBeVisible();
+    await expect.poll(() => cardPhoto.evaluate(image => image.naturalWidth / image.naturalHeight)).toBeCloseTo(102 / 160, 2);
+    await save();
+    assert.notEqual(sha(await readFile(file('sample.png'))), sha(documents['sample.png']));
+    const editedPng = await readFile(file('sample.png'));
+    assert.equal(editedPng.readUInt32BE(16), 102);
+    assert.equal(editedPng.readUInt32BE(20), 160);
+
+    let originalVideo;
+    await open('clip.mp4', async () => {
+      await expect(cardVideo).toBeVisible();
+      await expect.poll(() => cardVideo.evaluate(element => element.duration)).toBeCloseTo(4, 1);
+      originalVideo = await cardVideo.getAttribute('src');
+    });
+    const timeline = editor.getByRole('region', { name: 'Video timeline' });
+    const ruler = timeline.getByLabel('Timeline ruler', { exact: true });
+    const tracks = timeline.getByLabel('Timeline ruler and tracks');
+    const videoClips = timeline.locator('.editor-timeline-clip[data-lane="video"]');
+    const audioClips = timeline.locator('.editor-timeline-clip[data-lane="audio"]');
+    const v1 = timeline.getByRole('group', { name: 'Video track 1', exact: true });
+    const v2 = timeline.getByRole('group', { name: 'Video track 2', exact: true });
+    const v3 = timeline.getByRole('group', { name: 'Video track 3', exact: true });
+    const a2 = timeline.getByRole('group', { name: 'Audio track 2', exact: true });
+    const timecode = timeline.getByLabel('Timeline timecode');
+    const frames = timeline.getByLabel('Timeline frame counter');
+    async function renderVideo(show = false) {
+      await button(editor, 'Render').click();
+      await ready();
+      await expect(button(editor, 'Edit clips')).toBeVisible();
+      if (!show) await button(editor, 'Edit clips').click();
+    }
+    await expect(v1).toBeVisible();
+    await expect(v2).toBeVisible();
+    await expect(v3).toBeVisible();
+    await expect(a2).toBeVisible();
+    const timelineBounds = await timeline.boundingBox();
+    assert(Math.abs(timelineBounds.x) < 2, 'Timeline should extend to the left edge');
+    assert(Math.abs(timelineBounds.x + timelineBounds.width - await page.evaluate(() => innerWidth)) < 2,
+      'Timeline should extend to the right edge');
+    await expect(v2.locator('[data-clip]')).toHaveCount(0);
+    await expect(videoClips).toHaveCount(1);
+    await expect(timecode).toContainText('00:00:04:00');
+    await expect(videoClips.first().locator('img').first()).toBeVisible({ timeout: 18_000 });
+    await expect(audioClips.first().locator('svg use')).toHaveCount(1);
+    await framing.click();
+    checkCrop(await dragCrop('bottom right', -.125, -.125, ['Shift', 'Alt'], true),
+      { x: .125, y: .125, width: .75, height: .75 });
+    checkCrop(await dragCropFrom(cropFrame, .33, -.33), { x: .25, y: 0, width: .75, height: .75 });
+    await resetEdits.click();
+    await rotate.press('Shift+ArrowRight');
+    await expect(rotationAngle).toHaveValue('15.0');
+    await rotate.press('Enter');
+    await expect(cropFrame).toHaveCount(0);
+    const video = editor.locator('video');
+    const clipSource = await video.getAttribute('src');
+    await editor.getByRole('slider', { name: 'Temperature', exact: true }).fill('.50');
+    await expect(video).toHaveCSS('filter', /^url/);
+    await expect(video).toHaveAttribute('src', clipSource);
+    const viewportSize = await tracks.evaluate(element => element.clientWidth);
+    const tracksBox = await tracks.boundingBox();
+    const beforeWheel = [await timecode.textContent(), await frames.textContent(), await video.evaluate(element => element.currentTime)];
+    async function wheelTimeline(key, delta) {
+      await page.keyboard.down(key);
+      try { await page.mouse.wheel(0, delta); }
+      finally { await page.keyboard.up(key); }
+    }
+    await page.mouse.move(tracksBox.x + viewportSize * .7, tracksBox.y + 12);
+    await wheelTimeline('Control', -320);
+    await expect.poll(() => tracks.evaluate(element => element.scrollWidth)).toBeGreaterThan(viewportSize);
+    await expect.poll(() => tracks.evaluate(element => element.scrollLeft)).toBeGreaterThan(20);
+    const scrolled = await tracks.evaluate(element => element.scrollLeft);
+    await wheelTimeline('Shift', -120);
+    await expect.poll(() => tracks.evaluate(element => element.scrollLeft)).toBeLessThan(scrolled - 50);
+    const audioLane = timeline.getByRole('group', { name: 'Audio track 1', exact: true });
+    const audioLaneBox = await audioLane.boundingBox();
+    await page.mouse.move(tracksBox.x + viewportSize * .5, audioLaneBox.y + audioLaneBox.height / 2);
+    const beforeAudioScroll = await tracks.evaluate(element => element.scrollLeft);
+    await wheelTimeline('Shift', 120);
+    await expect.poll(() => tracks.evaluate(element => element.scrollLeft)).toBeGreaterThan(beforeAudioScroll + 50);
+    const zoomedWidth = await tracks.evaluate(element => element.scrollWidth);
+    await wheelTimeline('Control', 130);
+    await expect.poll(() => tracks.evaluate(element => element.scrollWidth)).toBeLessThan(zoomedWidth);
+    await tracks.press('Shift+Z');
+    await expect.poll(() => tracks.evaluate(element => element.scrollLeft)).toBe(0);
+    await page.mouse.move(tracksBox.x + viewportSize * .5, tracksBox.y + 12);
+    await wheelTimeline('Control', 250);
+    await expect.poll(async () => (await videoClips.first().boundingBox()).width).toBeLessThan(viewportSize * .75);
+    await expect(timecode).toContainText('/ 00:00:04:00');
+    await tracks.press('Shift+Z');
+    assert.deepEqual([await timecode.textContent(), await frames.textContent(), await video.evaluate(element => element.currentTime)], beforeWheel);
+
+    const rulerBox = await ruler.boundingBox();
+    await ruler.click({ position: { x: rulerBox.width * .25, y: 12 } });
+    await tracks.press('ArrowRight');
+    await expect(timecode).toContainText('00:00:01:01');
+    await expect(frames).toHaveText('Frame 14 / 48');
+    await tracks.press('ArrowLeft');
+    await expect(timecode).toContainText('00:00:01:00');
+    const uncut = await v1.locator('[data-clip="0"]').boundingBox();
+    await page.mouse.move(uncut.x + uncut.width * .25, uncut.y + uncut.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(uncut.x + uncut.width * .5, uncut.y + uncut.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await expect(timecode).toContainText('00:00:01:00 / 00:00:05:00');
+    assert.equal(await v1.locator('[data-clip="0"]').evaluate(clip => clip.style.left), '20%');
+    assert.equal(await audioClips.first().evaluate(clip => clip.style.left), '20%');
+    const movedRuler = await ruler.boundingBox();
+    await ruler.click({ position: { x: movedRuler.width / 10, y: 12 } });
+    await expect(editor.locator('.live-media-gap')).toBeVisible();
+    await button(timeline, 'Play preview').click();
+    await expect(editor.locator('.live-media-gap')).toHaveCount(0);
+    await button(timeline, 'Pause preview').press('Space');
+    const timelinePlay = button(timeline, 'Play preview');
+    await expect(timelinePlay).toBeFocused();
+    await expect(timelinePlay).toHaveCSS('outline-style', 'none');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Shift+Tab');
+    await expect(timelinePlay).toBeFocused();
+    await expect(timelinePlay).toHaveCSS('outline-style', 'solid');
+    const movedSelection = { projectId, nodeId: editorId, versionId: (await currentAsset('clip.mp4')).versionId };
+    const stagedMove = await value('liveEditorOpen', movedSelection);
+    assert(Math.abs(stagedMove.recipe.clips[0].at - 1) < 1e-6);
+    assert.equal(stagedMove.preview, undefined, 'A timeline edit should not render the video');
+    await renderVideo(true);
+    const firstRenderedPreview = (await value('liveEditorOpen', movedSelection)).preview;
+    assert(firstRenderedPreview);
+    await expect.poll(() => video.evaluate(element => element.duration)).toBeCloseTo(5, 1);
+    await button(editor, 'Edit clips').click();
+    const shifted = await v1.locator('[data-clip="0"]').boundingBox();
+    await page.mouse.move(shifted.x + shifted.width / 2, shifted.y + shifted.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(shifted.x + shifted.width / 4, shifted.y + shifted.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await expect(timecode).toContainText('/ 00:00:04:00');
+    await expect(v1.locator('[data-clip="0"]')).toHaveCSS('left', '0px');
+    await expect(button(editor, 'Last render')).toBeEnabled();
+    assert.equal((await value('liveEditorOpen', movedSelection)).preview, firstRenderedPreview);
+    await button(timeline, 'Undo timeline edit').click();
+    await expect(timecode).toContainText('/ 00:00:05:00');
+    await button(timeline, 'Undo timeline edit').click();
+    await expect(timecode).toContainText('/ 00:00:04:00');
+    await expect(v1.locator('[data-clip="0"]')).toBeVisible();
+    await tracks.press('n');
+    await expect(button(timeline, 'Snapping (N)')).toHaveAttribute('aria-pressed', 'false');
+    await tracks.press('n');
+    await expect(button(timeline, 'Snapping (N)')).toHaveAttribute('aria-pressed', 'true');
+
+    await button(timeline, 'Blade (B)').click();
+    const lane = v1;
+    const laneBox = await lane.boundingBox();
+    for (const position of [.25, .375, .625, .75]) {
+      await lane.click({ position: { x: laneBox.width * position, y: 28 } });
+    }
+    await expect(videoClips).toHaveCount(5);
+    await expect(audioClips).toHaveCount(5);
+    await button(timeline, 'Select (A)').click();
+    const covering = await v1.locator('[data-clip="1"]').boundingBox();
+    await page.mouse.move(covering.x + covering.width / 2, covering.y + covering.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(covering.x + covering.width / 2 + laneBox.width * .375, covering.y + covering.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await expect(videoClips).toHaveCount(4);
+    await expect(timecode).toContainText('/ 00:00:04:00');
+    await button(timeline, 'Undo timeline edit').click();
+    await expect(videoClips).toHaveCount(5);
+    const originalPosition = await v1.locator('[data-clip="1"]').evaluate(element => [element.style.left, element.style.width]);
+    const moving = await v1.locator('[data-clip="1"]').boundingBox();
+    const upper = await v2.boundingBox();
+    await page.mouse.move(moving.x + moving.width / 2, moving.y + moving.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(moving.x + moving.width / 2, upper.y + upper.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await expect(v2.locator('[data-clip="1"]')).toBeVisible();
+    assert.deepEqual(await v2.locator('[data-clip="1"]').evaluate(element => [element.style.left, element.style.width]), originalPosition);
+    assert.deepEqual(await audioClips.nth(1).evaluate(element => [element.style.left, element.style.width]), originalPosition);
+    await button(timeline, 'Undo timeline edit').click();
+    await expect(v1.locator('[data-clip="1"]')).toBeVisible();
+    await button(timeline, 'Redo timeline edit').click();
+    await expect(v2.locator('[data-clip="1"]')).toBeVisible();
+    await v2.locator('[data-clip="1"]').click();
+    await button(timeline, 'Move selected clip to Video 3').click();
+    await expect(v3.locator('[data-clip="1"]')).toBeVisible();
+    await button(timeline, 'Move selected clip to Video 1').click();
+    await expect(v1.locator('[data-clip="1"]')).toBeVisible();
+    await videoClips.nth(1).click();
+    await expect(audioClips.nth(1)).toHaveAttribute('data-selected', 'true');
+    await tracks.press('Delete');
+    await expect(videoClips).toHaveCount(4);
+    await videoClips.nth(2).click();
+    await button(timeline, 'Remove selection (Delete)').click();
+    await expect(videoClips).toHaveCount(3);
+    await expect(timecode).toContainText('/ 00:00:03:00');
+
+    await button(timeline, 'Linked selection').click();
+    await audioClips.nth(1).click();
+    await expect(audioClips.nth(1)).toHaveAttribute('data-selected', 'true');
+    await expect(videoClips.nth(1)).toHaveAttribute('data-selected', 'false');
+    const fixedVideo = await videoClips.nth(1).evaluate(clip => clip.style.left);
+    const movingAudio = await audioClips.nth(1).boundingBox();
+    const secondAudioLane = await a2.boundingBox();
+    await page.mouse.move(movingAudio.x + movingAudio.width / 2, movingAudio.y + movingAudio.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(movingAudio.x + movingAudio.width / 2 + laneBox.width / 12,
+      secondAudioLane.y + secondAudioLane.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await expect(a2.locator('.editor-timeline-clip')).toHaveCount(1);
+    assert.equal(await videoClips.nth(1).evaluate(clip => clip.style.left), fixedVideo);
+    assert.notEqual(await a2.locator('.editor-timeline-clip').evaluate(clip => clip.style.left), fixedVideo);
+    await button(timeline, 'Undo timeline edit').click();
+    await expect(a2.locator('.editor-timeline-clip')).toHaveCount(0);
+    await audioClips.nth(1).click();
+    await tracks.press('Delete');
+    await expect(audioClips).toHaveCount(2);
+    await expect(videoClips).toHaveCount(3);
+    await button(timeline, 'Undo timeline edit').click();
+    await expect(audioClips).toHaveCount(3);
+    await button(timeline, 'Redo timeline edit').click();
+    await expect(audioClips).toHaveCount(2);
+    await button(timeline, 'Linked selection').click();
+
+    await button(timeline, 'Trim (T)').click();
+    const tail = await videoClips.last().locator('[data-edge="end"]').boundingBox();
+    await page.mouse.move(tail.x + tail.width / 2, tail.y + tail.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(tail.x + tail.width / 2 - laneBox.width / 12, tail.y + tail.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await expect(timecode).toContainText('/ 00:00:02:09');
+    await ruler.click({ position: { x: rulerBox.width / 2.75, y: 10 } });
+    await expect.poll(() => video.evaluate(element => element.currentTime)).toBeCloseTo(1.5, 2);
+    if (process.env.FORGE_EDITOR_CAPTURE === '1') {
+      const png = await app.evaluate(async ({ BrowserWindow }) => {
+        const image = await BrowserWindow.getAllWindows()[0].webContents.capturePage(undefined, { stayHidden: true, stayAwake: true });
+        return image.toPNG().toString('base64');
+      });
+      await writeFile(path.join(run, 'video-timeline.png'), Buffer.from(png, 'base64'));
+    }
+    await videoClips.first().click();
+    await editor.getByRole('slider', { name: 'Volume' }).fill('.50');
+    await renderVideo();
+    const editSelection = { projectId, nodeId: editorId, versionId: (await currentAsset('clip.mp4')).versionId };
+    const previewBeforeTrack = (await value('liveEditorOpen', editSelection)).preview;
+    await button(timeline, 'Select (A)').click();
+    await v1.locator('[data-clip="1"]').click();
+    await button(timeline, 'Move selected clip to Video 2').click();
+    await expect(v2.locator('[data-clip="1"]')).toBeVisible();
+    const tracked = await value('liveEditorOpen', editSelection);
+    assert.equal(tracked.recipe.clips[1].track, 2);
+    assert.equal(tracked.preview, previewBeforeTrack, 'A track move with identical media output should reuse the preview');
+    await leave();
+    await expect(cardVideo).not.toHaveAttribute('src', originalVideo);
+    await expect.poll(() => cardVideo.evaluate(element => element.duration)).toBeCloseTo(2.75, 1);
+    await expect.poll(() => cardVideo.evaluate(element => element.currentTime)).toBeGreaterThan(0);
+    assert.deepEqual(await cardVideo.evaluate(element => [element.controls, element.muted, element.loop, element.tabIndex]),
+      [false, true, true, -1]);
+    await expect(cardPreview.getByRole('button')).toHaveCount(0);
+    await save();
+    const duration = Number(execFileSync(process.env.FORGE_METADATA_FFPROBE,
+      ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file('clip.mp4')], { encoding: 'utf8' }).trim());
+    assert(Math.abs(duration - 2.75) < .15, 'Unexpected timeline duration: ' + duration);
+    const geometry = execFileSync(process.env.FORGE_METADATA_FFPROBE,
+      ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', file('clip.mp4')],
+      { encoding: 'utf8' }).trim();
+    assert.equal(geometry, '110,88');
+    const extract = start => execFileSync(process.env.FORGE_MEDIA_FFMPEG,
+      ['-v', 'error', '-ss', String(start), '-i', file('clip.mp4'), '-map', '0:a:0', '-t', '0.18', '-f', 's16le', '-']);
+    assert(extract(.3).some(value => value !== 0), 'Sound should survive in the first segment');
+    assert(extract(1.25).every(value => value === 0), 'Deleted audio should leave silence in the middle segment');
+    await open('clip.mp4');
+    await expect(audioClips).toHaveCount(1);
+    await button(timeline, 'Clear audio track 1').click();
+    await expect(audioClips).toHaveCount(0);
+    await expect(videoClips).toHaveCount(1);
+    await leave();
+    await save();
+    assert.equal(execFileSync(process.env.FORGE_METADATA_FFPROBE,
+      ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=index', '-of', 'csv=p=0', file('clip.mp4')],
+      { encoding: 'utf8' }).trim(), '', 'Saver must render the latest draft with the audio stream removed');
+    for (const name of ['clip.mkv', 'clip.mov']) {
+      const before = sha(await readFile(file(name)));
+      await open(name);
+      await editor.getByRole('slider', { name: 'Volume' }).fill('.45');
+      await renderVideo();
+      await leave();
+      await expect(cardVideo).toBeVisible();
+      await expect.poll(() => cardVideo.evaluate(element => element.readyState)).toBeGreaterThanOrEqual(2);
+      await save();
+      assert.notEqual(sha(await readFile(file(name))), before, 'Previewing ' + name + ' must preserve the file for Saver');
+    }
+    await open('silent.mp4');
+    await expect(videoClips).toHaveCount(1);
+    await expect(timeline.locator('.editor-timeline-lane[data-lane="audio"]')).toHaveCount(2);
+    await expect(audioClips).toHaveCount(0);
+    await expect(editor.getByRole('slider', { name: 'Volume' })).toHaveCount(0);
+    await leave();
+
+    await open('independent.mp4');
+    const clipLabel = editor.getByLabel('Clip receiving adjustments');
+    const scopedExposure = editor.getByRole('slider', { name: 'Exposure', exact: true });
+    const scopedVolume = editor.getByRole('slider', { name: 'Volume', exact: true });
+    const scopedVideo = editor.locator('video');
+    await expect(clipLabel).toHaveText('Clip 01');
+    await scopedExposure.fill('.25');
+    await scopedVolume.fill('.35');
+    await framing.click();
+    await dragCrop('left', .25, 0, []);
+    await page.keyboard.press('Enter');
+    await renderVideo();
+    const scopedEdit = { projectId, nodeId: editorId, versionId: (await currentAsset('independent.mp4')).versionId };
+    const whole = await value('liveEditorOpen', scopedEdit);
+    assert.equal(whole.recipe.clips[0].adjustments.left, .25);
+    const scopedRuler = await ruler.boundingBox();
+    await ruler.click({ position: { x: scopedRuler.width / 2, y: 12 } });
+    await tracks.press('Control+b');
+    await expect(videoClips).toHaveCount(2);
+    await expect(clipLabel).toHaveText('Clip 02');
+    const inherited = await value('liveEditorOpen', scopedEdit);
+    assert.deepEqual(inherited.recipe.clips.map(clip => clip.adjustments),
+      [whole.recipe.clips[0].adjustments, whole.recipe.clips[0].adjustments]);
+    assert.equal(inherited.preview, whole.preview, 'An unchanged split should reuse its rendered preview');
+    await framing.click();
+    await rotationAngle.fill('-18.6');
+    await rotationAngle.press('Enter');
+    await expect(cropFrame).toBeVisible();
+    await expect(editor.locator('.live-media-plane')).toHaveAttribute('style', /rotate\(-18\.6deg\)/);
+    const rotatedClips = (await value('liveEditorOpen', scopedEdit)).recipe.clips;
+    assert.equal(rotatedClips[0].adjustments.rotation ?? 0, 0);
+    assert.equal(rotatedClips[1].adjustments.rotation, -18.6);
+    await page.keyboard.press('Enter');
+    await expect(cropFrame).toHaveCount(0);
+    await resetEdits.click();
+    await expect(scopedExposure).toHaveValue('0');
+    await expect(scopedVolume).toHaveValue('1');
+    await expect(videoClips).toHaveCount(2);
+    await button(timeline, 'Undo timeline edit').click();
+    await expect(scopedExposure).toHaveValue('0.25');
+    await expect(scopedVolume).toHaveValue('0.35');
+    await button(timeline, 'Redo timeline edit').click();
+    await expect(scopedExposure).toHaveValue('0');
+    await scopedExposure.fill('.90');
+    await scopedVolume.fill('.70');
+    await videoClips.nth(0).click();
+    await expect(clipLabel).toHaveText('Clip 01');
+    await expect(scopedExposure).toHaveValue('0.25');
+    await expect(scopedVolume).toHaveValue('0.35');
+    await expect.poll(() => scopedVideo.evaluate(element => element.volume)).toBeCloseTo(.35, 2);
+    await button(timeline, 'Play preview').click();
+    await expect.poll(() => scopedVideo.evaluate(element => element.currentTime)).toBeGreaterThan(2);
+    await expect.poll(() => scopedVideo.evaluate(element => element.volume)).toBeCloseTo(.7, 2);
+    await expect(editor.locator('.live-media-effects feFuncR[slope]').first()).toHaveAttribute('slope', String(2 ** .9));
+    await button(timeline, 'Pause preview').click();
+    await videoClips.nth(1).click();
+    await expect(clipLabel).toHaveText('Clip 02');
+    await expect(scopedExposure).toHaveValue('0.9');
+    await expect(scopedVolume).toHaveValue('0.7');
+    await expect.poll(() => scopedVideo.evaluate(element => element.volume)).toBeCloseTo(.7, 2);
+    await leave();
+    await save();
+    const framePixel = (second, x) => execFileSync(process.env.FORGE_MEDIA_FFMPEG,
+      ['-v', 'error', '-ss', String(second), '-i', file('independent.mp4'), '-frames:v', '1',
+        '-vf', 'crop=2:2:' + x + ':30,format=rgb24', '-f', 'rawvideo', '-'])[0];
+    assert(framePixel(.5, 2) < 5, 'Only the cropped clip should have padding around the image');
+    assert(framePixel(2.5, 2) > 50, 'The uncropped clip should retain its edges');
+    assert(framePixel(2.5, 48) > framePixel(.5, 48) + 25, 'Exposure should differ between clips');
+    const peakVolume = second => {
+      const audio = execFileSync(process.env.FORGE_MEDIA_FFMPEG,
+        ['-v', 'error', '-ss', String(second), '-i', file('independent.mp4'), '-map', '0:a:0', '-t', '0.2', '-f', 's16le', '-']);
+      let peak = 0;
+      for (let i = 0; i < audio.length; i += 2) peak = Math.max(peak, Math.abs(audio.readInt16LE(i)));
+      return peak;
+    };
+    assert(peakVolume(.5) > 0 && peakVolume(2.5) > peakVolume(.5) * 1.7, 'Export must keep each clip volume');
+
+    await open('grid.csv');
+    const grid = editor.getByRole('grid');
+    await expect(grid).toBeVisible();
+    await expect(button(editor, 'Import')).toHaveCount(0);
+    await expect(button(editor, 'Export')).toHaveCount(0);
+    const a1 = grid.getByRole('gridcell', { name: /A2/ }).first();
+    await a1.dblclick();
+    const cell = grid.getByRole('textbox').last();
+    await cell.fill('Edited');
+    await cell.press('Enter');
+    await ready();
+    await leave();
+    await expect(cardPreview.getByRole('cell', { name: 'Edited', exact: true })).toBeVisible();
+    await save();
+    assert.match(await readFile(file('grid.csv'), 'utf8'), /Edited/);
+
+    await open('book.xlsx');
+    const first = grid.getByRole('gridcell', { name: /^A1/ }).first();
+    await first.dblclick();
+    await cell.fill('Updated cell');
+    await cell.press('Enter');
+    await ready();
+    await leave();
+    await expect(cardPreview.getByRole('cell', { name: 'Updated cell', exact: true })).toBeVisible();
+    await save();
+    const savedTab = execFileSync('tar.exe', ['-xOf', file('book.xlsx'), 'xl/sharedStrings.xml'], { encoding: 'utf8' });
+    assert.match(savedTab, /Updated cell/);
+
+    let initialPdf;
+    await open('hidden.pdf', async () => {
+      await expect(cardPhoto).toBeVisible();
+      initialPdf = await cardPhoto.getAttribute('src');
+    });
+    await expect(editor.getByText('1 / 1')).toBeVisible();
+    const pdfPage = editor.getByLabel('PDF page', { exact: true });
+    await expect(pdfPage.locator('canvas').first()).toHaveAttribute('width', '900');
+    await expect(page.locator('.statusbar')).toHaveCount(0);
+    await expect.poll(() => editor.locator('.live-pdf-scroll').evaluate(element =>
+      Math.abs(element.getBoundingClientRect().bottom - window.innerHeight))).toBeLessThanOrEqual(1);
+    const pdfZoom = editor.getByRole('group', { name: 'PDF zoom', exact: true });
+    const zoomLevel = pdfZoom.getByLabel('PDF zoom level');
+    await expect(zoomLevel).toHaveText('100%');
+    const { width: initialWidth } = await pdfPage.boundingBox();
+    const pdfViewport = editor.locator('.live-pdf-scroll');
+    await zoomDocument(page, pdfViewport, -120);
+    await expect.poll(async () => (await pdfPage.boundingBox()).width).toBeGreaterThan(initialWidth * 1.2);
+    await zoomDocument(page, pdfViewport, 120);
+    await expect(zoomLevel).toHaveText('100%');
+    const clickPdf = async (x, y) => {
+      const { width, height } = await pdfPage.boundingBox();
+      await pdfPage.click({ position: { x: width * x, y: height * y } });
+    };
+    await button(editor, 'Add text').click();
+    await expect(editor.getByRole('navigation', { name: 'PDF tools' }).getByRole('textbox')).toHaveCount(0);
+    const inline = pdfPage.getByRole('textbox', { name: 'PDF page text' });
+    await clickPdf(.1, .7);
+    await expect(inline).toBeFocused();
+    await inline.fill('Added text\nSecond line');
+    await inline.press('Control+Enter');
+    await expect(inline).toHaveCount(0);
+    await ready();
+    await button(pdfZoom, 'Zoom in').click();
+    await expect(zoomLevel).toHaveText('125%');
+    await expect(pdfPage.locator('canvas').first()).toHaveAttribute('width', '1125');
+    await expect.poll(async () => (await pdfPage.boundingBox()).width / initialWidth).toBeCloseTo(1.25, 2);
+    await clickPdf(.11, .71);
+    await expect(inline).toHaveValue('Added text\nSecond line');
+    await inline.fill('Discarded');
+    await inline.press('Escape');
+    await expect(inline).toHaveCount(0);
+    await clickPdf(.11, .71);
+    await expect(inline).toHaveValue('Added text\nSecond line');
+    await inline.fill('Revised text');
+    await button(pdfZoom, 'Zoom out').click();
+    await expect(inline).toHaveCount(0);
+    await expect(zoomLevel).toHaveText('100%');
+    await ready();
+    await clickPdf(.11, .71);
+    await expect(inline).toHaveValue('Revised text');
+    await inline.press('Escape');
+    await button(pdfZoom, 'Zoom in').click();
+    await button(pdfZoom, 'Reset PDF zoom').click();
+    await expect(zoomLevel).toHaveText('100%');
+    await button(editor, 'Black box').click();
+    const bounds = await pdfPage.boundingBox();
+    await page.mouse.move(bounds.x + bounds.width * .06, bounds.y + bounds.height * .22);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + bounds.width * .75, bounds.y + bounds.height * .55);
+    await page.mouse.up();
+    await ready();
+    await leave();
+    await expect(cardPhoto).toBeVisible();
+    await expect(cardPhoto).not.toHaveAttribute('src', initialPdf);
+    await save();
+    const savedPdf = await PDFDocument.load(await readFile(file('hidden.pdf')));
+    assert.equal(savedPdf.getPageCount(), 1);
+    assert.ok(savedPdf.getPage(0).node.Resources().get(PDFName.of('XObject')));
+    assert.equal(savedPdf.getPage(0).node.Resources().get(PDFName.of('Font'))?.keys().length ?? 0, 0);
+
+    const docxPage = owner => owner.getByRole('img', { name: 'First page preview' });
+    const sourcePage = docxPage(card(assets.get('letter.docx')));
+    let originalDocxPage;
+    await open('letter.docx', async () => {
+      await expect(sourcePage).toBeVisible({ timeout: 18_000 });
+      await expect(docxPage(cardPreview)).toBeVisible({ timeout: 18_000 });
+      originalDocxPage = await sourcePage.getAttribute('src');
+      await expect(docxPage(cardPreview)).toHaveAttribute('src', originalDocxPage);
+      const pagePixels = await sourcePage.evaluate(async image => {
+        await image.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        const context = canvas.getContext('2d');
+        context.drawImage(image, 0, 0);
+        return { height: image.naturalHeight, width: image.naturalWidth,
+          ink: context.getImageData(0, 0, canvas.width, canvas.height).data.some((value, index) => index % 4 !== 3 && value < 160) };
+      });
+      assert(pagePixels.height > pagePixels.width && pagePixels.ink, JSON.stringify(pagePixels));
+    });
+    const word = editor.getByLabel('DOCX editor');
+    await expect(word).toBeVisible();
+    const paragraph = word.locator('.docx-page .layout-paragraph').first();
+    await expect(paragraph).toContainText('Original letter', { timeout: 20_000 });
+    await expect(word.locator('.docx-nav__toggle, .docx-nav__panel-shell')).toHaveCount(0);
+    await expect(page.locator('.statusbar')).toHaveCount(0);
+    await expect.poll(() => word.locator('.docx-editor__scroll-container').evaluate(
+      element => Math.abs(element.getBoundingClientRect().bottom - window.innerHeight))).toBeLessThanOrEqual(1);
+    const wordPage = word.locator('.docx-page').first();
+    const wordViewport = word.locator('.docx-editor__scroll-container');
+    const wordWidth = (await wordPage.boundingBox()).width;
+    await zoomDocument(page, wordViewport, -120);
+    await expect.poll(async () => (await wordPage.boundingBox()).width).toBeGreaterThan(wordWidth * 1.2);
+    await zoomDocument(page, wordViewport, 120);
+    await expect.poll(async () => (await wordPage.boundingBox()).width / wordWidth).toBeCloseTo(1, 2);
+    await paragraph.getByText('Original letter').click();
+    await page.keyboard.press('End');
+    await page.keyboard.insertText(' modified');
+    await ready();
+    await leave();
+    await expect(docxPage(cardPreview)).not.toHaveAttribute('src', originalDocxPage, { timeout: 18_000 });
+    await expect(sourcePage).toHaveAttribute('src', originalDocxPage);
+    await save();
+    const savedWord = execFileSync('tar.exe', ['-xOf', file('letter.docx'), 'word/document.xml'], { encoding: 'utf8' });
+    assert.match(savedWord, /modified/);
+  }
+
+  async function verifyRenderWorkflow() {
+    const videoRenderLogs = () => value('logsPage', { before: null, query: 'Render Editor video', limit: 50 });
+    const editorSignalIn = card(editorId).locator('.react-flow__handle.target[data-handleid="trigger"]');
+    const editorSignalOut = card(editorId).locator('.react-flow__handle.source[data-handleid="signal"]');
+    await expect(editorSignalIn).toHaveCount(0);
+    await expect(editorSignalOut).toHaveCount(0);
+    assert.equal((await connect(editorId, 'signal', saverId, 'trigger')).error.code, 'LINK_INCOMPATIBLE');
+    await open('render-signal.mp4', async () => {
+      await expect(editorSignalIn).toBeVisible();
+      await expect(editorSignalOut).toBeVisible();
+    });
+    const transport = editor.getByRole('button', { name: /^(Play|Pause) preview$/ });
+    await expect(transport).toBeEnabled();
+    await transport.focus();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Shift+Tab');
+    await expect(transport).toHaveCSS('outline-style', 'solid');
+    await page.keyboard.press('Space');
+    await expect(transport).toHaveAccessibleName('Pause preview');
+    await expect(transport).toHaveCSS('outline-style', 'none');
+    await page.keyboard.press('Space');
+    await expect(transport).toHaveAccessibleName('Play preview');
+    const renderSelector = { projectId, nodeId: editorId, versionId: (await currentAsset('render-signal.mp4')).versionId };
+    await editor.getByRole('slider', { name: 'Exposure', exact: true }).fill('.35');
+    await button(editor, 'Render').click();
+    await expect(editor.getByRole('progressbar', { name: 'Render progress' })).toBeVisible();
+    await expect(editor.getByText(/^Elapsed /)).toBeVisible();
+    await expect(editor.getByText(/Estimating time left|Remaining ~/)).toBeVisible();
+    await ready();
+    await button(editor, 'Edit clips').click();
+    await editor.getByRole('slider', { name: 'Grain', exact: true }).fill('.50');
+    const prepared = await value('liveEditorOpen', renderSelector);
+    await leave();
+    await mustConnect(pulse, 'signal', editorId, 'trigger');
+    await mustConnect(editorId, 'signal', saverId, 'trigger');
+
+    const originalHash = sha(await readFile(file('render-signal.mp4')));
+    await value('liveEditorUpdate', { ...renderSelector, change: { kind: 'media', recipe: { clips: [] } } });
+    const failedRender = await value('runWorkflow', { projectId, nodeId: pulse });
+    assert.equal(failedRender.failed, 1);
+    assert.equal(failedRender.success, 0);
+    assert.equal(sha(await readFile(file('render-signal.mp4'))), originalHash);
+    await value('liveEditorUpdate', { ...renderSelector, change: { kind: 'media', recipe: prepared.recipe } });
+    await page.evaluate(() => {
+      window.editorRenderEvents = [];
+      window.forge.project.onWorkflow(event => {
+        if (event.nodeId && event.status) window.editorRenderEvents.push(event);
+      });
+    });
+    const pulseRun = value('runWorkflow', { projectId, nodeId: pulse });
+    await expect(card(editorId).getByRole('progressbar', { name: 'Render progress' })).toBeVisible();
+    const renderedPulse = await pulseRun;
+    assert.equal(renderedPulse.failed, 0);
+    assert.equal(renderedPulse.success, 2);
+    assert.notEqual(sha(await readFile(file('render-signal.mp4'))), originalHash);
+    await expect.poll(async () => (await videoRenderLogs()).rows.map(row => row.details.operation)).toEqual(expect.arrayContaining([
+      'editorRenderManual', 'editorRenderSignal',
+    ]));
+    const editorLogs = (await videoRenderLogs()).rows;
+    const signalLog = editorLogs.find(row => row.correlationId === renderedPulse.pulse);
+    assert.equal(signalLog?.outcome, 'success');
+    assert.equal(signalLog.details.nodeId, editorId);
+    assert.match(signalLog.details.renderBackend, /^(nvenc-cuda|nvenc|cpu-cuda|cpu)$/);
+    assert.equal(typeof signalLog.details.renderFallback, 'boolean');
+    assert.equal(editorLogs.find(row => row.correlationId === failedRender.pulse)?.error?.code, 'EDITOR_VIDEO_RENDER');
+    const renderEvents = await page.evaluate(() => window.editorRenderEvents);
+    const finished = renderEvents.findIndex(event => event.nodeId === editorId && event.status.state === 'done');
+    const saving = renderEvents.findIndex(event => event.nodeId === saverId && event.status.state === 'running');
+    assert(finished >= 0 && saving > finished, 'Saver should only run after the render succeeds');
+    assert(renderEvents.some(event => event.nodeId === editorId && event.status.state === 'running' &&
+      event.status.render?.fraction > 0 && Number.isFinite(event.status.render?.remainingMs)));
+    const effectiveLinks = async () => {
+      const view = await coreView();
+      return view.resolvedLinks ?? view.space.links;
+    };
+    const activeLinks = (await effectiveLinks()).filter(link => link.dataType === 'Signal' &&
+      (link.source.nodeId === editorId || link.target.nodeId === editorId));
+    assert.equal(activeLinks.length, 2);
+    await mustConnect(assets.get('notes.txt'), 'file', editorId, 'files');
+    await refresh();
+    await expect(editorSignalIn).toHaveCount(0);
+    await expect(editorSignalOut).toHaveCount(0);
+    assert(!(await effectiveLinks()).some(link => activeLinks.some(signalLink => signalLink.id === link.id)));
+    await mustConnect(assets.get('render-signal.mp4'), 'file', editorId, 'files');
+    await refresh();
+    await expect(editorSignalIn).toBeVisible();
+    await expect(editorSignalOut).toBeVisible();
+    assert(activeLinks.every(signalLink => renderedPulse.view.space.links.some(link => link.id === signalLink.id)));
+    assert((await effectiveLinks()).filter(link => activeLinks.some(signalLink => signalLink.id === link.id)).length === 2);
+    await open('clip.mp4');
+    await editor.getByRole('slider', { name: 'Exposure', exact: true }).fill('.45');
+    await leave();
+    const savedOnDemand = await value('runWorkflow', { projectId, nodeId: saverId });
+    assert.equal(savedOnDemand.failed, 0);
+    await expect.poll(async () => (await videoRenderLogs()).rows.find(row => row.correlationId === savedOnDemand.pulse)?.details.operation)
+      .toBe('editorRenderSaver');
+  }
+
+  const renderOnly = process.argv.includes('--render-workflow');
+  if (!renderOnly) await verifyEditingTools();
+  await verifyRenderWorkflow();
+  console.log('PASS: Editor render workflow, signal ports, focus and diagnostics' + (renderOnly ? '' : ', and editing tools') + '. Evidence: ' + run);
+} finally {
+  const child = app.process();
+  const closed = new Promise(resolve => child.once('exit', resolve));
+  await app.evaluate(({ app }) => {
+    setTimeout(() => app.exit(0), 20);
+  }).catch(() => {});
+  let timer;
+  await Promise.race([closed, new Promise(resolve => { timer = setTimeout(resolve, 3000); })]);
+  clearTimeout(timer);
+  if (child.exitCode === null && child.signalCode === null) child.kill();
+}

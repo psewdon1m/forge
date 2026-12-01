@@ -439,11 +439,17 @@ impl Workbook {
 
     pub(crate) fn edit(content: &mut Content, edit: WorkbookEdit) -> Result<()> {
         let mut workbook = Self::from_content(content)?;
+        workbook.apply_edit(edit)?;
+        workbook.store(content)
+    }
+
+    pub(crate) fn apply_edit(&mut self, edit: WorkbookEdit) -> Result<()> {
+        let workbook = self;
         match edit {
             WorkbookEdit::Rename { title } => workbook.title = title.trim().to_owned(),
             WorkbookEdit::Replace {
                 workbook: replacement,
-            } => workbook = replacement,
+            } => *workbook = replacement,
             WorkbookEdit::ImportText {
                 title,
                 text,
@@ -567,7 +573,7 @@ impl Workbook {
                 workbook.sheets.remove(sheet);
             }
         }
-        workbook.store(content)
+        workbook.validate()
     }
 
     fn sheet_mut(&mut self, sheet: usize) -> Result<&mut Worksheet> {

@@ -1,11 +1,11 @@
 import { crc32 } from 'node:zlib';
 
-export function onePagePdf(text) {
+export function onePagePdf(text, { width = 500, height = 200 } = {}) {
   const stream = 'BT /F1 24 Tf 35 110 Td (' + text + ') Tj ET';
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + width + ' ' + height + '] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     '<< /Length ' + Buffer.byteLength(stream) + ' >>\nstream\n' + stream + '\nendstream',
   ];
@@ -22,11 +22,64 @@ export function onePagePdf(text) {
 }
 
 export function oneParagraphDocx(text) {
+  return wordDocument('<w:p><w:r><w:t>' + text + '</w:t></w:r></w:p>');
+}
+
+export function formattedDocx() {
+  return wordDocument(
+    '<w:p><w:pPr><w:ind w:left="720"/><w:spacing w:after="360"/></w:pPr>' +
+    '<w:r><w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/><w:b/><w:sz w:val="48"/><w:color w:val="1D4E89"/></w:rPr>' +
+    '<w:t>Formatted heading</w:t></w:r></w:p>' +
+    '<w:p><w:pPr><w:ind w:left="0"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:i/></w:rPr>' +
+    '<w:t>First page body</w:t></w:r></w:p>' +
+    '<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>Second page heading</w:t></w:r></w:p>' +
+    '<w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>' +
+    '<w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Second page table cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>' +
+    '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1080" w:left="1800"/></w:sectPr>',
+  );
+}
+
+function wordDocument(body) {
   const entries = [
     ['[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'],
     ['_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'],
-    ['word/document.xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>' + text + '</w:t></w:r></w:p></w:body></w:document>'],
+    ['word/document.xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + body + '</w:body></w:document>'],
   ];
+  return zipEntries(entries);
+}
+
+export function oneWorksheetXlsx(value) {
+  return worksheetWorkbook([{ name: 'Example', rows: [[1, { A: value }]] }]);
+}
+
+export function worksheetWorkbook(sheets) {
+  const base = 'http://schemas.openxmlformats.org/';
+  const spreadsheet = base + 'spreadsheetml/2006/main';
+  const connections = base + 'officeDocument/2006/relationships';
+  const relations = base + 'package/2006/relationships';
+  const paths = sheets.map((_, index) => 'worksheets/sheet' + (index + 1) + '.xml');
+  const escape = value => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
+  return zipEntries([
+    ['[Content_Types].xml', '<Types xmlns="' + base + 'package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      paths.map(file => '<Override PartName="/xl/' + file + '" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('') + '</Types>'],
+    ['_rels/.rels', '<Relationships xmlns="' + relations + '"><Relationship Id="rId1" Type="' + connections + '/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
+    ['xl/workbook.xml', '<workbook xmlns="' + spreadsheet + '" xmlns:r="' + connections + '"><sheets>' +
+      sheets.map(({ name }, index) => '<sheet name="' + escape(name) + '" sheetId="' + (index + 1) + '" r:id="rId' + (index + 1) + '"/>').join('') +
+      '</sheets></workbook>'],
+    ['xl/_rels/workbook.xml.rels', '<Relationships xmlns="' + relations + '">' +
+      paths.map((file, index) => '<Relationship Id="rId' + (index + 1) + '" Type="' + connections + '/worksheet" Target="' + file + '"/>').join('') +
+      '</Relationships>'],
+    ...sheets.map(({ rows }, index) => ['xl/' + paths[index], '<worksheet xmlns="' + spreadsheet + '"><sheetData>' +
+      rows.map(([row, cells]) => '<row r="' + row + '">' + Object.entries(cells).map(([column, value]) => {
+        const tag = '<c r="' + column + row + '"';
+        return typeof value === 'string' ? tag + ' t="inlineStr"><is><t>' + escape(value) + '</t></is></c>'
+          : tag + '><f>' + escape(value.formula) + '</f></c>';
+      }).join('') + '</row>').join('') +
+      '</sheetData></worksheet>']),
+  ]);
+}
+
+function zipEntries(entries) {
   const files = [];
   const directory = [];
   let localOffset = 0;

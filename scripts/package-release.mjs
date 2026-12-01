@@ -23,6 +23,10 @@ const lock = await readJson(path.join(root, 'package-lock.json'));
 // PDF.js uses browser canvas in the renderer. Its optional Node canvas bindings are absent from dist.
 const runtimeNpmPackages = Object.entries(lock.packages).filter(([entry, item]) =>
   entry && !item.dev && item.version && !(item.optional && entry.startsWith('node_modules/@napi-rs/canvas')));
+const npmLicenseFallbacks = new Map([
+  ['node_modules/@nodable/entities@3.1.0', ['nodable-entities-3.1.0-MIT.txt', '750cb3fb6362804957ef52caaf9b5c824015be44d494637330d7cd8834d31d40']],
+  ['node_modules/react-remove-scroll-bar@2.3.8', ['react-remove-scroll-bar-2.3.8-MIT.txt', 'a79aae0c0f21990d9d963bb3c5a79cdcea9a46f8523ba55c58d7fe776b6ebc84']],
+]);
 const version = pkg.version;
 const electronVersion = pkg.devDependencies.electron;
 const anchor = process.env.FORGE_RELEASE_PUBLIC_KEY_HEX;
@@ -50,16 +54,22 @@ async function writeJson(file, value) {
 }
 
 async function copyNpmNotices() {
-  for (const [entry] of runtimeNpmPackages) {
+  for (const [entry, item] of runtimeNpmPackages) {
     const installedPackage = path.join(root, entry);
     const files = (await readdir(installedPackage, { withFileTypes: true })).filter(file => file.isFile());
     const licenses = files.filter(file => /^(?:licen[cs]e|copying|ofl)(?:$|[._-])/i.test(file.name));
-    if (licenses.length === 0) throw new Error('No distributable license file found in ' + entry);
     const notices = files.filter(file => /^notice(?:$|[._-])/i.test(file.name));
     // The native archive format does not permit @ in Windows path components.
     const archiveParts = entry.split('/').slice(1).map(part => part.replace(/^@/, 'scope-'));
     const destination = path.join(staging, 'notices', 'npm', ...archiveParts);
     await mkdir(destination, { recursive: true });
+    if (licenses.length === 0) {
+      const fallback = npmLicenseFallbacks.get(entry + '@' + item.version);
+      if (!fallback) throw new Error('No distributable license file found in ' + entry);
+      const source = path.join(root, 'docs', 'licenses', 'npm', fallback[0]);
+      if (await fileDigest(source) !== fallback[1]) throw new Error('Pinned upstream license differs for ' + entry);
+      await cp(source, path.join(destination, 'LICENSE'), { errorOnExist: true, force: false });
+    }
     for (const file of [...licenses, ...notices]) {
       await cp(path.join(installedPackage, file.name), path.join(destination, file.name), { errorOnExist: true, force: false });
     }

@@ -166,7 +166,7 @@ export type DirectoryFile = Omit<AssetRef, 'format' | 'sha256'> & {
 };
 export type SourceFile = AssetRef | DirectoryFile;
 export type LinkedFilePage = Omit<AssetPage, 'items'> & { items: SourceFile[]; unavailableCount?: number };
-export type DataType = 'FileCollection' | 'ImageCollection' | 'TextContent' | 'ColorPalette' | 'MetadataCollection' | 'ComparisonResult' | 'ChecklistCompletionRecords' | 'TabularData' | 'TableSource' | 'GraphData' | 'ResearchSources' | 'CalendarRecords' | 'CalendarTasks' | 'LinkCollection' | 'Signal' | 'ExportPath';
+export type DataType = 'FileCollection' | 'ImageCollection' | 'TextContent' | 'ColorPalette' | 'MetadataCollection' | 'ComparisonResult' | 'ChecklistCompletionRecords' | 'TabularData' | 'TableSource' | 'GraphData' | 'ResearchSources' | 'CalendarRecords' | 'CalendarTasks' | 'CalendarSchedules' | 'LinkCollection' | 'Signal' | 'ExportPath';
 export type LinkPort = { nodeId: string; portId: string };
 export type DataLink = { id: string; source: LinkPort; target: LinkPort; dataType: DataType; contractVersion: number; access: 'readOnly' };
 export type PaletteColors = 2 | 4 | 6 | 8 | 10 | 12 | 14 | 16 | 18 | 20;
@@ -249,8 +249,14 @@ export type ComparisonLines = {
   lines: { kind: 'context' | 'added' | 'removed'; leftLine: number | null; rightLine: number | null; text: string; terminated: boolean }[];
 };
 export type PalettePage = { total: number; nextOffset: number | null; files: { asset: SourceFile; swatches: Swatch[] }[] };
-export type AudioScopeData = { duration: number; sampleRate: number; channels: number; columns: number;
-  bands: number; step: number; spectrum: string; envelope: string };
+type AudioTrackInfo = { duration: number; sampleRate: number; channels: number; sourceChannels: number };
+export type AudioScopeData = AudioTrackInfo & {
+  fftSize: number; hopSize: number; columns: number; bands: number; spectrumSeries: number;
+  envelopeStep: number; envelopeColumns: number; envelopeSeries: number;
+  peaks: { sample: number; value: number; over: number }[];
+  spectrum: string; envelope: string;
+};
+export type OscilloscopeData = AudioTrackInfo & { firstSample: number; samples: string };
 export type AssetSelection = { projectId: string; nodeId: string; versionId: string };
 export type VideoSelection = AssetSelection & { format: VideoFormat; sourceRevision?: string };
 export type VideoPlayback = { compatibility?: 'poster' | 'scope' | 'playback' | 'scopePlayback' };
@@ -286,6 +292,9 @@ export type DirectoryChange =
     ));
 export type AssetPreview = { kind: 'text'; text: string; truncated: boolean } | { kind: 'image'; src: string }
   | { kind: 'svg' | 'pdf'; base64: string } | { kind: 'document' };
+export type ViewerTablePage = {
+  sheets: string[]; rowCount: number; columnCount: number; pageRows: number; pageColumns: number; rows: string[][];
+};
 export type MetadataPreview =
   | { kind: 'image'; src: string }
   | { kind: 'svg' | 'pdf' | 'font'; base64: string }
@@ -369,9 +378,11 @@ export type BackupInfo = {
 };
 export type DesktopPreferences = {
   startup: 'home' | 'lastProject'; gridStep: number; minimap: boolean; resourceIndicators: boolean;
+  refreshImportedFiles?: boolean;
   previewQuality: 'fast' | 'balanced' | 'detail'; playbackVolume: number; loopMedia: boolean;
 };
 export type Preferences = { snapToGrid: boolean; desktop: DesktopPreferences };
+export type ProjectLocation = { folder: string | null; available: boolean };
 export type PreferencesPatch = { snapToGrid?: boolean; desktop?: Partial<DesktopPreferences> };
 export type SettingsState = { revision: number; preferences: Preferences };
 export type HardwareAcceleration = { enabled: boolean; restartRequired: boolean };
@@ -404,7 +415,8 @@ export type LogsRow = {
   summary: string; actor: string; target: string; targetId: string | null; correlationId: string;
   severity: LogLevel; action: string; appVersion: string | null; component: string; transport: string;
   details: { operation?: string; durationMs?: number; revision?: number; nodeId?: string; completed?: number; failed?: number;
-    trigger?: 'manual' | 'signal-button' | 'scheduled-date' | 'scheduled-interval' } | null;
+    trigger?: 'manual' | 'signal-button' | 'scheduled-date' | 'scheduled-interval';
+    renderBackend?: 'nvenc-cuda' | 'nvenc' | 'cpu-cuda' | 'cpu'; renderFallback?: boolean } | null;
   context: { stage: string; code: string; http?: { status: number; endpoint: string } } | null;
   error: { code: string; message?: string | null } | null;
 };
@@ -413,6 +425,7 @@ export type SitePage = { url: string; title: string };
 export type SiteReference = SitePage & { quote: string };
 export type CalendarEntry = {
   id: string; date: string; label: string; color: 'red' | 'amber' | 'green' | 'blue' | 'violet'; task: boolean;
+  scheduleTime?: string;
   done?: boolean; completion?: ChecklistItem['completion'];
 };
 export type SiteData = { reference: SiteReference | null; url?: string; anonymous?: boolean };
@@ -511,6 +524,8 @@ declare global {
         inspectBackup(): Promise<Reply<{ token: string; info: BackupInfo } | null>>;
         restoreBackup(token: string): Promise<Reply<{ folder: string; projectId: string } | null>>;
         readSettings(): Promise<Reply<SettingsState>>;
+        readProjectLocation(): Promise<Reply<ProjectLocation>>;
+        changeProjectLocation(reset: boolean): Promise<Reply<ProjectLocation | null>>;
         readHardwareAcceleration(): Promise<Reply<HardwareAcceleration>>;
         saveHardwareAcceleration(enabled: boolean): Promise<Reply<HardwareAcceleration>>;
         saveSettings(input: { baseRevision: number } & ({ snapToGrid: boolean } | { preferences: PreferencesPatch })): Promise<Reply<SettingsState>>;
@@ -536,11 +551,13 @@ declare global {
         galleryPage(input: { projectId: string; nodeId: string; sourceRevision?: string; offset: number; limit: number; includeImageDimensions?: boolean }): Promise<Reply<AssetPage>>;
         galleryPreview(input: { projectId: string; nodeId: string; sourceRevision: string; versionId: string; thumbnailEdge?: number }): Promise<Reply<AssetPreview>>;
         galleryOpenImage(input: AssetSelection & { sourceRevision: string; format: AssetFormat }): Promise<Reply<{ src: string }>>;
-        videoOpen(input: VideoSelection & VideoPlayback & { viewer?: boolean; inline?: boolean; countFrames?: boolean }):
-          Promise<Reply<{ src: string; frames?: { rate: number; count?: number; estimated?: boolean } }>>;
+        videoOpen(input: VideoSelection & VideoPlayback & { viewer?: boolean; inline?: boolean; countFrames?: boolean; timeline?: boolean }):
+          Promise<Reply<{ src: string; frames?: { rate: number; count?: number; estimated?: boolean };
+            timeline?: { duration?: number; rate?: number; hasAudio: boolean } }>>;
         videoRelease(src: string): Promise<Reply<null>>;
-        audioScope(input: AssetSelection): Promise<Reply<AudioScopeData>>;
-        mediaWaveform(src: string): Promise<Reply<{ src: string; sampleRate?: number } | null>>;
+        audioScope(input: AssetSelection & { fftSize?: number }): Promise<Reply<AudioScopeData>>;
+        oscilloscopeSegment(input: AssetSelection & { second: number }): Promise<Reply<OscilloscopeData>>;
+        mediaWaveform(src: string): Promise<Reply<{ peaks: string; sampleRate?: number } | null>>;
         modelOpen(input: AssetSelection & { thumbnail?: boolean }): Promise<Reply<ModelAsset>>;
         modelRelease(id: string): Promise<Reply<null>>;
         linkedAssets(input: { projectId: string; targetId: string; linkId: string; sourceRevision?: string; offset: number; limit: number }): Promise<Reply<LinkedFilePage>>;
@@ -609,6 +626,7 @@ declare global {
         onImportProgress(listener: (progress: ImportProgress) => void): () => void;
         directoryList(input: { projectId: string; nodeId: string; folder: string[]; metadataOnly?: boolean }): Promise<Reply<DirectoryListing>>;
         onDirectoryChanged(listener: (projectId: string) => void): () => void;
+        onImportedFilesChanged(listener: (projectId: string, view: ProjectView) => void): () => void;
         directorySelectionVersion(input: DirectoryMedia): Promise<Reply<string>>;
         directoryPreview(input: DirectoryMedia): Promise<Reply<AssetPreview>>;
         directoryVideoOpen(input: DirectoryVideoSelection & VideoPlayback): Promise<Reply<{ src: string }>>;
@@ -622,8 +640,16 @@ declare global {
         scopePixels(input: AssetSelection): Promise<Reply<{ src: string }>>;
         previewAsset(input: AssetSelection): Promise<Reply<AssetPreview>>;
         viewerAsset(input: AssetSelection & { audioCompatibility?: boolean }): Promise<Reply<{ src: string; media: boolean; bytes: number; pdf?: boolean }>>;
+        liveEditorOpen(input: AssetSelection): Promise<Reply<import('./live-editor').EditorState>>;
+        liveEditorUpdate(input: AssetSelection & { change: import('./live-editor').EditorChange }):
+          Promise<Reply<import('./live-editor').EditorChangeResult>>;
+        liveEditorDocument(input: AssetSelection & { change: import('./live-editor').DocumentUpdate }): Promise<Reply<null>>;
+        liveEditorCardPreview(input: AssetSelection & { video?: boolean; docxPage?: boolean }):
+          Promise<Reply<MetadataPreview | { kind: 'video'; src: string } | null>>;
+        onLiveEditorChanged(listener: (projectId: string, nodeId: string) => void): () => void;
         officePages(input: AssetSelection): Promise<Reply<string[]>>;
-        viewerExcerpt(input: AssetSelection): Promise<Reply<MetadataPreview | null>>;
+        viewerTable(input: AssetSelection & { sheet: number; row: number; column: number }): Promise<Reply<ViewerTablePage>>;
+        viewerExcerpt(input: AssetSelection & { docxPage?: boolean }): Promise<Reply<MetadataPreview | null>>;
         poolContents(input: { projectId: string; nodeId: string }): Promise<Reply<{ files: SourceFile[]; text?: string | null }>>;
         openAsset(input: AssetSelection): Promise<Reply<{ kind: 'image'; src: string } | { kind: 'external' }>>;
         editorOpenImage(input: AssetSelection): Promise<Reply<{ src: string }>>;

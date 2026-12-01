@@ -23,7 +23,8 @@ const descriptions = new Map(Object.entries({
   'project info': 'Show the current project’s location, revision and details.',
   'project name': 'Enter the name displayed on the project tab and in Recent projects.',
   'settings': 'Open application preferences.',
-  'logs': 'Inspect application events, warnings and errors.',
+  'logs': 'Inspect local diagnostics and copy references for individual warnings or errors.',
+  'logs guide': 'Open the guide to log events, filtering, export and retention.',
   'documentation': 'Open the Forge guide and the reference for nodes, ports and settings.',
   'back to space': 'Leave this page and return to the project canvas.',
   'back': 'Return to the previous view.',
@@ -33,7 +34,7 @@ const descriptions = new Map(Object.entries({
   'add checklist': 'Place a checklist on this canvas to track tasks.',
   'search objects': 'Filter the available objects by name.',
   'add junction': 'Create a routing point for this connection. One input can feed several compatible destinations.',
-  'import files': 'Choose local files to add as separate objects on the current canvas.',
+  'import files': 'Add one card per local file. If auto-refresh is enabled, the cards follow changes at their original paths.',
   'import media': 'Add supported images, videos or artwork to this Gallery.',
   'import canvas': 'Load the Scheme from a Forge canvas JSON file.',
   'save canvas': 'Export this Scheme and its connections to a JSON file.',
@@ -69,16 +70,22 @@ const descriptions = new Map(Object.entries({
   'hardware acceleration': 'Use the GPU for supported operations. A restart may be needed.',
   'pipeline preview quality': 'Choose the image detail used in Pipeline View previews while editing.',
   'show resource indicators': 'Show CPU, RAM, disk usage and FPS on Space and Pipeline.',
-  'default volume': 'Set the starting volume for file playback.',
+  'default volume': 'Set the audio preview volume and the starting volume of the expanded player. Canvas video stays muted.',
   'loop audio and video': 'Replay a file from the beginning when it reaches the end.',
   'reset shortcuts': 'Restore the default bindings for all customized shortcuts.',
   'manage log storage': 'Change log retention or clean up the profile’s diagnostic logs.',
+  'log storage': 'Review disk usage and choose how long Forge keeps diagnostic events.',
+  'export zip': 'Save a diagnostic archive with the retained events and their references.',
+  'refresh latest': 'Return to the newest events and include new entries without changing the filter.',
+  'latest events': 'Return to the first page of matching diagnostic events.',
+  'newer': 'Read the previous page of matching events.',
+  'older': 'Read the next page of older matching events.',
   'keep logs': 'Choose how many days to keep local diagnostic events.',
   'clean now': 'Prune expired diagnostics and reclaim unused space.',
   'clear logs': 'Remove the profile’s diagnostic events after confirmation.',
   'copy reference': 'Copy this event’s reference ID for troubleshooting.',
   'open logs': 'Open the application’s diagnostic event list.',
-  'search events': 'Filter log events by their text. Use the level controls to narrow results further.',
+  'search events': 'Find events by text or paste a reference to find related workflow actions. Use levels to narrow results.',
   'export project': 'Write the open project and its history to a verified backup ZIP.',
   'inspect archive': 'Read the project name, revision and contents of a backup before restoring it.',
   'restore as copy': 'Extract the verified backup into a separate project folder.',
@@ -100,14 +107,38 @@ const descriptions = new Map(Object.entries({
   'container': 'Choose ZIP, 7z or RAR for the archive.',
   'archive name': 'Set the filename stem of the resulting archive.',
   'send signal': 'Send one pulse. A connected task forwards it after completing successfully.',
-  'save signal settings': 'Apply this date or interval to the Signal trigger.',
-  'date and time': 'Set a local date and time for the Signal to fire.',
-  'every (minutes)': 'Set the time between pulses, in minutes.',
+  'save signal settings': 'Store the date, Calendar mark, or interval. Save an empty value to clear it.',
+  'date and time': 'Enter local date and time in YYYY-MM-DD HH:mm format, or use the date picker. Press Save to activate it.',
+  'open date picker': 'Pick a day from the calendar and enter a local time for the pulse.',
+  'add schedule mark': 'Create a Calendar entry with a date and time for a connected Signal Schedule.',
+  'every (minutes)': 'Enter a whole number of minutes between pulses. Press Save to start the repeating countdown.',
+  'time until next pulse': 'Shows the remaining time for the saved interval.',
   'save workflow settings': 'Apply the settings shown on this node.',
-  'render output': 'Render the file with the saved changes.',
+  'select (a)': 'Select a clip or drag it to another time or track. Click the ruler to move the playhead.',
+  'trim (t)': 'Drag either edge of a clip to trim the source.',
+  'blade (b)': 'Click a clip to split it at that point. Ctrl+B splits the video at the playhead.',
+  'snapping (n)': 'Snap edits to nearby boundaries or the playhead.',
+  'linked selection': 'Edit linked video and audio together. Turn this off to move, trim or delete one independently.',
+  'mute selected clip': 'Toggle sound for the selected segment.',
+  'remove selection (delete)': 'Delete the selected clip. Turn off Linked selection to delete only the selected audio or video.',
+  'fit timeline (shift+z)': 'Fit the edited timeline. Hold Ctrl while scrolling to zoom under the cursor. Hold Shift while scrolling to pan.',
+  'crop & rotate': 'Drag inside the crop frame to move it, or drag a handle to resize it. Hold Shift to keep the original aspect ratio and Alt to crop symmetrically. Hold Shift while rotating to snap the angle. Press Enter to apply. Scroll to zoom. Press Space twice to fit the view.',
+  'rotate image': 'Drag to rotate. Hold Shift to snap to 15 degrees. Ctrl + click resets the angle.',
+  'render': 'Render the current video edit. When Files is ready, Editor updates the card preview and sends Signal. Watch progress here or on Space.',
+  'last render': 'Open the last completed render for playback. Use Edit clips to return to the draft.',
+  'play preview': 'Play the timeline from the playhead. Space does the same when the timeline is focused.',
+  'pause preview': 'Pause the timeline and keep the playhead in place.',
+  'undo timeline edit': 'Undo the most recent edit to these tracks.',
+  'redo timeline edit': 'Restore the most recently undone timeline edit.',
+  'zoom out timeline': 'Show a wider time range. Zoom out past Fit to make room for clips after the current end.',
+  'zoom in timeline': 'Magnify the timeline around the middle of the viewport. Ctrl + wheel zooms under the pointer.',
+  'view render logs': 'Open Logs filtered to actual Editor video renders. Select an event to see the GPU or CPU path used.',
+  'sheet': 'Choose the worksheet to show in this file.',
+  'edit clips': 'Return to the editable video and audio tracks.',
   'run batch': 'Apply the Pipeline graph to the connected images and publish the resulting files on Batch.',
   'run': 'Start this node with its saved settings and current inputs.',
   'download original': 'Save a copy of the file’s stored original bytes.',
+  'replace file': 'Choose a new version for this card and its outputs. It stops following the previous import source.',
   'open file': 'Open this file in the available viewer.',
   'note text': 'Edit the text stored in this Note.',
   'table name': 'Rename the Dataset workbook.',
@@ -179,7 +210,10 @@ const descriptions = new Map(Object.entries({
 const actionHelp = [
   [/^seek (audio|video|animation)$/i, 'Drag the timeline or use the arrow keys to change the playback position.'],
   [/^play (audio|video|animation)$/i, 'Start playback at the current position.'],
-  [/^pause (audio|video|animation)$/i, 'Stop playback at the current position.'],
+  [/^pause (audio|video|animation)$/i, 'Pause playback and keep the current position for when you resume.'],
+  [/^clear audio track \d+$/i, 'Delete all audio clips on this track and keep the video clips. Undo restores the audio.'],
+  [/^crop (top|right|bottom|left|north|south|east|west|n|ne|e|se|s|sw|w|nw).*$/i, 'Drag to resize the crop. Hold Shift to keep the original aspect ratio and Alt to move opposite edges equally.'],
+  [/^(rows|columns) page$/i, 'Enter a page number and press Enter to jump to that part of the table.'],
   [/^resize .+/i, 'Drag this handle to resize the object.'],
   [/^convert .+/i, 'Choose an output format for these files or leave them on Skip.'],
   [/^change shortcut for .+/i, 'Activate this control, then press the new key combination.'],
@@ -190,8 +224,40 @@ const actionHelp = [
   [/^close .+/i, 'Close this item and return to the surrounding view.'],
 ] as const;
 
+const audioScopeHelp = new Map(Object.entries({
+  'analysis position': 'Scrub the time shared by the monitors connected to this source. During playback the monitors follow the player.',
+  'fft size': 'A larger Hann window separates closer frequencies. A smaller window follows changes in time more closely.',
+  'frequency scale': 'Choose logarithmic spacing for musical intervals or linear spacing in equal steps of Hz.',
+  'intensity floor': 'Set the quietest level shown on the Spectrogram color scale. Raising the floor hides quieter detail.',
+  'smoothing · 150 ms': 'Average recent spectrum levels over 150 ms.',
+  'peak hold · 1 s': 'Overlay the strongest level in each band over the last second.',
+  'display': 'Choose a combined peak envelope, separate left and right channels, Mid, Side, or Peak + RMS.',
+  'timebase': 'Choose how many milliseconds of source samples fit across the Oscilloscope.',
+  'vertical scale': 'Adjust the amplitude range of the Oscilloscope grid. Auto includes peaks above nominal full scale.',
+  'trigger': 'Align the trace with a rising or falling crossing of the selected level.',
+  'trigger level': 'Set the sample amplitude used to align the trace.',
+  'sample points': 'Mark individual samples when the timebase and window size provide enough room.',
+  'zoom in': 'Magnify the time range around the current position. Drag across the plot to choose a range.',
+  'zoom out': 'Show a wider time range around the current position.',
+  'reset time view': 'Fit the entire track back into the graph.',
+}));
+
 export function describeControl(control: Element, label: string) {
   const normalized = label.toLowerCase().replace(/…|\.\.\.$/g, '').replace(/ slider$/, '').trim();
+  const scope = control.closest('.audio-scope-expanded');
+  if (scope) {
+    if (normalized === 'channel') {
+      if (scope.querySelector('canvas[aria-label="Oscilloscope plot"]')) {
+        return 'Choose which channels or Mid/Side components to show in the trace.';
+      }
+      return 'Stereo Power averages left and right power. For separate curves in Frequency Spectrum, choose L/R Overlay.';
+    }
+    const description = audioScopeHelp.get(normalized);
+    if (description) return description;
+  }
+  if (control.closest('.logs-filters')) return normalized === 'all' ? 'Show every level of diagnostic event.' : 'Filter the list to ' + label + ' events.';
+  if (control.classList.contains('logs-event')) return 'Inspect the time, operation, result and reference for this event.';
+  if (control.classList.contains('gallery-tile')) return 'Open the file. In the viewer, use Left and Right to browse the Gallery and Escape to return.';
   const outline = control.closest('nav[aria-label="On this page"]');
   if (outline) return 'Jump to this heading within the article.';
   if (control.closest('nav[aria-label="Documentation sections"], nav[aria-label="Settings sections"]')) {

@@ -5,16 +5,21 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { AudioPlayer, audioFormats } from './audio-player';
 import { AnimatedPicture } from './animated-picture';
 import { imageFormat } from './data-links';
+import { limitPdfZoom, useDocumentZoomWheel } from './document-zoom';
+import { MediaPlayerSlot } from './media-playback';
 import { modelFormat } from './model-format';
 import { PhotoViewer } from './photo-viewer';
 import type { AssetSelection, MetadataPreview, SourceFile } from './project-api';
 import { VideoPlayer, videoFormat } from './video-player';
 
 const ModelViewer = lazy(() => import('./model-viewer'));
+const TableViewer = lazy(() => import('./file-viewer-table'));
+const DocxViewer = lazy(() => import('./file-viewer-docx'));
 
-type Props = Omit<AssetSelection, 'versionId'> & {
-  asset: SourceFile; sourceRevision?: string; poster?: string | null; onClose: () => void;
+type FileProps = Omit<AssetSelection, 'versionId'> & {
+  asset: SourceFile; sourceRevision?: string; poster?: string | null;
 };
+type Props = FileProps & { onClose: () => void; onNavigate?: (step: -1 | 1) => boolean };
 
 export function PageControls({ page, total, onPage }: { page: number; total: number; onPage: (page: number) => void }) {
   return <div className="file-viewer-pages">
@@ -26,7 +31,7 @@ export function PageControls({ page, total, onPage }: { page: number; total: num
 
 const textPageSize = 64 * 1024;
 
-function FileContents({ asset, sourceRevision, projectId, nodeId, poster }: Omit<Props, 'onClose'>) {
+function FileContents({ asset, sourceRevision, projectId, nodeId, poster }: FileProps) {
   const [src, setSrc] = useState<string>();
   const [officePdfSize, setOfficePdfSize] = useState(0);
   const [preview, setPreview] = useState<MetadataPreview | { kind: 'document' }>();
@@ -41,14 +46,20 @@ function FileContents({ asset, sourceRevision, projectId, nodeId, poster }: Omit
   const audio = format !== null && audioFormats.includes(format);
   const image = format !== null && imageFormat(format);
   const textFile = format === 'txt' || format === 'md' || format === 'json';
-  const office = format === 'pptx' || format === 'docx' || format === 'odt';
+  const docx = format === 'docx';
+  const office = format === 'pptx' || format === 'odt';
+  const table = format === 'xlsx' || format === 'csv' || format === 'tsv';
   const canvas = useRef<HTMLCanvasElement>(null);
+  const pdfViewport = useRef<HTMLDivElement>(null);
   const pdfDocument = useRef<import('pdfjs-dist').PDFDocumentProxy>(null);
   const [pdfPages, setPdfPages] = useState(0);
+  const [pdfZoom, setPdfZoom] = useState(1);
+  useDocumentZoomWheel(pdfViewport, factor => setPdfZoom(current => limitPdfZoom(current * factor)),
+    format === 'pdf' && pdfPages > 0 && !error);
 
   useEffect(() => {
     const api = window.forge?.project;
-    if (!api || video || model) return;
+    if (!api || video || model || table) return;
     const input = { projectId, nodeId, versionId };
     const controller = new AbortController();
     const { signal } = controller;
@@ -56,7 +67,7 @@ function FileContents({ asset, sourceRevision, projectId, nodeId, poster }: Omit
     const release = (value: { src: string; media: boolean }) =>
       (value.media ? api.videoRelease(value.src) : api.releaseImage(value.src)).catch(() => {});
     async function load() {
-      if (pdf || image || textFile) {
+      if (docx || pdf || image || textFile) {
         const reply = await api!.viewerAsset(input);
         if (!reply.ok) throw new Error(reply.error.message);
         if (signal.aborted) { await release(reply.value); return; }
@@ -86,7 +97,7 @@ function FileContents({ asset, sourceRevision, projectId, nodeId, poster }: Omit
     }
     void load().catch(error => { if (!signal.aborted) setError(error.message || 'Could not read this file.'); });
     return () => { controller.abort(); if (lease) void release(lease); };
-  }, [projectId, nodeId, versionId, video, model, pdf, image, audio, office, textFile]);
+  }, [projectId, nodeId, versionId, video, model, pdf, image, audio, docx, office, textFile, table]);
 
   useEffect(() => {
     if (!textFile || !src) return;
@@ -133,44 +144,62 @@ function FileContents({ asset, sourceRevision, projectId, nodeId, poster }: Omit
     void document.getPage(page).then(sheet => {
       if (!active) return;
       const base = sheet.getViewport({ scale: 1 });
-      const pane = element.parentElement;
+      const pane = pdfViewport.current;
       if (!pane) return;
       const draw = () => {
         if (!active || !pane.clientWidth || !pane.clientHeight) return;
-        const fit = Math.min(pane.clientWidth / base.width, pane.clientHeight / base.height);
-        const scale = Math.min(fit * window.devicePixelRatio, Math.sqrt(24_000_000 / (base.width * base.height)),
+        const displayScale = pdfZoom * Math.min(pane.clientWidth / base.width, pane.clientHeight / base.height);
+        const scale = Math.min(displayScale * window.devicePixelRatio, Math.sqrt(24_000_000 / (base.width * base.height)),
           8192 / Math.max(base.width, base.height));
         const viewport = sheet.getViewport({ scale });
         task?.cancel();
-        element.width = Math.ceil(viewport.width);
-        element.height = Math.ceil(viewport.height);
-        element.style.width = Math.round(base.width * fit) + 'px';
-        element.style.height = Math.round(base.height * fit) + 'px';
-        task = sheet.render({ canvas: element, viewport, background: '#fff' });
-        void task.promise.catch(problem => {
+        element.style.width = Math.round(base.width * displayScale) + 'px';
+        element.style.height = Math.round(base.height * displayScale) + 'px';
+        const bitmap = window.document.createElement('canvas');
+        bitmap.width = Math.ceil(viewport.width);
+        bitmap.height = Math.ceil(viewport.height);
+        const next = sheet.render({ canvas: bitmap, viewport, background: '#fff' });
+        task = next;
+        void next.promise.then(() => {
+          if (!active || task !== next) return;
+          element.width = bitmap.width;
+          element.height = bitmap.height;
+          element.getContext('2d')?.drawImage(bitmap, 0, 0);
+        }).catch(problem => {
           if (active && problem.name !== 'RenderingCancelledException') setError('Could not render this page.');
         });
       };
       observer = new ResizeObserver(draw);
       observer.observe(pane);
-      draw();
     }).catch(() => { if (active) setError('Could not render this page.'); });
     return () => { active = false; observer?.disconnect(); task?.cancel(); };
-  }, [page, pdfPages]);
+  }, [page, pdfPages, pdfZoom]);
 
   if (error) return <p role="alert">{error}</p>;
+  const playbackId = projectId + ':' + nodeId + ':' + versionId + ':viewer';
   if (model) return <Suspense fallback={<p role="status">Opening 3D scene…</p>}><ModelViewer
     projectId={projectId} nodeId={nodeId} versionId={versionId} format={format} name={name} /></Suspense>;
-  if (video) return <VideoPlayer viewer projectId={projectId} nodeId={nodeId} versionId={versionId}
-    sourceRevision={sourceRevision} format={format} name={name} poster={poster} onClose={() => {}} />;
+  if (table) return <Suspense fallback={<p role="status">Opening table…</p>}><TableViewer
+    projectId={projectId} nodeId={nodeId} versionId={versionId} /></Suspense>;
+  if (docx) {
+    const loading = <p role="status">Opening document…</p>;
+    return src ? <Suspense fallback={loading}><DocxViewer src={src} /></Suspense> : loading;
+  }
+  if (video) return <MediaPlayerSlot id={playbackId}><VideoPlayer viewer projectId={projectId} nodeId={nodeId} versionId={versionId}
+    sourceRevision={sourceRevision} format={format} name={name} poster={poster} onClose={() => {}} /></MediaPlayerSlot>;
   if (pdfPages) return <>
-    <div className="file-viewer-picture"><canvas ref={canvas} aria-label={'Page ' + page} /></div>
-    <PageControls page={page} total={pdfPages} onPage={setPage} />
+    <div className="file-viewer-pdf-scroll" ref={pdfViewport}>
+      <div><canvas ref={canvas} aria-label={'Page ' + page} /></div>
+    </div>
+    <PageControls page={page} total={pdfPages} onPage={next => {
+      pdfViewport.current?.scrollTo(0, 0);
+      setPage(next);
+    }} />
   </>;
   if (image && src) return format === 'gif' || format === 'webp' ? <AnimatedPicture src={src} name={name} format={format} />
     : <PhotoViewer src={src} name={name} onError={() => setError('Could not display this image.')} />;
-  if (audio) return <AudioPlayer viewer name={name} projectId={projectId} nodeId={nodeId} versionId={versionId}
-    cover={preview?.kind === 'image' ? preview.src : undefined} />;
+  if (audio) return <MediaPlayerSlot id={playbackId}><AudioPlayer viewer name={name} projectId={projectId} nodeId={nodeId} versionId={versionId}
+    cover={preview?.kind === 'image' ? preview.src : undefined} /></MediaPlayerSlot>;
   if (text !== undefined) return <>
     <div className="file-viewer-document"><pre>{text}</pre></div>
     {bytes > textPageSize && <PageControls page={page} total={Math.ceil(bytes / textPageSize)} onPage={setPage} />}
@@ -189,10 +218,13 @@ function FileContents({ asset, sourceRevision, projectId, nodeId, poster }: Omit
   return <p role="status">Opening file…</p>;
 }
 
-export function FileViewer({ onClose, ...props }: Props) {
+export function FileViewer({ onClose, onNavigate, ...props }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const layout = useRef<HTMLElement>(null);
   const close = useRef(onClose);
+  const navigate = useRef(onNavigate);
   close.current = onClose;
+  navigate.current = onNavigate;
   useEffect(() => {
     const element = dialog.current;
     if (!element) return;
@@ -204,17 +236,52 @@ export function FileViewer({ onClose, ...props }: Props) {
       event.stopPropagation();
       close.current();
     };
+    const playback = (event: KeyboardEvent) => {
+      if (!element.open || event.defaultPrevented || event.code !== 'Space' || event.isComposing ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const target = event.target;
+      if (target instanceof Node && target !== element.ownerDocument.body && !element.contains(target)) return;
+      const toggle = element.querySelector<HTMLButtonElement>('button[data-media-play-toggle]:enabled');
+      if (!toggle) return;
+      const control = target instanceof Element && target.closest(
+        'button, [role="button"], a[href], input:not([type="range"]), select, textarea, [contenteditable]:not([contenteditable="false"])');
+      if (control && control !== toggle) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) toggle.click();
+    };
+    const arrow = (event: KeyboardEvent) => {
+      const move = navigate.current;
+      if (!move || !element.open || event.defaultPrevented ||
+        (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      // Let focused playback sliders keep their native keyboard controls.
+      if (event.target instanceof HTMLElement &&
+        (event.target.isContentEditable || event.target.closest('input, textarea, select'))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (move(event.key === 'ArrowLeft' ? -1 : 1)) {
+        element.querySelector<HTMLMediaElement>('audio, video')?.pause();
+      }
+    };
     element.addEventListener('wheel', wheel, { capture: true, passive: false });
+    element.ownerDocument.addEventListener('keydown', playback, true);
+    element.ownerDocument.addEventListener('keydown', arrow, true);
     return () => {
       element.removeEventListener('wheel', wheel, true);
+      element.ownerDocument.removeEventListener('keydown', playback, true);
+      element.ownerDocument.removeEventListener('keydown', arrow, true);
       element.close();
       void window.forge?.setGalleryImageFullscreen(false).catch(() => {});
     };
   }, []);
+  useEffect(() => {
+    layout.current?.focus({ preventScroll: true });
+  }, [props.asset.versionId]);
   return createPortal(<dialog ref={dialog} className="file-viewer" aria-label={props.asset.name}
     onCancel={event => { event.preventDefault(); onClose(); }}
     onKeyDown={event => { event.stopPropagation(); if (event.key === 'Escape') { event.preventDefault(); onClose(); } }}>
-    <section className="file-viewer-layout">
+    <section className="file-viewer-layout" ref={layout} tabIndex={-1}>
       <header>{props.asset.name}</header>
       <FileContents key={props.asset.versionId} {...props} />
     </section>

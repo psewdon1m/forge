@@ -26,7 +26,7 @@ type Props = {
   selected: Point; onSelect: (point: Point) => void; onDirty: (dirty: boolean) => void;
   onSheetStep: (step: number) => void;
   onEdit: (edit: DatasetWorkbookEdit, done?: () => void) => void;
-  onAttach: (cell: DatasetCellAddress, source?: DatasetAttachmentSource) => void;
+  onAttach?: (cell: DatasetCellAddress, source?: DatasetAttachmentSource) => void;
   onError: (message: string) => void;
 };
 
@@ -495,7 +495,7 @@ export function DatasetGrid({ projectId, nodeId, sheetIndex, sheet, busy, readOn
           onError('Cell attachments can be pasted within the same project.');
           return;
         }
-        const assets = new Map(data.attachments.map(item => [keyOf(item), item.asset]));
+        const assets = new Map((onAttach ? data.attachments : []).map(item => [keyOf(item), item.asset]));
         const cells: DatasetCellEdit[] = [];
         data.values.forEach((row, y) => row.forEach((value, x) => {
           if (typeof value !== 'string') return;
@@ -513,7 +513,7 @@ export function DatasetGrid({ projectId, nodeId, sheetIndex, sheet, busy, readOn
       if (!reply) return;
       if (!reply.ok) onError(reply.error.message);
       else if (reply.value?.kind === 'text') pasteText(reply.value.text, point);
-      else if (reply.value) onAttach(cellAddress(point), reply.value);
+      else if (reply.value) onAttach?.(cellAddress(point), reply.value);
     } catch { onError('Could not read the clipboard.'); }
   }
 
@@ -544,8 +544,8 @@ export function DatasetGrid({ projectId, nodeId, sheetIndex, sheet, busy, readOn
       copy,
       { label: 'Paste', icon: <ClipboardPaste size={15} />, shortcut: 'Ctrl+V', run: () => void readClipboard(point) },
       { label: 'Clear cells', icon: <Trash2 size={15} />, shortcut: 'Delete', run: () => emptySelection(true) },
-      { label: attachments.length ? 'Replace attachment…' : 'Attach file…', icon: <Paperclip size={15} />,
-        disabled: selectionCount > 1, run: () => onAttach(target) },
+      ...(onAttach ? [{ label: attachments.length ? 'Replace attachment…' : 'Attach file…', icon: <Paperclip size={15} />,
+        disabled: selectionCount > 1, run: () => onAttach(target) }] : []),
       ...(selectionCount > 1 ? [] : attachments).flatMap(asset => [
         { label: 'Open ' + asset.name, icon: <ExternalLink size={15} />, run: () => openAttachment(projectId, target, asset, onError) },
         { label: 'Remove ' + asset.name, icon: <X size={15} />, run: () => onEdit({ kind: 'removeAttachment', sheet: sheetIndex, ...point, versionId: asset.versionId }) },
@@ -554,7 +554,7 @@ export function DatasetGrid({ projectId, nodeId, sheetIndex, sheet, busy, readOn
   }
 
   function trackFileDrop(event: DragEvent<HTMLDivElement>, point: Point) {
-    if (!event.dataTransfer.types.includes('Files')) return;
+    if (!onAttach || !event.dataTransfer.types.includes('Files')) return;
     event.preventDefault();
     const multiple = Array.from(event.dataTransfer.items).filter(item => item.kind === 'file').length > 1;
     event.dataTransfer.dropEffect = multiple || busy || readOnly || draft ? 'none' : 'copy';
@@ -671,7 +671,7 @@ export function DatasetGrid({ projectId, nodeId, sheetIndex, sheet, busy, readOn
               data-fill={fillPreview && containsCell(fillPreview.range, point) || undefined}
               data-hovered={isHover ? 'cell' : hover && (hover.row === row || hover.column === column) ? 'axis' : undefined}
               data-forge-file-drop={draft || busy || readOnly ? undefined : nodeId}
-              data-forge-dataset-sheet={sheetIndex} data-forge-dataset-row={row} data-forge-dataset-column={column}
+              data-forge-dataset-sheet={onAttach ? sheetIndex : undefined} data-forge-dataset-row={row} data-forge-dataset-column={column}
               data-file-drop={fileDrop?.point.row === row && fileDrop.point.column === column ? (fileDrop.multiple ? 'blocked' : 'ready') : undefined}
               onDragOver={event => trackFileDrop(event, point)}
               onDragLeave={event => {

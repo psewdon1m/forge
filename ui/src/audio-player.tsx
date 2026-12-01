@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { MediaControls, useMediaWaveform } from './media-controls';
+import { requestPlaybackSource, useMediaClock, useMediaPlaying } from './media-playback';
 import { audioFormats, publishAudioPosition } from './audio-scope-media';
 import { useDesktopPreferences } from './use-settings';
 import type { AssetSelection } from './project-api';
@@ -18,6 +19,8 @@ export function AudioPlayer({ name, projectId, nodeId, versionId, cover, viewer,
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [playing, setPlaying] = useState(false);
+  const reportPlaying = useMediaPlaying();
+  useMediaClock(element, playing, projectId, versionId, setTime);
   const [volume, setVolume] = useState(playbackVolume / 100);
   const [muted, setMuted] = useState(false);
   const [error, setError] = useState('');
@@ -28,26 +31,30 @@ export function AudioPlayer({ name, projectId, nodeId, versionId, cover, viewer,
 
   useEffect(() => {
     if (active) setRequested(true);
-    else element.current?.pause();
   }, [active]);
 
   useEffect(() => {
     const api = window.forge?.project;
     if (!api || !requested) return;
-    let live = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     let lease: string | undefined;
     setSrc(undefined);
-    void api.viewerAsset({ projectId, nodeId, versionId, audioCompatibility: compatible }).then(reply => {
+    setError('');
+    void requestPlaybackSource(() => api.viewerAsset({ projectId, nodeId, versionId, audioCompatibility: compatible }), signal).then(reply => {
+      if (!reply) return;
       if (!reply.ok) {
-        if (live) setError(reply.error.message);
+        if (!signal.aborted) setError(reply.error.message);
         return;
       }
-      if (live) {
-        lease = reply.value.src;
-        setSrc(lease);
-      } else void api.videoRelease(reply.value.src);
-    }).catch(() => { if (live) setError('Could not open this audio file.'); });
-    return () => { live = false; if (lease) void api.videoRelease(lease).catch(() => {}); };
+      if (signal.aborted) { void api.videoRelease(reply.value.src).catch(() => {}); return; }
+      lease = reply.value.src;
+      setSrc(lease);
+    }).catch(() => { if (!signal.aborted) setError('Could not open this audio file.'); });
+    return () => {
+      controller.abort();
+      if (lease) void api.videoRelease(lease).catch(() => {});
+    };
   }, [requested, compatible, projectId, nodeId, versionId]);
 
   const seek = (next: number) => {
@@ -77,16 +84,17 @@ export function AudioPlayer({ name, projectId, nodeId, versionId, cover, viewer,
       onDurationChange={({ currentTarget: audio }) => setDuration(Number.isFinite(audio.duration) ? audio.duration : 0)}
       onTimeUpdate={({ currentTarget: audio }) => {
         setTime(audio.currentTime);
-        if (!audio.paused) publishAudioPosition(projectId, versionId, audio.currentTime);
       }}
       onSeeked={({ currentTarget: audio }) => publishAudioPosition(projectId, versionId, audio.currentTime)}
-      onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
+      onPlay={() => { setPlaying(true); reportPlaying(true); }}
+      onPause={() => { setPlaying(false); reportPlaying(false); }}
+      onEnded={() => { setPlaying(false); reportPlaying(false); }}
       onError={() => {
         if (!compatible) { restart.current = { time, playing }; setCompatible(true); }
-        else setError('The local decoder could not play this audio.');
+        else { setError('The local decoder could not play this audio.'); reportPlaying(false); }
       }} />}
     <MediaControls media="audio" time={time} duration={duration} playing={playing} opening={!src}
-      waveform={waveform?.src} frame={waveform?.sampleRate ? 'Sample ' + Math.floor(time * waveform.sampleRate) : undefined}
+      waveform={waveform?.peaks} frame={waveform?.sampleRate ? 'Sample ' + Math.floor(time * waveform.sampleRate) : undefined}
       onSeek={seek} onPlayPause={() => {
         const audio = element.current;
         if (audio?.paused) play(audio);

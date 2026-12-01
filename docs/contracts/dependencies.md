@@ -8,6 +8,8 @@ The checked-in npm and Cargo lockfiles constrain development builds. The Windows
 | React / React DOM | 19.3.1 | MIT | Application UI |
 | React Flow | 12.12.1 | MIT | Space and Scheme geometry and interaction |
 | Three.js | 0.187.0 | MIT | Read-only 3D viewport, materials, cameras, lighting and animation |
+| pdf-lib | 1.17.1 | MIT | Assemble edited PDF results in Editor |
+| EigenPal DOCX Editor Core / React | 2.42.0 | Apache-2.0 | Local DOCX editing and serialization |
 | occt-import-js | 0.0.23 | LGPL-2.1 with separate Open CASCADE notices | Local STEP triangulation in a bounded Node worker |
 | Lucide React | 1.77.0 | ISC as declared by package, with bundled notices | Interface icons |
 | Space Grotesk Variable / IBM Plex Mono | 5.3.0 wrappers | OFL-1.1 | Locally packaged fonts |

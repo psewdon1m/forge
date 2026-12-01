@@ -1066,6 +1066,58 @@ impl AssetStore {
         )
     }
 
+    pub(crate) fn prepare_import_refresh(
+        &self,
+        db: &Connection,
+        project_path: &Path,
+        source: &Path,
+        previous: &AssetRef,
+    ) -> Result<Option<AssetRef>> {
+        if AssetFormat::from_path(source)? != previous.format {
+            return Err(Error::Invalid(
+                "Choose a replacement with the original format",
+            ));
+        }
+        let mut input = open_source(source)?;
+        let initial = input.metadata()?;
+        if initial.len() == 0 || initial.len() > MAX_SPACE_IMPORT_BYTES {
+            return Err(Error::Invalid(
+                "The updated file is empty or exceeds 10 GiB",
+            ));
+        }
+        let mut remaining = MAX_SPACE_IMPORT_BYTES;
+        let (bytes, sha256) = copy_and_hash(
+            &mut (&mut input).take(initial.len()),
+            &mut io::sink(),
+            &mut remaining,
+        )?;
+        check_source_version(&input, &initial, bytes)?;
+        if sha256 == previous.sha256 {
+            return Ok(None);
+        }
+        if let Some(path) = storage::project_relative(project_path, source)? {
+            input.rewind()?;
+            validate_content(&mut input, previous.format)?;
+            check_source_version(&input, &initial, bytes)?;
+            let asset = AssetRef {
+                version_id: Uuid::new_v4(),
+                bytes,
+                sha256,
+                ..previous.clone()
+            };
+            if self.verified_path(&path, &asset, &mut || Ok(()))?.is_none() {
+                return Err(Error::Invalid("The project file changed during import"));
+            }
+            return self.stage_reference(db, asset, path).map(Some);
+        }
+        let mut remaining = MAX_SPACE_IMPORT_BYTES;
+        let asset = self.prepare(db, source, &mut remaining, Some(previous))?;
+        if asset.sha256 != sha256 {
+            return Err(Error::Invalid("The source file changed during import"));
+        }
+        Ok(Some(asset))
+    }
+
     pub fn prepare_edited_document(
         &self,
         db: &Connection,
@@ -1670,10 +1722,7 @@ fn validate_content(file: &mut File, format: AssetFormat) -> Result<()> {
         }
         AssetFormat::Wav => {
             let bytes = file.metadata()?.len();
-            let mut prefix = Vec::new();
-            file.take(TEXT_PREVIEW_BYTES as u64)
-                .read_to_end(&mut prefix)?;
-            crate::wav::duration(&prefix, bytes).map(|_| ())
+            crate::wav::validate(file, bytes)
         }
         AssetFormat::Opaque => Ok(()),
         _ => formats::validate(file, format),

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { publishAudioPosition } from './audio-scope-media';
 import { useDesktopPreferences } from './use-settings';
 import { MediaControls, useMediaWaveform } from './media-controls';
+import { requestPlaybackSource, useMediaClock, useMediaPlaying } from './media-playback';
 import { getScopeMedia, publishScopeVideoFrame, sampleScopeFrame, scopeMediaKey, tracksScopeVideo, type ScopeSource } from './scope-media';
 import type { AssetFormat, DirectoryVideoSelection, VideoFormat, VideoPlayback, VideoSelection } from './project-api';
 
@@ -109,6 +110,8 @@ export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevisi
   const [compatibility, setCompatibility] = useState<VideoPlayback['compatibility']>();
   const lease = useRef<string | undefined>(undefined);
   const player = useRef<HTMLVideoElement>(null);
+  const reportPlaying = useMediaPlaying();
+  useMediaClock(player, playing, projectId, versionId, setTime);
   const playOnLoad = useRef(false);
   const captureFrame = useRef<() => void>(undefined);
   const mediaKey = scopeMediaKey({ projectId, nodeId, versionId });
@@ -117,51 +120,39 @@ export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevisi
   const waveform = useMediaWaveform(customControls ? src : undefined);
   useEffect(() => {
     if (card && active) setRequested(true);
-    else if (card) {
-      playOnLoad.current = false;
-      player.current?.pause();
-    }
   }, [active, card]);
   useEffect(() => {
     if (!api || !requested) return;
-    let current = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     setSrc(undefined);
     setError('');
     if (card) setPlaying(false);
-    void api.videoOpen({ projectId, nodeId, versionId, format, sourceRevision, compatibility, viewer, inline: card, countFrames: customControls }).then(reply => {
+    const input = { projectId, nodeId, versionId, format, sourceRevision, compatibility, viewer, inline: card, countFrames: customControls };
+    void requestPlaybackSource(() => api.videoOpen(input), signal).then(reply => {
+      if (!reply) return;
       if (!reply.ok) {
-        if (current) {
+        if (!signal.aborted) {
           setError(reply.error.message);
           if (card) setRequested(false);
         }
         return;
       }
-      if (!current) { void api.videoRelease(reply.value.src).catch(() => {}); return; }
+      if (signal.aborted) { void api.videoRelease(reply.value.src).catch(() => {}); return; }
       lease.current = reply.value.src;
       setFrames(reply.value.frames);
       setSrc(reply.value.src);
     }).catch(() => {
-      if (!current) return;
+      if (signal.aborted) return;
       setError('The video could not be opened.');
       if (card) setRequested(false);
     });
     return () => {
-      current = false;
+      controller.abort();
       if (lease.current) void api.videoRelease(lease.current).catch(() => {});
       lease.current = undefined;
     };
   }, [api, projectId, nodeId, versionId, format, sourceRevision, compatibility, requested, card, viewer, customControls]);
-
-  useEffect(() => {
-    const video = player.current;
-    if (!video || !src || !customControls || !playing) return;
-    const update = (_now: number, frame: VideoFrameCallbackMetadata) => {
-      setTime(frame.mediaTime);
-      callback = video.requestVideoFrameCallback(update);
-    };
-    let callback = video.requestVideoFrameCallback(update);
-    return () => video.cancelVideoFrameCallback(callback);
-  }, [src, customControls, playing]);
 
   useEffect(() => {
     const video = player.current;
@@ -183,6 +174,14 @@ export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevisi
       }
       callback = video.requestVideoFrameCallback(update);
     };
+    // Chromium may skip presentation callbacks for a video that is playing offscreen.
+    const fallback = window.setInterval(() => {
+      const now = performance.now();
+      if (!video.paused && now - lastCapture >= 150 && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+        captureCurrent();
+        lastCapture = now;
+      }
+    }, 100);
     captureFrame.current = captureCurrent;
     video.addEventListener('loadeddata', captureCurrent);
     video.addEventListener('seeking', clearPresented);
@@ -192,6 +191,7 @@ export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevisi
     captureCurrent();
     return () => {
       captureFrame.current = undefined;
+      window.clearInterval(fallback);
       video.cancelVideoFrameCallback(callback);
       video.removeEventListener('loadeddata', captureCurrent);
       video.removeEventListener('seeking', clearPresented);
@@ -201,6 +201,7 @@ export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevisi
   }, [src, mediaKey, tracked]);
 
   function failed(message: string) {
+    reportPlaying(false);
     setError(message);
     setSrc(undefined);
     if (card) {
@@ -264,18 +265,17 @@ export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevisi
         if (!supportedSize(video)) { failed('The video has no supported picture or exceeds the playback dimensions.'); return; }
         const time = tracked ? getScopeMedia(mediaKey)?.frame?.time : undefined;
         if (card && time && time < video.duration) video.currentTime = time;
-        if (card && active && playOnLoad.current) playCard(video);
+        if (card && playOnLoad.current) playCard(video);
       }}
       onDurationChange={customControls ? ({ currentTarget: video }) =>
         setDuration(Number.isFinite(video.duration) ? video.duration : 0) : undefined}
       onTimeUpdate={({ currentTarget: video }) => {
         if (customControls) setTime(video.currentTime);
-        if (!video.paused) publishAudioPosition(projectId, versionId, video.currentTime);
       }}
       onSeeked={({ currentTarget: video }) => publishAudioPosition(projectId, versionId, video.currentTime)}
-      onPlay={customControls ? () => setPlaying(true) : undefined}
-      onPause={customControls ? () => setPlaying(false) : undefined}
-      onEnded={customControls ? () => setPlaying(false) : undefined}
+      onPlay={() => { setPlaying(true); reportPlaying(true); }}
+      onPause={() => { setPlaying(false); reportPlaying(false); }}
+      onEnded={() => { setPlaying(false); reportPlaying(false); }}
       onError={() => {
         if (compatibility) failed('The local decoder could not play this video.');
         else setCompatibility(tracked ? 'scopePlayback' : 'playback');
@@ -293,12 +293,12 @@ export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevisi
         {opening && <span role="status">{compatibility ? 'Preparing video…' : 'Opening video…'}</span>}
       </div>
       <MediaControls media="video" time={time} duration={src ? duration : 0} opening={opening}
-        playing={isPlaying} frame={frame} waveform={waveform?.src} onPlayPause={toggleCardPlayback} onSeek={next => {
+        playing={isPlaying} frame={frame} waveform={waveform?.peaks} onPlayPause={toggleCardPlayback} onSeek={next => {
           if (!player.current) return;
           player.current.currentTime = next;
           setTime(next);
           publishAudioPosition(projectId, versionId, next);
-        }} sound={viewer ? { volume, muted, onVolume: next => {
+        }} sound={viewer && waveform ? { volume, muted, onVolume: next => {
           if (player.current) player.current.volume = next;
           setVolume(next);
         }, onMute: () => {

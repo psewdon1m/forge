@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rmdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import electron from 'electron';
@@ -82,7 +82,7 @@ try {
   for (const workflowCard of [card, saverCard]) {
     for (const input of ['files', 'trigger']) {
       const handle = workflowCard.locator('.react-flow__handle.target[data-handleid="' + input + '"]');
-      await expect(handle).toHaveCSS('border-radius', '50%');
+      await expect(handle.locator('.space-port-circle > circle')).toBeVisible();
       const size = await handle.evaluate(element => {
         const { width, height } = getComputedStyle(element);
         return [parseFloat(width), parseFloat(height)];
@@ -93,6 +93,7 @@ try {
     await expect(workflowCard.locator('.react-flow__handle.source[data-handleid="signal"]')).toHaveCSS('border-radius', '0px');
   }
   await expect(saverCard.locator('.react-flow__handle.target[data-handleid="exportPath"]')).toHaveCSS('border-radius', '0px');
+  await expect(saverCard.getByRole('combobox')).toHaveCount(0);
   const mode = card.getByRole('combobox', { name: 'Mode', exact: true });
   const container = card.getByRole('combobox', { name: 'Container', exact: true });
   const profile = card.getByRole('combobox', { name: 'Compression', exact: true });
@@ -112,7 +113,7 @@ try {
     });
   }, { compressor, saver });
   const config = async () => JSON.parse((await view()).space.nodes.find(node => node.id === compressor).content.payload).config;
-  async function runAndWait(file) {
+  async function runAndWait(file, expectedState = 'done') {
     await page.evaluate(() => { window.compressorEvents.length = 0; window.saverResult = null; });
     const pulse = button('Send signal');
     await expect(pulse).toBeEnabled();
@@ -121,7 +122,8 @@ try {
       window.compressorEvents.some(event => event.state === 'error'))), { timeout: 30_000 }).toBe(true);
     const saverResult = await page.evaluate(() => window.saverResult ||
       window.compressorEvents.find(event => event.state === 'error'));
-    assert.equal(saverResult.state, 'done', saverResult.detail);
+    assert.equal(saverResult.state, expectedState, saverResult.detail);
+    if (expectedState === 'error') return saverResult;
     assert((await stat(file)).isFile());
     await expect(card.getByLabel('Compression progress')).toHaveAttribute('value', '100');
     await expect(card.getByText(/Elapsed/)).toBeVisible();
@@ -131,11 +133,20 @@ try {
     assert(events.some(event => event.state === 'done' && event.compression?.finishedAt));
   }
   const savedOpaque = path.join(output, 'data_v1.opaque');
-  const expectedFiles = ['data_v1.opaque', 'frame_v1.png', noteName.replace('.txt', '_v1.txt')].sort();
+  const savedNote = path.join(output, noteName.replace('.txt', '_v1.txt'));
+  const expectedFiles = ['data_v1.opaque', 'frame_v1.png', path.basename(savedNote)].sort();
+  await mkdir(output, { recursive: true });
+  await writeFile(savedOpaque, 'Old attachment');
+  await mkdir(savedNote);
+  assert.match((await runAndWait(savedNote, 'error')).detail, /Only a regular file can be replaced/);
+  assert.equal(await readFile(savedOpaque, 'utf8'), 'Old attachment');
+  assert.deepEqual((await readdir(output)).sort(), ['data_v1.opaque', path.basename(savedNote)].sort());
+  await rmdir(savedNote);
+  await writeFile(savedNote, 'Old note');
   await runAndWait(savedOpaque);
   assert.deepEqual((await readdir(output)).sort(), expectedFiles);
   assert.deepEqual(await readFile(savedOpaque), opaqueContents);
-  assert.deepEqual(await readFile(path.join(output, noteName.replace('.txt', '_v1.txt'))), contents);
+  assert.deepEqual(await readFile(savedNote), contents);
   assert((await stat(path.join(output, 'frame_v1.png'))).size <= (await stat(picture)).size);
   await runAndWait(savedOpaque);
   assert.deepEqual((await readdir(output)).sort(), expectedFiles);

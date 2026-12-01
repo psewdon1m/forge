@@ -77,9 +77,24 @@ type Props = GalleryScope & {
 
 export function GalleryPlain({ projectId, nodeId, items, busy, visible, onImport, onChange }: Props) {
   const section = useRef<HTMLElement>(null);
-  const [viewer, setViewer] = useState<{ asset: AssetRef; sourceRevision: string; trigger: HTMLButtonElement; poster?: string | null }>();
+  const [viewer, setViewer] = useState<{ asset: AssetRef; sourceRevision: string; poster?: string | null }>();
   const [menu, setMenu] = useState<{ asset: AssetRef; screen: { x: number; y: number }; trigger: HTMLButtonElement }>();
   const { catalog, current, error } = useGalleryCatalog({ projectId, nodeId, items, active: visible && !busy });
+
+  function tile(versionId: string) {
+    return section.current?.querySelector<HTMLButtonElement>('.gallery-tile[data-version="' + CSS.escape(versionId) + '"]');
+  }
+
+  function navigateViewer(step: -1 | 1) {
+    if (!viewer || !catalog || !current || busy) return false;
+    const index = catalog.items.findIndex(asset => asset.versionId === viewer.asset.versionId);
+    if (index < 0) return false;
+    const asset = catalog.items[index + step];
+    if (!asset) return false;
+    const poster = videoFormat(asset.format) ? tile(asset.versionId)?.querySelector('img')?.getAttribute('src') : undefined;
+    setViewer({ asset, sourceRevision: catalog.sourceRevision, poster });
+    return true;
+  }
 
   function move(index: number, delta: number) {
     const next = [...items];
@@ -114,14 +129,18 @@ export function GalleryPlain({ projectId, nodeId, items, busy, visible, onImport
     {!!items.length && !catalog && !busy && !error && <p role="status">Reading Gallery…</p>}
     {catalog && <GalleryMosaic projectId={projectId} nodeId={nodeId} catalog={catalog}
       active={visible && !busy && current} interactive busy={busy || !current}
-      onOpen={(asset, trigger, poster) => setViewer({ asset, sourceRevision: catalog.sourceRevision, trigger, poster })} onMenu={openMenu} />}
+      onOpen={(asset, poster) => setViewer({ asset, sourceRevision: catalog.sourceRevision, poster })} onMenu={openMenu} />}
     {menu && menuCommands.length > 0 && createPortal(<SpaceCommandMenu title="Gallery actions" screen={menu.screen} commands={menuCommands}
       onClose={focus => { if (focus) menu.trigger.focus({ preventScroll: true }); setMenu(undefined); }}
       onSelect={command => { section.current?.focus({ preventScroll: true }); setMenu(undefined); command.run?.(); }} />, document.body)}
     {viewer && <FileViewer asset={viewer.asset} sourceRevision={viewer.sourceRevision} projectId={projectId} nodeId={nodeId}
-      poster={viewer.poster} onClose={() => {
+      poster={viewer.poster} onNavigate={navigateViewer} onClose={() => {
         setViewer(undefined);
-        requestAnimationFrame(() => (viewer.trigger.isConnected ? viewer.trigger : section.current)?.focus({ preventScroll: true }));
+        requestAnimationFrame(() => {
+          const selected = tile(viewer.asset.versionId);
+          selected?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          (selected ?? section.current)?.focus({ preventScroll: true });
+        });
       }} />}
   </section>;
 }

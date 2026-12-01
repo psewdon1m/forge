@@ -79,6 +79,10 @@ try {
   await expect(snapButton(page)).toHaveAttribute('aria-pressed', 'true');
   await snapButton(page).click();
   await expect(snapButton(page)).toHaveAttribute('aria-pressed', 'false');
+  await openSettings(page, 'Workspace');
+  const autoRefresh = page.getByRole('switch', { name: 'Auto-refresh imported files', exact: true });
+  await autoRefresh.uncheck();
+  await expect(autoRefresh).toBeEnabled();
   await enter(page, 'Settings');
   await enter(page, 'Export settings');
   await expectNoticeDetail(page, 'Export settings', 'success', 'preferences-off.zip.');
@@ -106,7 +110,9 @@ const manifest = JSON.parse((await command('tar.exe', ['-xOf', archive, 'manifes
 assert.equal(manifest.scope, 'settings');
 assert.equal(manifest.restoreMode, 'replace');
 const archived = JSON.parse((await command('tar.exe', ['-xOf', archive, 'data/settings.json'])).stdout);
-assert.deepEqual(archived, { schemaVersion: 1, preferences: { snapToGrid: false } });
+assert.equal(archived.schemaVersion, 2);
+assert.equal(archived.preferences.snapToGrid, false);
+assert.equal(archived.preferences.desktop.refreshImportedFiles, false);
 
 app = await launch('Source profile');
 try {
@@ -136,7 +142,8 @@ try {
 
   await select(app, archive);
   await inspectButton(page).click();
-  await expect(page.getByText('Settings schema 1 · Snap to grid off')).toBeVisible();
+  await expect(page.getByText('Settings schema 2 · Snap to grid off')).toBeVisible();
+  await expect(page.getByText(/Imported file auto-refresh off/)).toBeVisible();
   await restoreButton(page).click();
   await expect(restoreButton(page)).toBeEnabled();
   assert.deepEqual(await readSettings(page), initial);
@@ -163,6 +170,7 @@ try {
   await expect(operationNotice(page, 'Restore settings', 'success')).toBeVisible();
   const applied = await readSettings(page);
   assert.equal(applied.preferences.snapToGrid, false);
+  assert.equal(applied.preferences.desktop.refreshImportedFiles, false);
   assert.equal(applied.revision, advanced.revision + 1);
   revision = applied.revision;
   assert.deepEqual(value(await page.evaluate(() => window.forge.project.view())), before);
@@ -178,7 +186,9 @@ try {
   await openRecent(page, destinationTitle);
   await expect(snapButton(page)).toBeEnabled();
   await expect(snapButton(page)).toHaveAttribute('aria-pressed', 'false');
-  assert.equal((await readSettings(page)).revision, revision);
+  const restored = await readSettings(page);
+  assert.equal(restored.revision, revision);
+  assert.equal(restored.preferences.desktop.refreshImportedFiles, false);
 } finally {
   await app.close();
 }

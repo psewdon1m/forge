@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Play, Save } from 'lucide-react';
 import type { AssetRef, ProjectView } from './project-api';
-import { VideoPlayer, videoFormat } from './video-player';
 import { isSignalKind, signalTypes } from './signal-controls';
 import { galleryReads } from './gallery-mosaic';
 
@@ -16,10 +15,11 @@ export type WorkflowConfig = Record<string, string | number>;
 export type LinkedExportPath = { folder: string; key: string };
 export type ConverterFormat = { source: string; targets: string[] };
 type Progress = {
-  phase: 'preparing' | 'converting' | 'compressing' | 'finishing' | 'archiving' | 'saving';
+  phase: 'preparing' | 'converting' | 'compressing' | 'finishing' | 'archiving' | 'saving' | 'rendering';
   startedAt: number; finishedAt?: number; fraction?: number; remainingMs?: number;
 };
-export type WorkflowStatus = { state: 'done' | 'error' | 'running'; pulse?: string; detail?: string; conversion?: Progress; compression?: Progress; revision?: Progress };
+export type WorkflowStatus = { state: 'done' | 'error' | 'running'; pulse?: string; signalAt?: number; detail?: string; sourceVersion?: string;
+  conversion?: Progress; compression?: Progress; revision?: Progress; render?: Progress };
 export type WorkflowEvent = {
   projectId: string; nodeId?: string; status?: WorkflowStatus; view?: ProjectView; signalSchedules?: Record<string, number>;
 };
@@ -74,7 +74,9 @@ export function WorkflowControls({ kind, settings, status, disabled, onSave, onR
       return;
     }
     setSaving(true);
-    void onSave(next).then(saved => { if (saved) setPathDraft(undefined); }).finally(() => setSaving(false));
+    const updated = { ...next };
+    if (kind === 'saver') delete updated.replace;
+    void onSave(updated).then(saved => { if (saved) setPathDraft(undefined); }).finally(() => setSaving(false));
   };
   const chooseExportPath = async () => {
     const api = window.forge?.project;
@@ -114,6 +116,7 @@ export function WorkflowControls({ kind, settings, status, disabled, onSave, onR
         <div className="workflow-export-path">
           <label>Export path
             <input value={pathDraft ?? displayExportPath(exportPath)} placeholder={displayExportPath(linkedExportPath?.folder ?? 'root')}
+              data-help="Set the output folder. Saver replaces files with the same final name in this folder."
               onChange={event => { setPathDraft(event.currentTarget.value); setPathError(''); }} />
           </label>
           <button type="button" onClick={() => void chooseExportPath()} disabled={!projectId}>Choose</button>
@@ -158,6 +161,14 @@ export function WorkflowProgress({ state, progress, label }: { state: WorkflowSt
     <div><span>Elapsed {elapsed}</span>{percent !== undefined && <span>{percent}%</span>}</div>
     {running && progress.phase !== 'finishing' && <span>{remaining}</span>}
   </div>;
+}
+
+export function EditorRenderProgress({ status, sourceVersion, showError = true }: {
+  status?: WorkflowStatus; sourceVersion: string; showError?: boolean;
+}) {
+  if (!status?.render || status.sourceVersion !== sourceVersion || status.state === 'done') return null;
+  if (status.state === 'error') return showError ? <p className="live-editor-error" role="alert">{status.detail}</p> : null;
+  return <WorkflowProgress label="Render progress" state={status.state} progress={status.render} />;
 }
 
 export function CompressorControls({ settings, status, disabled, onSave }: {
@@ -295,75 +306,4 @@ export function ConverterControls({ projectId, targetId, revision, connected, di
       {status.state === 'running' ? runningLabel : status.detail || (status.state === 'done' ? 'Done' : 'Failed')}
     </output>}
   </div>;
-}
-
-export function SimpleEditor({ projectId, source, settings, onSave, onRun, status, disabled }: {
-  projectId: string; source: { id: string; asset: AssetRef } | undefined; settings: WorkflowConfig;
-  onSave: (settings: WorkflowConfig) => Promise<boolean>; onRun: () => void; status?: WorkflowStatus; disabled: boolean;
-}) {
-  const [draft, setDraft] = useState(settings);
-  const [original, setOriginal] = useState<string>();
-  const [preview, setPreview] = useState<string>();
-  const [message, setMessage] = useState('');
-  const [playing, setPlaying] = useState(false);
-  const key = JSON.stringify(settings);
-  const asset = source?.asset;
-  const inputId = source?.id;
-  const versionId = asset?.versionId;
-  const format = asset?.format;
-  const text = format === 'txt' || format === 'md';
-  const video = format && videoFormat(format) ? format : undefined;
-  useEffect(() => { setDraft(JSON.parse(key)); }, [key]);
-  useEffect(() => {
-    if (!inputId || !versionId) return;
-    const api = window.forge?.project;
-    const args = { projectId, nodeId: inputId, versionId };
-    let live = true;
-    setOriginal(undefined);
-    setPreview(undefined);
-    setMessage('');
-    if (text) void api?.readAssetText(args).then(reply => {
-      if (live) {
-        if (reply.ok) setOriginal(reply.value);
-        else setMessage(reply.error.message);
-      }
-    });
-    else if (!video) void api?.previewAsset(args).then(reply => {
-      if (live && reply.ok && reply.value.kind === 'image') setPreview(reply.value.src);
-    });
-    return () => { live = false; };
-  }, [inputId, projectId, text, versionId, video]);
-  if (!asset || !inputId || !versionId) return <p role="status">Connect one file to Editor.</p>;
-  const changed = JSON.stringify(draft) !== key;
-  const busy = disabled || status?.state === 'running';
-  return <section className="simple-editor" aria-label="Editor workbench">
-    <div className="simple-editor-media">
-      <strong>{asset.name}</strong>
-      {text ? <textarea aria-label="Document text" value={draft.text ?? original ?? ''} maxLength={262144} disabled={busy || original === undefined}
-        onChange={event => setDraft({ ...draft, text: event.currentTarget.value })} />
-        : video ? <button onClick={() => setPlaying(true)}><Play size={15} /> Play video</button>
-        : preview ? <img src={preview} alt={asset.name} style={{ filter: 'brightness(' + (1 + Number(draft.brightness ?? 0)) + ') saturate(' + Number(draft.saturation ?? 1) + ')' }} />
-        : <p>Preview unavailable</p>}
-      {message && <p role="alert">{message}</p>}
-      {playing && video && <VideoPlayer projectId={projectId} nodeId={inputId} versionId={versionId} format={video}
-        name={asset.name} onClose={() => setPlaying(false)} />}
-    </div>
-    <form className="workflow-controls" onSubmit={event => {
-      event.preventDefault();
-      if (!busy && changed) void onSave(draft);
-    }}>
-      <fieldset disabled={busy}>
-        {video && <>{['start', 'end'].map(type => <label key={type}>{type === 'start' ? 'Trim start (s)' : 'Trim end (s)'}
-          <input type="number" min={0} step={.01} value={draft[type] ?? ''} onChange={event => setDraft({ ...draft, [type]: event.currentTarget.value })} />
-        </label>)}</>}
-        {!video && !text && ['brightness', 'saturation'].map((type, index) => <label key={type}>{index ? 'Saturation' : 'Brightness'}
-          <input type="range" min={index ? 0 : -1} max={index ? 3 : 1} step={.01} value={draft[type] ?? index}
-            onChange={event => setDraft({ ...draft, [type]: event.currentTarget.valueAsNumber })} />
-        </label>)}
-        <button disabled={!changed}><Save size={14} /> Save changes</button>
-        <button type="button" disabled={changed} onClick={onRun}><Play size={14} /> Render output</button>
-      </fieldset>
-      {status && <output>{status.detail ?? status.state}</output>}
-    </form>
-  </section>;
 }

@@ -214,15 +214,7 @@ impl<'a> ProjectSnapshot<'a> {
     }
 
     fn write<W: Write + Seek>(&self, builder: &mut Builder<'_, W>, prefix: &str) -> Result<()> {
-        let mut expected = BTreeMap::new();
-        for asset in &self.assets {
-            let path = self.locations.path(asset);
-            if expected.insert(path, asset).is_some_and(|same: &AssetRef| {
-                same.bytes != asset.bytes || same.sha256 != asset.sha256
-            }) {
-                return Err(Error::AssetIntegrity);
-            }
-        }
+        let mut expected = registered_versions(&self.assets, &self.locations);
         builder.write(&format!("{prefix}{PROJECT}"), |writer| {
             serde_json::to_writer(writer, &self.data)?;
             Ok(None)
@@ -250,7 +242,7 @@ impl<'a> ProjectSnapshot<'a> {
             })?;
             if expected
                 .remove(&file.path)
-                .is_some_and(|asset| asset.sha256 != member.sha256 || asset.bytes != member.bytes)
+                .is_some_and(|versions| !matches_registered_member(&file.path, &versions, member))
             {
                 return Err(Error::AssetIntegrity);
             }
@@ -510,15 +502,14 @@ fn verify_registered_members(
         .filter(|name| name.starts_with("files/assets/"))
         .count();
     let mut registered = HashSet::new();
-    for asset in assets {
-        let path = locations.path(asset);
+    for (path, versions) in registered_versions(assets, locations) {
         if path.starts_with("assets/") {
             registered.insert(path.clone());
         }
         let name = format!("files/{path}");
         if !members
             .get(&name)
-            .is_some_and(|member| member.bytes == asset.bytes && member.sha256 == asset.sha256)
+            .is_some_and(|member| matches_registered_member(&path, &versions, member))
         {
             return Err(invalid_archive(
                 "An asset member differs from its registered version",
@@ -529,6 +520,31 @@ fn verify_registered_members(
         return Err(invalid_archive("Registered files and asset members differ"));
     }
     Ok(())
+}
+
+fn registered_versions<'a>(
+    assets: &'a [AssetRef],
+    locations: &crate::assets::AssetLocations,
+) -> BTreeMap<String, Vec<&'a AssetRef>> {
+    let mut versions = BTreeMap::<_, Vec<_>>::new();
+    for asset in assets {
+        versions
+            .entry(locations.path(asset))
+            .or_default()
+            .push(asset);
+    }
+    versions
+}
+
+fn matches_registered_member(path: &str, versions: &[&AssetRef], member: &Member) -> bool {
+    let matches = |asset: &&AssetRef| member.bytes == asset.bytes && member.sha256 == asset.sha256;
+    if path.starts_with("assets/") {
+        versions.iter().all(matches)
+    } else {
+        // Working files have one copy at a project path. Its current contents can
+        // match a newer recorded version while older revisions retain their metadata.
+        versions.iter().any(matches)
+    }
 }
 
 fn path_within(path: &Path, root: &Path) -> bool {

@@ -60,6 +60,20 @@ try {
   }
   const reset = () => page.getByRole('button', { name: 'Reset view', exact: true }).click();
   const back = () => page.getByRole('button', { name: 'Back', exact: true }).click();
+  const status = name => page.locator('.statusbar').and(page.getByLabel(name + ' status', { exact: true }));
+  async function checkZoom(name, canvas) {
+    const bar = status(name);
+    await expect(page.locator('.statusbar')).toHaveCount(1);
+    const level = bar.getByLabel('Zoom level', { exact: true });
+    const zoom = () => canvas.locator('.react-flow__viewport').evaluate(el =>
+      Math.round(new DOMMatrix(getComputedStyle(el).transform).a * 100) + '%');
+    await expect(level).toHaveText('100%');
+    await bar.getByRole('button', { name: 'Zoom in', exact: true }).click();
+    await expect(level).not.toHaveText('100%');
+    await expect(level).toHaveText(await zoom());
+    await bar.getByRole('button', { name: 'Zoom out', exact: true }).click();
+    await expect(level).toHaveText('100%');
+  }
   const card = (canvas, id) => canvas.locator(`.react-flow__node[data-id="${id}"]`);
   const center = async locator => {
     const box = await locator.boundingBox();
@@ -146,6 +160,9 @@ try {
       plainId: crypto.randomUUID(), payload: JSON.stringify({ kind: 'straight', points: [{ x: 0.1, y: 0.5 }, { x: 0.9, y: 0.5 }] }) } } });
   await chromeCommand(page, 'File', 'Revert to Saved Project…');
   const spaceCanvas = page.getByLabel('Space canvas', { exact: true });
+  await reset();
+  await expect(status('Space')).toContainText('6 objects · 1 links');
+  await checkZoom('Space', spaceCanvas);
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
   const spaceRouter = card(spaceCanvas, spaceJunction);
   const spaceLabel = spaceRouter.locator('.junction-label');
@@ -182,6 +199,8 @@ try {
 
   let scheme = await open(schemeId, 'Scheme');
   await reset();
+  await expect(status('Scheme')).toContainText('0 objects · 0 links');
+  await checkZoom('Scheme', scheme);
   await add(scheme, 130, 105, 'Add object', 'Add checklist');
   await expect.poll(async () => (await doc(schemeId)).elements.length).toBe(1);
   const checklist = (await doc(schemeId)).elements[0];
@@ -200,6 +219,7 @@ try {
   const arrow = diagram.elements.find(item => item.kind === 'arrow');
   assert.equal(arrow.arrow.from, checklist.id);
   assert.equal(arrow.arrow.to, figure.id);
+  await expect(status('Scheme')).toContainText('3 objects · 1 links');
 
   await right(scheme, 40, 45, 'Add group', 'Scheme actions');
   await drag(await at(scheme, 90, 80), await at(scheme, 695, 320));
@@ -292,6 +312,8 @@ try {
   await chromeCommand(page, 'File', 'Revert to Saved Project…');
   const pipeline = await open(pipelineId, 'Pipeline');
   await reset();
+  await expect(status('Pipeline')).toContainText((preview.elements.length + 1) + ' objects · ' + preview.lines.length + ' links');
+  await checkZoom('Pipeline', pipeline);
   const output = id => card(pipeline, id).locator('.react-flow__handle.source').first();
   const input = id => card(pipeline, id).locator('.react-flow__handle.target').first();
   const pipelineReady = () => expect(page.getByRole('button', { name: 'New node', exact: true })).toBeEnabled();
@@ -317,6 +339,7 @@ try {
   const routed = (await doc(pipelineId)).lines;
   assert.equal(routed.find(link => link.to === junction.id).from, background.id);
   assert.equal(routed.filter(link => link.from === junction.id && link.sourcePort === 'routed').length, 2);
+  await expect(status('Pipeline')).toContainText((await doc(pipelineId)).elements.length + ' objects · ' + routed.length + ' links');
   await add(pipeline, 880, 510, 'New node', 'Processing Controls');
   await expect.poll(async () => (await doc(pipelineId)).elements.some(item => item.kind === 'processingControls')).toBe(true);
   const controls = (await doc(pipelineId)).elements.find(item => item.kind === 'processingControls');

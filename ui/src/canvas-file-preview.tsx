@@ -4,6 +4,7 @@ import { AudioPlayer, audioFormats } from './audio-player';
 import { imageFormat } from './data-links';
 import { fileThumbnail, type FileThumbnail } from './file-thumbnail';
 import { galleryReads } from './gallery-mosaic';
+import { MediaPlayerSlot } from './media-playback';
 import { modelFormat } from './model-format';
 import type { AssetRef } from './project-api';
 import { VideoPlayer, videoFormat } from './video-player';
@@ -16,7 +17,6 @@ export function CanvasFilePreview({ projectId, nodeId, asset, active, player }: 
   player?: { visible: boolean; near: boolean };
 }) {
   const { format, versionId } = asset;
-  const archive = format === 'zip' || format === '7z' || format === 'rar';
   const binary = format === 'exe' || format === 'dll' || format === 'opaque';
   const model = modelFormat(format);
   const [preview, setPreview] = useState<FileThumbnail | null>();
@@ -33,7 +33,7 @@ export function CanvasFilePreview({ projectId, nodeId, asset, active, player }: 
 
     async function load() {
       try {
-        const reply = await galleryReads(async () => {
+        const reply = format === 'docx' ? await api!.viewerExcerpt({ ...input, docxPage: true }) : await galleryReads(async () => {
           if (signal.aborted) return;
           return standard ? api!.previewAsset(input) : api!.viewerExcerpt(input);
         });
@@ -56,13 +56,21 @@ export function CanvasFilePreview({ projectId, nodeId, asset, active, player }: 
 
   if (model && active) return <Suspense fallback={null}><ModelViewer thumbnail format={format}
     name={asset.name} projectId={projectId} nodeId={nodeId} versionId={versionId} /></Suspense>;
-  if (player && videoFormat(format)) return player.visible ? <VideoPlayer card active={player.near}
+  const playbackId = projectId + ':' + nodeId + ':' + versionId + ':preview';
+  if (player && videoFormat(format)) return player.visible ? <MediaPlayerSlot id={playbackId}><VideoPlayer card active={player.near}
     projectId={projectId} nodeId={nodeId} versionId={versionId} format={format} name={asset.name}
-    poster={preview?.kind === 'image' ? preview.src : undefined} /> : null;
-  if (player && audioFormats.includes(format)) return player.visible ? <AudioPlayer active={player.near}
+    poster={preview?.kind === 'image' ? preview.src : undefined} /></MediaPlayerSlot> : null;
+  if (player && audioFormats.includes(format)) return player.visible ? <MediaPlayerSlot id={playbackId}><AudioPlayer active={player.near}
     projectId={projectId} nodeId={nodeId} versionId={versionId} name={asset.name}
-    cover={preview?.kind === 'image' ? preview.src : undefined} /> : null;
-  if (preview?.kind === 'image') return <img className="asset-card-preview" src={preview.src} alt="" draggable={false} />;
+    cover={preview?.kind === 'image' ? preview.src : undefined} /></MediaPlayerSlot> : null;
+  return <CanvasThumbnail format={format} thumbnail={preview} />;
+}
+
+export function CanvasThumbnail({ format, thumbnail: preview }: { format: AssetRef['format']; thumbnail?: FileThumbnail | null }) {
+  const archive = format === 'zip' || format === '7z' || format === 'rar';
+  const binary = format === 'exe' || format === 'dll' || format === 'opaque';
+  if (preview?.kind === 'image') return <img className="asset-card-preview" src={preview.src}
+    alt={format === 'docx' ? 'First page preview' : ''} draggable={false} />;
   if (preview?.kind === 'text') {
     const { text } = preview;
     return <p className="asset-card-text">{text.length > 360 ? text.slice(0, 360) + '…' : text}</p>;

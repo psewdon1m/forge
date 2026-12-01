@@ -63,6 +63,7 @@ pub(super) fn render_source(
     };
     if (is_image(format) || format.is_vector())
         && let SourceFile::Managed(asset) = &source
+        && !project.editor_outputs.contains_key(&asset.asset_id)
     {
         return Ok(visual(
             AssetStore::open(&project.root, &project.connection, false)?
@@ -212,7 +213,15 @@ fn render_contents(
             })
         }
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => {
-            document(bytes, AssetFormat::Docx)
+            // An edited document can still contain the thumbnail saved by the original author.
+            if matches!(&asset, SourceFile::Managed(asset) if project.editor_outputs.contains_key(&asset.asset_id))
+            {
+                super::super::document_text::docx_text(&bytes, &mut || Ok(()))
+                    .ok()
+                    .and_then(|text| excerpt(&text))
+            } else {
+                document(bytes, AssetFormat::Docx)
+            }
         }
         "application/vnd.oasis.opendocument.text" => document(bytes, AssetFormat::Odt),
         "application/vnd.openxmlformats-officedocument.presentationml.presentation" => {

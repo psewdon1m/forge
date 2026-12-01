@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; img-src blob: data:; font-src blob: data: 'self'; worker-src blob: 'self'; connect-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'" />
+    <title>Forge DOCX preview</title>
+    <style>
+      html, body { margin: 0; overflow: hidden; background: white; }
+      #document { position: fixed; inset: 0; }
+    </style>
+  </head>
+  <body>
+    <main id="document" class="docx-editor" inert></main>
+    <script type="module" src="/ui/src/docx-preview.ts"></script>
+  </body>
+</html>

@@ -227,25 +227,30 @@ fn extract_files(zip: &mut ZipArchive<File>, root: &Dir) -> Result<()> {
 }
 
 fn verify_assets(project: &Project) -> Result<()> {
-    let mut query = project
-        .connection
-        .prepare("SELECT version_id, metadata FROM asset_versions")?;
-    let mut rows = query.query([])?;
-    let mut store = None;
-    while let Some(row) = rows.next()? {
-        let version: String = row.get(0)?;
-        let asset: AssetRef = serde_json::from_str(&row.get::<_, String>(1)?)?;
-        asset.validate()?;
-        if asset.version_id.to_string() != version {
+    let assets = super::records::assets(&project.connection)?;
+    if assets.is_empty() {
+        return Ok(());
+    }
+    let locations = crate::assets::AssetLocations::load(&project.connection)?;
+    let store = AssetStore::open(&project.root, &project.connection, false)?;
+    for (path, versions) in super::registered_versions(&assets, &locations) {
+        let mut verified = false;
+        let managed = path.starts_with("assets/");
+        for asset in versions {
+            match store.copy_verified_with_checkpoint(asset, &mut io::sink(), || Ok(())) {
+                Ok(()) => {
+                    verified = true;
+                    if !managed {
+                        break;
+                    }
+                }
+                Err(Error::AssetIntegrity) if !managed => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if !verified {
             return Err(Error::AssetIntegrity);
         }
-        let store = match &mut store {
-            Some(store) => store,
-            slot @ None => {
-                slot.insert(AssetStore::open(&project.root, &project.connection, false)?)
-            }
-        };
-        store.copy_verified_with_checkpoint(&asset, &mut io::sink(), || Ok(()))?;
     }
     Ok(())
 }

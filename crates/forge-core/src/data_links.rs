@@ -33,6 +33,7 @@ pub enum DataType {
     ResearchSources,
     CalendarRecords,
     CalendarTasks,
+    CalendarSchedules,
     LinkCollection,
     Signal,
     ExportPath,
@@ -186,6 +187,16 @@ fn pool_output_type(
         .or(Some(first))
 }
 
+fn editor_video_input(nodes: &[Node], links: &[DataLink], id: Uuid) -> bool {
+    links
+        .iter()
+        .find(|link| link.target.node_id == id && link.target.port_id == "files")
+        .and_then(|link| nodes.iter().find(|node| node.id == link.source.node_id))
+        .is_some_and(|node| {
+            matches!(&node.content, Content::Asset { asset } if crate::video::is_video(asset.format))
+        })
+}
+
 /// Resolve each connected destination to the original output, retaining the destination wire's ID.
 pub(crate) fn resolved_links<'a>(nodes: &[Node], links: &'a [DataLink]) -> Cow<'a, [DataLink]> {
     let junctions: HashSet<_> = nodes
@@ -193,7 +204,21 @@ pub(crate) fn resolved_links<'a>(nodes: &[Node], links: &'a [DataLink]) -> Cow<'
         .filter(|node| portal_type(&node.content) == Some(JUNCTION))
         .map(|node| node.id)
         .collect();
-    if junctions.is_empty() {
+    let signal_endpoints: HashSet<_> = links
+        .iter()
+        .filter(|link| link.data_type == DataType::Signal)
+        .flat_map(|link| [link.source.node_id, link.target.node_id])
+        .collect();
+    let inactive_editors: HashSet<_> = nodes
+        .iter()
+        .filter(|node| {
+            signal_endpoints.contains(&node.id)
+                && portal_type(&node.content) == Some(crate::workflow::EDITOR)
+                && !editor_video_input(nodes, links, node.id)
+        })
+        .map(|node| node.id)
+        .collect();
+    if junctions.is_empty() && inactive_editors.is_empty() {
         return Cow::Borrowed(links);
     }
     let mut branches = HashMap::<Uuid, Vec<Uuid>>::new();
@@ -233,6 +258,12 @@ pub(crate) fn resolved_links<'a>(nodes: &[Node], links: &'a [DataLink]) -> Cow<'
                 let mut link = link.clone();
                 if junctions.contains(&link.source.node_id) {
                     link.source = (*origins.get(&link.source.node_id)?).clone();
+                }
+                if link.data_type == DataType::Signal
+                    && (inactive_editors.contains(&link.source.node_id)
+                        || inactive_editors.contains(&link.target.node_id))
+                {
+                    return None;
                 }
                 Some(link)
             })
@@ -407,6 +438,7 @@ fn output(content: &Content, port: &str) -> Option<DataType> {
             (Some(crate::research::TYPE_ID), "sources") => Some(DataType::ResearchSources),
             (Some(crate::calendar::TYPE_ID), "data") => Some(DataType::CalendarRecords),
             (Some(crate::calendar::TYPE_ID), "tasks") => Some(DataType::CalendarTasks),
+            (Some(crate::calendar::TYPE_ID), "schedules") => Some(DataType::CalendarSchedules),
             (Some(crate::web_sources::TYPE_ID), "links") => Some(DataType::LinkCollection),
             (Some(crate::web_sources::TYPE_ID), "linkCount") => Some(DataType::TextContent),
             (Some(crate::workflow::DOCUMENTS), "archive") => Some(DataType::FileCollection),
@@ -480,9 +512,7 @@ fn input(content: &Content, port: &str, data_type: DataType) -> Option<usize> {
         {
             Some(1)
         }
-        (Some(kind), "trigger", DataType::Signal)
-            if crate::workflow::known(kind) && !crate::workflow::signal(kind) =>
-        {
+        (Some(kind), "trigger", DataType::Signal) if crate::workflow::accepts_signal(kind) => {
             Some(1)
         }
         (
@@ -508,6 +538,11 @@ fn input(content: &Content, port: &str, data_type: DataType) -> Option<usize> {
         (Some(crate::workflow::DOCUMENTS), "scheme", DataType::GraphData) => Some(64),
         (Some(crate::workflow::DOCUMENTS), "directory", DataType::FileCollection) => Some(1),
         (Some(crate::checklist::CHECKLIST_TYPE), "tasks", DataType::CalendarTasks) => Some(1),
+        (_, "schedule", DataType::CalendarSchedules)
+            if crate::workflow::accepts_calendar_schedule(content) =>
+        {
+            Some(1)
+        }
         (
             Some(crate::web_sources::TYPE_ID),
             "links",
@@ -628,6 +663,7 @@ fn opaque(content: &Content) -> bool {
                     | crate::editor::TYPE_ID
                     | crate::calendar::TYPE_ID
                     | crate::web_sources::TYPE_ID
+                    | crate::workflow::INDICATOR
             )
         )
 }
@@ -838,6 +874,18 @@ pub(crate) fn connect(
     };
     let provider = find(&source)?;
     let recipient = find(&target)?;
+    if (source.port_id == "signal"
+        && portal_type(provider) == Some(crate::workflow::EDITOR)
+        && !editor_video_input(nodes, links, source.node_id))
+        || (target.port_id == "trigger"
+            && portal_type(recipient) == Some(crate::workflow::EDITOR)
+            && !editor_video_input(nodes, links, target.node_id))
+    {
+        return Err(Error::Link(
+            "LINK_INCOMPATIBLE",
+            "Connect a video before wiring Editor signals",
+        ));
+    }
     if source.port_id == "file" && matches!(provider, Content::Asset { .. }) {
         let preferred = match (portal_type(recipient), target.port_id.as_str()) {
             (Some(PALETTE | crate::editor::TYPE_ID), _) => ["images", "files", "text", "data"],
@@ -982,6 +1030,15 @@ fn check_endpoints(
     recipient: &Content,
     target_port: &str,
 ) -> Result<()> {
+    if portal_type(recipient) == Some(crate::workflow::EDITOR)
+        && target_port == "files"
+        && !matches!(provider, Content::Asset { asset } if crate::workflow::editor_format(asset.format))
+    {
+        return Err(Error::Link(
+            "LINK_INCOMPATIBLE",
+            "Connect one file in a format supported by Editor",
+        ));
+    }
     if is_pool_output(provider, source_port) {
         return Ok(());
     }
@@ -1127,7 +1184,7 @@ mod tests {
             workflow::COMPRESSOR,
             workflow::CONVERTER,
             workflow::LAYOUT,
-            workflow::EDITOR,
+            workflow::INDICATOR,
         ];
         let nodes: Vec<_> = kinds
             .into_iter()

@@ -1,6 +1,7 @@
 import { app, BrowserWindow, Tray, WebContentsView, clipboard, dialog, ipcMain, protocol, session, shell } from 'electron';
 import { X509Certificate, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, watch } from 'node:fs';
+import { ImportedFiles } from './imported-files.mjs';
 import { mkdtemp, readFile, realpath, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
@@ -8,16 +9,18 @@ import { fileURLToPath } from 'node:url';
 import { CoreBusyError, CoreClient } from './core-client.mjs';
 import { AssetOpen, audioScheme, imageScheme, pixelsScheme, videoScheme } from './asset-open.mjs';
 import { officeRenderer, renderOfficePdf } from './office-preview.mjs';
+import { docxPreviewLimit, docxThumbnail } from './docx-thumbnail.mjs';
 import { assetExtensions, displayImageFormats, imageFormats, modelFormats, supportedAssetFormats, vectorFormats, videoFormats } from './asset-formats.mjs';
 import { captureModelCompanions, ModelPreview } from './model-preview.mjs';
 import { compatibleVideo, ffmpeg, mediaDecoderPid } from './media-decoder.mjs';
-import { videoFrameInfo } from './video-acceleration.mjs';
-import { analyzeAudioScope } from './audio-scope-analysis.mjs';
+import { videoFrameInfo, videoTimelineInfo } from './video-acceleration.mjs';
+import { openAudioScopeSource, supportsAudioScope } from './audio-scope-analysis.mjs';
 import { compatibleAudio, mediaWaveform } from './media-waveform.mjs';
 import { bundledExifTool } from './bundled-metadata.mjs';
 import { DocumentEdits, chooseDocumentEditor, documentEditorFormat } from './document-edits.mjs';
 import { GitBindings } from './git-bindings.mjs';
 import { conversionTargets, relativeFolder, WorkflowRunner } from './workflow-runner.mjs';
+import { LiveEditors } from './live-editor.mjs';
 import { writeProjectHistory } from './project-history.mjs';
 import { ProjectResources } from './project-resources.mjs';
 import { RecentProjects, inspectRecentProject } from './recent-projects.mjs';
@@ -80,6 +83,7 @@ if (packaged && !process.env.FORGE_METADATA_EXIFTOOL) {
   }
 }
 const hardwareSettingsFile = path.join(app.getPath('userData'), 'hardware-acceleration.json');
+const projectLocationFile = path.join(app.getPath('userData'), 'project-location.json');
 const configuredHardwareAcceleration = () => {
   try { return JSON.parse(readFileSync(hardwareSettingsFile, 'utf8')).enabled !== false; }
   catch { return true; }
@@ -96,6 +100,15 @@ const recentProjects = new RecentProjects(app.getPath('userData'));
 const draftProjects = new DraftProjects(app.getPath('userData'));
 const gitBindings = new GitBindings(app.getPath('userData'));
 const assetOpen = new AssetOpen(app.getPath('userData'));
+let refreshImportedFiles;
+const importedFiles = new ImportedFiles(app.getPath('userData'), coreRequestWhenAvailable, (projectId, view, nodes) => {
+  for (const nodeId of nodes) void assetOpen.invalidateVideos(nodeId).catch(() => {});
+  liveEditors.invalidateSources(projectId, nodes);
+  if (window && !window.isDestroyed()) window.webContents.send('forge:project:imported-files-changed', projectId, view);
+}, () => refreshImportedFiles === true && !quitting && !choosingDirectory && !activeImport && !activeAnalysis,
+async (directory, source, asset) => {
+  if (modelFormats.includes(asset.format)) await captureModelCompanions(directory, source, asset);
+}, event => { void diagnostics.importRefresh(event); });
 const modelPreview = new ModelPreview(directory => assetOpen.discard(directory));
 const documentEdits = new DocumentEdits(app.getPath('userData'));
 const projectResources = new ProjectResources(coreExecutable);
@@ -127,12 +140,25 @@ let pipelinePreviewQueue = Promise.resolve();
 const pipelinePreviewRequests = new Map();
 let openedDirectory;
 let openedProjectId;
+const liveEditors = new LiveEditors(coreRequestWhenAvailable, copyProjectAsset, assetOpen, (projectId, nodeId) => {
+  if (projectId === openedProjectId && window && !window.isDestroyed()) {
+    window.webContents.send('forge:project:directory-changed', projectId);
+    window.webContents.send('forge:project:live-editor-changed', projectId, nodeId);
+  }
+}, () => hardwareAcceleration, (projectId, nodeId, status) => {
+  if (projectId === openedProjectId && window && !window.isDestroyed()) {
+    window.webContents.send('forge:project:workflow-event', { projectId, nodeId, status });
+  }
+}, event => { void diagnostics.editorRender(event); });
 const workflow = new WorkflowRunner((command, options) => coreRequestWhenAvailable({ projectId: openedProjectId }, command, options),
   projectId => projectId === openedProjectId ? openedDirectory : undefined,
   (projectId, nodeId, status, view, signalSchedules) => {
     if (view && openedDirectory && projectId === openedProjectId) void remember(view.space, openedDirectory, { ok: true, value: view });
     if (window && !window.isDestroyed()) window.webContents.send('forge:project:workflow-event', { projectId, nodeId, status, view, signalSchedules });
-  }, rendererDirectory, () => hardwareAcceleration, event => diagnostics.workflowStep(event));
+  }, rendererDirectory, () => hardwareAcceleration, event => diagnostics.workflowStep(event),
+  (projectId, nodeId, context) => liveEditors.ready(projectId, nodeId, context),
+  (projectId, nodeId, expectedVersion, context) => liveEditors.render(projectId, nodeId, expectedVersion, context));
+const editorRenderRequests = new Map();
 let directoryWatcher;
 let directoryWatchTimer;
 const authorizedProjects = new Map();
@@ -330,7 +356,11 @@ async function requestSettings(command) {
     settingsReady = undefined;
     return initialized;
   }
-  return core.request(command);
+  const result = await core.request(command);
+  if (result.ok && result.value?.preferences?.desktop) {
+    refreshImportedFiles = result.value.preferences.desktop.refreshImportedFiles !== false;
+  }
+  return result;
 }
 
 function settingsArchiveName(file) {
@@ -338,6 +368,54 @@ function settingsArchiveName(file) {
 }
 
 bridge('settings-read', () => requestSettings({ kind: 'settingsRead' }));
+
+async function projectLocation() {
+  let folder = null;
+  try {
+    const saved = JSON.parse(await readFile(projectLocationFile, 'utf8')).folder;
+    if (typeof saved === 'string' && path.isAbsolute(saved)) folder = saved;
+  } catch {}
+  const available = folder === null || (await stat(folder).catch(() => null))?.isDirectory() === true;
+  return { folder, available };
+}
+
+async function saveProjectLocation(folder) {
+  const staged = projectLocationFile + '-' + randomUUID() + '.tmp';
+  try {
+    await writeFile(staged, JSON.stringify({ folder }) + '\n', { flag: 'wx' });
+    await rename(staged, projectLocationFile);
+    return { ok: true, value: { folder, available: true } };
+  } catch {
+    return projectError('SETTINGS_UNAVAILABLE', 'Could not save the default project folder.');
+  } finally {
+    await unlink(staged).catch(() => {});
+  }
+}
+
+bridge('project-location-read', async () => ({ ok: true, value: await projectLocation() }), { needsCore: false });
+bridge('project-location-change', async reset => {
+  if (choosingDirectory) return projectError('PROJECT_BUSY', 'Wait for the current operation to finish.');
+  if (typeof reset !== 'boolean') return projectError('INVALID_INPUT', 'Choose or reset the default project folder.');
+  choosingDirectory = true;
+  try {
+    if (reset) return await saveProjectLocation(null);
+    const { folder, available } = await projectLocation();
+    const choice = await dialog.showOpenDialog(window, {
+      title: 'Choose the default project folder', buttonLabel: 'Choose',
+      defaultPath: available && folder ? folder : app.getPath('documents'), properties: ['openDirectory'],
+    });
+    if (choice.canceled) return { ok: true, value: null };
+    const selected = choice.filePaths[0];
+    if (!selected || !path.isAbsolute(selected) || !(await stat(selected).catch(() => null))?.isDirectory() ||
+      await draftProjects.includesParent(selected)) {
+      return projectError('INVALID_INPUT', 'Choose an available folder outside the unsaved projects folder.');
+    }
+    return await saveProjectLocation(selected);
+  } finally {
+    choosingDirectory = false;
+  }
+}, { needsCore: false });
+
 function hardwareSettings() {
   return { enabled: hardwareAcceleration, restartRequired: hardwareAcceleration !== startupHardwareAcceleration };
 }
@@ -366,6 +444,7 @@ bridge('hardware-acceleration-save', enabled => {
   return save;
 });
 const desktopSettingValidators = new Map(Object.entries({
+  refreshImportedFiles: value => typeof value === 'boolean',
   startup: value => ['home', 'lastProject'].includes(value),
   gridStep: value => [8, 16, 24, 32, 48, 64].includes(value),
   minimap: value => typeof value === 'boolean',
@@ -512,10 +591,13 @@ async function adoptDirectory(result, directory, expectedProjectId) {
   if (expectedProjectId && expectedProjectId !== space.projectId) {
     return projectError('PROJECT_CHANGED', 'This folder now belongs to a different project. Use Open project to choose its location.');
   }
-  if (openedProjectId !== space.projectId || openedDirectory !== directory) closeProjectSites();
+  if (openedProjectId !== space.projectId || openedDirectory !== directory) {
+    closeProjectSites();
+    await liveEditors.clear();
+  }
   openedDirectory = directory;
   openedProjectId = space.projectId;
-  workflow.observe(space.projectId, space);
+  workflow.observe(space.projectId, space, result.value.resolvedLinks);
   projectResources.bind(space.projectId, directory);
   watchProjectDirectory(directory, space.projectId);
   authorizedProjects.set(space.projectId, directory);
@@ -524,6 +606,7 @@ async function adoptDirectory(result, directory, expectedProjectId) {
   pendingDrop = undefined;
   await assetOpen.clearPreviews();
   const temporary = draftProjects.contains(directory);
+  importedFiles.start(space.projectId, directory, temporary);
   return remember(space, directory, {
     ...result, value: { ...result.value, folderName: path.basename(directory), temporary, signalSchedules: workflow.signalSchedules() },
   });
@@ -743,8 +826,10 @@ bridge('save-as', async input => {
     if (!title || title.length > 480 || path.basename(title) !== title) {
       return projectError('INVALID_INPUT', 'Enter a valid project name.');
     }
+    const { folder, available } = await projectLocation();
     const choice = await dialog.showOpenDialog(window, {
       title: 'Choose where to save the project folder', buttonLabel: 'Save here', properties: ['openDirectory'],
+      defaultPath: available && folder ? folder : app.getPath('documents'),
     });
     if (choice.canceled || choice.filePaths.length !== 1) return { ok: true, value: null };
     const [parent] = choice.filePaths;
@@ -871,8 +956,11 @@ async function closeProject() {
   const result = await core.request({ kind: 'close' });
   if (result.ok) {
     void modelPreview.clear();
+    void clearAudioScopeCopies().catch(() => {});
     closeProjectSites();
     stopDirectoryWatch();
+    importedFiles.stop();
+    await liveEditors.clear();
     projectResources.clear();
     openedDirectory = undefined;
     openedProjectId = undefined;
@@ -1055,6 +1143,7 @@ bridge('apply', async envelope => {
   const { projectId: _projectId, ...request } = envelope;
   if (request.change?.kind === 'setPipelineBatch') return projectError('FORBIDDEN', 'Run Pipeline to publish its results.');
   if (request.change?.kind === 'publishWorkflow') return projectError('FORBIDDEN', 'Run a workflow to publish its result.');
+  if (request.change?.kind === 'completeCalendarSchedule') return projectError('FORBIDDEN', 'Run the linked schedule to complete its Calendar mark.');
   if (request.change?.kind === 'editWorkflow' && Object.hasOwn(request.change.config ?? {}, 'folder')) {
     try {
       const { folder } = request.change.config;
@@ -1099,7 +1188,7 @@ bridge('apply', async envelope => {
   const view = await core.request({ kind: 'view', renderEditorOutputs: false });
   if (view.ok && view.value.space.projectId === envelope.projectId &&
       view.value.revision === result.value.revision && openedDirectory === directory) {
-    workflow.observe(envelope.projectId, view.value.space);
+    workflow.observe(envelope.projectId, view.value.space, view.value.resolvedLinks);
     if (['restoreRevision', 'undo', 'redo'].includes(request.change.kind)) {
       const sites = new Set(view.value.space.nodes.filter(node => node.content.typeId === 'forge.site').map(node => node.id));
       for (const id of siteBrowsers.keys()) if (!sites.has(id)) closeSiteBrowser(id);
@@ -1367,6 +1456,9 @@ bridge('import-assets', async input => {
         });
       },
     });
+    if (imported.ok && input.clipboardImageToken === undefined && !input.galleryId && !input.datasetCell) {
+      await importedFiles.record(paths, imported.value.items, input.schemeId).catch(() => {});
+    }
     if (imported.ok && !input.galleryId && !input.datasetCell) {
       for (const [index, { asset }] of imported.value.items.entries()) {
         if (asset && modelFormats.includes(asset.format)) {
@@ -1571,7 +1663,7 @@ bridge('video-open', async input => {
   return presentProjectVideo(input, command, input.viewer === true || input.inline === true, input.countFrames === true);
 });
 
-async function presentProjectVideo({ projectId, nodeId, format, compatibility, viewer }, command, retained = false, countFrames = false) {
+async function presentProjectVideo({ projectId, nodeId, format, compatibility, viewer, timeline }, command, retained = false, countFrames = false) {
   if (!videoFormats.includes(format) || (compatibility !== undefined && !['poster', 'scope', 'playback', 'scopePlayback'].includes(compatibility))) {
     return projectError('INVALID_INPUT', 'Choose a WebM, MP4, MOV or MKV video.');
   }
@@ -1580,6 +1672,7 @@ async function presentProjectVideo({ projectId, nodeId, format, compatibility, v
   const copy = await copyProjectAsset(projectId, format, destination => coreRequestWhenAvailable({ projectId }, { ...command, destination }));
   if (!copy.ok) return copy;
   try {
+    const tracks = timeline === true ? await videoTimelineInfo(ffmpeg(), { file: copy.value.file, format }, copy.value.directory) : undefined;
     const media = compatibility ? await compatibleVideo(copy.value, format, compatibility, isCurrent, projectId, viewer === true) : copy.value;
     if (!media || !isCurrent()) {
       await assetOpen.discard(copy.value.directory);
@@ -1592,7 +1685,7 @@ async function presentProjectVideo({ projectId, nodeId, format, compatibility, v
       await assetOpen.releaseVideo(src);
       return projectError('SOURCE_CHANGED', 'The video source changed. Choose it again.');
     }
-    return { ok: true, value: frames ? { src, frames } : { src } };
+    return { ok: true, value: { src, ...(frames && { frames }), ...(tracks && { timeline: tracks }) } };
   } catch (error) {
     await assetOpen.discard(copy.value.directory);
     return projectError('VIDEO_UNAVAILABLE', compatibility ? error.message : 'Forge could not open the video.');
@@ -1604,28 +1697,99 @@ bridge('video-release', async src => {
   return { ok: true, value: null };
 }, { needsCore: false });
 
-bridge('media-waveform', async src => ({ ok: true, value: await mediaWaveform(assetOpen.mediaCopy(src)) ?? null }), { needsCore: false });
+bridge('media-waveform', async src => {
+  try {
+    return { ok: true, value: await mediaWaveform(assetOpen.mediaCopy(src)) ?? null };
+  } catch {
+    if (!assetOpen.mediaCopy(src)) return { ok: true, value: null };
+    return projectError('MEDIA_WAVEFORM_UNAVAILABLE', 'Could not read audio for the playback waveform.');
+  }
+}, { needsCore: false });
 
-bridge('audio-scope', async input => {
+const audioScopeCopies = new Map();
+let audioOverviewQueue = Promise.resolve();
+let oscilloscopeQueue = Promise.resolve();
+
+async function prepareAudioScopeSource(input) {
   const { projectId, nodeId, versionId } = input;
   const details = await coreRequestWhenAvailable(input, { kind: 'viewerDetails', nodeId, versionId });
   if (!details.ok) return details;
+  const format = details.value.format;
+  if (!supportsAudioScope(format)) return projectError('AUDIO_SCOPE_UNAVAILABLE', 'Connect one audio or video file.');
+  const copy = await copyProjectAsset(projectId, format, destination =>
+    coreRequestWhenAvailable(input, { kind: 'exportViewerAsset', nodeId, versionId, destination }));
+  if (!copy.ok) return copy;
   try {
-    return await analyzeAudioScope(details.value.format, async analyze => {
-      const copy = await copyProjectAsset(projectId, details.value.format, destination =>
-        coreRequestWhenAvailable(input, { kind: 'exportViewerAsset', nodeId, versionId, destination }));
-      if (!copy.ok) return copy;
-      try {
-        const value = await analyze(copy.value);
-        return projectId === openedProjectId ? { ok: true, value } :
-          projectError('PROJECT_CHANGED', 'Open the file again.');
-      } finally {
-        await assetOpen.discard(copy.value.directory);
-      }
-    });
+    return { ok: true, value: { copy: copy.value, source: await openAudioScopeSource(copy.value, format) } };
   } catch (error) {
-    return projectError('AUDIO_SCOPE_UNAVAILABLE', error.message);
+    await assetOpen.discard(copy.value.directory);
+    throw error;
   }
+}
+
+async function discardAudioScopeCopy(entry) {
+  if (audioScopeCopies.get(entry.key) === entry) audioScopeCopies.delete(entry.key);
+  clearTimeout(entry.timer);
+  const prepared = await entry.prepared.catch(() => undefined);
+  if (prepared?.ok) await assetOpen.discard(prepared.value.copy.directory);
+}
+
+function clearAudioScopeCopies() {
+  const entries = [...audioScopeCopies.values()];
+  audioScopeCopies.clear();
+  for (const entry of entries) entry.retired = true;
+  return Promise.all(entries.filter(entry => !entry.users).map(discardAudioScopeCopy));
+}
+
+async function withAudioScopeSource(input, directory, operation) {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  if (directory !== openedDirectory) return projectError('PROJECT_CHANGED', 'Open the file again.');
+  const { projectId, nodeId, versionId } = input;
+  const key = JSON.stringify([projectId, directory, nodeId, versionId]);
+  const entry = audioScopeCopies.get(key) ?? { key, users: 0, prepared: prepareAudioScopeSource(input) };
+  audioScopeCopies.delete(key);
+  audioScopeCopies.set(key, entry);
+  clearTimeout(entry.timer);
+  entry.users++;
+  try {
+    const prepared = await entry.prepared;
+    if (!prepared.ok) { entry.retired = true; return prepared; }
+    const value = await operation(prepared.value.source);
+    return projectId === openedProjectId && directory === openedDirectory
+      ? { ok: true, value } : projectError('PROJECT_CHANGED', 'Open the file again.');
+  } catch (error) {
+    entry.retired = true;
+    const code = error.code === 'AUDIO_TRACK_MISSING' ? error.code : 'AUDIO_SCOPE_UNAVAILABLE';
+    return projectError(code, error.message);
+  } finally {
+    if (--entry.users === 0) {
+      if (entry.retired) await discardAudioScopeCopy(entry);
+      else {
+        entry.timer = setTimeout(() => { void discardAudioScopeCopy(entry).catch(() => {}); }, 30_000).unref();
+        const idle = [...audioScopeCopies.values()].filter(item => item.users === 0);
+        for (const stale of idle.slice(0, -2)) await discardAudioScopeCopy(stale);
+      }
+    }
+  }
+}
+
+bridge('audio-scope', input => {
+  const directory = openedDirectory;
+  const fftSize = input?.fftSize ?? 4096;
+  if (![1024, 2048, 4096, 8192].includes(fftSize)) return projectError('INVALID_INPUT', 'Choose a supported FFT size.');
+  const pending = audioOverviewQueue.then(() => withAudioScopeSource(input, directory, source => source.measure(fftSize)));
+  audioOverviewQueue = pending.catch(() => {});
+  return pending;
+});
+
+bridge('oscilloscope-segment', input => {
+  const { second } = input ?? {};
+  if (!Number.isSafeInteger(second) || second < 0) return projectError('INVALID_INPUT', 'Choose a valid analysis position.');
+  const directory = openedDirectory;
+  const pending = oscilloscopeQueue.then(() => withAudioScopeSource(input, directory, source => source.samplesAt(second)));
+  oscilloscopeQueue = pending.catch(() => {});
+  return pending;
 });
 
 bridge('model-open', async input => {
@@ -2289,9 +2453,11 @@ bridge('import-edit-copy', async input => {
     const confirmed = await confirmFileAction('Import saved changes?', 'Save and close the copy in the editor first. Forge will validate it and create a new version on this card.', 'Import new version');
     if (!confirmed) return { ok: true, value: null };
     const source = await documentEdits.source(edit);
-    return await core.request({ kind: 'importEditedDocument', request: {
+    const result = await core.request({ kind: 'importEditedDocument', request: {
       operationId: input.operationId, baseRevision: input.baseRevision, nodeId: edit.nodeId, versionId: edit.versionId, source,
     } });
+    if (result.ok) await importedFiles.forget(edit.nodeId).catch(() => {});
+    return result;
   } catch {
     return projectError('EDIT_COPY_IO_ERROR', 'Forge could not read the edit copy. Save and close it in the editor and try again.');
   } finally {
@@ -2338,12 +2504,28 @@ bridge('preview-asset', async input => {
 
 bridge('pool-contents', input => coreRequestWhenAvailable(input, { kind: 'poolContents', nodeId: input?.nodeId }));
 bridge('office-pages', input => coreRequestWhenAvailable(input, { kind: 'officePages', nodeId: input?.nodeId, versionId: input?.versionId }));
+bridge('viewer-table', input => coreRequestWhenAvailable(input, { kind: 'viewerTable', nodeId: input?.nodeId,
+  versionId: input?.versionId, sheet: input?.sheet, row: input?.row, column: input?.column }), { observe: false });
 bridge('viewer-excerpt', async input => {
+  if (input?.docxPage === true) {
+    const details = await coreRequestWhenAvailable(input, { kind: 'viewerDetails', nodeId: input.nodeId, versionId: input.versionId });
+    if (!details.ok) return details;
+    if (details.value.format === 'docx' && details.value.bytes <= docxPreviewLimit) {
+      const result = await projectDocxThumbnail(input.projectId + ':' + input.versionId, async () => {
+        const copy = await copyProjectAsset(input.projectId, 'docx', destination =>
+          coreRequestWhenAvailable(input, { kind: 'exportViewerAsset', nodeId: input.nodeId, versionId: input.versionId, destination }));
+        return copy.ok ? { ok: true, value: { ...copy.value, dispose: () => assetOpen.discard(copy.value.directory) } } : copy;
+      });
+      if (!result.ok || result.value) return result;
+    }
+  }
   const result = await coreRequestWhenAvailable(input, { kind: 'viewerExcerpt', nodeId: input?.nodeId, versionId: input?.versionId });
   return result.ok && result.value ? assetPreviewForRenderer(result) : result;
 });
+const projectDocxThumbnail = (key, prepare) => docxThumbnail(rendererDirectory, key, prepare);
 const viewerMediaMime = new Map([
   ['pdf', 'application/pdf'], ['ai', 'application/pdf'],
+  ['docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
   ['gif', 'image/gif'], ['webp', 'image/webp'],
   ['txt', 'text/plain'], ['md', 'text/plain'], ['json', 'application/json'],
   ['wav', 'audio/wav'], ['mp3', 'audio/mpeg'], ['flac', 'audio/flac'],
@@ -2353,19 +2535,20 @@ bridge('viewer-asset', async input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
   const { nodeId, versionId, projectId } = input;
-  const details = await core.request({ kind: 'viewerDetails', nodeId, versionId });
+  const directory = openedDirectory;
+  const details = await coreRequestWhenAvailable(input, { kind: 'viewerDetails', nodeId, versionId });
   if (!details.ok) return details;
   const { format } = details.value;
-  const office = officeRenderer(format);
   const mime = viewerMediaMime.get(format);
+  const office = !mime && officeRenderer(format);
   if (!office && !mime && !imageFormats.includes(format)) return projectError('VIEWER_UNAVAILABLE', 'This file has no visual preview.');
   const displayFormat = displayImageFormats.includes(format) ? 'png' : format;
   const copy = await copyProjectAsset(projectId, displayFormat, destination =>
-    core.request({ kind: 'exportViewerAsset', nodeId, versionId, destination }));
+    coreRequestWhenAvailable(input, { kind: 'exportViewerAsset', nodeId, versionId, destination }));
   if (!copy.ok) return copy;
   try {
     const rendering = office ? await renderOfficePdf(office, copy.value, await projectWorkingDirectory(projectId, tmpdir())) : undefined;
-    if (projectId !== openedProjectId) {
+    if (projectId !== openedProjectId || directory !== openedDirectory) {
       await assetOpen.discard(copy.value.directory);
       return projectError('PROJECT_CHANGED', 'Open the file again.');
     }
@@ -2383,6 +2566,40 @@ bridge('viewer-asset', async input => {
     throw error;
   }
 });
+
+bridge('live-editor-open', input => {
+  const current = currentAsset(input);
+  return current.ok ? liveEditors.open(input) : current;
+});
+
+bridge('live-editor-update', input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  if (input.change?.kind !== 'renderVideo') return liveEditors.update(input);
+  const key = input.projectId + ':' + input.nodeId + ':' + input.versionId;
+  const running = editorRenderRequests.get(key);
+  if (running) return running;
+  const pending = workflow.run(input.projectId, input.nodeId, 'Manual', undefined, input.versionId).then(reply => {
+    if (!reply.ok) return reply;
+    const { editorRender, editorRenderError } = reply.value;
+    return editorRender ? { ok: true, value: editorRender }
+      : projectError('EDITOR_RENDER', editorRenderError ?? 'Could not render the video.');
+  }).finally(() => editorRenderRequests.delete(key));
+  editorRenderRequests.set(key, pending);
+  return pending;
+});
+
+bridge('live-editor-card-preview', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  if (input.docxPage === true) {
+    const picture = await liveEditors.cardDocx(input, projectDocxThumbnail);
+    if (!picture.ok || picture.value) return picture;
+  }
+  const result = input.video === true ? await liveEditors.cardVideo(input) :
+    await coreRequestWhenAvailable(input, { kind: 'liveEditorExcerpt', id: input.nodeId, version: input.versionId });
+  return result.ok && result.value ? assetPreviewForRenderer(result) : result;
+}, { observe: false });
 
 function assetPreviewForRenderer(result) {
   if (!result.ok || result.value.kind !== 'image') return result;
@@ -2569,7 +2786,7 @@ bridge('editor-open-canvas-image', async input => {
   return { ok: true, value: { src: await assetOpen.presentImage(copy.value, true) } };
 });
 
-bridge('edit-text-asset', input => {
+bridge('edit-text-asset', async input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
   const { nodeId, versionId, baseRevision, operationId, text } = input;
@@ -2579,7 +2796,9 @@ bridge('edit-text-asset', input => {
   if (Buffer.byteLength(text, 'utf8') > 256 * 1024) {
     return projectError('INVALID_INPUT', 'The text exceeds the 256 KiB editor limit.');
   }
-  return core.request({ kind: 'editTextAsset', request: { nodeId, versionId, baseRevision, operationId, text } });
+  const result = await core.request({ kind: 'editTextAsset', request: { nodeId, versionId, baseRevision, operationId, text } });
+  if (result.ok) await importedFiles.forget(nodeId).catch(() => {});
+  return result;
 });
 
 bridge('download-asset', async input => {
@@ -2620,7 +2839,10 @@ bridge('replace-asset', async input => {
       return projectError('INVALID_INPUT', 'Choose one local file.');
     }
     const replaced = await core.request({ kind: 'replaceAsset', request: { nodeId, versionId, baseRevision, operationId, source: selected.filePaths[0] } });
-    if (replaced.ok) await assetOpen.invalidateVideos(nodeId);
+    if (replaced.ok) {
+      await importedFiles.forget(nodeId).catch(() => {});
+      await assetOpen.invalidateVideos(nodeId);
+    }
     return replaced;
   } finally {
     choosingDirectory = false;
@@ -3101,6 +3323,7 @@ app.on('before-quit', event => {
   event.preventDefault();
   quitting = true;
   stopDirectoryWatch();
+  importedFiles.stop();
   projectResources.clear();
   trayMenu?.destroy();
   tray?.destroy();
@@ -3111,7 +3334,9 @@ app.on('before-quit', event => {
   intelligent.clear();
   transcription.clear();
   closeProjectSites();
-  void Promise.allSettled([assetOpen.clearPreviews().finally(() => draftProjects.close()), modelPreview.clear(), diagnostics.stop()]).then(() => {
+  const previewsClosed = Promise.allSettled([assetOpen.clearPreviews(), clearAudioScopeCopies(), liveEditors.clear()])
+    .then(() => draftProjects.close());
+  void Promise.allSettled([previewsClosed, modelPreview.clear(), diagnostics.stop()]).then(() => {
     // A blocked renderer cannot run the normal close handlers.
     if (unresponsiveQuitWindow && !unresponsiveQuitWindow.isDestroyed()) unresponsiveQuitWindow.destroy();
     app.quit();

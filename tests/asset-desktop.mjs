@@ -1,4 +1,5 @@
-import { chromeCommand, operationNotice, expectNoticeDetail } from './chrome-command.mjs';
+import { chromeCommand, operationNotice, expectNoticeDetail, openSpaceNode, zoomDocument } from './chrome-command.mjs';
+import { formattedDocx, onePagePdf, worksheetWorkbook } from './document-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
@@ -204,6 +205,120 @@ try {
   const managedFile = asset => path.join(project, 'assets', 'asset-' + asset.versionId + '.md');
   assert.equal(await readFile(managedFile(editedMarkdown), 'utf8'), encodedText);
   assert.equal(await readFile(managedFile(markdown.content.asset), 'utf8'), originalMarkdown);
+  await chromeCommand(page, 'File', 'Revert to Saved Project…');
+
+  const book = path.join(inputs, 'table-viewer.xlsx');
+  const csv = path.join(inputs, 'table-viewer.csv');
+  const tsv = path.join(inputs, 'table-viewer.tsv');
+  const wordFile = path.join(inputs, 'formatted-viewer.docx');
+  const pdfFile = path.join(inputs, 'zoom-viewer.pdf');
+  const wordBytes = formattedDocx();
+  const long = 'A full worksheet cell '.repeat(16).trim();
+  await Promise.all([
+    writeFile(book, worksheetWorkbook([
+      { name: 'Summary', rows: [[1, { A: long }], [12, { F: 'Twelfth row, sixth column' }], [1501, { Z: 'Far coordinate' }]] },
+      { name: 'Empty', rows: [] },
+      { name: 'Details', rows: [[1, { A: 'Third worksheet', B: { formula: '2+2' } }]] },
+    ])),
+    writeFile(csv, Array.from({ length: 80 }, (_, row) => (row + 1) + ',' + (row === 75 ? '"Quoted, value"' : 'Item')).join('\r\n')),
+    writeFile(tsv, 'Key\tValue\tExtra\n1\t"Line one\nLine two"\tLast column'),
+  ]);
+  await writeFile(wordFile, wordBytes);
+  await writeFile(pdfFile, onePagePdf('Zoom reference', { width: 400, height: 600 }));
+  await pick(app, [book, csv, tsv, wordFile, pdfFile]);
+  await page.getByRole('button', { name: 'Import files', exact: true }).click();
+  await expectNoticeDetail(page, 'Import', 'success', 'Imported 5 of 5 files');
+  const beforeViewing = await state();
+  await page.getByRole('button', { name: 'Fit all', exact: true }).click();
+  const openFile = async name => {
+    const entry = beforeViewing.space.nodes.find(item => item.content.asset?.name === name);
+    assert.ok(entry);
+    await openSpaceNode(page, node(entry.id));
+    return viewer(name);
+  };
+  const workbook = await openFile('table-viewer.xlsx');
+  await expect(workbook.getByRole('cell', { name: long, exact: true })).toBeVisible();
+  await expect(workbook.getByRole('cell', { name: 'Twelfth row, sixth column', exact: true })).toHaveCount(1);
+  const rowPage = workbook.getByRole('spinbutton', { name: 'Rows page' });
+  await rowPage.fill('24');
+  await rowPage.press('Enter');
+  const columnPage = workbook.getByRole('spinbutton', { name: 'Columns page' });
+  await columnPage.fill('4');
+  await columnPage.press('Enter');
+  await expect(workbook.getByRole('cell', { name: 'Far coordinate', exact: true })).toHaveCount(1);
+  const tabs = workbook.getByRole('combobox', { name: 'Sheet' });
+  await expect(tabs.getByRole('option')).toHaveText(['Summary', 'Empty', 'Details']);
+  await tabs.selectOption({ label: 'Empty' });
+  await expect(workbook.getByText('This sheet is empty.')).toBeVisible();
+  await tabs.selectOption({ label: 'Details' });
+  await expect(workbook.getByRole('cell', { name: 'Third worksheet', exact: true })).toBeVisible();
+  await expect(workbook.getByRole('cell', { name: '=2+2', exact: true })).toBeVisible();
+  await expect(workbook.getByRole('textbox')).toHaveCount(0);
+  await close('table-viewer.xlsx');
+
+  const csvViewer = await openFile('table-viewer.csv');
+  await csvViewer.getByRole('button', { name: 'Next rows' }).click();
+  await expect(csvViewer.getByRole('cell', { name: 'Quoted, value', exact: true })).toBeVisible();
+  await close('table-viewer.csv');
+  const tsvViewer = await openFile('table-viewer.tsv');
+  await expect(tsvViewer.getByRole('cell', { name: 'Line one Line two', exact: true })).toBeVisible();
+  await expect(tsvViewer.getByRole('cell', { name: 'Last column', exact: true })).toBeVisible();
+  await close('table-viewer.tsv');
+
+  const word = await openFile('formatted-viewer.docx');
+  const document = word.getByRole('region', { name: 'Word document', exact: true });
+  const pages = document.locator('.docx-page');
+  const heading = pages.first().getByText('Formatted heading', { exact: true });
+  const body = pages.first().getByText('First page body', { exact: true });
+  await expect(heading).toBeVisible({ timeout: 20_000 });
+  const headingRun = heading.locator('.layout-run-text').first();
+  const bodyRun = body.locator('.layout-run-text').first();
+  await expect(headingRun).toHaveCSS('font-family', /Courier New/);
+  await expect(headingRun).toHaveCSS('font-weight', '700');
+  await expect(headingRun).toHaveCSS('font-size', '32px');
+  await expect(headingRun).toHaveCSS('color', 'rgb(29, 78, 137)');
+  await expect(bodyRun).toHaveCSS('font-family', /^Arial/);
+  await expect(bodyRun).toHaveCSS('font-style', 'italic');
+  const pageBox = await pages.first().boundingBox();
+  const headingBox = await heading.boundingBox();
+  const bodyBox = await body.boundingBox();
+  const scale = pageBox.width / 816;
+  assert(Math.abs((bodyBox.x - pageBox.x) / scale - 120) < 3, 'Word page keeps its left margin');
+  assert(Math.abs((headingBox.x - bodyBox.x) / scale - 48) < 3, 'Word paragraph keeps its indent');
+  await expect(word.locator('pre, .docx-nav__toggle, .docx-editor__toolbar')).toHaveCount(0);
+  await heading.click();
+  await page.keyboard.insertText('Unexpected edit');
+  await expect(document.getByText('Unexpected edit', { exact: false })).toHaveCount(0);
+  const scroll = document.locator('.docx-editor__scroll-container');
+  await expect(scroll).toHaveCSS('scrollbar-width', 'none');
+  await zoomDocument(page, scroll, -120);
+  await expect.poll(async () => (await pages.first().boundingBox()).width).toBeGreaterThan(pageBox.width * 1.2);
+  await zoomDocument(page, scroll, 120);
+  await expect.poll(async () => (await pages.first().boundingBox()).width / pageBox.width).toBeCloseTo(1, 2);
+  await expect(pages).toHaveCount(2);
+  await pages.nth(1).evaluate(element => element.scrollIntoView({ block: 'start' }));
+  await expect(pages.nth(1).getByText('Second page heading', { exact: true })).toBeInViewport();
+  await expect(pages.nth(1).getByText('Second page table cell', { exact: true })).toBeInViewport();
+  await close('formatted-viewer.docx');
+  assert.deepEqual(await readFile(wordFile), wordBytes);
+
+  const pdf = await openFile('zoom-viewer.pdf');
+  const pdfScroll = pdf.locator('.file-viewer-pdf-scroll');
+  const pdfPage = pdf.locator('canvas[aria-label="Page 1"]');
+  await expect.poll(() => pdfPage.evaluate(canvas => canvas.width)).toBeGreaterThan(300);
+  const initialPdfWidth = (await pdfPage.boundingBox()).width;
+  const initialBitmapWidth = await pdfPage.evaluate(canvas => canvas.width);
+  await zoomDocument(page, pdfScroll, -120);
+  await expect.poll(async () => (await pdfPage.boundingBox()).width).toBeGreaterThan(initialPdfWidth * 1.2);
+  await expect.poll(() => pdfPage.evaluate(canvas => canvas.width)).toBeGreaterThan(initialBitmapWidth);
+  await pdfScroll.hover();
+  await page.mouse.wheel(0, 120);
+  await expect.poll(() => pdfScroll.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+  await expect.poll(async () => (await pdfPage.boundingBox()).width).toBeGreaterThan(initialPdfWidth * 1.2);
+  await zoomDocument(page, pdfScroll, 120);
+  await expect.poll(async () => (await pdfPage.boundingBox()).width / initialPdfWidth).toBeCloseTo(1, 2);
+  await close('zoom-viewer.pdf');
+  assert.equal((await state()).revision, beforeViewing.revision);
   await writeFile(path.join(run, 'observations.json'), JSON.stringify({
     platform: process.platform, pickerCancellation: true, perFileBatchResults: true,
     singleRevisionForAcceptedFiles: 1, originalsPreserved: true, duplicateNameSeparateIds: true,

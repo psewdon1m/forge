@@ -217,7 +217,7 @@ export class AssetOpen {
         stream.destroy();
       }
     })));
-    await this.discard(media.directory);
+    if (!media.borrowed) await this.discard(media.directory);
   }
 
   videoRevision(nodeId) {

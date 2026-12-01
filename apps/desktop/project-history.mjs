@@ -1,4 +1,3 @@
-import { app } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, open, realpath, unlink } from 'node:fs/promises';
 import path from 'node:path';
@@ -6,6 +5,7 @@ import path from 'node:path';
 export const historyText = value => String(value).replace(/[\r\n\t\x00-\x1f]+/g, ' ').slice(0, 450);
 
 export async function writeProjectHistory(root, { event, reason, label, result, pulse = randomUUID() }) {
+  const { app } = await import('electron');
   const directory = path.join(await realpath(root), '.history');
   await mkdir(directory).catch(error => { if (error.code !== 'EEXIST') throw error; });
   const info = await lstat(directory);

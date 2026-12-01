@@ -241,6 +241,28 @@ async function openExisting(page, id) {
   await expect(page.getByRole('textbox', { name: 'HTTPS address' })).toBeEnabled();
 }
 
+async function checkQuickSite(app, page) {
+  const canvas = page.getByLabel('Space canvas', { exact: true });
+  const pageUrl = origin + '/quick-site';
+  await canvas.press('Control+n');
+  const search = page.getByRole('dialog', { name: 'Web search' });
+  const query = search.getByRole('combobox', { name: 'Search query' });
+  await expect(query).toBeFocused();
+  await query.fill(pageUrl);
+  await query.press('Enter');
+  await expect(search).toHaveCount(0);
+  await expect(canvas).toBeHidden();
+  await expect(page.getByRole('textbox', { name: 'HTTPS address' })).toHaveValue(pageUrl);
+  await expect.poll(() => account(app)).toBe('Guest');
+  const created = (await view(page)).space.nodes.filter(node => node.content.typeId === 'forge.site' &&
+    JSON.parse(node.content.payload).url === pageUrl);
+  assert.equal(created.length, 1);
+  assert.equal(JSON.parse(created[0].content.payload).anonymous, true);
+  await button(page, 'Back').click();
+  await expect(canvas).toBeVisible();
+  await expect(canvas.locator('.react-flow__node[data-id="' + created[0].id + '"]')).toBeFocused();
+}
+
 async function capture(app, page) {
   await page.evaluate(async () => {
     await document.fonts.ready;
@@ -559,10 +581,12 @@ try {
   await apply({ kind: 'connect', id: linkId, source: { nodeId: firstId, portId: 'url' }, target: { nodeId: targetId, portId: 'text' } });
   const linked = value(await invoke(page, 'linkedText', { projectId: restoredId, targetId, linkId }));
   assert.equal(linked.text, origin + '/');
+  await button(page, 'Back').click();
+  await checkQuickSite(app, page);
   console.log(JSON.stringify({
     outcome: 'PASS', run, profilePathLength: profileDirectory.length, migratedLongProfile: useLongProfile,
     chromeScreenshot, pageScreenshot,
-    nativeViewMountedOnlyInPlain: true, leftAltWheelFromNativePage: true,
+    nativeViewMountedOnlyInPlain: true, leftAltWheelFromNativePage: true, quickSearchOpensSite: true,
     backForwardReload: true, forbiddenRedirect: true, offlineAndExpiredVisible: true, approvedSignInWindow: true,
     profilesPersistAndClearIndividually: true, checkedDownloadBytesAndMark: true, refusedUnknownAndOversized: true,
     canceledAndOccupiedDestinationPreserved: true, sanitizedUrlRoundTrip: true, frameworkIsolated: true, liveMutedVideo: true, vless: Boolean(xray), independentVlessRoutes: Boolean(xray), failClosed: Boolean(xray),

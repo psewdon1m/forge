@@ -25,7 +25,11 @@ const cancelWithFalse = new Set(['directory-change', 'download-asset', 'discard-
 const backgroundActions = new Map([
   ['editor-open-canvas-image', 'pipeline-preview'], ['pipeline-scope-pixels', 'pipeline-preview'],
   ['video-open', 'media-playback'], ['directory-video-open', 'media-playback'], ['viewer-asset', 'media-playback'],
-  ['audio-scope', 'audio-analysis'], ['model-open', 'model-preview'],
+  ['audio-scope', 'audio-analysis'], ['oscilloscope-segment', 'audio-analysis'],
+  ['media-waveform', 'audio-analysis'], ['model-open', 'model-preview'],
+]);
+const audioOperations = new Map([
+  ['audio-scope', 'audioOverview'], ['oscilloscope-segment', 'oscilloscopeSamples'], ['media-waveform', 'playbackWaveform'],
 ]);
 const transientCodes = new Set(['CORE_BUSY', 'PROJECT_BUSY', 'PROJECT_CHANGED', 'SOURCE_CHANGED', 'PREVIEW_SUPERSEDED']);
 const levels = new Set(['debug', 'info', 'warning', 'error']);
@@ -106,11 +110,18 @@ export class DesktopDiagnostics {
   }
 
   observe(command, previousProjectId, reply, input, started) {
-    let action = command === 'remove-recent' ? 'remove-project' : command;
+    const location = command === 'project-location-change';
+    const hardware = command === 'hardware-acceleration-save';
+    let action = command === 'remove-recent' ? 'remove-project' : location || hardware ? 'settings-save' : command;
+    const autoRefresh = command === 'settings-save' ? input?.preferences?.desktop?.refreshImportedFiles : undefined;
+    const operation = location ? (input === true ? 'resetProjectFolder' : 'chooseProjectFolder')
+      : hardware && typeof input === 'boolean' ? (input ? 'enableHardwareAcceleration' : 'disableHardwareAcceleration')
+      : typeof autoRefresh === 'boolean' ? (autoRefresh ? 'enableImportedFileRefresh' : 'disableImportedFileRefresh')
+      : audioOperations.get(command);
     if (!actions.has(action)) {
       action = backgroundActions.get(command);
       if (!action || reply.ok || transientCodes.has(reply.error.code)) return reply;
-      const key = JSON.stringify([action, codeName(reply.error.code)]);
+      const key = JSON.stringify([command, validId(input?.projectId ?? previousProjectId), validId(input?.nodeId), codeName(reply.error.code)]);
       const previous = this.#recentFailures.get(key);
       const now = Date.now();
       if (previous !== undefined && now - previous < 15_000) return reply;
@@ -119,12 +130,14 @@ export class DesktopDiagnostics {
       if (this.#recentFailures.size > 64) this.#recentFailures.delete(this.#recentFailures.keys().next().value);
     }
     const details = detailsFor(action, input, reply, started);
+    if (operation) details.operation = operation;
     const code = reply.ok ? (details.failed ? (action === 'workflow-run' ? 'WORKFLOW_FAILED' : 'IMPORT_PARTIAL') :
       reply.warning ? 'PROJECT_CATALOG' : null) : reply.error.code;
     const canceled = reply.ok
-      ? (reply.value === null && cancelWithNull.has(action)) || (reply.value === false && cancelWithFalse.has(action))
+      ? (reply.value === null && (location || cancelWithNull.has(action))) || (reply.value === false && cancelWithFalse.has(action))
       : code === 'CANCELLED' || code === 'IMPORT_CANCELED';
-    const outcome = canceled ? 'canceled' : code === 'FORBIDDEN' ? 'denied' : reply.ok ? (code ? 'warning' : 'success') : 'error';
+    const outcome = canceled ? 'canceled' : code === 'FORBIDDEN' ? 'denied' :
+      code === 'AUDIO_TRACK_MISSING' ? 'warning' : reply.ok ? (code ? 'warning' : 'success') : 'error';
     const projectId = appActions.has(action) ? null :
       reply.value?.space?.projectId ?? reply.value?.projectId ?? input?.projectId ?? previousProjectId;
     const correlationId = validId(reply.value?.pulse) ?? validId(input?.operationId) ?? randomUUID();
@@ -132,10 +145,30 @@ export class DesktopDiagnostics {
     return reply.ok ? reply : { ...reply, error: { ...reply.error, correlationId } };
   }
 
-  workflowStep({ projectId, nodeId, type, pulse, trigger, duration, errorCode }) {
+  importRefresh({ projectId, revision, completed, failed, duration }) {
+    return this.#record('refresh-imported-files', failed ? 'warning' : 'success', {
+      projectId, errorCode: failed ? 'IMPORTED_REFRESH_REJECTED' : undefined,
+      details: { revision: count(revision), completed: count(completed), failed: count(failed),
+        durationMs: count(Math.round(duration)) },
+    });
+  }
+
+  workflowStep({ projectId, nodeId, type, pulse, trigger, duration, errorCode, revision }) {
     return this.#record('workflow-step', errorCode ? 'error' : 'success', {
       projectId, correlationId: pulse, errorCode,
-      details: { nodeId: validId(nodeId), operation: name(type), trigger, durationMs: count(Math.round(duration)) },
+      details: { nodeId: validId(nodeId), operation: name(type), trigger, revision: count(revision),
+        durationMs: count(Math.round(duration)) },
+    });
+  }
+
+  editorRender({ projectId, nodeId, pulse, trigger, requestedBy, duration, backend, fallback, errorCode }) {
+    const operation = requestedBy === 'saver' ? 'editorRenderSaver'
+      : requestedBy === 'signal' ? 'editorRenderSignal' : 'editorRenderManual';
+    const canceled = errorCode === 'SOURCE_CHANGED' || errorCode === 'CANCELLED';
+    return this.#record('workflow-step', canceled ? 'canceled' : errorCode ? 'error' : 'success', {
+      projectId, correlationId: pulse ?? randomUUID(), errorCode: errorCode === 'EDITOR_RENDER' ? 'EDITOR_VIDEO_RENDER' : errorCode,
+      details: { nodeId: validId(nodeId), operation, trigger, renderBackend: backend, renderFallback: fallback,
+        durationMs: count(Math.round(duration)) },
     });
   }
 

@@ -38,7 +38,10 @@ async function launch() {
     globalThis.confirmDiagnosticsClear = false;
     dialog.showMessageBox = async () => ({ response: globalThis.confirmDiagnosticsClear ? 1 : 0 });
     dialog.showOpenDialog = async (_owner, options) => ({
-      canceled: false, filePaths: [options.title === 'Choose where to create the project folder' ? paths.projectParent : paths.project],
+      canceled: false, filePaths: [
+        options.title === 'Choose where to create the project folder' ||
+        options.title === 'Choose the default project folder' ? paths.projectParent : paths.project,
+      ],
     });
     dialog.showSaveDialog = async (_owner, options) => {
       if (!options.defaultPath?.startsWith('forge-logs-')) throw new Error('Expected a diagnostics archive picker');
@@ -86,8 +89,35 @@ try {
   await expect(details).toContainText('Duration');
   if (process.env.FORGE_LOGS_CAPTURE === '1') await page.screenshot({ path: path.join(run, 'logs-details.png'), timeout: 5000 });
   await page.getByRole('button', { name: 'Close event details' }).click();
-  await page.locator('.logs-project-history > summary').click();
-  await expect(page.getByRole('heading', { name: 'Project history' })).toBeVisible();
+  await expect(page.getByText('Project history', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Logs guide', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Read and manage Logs', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Open Logs', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Logs', exact: true })).toBeVisible();
+  await chromeCommand(page, 'File', 'Settings');
+  await page.getByRole('button', { name: 'Performance', exact: true }).click();
+  await page.getByRole('button', { name: 'View render logs', exact: true }).click();
+  await expect(page.getByRole('searchbox', { name: 'Search events' })).toHaveValue('Render Editor video');
+  await chromeCommand(page, 'File', 'Settings');
+  await page.getByRole('button', { name: 'Storage & backups', exact: true }).click();
+  await page.getByRole('button', { name: 'Section guide', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Storage & backups preferences', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Open this section in Settings', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Storage & backups', exact: true })).toBeVisible();
+  const folder = page.getByRole('region', { name: 'Default project folder' });
+  await folder.getByRole('button', { name: /^Choose/ }).click();
+  await expect(folder.locator('output')).toHaveText(projectParent);
+  await folder.getByRole('button', { name: 'Reset', exact: true }).click();
+  await expect(folder.locator('output')).toHaveText('Documents');
+  await chromeCommand(page, 'File', 'Logs');
+  await expect(page.getByRole('button', { name: 'Set default project folder', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reset default project folder', exact: true })).toBeVisible();
+  const location = value(await page.evaluate(() => window.forge.project.logsPage({
+    before: null, query: 'default project folder',
+  })));
+  assert.equal(location.rows.length, 2);
+  assert(location.rows.every(row => row.targetId === null));
+  assert(!JSON.stringify(location.rows).includes(syntheticPath));
   assert.equal(value(await page.evaluate(() => window.forge.project.exportLogs())), null);
   assert(!(await readdir(run)).includes('diagnostics.zip'));
   await app.evaluate(() => { globalThis.cancelDiagnosticDownload = false; });

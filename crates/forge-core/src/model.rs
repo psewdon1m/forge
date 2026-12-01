@@ -263,6 +263,12 @@ pub enum Change {
         id: Uuid,
         entries: Vec<crate::calendar::Entry>,
     },
+    CompleteCalendarSchedule {
+        id: Uuid,
+        entry_id: Uuid,
+        date: String,
+        time: String,
+    },
     EditSources {
         id: Uuid,
         links: Vec<crate::web_sources::Bookmark>,
@@ -372,6 +378,28 @@ pub(crate) fn validate_label(label: &str) -> Result<()> {
 
 impl Space {
     pub(crate) fn remove_retired_links(&mut self) {
+        let editors: HashSet<_> = self
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                matches!(&node.content, Content::Portal { type_id, schema_version: 1, .. }
+                if type_id == crate::workflow::EDITOR)
+                .then_some(node.id)
+            })
+            .collect();
+        let unsupported: HashSet<_> = self
+            .nodes
+            .iter()
+            .filter_map(|node| match &node.content {
+                Content::Asset { asset } if !crate::workflow::editor_format(asset.format) => {
+                    Some(node.id)
+                }
+                Content::Portal { type_id, .. } if type_id != crate::data_links::JUNCTION => {
+                    Some(node.id)
+                }
+                _ => None,
+            })
+            .collect();
         let signal_targets: HashSet<_> = self
             .nodes
             .iter()
@@ -380,9 +408,7 @@ impl Space {
                     type_id,
                     schema_version: 1,
                     ..
-                } if crate::workflow::known(type_id) && !crate::workflow::signal(type_id) => {
-                    Some(node.id)
-                }
+                } if crate::workflow::accepts_signal(type_id) => Some(node.id),
                 _ => None,
             })
             .collect();
@@ -397,6 +423,12 @@ impl Space {
             .collect();
         let mut connected_signals = HashSet::new();
         self.links.retain(|link| {
+            if editors.contains(&link.target.node_id)
+                && link.target.port_id == "files"
+                && unsupported.contains(&link.source.node_id)
+            {
+                return false;
+            }
             if link.data_type == crate::DataType::Signal
                 && link.target.port_id == "trigger"
                 && signal_targets.contains(&link.target.node_id)
@@ -649,6 +681,23 @@ impl Space {
             )?,
             Change::EditCalendar { id, entries } => {
                 crate::calendar::Calendar::edit(&mut self.node_mut(id)?.content, entries)?
+            }
+            Change::CompleteCalendarSchedule {
+                id,
+                entry_id,
+                date,
+                time,
+            } => {
+                let stamp = checklist_stamp.ok_or(Error::Invalid(
+                    "Calendar completion needs a project revision",
+                ))?;
+                crate::calendar::Calendar::complete_schedule(
+                    &mut self.node_mut(id)?.content,
+                    entry_id,
+                    &date,
+                    &time,
+                    stamp,
+                )?;
             }
             Change::EditSources { id, links } => {
                 crate::web_sources::Sources::edit(&mut self.node_mut(id)?.content, links)?

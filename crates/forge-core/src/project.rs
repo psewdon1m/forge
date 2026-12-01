@@ -36,7 +36,9 @@ mod clipboard;
 mod dataset_sources;
 mod editor;
 mod gallery_input;
+mod imported_sources;
 mod intelligent;
+mod live_editor;
 mod research;
 mod sources;
 mod workflow;
@@ -54,6 +56,7 @@ pub use backup::{
 };
 pub use clipboard::ClipboardAttachment;
 pub use editor::{EditorExportRequest, EditorPreviewRequest};
+pub use imported_sources::RefreshImportedAssets;
 pub use research::ResearchStatus;
 use sources::LinkedCollection;
 pub use sources::{LinkedFilePage, SourceFile};
@@ -172,6 +175,7 @@ pub struct Project {
     source_project_id: Option<Uuid>,
     root: Dir,
     canonical_root: PathBuf,
+    editor_outputs: std::collections::HashMap<Uuid, live_editor::Output>,
     _lock: File,
 }
 
@@ -517,6 +521,7 @@ impl Project {
             source_project_id: manifest.source_project_id,
             root: Dir::open_ambient_dir(root, ambient_authority())?,
             canonical_root: fs::canonicalize(root)?,
+            editor_outputs: std::collections::HashMap::new(),
             _lock: lock,
         };
         let (space, _, _) = project.read_head()?;
@@ -777,7 +782,9 @@ impl Project {
                 .then(|| state.clone());
                 let stamp = if matches!(
                     edit,
-                    Change::EditChecklist { .. } | Change::EditScheme { .. }
+                    Change::EditChecklist { .. }
+                        | Change::EditScheme { .. }
+                        | Change::CompleteCalendarSchedule { .. }
                 ) {
                     Some(crate::ChecklistCompletion {
                         occurred_at: tx.query_row(
@@ -2243,6 +2250,10 @@ impl<'a> ManagedCollection<'a> {
         let origins = sources::pool_sources(space, links, root_id)?;
         *budget = budget.checked_sub(origins.len()).ok_or(Error::Limit)?;
         for (source, link) in origins {
+            if matches!(&source.content, Content::Portal { type_id, .. } if type_id == crate::workflow::EDITOR)
+            {
+                continue;
+            }
             let collection = if let Content::Asset { asset } = &source.content {
                 Self::File(Cow::Borrowed(asset))
             } else if link.source.port_id == "images"
@@ -2545,6 +2556,7 @@ fn reason(edit: &Change) -> &'static str {
         Change::EditDataset { .. } => "editDataset",
         Change::EditScheme { .. } => "editScheme",
         Change::EditCalendar { .. } => "editCalendar",
+        Change::CompleteCalendarSchedule { .. } => "completeCalendarSchedule",
         Change::EditSources { .. } => "editSources",
         Change::EditWorkflow { .. } => "editWorkflow",
         Change::PublishWorkflow { .. } => "runWorkflow",

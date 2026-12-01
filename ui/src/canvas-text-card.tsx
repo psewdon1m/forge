@@ -76,6 +76,7 @@ export function SpacePort({ type, port, connectable, top, name }: {
   type: 'source' | 'target'; port?: Port; connectable?: boolean; top?: string; name?: string;
 }) {
   const connected = useNodeConnections({ handleType: type, handleId: port?.id }).length > 0;
+  const required = type === 'target' && port?.required;
   const types = port?.types.join(', ');
   const help = port?.description ?? (type === 'source'
     ? (types ? 'Provides ' + types + '. ' : '') + 'Drag to a compatible input.'
@@ -83,9 +84,13 @@ export function SpacePort({ type, port, connectable, top, name }: {
   const direction = type === 'source' ? 'Output' : 'Input';
   return <Handle id={port?.id} type={type} position={type === 'source' ? Position.Right : Position.Left}
     className="space-port" isConnectable={port?.occupied ? false : connectable} style={top ? { top } : undefined}
-    data-connected={connected} data-required={type === 'target' ? port?.required : undefined} title={port?.description ?? types}
+    data-connected={connected} data-required={required || undefined} title={port?.description ?? types}
     data-help={help}
-    aria-label={(name ?? (types ? direction + ' · ' + types : direction)) + (connected ? ', connected' : ', unconnected')} />;
+    aria-label={(name ?? (types ? direction + ' · ' + types : direction)) + (connected ? ', connected' : ', unconnected')}>
+    {required && <svg className="space-port-circle" viewBox="0 0 10 10" aria-hidden="true">
+      <circle cx="5" cy="5" r="3.7" />
+    </svg>}
+  </Handle>;
 }
 
 export function CardOutputs({ outputs, inline = false, connectable, firstInput, labeledInputs }: {

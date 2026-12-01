@@ -8,11 +8,30 @@ pub(crate) const DOCUMENTS: &str = "forge.documents";
 pub(crate) const CONVERTER: &str = "forge.converter";
 pub(crate) const COMPRESSOR: &str = "forge.compressor";
 pub(crate) const SAVER: &str = "forge.saver";
+pub(crate) const INDICATOR: &str = "forge.indicator";
+pub(crate) const SIGNAL_SCHEDULE: &str = "forge.signal-schedule";
 pub(crate) fn signal(kind: &str) -> bool {
     matches!(
         kind,
-        "forge.signal" | "forge.signal-button" | "forge.signal-schedule" | "forge.signal-timer"
+        "forge.signal" | "forge.signal-button" | SIGNAL_SCHEDULE | "forge.signal-timer"
     )
+}
+
+pub(crate) fn accepts_calendar_schedule(content: &Content) -> bool {
+    match content {
+        Content::Portal {
+            type_id,
+            schema_version: 1,
+            payload,
+            ..
+        } => {
+            type_id == SIGNAL_SCHEDULE
+                || (type_id == "forge.signal"
+                    && Document::decode(payload)
+                        .is_ok_and(|document| document.config["mode"] == "date"))
+        }
+        _ => false,
+    }
 }
 pub(crate) fn scope(kind: &str) -> bool {
     matches!(
@@ -24,11 +43,36 @@ pub(crate) fn scope(kind: &str) -> bool {
 pub(crate) fn audio_scope(kind: &str) -> bool {
     matches!(
         kind,
-        "forge.frequency-spectrum" | "forge.spectrogram" | "forge.audio-waveform"
+        "forge.frequency-spectrum"
+            | "forge.spectrogram"
+            | "forge.audio-waveform"
+            | "forge.oscilloscope"
     )
 }
 
 pub(crate) const EDITOR: &str = "forge.simple-editor";
+
+pub(crate) fn editor_format(format: crate::AssetFormat) -> bool {
+    use crate::AssetFormat::*;
+    matches!(
+        format,
+        Txt | Md
+            | Json
+            | Pdf
+            | Docx
+            | Csv
+            | Tsv
+            | Xlsx
+            | Jpeg
+            | Png
+            | Webp
+            | Tiff
+            | Mp4
+            | Mov
+            | Mkv
+            | Webm
+    )
+}
 
 pub(crate) fn known(kind: &str) -> bool {
     signal(kind)
@@ -36,6 +80,10 @@ pub(crate) fn known(kind: &str) -> bool {
             kind,
             DOCUMENTS | CONVERTER | COMPRESSOR | SAVER | EDITOR | LAYOUT
         )
+}
+
+pub(crate) fn accepts_signal(kind: &str) -> bool {
+    kind == INDICATOR || (known(kind) && !signal(kind))
 }
 
 pub(crate) fn produces_files(kind: &str) -> bool {

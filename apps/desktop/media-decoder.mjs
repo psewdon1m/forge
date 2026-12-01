@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { chmod, open, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { historyText } from './project-history.mjs';
 
 const maxOutput = 256 * 1024 * 1024;
 let pending = Promise.resolve();
@@ -18,6 +20,44 @@ export function ffmpeg() {
   const candidates = configured ? [configured] : [bundled, ...(process.env.PATH ?? '').split(path.delimiter)
     .filter(directory => path.isAbsolute(directory)).map(directory => path.join(directory, file))].filter(Boolean);
   return candidates.find(candidate => path.isAbsolute(candidate) && statSync(candidate, { throwIfNoEntry: false })?.isFile());
+}
+
+export async function runWorkflowMedia(args, cwd, onProgress, executable = ffmpeg(), signal, outputDuration) {
+  if (!executable) throw new Error('FFmpeg is required for this media format.');
+  const { SystemRoot, WINDIR } = process.env;
+  const progressArgs = onProgress ? ['-nostats', '-stats_period', '0.5', '-progress', 'pipe:1'] : [];
+  const child = spawn(executable, ['-hide_banner', '-loglevel', onProgress ? 'level+info' : 'error',
+    '-nostdin', '-n', '-threads', '2', '-max_alloc', '268435456', ...progressArgs, ...args], {
+    cwd, env: { SystemRoot, WINDIR, TEMP: cwd, TMP: cwd },
+    windowsHide: true, signal, stdio: ['ignore', onProgress ? 'pipe' : 'ignore', 'pipe'],
+  });
+  let message = '';
+  if (onProgress) {
+    // Read the duration reported for this input by the same FFmpeg process.
+    let durationUs = outputDuration > 0 ? outputDuration * 1e6 : undefined;
+    createInterface({ input: child.stderr }).on('line', line => {
+      if (!durationUs) {
+        const duration = /^\[info\]\s+Duration: (\d+):(\d+):(\d+(?:\.\d+)?),/.exec(line);
+        if (duration) durationUs = (Number(duration[1]) * 3600 + Number(duration[2]) * 60 + Number(duration[3])) * 1e6;
+      }
+      if (message.length < 4096 && /\[(error|fatal|panic)\]/.test(line)) message += line.slice(0, 4096 - message.length) + '\n';
+    });
+    createInterface({ input: child.stdout }).on('line', line => {
+      const timestamp = /^out_time_us=(\d+)$/.exec(line);
+      if (durationUs && timestamp) onProgress(Math.min(.99, Number(timestamp[1]) / durationUs));
+    });
+  } else {
+    child.stderr.on('data', chunk => { if (message.length < 4096) message += chunk.toString(); });
+  }
+  const timer = setTimeout(() => child.kill(), 15 * 60_000);
+  try {
+    await new Promise((resolve, reject) => {
+      let processError;
+      child.once('error', error => { processError = error; });
+      child.once('close', code => code === 0 && !processError ? resolve() :
+        reject(processError ?? new Error(historyText(message || 'FFmpeg failed.'))));
+    });
+  } finally { clearTimeout(timer); }
 }
 
 export function compatibleVideo(copy, format, kind, isCurrent, projectId, fullResolution = false) {

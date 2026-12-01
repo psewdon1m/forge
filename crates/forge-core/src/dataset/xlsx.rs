@@ -37,7 +37,7 @@ pub(super) fn decode_xlsx(source: impl Read, title: &str) -> Result<Workbook> {
     if bytes.len() as u64 > MAX_XLSX_BYTES {
         return Err(Error::Limit);
     }
-    check_archive(&bytes)?;
+    check_archive(&bytes, true)?;
     let mut input = Xlsx::new(Cursor::new(bytes)).map_err(|_| invalid())?;
     let names = input.sheet_names();
     if !(1..=16).contains(&names.len()) {
@@ -114,16 +114,21 @@ pub(super) fn decode_xlsx(source: impl Read, title: &str) -> Result<Workbook> {
     Ok(workbook)
 }
 
-fn check_archive(bytes: &[u8]) -> Result<()> {
+pub(super) fn check_archive(bytes: &[u8], editing: bool) -> Result<()> {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid())?;
-    if zip.len() > 512 {
+    let (max_parts, max_expansion) = if editing {
+        (512, MAX_EXPANDED_BYTES)
+    } else {
+        (4_096, 128 * 1024 * 1024)
+    };
+    if zip.len() > max_parts {
         return Err(Error::Limit);
     }
     let mut expanded: u64 = 0;
     for index in 0..zip.len() {
         let part = zip.by_index(index).map_err(|_| invalid())?;
         expanded = expanded.checked_add(part.size()).ok_or(Error::Limit)?;
-        if expanded > MAX_EXPANDED_BYTES || part.enclosed_name().is_none() || part.is_symlink() {
+        if expanded > max_expansion || part.enclosed_name().is_none() || part.is_symlink() {
             return Err(Error::Limit);
         }
         if !part.name().map_err(|_| invalid())?.ends_with(".xml") {
@@ -135,12 +140,12 @@ fn check_archive(bytes: &[u8]) -> Result<()> {
         if xml.len() as u64 != limit {
             return Err(invalid());
         }
-        check_xml(&xml)?;
+        check_xml(&xml, editing)?;
     }
     Ok(())
 }
 
-fn check_xml(xml: &[u8]) -> Result<()> {
+fn check_xml(xml: &[u8], editing: bool) -> Result<()> {
     let mut reader = XmlReader::from_reader(xml);
     let mut in_sheet_data = false;
     let mut rows = 0;
@@ -151,14 +156,14 @@ fn check_xml(xml: &[u8]) -> Result<()> {
                 let name = node.local_name();
                 match name.as_ref() {
                     "sheetData" => in_sheet_data = true,
-                    "row" if in_sheet_data => {
+                    "row" if in_sheet_data && editing => {
                         rows += 1;
                         columns = 0;
                         if rows > MAX_GRID_ROWS {
                             return Err(Error::Limit);
                         }
                     }
-                    "c" if in_sheet_data => {
+                    "c" if in_sheet_data && editing => {
                         columns += 1;
                         if columns > MAX_COLUMNS {
                             return Err(Error::Limit);

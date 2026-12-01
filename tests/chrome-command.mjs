@@ -39,6 +39,13 @@ export async function openSpaceNode(page, node) {
   await node.press('Enter');
 }
 
+export async function zoomDocument(page, viewport, delta) {
+  await viewport.hover();
+  await page.keyboard.down('Control');
+  try { await page.mouse.wheel(0, delta); }
+  finally { await page.keyboard.up('Control'); }
+}
+
 export function operationNotice(page, action, outcome) {
   const selector = '.operation-notice[data-action=' + JSON.stringify(action) + ']';
   return page.locator(selector + '[data-outcome=' + JSON.stringify(outcome) + ']');

@@ -95,7 +95,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [windows-desktop, windows-workspace, windows-media, windows-updates, windows-updates-local, windows-updates-recovery]
+        suite: [windows-desktop, windows-workspace, windows-media, windows-editor, windows-updates, windows-updates-local, windows-updates-recovery]
     defaults:
       run:
         shell: pwsh
@@ -120,11 +120,19 @@ jobs:
           Copy-Item -LiteralPath '.local/forge-verify-runtime/forge-core.exe' -Destination '.local/bin/forge-core.exe'
           Copy-Item -LiteralPath '.local/forge-verify-runtime/dist' -Destination '.' -Recurse
       - name: Stage verified media tools
-        if: ${{ matrix.suite == 'windows-workspace' || matrix.suite == 'windows-media' }}
+        if: ${{ matrix.suite == 'windows-workspace' || matrix.suite == 'windows-media' || matrix.suite == 'windows-editor' }}
         run: |
           $tools = node --input-type=module -e "import { stageDevelopmentPlayback, developmentMetadataEnvironment } from './scripts/stage-metadata-tools.mjs'; await stageDevelopmentPlayback(); for (const [key, value] of Object.entries(await developmentMetadataEnvironment())) console.log(key + '=' + value);"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $tools | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+      - name: Verify Editor rendering, signals and diagnostics
+        timeout-minutes: 8
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-editor' }}
+        run: node tests/live-editor-desktop.mjs --render-workflow
+      - name: Verify live imports and file replacement
+        timeout-minutes: 8
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-editor' }}
+        run: node tests/live-imports-desktop.mjs
       - name: Verify project restart
         timeout-minutes: 8
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-desktop' }}
