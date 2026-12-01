@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -158,7 +159,18 @@ try {
     await runAndWait(file);
     const extracted = path.join(run, format);
     await mkdir(extracted);
-    execFileSync('tar', ['-xf', file, '-C', extracted], { windowsHide: true });
+    if (format === 'zip') {
+      execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        'Add-Type -AssemblyName System.IO.Compression.FileSystem; ' +
+        '[IO.Compression.ZipFile]::ExtractToDirectory($env:FORGE_TEST_ARCHIVE, $env:FORGE_TEST_UNPACKED)'], {
+        windowsHide: true, env: { ...process.env, FORGE_TEST_ARCHIVE: file, FORGE_TEST_UNPACKED: extracted },
+      });
+    } else {
+      const sevenZip = [process.env.ProgramW6432, process.env.ProgramFiles].filter(Boolean)
+        .map(folder => path.join(folder, '7-Zip', '7z.exe')).find(existsSync);
+      if (sevenZip) execFileSync(sevenZip, ['x', '-y', '-o' + extracted, '--', file], { windowsHide: true });
+      else execFileSync('tar.exe', ['-xf', file, '-C', extracted], { windowsHide: true });
+    }
     assert.deepEqual(await readFile(path.join(extracted, 'subfolder', noteName)), contents);
     assert.deepEqual(await readFile(path.join(extracted, 'data.opaque')), opaqueContents);
     assert.deepEqual(await readFile(path.join(extracted, 'frame.png')), await readFile(picture));

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { link, mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { fileDigest } from './release-format.mjs';
 
@@ -20,6 +21,22 @@ const identities = {
   launcher: ['Forge Launcher', 'Forge Launcher.exe'],
 };
 
+async function downloadResourceEditor(version) {
+  const url = 'https://github.com/electron/rcedit/releases/download/v' + version + '/rcedit-x64.exe';
+  let failure;
+  for (const wait of [0, 1_000, 3_000]) {
+    if (wait) await delay(wait);
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(45_000) });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return Buffer.from(await response.arrayBuffer());
+    } catch (error) {
+      failure = error;
+    }
+  }
+  throw new Error('Could not download the Windows resource editor after three attempts', { cause: failure });
+}
+
 async function resourceEditor() {
   const version = '2.0.0';
   const sha256 = '3e7801db1a5edbec91b49a24a094aad776cb4515488ea5a4ca2289c400eade2a';
@@ -28,11 +45,7 @@ async function resourceEditor() {
     if (await fileDigest(editor) !== sha256) throw new Error('Installed Windows resource editor digest mismatch');
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
-    const response = await fetch('https://github.com/electron/rcedit/releases/download/v' + version + '/rcedit-x64.exe', {
-      signal: AbortSignal.timeout(45_000),
-    });
-    if (!response.ok) throw new Error('Could not download the Windows resource editor');
-    const bytes = Buffer.from(await response.arrayBuffer());
+    const bytes = await downloadResourceEditor(version);
     if (createHash('sha256').update(bytes).digest('hex') !== sha256) throw new Error('Windows resource editor digest mismatch');
     await mkdir(path.dirname(editor), { recursive: true });
     const download = editor + '.' + randomUUID();

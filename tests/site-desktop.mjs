@@ -75,7 +75,7 @@ async function stopFixtureClient(app, route) {
   assert(Number.isSafeInteger(pid) && pid > 0, 'The fixture listener must have a process ID');
   const lookup = `Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' | Select-Object ParentProcessId,ExecutablePath | ConvertTo-Json -Compress`;
   const owner = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', lookup], {
-    encoding: 'utf8', windowsHide: true, timeout: 10_000,
+    encoding: 'utf8', windowsHide: true, timeout: 25_000,
   }));
   assert.equal(owner.ParentProcessId, await app.evaluate(() => process.pid));
   assert.equal(path.relative(xray, owner.ExecutablePath), '');

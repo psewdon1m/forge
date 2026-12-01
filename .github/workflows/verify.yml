@@ -95,7 +95,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [windows-desktop, windows-workspace, windows-media, windows-updates]
+        suite: [windows-desktop, windows-workspace, windows-media, windows-updates, windows-updates-local, windows-updates-recovery]
     defaults:
       run:
         shell: pwsh
@@ -277,16 +277,16 @@ jobs:
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-updates' }}
         run: node tests/release-windows.mjs --updates --candidate-target --manual-rollback
       - name: Verify local-file updates and rollback in a selected installation folder
-        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-updates' }}
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-updates-local' }}
         run: node tests/release-windows.mjs --updates --candidate-target --manual-rollback --local-update --custom-install
       - name: Verify manual rollback after interruption on both sides of the settings commit
-        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-updates' }}
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-updates-recovery' }}
         run: node tests/release-windows.mjs --updates --manual-rollback --rollback-crashes
       - name: Verify readiness budget during activation and manual rollback
-        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-updates' }}
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-updates-recovery' }}
         run: node tests/release-windows.mjs --updates --manual-rollback --slow-readiness
       - name: Verify automatic recovery from an unhealthy candidate and interrupted launcher
-        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-updates' }}
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-updates-recovery' }}
         run: |
           node tests/release-windows.mjs --updates --failed-startup
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
