@@ -272,6 +272,13 @@ const bundledFontLicenses = [
 for (const [upstream, packaged] of bundledFontLicenses) {
   assert.equal(await fileDigest(path.join(slot, packaged)), await fileDigest(path.join(root, 'node_modules', upstream)), packaged);
 }
+for (const [packageName, notice] of [['core', 'HarfBuzz-COPYING.txt'], ['react', 'shadcn-ui-MIT.md']]) {
+  const installedPackage = path.join(slot, 'notices/npm/scope-docx-editor.dev', packageName);
+  const upstream = path.join(root, 'node_modules/@docx-editor.dev', packageName);
+  for (const file of ['THIRD_PARTY_NOTICES.md', 'licenses/' + notice]) {
+    assert.deepEqual(await readFile(path.join(installedPackage, file)), await readFile(path.join(upstream, file)));
+  }
+}
 const rustNoticeIndex = JSON.parse(await readFile(path.join(slot, 'notices/cargo/index.json'), 'utf8'));
 const rustMetadata = JSON.parse(await readFile(path.join(root, '.local/release-rust-metadata.json'), 'utf8'));
 assert.deepEqual(rustNoticeIndex.map(({ name, version }) => [name, version]),

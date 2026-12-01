@@ -73,6 +73,10 @@ async function copyNpmNotices() {
     for (const file of [...licenses, ...notices]) {
       await cp(path.join(installedPackage, file.name), path.join(destination, file.name), { errorOnExist: true, force: false });
     }
+    if (entry === 'node_modules/@docx-editor.dev/core' || entry === 'node_modules/@docx-editor.dev/react') {
+      await cp(path.join(installedPackage, 'THIRD_PARTY_NOTICES.md'), path.join(destination, 'THIRD_PARTY_NOTICES.md'));
+      await cp(path.join(installedPackage, 'licenses'), path.join(destination, 'licenses'), { recursive: true });
+    }
     if (entry === 'node_modules/pdfjs-dist') {
       for (const [directory, names] of Object.entries({
         cmaps: ['LICENSE'],
