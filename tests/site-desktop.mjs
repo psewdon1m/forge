@@ -582,6 +582,9 @@ try {
   const linked = value(await invoke(page, 'linkedText', { projectId: restoredId, targetId, linkId }));
   assert.equal(linked.text, origin + '/');
   await button(page, 'Back').click();
+  // The direct setup writes above advance Core's revision outside the renderer.
+  await chromeCommand(page, 'File', 'Revert to Saved Project…');
+  await expect(page.locator('.react-flow__node[data-id="' + targetId + '"]')).toBeAttached();
   await checkQuickSite(app, page);
   console.log(JSON.stringify({
     outcome: 'PASS', run, profilePathLength: profileDirectory.length, migratedLongProfile: useLongProfile,

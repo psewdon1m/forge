@@ -28,7 +28,8 @@ const tools = [
     source: 'https://github.com/FFmpeg/FFmpeg/commit/74e4393595',
     folder: 'ffmpeg-9.1-essentials_build',
     executable: 'bin/ffprobe.exe',
-    url: 'https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.7z',
+    url: 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z',
+    mirror: 'https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.7z',
     sha256: '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c',
     playback: 'bin/ffmpeg.exe',
   },
@@ -54,14 +55,28 @@ export async function developmentMetadataEnvironment() {
   return environment;
 }
 
+async function downloadArchive(tool, name) {
+  const failures = [];
+  for (const url of [tool.url, tool.mirror].filter(Boolean)) {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (createHash('sha256').update(bytes).digest('hex') !== tool.sha256) throw new Error('SHA-256 mismatch');
+      return bytes;
+    } catch (error) {
+      failures.push(new URL(url).hostname + ': ' + error.message);
+    }
+  }
+  throw new Error(name + ' download failed (' + failures.join('; ') + ')');
+}
+
 async function extractVerified(tool, scratch, entries) {
   const name = archiveName(tool);
   const archive = path.join(scratch, name);
   const bytes = await readFile(path.join(directory, name)).catch(async error => {
     if (error.code !== 'ENOENT') throw error;
-    const response = await fetch(tool.url, { signal: AbortSignal.timeout(120_000) });
-    if (!response.ok) throw new Error(name + ' download returned HTTP ' + response.status);
-    return Buffer.from(await response.arrayBuffer());
+    return downloadArchive(tool, name);
   });
   if (createHash('sha256').update(bytes).digest('hex') !== tool.sha256) throw new Error(name + ' SHA-256 mismatch');
   await writeFile(archive, bytes, { flag: 'wx' });
