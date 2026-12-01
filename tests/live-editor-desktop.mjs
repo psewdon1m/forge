@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import electron from 'electron';
 import { _electron, expect } from '@playwright/test';
@@ -29,13 +30,21 @@ try {
   const button = (owner, name) => owner.getByRole('button', { name, exact: true });
   const card = id => page.locator('.react-flow__node[data-id="' + id + '"]');
   const editor = page.getByRole('region', { name: 'Editor workbench' });
-  const call = (method, args) => page.evaluate(([method, args]) => window.forge.project[method](args), [method, args]);
+  async function call(method, args) {
+    const deadline = performance.now() + 8_000;
+    for (;;) {
+      const reply = await page.evaluate(([method, args]) => window.forge.project[method](args), [method, args]);
+      // Core rejects the request before submitting it when its queue is full.
+      if (reply.error?.code !== 'CORE_BUSY' || performance.now() >= deadline) return reply;
+      await delay(100);
+    }
+  }
   async function value(method, args) {
     const reply = await call(method, args);
     assert.equal(reply.ok, true, JSON.stringify(reply.error));
     return reply.value;
   }
-  const coreView = () => value('view');
+  const coreView = () => value('view', { renderEditorOutputs: false });
   async function apply(change) {
     const view = await coreView();
     return call('apply', { projectId: view.space.projectId, baseRevision: view.revision, operationId: randomUUID(), change });
