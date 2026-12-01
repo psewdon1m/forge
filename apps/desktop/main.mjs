@@ -2981,6 +2981,11 @@ if (fixtureMode) {
       if (site?.webContents.session === profile) closeSite();
       await clearSiteSession(profile);
     },
+    async videoResponseStatus(src) {
+      const response = await assetOpen.videoResponse(new Request(src, { headers: { Range: 'bytes=0-0' } }));
+      await response.body?.cancel();
+      return response.status;
+    },
     observations: () => ({ popup: lastSitePopup, download: lastSiteDownload }),
   };
 }

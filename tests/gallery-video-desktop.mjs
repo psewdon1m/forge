@@ -100,27 +100,8 @@ async function assertPlayback(area, name) {
   assert.match(src, /^forge-video:\/\/play\/[a-f0-9-]{36}$/);
   return src;
 }
-async function newMediaRead(page, src, cors = true) {
-  return page.evaluate(([src, cors]) => new Promise(resolve => {
-    const video = document.createElement('video');
-    // Use the opposite CORS mode to bypass the original player's in-memory media.
-    if (cors) video.crossOrigin = 'anonymous';
-    video.preload = 'auto';
-    let timer;
-    function finish(outcome) {
-      clearTimeout(timer);
-      video.onloadeddata = null;
-      video.onerror = null;
-      video.removeAttribute('src');
-      video.load();
-      resolve(outcome);
-    }
-    timer = setTimeout(() => finish('timeout'), 5000);
-    video.onloadeddata = () => finish('decoded');
-    video.onerror = () => finish('denied');
-    video.src = src;
-  }), [src, cors]);
-}
+const videoResponseStatus = (app, src) =>
+  app.evaluate((_electron, url) => globalThis.forgeQualification.videoResponseStatus(url), src);
 
 let app;
 try {
@@ -236,7 +217,7 @@ try {
     const src = await assertPlayback(viewer, name);
     await page.keyboard.press('Escape');
     await expect(viewer).toHaveCount(0);
-    assert.equal(await newMediaRead(page, src), 'denied', 'Closed video URL for ' + name);
+    await expect.poll(() => videoResponseStatus(app, src), { message: 'Closed video URL for ' + name }).toBe(404);
   }
   assert.equal(await app.evaluate(({ session }) => session.fromPartition('forge-video-other').protocol.isProtocolHandled('forge-video')), false);
 
@@ -270,13 +251,13 @@ try {
   await seek.press('Home');
   await expect.poll(() => inlineVideo.evaluate(element => element.paused && !element.seeking && element.currentTime < .12)).toBe(true);
   const inlineSrc = await inlineVideo.getAttribute('src');
-  const inlineCors = await inlineVideo.evaluate(element => Boolean(element.crossOrigin));
+  assert.equal(await videoResponseStatus(app, inlineSrc), 206);
 
   await openCard(page, source.id);
   const file = page.getByRole('dialog', { name: names[2], exact: true });
   await expect(inlineVideo).toHaveCount(0);
-  await expect.poll(() => newMediaRead(page, inlineSrc, !inlineCors),
-    { message: 'Preview resources are released on leaving Space' }).toBe('denied');
+  await expect.poll(() => videoResponseStatus(app, inlineSrc),
+    { message: 'Preview resources are released on leaving Space' }).toBe(404);
   await assertPlayback(file, names[2]);
   await page.keyboard.press('Escape');
   await expect(file).toHaveCount(0);
@@ -366,7 +347,7 @@ try {
   value(await api(page, 'apply', { projectId: newId, operationId: randomUUID(), baseRevision: latest.revision,
     change: { kind: 'editGallery', id: galleryId, items: remaining } }));
   assert.equal(await readSize(), String(totalSize - (await stat(clips[2])).size));
-  assert.equal(await newMediaRead(page, captured), 'denied');
+  await expect.poll(() => videoResponseStatus(app, captured)).toBe(404);
   const stale = await api(page, 'videoOpen', { projectId: newId, nodeId: galleryId, sourceRevision: restoredMedia.sourceRevision,
     versionId: restoredMedia.items.find(item => item.name === names[2]).versionId, format: 'mp4' });
   assert.equal(stale.error.code, 'SOURCE_CHANGED');
