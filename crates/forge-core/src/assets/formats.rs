@@ -15,6 +15,25 @@ use crate::{
 
 use super::{AssetFormat, MAX_PIXELS, decode_image};
 
+pub(crate) const FBX_BINARY: &[u8] = b"Kaydara FBX Binary  \0\x1a\0";
+
+pub(crate) fn is_fbx_header(header: &[u8]) -> bool {
+    header.starts_with(FBX_BINARY)
+        || header
+            .windows(b"FBXHeaderExtension:".len())
+            .any(|part| part == b"FBXHeaderExtension:")
+}
+
+pub(crate) fn usd_layer(header: &[u8]) -> Option<&'static str> {
+    if header.starts_with(b"#usda") {
+        Some("USDA")
+    } else if header.starts_with(b"PXR-USDC") {
+        Some("USDC")
+    } else {
+        None
+    }
+}
+
 pub(super) fn validate(file: &mut File, format: AssetFormat) -> Result<()> {
     use AssetFormat::*;
     let mut header = Vec::new();
@@ -71,12 +90,7 @@ pub(super) fn validate(file: &mut File, format: AssetFormat) -> Result<()> {
                         .any(|token| line.starts_with(token))
                 })
         }
-        Fbx => {
-            header.starts_with(b"Kaydara FBX Binary  \0\x1a\0")
-                || header
-                    .windows(b"FBXHeaderExtension:".len())
-                    .any(|part| part == b"FBXHeaderExtension:")
-        }
+        Fbx => is_fbx_header(&header),
         Gltf => {
             file.rewind()?;
             return serde_json::from_reader::<_, GltfHeader>(BufReader::new(file))
@@ -95,11 +109,7 @@ pub(super) fn validate(file: &mut File, format: AssetFormat) -> Result<()> {
                         u64::from(size) == file.metadata().map_or(0, |value| value.len())
                     })
         }
-        Usd => {
-            header.starts_with(b"#usda")
-                || header.starts_with(b"PXR-USDC")
-                || header.starts_with(b"PK\x03\x04")
-        }
+        Usd => usd_layer(&header).is_some() || header.starts_with(b"PK\x03\x04"),
         Abc => header.starts_with(b"Ogawa") || header.starts_with(b"\x89HDF\r\n\x1a\n"),
         Step => header.trim_ascii_start().starts_with(b"ISO-10303-21;"),
         _ => false,

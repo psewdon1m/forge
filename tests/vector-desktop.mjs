@@ -110,7 +110,7 @@ try {
   await expect(page.getByRole('dialog', { name: 'Illustrator.ai' })).toHaveCount(0);
   await back();
 
-  await chromeCommand(page, 'Add object', 'Add Metadata');
+  await chromeCommand(page, 'Add object', 'Add Metadata Inspection');
   const metadata = await graphNode('metadata');
   const metadataTarget = { projectId: (await view()).space.projectId, targetId: metadata.id };
   await connect(gallery.id + ':images', metadata.id + ':files');

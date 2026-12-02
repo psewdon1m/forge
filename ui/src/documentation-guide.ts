@@ -180,7 +180,7 @@ export const guide: DocChapter[] = [
             ['Fonts', '.ttf, .otf, .ttc, .otc, .woff, .woff2'],
           ] },
           { title: 'Why two files can behave differently', paragraphs: [
-            'The extension describes the container. A decoder must also support the stream, camera compression, embedded preview, or features used by the file. Metadata can still show the file’s name, size and signature when a media preview is unavailable.',
+            'The extension describes the container. A decoder must also support the stream, camera compression, embedded preview, or features used by the file. Metadata Inspection can still show the file’s name, size and signature when a media preview is unavailable.',
             'WAV import accepts structurally valid WAV containers, including PCM, floating-point audio, and compressed WAV encodings. Playback depends on the audio decoder. Research has its own WAV requirements for capture and transcription.',
             'When a preview depends on a local renderer, the app can report a missing dependency. FFmpeg and FFprobe handle many media formats, ExifTool exposes embedded metadata, and some documents and models need format-specific tools.',
           ] },

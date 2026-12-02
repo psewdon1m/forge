@@ -1,7 +1,8 @@
 import { chromeCommand, expectNoticeDetail, openSpaceNode } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
@@ -15,8 +16,8 @@ const run = await mkdtemp(path.join(parent, 'metadata-'));
 const project = path.join(run, 'Metadata qualification');
 const profile = path.join(run, 'Profile');
 
-// Synthetic EXIF with one primary image IFD and one GPS IFD.
-function cameraExif() {
+// Synthetic EXIF with primary, GPS and thumbnail IFDs.
+function cameraExif(thumbnail) {
   const make = Buffer.from('Forge Camera\0');
   const model = Buffer.from('Qualification Lens\0');
   const primaryOffset = 8;
@@ -25,7 +26,9 @@ function cameraExif() {
   const lonOffset = latOffset + 24;
   const makeOffset = lonOffset + 24;
   const modelOffset = makeOffset + make.length;
-  const tiff = Buffer.alloc(modelOffset + model.length);
+  const thumbnailIfd = modelOffset + model.length;
+  const thumbnailOffset = thumbnailIfd + 30;
+  const tiff = Buffer.alloc(thumbnailOffset + thumbnail.length);
   tiff.write('II');
   tiff.writeUInt16LE(42, 2);
   tiff.writeUInt32LE(primaryOffset, 4);
@@ -45,11 +48,16 @@ function cameraExif() {
     [0x0112, 3, 1, 6],
     [0x8825, 4, 1, gpsOffset],
   ]);
+  tiff.writeUInt32LE(thumbnailIfd, primaryOffset + 50);
   ifd(gpsOffset, [
     [1, 2, 2, 'N'.charCodeAt()],
     [2, 5, 3, latOffset],
     [3, 2, 2, 'W'.charCodeAt()],
     [4, 5, 3, lonOffset],
+  ]);
+  ifd(thumbnailIfd, [
+    [0x0201, 4, 1, thumbnailOffset],
+    [0x0202, 4, 1, thumbnail.length],
   ]);
   for (const [offset, parts] of [[latOffset, [45, 30, 0]], [lonOffset, [122, 45, 0]]]) {
     parts.forEach((part, index) => {
@@ -59,6 +67,7 @@ function cameraExif() {
   }
   make.copy(tiff, makeOffset);
   model.copy(tiff, modelOffset);
+  thumbnail.copy(tiff, thumbnailOffset);
   return tiff;
 }
 
@@ -100,7 +109,16 @@ async function launch() {
       filePaths: options.properties.includes('openDirectory')
         ? [options.title === 'Choose where to create the project folder' ? locations.parent : locations.project] : globalThis.metadataPicker,
     });
-  }, { parent: run, project: project });
+    dialog.showSaveDialog = async (_owner, options) => ({
+      canceled: false,
+      filePath: locations.exports[options.title],
+    });
+  }, { parent: run, project, exports: {
+    'Export raw metadata': path.join(run, 'metadata-raw.json'),
+    'Export embedded asset': path.join(run, 'embedded.jpg'),
+    'Export forensic report': path.join(run, 'metadata-forensic.json'),
+    'Export recovered resource': path.join(run, 'recovered.png'),
+  } });
   return app;
 }
 
@@ -129,11 +147,19 @@ try {
   const damaged = path.join(run, 'damaged-exif.jpg');
   const tiles = Array.from({ length: 24 }, (_, index) => path.join(run, 'tile-' + (index + 1) + '.png'));
   await Promise.all([
-    writeFile(camera, jpegWithExif(images[0], cameraExif())),
+    writeFile(camera, jpegWithExif(images[0], cameraExif(images[1]))),
     writeFile(replacement, images[1]),
     writeFile(damaged, jpegWithExif(images[0], Buffer.from('Unreadable fixture block'))),
     ...tiles.map((file, index) => writeFile(file, images[index + 2])),
   ]);
+  if (process.env.FORGE_METADATA_EXIFTOOL) {
+    execFileSync(process.env.FORGE_METADATA_EXIFTOOL, [
+      '-overwrite_original', '-XMP-dc:Identifier=forge-test-raw-identifier', camera,
+    ], { windowsHide: true });
+  }
+  await appendFile(camera, images[2]);
+  await writeFile(camera + ':Zone.Identifier', '[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/camera.jpg\r\n');
+  await writeFile(path.join(run, 'camera.xmp'), '<xmpmeta/>');
 
   const view = () => page.evaluate(() => window.forge.project.view()).then(reply => reply.value);
   const card = id => page.locator('.react-flow__node[data-id="' + id + '"]');
@@ -164,14 +190,14 @@ try {
   await choose([camera]);
   await page.getByRole('button', { name: 'Import files', exact: true }).click();
   await imported(1);
-  await chromeCommand(page, 'Add object', 'Add Metadata');
+  await chromeCommand(page, 'Add object', 'Add Metadata Inspection');
   await expect(page.getByText('2 objects · 0 links')).toBeVisible();
   const created = await view();
   const file = created.space.nodes.find(node => node.content.kind === 'asset');
   const metadata = created.space.nodes.find(node => node.content.typeId === 'forge.metadata');
   const target = { projectId: created.space.projectId, targetId: metadata.id };
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
-  await connect(file.id + ':file', metadata.id + ':files', 'camera.jpg · files → Metadata · files');
+  await connect(file.id + ':file', metadata.id + ':files', 'camera.jpg · files → Metadata Inspection · files');
   await expect(heroName(metadata.id)).toHaveText('camera.jpg', { timeout: 15_000 });
   await card(metadata.id).press('Enter');
   await expect(controls().getByRole('button', { name: /Calculate|Check source/ })).toHaveCount(0);
@@ -195,6 +221,52 @@ try {
   await expect(fields().getByText('-122.750000°', { exact: true })).toBeVisible();
   await fields().getByRole('button', { name: 'Hide EXIF location' }).click();
   await expect(fields().getByText('Latitude', { exact: true })).toHaveCount(0);
+  await fields().getByRole('button', { name: 'Origin', exact: true }).click();
+  await expect(fields().getByText('https://example.test/camera.jpg', { exact: true })).toHaveCount(0);
+  await fields().getByRole('button', { name: 'Show import source' }).click();
+  await expect(fields().getByText('https://example.test/camera.jpg', { exact: true })).toBeVisible();
+  await expect(fields().getByText('camera.xmp', { exact: true })).toBeVisible();
+  await writeFile(camera + ':Zone.Identifier', '[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/updated.jpg\r\n');
+  await expect.poll(async () => {
+    const origin = await page.evaluate(input => window.forge.project.metadataOrigin(input), {
+      ...target, resultId: first.id, versionId: file.content.asset.versionId,
+    });
+    return origin.ok && origin.value[0]?.last.state.zone.hostUrl;
+  }, { timeout: 12_000 }).toBe('https://example.test/updated.jpg');
+  assert.equal((await view()).revision, first.projectRevision);
+  await fields().getByRole('button', { name: 'Raw tags', exact: true }).click();
+  await fields().getByRole('button', { name: 'Run Deep scan' }).click();
+  await fields().getByRole('button', { name: 'Export raw JSON' }).click();
+  await expect(fields().getByText('Raw metadata exported.', { exact: true })).toBeVisible();
+  const exported = await readFile(path.join(run, 'metadata-raw.json'), 'utf8');
+  assert.doesNotMatch(exported, /45\.5\b|-122\.75\b|GPSLatitude|GPSLongitude|example\.test/);
+  if (process.env.FORGE_METADATA_EXIFTOOL) assert.match(exported, /forge-test-raw-identifier/);
+  assert.equal(JSON.parse(exported).fileSha256, file.content.asset.sha256);
+  await fields().getByRole('button', { name: 'Structure', exact: true }).click();
+  await fields().getByRole('button', { name: 'Run Deep scan' }).click();
+  await expect(fields().getByRole('table', { name: 'Binary blocks' })
+    .getByRole('rowheader', { name: 'APP1 EXIF' })).toBeVisible();
+  await fields().getByRole('button', { name: 'Coverage', exact: true }).click();
+  await expect(fields().getByText('File · JPEG segments · Complete', { exact: true })).toBeVisible();
+  await fields().getByRole('button', { name: 'Embedded assets', exact: true }).click();
+  await fields().getByRole('button', { name: /thumbnail.*jpg/i }).click();
+  await fields().getByRole('button', { name: 'Export embedded asset' }).click();
+  await expect(fields().getByText('Embedded asset exported.', { exact: true })).toBeVisible();
+  assert.deepEqual(await readFile(path.join(run, 'embedded.jpg')), images[1]);
+  await fields().getByRole('button', { name: 'Forensic', exact: true }).click();
+  const forensic = fields().getByRole('region', { name: 'Forensic analysis' });
+  await expect(forensic.getByRole('heading', { name: 'Findings' })).toHaveCount(0);
+  await forensic.getByRole('button', { name: 'Run forensic scan' }).click();
+  await expect(forensic.getByText('Bytes after the logical file end · Observed', { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(forensic.getByText(/^Zone\.Identifier present · changed/)).toBeVisible();
+  await forensic.getByRole('button', { name: /^Export recovered-\d+\.png$/ }).click();
+  await expect(forensic.getByRole('status')).toHaveText('Recovered resource exported.');
+  assert.deepEqual(await readFile(path.join(run, 'recovered.png')), images[2]);
+  await forensic.getByRole('button', { name: 'Export forensic report' }).click();
+  await expect(forensic.getByRole('status')).toHaveText('Forensic report exported.');
+  const forensicText = await readFile(path.join(run, 'metadata-forensic.json'), 'utf8');
+  assert.doesNotMatch(forensicText, /45\.5\b|-122\.75\b|GPSLatitude|GPSLongitude|example\.test|camera\.xmp/);
+  assert.equal(JSON.parse(forensicText).origin[0].zoneChanged, true);
   await back();
   await expect(card(metadata.id).locator('.metadata-hero-name')).toHaveText('camera.jpg');
   await expect(card(metadata.id).locator('.metadata-hero-media img')).toBeVisible();
@@ -219,6 +291,16 @@ try {
   await expect(fields().getByRole('button', { name: 'Show EXIF location' })).toHaveCount(0);
   await expect(fields().locator('.metadata-properties').getByText('33 × 21 px', { exact: true })).toBeVisible();
   const second = (await status(target)).latest;
+  const lineage = await page.evaluate(input => window.forge.project.metadataForensic(input), {
+    ...target, resultId: second.id, versionId: newVersion,
+  });
+  assert.equal(lineage.ok, true, JSON.stringify(lineage.error));
+  const versions = lineage.value.findings.find(item => item.code === 'forgeVersions').evidence.versions;
+  assert.deepEqual(versions.map(item => item.versionId), [newVersion, file.content.asset.versionId]);
+  const staleForensic = await page.evaluate(input => window.forge.project.metadataForensic(input), {
+    ...target, resultId: first.id, versionId: file.content.asset.versionId,
+  });
+  assert.equal(staleForensic.error.code, 'SOURCE_CHANGED');
   assert.notEqual(second.source.revision, first.source.revision);
   assert.notEqual(second.resultDigest, first.resultDigest);
   const historical = await rows({ ...target, resultId: first.id, offset: 0, limit: 1 });
@@ -229,7 +311,7 @@ try {
 
   await chromeCommand(page, 'Add object', 'Add Gallery');
   await expect(page.getByText('3 objects · 1 links')).toBeVisible();
-  await chromeCommand(page, 'Add object', 'Add Metadata');
+  await chromeCommand(page, 'Add object', 'Add Metadata Inspection');
   await expect(page.getByText('4 objects · 1 links')).toBeVisible();
   const collection = await view();
   const gallery = collection.space.nodes.find(node => node.content.typeId === 'forge.gallery');
@@ -241,7 +323,7 @@ try {
   await page.getByRole('button', { name: 'Import media', exact: true }).click();
   await imported(26);
   await back();
-  await connect(gallery.id + ':images', metadata2.id + ':files', 'Gallery · Visuals → Metadata · files');
+  await connect(gallery.id + ':images', metadata2.id + ':files', 'Gallery · Visuals → Metadata Inspection · files');
   await expect(heroName(metadata2.id)).toHaveText('camera.jpg', { timeout: 30_000 });
   await expect(card(metadata2.id).getByText('26 files', { exact: true })).toBeVisible();
   await card(metadata2.id).press('Enter');
@@ -336,12 +418,12 @@ try {
   const liveFile = path.join(project, 'live.json');
   await writeFile(liveFile, '{"initial":1}');
   await chromeCommand(page, 'Add object', 'Add Directory');
-  await chromeCommand(page, 'Add object', 'Add Metadata');
+  await chromeCommand(page, 'Add object', 'Add Metadata Inspection');
   const liveSpace = (await view()).space;
   const directory = liveSpace.nodes.find(node => node.content.typeId === 'forge.directory');
   const liveNode = liveSpace.nodes.find(node => node.content.typeId === 'forge.metadata' && ![metadata.id, metadata2.id].includes(node.id));
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
-  await connect(directory.id + ':files', liveNode.id + ':files', 'Directory · files → Metadata · files');
+  await connect(directory.id + ':files', liveNode.id + ':files', 'Directory · files → Metadata Inspection · files');
   await openSpaceNode(page, card(liveNode.id));
   await expect(fields().locator('.metadata-hero-name')).toHaveText('live.json');
   await expect(result().getByRole('navigation', { name: 'Metadata files' })).toHaveCount(0);
@@ -364,11 +446,11 @@ try {
   const alternateNode = (await view()).space.nodes.find(node => node.content.asset?.name === 'Alternate.txt');
   await chromeCommand(page, 'View', 'Data Links…');
   const linksPanel = page.getByRole('region', { name: 'Data Links' });
-  await linksPanel.getByRole('listitem').filter({ hasText: 'replacement.jpg · files → Metadata · files' })
+  await linksPanel.getByRole('listitem').filter({ hasText: 'replacement.jpg · files → Metadata Inspection · files' })
     .getByRole('button', { name: 'Remove link', exact: true }).click();
   await expect(heroName(metadata.id)).toHaveCount(0);
   await linksPanel.getByRole('button', { name: 'Close links' }).click();
-  await connect(alternateNode.id + ':file', metadata.id + ':files', 'Alternate.txt · files → Metadata · files');
+  await connect(alternateNode.id + ':file', metadata.id + ':files', 'Alternate.txt · files → Metadata Inspection · files');
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
   await expect(heroName(metadata.id)).toHaveText('Alternate.txt', { timeout: 15_000 });
   await expect(card(metadata.id).locator('.metadata-hero-media img')).toHaveCount(0);

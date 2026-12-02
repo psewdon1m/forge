@@ -77,6 +77,7 @@ pub(crate) fn replace(
     active: &Active,
     package: File,
     manifest: &VerifiedManifest,
+    component: Option<&Path>,
 ) -> Result<()> {
     crate::uninstall::check(root)?;
     let slots = root.join("slots");
@@ -98,7 +99,14 @@ pub(crate) fn replace(
     fs::rename(&draft, root.join(RECORD))?;
 
     let result = (|| -> Result<()> {
-        stage_slot(root, package, manifest, pending.replacement, None)?;
+        stage_slot(
+            root,
+            package,
+            manifest,
+            pending.replacement,
+            None,
+            component,
+        )?;
         fs::rename(
             &installed,
             slots.join(format!("reinstall-{}.previous", pending.replacement)),

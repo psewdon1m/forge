@@ -8,7 +8,7 @@ import {
 } from '@xyflow/react';
 import {
   Archive, ArchiveRestore, PanelsTopLeft, Activity, ChartSpline, Waves, ChartNoAxesColumn, CircleDot, AudioLines, CalendarDays, CalendarClock, Timer, Bookmark, Files, Zap, FileCog, Package, ArrowDownToLine as SaveToDisk, ArrowDownToLine, ArrowLeft, ArrowUpRight, Box, Columns2, Crosshair, FileText, FolderOpen, GitBranch, Globe, Grid2X2, ListChecks, Maximize,
-  Minus, Network, Palette, Play, Plus, SlidersHorizontal, X, Link2, Scan, Square, Spline, ZoomIn, ZoomOut, FilePlus, Folder, History, Info, Lightbulb, Power, Save, SaveAll, Scissors, Copy, ClipboardPaste, Trash2, Undo2, Redo2, RotateCcw,
+  Minus, Network, Palette, Play, Plus, SlidersHorizontal, X, Link2, Scan, Square, Spline, ZoomIn, ZoomOut, FilePlus, Folder, History, Info, Lightbulb, Power, Save, SaveAll, Scissors, Copy, ClipboardPaste, Trash2, Undo2, Redo2, RotateCcw, Eraser,
 } from 'lucide-react';
 import '@fontsource-variable/space-grotesk';
 import '@fontsource/ibm-plex-mono/400.css';
@@ -17,7 +17,7 @@ import './style.css';
 import { CanvasStatusBar } from './canvas-status-bar';
 import { CalendarCardPreview, CalendarPlain } from './calendar-plain';
 import { SourcesPlain, type WebSource } from './sources-plain';
-import { CompressorControls, ConverterControls, defaultDocumentaryFolder, EditorRenderProgress, RevisionStatus, WorkflowControls, workflowCardOnly, workflowTypes, type LinkedExportPath, type WorkflowKind, type WorkflowConfig, type WorkflowStatus } from './workflow-controls';
+import { CompressorControls, ConverterControls, defaultDocumentaryFolder, EditorRenderProgress, MetadataCleanerPreview, RevisionStatus, WorkflowControls, workflowCardOnly, workflowTypes, type LinkedExportPath, type WorkflowKind, type WorkflowConfig, type WorkflowStatus } from './workflow-controls';
 import { indicatorSize, indicatorType, isSignalKind, legacySignalKind, SignalControls, SignalIndicator, signalInstrumentSize } from './signal-controls';
 import { SpaceScope } from './space-scopes';
 import { audioScopeKind, audioScopeLabels, audioScopeTypes, SpaceAudioScope, type AudioScopeKind } from './space-audio-scopes';
@@ -106,15 +106,15 @@ const CardResizeContext = React.createContext<{
 const kindLabel: Record<CardKind, string> = {
   vectorscope: 'Vectorscope', histogram: 'Histogram', rgbParade: 'RGB Parade', waveform: 'Waveform',
   ...audioScopeLabels,
-  layout: 'Layout', documents: 'Documentary', converter: 'Converter', compressor: 'Compressor', saver: 'Saver',
+  layout: 'Layout', documents: 'Documentary', converter: 'Converter', compressor: 'Compressor', saver: 'Saver', metadataCleaner: 'Metadata Cleaner',
   signalButton: 'Signal Button', signalSchedule: 'Signal Schedule', signalTimer: 'Signal Timer', indicator: 'Indicator', simpleEditor: 'Editor',
   calendar: 'Calendar', sources: 'Sources', notes: 'Note', asset: 'File', checklist: 'Checklist', directory: 'Directory', gallery: 'Gallery', dataset: 'Dataset', scheme: 'Scheme', site: 'Site', collection: 'Gallery',
-  research: 'Research', intelligent: 'Intelligent', editor: 'Pipeline', git: 'Git', analysis: 'Palette', palette: 'Palette', metadata: 'Metadata', comparison: 'Comparison', arrow: 'Arrow', group: 'Group', junction: 'Junction', pool: 'Pool', unresolved: 'Unavailable Plain',
+  research: 'Research', intelligent: 'Intelligent', editor: 'Pipeline', git: 'Git', analysis: 'Palette', palette: 'Palette', metadata: 'Metadata Inspection', comparison: 'Comparison', arrow: 'Arrow', group: 'Group', junction: 'Junction', pool: 'Pool', unresolved: 'Unavailable Plain',
 };
 const kindIcon = {
   vectorscope: CircleDot, histogram: ChartNoAxesColumn, rgbParade: AudioLines, waveform: Activity,
   frequencySpectrum: ChartSpline, spectrogram: ChartNoAxesColumn, audioWaveform: Waves, oscilloscope: Activity,
-  layout: PanelsTopLeft, documents: Files, converter: FileCog, compressor: Package, saver: SaveToDisk,
+  layout: PanelsTopLeft, documents: Files, converter: FileCog, compressor: Package, saver: SaveToDisk, metadataCleaner: Eraser,
   signalButton: Zap, signalSchedule: CalendarClock, signalTimer: Timer, indicator: Lightbulb, simpleEditor: SlidersHorizontal,
   calendar: CalendarDays, sources: Bookmark, notes: FileText, asset: FileText, checklist: ListChecks, directory: FolderOpen, gallery: Grid2X2, dataset: Grid2X2, scheme: Network, site: Globe, collection: Grid2X2,
   research: FileText, intelligent: Network, editor: SlidersHorizontal, git: GitBranch, analysis: Network, palette: Network, metadata: ListChecks, comparison: Columns2, arrow: ArrowUpRight, group: Square, junction: Network, pool: Files, unresolved: Box,
@@ -193,7 +193,8 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
   const audioSource = React.useContext(AudioScopeSourceContext).get(id);
   const isAudioScope = audioScopeKind(data.kind);
   const preview = useSpacePreviewVisibility(Boolean(data.asset || data.editor || data.editorInput || data.images || data.dataset || isScope || isAudioScope || isNote ||
-    data.kind === 'directory' || data.kind === 'metadata' || data.kind === 'comparison' || data.kind === 'converter' || data.kind === 'pool'));
+    data.kind === 'directory' || data.kind === 'metadata' || data.kind === 'comparison' || data.kind === 'converter' ||
+    data.kind === 'metadataCleaner' || data.kind === 'pool'));
   const resizing = useCardResize(data.kind === 'junction' ? 24 : data.arrow ? 40 : isChecklist ? 224 : 152, getZoom,
     next => sizing?.resize(id, next) ?? Promise.resolve(false), isNote, sizing?.grid, positionAbsoluteX, positionAbsoluteY);
   const dimensions = resizing.preview ?? data.size;
@@ -246,7 +247,7 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
     + (hasGalleryMedia ? ' gallery-card' : '') + (data.calendar ? ' calendar-card' : '')
     + (showOutputRows ? ' card-with-output-list' : '') + (selected ? ' selected' : '')}
     data-space-color={data.color} style={dimensions && { width: dimensions.width, minHeight: dimensions.height }}
-    aria-label={hasGalleryMedia ? data.title : undefined}>
+    aria-label={hasGalleryMedia || data.kind === 'metadataCleaner' || data.kind === 'metadata' ? data.title : undefined}>
     {data.kind === 'analysis' && <SpacePort type="target" />}
     <div className="card-head">
       <Icon size={14} aria-hidden />
@@ -278,6 +279,9 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
         : data.workflow && workflow && data.kind === 'compressor' ? <CompressorControls
           settings={data.workflow.config} status={workflow.status.get(id)} disabled={workflow.busy || Boolean(sizing?.disabled)}
           onSave={config => workflow.save(id, config)} />
+        : data.kind === 'metadataCleaner' && workflow ? <MetadataCleanerPreview
+          projectId={sizing?.projectId} targetId={id} revision={workflow.revision} active={preview.near && Boolean(sizing?.visible)}
+          status={workflow.status.get(id)} disabled={workflow.busy || Boolean(sizing?.disabled)} onRun={() => workflow.run(id)} />
         : data.workflow && workflow && workflowCardOnly(data.kind) ? <WorkflowControls kind={data.kind as WorkflowKind}
           projectId={sizing?.projectId} linkedExportPath={workflow.linkedExportPaths.get(id)}
           settings={data.workflow.config} disabled={workflow.busy || Boolean(sizing?.disabled)}
@@ -552,7 +556,8 @@ function projectCardContent(node: ProjectNode, groupId?: string): CardNode {
       return { ...base, data: { title: node.label, kind: 'gallery', description: items.length + ' media items', images: items, groupId } };
     }
     const analysis = (Object.keys(analysisTypes) as AnalysisKind[]).find(kind => analysisTypes[kind] === content.typeId);
-    if (analysis) return { ...base, data: { title: node.label, kind: analysis, description: { palette: 'Dominant colors', metadata: 'File properties', comparison: 'Compare two items' }[analysis],
+    if (analysis) return { ...base, data: { title: analysis === 'metadata' && node.label === 'Metadata' ? kindLabel.metadata : node.label,
+      kind: analysis, description: { palette: 'Dominant colors', metadata: 'File properties', comparison: 'Compare two items' }[analysis],
       paletteColors: analysis === 'palette' ? readPaletteColors(content.payload) : undefined, groupId } };
   }
   return {
@@ -2596,8 +2601,9 @@ function Workspace() {
       group.push(link);
       poolInputs.set(id, group);
     }
-    const sourceVersion = (source?: CardData) => source?.asset?.versionId ??
+    const sourceVersion = (id: string, source?: CardData) => source?.asset?.versionId ??
       source?.images?.map(item => item.versionId).join(',') ?? source?.editorOutput?.versionId ??
+      (source?.kind === 'metadataCleaner' && workflowStatus.get(id)?.state !== 'running' ? workflowStatus.get(id)?.pulse : undefined) ??
       source?.workflow?.outputVersion ??
       (source?.directoryScope ? JSON.stringify([source.directoryScope, directoryEpoch]) : '');
     const poolVersions = new Map<string, string>();
@@ -2613,7 +2619,7 @@ function Workspace() {
         for (const input of poolInputs.get(pool) ?? []) {
           const sourceId = input.source.nodeId;
           const source = cards.get(sourceId);
-          versions.push(input.id + ':' + sourceId + ':' + sourceVersion(source));
+          versions.push(input.id + ':' + sourceId + ':' + sourceVersion(sourceId, source));
           if (source?.kind === 'pool') pending.push(sourceId);
         }
       }
@@ -2621,8 +2627,8 @@ function Workspace() {
       poolVersions.set(id, key);
       return key;
     }
-    return new Map(nodes.map(node => [node.id, node.data.kind === 'pool' ? poolVersion(node.id) : sourceVersion(node.data)]));
-  }, [nodes, links, directoryEpoch]);
+    return new Map(nodes.map(node => [node.id, node.data.kind === 'pool' ? poolVersion(node.id) : sourceVersion(node.id, node.data)]));
+  }, [nodes, links, directoryEpoch, workflowStatus]);
   const comparisonInputs = useMemo(() => {
     const cards = new Map(nodes.map(node => [node.id, node.data]));
     const inputs = new Map<string, { linkId: string; source: string }[]>();

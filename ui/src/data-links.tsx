@@ -188,6 +188,14 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
   if (kind === 'metadata') return { inputs: [{ id: 'files', types: fileCollections, required: true }], outputs: [
     { id: 'metadata', types: ['MetadataCollection'], description: 'Metadata for the entire connected file collection' },
   ] };
+  if (kind === 'metadataCleaner') return {
+    inputs: [{ id: 'files', label: 'Files', types: fileCollections, required: true }, signalInput],
+    outputs: [
+      { id: 'files', label: 'Files', types: ['FileCollection'], description: 'Temporary cleaned files with their original names and formats' },
+      { id: 'data', label: 'Data', types: ['MetadataCollection'], description: 'Per-file results and removed metadata for a connected Dataset' },
+      { ...signalPort, description: 'Emitted when every input file has been cleaned' },
+    ],
+  };
   if (kind === 'comparison') return {
     inputs: [{ id: 'sources', types: fileCollections, label: 'Media', required: true }],
     outputs: [],

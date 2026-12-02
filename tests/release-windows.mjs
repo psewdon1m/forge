@@ -12,8 +12,9 @@ import { startUpdateChannel } from './update-channel-fixture.mjs';
 import { resolvedExternalCrates } from '../scripts/cargo-notices.mjs';
 import { xrayRelease } from '../apps/desktop/xray-release.mjs';
 import { bundledExifTool } from '../apps/desktop/bundled-metadata.mjs';
+import { stageMetadataTestFixtures } from '../scripts/stage-metadata-test-fixtures.mjs';
 import {
-  bootstrapName, canonical, ed25519PublicHex, fileDigest, manifestDomain, manifestFor, packageName, rotationDomain, signRecord,
+  bootstrapName, canonical, ed25519PublicHex, fileDigest, manifestDomain, manifestFor, metadataRuntimeName, packageName, rotationDomain, signRecord,
 } from '../scripts/release-format.mjs';
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
@@ -252,6 +253,19 @@ const cleanToolEnv = { SystemRoot: fresh.SystemRoot, WINDIR: fresh.SystemRoot, P
 const packagedTools = path.join(slot, 'resources', 'bin', 'metadata-tools');
 const sbom = JSON.parse(await readFile(path.join(delivery, 'forge-sbom.cdx.json'), 'utf8'));
 const installedMetadataTools = {};
+let metadataRuntimeSha256;
+if (candidate) {
+  const component = path.join(packagedTools, 'file-intelligence');
+  const descriptor = JSON.parse(await readFile(path.join(component, '.forge-runtime.json'), 'utf8'));
+  metadataRuntimeSha256 = await fileDigest(path.join(delivery, metadataRuntimeName(workspaceVersion)));
+  assert.equal(descriptor.sha256, metadataRuntimeSha256);
+  assert.equal(descriptor.commitSha, testCommit);
+  assert.equal(descriptor.version, workspaceVersion);
+  const usd = checked(path.join(component, 'openusd', 'python.exe'), ['-I', '-c', 'from pxr import Usd; print(Usd.GetVersion())'], { env: cleanToolEnv });
+  assert.match(usd, /\(0, 26, 8\)/);
+  assert.match(checked(path.join(component, 'c2patool.exe'), ['--version'], { env: cleanToolEnv }), /0\.29\.0/);
+  assert.match(checked(path.join(component, '7zip', '7z.exe'), ['i'], { env: cleanToolEnv }), /\bRar5\b/);
+}
 const installedExifTool = await bundledExifTool(path.join(slot, 'resources'), path.join(run, 'Tools qualification'));
 for (const [name, args] of [['ffmpeg', ['-version']], ['ffprobe', ['-version']], ['exiftool', ['-ver']]]) {
   const component = sbom.components.find(item => item.type === 'application' && item.name === name);
@@ -1257,6 +1271,17 @@ try {
       confirmationAndCancelVerified: true, installAndCacheRemoved: true, projectFoldersPreserved: true, temporaryWorkerRemoved: true,
     };
   }
+  if (candidate) {
+    await app.close();
+    const fixtures = await stageMetadataTestFixtures(path.join(run, 'metadata-fixtures'));
+    const environment = { ...cleanToolEnv, APPDATA: fresh.APPDATA,
+      FORGE_TEST_INSTALLATION: installation, FORGE_METADATA_TEST_FIXTURES: fixtures };
+    for (const test of ['metadata-intelligence-desktop', 'metadata-cleaner-desktop']) {
+      execFileSync(process.execPath, ['tests/' + test + '.mjs'], {
+        cwd: root, env: environment, stdio: 'inherit', windowsHide: true, timeout: 12 * 60_000,
+      });
+    }
+  }
   const evidence = {
     outcome: 'PASS', platform: 'windows-x64', channel: 'test signing key', version: workspaceVersion,
     candidateCommit: testCommit, candidateCommitIsFixture: !committed,
@@ -1266,6 +1291,8 @@ try {
     packageDigestAndEmbeddedCommitRejected: true, existingInstallPreserved: true, rotationHandOffVerified: true,
     installedFontLicenses: bundledFontLicenses.map(([, packaged]) => packaged),
     installedMetadataTools, installedXrayVersion: xrayRelease.version,
+    ...(candidate ? { metadataRuntimeSha256, installedMetadataScenarios: ['inspection', 'yolox', 'owlvit', 'fullVideo',
+      'c2pa', 'whisper', 'binaryUsd', 'cleanerSignalSaver'] } : {}),
     installedCargoNotices: { crates: rustNoticeIndex.length, files: rustNoticeIndex.reduce((total, crate) => total + crate.files.length, 0) },
     launchedExactSlotAndCreatedLocalProject: true, runtime: check.electron, offNetwork: true,
     ...(customInstall ? { customInstallerDestination: true } : {}),

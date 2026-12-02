@@ -1,0 +1,128 @@
+import { useState } from 'react';
+import type { MetadataSelection, MetadataStructure, MetadataStructureStatus } from './project-api';
+
+export type StructureView = 'Structure' | 'Embedded assets' | 'Coverage';
+
+const statusText: Record<MetadataStructureStatus, string> = {
+  complete: 'Complete',
+  partial: 'Partial',
+  malformed: 'Invalid or damaged',
+  encrypted: 'Encrypted',
+  limit: 'Limit reached',
+  unavailable: 'Analyzer unavailable',
+  unsupported: 'Unsupported',
+};
+
+type Artifact = MetadataStructure['artifacts'][number];
+
+function AssetTree({ structure, selected, choose }: {
+  structure: MetadataStructure;
+  selected: string;
+  choose: (id: string) => void;
+}) {
+  const byId = new Map(structure.artifacts.map(asset => [asset.id, asset]));
+  const children = new Map<string, Artifact[]>();
+  for (const relation of structure.relationships) {
+    const item = byId.get(relation.to);
+    if (relation.kind !== 'contains' || !item) continue;
+    const siblings = children.get(relation.from) ?? [];
+    siblings.push(item);
+    children.set(relation.from, siblings);
+  }
+  function branch(parent: string, depth = 0) {
+    const items = children.get(parent);
+    if (!items?.length || depth > 4) return null;
+    return <ul>{items.map(item => <li key={item.id}>
+      <button type="button" aria-pressed={item.id === selected} onClick={() => choose(item.id)}>{item.name}</button>
+      {' · '}{statusText[item.status]}
+      {branch(item.id, depth + 1)}
+    </li>)}</ul>;
+  }
+  return branch('root');
+}
+
+function Observations({ structure, selected }: { structure: MetadataStructure; selected: string }) {
+  const fields = structure.observations.filter(field => field.file === selected);
+  if (!fields.length) return <p>No observations recorded for this item.</p>;
+  return <table aria-label="Structure observations">
+    <thead><tr><th scope="col">Property</th><th scope="col">Value</th><th scope="col">Evidence</th></tr></thead>
+    <tbody>{fields.map((field, index) => <tr key={index}>
+      <th scope="row">{field.property}</th>
+      <td>{typeof field.value === 'string' ? field.value :
+        typeof field.value === 'object' && field.value !== null ? <details><summary>Show {field.dataType}</summary>
+          <pre>{JSON.stringify(field.value, null, 2)}</pre></details> : String(field.value)}</td>
+      <td>{field.evidence.analyzer} · {field.evidence.key}</td>
+    </tr>)}</tbody>
+  </table>;
+}
+
+export function StructureEvidence({ view, ...selection }: MetadataSelection & { view: StructureView }) {
+  const [report, setReport] = useState<MetadataStructure>();
+  const [selected, select] = useState('root');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const item = report?.artifacts.find(item => item.id === selected);
+  const blocks = report?.blocks.filter(block => block.file === selected) ?? [];
+
+  async function scan() {
+    setBusy(true);
+    setMessage('');
+    try {
+      const result = await window.forge?.project.metadataDeep(selection);
+      if (result?.ok && result.value.structure) setReport(result.value.structure);
+      else setMessage(result && !result.ok ? result.error.message : 'Structure inspection is unavailable.');
+    } catch {
+      setMessage('Could not read the structure.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function exportItem(artifact: Artifact) {
+    setBusy(true);
+    setMessage('');
+    try {
+      const result = await window.forge?.project.exportMetadataArtifact({
+        ...selection, artifactId: artifact.id, name: artifact.name,
+      });
+      if (result?.ok && result.value) setMessage('Embedded asset exported.');
+      else if (result && !result.ok) setMessage(result.error.message);
+    } catch {
+      setMessage('Could not export the embedded asset.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className="metadata-evidence" aria-label={view} aria-busy={busy}>
+    {!report && <button type="button" disabled={busy} onClick={() => void scan()}>Run Deep scan</button>}
+    {busy && <p role="status">Working…</p>}
+    {message && <p role="status">{message}</p>}
+    {report && (view === 'Coverage' ? <>
+      <ul>{report.coverage.map((entry, index) => <li key={index}>
+        {entry.file === 'root' ? 'File' : report.artifacts.find(item => item.id === entry.file)?.name}
+        {' · '}{entry.analyzer}{' · '}{statusText[entry.status]}
+      </li>)}</ul>
+      {report.diagnostics.map((entry, index) => <p key={index}><strong>{entry.analyzer}</strong> · {entry.message}</p>)}
+    </> : view === 'Embedded assets' ? <>
+      {report.artifacts.length === 0 ? <p>No embedded assets were listed.</p>
+        : <AssetTree structure={report} selected={selected} choose={select} />}
+      {item && <section aria-label="Selected embedded asset">
+        <h3>{item.name}</h3>
+        {item.bytes !== null && <p>{item.bytes.toLocaleString()} bytes</p>}
+        {item.sha256 && <p><code>{item.sha256}</code></p>}
+        {item.status === 'complete' && <button type="button" disabled={busy} onClick={() => void exportItem(item)}>Export embedded asset</button>}
+        <Observations structure={report} selected={item.id} />
+      </section>}
+    </> : <>
+      {item && <button type="button" onClick={() => select('root')}>Show file structure</button>}
+      {blocks.length > 0 && <table aria-label="Binary blocks">
+        <thead><tr><th scope="col">Block</th><th scope="col">Offset</th><th scope="col">Bytes</th></tr></thead>
+        <tbody>{blocks.map((block, index) => <tr key={index}>
+          <th scope="row">{block.kind}</th><td>{block.offset}</td><td>{block.bytes}</td>
+        </tr>)}</tbody>
+      </table>}
+      <Observations structure={report} selected={selected} />
+    </>)}
+  </section>;
+}

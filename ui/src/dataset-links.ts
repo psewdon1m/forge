@@ -19,7 +19,8 @@ export function useLiveDatasetWorkbooks(projectId: string, links: DataLink[], pa
     const list = inputs.get(id) ?? [];
     const result = link.dataType === 'MetadataCollection' ? metadata.get(link.source.nodeId) : undefined;
     const resultId = pooledTable ? sourceVersions.get(link.source.nodeId) : link.dataType === 'ColorPalette' ? palettes.get(link.source.nodeId)?.summary?.id
-      : result && !result.pending ? result.summary?.id : undefined;
+      : result ? (!result.pending ? result.summary?.id : undefined)
+      : link.dataType === 'MetadataCollection' ? sourceVersions.get(link.source.nodeId) : undefined;
     list.push([link.id, resultId]);
     inputs.set(id, list);
   }

@@ -15,7 +15,8 @@ Space stores a link's UUID, source node and port, target node and port, data typ
 | Gallery | `images` ImageCollection, `imageCount` TextContent, `totalSize` TextContent | `files` FileCollection or ImageCollection, 64 |
 | Directory | `fileCount` TextContent, `folderSize` TextContent, `files` FileCollection | |
 | Palette | `palette` ColorPalette | `images` ImageCollection, 1 |
-| Metadata | `metadata` MetadataCollection | `files` FileCollection or ImageCollection, 1 |
+| Metadata Inspection | `metadata` MetadataCollection | `files` FileCollection or ImageCollection, 1 |
+| [Metadata Cleaner](#metadata-cleaner) | `files` FileCollection, `data` MetadataCollection, `signal` Signal | `files` FileCollection or ImageCollection, 64, `trigger` Signal, 1 |
 | Comparison | | `sources` supported File or Gallery media, 64 links |
 | Editor | Exported File card | `images` ImageCollection, 1 |
 | [Research](source-provenance.md) | `sources` ResearchSources | `sources` FileCollection, ImageCollection or TextContent, 64 |
@@ -69,7 +70,13 @@ Successful runs store the target ID, source link and port, ordered source revisi
 
 Earlier Palette results retain their original digest and history. Opening them with v3 marks them stale. A new calculation uses the same inputs and stores a separate v3 result.
 
-## Metadata
+## Metadata Cleaner
+
+The Cleaner runs on a signal or from its Space card. It passes temporary files with their exact original names and formats. Its live Data worksheet lists status, removal counts and the coverage of each adapter. A failed file is withheld and stops the completion signal.
+
+TIFF, writable RAW variants and HEIC use ExifTool to remove targeted EXIF, GPS, XMP and IPTC. RAW sensor calibration and proprietary camera metadata stay with the image. PSD cleaning removes document image resources such as EXIF, IPTC and XMP while keeping layers. OBJ, glTF, GLB, ASCII and binary FBX, USD, USDZ, Ogawa Alembic and STEP clean supported scene or archive metadata without converting the file format. Binary USD uses OpenUSD via `FORGE_METADATA_USDCAT` or an interpreter with `usd-core` via `FORGE_METADATA_USD_PYTHON`.
+
+## Metadata Inspection
 
 Connect the `files` port of a File or Directory, or the `images` port of a Gallery or image, to Metadata. **Calculate** verifies readable files and records the source revision, algorithm, UTC calculation time, SHA-256 result digest, and ordered file and version IDs. The file table pages up to 100 rows. Directory files larger than 128 MiB or beyond the run's 512 MiB reading budget are listed with an explanation. Managed text and valid Directory TXT/Markdown up to 256 KiB show their UTF-8 encoding. A damaged Directory image header is reported on its own row.
 

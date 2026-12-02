@@ -91,7 +91,7 @@ try {
 
   await chromeCommand(page, 'Add object', 'Add Directory');
   await expect(page.getByText('1 objects · 0 links')).toBeVisible();
-  await chromeCommand(page, 'Add object', 'Add Metadata');
+  await chromeCommand(page, 'Add object', 'Add Metadata Inspection');
   await expect(page.getByText('2 objects · 0 links')).toBeVisible();
   await chromeCommand(page, 'Add object', 'Add Comparison');
   await expect(page.getByText('3 objects · 0 links')).toBeVisible();
@@ -101,7 +101,7 @@ try {
   const meta = { projectId: created.space.projectId, targetId: ids['forge.metadata'] };
   const comp = { projectId: created.space.projectId, targetId: ids['forge.comparison'] };
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
-  await connect(directory + ':files', meta.targetId + ':files', 'Directory · files → Metadata · files');
+  await connect(directory + ':files', meta.targetId + ':files', 'Directory · files → Metadata Inspection · files');
   const rejectDirectoryComparison = await api('apply', { projectId: comp.projectId, operationId: randomUUID(),
     baseRevision: (await view()).revision, change: { kind: 'connect', id: randomUUID(),
       source: { nodeId: directory, portId: 'files' }, target: { nodeId: comp.targetId, portId: 'sources' } } });

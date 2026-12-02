@@ -14,11 +14,23 @@ pub(crate) fn executable(variable: &str, basename: &str) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(variable).map(PathBuf::from) {
         return (path.is_absolute() && path.is_file()).then_some(path);
     }
-    let installed = std::env::current_exe()
-        .ok()
-        .and_then(|file| Some(file.parent()?.join("metadata-tools").join(&name)));
+    let installed = std::env::current_exe().ok().and_then(|file| {
+        let home = file.parent()?.join("metadata-tools");
+        let bundled = match basename {
+            "7z" => home.join("file-intelligence").join("7zip").join(&name),
+            "usd-python" => home
+                .join("file-intelligence")
+                .join("openusd")
+                .join("python.exe"),
+            _ => home.join(&name),
+        };
+        Some(bundled)
+    });
     if let Some(path) = installed.filter(|path| path.is_file()) {
         return Some(path);
+    }
+    if basename == "usd-python" {
+        return None;
     }
     std::env::var_os("PATH").and_then(|path| {
         std::env::split_paths(&path)
@@ -75,6 +87,29 @@ pub(crate) fn run_raw(
     limits: (Duration, u64),
     checkpoint: &mut impl FnMut() -> Result<()>,
 ) -> Result<Option<Vec<u8>>> {
+    Ok(
+        match run_bounded(program, directory, args, input, limits, checkpoint)? {
+            ToolOutput::Complete(bytes) => Some(bytes),
+            _ => None,
+        },
+    )
+}
+
+pub(crate) enum ToolOutput {
+    Complete(Vec<u8>),
+    OutputLimit,
+    TimedOut,
+    Failed,
+}
+
+pub(crate) fn run_bounded(
+    program: &Path,
+    directory: &Path,
+    args: &[&str],
+    input: Stdio,
+    limits: (Duration, u64),
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<ToolOutput> {
     let (deadline, output_limit) = limits;
     checkpoint()?;
     let mut command = Command::new(program);
@@ -104,12 +139,12 @@ pub(crate) fn run_raw(
         command.process_group(0);
     }
     let Ok(mut child) = command.spawn() else {
-        return Ok(None);
+        return Ok(ToolOutput::Failed);
     };
     #[cfg(windows)]
     let Some(job) = limit_child(&child) else {
         terminate(&mut child);
-        return Ok(None);
+        return Ok(ToolOutput::Failed);
     };
     let stdout = child.stdout.take().expect("piped stdout");
     let start = Instant::now();
@@ -125,18 +160,33 @@ pub(crate) fn run_raw(
                 break Err(error);
             }
             match child.try_wait() {
-                Ok(Some(status)) => break Ok(status.success()),
+                Ok(Some(status)) => {
+                    break Ok(if status.success() {
+                        ToolOutput::Complete(Vec::new())
+                    } else {
+                        ToolOutput::Failed
+                    });
+                }
                 Ok(None) if start.elapsed() < deadline => thread::sleep(Duration::from_millis(12)),
-                _ => {
+                Ok(None) => {
                     terminate(&mut child);
-                    break Ok(false);
+                    break Ok(ToolOutput::TimedOut);
+                }
+                Err(_) => {
+                    terminate(&mut child);
+                    break Ok(ToolOutput::Failed);
                 }
             }
         };
         #[cfg(windows)]
         drop(job);
         let bytes = reader.join().ok().and_then(|bytes| bytes.ok());
-        status.map(|success| bytes.filter(|bytes| success && bytes.len() as u64 <= output_limit))
+        status.map(|status| match bytes {
+            Some(bytes) if bytes.len() as u64 > output_limit => ToolOutput::OutputLimit,
+            Some(bytes) if matches!(status, ToolOutput::Complete(_)) => ToolOutput::Complete(bytes),
+            _ if matches!(status, ToolOutput::Complete(_)) => ToolOutput::Failed,
+            _ => status,
+        })
     })?;
     Ok(output)
 }

@@ -304,13 +304,20 @@ fn install(
     manifest.ensure_compatible(HELPER_VERSION, PROJECT_SCHEMA, windows_build()?)?;
     manifest.compare_installed(BOOTSTRAP_VERSION, &manifest.data().artifact.sha256)?;
     let input = bundle::verified_file(package, manifest)?;
+    let component = crate::metadata_runtime::adjacent(package, &manifest.data().version);
     let _guard = acquire(root)?;
     match fs::symlink_metadata(root.join(ACTIVE)) {
         Ok(_) if wizard => {
             let active = active_record(root)?;
             match manifest.compare_installed(&active.version, &active.package_sha256)? {
                 std::cmp::Ordering::Equal => {
-                    crate::reinstall::replace(root, &active, input, manifest)?;
+                    crate::reinstall::replace(
+                        root,
+                        &active,
+                        input,
+                        manifest,
+                        component.as_deref(),
+                    )?;
                     refresh_launcher(root, launcher)?;
                     return Ok(active);
                 }
@@ -318,7 +325,9 @@ fn install(
                     let (previous, _, _) = verified_active(root).map_err(|error| {
                         format!("This installer could not verify the existing release with its signing key. Use a build signed for this installation. {error}")
                     })?;
-                    return crate::job::install_existing(root, previous, manifest, input, launcher);
+                    return crate::job::install_existing(
+                        root, previous, manifest, input, component, launcher,
+                    );
                 }
                 std::cmp::Ordering::Less => unreachable!("compare_installed rejects downgrades"),
             }
@@ -328,7 +337,14 @@ fn install(
         Err(error) => return Err(error.into()),
     }
     let slot = begin_first_install(root)?;
-    let record = stage_slot(root, input, manifest, slot, Some(launcher))?;
+    let record = stage_slot(
+        root,
+        input,
+        manifest,
+        slot,
+        Some(launcher),
+        component.as_deref(),
+    )?;
     let pointer = root.join(format!("active-{}.part", record.slot));
     write_new(&pointer, &canonical(&record)?)?;
     let published = fs::hard_link(&pointer, root.join(ACTIVE));
@@ -389,6 +405,7 @@ pub(crate) fn stage_slot(
     manifest: &VerifiedManifest,
     slot: Uuid,
     launcher: Option<&Path>,
+    component: Option<&Path>,
 ) -> Result<Active> {
     let slots = root.join("slots");
     directory_or_create(&slots)?;
@@ -397,6 +414,9 @@ pub(crate) fn stage_slot(
     fs::create_dir(&staging)?;
     let result = (|| {
         bundle::extract(input, &staging, manifest)?;
+        if let Some(component) = component {
+            crate::metadata_runtime::install(&staging, component)?;
+        }
         write_new(
             &staging.join(".forge-install-manifest.json"),
             &canonical(manifest.data())?,

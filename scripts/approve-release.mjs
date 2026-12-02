@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { bootstrapName, candidateDeliveryFiles, canonical, fileDigest, manifestFor, packageName } from './release-format.mjs';
+import { bootstrapName, candidateDeliveryFiles, canonical, fileDigest, manifestFor, metadataRuntimeDescriptor, metadataRuntimeName,
+  metadataRuntimeRequired, packageName } from './release-format.mjs';
 import { gate, loadCatalog, validatePublicPart12Report, verifyFirstReleaseApplicability } from './release-policy.mjs';
 
 const [delivery, reportFile, approvalDir, version, commitSha, runId] = process.argv.slice(2);
@@ -24,7 +26,23 @@ if (Object.hasOwn(smoke, 'delivery') || smoke.outcome !== 'PASS' || smoke.candid
     smoke.offNetwork !== true || smoke.launchedExactSlotAndCreatedLocalProject !== true) {
   throw new Error('Candidate smoke evidence is missing or does not match this package');
 }
-const files = candidateDeliveryFiles(version);
+let metadataRuntime;
+if (metadataRuntimeRequired(version)) {
+  const name = metadataRuntimeName(version);
+  const descriptor = await read(metadataRuntimeDescriptor);
+  const bytes = (await stat(path.join(delivery, name))).size;
+  metadataRuntime = { schemaVersion: 1, version, commitSha, bytes, sha256: await digest(name) };
+  const member = 'resources/bin/metadata-runtime.json';
+  const archive = path.join(delivery, zip);
+  const embedded = process.platform === 'win32' ? execFileSync('tar.exe', ['-xOf', archive, member], { maxBuffer: 4096 })
+    : execFileSync('unzip', ['-p', archive, member], { maxBuffer: 4096 });
+  if (bytes < 1 || bytes > 512 * 1024 * 1024 || descriptor !== canonical(metadataRuntime) || embedded.toString() !== descriptor ||
+      smoke.metadataRuntimeSha256 !== metadataRuntime.sha256 || canonical(smoke.installedMetadataScenarios ?? []) !==
+        canonical(['inspection', 'yolox', 'owlvit', 'fullVideo', 'c2pa', 'whisper', 'binaryUsd', 'cleanerSignalSaver'])) {
+    throw new Error('Metadata runtime differs from the exact installed candidate');
+  }
+}
+const files = candidateDeliveryFiles(version, Boolean(metadataRuntime));
 const checksums = new Map(await Promise.all(files.map(async name => [name, await digest(name)])));
 const expected = files.map(name => checksums.get(name) + '  ' + name + '\n').join('');
 if (await read('SHA256SUMS') !== expected) throw new Error('Candidate checksums do not match the release files');
@@ -44,6 +62,7 @@ await mkdir(approvalDir);
 await copyFile(reportFile, path.join(approvalDir, 'known-problems-report.json'));
 await writeFile(path.join(approvalDir, 'approval.json'), canonical({
   tag: manifest.tag, version, commitSha, runId, publicKeySha256,
+  ...(metadataRuntime ? { metadataRuntime } : {}),
   checksums: Object.fromEntries(checksums),
   manifestSha256: await digest('forge-release.unsigned.json'),
   smokeSha256: await digest('forge-package-smoke.json'),

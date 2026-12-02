@@ -100,6 +100,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Pre-publication qualification failed.' }
 
 ## External verification and Stable promotion
 
+Forge 0.0.11 and later publish a versioned Metadata Runtime ZIP, `forge-metadata-runtime.json` and its detached `.sig`. The canonical component descriptor inside the signed application ZIP binds the Metadata ZIP size and SHA-256 to the same version and commit. Install from the full Windows wizard for an offline installation or an offline upgrade. The wizard supplies both ZIPs to the native verifier before the new slot is activated. After an update that stages only the application ZIP, Forge downloads the exact companion from the versioned GitHub release and the native helper verifies it before extraction. The component has its own SBOM, provenance and notices inside the ZIP.
+
 Create a GitHub draft from the exact staged signed delivery. Run these commands from the extracted `forge-staged-signed-delivery` directory. The manifest, signature, bootstrap and ZIP come from the same approved build.
 
 ```powershell
@@ -112,6 +114,9 @@ $assets = @(
   'forge-build-provenance.json', 'forge-package-smoke.json',
   'known-problems-report.json', 'release-notes.md', 'SHA256SUMS'
 )
+if (Test-Path -LiteralPath 'forge-metadata-runtime.json') {
+  $assets += @("forge-$version-metadata-windows-x64.zip", 'forge-metadata-runtime.json', 'forge-metadata-runtime.sig')
+}
 gh release create $tag @assets --repo psewdon1m/forge --verify-tag --draft --prerelease --notes-file release-notes.md
 ```
 

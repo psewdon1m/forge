@@ -42,6 +42,8 @@ pub(super) struct Field {
     pub origin: Origin,
     pub label: String,
     pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_tag: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -76,6 +78,12 @@ pub(super) fn detect(bytes: &[u8], name: &str) -> Format {
         .unwrap_or("")
         .to_ascii_lowercase();
     let starts = |value| bytes.starts_with(value);
+    if starts(crate::assets::FBX_BINARY) || (ext == "fbx" && crate::assets::is_fbx_header(bytes)) {
+        return kind("Autodesk FBX", "application/vnd.autodesk.fbx", "FBX");
+    }
+    if let Some(layer) = crate::assets::usd_layer(bytes) {
+        return kind(layer, "model/vnd.usd", layer);
+    }
     if starts(b"\x89PNG\r\n\x1a\n") {
         return kind("PNG", "image/png", "PNG");
     }
@@ -268,15 +276,22 @@ impl Inspection {
     }
 
     pub(super) fn field(&mut self, group: &str, origin: Origin, label: &str, value: impl ToString) {
+        self.add_field(group, origin, label, value, None);
+    }
+
+    pub(super) fn extracted_field(&mut self, group: &str, label: &str, value: String, tag: &str) {
+        self.add_field(group, Origin::Embedded, label, value, Some(tag));
+    }
+
+    fn add_field(
+        &mut self,
+        group: &str,
+        origin: Origin,
+        label: &str,
+        value: impl ToString,
+        source_tag: Option<&str>,
+    ) {
         const MAX_FIELDS: usize = 220;
-        if self.fields.len() >= MAX_FIELDS
-            || self
-                .fields
-                .iter()
-                .any(|field| field.group == group && field.label == label)
-        {
-            return;
-        }
         let value: String = value
             .to_string()
             .chars()
@@ -286,11 +301,25 @@ impl Inspection {
         if value.trim().is_empty() {
             return;
         }
+        if let Some(existing) = self
+            .fields
+            .iter_mut()
+            .find(|field| field.group == group && field.label == label)
+        {
+            if existing.source_tag.is_none() && existing.value == value {
+                existing.source_tag = source_tag.map(str::to_owned);
+            }
+            return;
+        }
+        if self.fields.len() >= MAX_FIELDS {
+            return;
+        }
         self.fields.push(Field {
             group: group.into(),
             origin,
             label: label.into(),
             value,
+            source_tag: source_tag.map(str::to_owned),
         });
     }
 
@@ -331,7 +360,7 @@ impl Inspection {
             });
         if let Some((application, source)) = application {
             self.field("General", Origin::Embedded, "Created with", application);
-            self.field("General", Origin::Derived, "Application source", source);
+            self.field("General", Origin::Derived, "Application field", source);
         }
     }
 
@@ -356,8 +385,14 @@ impl Inspection {
     }
 }
 
-pub(super) fn filesystem(value: &mut Inspection, relative: &str, metadata: &cap_std::fs::Metadata) {
-    value.field("General", Origin::Filesystem, "Path", relative);
+pub(super) fn filesystem(
+    value: &mut Inspection,
+    relative: Option<&str>,
+    metadata: &cap_std::fs::Metadata,
+) {
+    if let Some(relative) = relative {
+        value.field("General", Origin::Filesystem, "Path", relative);
+    }
     for (label, date) in [
         ("Filesystem created", metadata.created()),
         ("Filesystem modified", metadata.modified()),
@@ -463,6 +498,7 @@ pub(super) fn builtin(value: &mut Inspection, bytes: &[u8], complete: bool) {
         }
         "audio/wav" => wave(value, bytes),
         "audio/flac" => flac(value, bytes),
+        "application/vnd.autodesk.fbx" => fbx(value, bytes),
         "application/zip" if complete => archive(value, bytes),
         "image/svg+xml" if complete => {
             if bytes.starts_with(b"\x1f\x8b") {
@@ -499,6 +535,33 @@ pub(super) fn builtin(value: &mut Inspection, bytes: &[u8], complete: bool) {
             text(value, bytes)
         }
         _ => {}
+    }
+}
+
+fn fbx(value: &mut Inspection, bytes: &[u8]) {
+    if let Some(header) = bytes.strip_prefix(crate::assets::FBX_BINARY) {
+        value.field("Model", Origin::Embedded, "Encoding", "Binary");
+        if let Some(version) = header.get(..4) {
+            value.field("Model", Origin::Embedded, "FBX version", le32(version, 0));
+        }
+    } else {
+        value.field("Model", Origin::Embedded, "Encoding", "ASCII");
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            for (key, label) in [("FBXVersion:", "FBX version"), ("Creator:", "Exporter")] {
+                if let Some(field) = text
+                    .lines()
+                    .take(100)
+                    .find_map(|line| line.trim_start().strip_prefix(key))
+                {
+                    value.field(
+                        "Model",
+                        Origin::Embedded,
+                        label,
+                        field.trim().trim_matches('"'),
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -648,6 +711,27 @@ fn archive(value: &mut Inspection, bytes: &[u8]) {
     let Ok(mut zip) = zip::ZipArchive::new(Cursor::new(bytes)) else {
         return;
     };
+    if let Ok(mut root) = zip.by_index(0)
+        && !root.is_dir()
+        && root.compression() == zip::CompressionMethod::Stored
+        && root
+            .data_start()
+            .is_some_and(|offset| offset.is_multiple_of(64))
+    {
+        let mut header = [0; 8];
+        if root.read_exact(&mut header).is_ok()
+            && let Some(layer) = crate::assets::usd_layer(&header)
+        {
+            value.set_format("USDZ", "model/vnd.usdz+zip");
+            value.field(
+                "Model",
+                Origin::Embedded,
+                "Root layer",
+                root.name().unwrap_or_default().as_ref(),
+            );
+            value.field("Model", Origin::Embedded, "Root layer format", layer);
+        }
+    }
     let count = zip.len();
     let mut unpacked = 0u64;
     let mut packed = 0u64;

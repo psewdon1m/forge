@@ -39,6 +39,7 @@ mod gallery_input;
 mod imported_sources;
 mod intelligent;
 mod live_editor;
+mod metadata_cleaner;
 mod research;
 mod sources;
 mod workflow;
@@ -176,6 +177,7 @@ pub struct Project {
     root: Dir,
     canonical_root: PathBuf,
     editor_outputs: std::collections::HashMap<Uuid, live_editor::Output>,
+    cleaner_outputs: std::collections::HashMap<Uuid, metadata_cleaner::Batch>,
     _lock: File,
 }
 
@@ -522,6 +524,7 @@ impl Project {
             root: Dir::open_ambient_dir(root, ambient_authority())?,
             canonical_root: fs::canonicalize(root)?,
             editor_outputs: std::collections::HashMap::new(),
+            cleaner_outputs: std::collections::HashMap::new(),
             _lock: lock,
         };
         let (space, _, _) = project.read_head()?;
@@ -617,11 +620,15 @@ impl Project {
         )?;
         let viewport: Viewport = decode(&encoded)?;
         viewport.validate()?;
-        Ok((
-            read_snapshot(&self.connection, self.id, revision)?,
-            revision,
-            viewport,
-        ))
+        let mut space = read_snapshot(&self.connection, self.id, revision)?;
+        for node in &mut space.nodes {
+            if node.label == "Metadata"
+                && matches!(&node.content, Content::Portal { type_id, .. } if type_id == data_links::METADATA)
+            {
+                node.label = "Metadata Inspection".into();
+            }
+        }
+        Ok((space, revision, viewport))
     }
 
     fn read_data_head(&self) -> Result<(Space, i64, Viewport)> {
@@ -928,6 +935,8 @@ impl Project {
             next_navigation,
         )?;
         tx.commit()?;
+        self.cleaner_outputs
+            .retain(|id, _| state.nodes.iter().any(|node| node.id == *id));
         Ok(revision)
     }
 

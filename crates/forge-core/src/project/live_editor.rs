@@ -139,36 +139,41 @@ impl Project {
         }
     }
 
-    pub(super) fn verify_live_editor_asset(
+    pub(super) fn verify_generated_asset(
         &self,
         asset: &AssetRef,
         destination: &mut impl Write,
         limit: u64,
         mut checkpoint: impl FnMut() -> Result<()>,
     ) -> Result<bool> {
-        let Some(mut file) = self.open_live_editor_asset(asset)? else {
+        let Some(mut file) = self.open_generated_asset(asset)? else {
             return Ok(false);
         };
         verify_output(asset, &mut file, destination, limit, &mut checkpoint)?;
         Ok(true)
     }
 
-    pub(super) fn open_live_editor_asset(&self, asset: &AssetRef) -> Result<Option<File>> {
-        self.editor_outputs
+    pub(super) fn open_generated_asset(&self, asset: &AssetRef) -> Result<Option<File>> {
+        let editor = self
+            .editor_outputs
             .get(&asset.asset_id)
             .filter(|entry| &entry.asset == asset)
             .map(|output| crate::assets::open_source(&output.path).map(cap_std::fs::File::into_std))
-            .transpose()
+            .transpose()?;
+        if editor.is_some() {
+            return Ok(editor);
+        }
+        self.open_cleaner_asset(asset)
     }
 
-    pub(super) fn open_verified_live_editor_asset(
+    pub(super) fn open_verified_generated_asset(
         &self,
         asset: &AssetRef,
         checkpoint: &mut impl FnMut() -> Result<()>,
     ) -> Result<Option<File>> {
         use std::io::Seek;
 
-        let Some(mut file) = self.open_live_editor_asset(asset)? else {
+        let Some(mut file) = self.open_generated_asset(asset)? else {
             return Ok(None);
         };
         verify_output(

@@ -1,0 +1,17 @@
+.metadata-evidence {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.metadata-evidence > button + button {
+  margin-inline-start: 8px;
+}
+
+.metadata-evidence pre {
+  max-block-size: 28rem;
+  margin-block: 8px;
+  padding: 8px;
+  overflow: auto;
+  border: 1px solid currentColor;
+  white-space: pre-wrap;
+}

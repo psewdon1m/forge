@@ -2,7 +2,8 @@ import { createHash, createPublicKey, verify } from 'node:crypto';
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { bootstrapName, candidateDeliveryFiles, canonical, commitFormat, fileDigest, hasWindowsInstaller, installerName, manifestDomain, manifestFor, packageName, stableVersion } from './release-format.mjs';
+import { bootstrapName, candidateDeliveryFiles, canonical, commitFormat, fileDigest, hasWindowsInstaller, installerName, manifestDomain, manifestFor,
+  metadataRuntimeDescriptor, metadataRuntimeDomain, metadataRuntimeName, metadataRuntimeSignature, packageName, stableVersion } from './release-format.mjs';
 import { gate, loadCatalog, validatePublicPart12Report, verifyFirstReleaseApplicability } from './release-policy.mjs';
 
 const hexDigest = /^[0-9a-f]{64}$/;
@@ -20,7 +21,7 @@ export async function verifySignedRelease(directory, approval, anchor, installer
   const local = file => path.join(directory, file);
   const zip = packageName(approval.version);
   const setup = bootstrapName(approval.version);
-  const reviewed = candidateDeliveryFiles(approval.version);
+  const reviewed = candidateDeliveryFiles(approval.version, Boolean(approval.metadataRuntime));
   const expected = new Map([
     ...reviewed.map(file => [file, approval.checksums?.[file]]),
     ['forge-package-smoke.json', approval.smokeSha256],
@@ -44,9 +45,22 @@ export async function verifySignedRelease(directory, approval, anchor, installer
     throw new Error('The detached release signature is invalid');
   }
   expected.set('forge-release.sig', createHash('sha256').update(signature).digest('hex'));
+  const runtimeName = metadataRuntimeName(approval.version);
+  if (approval.metadataRuntime) {
+    const descriptor = await readFile(local(metadataRuntimeDescriptor));
+    const detached = await readFile(local(metadataRuntimeSignature));
+    const runtime = { schemaVersion: 1, version: approval.version, commitSha: approval.commitSha,
+      bytes: (await stat(local(runtimeName))).size, sha256: expected.get(runtimeName) };
+    if (descriptor.toString('utf8') !== canonical(runtime) || canonical(runtime) !== canonical(approval.metadataRuntime) ||
+        detached.length !== 64 || !verify(null, Buffer.concat([Buffer.from(metadataRuntimeDomain, 'ascii'), descriptor]), key, detached)) {
+      throw new Error('The detached metadata runtime signature or its identity is invalid');
+    }
+    expected.set(metadataRuntimeSignature, createHash('sha256').update(detached).digest('hex'));
+  }
   const installer = installerName(approval.version);
   if (installerReceipt) {
-    const inputs = Object.fromEntries([setup, zip, 'forge-release.json', 'forge-release.sig'].map(name => [name, expected.get(name)]));
+    const inputs = Object.fromEntries([setup, zip, 'forge-release.json', 'forge-release.sig',
+      ...(approval.metadataRuntime ? [runtimeName] : [])].map(name => [name, expected.get(name)]));
     if (installerReceipt.name !== installer || installerReceipt.revision !== approval.commitSha ||
         canonical(installerReceipt.inputs) !== canonical(inputs) || !hexDigest.test(installerReceipt.sha256 ?? '') ||
         await fileDigest(local(installer)) !== installerReceipt.sha256) {
@@ -66,6 +80,7 @@ export async function verifySignedRelease(directory, approval, anchor, installer
   return {
     outcome: 'PASS', tag: approval.tag, revision: approval.commitSha,
     packageSha256: expected.get(zip), setupSha256: expected.get(setup),
+    ...(approval.metadataRuntime ? { metadataRuntimeSha256: expected.get(runtimeName) } : {}),
     ...(installerReceipt ? { installerSha256: expected.get(installer) } : {}),
     publicKeySha256: fingerprint, checkedFiles: Object.fromEntries(expected), fileSizes: Object.fromEntries(fileSizes),
   };

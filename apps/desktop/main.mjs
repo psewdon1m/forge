@@ -2,7 +2,7 @@ import { app, BrowserWindow, Tray, WebContentsView, clipboard, dialog, ipcMain, 
 import { X509Certificate, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, watch } from 'node:fs';
 import { ImportedFiles } from './imported-files.mjs';
-import { mkdtemp, readFile, realpath, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, link, mkdtemp, readFile, realpath, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,7 +28,9 @@ import { DraftProjects } from './draft-projects.mjs';
 import { startUninstall } from './remove-installation.mjs';
 import { DesktopDiagnostics } from './diagnostics.mjs';
 import { Intelligent } from './intelligent.mjs';
-import { Transcription } from './transcription.mjs';
+import { MetadataIntelligence } from './metadata-intelligence.mjs';
+import { Transcription, transcribeBundledWav, transcribeLocalWav } from './transcription.mjs';
+import { metadataRuntime } from './metadata-runtime.mjs';
 import { allowedSiteUrl, clearSiteSession, denySitePermissions, siteViewOptions } from './site-policy.mjs';
 import { SiteBrowser, purgeSiteBrowser } from './site-browser.mjs';
 import { sweepSiteDownloads } from './site-downloads.mjs';
@@ -40,6 +42,7 @@ import { completeStartup, readStartupChallenge, watchStartup } from './update-st
 const root = fileURLToPath(new URL('../../', import.meta.url));
 // The Windows development executable has Forge's name but still launches the source app explicitly.
 const packaged = app.isPackaged && !process.defaultApp;
+const installedMetadata = packaged ? metadataRuntime(process.resourcesPath, app.getVersion()) : undefined;
 if (!packaged) {
   const { developmentMetadataEnvironment } = await import('../../scripts/stage-metadata-tools.mjs');
   Object.assign(process.env, await developmentMetadataEnvironment());
@@ -150,7 +153,11 @@ const liveEditors = new LiveEditors(coreRequestWhenAvailable, copyProjectAsset, 
     window.webContents.send('forge:project:workflow-event', { projectId, nodeId, status });
   }
 }, event => { void diagnostics.editorRender(event); });
-const workflow = new WorkflowRunner((command, options) => coreRequestWhenAvailable({ projectId: openedProjectId }, command, options),
+const workflow = new WorkflowRunner(async (command, options) => {
+  const projectId = openedProjectId;
+  if (command.kind === 'runMetadataCleaner') await installedMetadata?.ensure().catch(() => {});
+  return coreRequestWhenAvailable({ projectId }, command, options);
+},
   projectId => projectId === openedProjectId ? openedDirectory : undefined,
   (projectId, nodeId, status, view, signalSchedules) => {
     if (view && openedDirectory && projectId === openedProjectId) void remember(view.space, openedDirectory, { ok: true, value: view });
@@ -173,6 +180,28 @@ const transcription = new Transcription({
   discard: directory => assetOpen.discard(directory),
   cancelCopy: operationId => core.cancelAnalysis(operationId),
   fixturePort: fixtureMode ? Number(process.env.FORGE_QUALIFICATION_TRANSCRIPTION_PORT) : undefined,
+});
+const semanticPort = fixtureMode ? Number(process.env.FORGE_QUALIFICATION_TRANSCRIPTION_PORT) : NaN;
+const objectRuntime = installedMetadata?.directory ?? process.env.FORGE_OBJECT_RUNTIME ??
+  path.join(root, '.local', 'metadata-tools', 'file-intelligence-runtime');
+const speechPort = Number.isInteger(semanticPort) && semanticPort > 0 && semanticPort <= 65535 ? semanticPort : undefined;
+const bundledSpeech = Boolean(installedMetadata) || (fixtureMode && !speechPort &&
+  existsSync(path.join(objectRuntime, 'whisper', 'whisper-cli.exe')));
+const metadataIntelligence = new MetadataIntelligence({
+  rendererDirectory, profile: app.getPath('userData'), objectRuntime: path.isAbsolute(objectRuntime) ? objectRuntime : undefined,
+  transcribe: (audio, duration, language, signal) => bundledSpeech
+    ? transcribeBundledWav(objectRuntime, audio, duration, language, signal)
+    : transcribeLocalWav(audio, duration, language, signal, speechPort),
+  prepare: (input, destination) => metadataDetails(input, 'metadataSemantic', { destination }),
+  prepareFull: async (input, destination, signal) => {
+    signal.throwIfAborted();
+    const operationId = randomUUID();
+    const cancel = () => { void core?.cancelAnalysis(operationId).catch(() => {}); };
+    signal.addEventListener('abort', cancel, { once: true });
+    try { return await metadataDetails(input, 'metadataVideoSource', { destination, operationId }); }
+    finally { signal.removeEventListener('abort', cancel); }
+  },
+  validate: input => metadataDetails(input, 'metadataImportAsset'),
 });
 let choosingDirectory = false;
 let pendingDrop;
@@ -603,6 +632,7 @@ async function adoptDirectory(result, directory, expectedProjectId) {
   authorizedProjects.set(space.projectId, directory);
   intelligent.clear();
   transcription.clear();
+  metadataIntelligence.clear();
   pendingDrop = undefined;
   await assetOpen.clearPreviews();
   const temporary = draftProjects.contains(directory);
@@ -967,6 +997,7 @@ async function closeProject() {
     workflow.observe(undefined, undefined);
     intelligent.clear();
     transcription.clear();
+    metadataIntelligence.clear();
     pendingDrop = undefined;
     await assetOpen.clearPreviews();
   }
@@ -1442,6 +1473,8 @@ bridge('import-assets', async input => {
     if (input.datasetCell && paths.length !== 1) return projectError('INVALID_INPUT', 'Choose one file for the cell.');
     const operation = { projectId: input.projectId, operationId: input.operationId, committing: false, cancelRequested: false };
     activeImport = operation;
+    const observations = input.clipboardImageToken === undefined ? await importedFiles.observe(paths) : undefined;
+    if (operation.cancelRequested) return projectError('IMPORT_CANCELED', 'Import canceled.');
     const imported = await core.request({
       kind: 'importAssets',
       galleryId: input.galleryId,
@@ -1456,8 +1489,8 @@ bridge('import-assets', async input => {
         });
       },
     });
-    if (imported.ok && input.clipboardImageToken === undefined && !input.galleryId && !input.datasetCell) {
-      await importedFiles.record(paths, imported.value.items, input.schemeId).catch(() => {});
+    if (imported.ok && observations) {
+      await importedFiles.record(paths, imported.value.items, input.schemeId, observations).catch(() => {});
     }
     if (imported.ok && !input.galleryId && !input.datasetCell) {
       for (const [index, { asset }] of imported.value.items.entries()) {
@@ -2284,6 +2317,156 @@ bridge('metadata-location', input => {
   const { targetId, resultId, versionId } = input;
   return core.request({ kind: 'metadataLocation', targetId, resultId, versionId });
 });
+
+function metadataDetails(input, kind, details = {}) {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { targetId, resultId, versionId } = input;
+  return core.request({ kind, ...details, targetId, resultId, versionId });
+}
+
+bridge('metadata-cleaner-status', input => {
+  const current = currentAsset(input);
+  return current.ok ? core.request({ kind: 'metadataCleanerStatus', targetId: input.targetId }) : current;
+}, { observe: false });
+
+bridge('metadata-intelligence', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  try { await installedMetadata?.ensure(); }
+  catch { return projectError('METADATA_RUNTIME_UNAVAILABLE', 'Forge could not install the signed Metadata runtime. Retry with an internet connection or run the full Forge installer.'); }
+  const active = currentAsset(input);
+  return active.ok ? metadataIntelligence.run(input) : active;
+}, { observe: false });
+bridge('metadata-intelligence-cancel', input => {
+  const current = currentAsset(input);
+  return current.ok ? metadataIntelligence.cancel(input) : current;
+}, { observe: false });
+bridge('metadata-intelligence-progress', input => {
+  const current = currentAsset(input);
+  return current.ok ? metadataIntelligence.progress(input) : current;
+}, { observe: false });
+bridge('metadata-export-intelligence', input =>
+  exportMetadataReport(input, selection => metadataIntelligence.result(selection), 'Export Intelligence report', 'metadata-intelligence.json'), { observe: false });
+bridge('metadata-export-video-timeline', async input => {
+  const report = await metadataIntelligence.timeline(input);
+  if (!report.ok) return report;
+  const choice = await dialog.showSaveDialog(window, { title: 'Export full video timeline',
+    defaultPath: 'metadata-video.jsonl', filters: [{ name: 'JSON Lines', extensions: ['jsonl'] }] });
+  if (choice.canceled || !choice.filePath) return { ok: true, value: false };
+  const current = await metadataIntelligence.timeline(input);
+  if (!current.ok) return current;
+  if (current.value !== report.value) return projectError('SOURCE_CHANGED', 'The video report changed while the save dialog was open.');
+  let directory, staged;
+  try {
+    directory = await mkdtemp(path.join(path.dirname(choice.filePath), '.forge-export-'));
+    staged = path.join(directory, 'video.jsonl');
+    await copyFile(report.value, staged);
+    await link(staged, choice.filePath);
+    return { ok: true, value: true };
+  } catch (error) {
+    return projectError('PROJECT_IO_ERROR', error.code === 'EEXIST'
+      ? 'Choose a new filename for the timeline.' : 'Could not save the video timeline.');
+  } finally {
+    if (staged) await unlink(staged).catch(() => {});
+    if (directory) await rmdir(directory).catch(() => {});
+  }
+}, { observe: false });
+
+bridge('metadata-deep', input => metadataDetails(input, 'metadataDeep'), { observe: false });
+
+bridge('metadata-export-artifact', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  if (typeof input.artifactId !== 'string' || !/^[a-f0-9]{64}$/.test(input.artifactId)) {
+    return projectError('INVALID_INPUT', 'Choose an embedded asset.');
+  }
+  const { targetId, resultId, versionId, artifactId } = input;
+  const name = path.win32.basename(typeof input.name === 'string' ? input.name.slice(0, 512) : '')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '').slice(0, 150);
+  const selected = await dialog.showSaveDialog(window, { title: 'Export embedded asset', defaultPath: name || 'embedded.bin' });
+  if (selected.canceled || !selected.filePath) return { ok: true, value: false };
+  const stillCurrent = currentAsset(input);
+  if (!stillCurrent.ok) return stillCurrent;
+  const reply = await core.request({ kind: 'metadataExportArtifact', targetId, resultId, versionId, artifactId, destination: selected.filePath });
+  return reply.ok ? { ok: true, value: true } : reply;
+}, { observe: false });
+
+bridge('metadata-origin', async input => {
+  const asset = await metadataDetails(input, 'metadataImportAsset');
+  if (!asset.ok) return asset;
+  return { ok: true, value: asset.value ? await importedFiles.evidence(input.projectId, asset.value) : [] };
+}, { observe: false });
+
+async function metadataForensic(input) {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  await installedMetadata?.ensure().catch(() => {});
+  const report = await metadataDetails(input, 'metadataForensic');
+  if (!report.ok) return report;
+  const asset = await metadataDetails(input, 'metadataImportAsset');
+  if (!asset.ok) return asset;
+  const origin = asset.value ? await importedFiles.evidence(input.projectId, asset.value) : [];
+  const evidence = origin.map(({ first, last }) => ({
+    firstObservedAt: first.observedAt,
+    lastObservedAt: last.observedAt,
+    zoneStatus: last.state.zone.status,
+    zoneChanged: JSON.stringify(first.state.zone) !== JSON.stringify(last.state.zone),
+    timesChanged: first.state.createdAt !== last.state.createdAt || first.state.modifiedAt !== last.state.modifiedAt,
+    sidecarsChanged: JSON.stringify(first.state.sidecars ?? []) !== JSON.stringify(last.state.sidecars ?? []),
+  })).slice(0, 32);
+  return { ok: true, value: { ...report.value, origin: evidence } };
+}
+
+bridge('metadata-forensic', metadataForensic, { observe: false });
+
+bridge('metadata-export-recovered', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { targetId, resultId, versionId, resourceId } = input;
+  if (typeof resourceId !== 'string' || !/^[a-f0-9]{64}$/.test(resourceId)) {
+    return projectError('INVALID_INPUT', 'Choose a recovered resource.');
+  }
+  const name = typeof input.name === 'string' && /^(?:recovered-\d+\.(?:jpg|png|pdf|zip)|revision-\d+\.pdf)$/.test(input.name) ? input.name : 'recovered.bin';
+  const selected = await dialog.showSaveDialog(window, { title: 'Export recovered resource', defaultPath: name });
+  if (selected.canceled || !selected.filePath) return { ok: true, value: false };
+  const stillCurrent = currentAsset(input);
+  if (!stillCurrent.ok) return stillCurrent;
+  const reply = await core.request({ kind: 'metadataExportRecovered', targetId, resultId, versionId, resourceId, destination: selected.filePath });
+  return reply.ok ? { ok: true, value: true } : reply;
+}, { observe: false });
+
+async function exportMetadataReport(input, load, title, filename) {
+  const result = await load(input);
+  if (!result.ok) return result;
+  const selected = await dialog.showSaveDialog(window, {
+    title, defaultPath: filename,
+    filters: [{ name: 'JSON', extensions: ['json'] }],
+  });
+  if (selected.canceled || !selected.filePath) return { ok: true, value: false };
+  const current = await metadataDetails(input, 'metadataImportAsset');
+  if (!current.ok) return current;
+  let staging;
+  let staged;
+  try {
+    staging = await mkdtemp(path.join(path.dirname(selected.filePath), '.forge-export-'));
+    staged = path.join(staging, 'metadata.json');
+    await writeFile(staged, JSON.stringify(result.value, null, 2) + '\n', { flag: 'wx', flush: true });
+    await link(staged, selected.filePath);
+    return { ok: true, value: true };
+  } catch (error) {
+    return projectError('PROJECT_IO_ERROR', error.code === 'EEXIST'
+      ? 'Choose a new filename for the export.' : 'Could not save the metadata export.');
+  } finally {
+    if (staged) await unlink(staged).catch(() => {});
+    if (staging) await rmdir(staging).catch(() => {});
+  }
+}
+
+bridge('metadata-export-deep', input =>
+  exportMetadataReport(input, selection => metadataDetails(selection, 'metadataDeep'), 'Export raw metadata', 'metadata-raw.json'), { observe: false });
+bridge('metadata-export-forensic', input =>
+  exportMetadataReport(input, metadataForensic, 'Export forensic report', 'metadata-forensic.json'), { observe: false });
 
 bridge('comparison-choices', input => {
   const current = currentAsset(input);
@@ -3270,6 +3453,7 @@ async function openWindow() {
 }
 
 app.whenReady().then(async () => {
+  if (!startupChallenge) void installedMetadata?.ensure().catch(() => {});
   if (process.platform === 'win32') {
     tray = new Tray(fileURLToPath(new URL('./anvil.ico', import.meta.url)));
     tray.setToolTip('Forge');
@@ -3306,6 +3490,7 @@ app.whenReady().then(async () => {
     startupBarrier.resolve();
     window.webContents.send('forge:updates:restarted');
     window.show();
+    void installedMetadata?.ensure().catch(() => {});
   }
   void assetOpen.sweep().catch(() => {});
   await draftProjects.sweep().catch(() => {});
@@ -3334,7 +3519,7 @@ app.on('before-quit', event => {
   intelligent.clear();
   transcription.clear();
   closeProjectSites();
-  const previewsClosed = Promise.allSettled([assetOpen.clearPreviews(), clearAudioScopeCopies(), liveEditors.clear()])
+  const previewsClosed = Promise.allSettled([assetOpen.clearPreviews(), clearAudioScopeCopies(), liveEditors.clear(), metadataIntelligence.clear()])
     .then(() => draftProjects.close());
   void Promise.allSettled([previewsClosed, modelPreview.clear(), diagnostics.stop()]).then(() => {
     // A blocked renderer cannot run the normal close handlers.

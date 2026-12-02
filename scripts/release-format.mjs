@@ -6,12 +6,21 @@ export const releaseBase = 'https://github.com/psewdon1m/forge/releases/download
 export const stableVersion = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 export const commitFormat = /^[0-9a-f]{40}$/;
 export const manifestDomain = 'forge.release.v1\0';
+export const metadataRuntimeDomain = 'forge.metadata-runtime.v1\0';
 export const rotationDomain = 'forge.release-key-transition.v1\0';
 export const helperVersion = readFileSync(new URL('../crates/forge-update-helper/helper-version.txt', import.meta.url), 'utf8').trim();
 
 export const packageName = version => 'forge-' + version + '-windows-x64.zip';
 export const bootstrapName = version => 'Forge-Setup-' + version + '.exe';
 export const installerName = version => 'Forge-Installer-' + version + '.exe';
+export const metadataRuntimeName = version => 'forge-' + version + '-metadata-windows-x64.zip';
+export const metadataRuntimeDescriptor = 'forge-metadata-runtime.json';
+export const metadataRuntimeSignature = 'forge-metadata-runtime.sig';
+
+export function metadataRuntimeRequired(version) {
+  const [major, minor, patch] = version.split('.').map(Number);
+  return major > 0 || minor > 0 || patch >= 11;
+}
 
 export function hasWindowsInstaller(version) {
   // Releases before 0.0.5 were published with only the command-line bootstrap.
@@ -19,13 +28,15 @@ export function hasWindowsInstaller(version) {
   return major > 0 || minor > 0 || patch >= 5;
 }
 
-export function candidateDeliveryFiles(version) {
-  return [packageName(version), bootstrapName(version), 'forge-sbom.cdx.json', 'release-notes.md', 'forge-build-provenance.json'];
+export function candidateDeliveryFiles(version, metadata = false) {
+  return [packageName(version), bootstrapName(version), ...(metadata ? [metadataRuntimeName(version), metadataRuntimeDescriptor] : []),
+    'forge-sbom.cdx.json', 'release-notes.md', 'forge-build-provenance.json'];
 }
 
-export function signedDeliveryFiles(version) {
-  return [...candidateDeliveryFiles(version), 'forge-package-smoke.json', 'known-problems-report.json',
-    'forge-release.json', 'forge-release.sig', ...(hasWindowsInstaller(version) ? [installerName(version)] : []), 'SHA256SUMS'];
+export function signedDeliveryFiles(version, metadata = false) {
+  return [...candidateDeliveryFiles(version, metadata), 'forge-package-smoke.json', 'known-problems-report.json',
+    'forge-release.json', 'forge-release.sig', ...(metadata ? [metadataRuntimeSignature] : []),
+    ...(hasWindowsInstaller(version) ? [installerName(version)] : []), 'SHA256SUMS'];
 }
 
 export function canonical(value) {

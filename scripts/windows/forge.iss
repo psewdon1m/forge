@@ -48,6 +48,9 @@ Source: "{#Delivery}\{#Bootstrap}"; Flags: dontcopy
 Source: "{#Delivery}\forge-release.json"; Flags: dontcopy
 Source: "{#Delivery}\forge-release.sig"; Flags: dontcopy
 Source: "{#Delivery}\{#Package}"; Flags: dontcopy
+#ifdef MetadataRuntime
+Source: "{#Delivery}\{#MetadataRuntime}"; Flags: dontcopy
+#endif
 
 [Icons]
 Name: "{group}\Forge"; Filename: "{#Launcher}"; WorkingDir: "{app}\Installation"; AppUserModelID: "Forge.Desktop"
@@ -92,6 +95,9 @@ begin
     ExtractTemporaryFile('forge-release.json');
     ExtractTemporaryFile('forge-release.sig');
     ExtractTemporaryFile('{#Package}');
+#ifdef MetadataRuntime
+    ExtractTemporaryFile('{#MetadataRuntime}');
+#endif
     Parameters := 'install-at ' + AddQuotes(Destination) + ' ' +
       AddQuotes(InputDir + 'forge-release.json') + ' ' +
       AddQuotes(InputDir + 'forge-release.sig') + ' ' +

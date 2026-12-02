@@ -60,7 +60,7 @@ impl SourceFile {
     ) -> Result<(Option<String>, cap_std::fs::File)> {
         match self {
             Self::Managed(asset) => {
-                if let Some(file) = project.open_live_editor_asset(asset)? {
+                if let Some(file) = project.open_generated_asset(asset)? {
                     if file.metadata()?.len() != asset.bytes {
                         return Err(Error::AssetIntegrity);
                     }
@@ -86,7 +86,7 @@ impl SourceFile {
     ) -> Result<()> {
         match self {
             Self::Managed(asset) => {
-                if project.verify_live_editor_asset(asset, output, limit, &mut checkpoint)? {
+                if project.verify_generated_asset(asset, output, limit, &mut checkpoint)? {
                     return Ok(());
                 }
                 if asset.bytes > limit {
@@ -414,6 +414,7 @@ fn direct_text<'a>(
 pub(super) enum LinkedCollection<'a> {
     Managed(ManagedCollection<'a>),
     Editor(Option<AssetRef>),
+    Cleaner(Vec<AssetRef>),
     Directory(Uuid, directory::FileCollection),
     Pool {
         files: Vec<SourceFile>,
@@ -472,14 +473,18 @@ impl<'a> LinkedCollection<'a> {
             node_id,
             &mut 50_000,
         )?;
-        let additions: Vec<_> = pool_sources(space, &space.links, node_id)?
-            .into_iter()
-            .filter(|(source, _)| {
-                matches!(&source.content,
-                Content::Portal { type_id, .. } if type_id == crate::workflow::EDITOR)
-            })
-            .filter_map(|(source, _)| project.live_editor_asset(space, source.id))
-            .collect();
+        let mut additions = Vec::new();
+        for (source, _) in pool_sources(space, &space.links, node_id)? {
+            match &source.content {
+                Content::Portal { type_id, .. } if type_id == crate::workflow::EDITOR => {
+                    additions.extend(project.live_editor_asset(space, source.id))
+                }
+                Content::Portal { type_id, .. } if type_id == crate::workflow::METADATA_CLEANER => {
+                    additions.extend(project.cleaner_assets(source.id))
+                }
+                _ => {}
+            }
+        }
         if additions.is_empty() {
             return Ok(collection);
         }
@@ -558,6 +563,10 @@ impl<'a> LinkedCollection<'a> {
         {
             return Ok(Self::Editor(project.live_editor_asset(space, node.id)));
         }
+        if matches!(&node.content, Content::Portal { type_id, .. } if type_id == crate::workflow::METADATA_CLEANER)
+        {
+            return Ok(Self::Cleaner(project.cleaner_assets(node.id)));
+        }
         if matches!(&node.content, Content::Portal { type_id, .. } if type_id == data_links::POOL) {
             return Self::pool(project, space, node.id);
         }
@@ -576,6 +585,7 @@ impl<'a> LinkedCollection<'a> {
         match self {
             Self::Managed(files) => files.len(),
             Self::Editor(asset) => usize::from(asset.is_some()),
+            Self::Cleaner(files) => files.len(),
             Self::Directory(_, files) => files.files.len(),
             Self::Pool { files, .. } => files.len(),
         }
@@ -589,13 +599,16 @@ impl<'a> LinkedCollection<'a> {
                 .map(|asset| asset.version_id.to_string())
                 .unwrap_or_default(),
             Self::Directory(_, files) => files.revision.clone(),
+            Self::Cleaner(files) => {
+                digest(&serde_json::to_vec(files).expect("asset references serialize"))
+            }
             Self::Pool { revision, .. } => revision.clone(),
         }
     }
 
     pub(super) fn unavailable_count(&self) -> usize {
         match self {
-            Self::Managed(_) | Self::Editor(_) => 0,
+            Self::Managed(_) | Self::Editor(_) | Self::Cleaner(_) => 0,
             Self::Directory(_, files) => files.unavailable_count,
             Self::Pool { folders, .. } => folders
                 .iter()
@@ -621,6 +634,11 @@ impl<'a> LinkedCollection<'a> {
                 .cloned()
                 .map(SourceFile::Directory)
                 .collect()),
+            Self::Cleaner(files) => Ok(files[range]
+                .iter()
+                .cloned()
+                .map(SourceFile::Managed)
+                .collect()),
             Self::Pool { files, .. } => Ok(files[range].to_vec()),
         }
     }
@@ -639,6 +657,11 @@ impl<'a> LinkedCollection<'a> {
                 .find(|item| item.version_id == id)
                 .cloned()
                 .map(SourceFile::Directory)),
+            Self::Cleaner(files) => Ok(files
+                .iter()
+                .find(|file| file.version_id == id)
+                .cloned()
+                .map(SourceFile::Managed)),
             Self::Pool { files, .. } => {
                 Ok(files.iter().find(|file| file.version_id() == id).cloned())
             }
@@ -647,7 +670,7 @@ impl<'a> LinkedCollection<'a> {
 
     pub(super) fn verify_revision(&self, project: &Project) -> Result<()> {
         let folders = match self {
-            Self::Managed(_) | Self::Editor(_) => return Ok(()),
+            Self::Managed(_) | Self::Editor(_) | Self::Cleaner(_) => return Ok(()),
             Self::Directory(id, files) => vec![(*id, files)],
             Self::Pool { folders, .. } => folders.iter().map(|(id, files)| (*id, files)).collect(),
         };

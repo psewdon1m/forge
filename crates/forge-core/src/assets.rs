@@ -20,6 +20,7 @@ use uuid::Uuid;
 use crate::{Error, Position, Result, model::validate_label};
 
 mod formats;
+pub(crate) use formats::{FBX_BINARY, is_fbx_header, usd_layer};
 mod rendered_images;
 mod storage;
 pub use rendered_images::{ExrCatalog, RawProfile};

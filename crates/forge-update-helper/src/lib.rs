@@ -3,6 +3,7 @@ pub mod discovery;
 pub mod install;
 pub mod job;
 pub mod manifest;
+pub mod metadata_runtime;
 mod reinstall;
 mod startup;
 mod uninstall;

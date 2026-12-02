@@ -1,0 +1,659 @@
+mod containers;
+mod models;
+mod structures;
+
+use std::{
+    collections::HashMap,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{MetadataFile, details, tools::Tools};
+use crate::{Error, Result};
+
+const MAX_BLOCKS: usize = 128;
+const MAX_OBSERVATIONS: usize = 512;
+const MAX_ARTIFACTS: usize = 192;
+const MAX_EXPANDED: usize = 12 * 1024 * 1024;
+const MAX_MEMBER: usize = 4 * 1024 * 1024;
+const MAX_DEPTH: usize = 3;
+const DEADLINE: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Intelligence {
+    version: u32,
+    pub observations: Vec<Observation>,
+    pub blocks: Vec<Block>,
+    pub artifacts: Vec<Artifact>,
+    pub relationships: Vec<Relationship>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub coverage: Vec<Coverage>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Observation {
+    file: String,
+    group: String,
+    property: String,
+    value: Value,
+    data_type: ValueType,
+    pub evidence: Evidence,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ValueType {
+    Boolean,
+    Number,
+    Text,
+    List,
+    Object,
+    Null,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Evidence {
+    pub analyzer: String,
+    pub key: String,
+    acquisition: Acquisition,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Acquisition {
+    Parsed,
+    Computed,
+    Extracted,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Block {
+    file: String,
+    kind: String,
+    offset: u64,
+    bytes: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Artifact {
+    pub id: String,
+    pub name: String,
+    bytes: Option<u64>,
+    sha256: Option<String>,
+    status: Status,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Relationship {
+    from: String,
+    to: String,
+    kind: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Diagnostic {
+    file: String,
+    analyzer: String,
+    status: Status,
+    message: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Status {
+    Complete,
+    Partial,
+    Malformed,
+    Encrypted,
+    Limit,
+    Unavailable,
+    Unsupported,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Coverage {
+    file: String,
+    analyzer: String,
+    status: Status,
+}
+
+impl Intelligence {
+    pub(super) fn new() -> Self {
+        Self {
+            version: 1,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn diagnostic(&mut self, file: &str, analyzer: &str, status: Status, message: &str) {
+        if self.diagnostics.len() < MAX_BLOCKS {
+            self.diagnostics.push(Diagnostic {
+                file: file.into(),
+                analyzer: analyzer.into(),
+                status,
+                message: message.into(),
+            });
+        }
+    }
+
+    pub(super) fn coverage(&mut self, file: &str, analyzer: &str, status: Status) {
+        if self.coverage.len() < 2 * MAX_ARTIFACTS {
+            self.coverage.push(Coverage {
+                file: file.into(),
+                analyzer: analyzer.into(),
+                status,
+            });
+        }
+    }
+
+    fn observe(
+        &mut self,
+        file: &str,
+        group: &str,
+        property: impl Into<String>,
+        value: Value,
+        evidence: Evidence,
+    ) {
+        if self.observations.len() < MAX_OBSERVATIONS {
+            let data_type = match &value {
+                Value::Bool(_) => ValueType::Boolean,
+                Value::Number(_) => ValueType::Number,
+                Value::String(_) => ValueType::Text,
+                Value::Array(_) => ValueType::List,
+                Value::Object(_) => ValueType::Object,
+                Value::Null => ValueType::Null,
+            };
+            self.observations.push(Observation {
+                file: file.into(),
+                group: group.into(),
+                property: property.into(),
+                value,
+                data_type,
+                evidence,
+            });
+        } else if self.observations.len() == MAX_OBSERVATIONS {
+            self.observation_limit(file);
+        }
+    }
+
+    fn observation_limit(&mut self, file: &str) {
+        if !self
+            .diagnostics
+            .iter()
+            .any(|entry| entry.analyzer == "Observation budget")
+        {
+            self.diagnostic(
+                file,
+                "Observation budget",
+                Status::Limit,
+                "The observation limit was reached.",
+            );
+        }
+    }
+
+    pub(super) fn fact(&mut self, file: &str, analyzer: &str, property: &str, value: Value) {
+        self.observe(
+            file,
+            analyzer,
+            property,
+            value,
+            Evidence {
+                analyzer: analyzer.into(),
+                key: property.into(),
+                acquisition: Acquisition::Parsed,
+            },
+        );
+    }
+
+    pub(super) fn metric(&mut self, file: &str, analyzer: &str, property: &str, value: Value) {
+        self.observe(
+            file,
+            analyzer,
+            property,
+            value,
+            Evidence {
+                analyzer: analyzer.into(),
+                key: property.into(),
+                acquisition: Acquisition::Computed,
+            },
+        );
+    }
+
+    pub(super) fn block(&mut self, file: &str, kind: &str, offset: usize, bytes: usize) -> bool {
+        if self.blocks.len() >= MAX_BLOCKS {
+            return false;
+        }
+        self.blocks.push(Block {
+            file: file.into(),
+            kind: kind.chars().take(160).collect(),
+            offset: offset as u64,
+            bytes: bytes as u64,
+        });
+        true
+    }
+
+    pub(super) fn standard_fields(&mut self, file: &MetadataFile) {
+        if let Some(inspection) = &file.inspection {
+            for field in &inspection.fields {
+                if field.origin == details::Origin::Filesystem {
+                    continue;
+                }
+                let evidence = match &field.source_tag {
+                    Some(tag) => Evidence {
+                        analyzer: "ExifTool".into(),
+                        key: tag.clone(),
+                        acquisition: Acquisition::Extracted,
+                    },
+                    None => Evidence {
+                        analyzer: "Metadata Inspector".into(),
+                        key: field.label.clone(),
+                        acquisition: if field.origin == details::Origin::Derived {
+                            Acquisition::Computed
+                        } else {
+                            Acquisition::Parsed
+                        },
+                    },
+                };
+                self.observe(
+                    "root",
+                    &field.group,
+                    &field.label,
+                    Value::String(field.value.clone()),
+                    evidence,
+                );
+            }
+        }
+        if let Some(issue) = &file.issue {
+            self.diagnostic("root", "Metadata Inspector", Status::Partial, issue);
+        }
+    }
+
+    pub(super) fn raw_tags(&mut self, analyzer: &str, tags: &Value) {
+        let Some(tags) = tags.as_object() else { return };
+        for (key, value) in tags {
+            if analyzer == "FFprobe" {
+                self.fact(
+                    "root",
+                    analyzer,
+                    key,
+                    if value.is_array() {
+                        json!({ "entries": value.as_array().map(Vec::len).unwrap_or_default() })
+                    } else {
+                        summarized(value)
+                    },
+                );
+                continue;
+            }
+            let leaf = key.rsplit(':').next().unwrap_or(key);
+            let property = match leaf {
+                "Artist" | "Creator" | "Author" => "creator",
+                "DocumentID" | "InstanceID" | "OriginalDocumentID" => leaf,
+                "ISO" => "sensitivity",
+                "DateTimeOriginal" => "captureTime",
+                _ => leaf,
+            };
+            self.observe(
+                "root",
+                "Embedded tags",
+                property,
+                summarized(value),
+                Evidence {
+                    analyzer: analyzer.into(),
+                    key: key.clone(),
+                    acquisition: Acquisition::Extracted,
+                },
+            );
+        }
+    }
+
+    pub(super) fn frame_metrics(&mut self, frames: &[Value]) {
+        const ANALYZER: &str = "FFprobe frame sample";
+        let timestamps: Vec<_> = frames
+            .iter()
+            .filter_map(|frame| {
+                frame
+                    .get("best_effort_timestamp_time")?
+                    .as_str()?
+                    .parse::<f64>()
+                    .ok()
+            })
+            .filter(|ts| ts.is_finite())
+            .collect();
+        let intervals: Vec<_> = timestamps
+            .windows(2)
+            .map(|pair| pair[1] - pair[0])
+            .filter(|interval| *interval > 0.0)
+            .collect();
+        let keyframes = frames
+            .iter()
+            .filter(|frame| frame.get("key_frame").and_then(Value::as_u64) == Some(1))
+            .count();
+        self.metric("root", ANALYZER, "Sampled frames", json!(frames.len()));
+        self.metric("root", ANALYZER, "Key frames in sample", json!(keyframes));
+        if !intervals.is_empty() {
+            let minimum = intervals.iter().copied().fold(f64::INFINITY, f64::min);
+            let maximum = intervals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            self.metric(
+                "root",
+                ANALYZER,
+                "Frame interval range (seconds, sample)",
+                json!([minimum, maximum]),
+            );
+        }
+    }
+}
+
+fn summarized(value: &Value) -> Value {
+    match value {
+        Value::String(text) if text.len() > 512 => json!({
+            "preview": text.chars().take(160).collect::<String>(), "bytes": text.len()
+        }),
+        Value::Array(items) if items.len() > 16 => json!({ "entries": items.len() }),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| match item {
+                    Value::Array(nested) => json!({ "entries": nested.len() }),
+                    _ => summarized(item),
+                })
+                .collect(),
+        ),
+        Value::Object(items) => json!({ "fields": items.len() }),
+        _ => value.clone(),
+    }
+}
+
+fn suffix(name: &str) -> String {
+    Path::new(name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+pub(super) fn analyze(
+    name: &str,
+    bytes: &[u8],
+    tools: &Tools,
+    report: &mut Intelligence,
+) -> Result<()> {
+    Walk {
+        report,
+        tools,
+        deadline: Instant::now() + DEADLINE,
+        remaining: MAX_EXPANDED,
+        wanted: None,
+        found: None,
+    }
+    .walk("root", name, bytes, 0)?;
+    resolve_dependencies(report);
+    Ok(())
+}
+
+fn resolve_dependencies(report: &mut Intelligence) {
+    let paths: HashMap<_, _> = report
+        .artifacts
+        .iter()
+        .map(|item| {
+            (
+                item.id.as_str(),
+                (item.name.replace('\\', "/"), item.status),
+            )
+        })
+        .collect();
+    let mut members = HashMap::new();
+    let mut parents = HashMap::new();
+    for link in &report.relationships {
+        if link.kind == "contains"
+            && let Some((name, _)) = paths.get(link.to.as_str())
+        {
+            let key = (link.from.as_str(), name.as_str());
+            members
+                .entry(key)
+                .and_modify(|item| *item = None)
+                .or_insert(Some(link.to.as_str()));
+            parents.insert(link.to.as_str(), link.from.as_str());
+        }
+    }
+    let mut resolutions = Vec::new();
+    for item in report
+        .observations
+        .iter()
+        .filter(|item| item.property == "Declared dependency")
+    {
+        let Some(path) = item.value.as_str() else {
+            continue;
+        };
+        let relative = path.replace('\\', "/");
+        let inside = containers::safe_member_name(&relative);
+        let parent = parents.get(item.file.as_str()).copied();
+        let directory = paths
+            .get(item.file.as_str())
+            .and_then(|(name, _)| name.rsplit_once('/'))
+            .map_or("", |(directory, _)| directory);
+        let candidate = if directory.is_empty() {
+            relative
+        } else {
+            format!("{directory}/{relative}")
+        };
+        let matched = parent
+            .filter(|_| inside)
+            .and_then(|parent| members.get(&(parent, candidate.as_str())))
+            .copied()
+            .flatten();
+        let status = match matched {
+            Some(id) if paths[id].1 == Status::Complete => "resolved",
+            Some(_) => "entry unavailable",
+            None if inside && parent.is_some() => "unresolved in container",
+            None => "external reference",
+        };
+        resolutions.push((
+            item.file.clone(),
+            item.group.clone(),
+            json!({
+                "path": path, "status": status, "targetId": matched,
+            }),
+            matched.map(str::to_owned),
+        ));
+    }
+    for (from, analyzer, value, target) in resolutions {
+        report.fact(&from, &analyzer, "Dependency resolution", value);
+        if let Some(to) = target {
+            report.relationships.push(Relationship {
+                from,
+                to,
+                kind: "references".into(),
+            });
+        }
+    }
+}
+
+pub(super) fn extract(name: &str, bytes: &[u8], tools: &Tools, wanted: &str) -> Result<Vec<u8>> {
+    if wanted.len() != 64 || !wanted.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+        return Err(Error::Invalid("Choose an embedded asset"));
+    }
+    let mut report = Intelligence::new();
+    let mut walk = Walk {
+        report: &mut report,
+        tools,
+        deadline: Instant::now() + DEADLINE,
+        remaining: MAX_EXPANDED,
+        wanted: Some(wanted),
+        found: None,
+    };
+    walk.walk("root", name, bytes, 0)?;
+    walk.found.ok_or(Error::AssetUnavailable)
+}
+
+struct Walk<'a> {
+    report: &'a mut Intelligence,
+    tools: &'a Tools,
+    deadline: Instant,
+    remaining: usize,
+    wanted: Option<&'a str>,
+    found: Option<Vec<u8>>,
+}
+
+impl Walk<'_> {
+    fn walk(&mut self, id: &str, name: &str, bytes: &[u8], depth: usize) -> Result<()> {
+        if self.found.is_some() {
+            return Ok(());
+        }
+        if Instant::now() >= self.deadline {
+            self.report.diagnostic(
+                id,
+                "Structure",
+                Status::Limit,
+                "The structure inspection time budget was reached.",
+            );
+            return Ok(());
+        }
+        let extension = suffix(name);
+        structures::inspect(self.report, id, name, &extension, bytes);
+        models::inspect(self.report, id, &extension, bytes);
+        let Some(mut members) = containers::members(self.tools, name, bytes, self.deadline)? else {
+            return Ok(());
+        };
+        let analyzer = members.name;
+        self.report.coverage(id, analyzer, members.status);
+        if let Some(reason) = members.issue {
+            self.report.diagnostic(id, analyzer, members.status, reason);
+        }
+        for (property, value) in std::mem::take(&mut members.facts) {
+            self.report.fact(id, analyzer, &property, value);
+        }
+        let mut partial = false;
+        for member in members.take_entries() {
+            if Instant::now() >= self.deadline || self.report.artifacts.len() >= MAX_ARTIFACTS {
+                self.report.diagnostic(
+                    id,
+                    analyzer,
+                    Status::Limit,
+                    "The artifact count or time budget was reached.",
+                );
+                partial = true;
+                break;
+            }
+            let artifact_id =
+                super::digest(format!("{id}:{}:{}", member.index, member.name).as_bytes());
+            let mut status = member.status;
+            let mut data = None;
+            if status == Status::Complete {
+                let max = self.remaining.min(MAX_MEMBER);
+                if depth >= MAX_DEPTH
+                    || member.bytes.is_some_and(|bytes| bytes > max as u64)
+                    || max == 0
+                {
+                    status = Status::Limit;
+                } else {
+                    match members.read(self.tools, &member, max, self.deadline)? {
+                        Ok(bytes) => {
+                            self.remaining -= bytes.len();
+                            data = Some(bytes);
+                        }
+                        Err(error) => status = error,
+                    }
+                }
+            }
+            partial |= status != Status::Complete;
+            self.report.relationships.push(Relationship {
+                from: id.into(),
+                to: artifact_id.clone(),
+                kind: "contains".into(),
+            });
+            self.report.artifacts.push(Artifact {
+                id: artifact_id.clone(),
+                name: member.name.clone(),
+                bytes: member.bytes,
+                sha256: data.as_ref().map(|bytes| super::digest(bytes)),
+                status,
+            });
+            if let Some(data) = data {
+                if self.wanted == Some(artifact_id.as_str()) {
+                    self.found = Some(data);
+                    break;
+                }
+                if self.wanted.is_none() {
+                    let mut embedded = details::Inspection::new(
+                        details::detect(&data, &member.name),
+                        String::new(),
+                    );
+                    details::builtin(&mut embedded, &data, true);
+                    self.report
+                        .fact(&artifact_id, "Identity", "Format", json!(embedded.format));
+                    for field in &embedded.fields {
+                        self.report.fact(
+                            &artifact_id,
+                            &field.group,
+                            &field.label,
+                            json!(field.value),
+                        );
+                    }
+                    self.enrich_embedded(&artifact_id, &member.name, &data, &mut embedded)?;
+                }
+                self.walk(&artifact_id, &member.name, &data, depth + 1)?;
+            }
+            if self.found.is_some() {
+                break;
+            }
+        }
+        self.report.coverage(
+            id,
+            "Recursive extraction",
+            if partial {
+                Status::Partial
+            } else {
+                members.status
+            },
+        );
+        Ok(())
+    }
+
+    fn enrich_embedded(
+        &mut self,
+        id: &str,
+        name: &str,
+        data: &[u8],
+        inspection: &mut details::Inspection,
+    ) -> Result<()> {
+        if !inspection.mime.starts_with("image/")
+            || self.deadline.saturating_duration_since(Instant::now()) < Duration::from_secs(1)
+        {
+            return Ok(());
+        }
+        let start = inspection.fields.len();
+        let issue = self
+            .tools
+            .enrich_image(inspection, name, data, self.deadline)?;
+        for field in &inspection.fields[start..] {
+            let evidence = Evidence {
+                analyzer: "ExifTool".into(),
+                key: field
+                    .source_tag
+                    .clone()
+                    .unwrap_or_else(|| field.label.clone()),
+                acquisition: Acquisition::Extracted,
+            };
+            self.report
+                .observe(id, &field.group, &field.label, json!(field.value), evidence);
+        }
+        let status = if issue {
+            Status::Partial
+        } else {
+            Status::Complete
+        };
+        self.report.coverage(id, "Image metadata", status);
+        Ok(())
+    }
+}

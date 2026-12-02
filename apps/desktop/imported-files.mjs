@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { observeImport } from './import-observation.mjs';
 
 const interval = 1800;
 const assetKey = ({ nodeId, schemeId }) => (schemeId ?? '') + ':' + nodeId;
@@ -15,7 +16,19 @@ function relativeTo(root, file) {
 async function verifiedFile(file) {
   const [info, resolved] = await Promise.all([lstat(file, { bigint: true }), realpath(file)]);
   if (!info.isFile() || pathKey(resolved) !== pathKey(file)) return;
-  return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':');
+  return info;
+}
+
+function noteObservation(session, asset, file, state, observedAt = new Date().toISOString()) {
+  if (!state) return false;
+  const key = asset.versionId + ':' + pathKey(file);
+  const saved = session.observations.get(key);
+  if (saved && JSON.stringify(saved.last.state) === JSON.stringify(state)) return false;
+  const observation = { observedAt, state };
+  session.observations.set(key, {
+    versionId: asset.versionId, file, first: saved?.first ?? observation, last: observation,
+  });
+  return true;
 }
 
 export class ImportedFiles {
@@ -51,14 +64,15 @@ export class ImportedFiles {
     this.#session = session;
     session.ready = Promise.all([
       realpath(directory),
-      draft ?? (temporary ? new Map() : readFile(location, 'utf8').then(text => {
+      draft ?? (temporary ? {} : readFile(location, 'utf8').then(text => {
         const entries = JSON.parse(text);
-        return new Map(Object.entries(entries));
-      }).catch(() => new Map())),
-    ]).then(([root, sources]) => {
+        return entries.schema === 2 ? entries : { bindings: entries };
+      }).catch(() => ({}))),
+    ]).then(([root, saved]) => {
       session.root = root;
-      session.sources = sources;
-      if (temporary) this.#drafts.set(projectId, sources);
+      session.sources = saved.draftSources ?? new Map(Object.entries(saved.bindings ?? {}));
+      session.observations = saved.draftObservations ?? new Map(Object.entries(saved.observations ?? {}));
+      if (temporary) this.#drafts.set(projectId, { draftSources: session.sources, draftObservations: session.observations });
       else if (draft) {
         this.#drafts.delete(projectId);
         return this.#save(session);
@@ -68,24 +82,47 @@ export class ImportedFiles {
     this.#schedule(session, 400);
   }
 
-  async record(paths, items, schemeId) {
+  async observe(paths) {
+    return Promise.all(paths.map(async file => {
+      try {
+        const resolved = path.join(await realpath(path.dirname(file)), path.basename(file));
+        const info = await verifiedFile(resolved);
+        if (info) return { file: resolved, observedAt: new Date().toISOString(), state: await observeImport(resolved, info) };
+      } catch {
+        // Core still reports the result of attempting to import each file.
+      }
+    }));
+  }
+
+  async record(paths, items, schemeId, observations) {
     const session = this.#session;
     if (!session) return;
     await session.ready;
     let changed = false;
     for (const [index, item] of items.entries()) {
-      if (!item.asset || !item.nodeId) continue;
+      if (!item.asset) continue;
       const input = paths[index];
-      const file = await realpath(path.dirname(input)).then(parent => path.join(parent, path.basename(input))).catch(() => null);
+      const before = observations[index];
+      const file = before?.file ?? await realpath(path.dirname(input)).then(parent => path.join(parent, path.basename(input))).catch(() => null);
       if (!file) continue;
       const relative = relativeTo(session.root, file);
       if (relative && isManaged(relative)) continue;
+      changed = noteObservation(session, item.asset, file, before?.state, before?.observedAt) || changed;
+      if (!item.nodeId) continue;
       session.sources.set(assetKey({ nodeId: item.nodeId, schemeId }), {
         assetId: item.asset.assetId, file: relative ?? file, relative: Boolean(relative),
       });
       changed = true;
     }
     if (changed) await this.#save(session);
+  }
+
+  async evidence(projectId, asset) {
+    const session = this.#session;
+    if (!session || session.projectId !== projectId) return [];
+    await session.ready;
+    if (this.#session !== session) return [];
+    return [...session.observations.values()].filter(entry => entry.versionId === asset.versionId);
   }
 
   async forget(nodeId) {
@@ -97,7 +134,9 @@ export class ImportedFiles {
 
   #save(session) {
     if (session.temporary) return;
-    const content = JSON.stringify(Object.fromEntries(session.sources));
+    const content = JSON.stringify({
+      schema: 2, bindings: Object.fromEntries(session.sources), observations: Object.fromEntries(session.observations),
+    });
     session.writing = session.writing.catch(() => {}).then(async () => {
       await mkdir(this.#root, { recursive: true });
       const temporary = session.location + '-' + randomUUID() + '.tmp';
@@ -149,11 +188,13 @@ export class ImportedFiles {
     let bindingsChanged = false;
     for (const [key, group] of groups) {
       if (!isCurrent()) break;
-      const fingerprint = await verifiedFile(group.file).catch(() => undefined);
-      if (!fingerprint) {
+      const info = await verifiedFile(group.file).catch(() => undefined);
+      if (!info) {
         session.accepted.delete(key);
         continue;
       }
+      const state = await observeImport(group.file, info);
+      const fingerprint = [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs, JSON.stringify(state)].join(':');
       const versionKey = (stat, entries) => stat + '|' + entries.map(card => card.sha256).sort().join(':');
       const signature = versionKey(fingerprint, group.cards);
       if (session.accepted.get(key) === signature) continue;
@@ -169,6 +210,9 @@ export class ImportedFiles {
         continue;
       }
       if (!reply.value) {
+        for (const card of group.cards) {
+          bindingsChanged = noteObservation(session, card, group.file, state) || bindingsChanged;
+        }
         session.accepted.set(key, signature);
         continue;
       }
@@ -179,6 +223,7 @@ export class ImportedFiles {
         await this.#preparePreview(session.directory, group.file, reply.value).catch(() => {});
       }
       for (const card of group.cards) {
+        bindingsChanged = noteObservation(session, reply.value, group.file, state) || bindingsChanged;
         if (card.sha256 === sha256) continue;
         changedNodes.add(card.schemeId ?? card.nodeId);
         card.sha256 = sha256;

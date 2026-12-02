@@ -160,7 +160,7 @@ try {
   assert.equal(value('vector.svg', 'External references'), '1');
   assert.equal(value('notes.pdf', 'Author'), 'Fixture Author');
   assert.equal(value('notes.pdf', 'Created with'), 'Figma');
-  assert.equal(value('notes.pdf', 'Application source'), 'PDF Creator');
+  assert.equal(value('notes.pdf', 'Application field'), 'PDF Creator');
   assert.equal(value('notes.pdf', 'Comments'), '1');
   assert.equal(value('notes.pdf', 'Embedded files'), 'fixture.txt');
   assert.equal(value('notes.pdf', 'Page count'), '1');
@@ -188,6 +188,9 @@ try {
     assert.equal(value('clip.mp4', '2 · Codec'), 'aac');
     assert.equal(value('clip.mp4', '2 · Encoding'), 'Lossy');
     assert.equal(row('cover.mp3').inspection.embeddedImage, 'Audio cover');
+    assert.equal(value('cover.mp3', 'Attached pictures'), '1');
+    assert.equal(value('cover.mp3', 'Video streams'), undefined);
+    assert.equal(row('cover.mp3').inspection.fields.some(field => field.group === 'Video'), false);
     if (process.env.FORGE_MEDIA_FFMPEG) {
       const cover = await request({ kind: 'metadataPreview', targetId: target, resultId: result.id,
         versionId: row('cover.mp3').asset.versionId, embedded: true });
@@ -229,7 +232,7 @@ try {
   assert.equal(result.collection.formats.JSON, 1);
   assert.equal((await inspect()).resultDigest, result.resultDigest);
   const book = await datasetWorkbook();
-  assert.deepEqual(book.workbook.sheets.map(sheet => sheet.name), ['Sheet 1', 'Metadata']);
+  assert.deepEqual(book.workbook.sheets.map(sheet => sheet.name), ['Sheet 1', 'Metadata Inspection']);
   const sheet = book.workbook.sheets[1];
   assert.deepEqual(sheet.columns.map(column => column.name), ['File #', 'Group', 'Field', 'Value', 'Origin']);
   const cells = sheet.rows.map(record => record.cells);
@@ -252,7 +255,7 @@ try {
     else if (suffix === 'tsv') assert.match(bytes.toString(), /"Document"\t"Author"\t"Fixture Author"\t"Embedded"/);
     else {
       const workbookText = execFileSync('tar.exe', ['-xOf', destination, 'xl/workbook.xml'], { windowsHide: true, encoding: 'utf8' });
-      assert.match(workbookText, /name="Metadata"/);
+      assert.match(workbookText, /name="Metadata Inspection"/);
       const strings = execFileSync('tar.exe', ['-xOf', destination, 'xl/sharedStrings.xml'], { windowsHide: true, encoding: 'utf8' });
       assert.match(strings, /Fixture Author/);
     }

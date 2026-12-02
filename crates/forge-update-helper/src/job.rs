@@ -435,7 +435,8 @@ fn stage_selected(
             });
         }
         let file = bundle::verified_file(package, &signed)?;
-        (signed, Some(file))
+        let component = crate::metadata_runtime::adjacent(package, &signed.data().version);
+        (signed, Some((file, component)))
     } else {
         match discovery::staging_manifest(
             trust,
@@ -482,7 +483,7 @@ fn prepare_job(
     root: &Path,
     previous: Active,
     signed: &VerifiedManifest,
-    local_file: Option<File>,
+    local_file: Option<(File, Option<PathBuf>)>,
     backup: &Path,
     last: Option<Job>,
 ) -> Result<Job> {
@@ -523,6 +524,7 @@ pub(crate) fn install_existing(
     previous: Active,
     signed: &VerifiedManifest,
     input: File,
+    component: Option<PathBuf>,
     launcher: &Path,
 ) -> Result<Active> {
     discovery::validate_staging_manifest(
@@ -550,7 +552,14 @@ pub(crate) fn install_existing(
         Uuid::new_v4()
     ));
     install::refresh_launcher(root, launcher)?;
-    let mut job = prepare_job(root, previous, signed, Some(input), &backup, last)?;
+    let mut job = prepare_job(
+        root,
+        previous,
+        signed,
+        Some((input, component)),
+        &backup,
+        last,
+    )?;
     if let Some(issue) = job.issue {
         return Err(issue.message().into());
     }
@@ -733,7 +742,7 @@ fn prepare(
     destination: &Path,
     package: &Path,
     release: &VerifiedManifest,
-    local_file: Option<File>,
+    local_file: Option<(File, Option<PathBuf>)>,
     job: &mut Job,
 ) -> std::result::Result<(), Issue> {
     let profile = root.parent().ok_or(Issue::Backup)?.join("Profile");
@@ -779,15 +788,18 @@ fn prepare(
     }
     job.phase = Phase::Verifying;
     job.write(root).map_err(|_| Issue::Storage)?;
-    let verified = match local_file {
-        Some(file) => file,
-        None => bundle::verified_file(package, release).map_err(|_| Issue::Verification)?,
+    let (verified, component) = match local_file {
+        Some(local) => local,
+        None => (
+            bundle::verified_file(package, release).map_err(|_| Issue::Verification)?,
+            None,
+        ),
     };
     prepared
         .for_install(&receipt)
         .map_err(|_| Issue::BackupChanged)?;
     job.candidate = Some(
-        install::stage_slot(root, verified, release, job.id, None)
+        install::stage_slot(root, verified, release, job.id, None, component.as_deref())
             .map_err(|_| Issue::Verification)?,
     );
     prepared

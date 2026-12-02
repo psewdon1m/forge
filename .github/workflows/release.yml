@@ -21,7 +21,7 @@ jobs:
   candidate:
     if: github.event_name == 'push'
     runs-on: windows-2025
-    timeout-minutes: 40
+    timeout-minutes: 65
     defaults:
       run:
         shell: pwsh
@@ -175,8 +175,10 @@ jobs:
           const [main, tagged] = await Promise.all([github('/git/ref/heads/main'), github('/commits/' + tag)]);
           if (main.object.sha !== review.commitSha || tagged.sha !== review.commitSha) throw new Error('Remote main or the tag changed after pre-signing');
           const version = tag.slice(7);
+          const runtimeName = 'forge-' + version + '-metadata-windows-x64.zip';
           const files = [
             'forge-' + version + '-windows-x64.zip', 'Forge-Setup-' + version + '.exe',
+            ...(review.metadataRuntime ? [runtimeName, 'forge-metadata-runtime.json'] : []),
             'forge-sbom.cdx.json', 'release-notes.md', 'forge-build-provenance.json',
           ];
           for (const file of files) {
@@ -214,6 +216,14 @@ jobs:
           await writeFile('signed/forge-release.json', manifest, { flag: 'wx' });
           await writeFile('signed/forge-release.sig', signature, { flag: 'wx' });
           const finalFiles = [...files, 'forge-package-smoke.json', 'known-problems-report.json', 'forge-release.json', 'forge-release.sig'];
+          if (review.metadataRuntime) {
+            const descriptor = await readFile('candidate/forge-metadata-runtime.json');
+            const domain = Buffer.concat([Buffer.from('forge.metadata-runtime.v1\0', 'ascii'), descriptor]);
+            const detached = sign(null, domain, key);
+            if (detached.length !== 64 || !verify(null, domain, publicKey, detached)) throw new Error('Metadata runtime signature verification failed');
+            await writeFile('signed/forge-metadata-runtime.sig', detached, { flag: 'wx' });
+            finalFiles.push('forge-metadata-runtime.sig');
+          }
           const sums = await Promise.all(finalFiles.map(async file => (await digest('signed/' + file)) + '  ' + file + '\n'));
           await writeFile('signed/SHA256SUMS', sums.join(''), { flag: 'wx' });
           JS

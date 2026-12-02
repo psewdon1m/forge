@@ -11,3 +11,9 @@ CREATE TABLE IF NOT EXISTS analyses (
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS analyses_target_history ON analyses(target_id, kind, sequence DESC);
+
+CREATE TABLE IF NOT EXISTS metadata_deep_cache (
+  sequence INTEGER PRIMARY KEY,
+  cache_key TEXT NOT NULL UNIQUE CHECK (length(cache_key) = 64),
+  result BLOB NOT NULL CHECK (length(result) <= 4195328)
+) STRICT;

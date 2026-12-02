@@ -5,9 +5,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeCargoNotices } from './cargo-notices.mjs';
 import { stageReleaseMetadata } from './stage-metadata-tools.mjs';
+import { packageMetadataRuntime } from './stage-metadata-runtime.mjs';
 import { stageXray } from './stage-xray.mjs';
 import { xrayRelease, xraySource } from '../apps/desktop/xray-release.mjs';
-import { bootstrapName, canonical, commitFormat, fileDigest, packageName, stableVersion } from './release-format.mjs';
+import { bootstrapName, candidateDeliveryFiles, canonical, commitFormat, fileDigest, packageName, stableVersion } from './release-format.mjs';
 import { applyWindowsMetadata, electronRuntimeFiles } from './windows-metadata.mjs';
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
@@ -137,6 +138,8 @@ try {
   await mkdir(app);
   const xray = await stageXray();
   const metadataTools = await stageReleaseMetadata(staging);
+  const metadataRuntime = process.env.FORGE_DELIVERY_OUTPUT
+    ? await packageMetadataRuntime(staging, output, version, commitSha, helper) : undefined;
   const xrayNotices = path.join(staging, 'notices', 'xray');
   const xrayRuntime = path.join(staging, 'resources', 'bin', 'xray');
   await Promise.all([mkdir(xrayNotices, { recursive: true }), mkdir(xrayRuntime)]);
@@ -187,9 +190,12 @@ try {
   await writeJson(path.join(output, 'forge-sbom.cdx.json'), {
     bomFormat: 'CycloneDX', specVersion: '1.6', version: 1,
     metadata: { component: { type: 'application', name: 'Forge', version } },
-    components: components(cargoNotices, metadataTools),
+    components: [...components(cargoNotices, metadataTools), ...(metadataRuntime ? [{
+      type: 'application', name: 'Forge Metadata Runtime', version, hashes: [{ alg: 'SHA-256', content: metadataRuntime.sha256 }],
+      properties: [{ name: 'forge:metadata-runtime-sbom', value: metadataRuntime.name + '#metadata-sbom.cdx.json' }],
+    }] : [])],
   });
-  const files = [bundle, bootstrap, 'forge-sbom.cdx.json', 'release-notes.md'];
+  const files = candidateDeliveryFiles(version, Boolean(metadataRuntime)).slice(0, -1);
   const subjects = await Promise.all(files.map(async name => ({ name, digest: { sha256: await fileDigest(path.join(output, name)) } })));
   await writeJson(path.join(output, 'forge-build-provenance.json'), {
     _type: 'https://in-toto.io/Statement/v1',
@@ -204,6 +210,7 @@ try {
           name, sha256: await fileDigest(path.join(root, name)),
         }))),
         ...metadataTools.map(tool => ({ name: tool.url, sha256: tool.archiveSha256 })),
+        ...Object.values(metadataRuntime?.materials ?? {}).map(tool => ({ name: tool.url, [tool.algorithm]: tool.digest })),
       ],
       runtime: { platform: 'windows-x64', electronVersion, node: process.versions.node, xrayVersion: xrayRelease.version },
     },

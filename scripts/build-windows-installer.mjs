@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { bootstrapName, canonical, fileDigest, hasWindowsInstaller, installerName, packageName, stableVersion } from './release-format.mjs';
+import { bootstrapName, canonical, fileDigest, hasWindowsInstaller, installerName, metadataRuntimeName, packageName, stableVersion } from './release-format.mjs';
 import { verifySignedRelease } from './verify-signed-release.mjs';
 
 export async function buildWindowsInstaller(delivery, output, version) {
@@ -10,7 +11,9 @@ export async function buildWindowsInstaller(delivery, output, version) {
   const source = fileURLToPath(new URL('./windows/forge.iss', import.meta.url));
   const compiler = process.env.FORGE_ISCC ?? path.join(process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', 'Inno Setup 6', 'ISCC.exe');
   await mkdir(output, { recursive: true });
-  execFileSync(compiler, ['/Qp', '/O' + path.resolve(output), '/DDelivery=' + path.resolve(delivery), '/DVersion=' + version, source], {
+  const runtime = metadataRuntimeName(version);
+  const extra = existsSync(path.join(delivery, runtime)) ? ['/DMetadataRuntime=' + runtime] : [];
+  execFileSync(compiler, ['/Qp', '/O' + path.resolve(output), '/DDelivery=' + path.resolve(delivery), '/DVersion=' + version, ...extra, source], {
     stdio: 'inherit', windowsHide: true, timeout: 180_000,
   });
   return path.join(output, installerName(version));
@@ -27,7 +30,8 @@ async function assemble(directory, approvalFile, receiptFile) {
   const installer = await buildWindowsInstaller(directory, directory, approval.version);
   const name = path.basename(installer);
   const sha256 = await fileDigest(installer);
-  const inputs = [bootstrapName(approval.version), packageName(approval.version), 'forge-release.json', 'forge-release.sig'];
+  const inputs = [bootstrapName(approval.version), packageName(approval.version), 'forge-release.json', 'forge-release.sig',
+    ...(approval.metadataRuntime ? [metadataRuntimeName(approval.version)] : [])];
   const receipt = {
     name, sha256, revision: approval.commitSha,
     inputs: Object.fromEntries(inputs.map(input => [input, reviewed.checkedFiles[input]])),

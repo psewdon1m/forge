@@ -26,11 +26,68 @@ use windows_sys::Win32::{
         },
     },
     Storage::FileSystem::{
-        FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-        FILE_READ_DATA, FILE_WRITE_DATA,
+        BY_HANDLE_FILE_INFORMATION, FILE_ALL_ACCESS, FILE_ATTRIBUTE_ARCHIVE,
+        FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_HIDDEN,
+        FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_ATTRIBUTE_SPARSE_FILE, FILE_ATTRIBUTE_SYSTEM, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
+        FILE_GENERIC_WRITE, FILE_READ_DATA, FILE_WRITE_DATA, GetFileInformationByHandle,
     },
     System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
+
+pub(super) fn file_facts(
+    file: &cap_std::fs::File,
+) -> Option<[(&'static str, serde_json::Value); 6]> {
+    use serde_json::json;
+    use windows_sys::Win32::Foundation::FILETIME;
+
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return None;
+    }
+    let flags = [
+        (FILE_ATTRIBUTE_ARCHIVE, "archive"),
+        (FILE_ATTRIBUTE_COMPRESSED, "compressed"),
+        (FILE_ATTRIBUTE_ENCRYPTED, "encrypted"),
+        (FILE_ATTRIBUTE_HIDDEN, "hidden"),
+        (FILE_ATTRIBUTE_OFFLINE, "offline"),
+        (FILE_ATTRIBUTE_READONLY, "read-only"),
+        (FILE_ATTRIBUTE_REPARSE_POINT, "reparse point"),
+        (FILE_ATTRIBUTE_SPARSE_FILE, "sparse"),
+        (FILE_ATTRIBUTE_SYSTEM, "system"),
+    ];
+    let attributes: Vec<_> = flags
+        .into_iter()
+        .filter_map(|(mask, name)| (info.dwFileAttributes & mask != 0).then_some(name))
+        .collect();
+    let unix_ms = |time: FILETIME| {
+        let ticks = (i64::from(time.dwHighDateTime) << 32) | i64::from(time.dwLowDateTime);
+        (ticks != 0).then(|| (ticks - 116_444_736_000_000_000) / 10_000)
+    };
+    Some([
+        (
+            "Inspected file identity",
+            json!(format!(
+                "{:08x}:{:08x}{:08x}",
+                info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow
+            )),
+        ),
+        ("Inspected file hard links", json!(info.nNumberOfLinks)),
+        ("Inspected file attributes", json!(attributes)),
+        (
+            "Inspected file created (Unix ms)",
+            json!(unix_ms(info.ftCreationTime)),
+        ),
+        (
+            "Inspected file accessed (Unix ms)",
+            json!(unix_ms(info.ftLastAccessTime)),
+        ),
+        (
+            "Inspected file written (Unix ms)",
+            json!(unix_ms(info.ftLastWriteTime)),
+        ),
+    ])
+}
 
 pub(super) fn access(file: &cap_std::fs::File, readonly: bool) -> Option<&'static str> {
     let mut token = null_mut();

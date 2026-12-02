@@ -7,6 +7,7 @@ import { galleryReads } from './gallery-mosaic';
 export const defaultDocumentaryFolder = '.docs/archive';
 export const workflowTypes = {
   documents: 'forge.documents', converter: 'forge.converter', compressor: 'forge.compressor',
+  metadataCleaner: 'forge.metadata-cleaner',
   layout: 'forge.layout', saver: 'forge.saver', ...signalTypes, simpleEditor: 'forge.simple-editor',
 } as const;
 
@@ -15,15 +16,15 @@ export type WorkflowConfig = Record<string, string | number>;
 export type LinkedExportPath = { folder: string; key: string };
 export type ConverterFormat = { source: string; targets: string[] };
 type Progress = {
-  phase: 'preparing' | 'converting' | 'compressing' | 'finishing' | 'archiving' | 'saving' | 'rendering';
-  startedAt: number; finishedAt?: number; fraction?: number; remainingMs?: number;
+  phase: 'preparing' | 'converting' | 'compressing' | 'finishing' | 'archiving' | 'saving' | 'rendering' | 'cleaning';
+  startedAt: number; finishedAt?: number; fraction?: number; remainingMs?: number; total?: number;
 };
 export type WorkflowStatus = { state: 'done' | 'error' | 'running'; pulse?: string; signalAt?: number; detail?: string; sourceVersion?: string;
-  conversion?: Progress; compression?: Progress; revision?: Progress; render?: Progress };
+  conversion?: Progress; compression?: Progress; revision?: Progress; render?: Progress; cleaning?: Progress };
 export type WorkflowEvent = {
   projectId: string; nodeId?: string; status?: WorkflowStatus; view?: ProjectView; signalSchedules?: Record<string, number>;
 };
-export const workflowCardOnly = (kind: string) => ['converter', 'compressor', 'saver'].includes(kind) || isSignalKind(kind);
+export const workflowCardOnly = (kind: string) => ['converter', 'compressor', 'saver', 'metadataCleaner'].includes(kind) || isSignalKind(kind);
 
 function displayExportPath(folder: string) {
   if (folder === 'root' || folder === '.') return 'root';
@@ -160,6 +161,42 @@ export function WorkflowProgress({ state, progress, label }: { state: WorkflowSt
     <progress aria-label={label} value={percent} max={100} />
     <div><span>Elapsed {elapsed}</span>{percent !== undefined && <span>{percent}%</span>}</div>
     {running && progress.phase !== 'finishing' && <span>{remaining}</span>}
+  </div>;
+}
+
+export function MetadataCleanerPreview({ projectId, targetId, revision, active, disabled, status, onRun }: {
+  projectId?: string; targetId: string; revision: number; active: boolean; disabled: boolean;
+  status?: WorkflowStatus; onRun: () => void;
+}) {
+  const [count, setCount] = useState<number>();
+  const running = status?.state === 'running';
+  useEffect(() => {
+    if (!projectId || !active || running) return;
+    const api = window.forge?.project;
+    if (!api) return;
+    let current = true;
+    let timer = 0;
+    async function refresh() {
+      try {
+        const reply = await api!.metadataCleanerStatus({ projectId: projectId!, targetId });
+        if (current && reply.ok) setCount(reply.value.total);
+      } catch {
+        // The node can be removed while its inputs are being counted.
+      } finally {
+        if (current) timer = window.setTimeout(refresh, 1900);
+      }
+    }
+    void refresh();
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [projectId, targetId, revision, active, running, status?.pulse]);
+  const total = (running ? status?.cleaning?.total : undefined) ?? count;
+  return <div className="workflow-controls nodrag nopan nokey" role="region" aria-label="Metadata Cleaner">
+    <span>{total === undefined ? 'Counting files…' : `${total.toLocaleString()} ${total === 1 ? 'file' : 'files'}`}</span>
+    {running && status.cleaning && <WorkflowProgress state={status.state} progress={status.cleaning} label="Metadata cleaning progress" />}
+    {!running && status?.detail && <span role={status.state === 'error' ? 'alert' : 'status'}>{status.detail}</span>}
+    <button type="button" className="control" onClick={onRun} disabled={disabled || running || !total} aria-label="Run Metadata Cleaner">
+      <Play size={13} aria-hidden /> Run
+    </button>
   </div>;
 }
 

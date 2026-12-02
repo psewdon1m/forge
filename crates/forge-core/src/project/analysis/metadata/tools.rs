@@ -23,18 +23,47 @@ use crate::{
 
 const OUTPUT_LIMIT: u64 = 512 * 1024;
 const DEADLINE: Duration = Duration::from_secs(8);
+pub(super) const MEDIA_DEMUXERS: &str =
+    "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mp3,flac,wav,ogg,aac,aiff,avi";
 pub(super) const EMBEDDED_IMAGE_TAGS: [&str; 4] =
     ["JpgFromRaw", "PreviewImage", "ThumbnailImage", "OtherImage"];
 
 #[derive(Default)]
 pub(super) struct Tools {
-    exiftool: Option<PathBuf>,
-    ffprobe: Option<PathBuf>,
-    archive: Option<PathBuf>,
+    pub(super) exiftool: Option<PathBuf>,
+    pub(super) ffprobe: Option<PathBuf>,
+    pub(super) archive: Option<PathBuf>,
     pixel_formats: RefCell<Option<HashMap<String, PixelFormat>>>,
 }
 
 impl Tools {
+    pub(super) fn enrich_image(
+        &self,
+        value: &mut Inspection,
+        name: &str,
+        bytes: &[u8],
+        deadline: std::time::Instant,
+    ) -> Result<bool> {
+        let Some(tool) = self.exiftool.as_deref() else {
+            return Ok(true);
+        };
+        let scratch = Scratch::new(name, bytes)?;
+        let fields = exif_with_limits(
+            tool,
+            &scratch,
+            deadline
+                .saturating_duration_since(std::time::Instant::now())
+                .min(DEADLINE),
+            &mut || Ok(()),
+        )?;
+        if let Some(fields) = fields {
+            apply_exif(value, &fields);
+            Ok(false)
+        } else {
+            Ok(true)
+        }
+    }
+
     pub(super) fn detect() -> Self {
         Self {
             exiftool: executable("FORGE_METADATA_EXIFTOOL", "exiftool"),
@@ -178,7 +207,12 @@ impl Tools {
                 checkpoint,
             )? {
                 Some(fields) => apply_exif(value, &fields),
-                None if !format.media => {
+                None if !format.media
+                    && !matches!(
+                        value.format.as_str(),
+                        "Autodesk FBX" | "USDA" | "USDC" | "USDZ"
+                    ) =>
+                {
                     issue = Some("ExifTool returned no usable tags for this file.".into())
                 }
                 None => {}
@@ -263,7 +297,7 @@ impl Tools {
             "-protocol_whitelist",
             "fd",
             "-format_whitelist",
-            "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mp3,flac,wav,ogg,aac,aiff,avi",
+            MEDIA_DEMUXERS,
             "-probesize",
             "8000000",
             "-analyzeduration",
@@ -301,6 +335,15 @@ fn exif(
     scratch: &Scratch,
     checkpoint: &mut impl FnMut() -> Result<()>,
 ) -> Result<Option<Map<String, Value>>> {
+    exif_with_limits(program, scratch, DEADLINE, checkpoint)
+}
+
+fn exif_with_limits(
+    program: &Path,
+    scratch: &Scratch,
+    deadline: Duration,
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<Option<Map<String, Value>>> {
     let name = scratch
         .file
         .file_name()
@@ -323,7 +366,15 @@ fn exif(
         "--",
         name,
     ];
-    let json = run(program, scratch, &args, Stdio::null(), checkpoint)?;
+    let json: Option<Value> = run_raw(
+        program,
+        &scratch.directory,
+        &args,
+        Stdio::null(),
+        (deadline, OUTPUT_LIMIT),
+        checkpoint,
+    )?
+    .and_then(|bytes| serde_json::from_slice(&bytes).ok());
     Ok(json.and_then(|json| match json {
         Value::Array(mut files) => files.pop()?.as_object().cloned(),
         _ => None,
@@ -373,11 +424,18 @@ fn plain(value: &Value) -> Option<String> {
 }
 
 fn lookup<'a>(tags: &'a Map<String, Value>, names: &[&str]) -> Option<&'a Value> {
+    tagged_value(tags, names).map(|(_, value)| value)
+}
+
+fn tagged_value<'a>(
+    tags: &'a Map<String, Value>,
+    names: &[&str],
+) -> Option<(&'a String, &'a Value)> {
     for name in names {
-        if let Some(found) = tags.get(*name) {
+        if let Some(found) = tags.get_key_value(*name) {
             return Some(found);
         }
-        if let Some((_, found)) = tags
+        if let Some(found) = tags
             .iter()
             .find(|(key, _)| key.rsplit(':').next() == Some(*name))
         {
@@ -534,7 +592,8 @@ fn apply_exif(value: &mut Inspection, tags: &Map<String, Value>) {
         ("Archive", "ZipFileName", "Archive entry name"),
         ("Archive", "ZipRequiredVersion", "ZIP version required"),
     ] {
-        if (group == "Audio" && !value.mime.starts_with("audio/"))
+        if (group == "Camera" && !value.mime.starts_with("image/"))
+            || (group == "Audio" && !value.mime.starts_with("audio/"))
             || (group == "Color" && tag == "BitDepth" && value.mime.starts_with("video/"))
             || (group == "Color" && value.is_raw())
             || (group == "General" && tag == "Compression" && value.is_raw())
@@ -543,8 +602,19 @@ fn apply_exif(value: &mut Inspection, tags: &Map<String, Value>) {
         {
             continue;
         }
-        if let Some(text) = lookup(tags, &[tag]).and_then(plain) {
-            value.field(group, Origin::Embedded, label, text);
+        let candidate = if group == "Audio" {
+            ["ID3v2_4", "ID3v2_3", "ID3v2_2"]
+                .iter()
+                .find_map(|id3| tags.get_key_value(&format!("{id3}:{tag}")))
+                .or_else(|| tagged_value(tags, &[tag]))
+        } else {
+            tagged_value(tags, &[tag])
+        };
+        if let Some((key, raw)) = candidate
+            && let Some(text) = plain(raw)
+            && !(group == "Audio" && tag == "Genre" && text == "None")
+        {
+            value.extracted_field(group, label, text, key);
         }
     }
 }
@@ -641,6 +711,32 @@ fn apply_probe(
             let Some(kind) = stream.get("codec_type").and_then(Value::as_str) else {
                 continue;
             };
+            let attached = stream
+                .pointer("/disposition/attached_pic")
+                .is_some_and(|flag| flag.as_u64() == Some(1) || flag.as_bool() == Some(true));
+            if attached {
+                *counts.entry("attached picture").or_default() += 1;
+                if value.mime.starts_with("audio/") && value.embedded_image.is_none() {
+                    value.field("Audio", Origin::Embedded, "Embedded cover", "Available");
+                    value.embedded_image = Some("Audio cover".into());
+                    value.field(
+                        "Embedded image",
+                        Origin::Embedded,
+                        "Image tag",
+                        "Audio cover",
+                    );
+                    for (key, label) in [
+                        ("codec_name", "Image format"),
+                        ("width", "Encoded width"),
+                        ("height", "Encoded height"),
+                    ] {
+                        if let Some(text) = stream.get(key).and_then(plain) {
+                            value.field("Embedded image", Origin::Embedded, label, text);
+                        }
+                    }
+                }
+                continue;
+            }
             *counts.entry(kind).or_default() += 1;
             let group = match kind {
                 "video" => "Video",
@@ -648,13 +744,8 @@ fn apply_probe(
                 "subtitle" => "Subtitles",
                 _ => "Container",
             };
-            let attached = stream
-                .pointer("/disposition/attached_pic")
-                .and_then(Value::as_u64)
-                == Some(1);
             if value.dimensions.is_none()
                 && kind == "video"
-                && !attached
                 && let (Some(width), Some(height)) = (
                     stream.get("width").and_then(Value::as_u64),
                     stream.get("height").and_then(Value::as_u64),
@@ -664,7 +755,7 @@ fn apply_probe(
                 value.dimensions = Some([width, height]);
             }
             let index = stream.get("index").and_then(Value::as_u64).unwrap_or(0) + 1;
-            if kind == "video" && !attached {
+            if kind == "video" {
                 video_color::apply(value, stream, index, formats);
             }
             for (key, label) in [
@@ -678,7 +769,7 @@ fn apply_probe(
                 ("width", "Width"),
                 ("height", "Height"),
                 ("avg_frame_rate", "Average FPS"),
-                ("r_frame_rate", "Declared frame rate"),
+                ("r_frame_rate", "Base frame rate"),
                 ("duration", "Duration (s)"),
                 ("sample_rate", "Sample rate (Hz)"),
                 ("channels", "Channels"),
@@ -688,6 +779,9 @@ fn apply_probe(
                 ("codec_tag_string", "Codec tag"),
             ] {
                 if kind == "video" && matches!(key, "bits_per_raw_sample" | "bits_per_sample") {
+                    continue;
+                }
+                if kind != "video" && matches!(key, "avg_frame_rate" | "r_frame_rate") {
                     continue;
                 }
                 if let Some(text) = stream
@@ -707,7 +801,7 @@ fn apply_probe(
                 ("language", "Language"),
                 ("timecode", "Timecode"),
                 ("title", "Track title"),
-                ("creation_time", "Recorded date"),
+                ("creation_time", "Track creation time"),
                 ("encoder", "Encoding application"),
                 ("writing_library", "Writing library"),
                 ("handler_name", "Track handler"),
@@ -731,27 +825,6 @@ fn apply_probe(
                     compression,
                 );
             }
-            if attached {
-                value.field("Audio", Origin::Embedded, "Embedded cover", "Available");
-                if value.mime.starts_with("audio/") {
-                    value.embedded_image = Some("Audio cover".into());
-                    value.field(
-                        "Embedded image",
-                        Origin::Embedded,
-                        "Image tag",
-                        "Audio cover",
-                    );
-                    for (key, label) in [
-                        ("codec_name", "Image format"),
-                        ("width", "Encoded width"),
-                        ("height", "Encoded height"),
-                    ] {
-                        if let Some(text) = stream.get(key).and_then(plain) {
-                            value.field("Embedded image", Origin::Embedded, label, text);
-                        }
-                    }
-                }
-            }
         }
     }
     for (kind, count) in counts {
@@ -760,6 +833,7 @@ fn apply_probe(
             "video" => Some("Video streams"),
             "subtitle" => Some("Subtitle tracks"),
             "attachment" => Some("Attachments"),
+            "attached picture" => Some("Attached pictures"),
             _ => None,
         } {
             value.field("Container", Origin::Derived, label, count);
@@ -777,7 +851,7 @@ fn apply_probe(
         }
         for (key, label) in [
             ("title", "Title"),
-            ("creation_time", "Recorded date"),
+            ("creation_time", "Container creation time"),
             ("timecode", "Timecode"),
             ("artist", "Artist"),
             ("album", "Album"),

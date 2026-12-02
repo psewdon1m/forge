@@ -7,6 +7,7 @@ pub(crate) const LAYOUT: &str = "forge.layout";
 pub(crate) const DOCUMENTS: &str = "forge.documents";
 pub(crate) const CONVERTER: &str = "forge.converter";
 pub(crate) const COMPRESSOR: &str = "forge.compressor";
+pub(crate) const METADATA_CLEANER: &str = "forge.metadata-cleaner";
 pub(crate) const SAVER: &str = "forge.saver";
 pub(crate) const INDICATOR: &str = "forge.indicator";
 pub(crate) const SIGNAL_SCHEDULE: &str = "forge.signal-schedule";
@@ -78,7 +79,7 @@ pub(crate) fn known(kind: &str) -> bool {
     signal(kind)
         || matches!(
             kind,
-            DOCUMENTS | CONVERTER | COMPRESSOR | SAVER | EDITOR | LAYOUT
+            DOCUMENTS | CONVERTER | COMPRESSOR | METADATA_CLEANER | SAVER | EDITOR | LAYOUT
         )
 }
 
@@ -87,7 +88,10 @@ pub(crate) fn accepts_signal(kind: &str) -> bool {
 }
 
 pub(crate) fn produces_files(kind: &str) -> bool {
-    matches!(kind, DOCUMENTS | CONVERTER | COMPRESSOR | EDITOR | LAYOUT)
+    matches!(
+        kind,
+        DOCUMENTS | CONVERTER | COMPRESSOR | METADATA_CLEANER | EDITOR | LAYOUT
+    )
 }
 
 #[derive(Default, Deserialize, Serialize)]

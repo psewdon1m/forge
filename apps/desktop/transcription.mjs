@@ -1,5 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { open } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { mkdtemp, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import { loopbackHost, postLoopback } from './loopback-http.mjs';
 
 const provider = 'whisper.cpp';
@@ -14,6 +18,7 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const sha = value => createHash('sha256').update(value).digest('hex');
 const ok = value => ({ ok: true, value });
 const error = (code, message) => ({ ok: false, error: { code, message } });
+const run = promisify(execFile);
 
 function sameRecording(left, right) {
   return left.asset.assetId === right.asset.assetId && left.asset.versionId === right.asset.versionId &&
@@ -71,6 +76,44 @@ function parseTranscript(raw, durationMs) {
     priorEnd = endMs;
   }
   return { detectedLanguage: reply.language, segments };
+}
+
+export async function transcribeLocalWav(audio, durationMs, language, signal, port = defaultPort) {
+  const { body, type } = multipart(audio, language);
+  const raw = await postLoopback(port, route, body, type, signal, replyLimit);
+  const output = parseTranscript(raw, durationMs);
+  return output && { ...output, responseSha256: sha(raw) };
+}
+
+export async function transcribeBundledWav(runtime, audio, durationMs, language, signal) {
+  if (!['auto', 'en', 'ru'].includes(language) || audio.length > audioLimit) throw new Error('Invalid speech input');
+  signal.throwIfAborted();
+  const whisper = path.join(runtime, 'whisper');
+  const temporary = await mkdtemp(path.join(tmpdir(), 'forge-speech-'));
+  try {
+    const wav = path.join(temporary, 'speech.wav');
+    const output = path.join(temporary, 'transcript');
+    await writeFile(wav, audio, { flag: 'wx' });
+    await run(path.join(whisper, 'whisper-cli.exe'), [
+      '--model', path.join(whisper, 'ggml-tiny.bin'), '--file', wav, '--language', language,
+      '--no-gpu', '--threads', '3', '--output-json', '--output-file', output,
+    ], { signal, windowsHide: true, maxBuffer: replyLimit, timeout: 90_000 });
+    if ((await stat(output + '.json')).size > replyLimit) throw new Error('Transcript exceeds the reading limit');
+    const raw = await readFile(output + '.json');
+    const json = JSON.parse(raw);
+    if (!Array.isArray(json.transcription)) return undefined;
+    const segments = json.transcription.map(item => ({
+      start: Number.isFinite(item?.offsets?.from) ? item.offsets.from / 1000 : null,
+      end: Number.isFinite(item?.offsets?.to) ? item.offsets.to / 1000 : null,
+      text: item?.text,
+    }));
+    const parsed = parseTranscript(Buffer.from(JSON.stringify({
+      task: 'transcribe', language: json.result?.language, duration: durationMs / 1000, segments,
+    })), durationMs);
+    return parsed && { ...parsed, responseSha256: sha(raw) };
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
 }
 
 function remember(map, id, value) {
@@ -145,17 +188,15 @@ export class Transcription {
       if (!sameRecording(plan.review, current.value) || job.projectId !== this.#services.currentProject()) {
         return error('SOURCE_CHANGED', 'The recording changed. Review it again before sending.');
       }
-      const { body, type } = multipart(audio, plan.review.language);
       job.sent = true;
-      const raw = await postLoopback(this.#port, route, body, type, signal, replyLimit);
+      const output = await transcribeLocalWav(audio, plan.review.durationMs, plan.review.language, signal, this.#port);
       signal.throwIfAborted();
-      const output = parseTranscript(raw, plan.review.durationMs);
       if (!output) return error('TRANSCRIPTION_INVALID', 'The provider returned invalid text or timestamps.');
       if (!output.segments.length) return error('TRANSCRIPTION_NO_SPEECH', 'The provider found no speech segments.');
       if (job.projectId !== this.#services.currentProject()) throw new Error('Project changed');
       const result = { id: randomUUID(), sourceId: job.sourceId, segments: output.segments, origin: {
         provider, sourceRevision: job.revision, requestedLanguage: plan.review.language, detectedLanguage: output.detectedLanguage,
-        completedAt: Date.now(), responseSha256: sha(raw),
+        completedAt: Date.now(), responseSha256: output.responseSha256,
       } };
       remember(this.#results, result.id, { projectId: job.projectId, targetId: job.targetId, result });
       return ok(result);

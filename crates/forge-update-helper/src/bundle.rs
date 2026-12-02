@@ -188,6 +188,16 @@ pub fn verified_file(path: &Path, manifest: &VerifiedManifest) -> Result<File> {
 }
 
 pub fn extract(file: File, staging: &Path, manifest: &VerifiedManifest) -> Result<PackageIdentity> {
+    extract_archive(file, staging, true)?;
+    let record = identity(staging)?;
+    let expected = manifest.data();
+    if record.version != expected.version || record.commit_sha != expected.commit_sha {
+        return Err("Package embedded version or commit does not match the manifest".into());
+    }
+    Ok(record)
+}
+
+pub(crate) fn extract_archive(file: File, staging: &Path, application: bool) -> Result<()> {
     directory(staging)?;
     if fs::read_dir(staging)?.next().is_some() {
         return Err("Release staging directory must be empty".into());
@@ -220,7 +230,9 @@ pub fn extract(file: File, staging: &Path, manifest: &VerifiedManifest) -> Resul
             return Err("Package expansion exceeded the limit".into());
         }
     }
-    names.check_required()?;
+    if application {
+        names.check_required()?;
+    }
     for index in 0..archive.len() {
         let entry = archive.by_index(index)?;
         let target = staging.join(entry.name()?.as_ref());
@@ -235,17 +247,17 @@ pub fn extract(file: File, staging: &Path, manifest: &VerifiedManifest) -> Resul
         }
         output.sync_all()?;
     }
-    let record = identity(staging)?;
-    let expected = manifest.data();
-    if record.version != expected.version || record.commit_sha != expected.commit_sha {
-        return Err("Package embedded version or commit does not match the manifest".into());
-    }
-    Ok(record)
+    Ok(())
 }
 
 pub fn pack(root: &Path, destination: &Path) -> Result<()> {
     directory(root)?;
     identity(root)?;
+    pack_archive(root, destination, true)
+}
+
+pub fn pack_archive(root: &Path, destination: &Path, application: bool) -> Result<()> {
+    directory(root)?;
     let mut files = Vec::new();
     collect(root, root, &mut files)?;
     files.sort_by(|left, right| left.0.cmp(&right.0));
@@ -253,7 +265,19 @@ pub fn pack(root: &Path, destination: &Path) -> Result<()> {
     for (name, _) in &files {
         names.register(name)?;
     }
-    names.check_required()?;
+    if application {
+        names.check_required()?;
+    }
+    let mut expanded = 0;
+    for (_, file) in &files {
+        expanded = open_regular(file)?
+            .metadata()?
+            .len()
+            .saturating_add(expanded);
+        if expanded > UNPACK_LIMIT {
+            return Err("Package expansion exceeded the limit".into());
+        }
+    }
     let staging = destination.with_extension(format!("{}.part", Uuid::new_v4()));
     let output = OpenOptions::new()
         .create_new(true)

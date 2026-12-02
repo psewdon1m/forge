@@ -47,11 +47,11 @@ impl Project {
                         continue;
                     };
                     let table = match &file {
-                        SourceFile::Managed(asset) => {
+                        SourceFile::Managed(asset) if !self.is_cleaner_asset(asset) => {
                             let store = AssetStore::open(&self.root, &self.connection, false)?;
                             dataset::table_asset(&store, asset)?
                         }
-                        SourceFile::Directory(_) => {
+                        _ => {
                             let mut bytes = Vec::new();
                             file.verify(
                                 self,
@@ -114,8 +114,15 @@ impl Project {
                         );
                     }
                     DataType::MetadataCollection => {
-                        workbook
-                            .append_metadata(&source.label, self.metadata_table(space, source.id)?);
+                        if matches!(&source.content, Content::Portal { type_id, .. } if type_id == crate::workflow::METADATA_CLEANER)
+                        {
+                            workbook.append_metadata(&source.label, self.cleaner_table(source.id));
+                        } else {
+                            workbook.append_metadata(
+                                &source.label,
+                                self.metadata_table(space, source.id)?,
+                            );
+                        }
                     }
                     _ => {}
                 }

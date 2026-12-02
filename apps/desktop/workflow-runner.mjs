@@ -19,6 +19,7 @@ const text = ['txt', 'md'];
 const documentsType = 'forge.documents';
 const converterType = 'forge.converter';
 const compressorType = 'forge.compressor';
+const cleanerType = 'forge.metadata-cleaner';
 const indicatorType = 'forge.indicator';
 const editorType = 'forge.simple-editor';
 const compressible = new Set(['jpg', 'jpeg', 'png', 'webp', ...video]);
@@ -61,7 +62,7 @@ const signalModes = new Map([
 ]);
 const legacySignal = 'forge.signal';
 const isSignal = type => type === legacySignal || signalModes.has(type);
-const runnable = new Set([documentsType, converterType, compressorType, 'forge.saver',
+const runnable = new Set([documentsType, converterType, compressorType, cleanerType, 'forge.saver',
   'forge.layout', editorType, legacySignal, ...signalModes.keys()]);
 const filenameExt = value => path.extname(value).slice(1).toLowerCase();
 const nameOf = value => path.basename(value, path.extname(value));
@@ -381,7 +382,8 @@ export class WorkflowRunner {
         if (isSignal(node.content.typeId)) { completed.add(id); continue; }
         const progressKind = node.content.typeId === converterType ? 'conversion'
           : node.content.typeId === documentsType ? 'revision'
-          : node.content.typeId === compressorType ? 'compression' : undefined;
+          : node.content.typeId === compressorType ? 'compression'
+          : node.content.typeId === cleanerType ? 'cleaning' : undefined;
         let progress = progressKind && { phase: 'preparing', startedAt: Date.now() };
         let lastProgress = performance.now();
         const report = (state, detail) => this.#report(projectId, node.id, { state, pulse, detail,
@@ -491,6 +493,17 @@ export class WorkflowRunner {
           if (link.target.nodeId === id && link.target.portId === 'assets') pendingSources.add(link.source.nodeId);
         }
       }
+    }
+    if (type === cleanerType) {
+      const started = performance.now();
+      const summary = await request({ kind: 'runMetadataCleaner', targetId: node.id, operationId: randomUUID() }, {
+        onProgress: ({ bytes, total }) => updateProgress?.({ phase: 'cleaning', fraction: bytes / total,
+          total: total / 100, remainingMs: bytes ? (performance.now() - started) * (total - bytes) / bytes : undefined }),
+      });
+      if (summary.failed) {
+        throw workflowError('CLEAN_PARTIAL', `${summary.cleaned} of ${summary.total} files cleaned. Open the connected Dataset for details.`);
+      }
+      return summary.cleaned === 1 ? '1 file cleaned' : `${summary.cleaned} files cleaned`;
     }
     const rules = type === converterType ? conversionRules(config.rules) : undefined;
     if (rules && !sourceLinks.length) throw workflowError('WORKFLOW_INPUT_MISSING', 'Connect a file or Directory first.');

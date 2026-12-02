@@ -7,7 +7,7 @@ use std::{
 
 use forge_update_helper::{
     Result, bundle, discovery, embedded_trust, install::helper_root, job, manifest::METADATA_LIMIT,
-    read_bounded,
+    metadata_runtime, read_bounded,
 };
 
 fn run() -> Result<()> {
@@ -45,6 +45,13 @@ fn run() -> Result<()> {
             forge_update_helper::install::remove_after_exit(Path::new(directory), pid)
         }
         [command, source, output] if command == "pack" => bundle::pack(Path::new(source), Path::new(output)),
+        [command, source, output] if command == "pack-metadata-runtime" =>
+            bundle::pack_archive(Path::new(source), Path::new(output), false),
+        [command, archive] if command == "install-metadata-runtime" => {
+            let executable = env::current_exe()?;
+            let slot = executable.parent().ok_or("Forge package directory is unavailable")?;
+            metadata_runtime::install(slot, Path::new(archive))
+        }
         [command, manifest, signature, package, rest @ ..] if command == "verify-release" => {
             let mut trust = embedded_trust()?;
             match rest {

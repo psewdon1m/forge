@@ -204,7 +204,11 @@ impl Project {
         else {
             return Err(Error::Invalid("Choose a workflow that produces files"));
         };
-        if !crate::workflow::produces_files(type_id) || paths.is_empty() || paths.len() > 5000 {
+        if !crate::workflow::produces_files(type_id)
+            || type_id == crate::workflow::METADATA_CLEANER
+            || paths.is_empty()
+            || paths.len() > 5000
+        {
             return Err(Error::Invalid("Invalid workflow output"));
         }
 

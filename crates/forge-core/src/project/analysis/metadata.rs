@@ -9,9 +9,13 @@ use image::ImageDecoder;
 use super::*;
 use crate::assets::{MAX_EDIT_TEXT_BYTES, MAX_FILE_BYTES, MAX_SPACE_IMPORT_BYTES, image_reader};
 
+mod deep;
 mod details;
 mod font;
+mod forensic;
+mod intelligence;
 mod preview;
+mod semantic;
 mod stats;
 mod table;
 mod tools;
@@ -23,7 +27,7 @@ pub use preview::MetadataPreview;
 use stats::CollectionStats;
 use tools::Tools;
 
-const ALGORITHM: &str = "forge.metadata.file-inspector.v7";
+const ALGORITHM: &str = "forge.metadata.file-inspector.v8";
 const HEADER_LIMIT: usize = 64 * 1024;
 const MAX_EXIF_BYTES: usize = 256 * 1024;
 
@@ -112,6 +116,57 @@ pub struct ExifLocation {
 }
 
 impl Project {
+    fn current_metadata_file(
+        &self,
+        target: Uuid,
+        result: Uuid,
+        version: Uuid,
+    ) -> Result<MetadataFile> {
+        let (space, _, _) = self.read_data_head()?;
+        let kind = AnalysisKind::Metadata;
+        let input = AnalysisInput::resolve(self, &space, target, kind)?;
+        let records = AnalysisRecords::new(&self.connection, kind, target);
+        if !records.latest::<MetadataSummary>()?.is_some_and(|summary| {
+            summary.provenance.id == result
+                && summary.provenance.source == input.source
+                && summary.provenance.algorithm == ALGORITHM
+        }) {
+            return Err(Error::Link(
+                "SOURCE_CHANGED",
+                "Open the current Metadata result for this source",
+            ));
+        }
+        let asset = input
+            .collection
+            .version(&self.connection, version)?
+            .ok_or(Error::Link(
+                "SOURCE_NOT_FOUND",
+                "This version is outside the connected files",
+            ))?;
+        records
+            .result::<Vec<MetadataFile>>(result)?
+            .into_iter()
+            .find(|file| file.asset.same_version(&asset))
+            .ok_or(Error::AssetUnavailable)
+    }
+
+    pub fn metadata_import_asset(
+        &self,
+        target: Uuid,
+        result: Uuid,
+        version: Uuid,
+    ) -> Result<Option<AssetRef>> {
+        match self.current_metadata_file(target, result, version)?.asset {
+            SourceFile::Managed(asset)
+                if !self.editor_outputs.contains_key(&asset.asset_id)
+                    && !self.is_cleaner_asset(&asset) =>
+            {
+                Ok(Some(asset))
+            }
+            _ => Ok(None),
+        }
+    }
+
     pub fn run_metadata(
         &self,
         request: &MetadataRequest,
@@ -257,47 +312,20 @@ impl Project {
         result: Uuid,
         version: Uuid,
     ) -> Result<Option<ExifLocation>> {
-        let (space, _, _) = self.read_data_head()?;
-        let kind = AnalysisKind::Metadata;
-        let input = AnalysisInput::resolve(self, &space, target, kind)?;
-        let records = AnalysisRecords::new(&self.connection, kind, target);
-        let latest = records.latest::<MetadataSummary>()?;
-        if !latest.is_some_and(|record| {
-            record.provenance.id == result
-                && record.provenance.source == input.source
-                && record.provenance.algorithm == ALGORITHM
-        }) {
-            return Err(Error::Link(
-                "SOURCE_CHANGED",
-                "Show location from the current result for this source",
-            ));
-        }
-        let asset = input
-            .collection
-            .version(&self.connection, version)?
-            .ok_or(Error::Link(
-                "SOURCE_NOT_FOUND",
-                "This version is outside the connected files",
-            ))?;
-        let files: Vec<MetadataFile> = records.result(result)?;
-        let Some(mut saved) = files
-            .into_iter()
-            .find(|file| {
-                file.asset.same_version(&asset)
-                    && (file
-                        .image
-                        .as_ref()
-                        .is_some_and(|image| image.location_available)
-                        || file
-                            .inspection
-                            .as_ref()
-                            .is_some_and(|details| details.location))
-            })
-            .map(|file| file.asset)
-        else {
+        let file = self.current_metadata_file(target, result, version)?;
+        if !file
+            .image
+            .as_ref()
+            .is_some_and(|image| image.location_available)
+            && !file
+                .inspection
+                .as_ref()
+                .is_some_and(|details| details.location)
+        {
             return Ok(None);
-        };
-        let mut bytes = Vec::with_capacity(asset.bytes() as usize);
+        }
+        let mut saved = file.asset;
+        let mut bytes = Vec::new();
         saved.verify(self, &mut bytes, MAX_FILE_BYTES, || Ok(()))?;
         if let Some(format) = saved.format().filter(|format| is_image(*format))
             && let Ok((_, _, ImageExif::Available(data))) = image_header(&bytes, format, None)
@@ -380,28 +408,7 @@ impl Project {
         version: Uuid,
         embedded: bool,
     ) -> Result<Option<MetadataPreview>> {
-        let (space, _, _) = self.read_data_head()?;
-        let kind = AnalysisKind::Metadata;
-        let input = AnalysisInput::resolve(self, &space, target, kind)?;
-        let records = AnalysisRecords::new(&self.connection, kind, target);
-        let latest = records.latest::<MetadataSummary>()?;
-        if !latest.is_some_and(|record| {
-            record.provenance.id == result && record.provenance.source == input.source
-        }) {
-            return Err(Error::Link(
-                "SOURCE_CHANGED",
-                "Preview files from the current Metadata result",
-            ));
-        }
-        let asset = input
-            .collection
-            .version(&self.connection, version)?
-            .ok_or(Error::AssetUnavailable)?;
-        let files: Vec<MetadataFile> = records.result(result)?;
-        let file = files
-            .into_iter()
-            .find(|file| file.asset.same_version(&asset))
-            .ok_or(Error::AssetUnavailable)?;
+        let file = self.current_metadata_file(target, result, version)?;
         if embedded {
             return preview::embedded(self, file);
         }
@@ -445,10 +452,15 @@ fn read_metadata(
     }
     let format = details::detect(&prefix, asset.name());
     let mut inspection = Inspection::new(format, fingerprint);
-    if let Some(path) = path {
-        details::filesystem(&mut inspection, &path, &filesystem);
-    } else {
-        inspection.field("General", Origin::Derived, "Source", "Live Editor output");
+    details::filesystem(&mut inspection, path.as_deref(), &filesystem);
+    if path.is_none() {
+        let source = if matches!(&asset, SourceFile::Managed(file) if project.is_cleaner_asset(file))
+        {
+            "Metadata Cleaner output"
+        } else {
+            "Live Editor output"
+        };
+        inspection.field("General", Origin::Derived, "Source", source);
     }
     if let Some(rights) = rights {
         inspection.field(
@@ -567,7 +579,7 @@ fn read_video_metadata(
         && (matches!(asset, SourceFile::Managed(_)) || asset.bytes() <= *budget);
     let input = match &mut asset {
         SourceFile::Managed(file) => {
-            match project.open_verified_live_editor_asset(file, checkpoint)? {
+            match project.open_verified_generated_asset(file, checkpoint)? {
                 Some(input) => input,
                 None => AssetStore::open(&project.root, &project.connection, false)?
                     .open_verified_blob(file, &mut *checkpoint)?,

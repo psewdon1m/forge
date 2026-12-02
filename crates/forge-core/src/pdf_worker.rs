@@ -12,6 +12,7 @@ use forge_core::{
 use lopdf::{DecompressError, Document, LoadOptions};
 
 pub const ARGUMENT: &str = "--extract-research-pdf";
+pub const CLEAN_ARGUMENT: &str = "--clean-metadata-pdf";
 const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
 const STREAM_LIMIT: usize = 8 * 1024 * 1024;
 const PAGE_LIMIT: usize = 256;
@@ -258,6 +259,286 @@ fn read_text(bytes: &[u8]) -> std::result::Result<String, u8> {
 }
 
 pub const METADATA_ARGUMENT: &str = "--inspect-pdf-metadata";
+
+pub fn inspect_structure() -> io::Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use lopdf::Object;
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+
+    const OBJECT_LIMIT: usize = 256;
+    const PAGE_LIMIT: usize = 32;
+    const TOTAL_ATTACHMENTS: usize = 2 * 1024 * 1024;
+    restrict_memory()?;
+    let mut bytes = Vec::new();
+    io::stdin()
+        .lock()
+        .take(MAX_PDF_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_PDF_BYTES {
+        return Err(io::Error::other("PDF structure length limit"));
+    }
+    let document = Document::load_mem_with_options(
+        &bytes,
+        LoadOptions {
+            strict: true,
+            max_decompressed_size: Some(STREAM_LIMIT),
+            ..LoadOptions::default()
+        },
+    )
+    .map_err(io::Error::other)?;
+    let mut facts = vec![
+        ("PDF version", json!(document.version)),
+        ("Objects", json!(document.objects.len())),
+    ];
+    if document.is_encrypted() {
+        return serde_json::to_writer(
+            io::stdout().lock(),
+            &json!({
+                "facts": facts, "encrypted": true, "limited": false, "attachments": []
+            }),
+        )
+        .map_err(io::Error::other);
+    }
+    let object_index: Vec<_> = document
+        .objects
+        .iter()
+        .take(OBJECT_LIMIT)
+        .map(|(&(number, generation), object)| {
+            let declared = object
+                .as_dict()
+                .ok()
+                .and_then(|dictionary| dictionary.get(b"Type").ok())
+                .and_then(|value| value.as_name().ok())
+                .map(|name| String::from_utf8_lossy(&name[..name.len().min(80)]).into_owned());
+            let kind = match object {
+                Object::Stream(_) => "stream",
+                Object::Dictionary(_) => "dictionary",
+                Object::Array(_) => "array",
+                Object::Reference(_) => "reference",
+                _ => "scalar",
+            };
+            json!({"number": number, "generation": generation, "kind": kind, "type": declared})
+        })
+        .collect();
+    facts.push(("Object index", json!(object_index)));
+    let page_ids: Vec<_> = document.page_iter().take(PAGE_LIMIT + 1).collect();
+    let mut pages = Vec::new();
+    for (index, &page) in page_ids.iter().take(PAGE_LIMIT).enumerate() {
+        let mut boxes = BTreeMap::new();
+        let mut ancestor = Some(page);
+        for _ in 0..32 {
+            let Some(dictionary) = ancestor
+                .and_then(|id| document.get_object(id).ok())
+                .and_then(|object| object.as_dict().ok())
+            else {
+                break;
+            };
+            for name in ["MediaBox", "CropBox", "BleedBox", "TrimBox", "ArtBox"] {
+                if boxes.contains_key(name) {
+                    continue;
+                }
+                if let Ok(values) = dictionary
+                    .get(name.as_bytes())
+                    .and_then(|value| document.dereference(value))
+                    .and_then(|(_, value)| value.as_array())
+                    && values.len() == 4
+                {
+                    let coordinates = values
+                        .iter()
+                        .map(|value| value.as_float().ok())
+                        .collect::<Option<Vec<_>>>();
+                    if let Some(coordinates) = coordinates
+                        .filter(|coordinates| coordinates.iter().all(|number| number.is_finite()))
+                    {
+                        boxes.insert(name, coordinates);
+                    }
+                }
+            }
+            ancestor = dictionary
+                .get(b"Parent")
+                .and_then(Object::as_reference)
+                .ok();
+        }
+        let links: Vec<_> = document
+            .get_page_annotations(page)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|annotation| {
+                if annotation.get(b"Subtype").and_then(Object::as_name).ok()? != b"Link" {
+                    return None;
+                }
+                let action = annotation
+                    .get(b"A")
+                    .and_then(|value| document.dereference(value))
+                    .and_then(|(_, value)| value.as_dict())
+                    .ok()?;
+                let uri = action.get(b"URI").and_then(Object::as_str).ok()?;
+                Some(bounded_pdf_text(uri))
+            })
+            .take(16)
+            .collect();
+        pages.push(json!({"page": index + 1, "boxes": boxes, "links": links}));
+    }
+    facts.push(("Pages inspected", json!(pages)));
+    let mut remaining = TOTAL_ATTACHMENTS;
+    let mut attachments: Vec<Value> = Vec::new();
+    let mut limited = document.objects.len() > OBJECT_LIMIT || page_ids.len() > PAGE_LIMIT;
+    for object in document.objects.values().take(20_000) {
+        let Ok(dictionary) = object.as_dict() else {
+            continue;
+        };
+        let Ok(files) = dictionary
+            .get(b"EF")
+            .and_then(|value| document.dereference(value))
+            .and_then(|(_, value)| value.as_dict())
+        else {
+            continue;
+        };
+        if attachments.len() >= 24 {
+            limited = true;
+            break;
+        }
+        let name = [b"UF".as_slice(), b"F"]
+            .into_iter()
+            .find_map(|key| dictionary.get(key).and_then(Object::as_str).ok())
+            .map(bounded_pdf_text)
+            .unwrap_or_else(|| "embedded.bin".into());
+        let stream = [b"UF".as_slice(), b"F"].into_iter().find_map(|key| {
+            files
+                .get(key)
+                .and_then(|value| document.dereference(value))
+                .and_then(|(_, value)| value.as_stream())
+                .ok()
+        });
+        let data = stream.and_then(|stream| {
+            if remaining == 0 {
+                return None;
+            }
+            if stream.dict.has(b"Filter") {
+                stream.decompressed_content().ok()
+            } else {
+                Some(stream.content.clone())
+            }
+        });
+        let size = data.as_ref().map(Vec::len);
+        if let Some(data) = data.filter(|data| data.len() <= remaining) {
+            remaining -= data.len();
+            attachments.push(json!({"name": name, "bytes": size, "data": STANDARD.encode(data)}));
+        } else {
+            limited = true;
+            attachments.push(json!({"name": name, "bytes": size, "data": null}));
+        }
+    }
+    serde_json::to_writer(
+        io::stdout().lock(),
+        &json!({
+            "facts": facts, "encrypted": false, "limited": limited, "attachments": attachments,
+        }),
+    )
+    .map_err(io::Error::other)
+}
+
+fn bounded_pdf_text(bytes: &[u8]) -> String {
+    if let Some(unicode) = bytes.strip_prefix(b"\xfe\xff") {
+        String::from_utf16_lossy(
+            &unicode
+                .chunks_exact(2)
+                .take(256)
+                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).into_owned()
+    }
+}
+
+pub fn clean_metadata() -> io::Result<()> {
+    use lopdf::{Dictionary, Object};
+
+    fn clean_dict(dictionary: &mut Dictionary, count: &mut u32, depth: usize) -> io::Result<()> {
+        let kind = dictionary
+            .get(b"Type")
+            .and_then(Object::as_name)
+            .unwrap_or_default();
+        if kind == b"EmbeddedFile" || dictionary.has(b"EF") || dictionary.has(b"EmbeddedFiles") {
+            return Err(io::Error::other("PDF embedded file"));
+        }
+        let annotation = kind == b"Annot" || dictionary.has(b"Rect") && dictionary.has(b"Subtype");
+        let signed = dictionary
+            .get(b"FT")
+            .and_then(Object::as_name)
+            .is_ok_and(|name| name == b"Sig");
+        for key in ["Metadata", "PieceInfo", "LastModified", "Perms", "DSS"] {
+            *count += u32::from(dictionary.remove(key.as_bytes()).is_some());
+        }
+        if annotation {
+            for key in ["T", "M", "CreationDate", "Subj", "NM"] {
+                *count += u32::from(dictionary.remove(key.as_bytes()).is_some());
+            }
+        }
+        if signed {
+            *count += u32::from(dictionary.remove(b"V").is_some());
+        }
+        for (_, entry) in dictionary.iter_mut() {
+            clean_object(entry, count, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn clean_object(object: &mut Object, count: &mut u32, depth: usize) -> io::Result<()> {
+        if depth >= 80 {
+            return Err(io::Error::other("PDF object nesting limit"));
+        }
+        match object {
+            Object::Dictionary(dictionary) => clean_dict(dictionary, count, depth)?,
+            Object::Stream(stream) => clean_dict(&mut stream.dict, count, depth)?,
+            Object::Array(entries) => {
+                for entry in entries {
+                    clean_object(entry, count, depth + 1)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    restrict_memory()?;
+    let mut bytes = Vec::new();
+    io::stdin()
+        .lock()
+        .take(MAX_PDF_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_PDF_BYTES {
+        return Err(io::Error::other("PDF length limit"));
+    }
+    let mut document = Document::load_mem_with_options(
+        &bytes,
+        LoadOptions {
+            strict: true,
+            max_decompressed_size: Some(STREAM_LIMIT),
+            ..LoadOptions::default()
+        },
+    )
+    .map_err(io::Error::other)?;
+    if document.is_encrypted() || document.page_iter().next().is_none() {
+        return Err(io::Error::other("The PDF cannot be cleaned"));
+    }
+    let mut count = 0;
+    for key in ["Info", "ID", "Prev", "XRefStm"] {
+        count += u32::from(document.trailer.remove(key.as_bytes()).is_some());
+    }
+    for object in document.objects.values_mut() {
+        clean_object(object, &mut count, 0)?;
+    }
+    let pruned = document.prune_objects().len();
+    count = count.saturating_add(u32::try_from(pruned).unwrap_or(u32::MAX));
+    document.renumber_objects();
+    let mut out = io::stdout().lock();
+    out.write_all(&count.to_le_bytes())?;
+    document.save_to(&mut out)?;
+    out.flush()
+}
 
 pub fn inspect_metadata() -> io::Result<()> {
     restrict_memory()?;

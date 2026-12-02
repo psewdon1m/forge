@@ -219,7 +219,79 @@ export type MetadataCollection = {
 };
 export type MetadataSummary = AnalysisProvenance & { itemCount: number; unavailableCount?: number; collection?: MetadataCollection };
 export type MetadataOrigin = 'embedded' | 'filesystem' | 'derived';
-export type MetadataField = { group: string; origin: MetadataOrigin; label: string; value: string };
+export type MetadataField = { group: string; origin: MetadataOrigin; label: string; value: string; sourceTag?: string };
+export type MetadataDeepStatus = 'complete' | 'notApplicable' | 'unavailable' | 'inputLimit' | 'outputLimit' | 'timedOut' | 'error';
+export type MetadataDeep = {
+  algorithm: string;
+  fileSha256: string | null;
+  extractors: { tool: string; status: MetadataDeepStatus; version?: string; tags?: Record<string, unknown> }[];
+  structure?: MetadataStructure;
+};
+export type MetadataStructureStatus = 'complete' | 'partial' | 'malformed' | 'encrypted' | 'limit' | 'unavailable' | 'unsupported';
+export type MetadataStructure = {
+  version: number;
+  observations: {
+    file: string; group: string; property: string; value: unknown; dataType: string;
+    evidence: { analyzer: string; key: string; acquisition: string };
+  }[];
+  blocks: { file: string; kind: string; offset: number; bytes: number }[];
+  artifacts: { id: string; name: string; bytes: number | null; sha256: string | null; status: MetadataStructureStatus }[];
+  relationships: { from: string; to: string; kind: string }[];
+  diagnostics: { file: string; analyzer: string; status: MetadataStructureStatus; message: string }[];
+  coverage: { file: string; analyzer: string; status: MetadataStructureStatus }[];
+};
+export type MetadataObservation = {
+  observedAt: string;
+  state: {
+    createdAt: number;
+    modifiedAt: number;
+    sidecars?: string[];
+    zone: { status: 'present' | 'absent' | 'unsupported' | 'unreadable' | 'limit'; zoneId?: number; hostUrl?: string; referrerUrl?: string };
+  };
+};
+export type MetadataImportOrigin = { file: string; first: MetadataObservation; last: MetadataObservation };
+export type MetadataSelection = AnalysisTarget & { resultId: string; versionId: string };
+export type MetadataIntelligence = {
+  algorithm: string;
+  source: { sha256: string | null; versionId: string; name: string; sourceBytes: number; kind: string; status: string };
+  units: { id: number; text: string; method: string; location: {
+    line?: number; page?: number; sheet?: string; row?: number; startMs?: number; endMs?: number;
+    timeMs?: number; track?: number; box?: number[]; language?: string | null;
+  } }[];
+  keywords: { term: string; count: number; evidence: number[] }[];
+  entities: { type: string; value: string; evidence: number[] }[];
+  categories: { label: string; method: string; confidence: 'inferred'; matched: string[]; evidence: number[] }[];
+  language: { label: string; method: string; confidence: 'inferred' } | null;
+  summary: number[];
+  metrics: { textUnits: number; tokens: number };
+  signals: { kind: string; method: string; [key: string]: unknown }[];
+  checks: { name: string; status: string; detail: string }[];
+  timeline?: {
+    status: string; durationMs: number | null; visualMode: 'everyFrame' | 'sampled'; exportable: boolean;
+    tracks: { index: number; kind: string; codec: string; status: string; frames: number; detectionFrames: number;
+      ocrFrames: number; audioWindows: number; transcriptWindows: number; cues: number; lastMs: number | null }[];
+  };
+};
+export type MetadataIntelligenceProgress = {
+  phase: string; track?: number; trackNumber?: number; tracks?: number; timeMs?: number; durationMs?: number | null;
+};
+export type MetadataForensic = {
+  algorithm: string;
+  fileSha256: string | null;
+  findings: {
+    code: string;
+    title: string;
+    confidence: 'observed' | 'computed' | 'recorded' | 'verified' | 'hypothesis';
+    source: string;
+    evidence: Record<string, unknown>;
+  }[];
+  checks: { name: string; status: 'complete' | 'partial' | 'unsupported' | 'limit' | 'unavailable'; detail: string }[];
+  recovered: { id: string; format: string; name: string; offset: number; bytes: number; sha256: string }[];
+  origin: {
+    firstObservedAt: string; lastObservedAt: string; zoneStatus: MetadataObservation['state']['zone']['status'];
+    zoneChanged: boolean; timesChanged: boolean; sidecarsChanged: boolean;
+  }[];
+};
 export type MetadataArchiveEntry = { name: string; bytes: number | null; packedBytes: number | null; encrypted: boolean };
 export type FileInspection = {
   format: string; mime: string; dimensions?: [number, number]; fields: MetadataField[]; location: boolean;
@@ -606,10 +678,24 @@ declare global {
         paletteFiles(input: AnalysisTarget & { resultId: string; offset: number; limit: number }): Promise<Reply<PalettePage>>;
         runMetadata(input: AnalysisRun): Promise<Reply<MetadataSummary>>;
         metadataStatus(input: AnalysisTarget): Promise<Reply<AnalysisStatus<MetadataSummary>>>;
+        metadataCleanerStatus(input: AnalysisTarget): Promise<Reply<{ total: number; last: { id: string; total: number; cleaned: number; failed: number } | null }>>;
         metadataHistory(input: AnalysisTarget & { before?: number }): Promise<Reply<AnalysisHistoryItem<MetadataSummary>[]>>;
         metadataFiles(input: AnalysisTarget & { resultId: string; offset: number; limit: number }): Promise<Reply<MetadataPage>>;
         metadataPreview(input: AnalysisTarget & { resultId: string; versionId: string; embedded?: boolean }): Promise<Reply<MetadataPreview | null>>;
         metadataLocation(input: AnalysisTarget & { resultId: string; versionId: string }): Promise<Reply<ExifLocation | null>>;
+        metadataDeep(input: MetadataSelection): Promise<Reply<MetadataDeep>>;
+        metadataForensic(input: MetadataSelection): Promise<Reply<MetadataForensic>>;
+        metadataIntelligence(input: MetadataSelection & { language: 'auto' | 'en' | 'ru'; transcribe: boolean;
+          fullVideo?: boolean; visualMode?: 'everyFrame' | 'sampled'; objectQueries?: string[] }): Promise<Reply<MetadataIntelligence>>;
+        cancelMetadataIntelligence(input: MetadataSelection): Promise<Reply<null>>;
+        metadataIntelligenceProgress(input: MetadataSelection): Promise<Reply<MetadataIntelligenceProgress | null>>;
+        exportMetadataVideoTimeline(input: MetadataSelection): Promise<Reply<boolean>>;
+        exportMetadataIntelligence(input: MetadataSelection): Promise<Reply<boolean>>;
+        exportMetadataForensic(input: MetadataSelection): Promise<Reply<boolean>>;
+        exportMetadataRecovered(input: MetadataSelection & { resourceId: string; name: string }): Promise<Reply<boolean>>;
+        exportMetadataArtifact(input: MetadataSelection & { artifactId: string; name: string }): Promise<Reply<boolean>>;
+        metadataOrigin(input: MetadataSelection): Promise<Reply<MetadataImportOrigin[]>>;
+        exportMetadataDeep(input: MetadataSelection): Promise<Reply<boolean>>;
         comparisonChoices(input: AnalysisTarget & { linkId: string; sourceRevision?: string; offset: number; limit: number }): Promise<Reply<ComparisonChoices>>;
         comparisonMedia(input: AnalysisTarget & { linkId: string }): Promise<Reply<{ sourceRevision: string; items: (SourceFile & { format: AssetFormat })[] }>>;
         comparisonThumbnail(input: ComparisonMediaSelection): Promise<Reply<AssetPreview>>;

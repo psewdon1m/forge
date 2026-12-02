@@ -1,7 +1,6 @@
 import { BrowserWindow } from 'electron';
 import { open, writeFile } from 'node:fs/promises';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { withDocumentRenderer } from './document-renderer.mjs';
 import { recognizePdfPage } from './workflow-ocr.mjs';
 
 const escape = value => String(value).replace(/[&<>"']/g, character => ({
@@ -24,53 +23,23 @@ export async function printWorkflowPdf(content, destination) {
   }
 }
 
-export async function convertWorkflowPdf(rendererDirectory, source, format, pageLimit, writePage) {
-  const file = await open(source, 'r');
-  let window;
-  try {
-    const { size } = await file.stat();
-    window = new BrowserWindow({ show: false, webPreferences: {
-      sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
-      partition: 'forge-workflow-pdf', preload: fileURLToPath(new URL('./workflow-pdf-preload.cjs', import.meta.url)),
-    } });
-    const contents = window.webContents;
-    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    contents.on('will-frame-navigate', event => event.preventDefault());
-    contents.ipc.handle('forge:workflow-pdf:read', async (event, start, end) => {
-      if (event.senderFrame !== contents.mainFrame || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
-        start < 0 || end > size || end <= start || end - start > 1024 * 1024) throw new Error('Invalid PDF byte range.');
-      const bytes = new Uint8Array(end - start);
-      let offset = 0;
-      while (offset < bytes.length) {
-        const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, start + offset);
-        if (!bytesRead) throw new Error('Could not read the PDF.');
-        offset += bytesRead;
-      }
-      return bytes;
-    });
-    async function withDeadline(operation) {
-      let timer;
-      const timedOut = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('PDF processing timed out.')), 60_000); });
-      try { return await Promise.race([operation, timedOut]); }
-      finally { clearTimeout(timer); }
-    }
-    async function evaluate(method, ...args) {
-      const result = await withDeadline(contents.executeJavaScript('window.workflowPdf.' + method + '(...' + JSON.stringify(args) + ')'));
+export async function convertWorkflowPdf(rendererDirectory, source, format, pageLimit, writePage, { prefix = false, timeout, signal } = {}) {
+  return withDocumentRenderer(rendererDirectory, 'workflow-pdf.html', source, async ({ size, evaluate }) => {
+    async function convert(method, ...args) {
+      signal?.throwIfAborted();
+      const result = await evaluate('window.workflowPdf.' + method + '(...' + JSON.stringify(args) + ')');
       if ('error' in result) throw new Error(result.error);
       return result.value;
     }
-    await withDeadline(window.loadFile(path.join(rendererDirectory, 'workflow-pdf.html')));
-    const pageCount = await evaluate('open', size);
+    const pageCount = await convert('open', size);
     if (!Number.isSafeInteger(pageCount) || pageCount < 1) throw new Error('The PDF has no readable pages.');
-    if (pageCount > pageLimit) throw new Error('The PDF exceeds the page limit for this conversion (' + pageLimit + ').');
-    for (let page = 1; page <= pageCount; page++) {
-      const bytes = await evaluate('page', page, format);
-      await writePage(page, pageCount, bytes, () => evaluate('page', page, 'png'));
+    if (!prefix && pageCount > pageLimit) throw new Error('The PDF exceeds the page limit for this conversion (' + pageLimit + ').');
+    for (let page = 1; page <= Math.min(pageCount, pageLimit); page++) {
+      const bytes = await convert('page', page, format);
+      await writePage(page, pageCount, bytes, () => convert('page', page, 'png'));
     }
-  } finally {
-    if (window && !window.isDestroyed()) window.destroy();
-    await file.close();
-  }
+    return pageCount;
+  }, { label: 'PDF', timeout });
 }
 
 export async function convertWorkflowMarkdown(rendererDirectory, source, destination, pageLimit, directory, onProgress) {

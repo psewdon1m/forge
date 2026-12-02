@@ -454,6 +454,13 @@ enum Command {
     RunMetadata {
         request: MetadataRequest,
     },
+    MetadataCleanerStatus {
+        target_id: Uuid,
+    },
+    RunMetadataCleaner {
+        target_id: Uuid,
+        operation_id: Uuid,
+    },
     MetadataStatus {
         target_id: Uuid,
     },
@@ -475,6 +482,49 @@ enum Command {
         embedded: bool,
     },
     MetadataLocation {
+        target_id: Uuid,
+        result_id: Uuid,
+        version_id: Uuid,
+    },
+    MetadataDeep {
+        target_id: Uuid,
+        result_id: Uuid,
+        version_id: Uuid,
+    },
+    MetadataForensic {
+        target_id: Uuid,
+        result_id: Uuid,
+        version_id: Uuid,
+    },
+    MetadataSemantic {
+        target_id: Uuid,
+        result_id: Uuid,
+        version_id: Uuid,
+        #[serde(default)]
+        destination: Option<PathBuf>,
+    },
+    MetadataVideoSource {
+        target_id: Uuid,
+        result_id: Uuid,
+        version_id: Uuid,
+        operation_id: Uuid,
+        destination: PathBuf,
+    },
+    MetadataExportRecovered {
+        target_id: Uuid,
+        result_id: Uuid,
+        version_id: Uuid,
+        resource_id: String,
+        destination: PathBuf,
+    },
+    MetadataExportArtifact {
+        target_id: Uuid,
+        result_id: Uuid,
+        version_id: Uuid,
+        artifact_id: String,
+        destination: PathBuf,
+    },
+    MetadataImportAsset {
         target_id: Uuid,
         result_id: Uuid,
         version_id: Uuid,
@@ -1281,6 +1331,20 @@ fn execute(
                 Command::RunMetadata { request } => Ok(serde_json::to_value(
                     project.run_metadata(&request, observe_analysis)?,
                 )?),
+                Command::MetadataCleanerStatus { target_id } => Ok(serde_json::to_value(
+                    project.metadata_cleaner_status(target_id)?,
+                )?),
+                Command::RunMetadataCleaner {
+                    target_id,
+                    operation_id,
+                } => Ok(serde_json::to_value(project.run_metadata_cleaner(
+                    target_id,
+                    operation_id,
+                    |bytes, total| {
+                        observe_analysis(AnalysisPhase::Working)?;
+                        observe(CommandProgress::Workflow { bytes, total })
+                    },
+                )?)?),
                 Command::MetadataStatus { target_id } => {
                     Ok(serde_json::to_value(project.metadata_status(target_id)?)?)
                 }
@@ -1309,6 +1373,83 @@ fn execute(
                     version_id,
                 } => Ok(serde_json::to_value(
                     project.metadata_location(target_id, result_id, version_id)?,
+                )?),
+                Command::MetadataDeep {
+                    target_id,
+                    result_id,
+                    version_id,
+                } => Ok(serde_json::to_value(
+                    project.metadata_deep(target_id, result_id, version_id)?,
+                )?),
+                Command::MetadataForensic {
+                    target_id,
+                    result_id,
+                    version_id,
+                } => Ok(serde_json::to_value(
+                    project.metadata_forensic(target_id, result_id, version_id)?,
+                )?),
+                Command::MetadataSemantic {
+                    target_id,
+                    result_id,
+                    version_id,
+                    destination,
+                } => Ok(serde_json::to_value(project.metadata_semantic(
+                    target_id,
+                    result_id,
+                    version_id,
+                    destination.as_deref(),
+                )?)?),
+                Command::MetadataVideoSource {
+                    target_id,
+                    result_id,
+                    version_id,
+                    destination,
+                    ..
+                } => Ok(serde_json::to_value(project.metadata_video_source(
+                    target_id,
+                    result_id,
+                    version_id,
+                    &destination,
+                    || observe_analysis(AnalysisPhase::Working),
+                )?)?),
+                Command::MetadataExportRecovered {
+                    target_id,
+                    result_id,
+                    version_id,
+                    resource_id,
+                    destination,
+                } => {
+                    project.metadata_export_recovered(
+                        target_id,
+                        result_id,
+                        version_id,
+                        &resource_id,
+                        &destination,
+                    )?;
+                    Ok(Value::Null)
+                }
+                Command::MetadataExportArtifact {
+                    target_id,
+                    result_id,
+                    version_id,
+                    artifact_id,
+                    destination,
+                } => {
+                    project.metadata_export_artifact(
+                        target_id,
+                        result_id,
+                        version_id,
+                        &artifact_id,
+                        &destination,
+                    )?;
+                    Ok(Value::Null)
+                }
+                Command::MetadataImportAsset {
+                    target_id,
+                    result_id,
+                    version_id,
+                } => Ok(serde_json::to_value(
+                    project.metadata_import_asset(target_id, result_id, version_id)?,
                 )?),
                 Command::ComparisonChoices {
                     target_id,
@@ -1542,6 +1683,10 @@ fn read_input(sender: &SyncSender<io::Result<Option<Incoming>>>) -> io::Result<(
                     Command::ImportAssets { request, .. } => Some((false, request.operation_id)),
                     Command::RunPalette { request } => Some((true, request.operation_id)),
                     Command::RunMetadata { request } => Some((true, request.operation_id)),
+                    Command::RunMetadataCleaner { operation_id, .. } => Some((true, *operation_id)),
+                    Command::MetadataVideoSource { operation_id, .. } => {
+                        Some((true, *operation_id))
+                    }
                     Command::RunComparison { request } => Some((true, request.operation_id)),
                     Command::EditorPreview { request } => Some((true, request.operation_id)),
                     Command::EditorExport { request } => Some((true, request.operation_id)),
@@ -1683,6 +1828,16 @@ fn main() -> io::Result<()> {
         == Some(std::ffi::OsStr::new(pdf_worker::METADATA_ARGUMENT))
     {
         return pdf_worker::inspect_metadata();
+    }
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--inspect-pdf-structure"))
+    {
+        return pdf_worker::inspect_structure();
+    }
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(pdf_worker::CLEAN_ARGUMENT))
+    {
+        return pdf_worker::clean_metadata();
     }
     #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--open-with")) {

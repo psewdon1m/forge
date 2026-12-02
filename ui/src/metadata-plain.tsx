@@ -4,6 +4,10 @@ import { imageFormat } from './data-links';
 import { vectorFormat } from './vector-preview';
 import { fileThumbnail, type FileThumbnail } from './file-thumbnail';
 import { formatBytes } from './byte-size';
+import { ImportedOrigin, RawMetadata } from './metadata-evidence';
+import { ForensicEvidence } from './metadata-forensic';
+import { IntelligenceEvidence } from './metadata-intelligence';
+import { StructureEvidence } from './metadata-structure';
 import type { AnalysisTarget, ExifLocation, MetadataArchiveEntry, MetadataCollection, MetadataDistribution, MetadataField, MetadataFile, MetadataSummary } from './project-api';
 
 type ResultSelection = AnalysisTarget & { resultId: string };
@@ -209,8 +213,10 @@ function FileFields({ file, selection, canReveal, collection, group, setGroup }:
   group: string; setGroup: (name: string) => void;
 }) {
   const fields = generalFields(file);
+  const [focusedTag, setFocusedTag] = useState<{ key: string; tag: string }>();
   const groups = [...new Set(fields.map(field => field.group))];
   if (collection) groups.push('Collection');
+  if (canReveal) groups.push('Raw tags', 'Structure', 'Embedded assets', 'Coverage', 'Origin', 'Forensic', 'Intelligence');
   const active = groups.includes(group) ? group : 'General';
   const captureDate = fields.find(field => field.label === 'Capture date');
   const generalOrder = ['Format', 'Dimensions', 'Aspect ratio', 'Size', 'Capture date'];
@@ -227,6 +233,7 @@ function FileFields({ file, selection, canReveal, collection, group, setGroup }:
   const entries = file.inspection?.archiveEntries;
   const archiveCount = Number(fields.find(field => field.group === 'Archive' && field.label === 'Archive entries')?.value ?? 0);
   const key = selection.resultId + file.asset.versionId;
+  const evidenceSelection = { ...selection, versionId: file.asset.versionId };
   return <section aria-label="Selected file fields" className="metadata-fields">
     <div className="metadata-overview">
       <MetadataHero key={key} file={file} selection={selection} />
@@ -235,14 +242,30 @@ function FileFields({ file, selection, canReveal, collection, group, setGroup }:
           ? 'Embedded JPEG' : 'Embedded image'} />}
     </div>
     <div className="metadata-tabs" role="group" aria-label="Metadata groups">
-      {groups.map(name => <button key={name} type="button" aria-pressed={name === active} onClick={() => setGroup(name)}>{name}</button>)}
+      {groups.map(name => <button key={name} type="button" aria-pressed={name === active} onClick={() => {
+        setFocusedTag(undefined);
+        setGroup(name);
+      }}>{name}</button>)}
     </div>
-    {active === 'Collection' && collection ? <CollectionOverview data={collection} /> : <dl className="metadata-properties">
+    {active === 'Raw tags' ? <RawMetadata key={key} {...evidenceSelection} sourceTag={focusedTag?.key === key ? focusedTag.tag : undefined} />
+      : active === 'Origin' ? <ImportedOrigin key={key} {...evidenceSelection} />
+      : active === 'Forensic' ? <ForensicEvidence key={key} {...evidenceSelection} />
+      : active === 'Intelligence' ? <IntelligenceEvidence key={key} {...evidenceSelection}
+        video={file.inspection?.mime?.startsWith('video/') === true}
+        image={file.inspection?.mime?.startsWith('image/') === true} />
+      : active === 'Structure' || active === 'Embedded assets' || active === 'Coverage'
+        ? <StructureEvidence key={key} view={active} {...evidenceSelection} />
+      : active === 'Collection' && collection ? <CollectionOverview data={collection} /> : <dl className="metadata-properties">
       {displayed.map(field => <div key={field.label}>
         <dt>{field.label}</dt>
         <dd>{field.label === 'File SHA-256' ? <code>{field.value}</code> : field.label.startsWith('Filesystem ') &&
           /^\d+$/.test(field.value) ? new Date(Number(field.value)).toLocaleString() : field.value}</dd>
-        <dd className="metadata-origin" data-origin={field.origin}>{originLabels[field.origin]}</dd>
+        <dd className="metadata-origin" data-origin={field.origin}>{originLabels[field.origin]}
+          {field.sourceTag && canReveal && <button type="button" title={field.sourceTag} onClick={() => {
+            if (field.sourceTag) setFocusedTag({ key, tag: field.sourceTag });
+            setGroup('Raw tags');
+          }}>Raw tag</button>}
+        </dd>
       </div>)}
     </dl>}
     {active === 'Archive' && entries?.length ? <ArchiveContents key={key} entries={entries} total={archiveCount} /> : null}
@@ -383,12 +406,16 @@ export function useLiveMetadata(projectId: string, inputs: MetadataInput[], revi
     schedule(inputs);
     const refreshDirectories = () => schedule(directories);
     const unsubscribe = directories.length ? api.onDirectoryChanged?.(id => { if (id === projectId) refreshDirectories(); }) : undefined;
+    const unsubscribeEditor = api.onLiveEditorChanged?.(id => {
+      if (id === projectId) schedule(inputs.filter(input => !input.directory));
+    });
     const poll = directories.length ? window.setInterval(refreshDirectories, 8000) : undefined;
     return () => {
       active = false;
       window.clearTimeout(timer);
       window.clearInterval(poll);
       unsubscribe?.();
+      unsubscribeEditor?.();
       if (operationId) void api.cancelAnalysis({ projectId, operationId }).catch(() => {});
     };
   }, [projectId, key, revision, paused]);
