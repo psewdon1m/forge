@@ -79,16 +79,27 @@ function fixtureTool(program, args) {
   execFileSync(program, args, { windowsHide: true, stdio: 'pipe', timeout: 30_000 });
 }
 
-function windowsOcrLanguage() {
+function windowsProbe(script) {
   const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const script = `$ErrorActionPreference = 'Stop'
-    $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
-    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-    if ($null -ne $engine) { $engine.RecognizerLanguage.LanguageTag }
-    else { [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | Select-Object -First 1 -ExpandProperty LanguageTag }`;
   return execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], {
     encoding: 'utf8', windowsHide: true, timeout: 20_000,
   }).trim();
+}
+
+function windowsOcrLanguage() {
+  return windowsProbe(`$ErrorActionPreference = 'Stop'
+    $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+    if ($null -ne $engine) { $engine.RecognizerLanguage.LanguageTag }
+    else { [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | Select-Object -First 1 -ExpandProperty LanguageTag }`);
+}
+
+function windowsFaceDetectorAvailable() {
+  return windowsProbe(`$ErrorActionPreference = 'Stop'
+    try {
+      $detector = [Windows.Media.FaceAnalysis.FaceDetector, Windows.Media.FaceAnalysis, ContentType=WindowsRuntime]
+      [Console]::Write($detector::IsSupported)
+    } catch { [Console]::Write('False') }`) === 'True';
 }
 
 try {
@@ -294,7 +305,10 @@ try {
   assert.equal(canceled.error.code, 'SEMANTIC_CANCELED');
   assert.deepEqual((await scan('06-captions.srt')).units.map(unit => unit.location.startMs), [100, 1500]);
   const face = await scan('07-person.png');
-  assert(face.signals.some(item => item.kind === 'faceRegions' && item.boxes.length > 0), JSON.stringify(face.checks));
+  const faceDetected = face.signals.some(item => item.kind === 'faceRegions' && item.boxes.length > 0);
+  if (windowsFaceDetectorAvailable()) assert(faceDetected, JSON.stringify(face.checks));
+  else assert(face.checks.some(item => item.name === 'Face detection' && item.status === 'unsupported') && !faceDetected,
+    JSON.stringify(face.checks));
   if (fullVideo) {
     const objects = face.signals.find(item => item.kind === 'objectRegions');
     assert(objects?.detections.some(item => item.label === 'person' && item.box[2] > 0 && item.score >= .35), JSON.stringify(face.checks));
@@ -373,7 +387,7 @@ try {
   app = undefined;
   assert(!(await readdir(profile)).some(name => name.startsWith('forge-intelligence-')));
   await writeFile(path.join(run, 'reports.json'), JSON.stringify(reports, null, 2));
-  console.log(JSON.stringify({ outcome: 'PASS', run, scenarios: Object.keys(reports), stableData: true, speech: 'real whisper.cpp', ocrLanguage }));
+  console.log(JSON.stringify({ outcome: 'PASS', run, scenarios: Object.keys(reports), stableData: true, speech: 'real whisper.cpp', ocrLanguage, faceDetected }));
 } catch (error) {
   if (app) {
     const page = await app.firstWindow().catch(() => undefined);

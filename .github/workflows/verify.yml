@@ -43,6 +43,26 @@ jobs:
           node node_modules/typescript/bin/tsc --noEmit
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+  windows-rust:
+    if: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' || github.event.head_commit.message != 'Release Forge 0.0.6 with targeted installer checks' }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Test and lint the Rust workspace
+        run: |
+          cargo fmt --all --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   windows-build:
     if: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' || github.event.head_commit.message != 'Release Forge 0.0.6 with targeted installer checks' }}
     runs-on: windows-2025
@@ -60,14 +80,8 @@ jobs:
           package-manager-cache: false
       - name: Install locked dependencies
         run: ./scripts/setup.ps1
-      - name: Verify and build the Rust workspace
+      - name: Build the locked release Core
         run: |
-          cargo fmt --all --check
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --workspace
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo clippy --locked --workspace --all-targets -- -D warnings
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --locked --release -p forge-core
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Path '.local/bin' -Force | Out-Null
