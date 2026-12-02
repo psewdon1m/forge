@@ -1193,12 +1193,14 @@ bridge('apply', async envelope => {
   const deleted = ['deleteSelection', 'archiveSelection'].includes(kind) ? request.change.ids ?? [] :
     ['deleteNode', 'archiveNode'].includes(kind) ? [request.change.id] : [];
   const restored = ['restoreRevision', 'undo', 'redo'].includes(kind);
-  const before = deleted.length || restored ? await core.request({ kind: 'view', renderEditorOutputs: false }) : undefined;
+  const interactive = { interactive: true };
+  const readView = () => coreRequestWhenAvailable(envelope, { kind: 'view', renderEditorOutputs: false }, interactive);
+  const before = deleted.length || restored ? await readView() : undefined;
   if (before && !before.ok) return before;
   if (openedProjectId !== envelope.projectId) return projectError('PROJECT_CHANGED', 'The active project changed.');
   const result = request.change?.kind === 'paste' && request.change.clipboardFiles !== undefined
     ? await pasteClipboardFiles(request)
-    : await core.request({ kind: 'apply', request });
+    : await coreRequestWhenAvailable(envelope, { kind: 'apply', request }, interactive);
   if (result.ok) {
     const change = request.change;
     if (restored) await assetOpen.invalidateVideos();
@@ -1206,7 +1208,7 @@ bridge('apply', async envelope => {
     else if (change.kind === 'connect' && change.target.portId === 'files') await assetOpen.invalidateVideos(change.target.nodeId);
     else for (const id of deleted) await assetOpen.invalidateVideos(id);
     if (before) {
-      const after = restored ? await core.request({ kind: 'view', renderEditorOutputs: false }) : undefined;
+      const after = restored ? await readView().catch(() => undefined) : undefined;
       const remaining = after?.ok && after.value.space.projectId === envelope.projectId
         ? new Set(after.value.space.nodes.map(node => node.id)) : undefined;
       const sites = before.value.space.nodes.filter(({ id, content }) =>
@@ -1216,8 +1218,8 @@ bridge('apply', async envelope => {
     }
   }
   if (!result.ok || !directory) return result;
-  const view = await core.request({ kind: 'view', renderEditorOutputs: false });
-  if (view.ok && view.value.space.projectId === envelope.projectId &&
+  const view = await readView().catch(() => undefined);
+  if (view?.ok && view.value.space.projectId === envelope.projectId &&
       view.value.revision === result.value.revision && openedDirectory === directory) {
     workflow.observe(envelope.projectId, view.value.space, view.value.resolvedLinks);
     if (['restoreRevision', 'undo', 'redo'].includes(request.change.kind)) {
@@ -1542,7 +1544,7 @@ function coreRequestWhenAvailable(input, command, options) {
       return projectError('PROJECT_CHANGED', 'Open the project again before reading its files.');
     }
     return requester.request(command, options);
-  });
+  }, options);
 }
 
 function assetFilter(format) {

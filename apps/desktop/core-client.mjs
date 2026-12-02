@@ -13,6 +13,7 @@ export class CoreClient {
   #process;
   #pending = new Map();
   #waiting = [];
+  #interactive = [];
   #sequence = 0;
   #chunks = [];
   #size = 0;
@@ -47,10 +48,12 @@ export class CoreClient {
     });
   }
 
-  async whenAvailable(send) {
+  async whenAvailable(send, { interactive = false } = {}) {
+    const queue = interactive ? this.#interactive : this.#waiting;
+    const limit = interactive ? maxPending : maxWaiting;
     while (!this.#closed && this.#pending.size >= maxPending) {
-      if (this.#waiting.length >= maxWaiting) throw new CoreBusyError();
-      await new Promise(resolve => this.#waiting.push(resolve));
+      if (queue.length >= limit) throw new CoreBusyError();
+      await new Promise(resolve => queue.push(resolve));
     }
     if (this.#closed) throw new Error('Forge Core is unavailable');
     // Check the current project in the caller immediately before submitting the command.
@@ -62,7 +65,10 @@ export class CoreClient {
   }
 
   #releaseCapacity() {
-    if (!this.#closed && this.#pending.size < maxPending) this.#waiting.shift()?.();
+    if (!this.#closed && this.#pending.size < maxPending) {
+      const resume = this.#interactive.shift() ?? this.#waiting.shift();
+      resume?.();
+    }
   }
 
   cancelImport(operationId) {
@@ -129,6 +135,8 @@ export class CoreClient {
     this.#closed = true;
     for (const pending of this.#pending.values()) pending.reject(error);
     this.#pending.clear();
-    for (const resume of this.#waiting.splice(0)) resume();
+    for (const queue of [this.#interactive, this.#waiting]) {
+      for (const resume of queue.splice(0)) resume();
+    }
   }
 }
