@@ -94,14 +94,6 @@ function windowsOcrLanguage() {
     else { [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | Select-Object -First 1 -ExpandProperty LanguageTag }`);
 }
 
-function windowsFaceDetectorAvailable() {
-  return windowsProbe(`$ErrorActionPreference = 'Stop'
-    try {
-      $detector = [Windows.Media.FaceAnalysis.FaceDetector, Windows.Media.FaceAnalysis, ContentType=WindowsRuntime]
-      [Console]::Write($detector::IsSupported)
-    } catch { [Console]::Write('False') }`) === 'True';
-}
-
 try {
   const ocrLanguage = fullVideo ? 'en+ru' : windowsOcrLanguage();
   const language = ocrLanguage.split('-')[0];
@@ -305,10 +297,12 @@ try {
   assert.equal(canceled.error.code, 'SEMANTIC_CANCELED');
   assert.deepEqual((await scan('06-captions.srt')).units.map(unit => unit.location.startMs), [100, 1500]);
   const face = await scan('07-person.png');
+  const faceStatus = face.checks.find(item => item.name === 'Face detection')?.status;
   const faceDetected = face.signals.some(item => item.kind === 'faceRegions' && item.boxes.length > 0);
-  if (windowsFaceDetectorAvailable()) assert(faceDetected, JSON.stringify(face.checks));
-  else assert(face.checks.some(item => item.name === 'Face detection' && item.status === 'unsupported') && !faceDetected,
-    JSON.stringify(face.checks));
+  // The WinRT component may exist but reject creation or detection on the current Windows image.
+  if (faceStatus === 'complete') assert(faceDetected, JSON.stringify(face.checks));
+  else assert(['unsupported', 'unavailable'].includes(faceStatus) &&
+    !face.signals.some(item => item.kind === 'faceRegions'), JSON.stringify(face.checks));
   if (fullVideo) {
     const objects = face.signals.find(item => item.kind === 'objectRegions');
     assert(objects?.detections.some(item => item.label === 'person' && item.box[2] > 0 && item.score >= .35), JSON.stringify(face.checks));

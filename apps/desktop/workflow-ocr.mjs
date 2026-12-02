@@ -12,8 +12,6 @@ $ProgressPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
 $null = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
-$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
-$null = [Windows.Media.Ocr.OcrResult, Windows.Foundation, ContentType=WindowsRuntime]
 $null = [Windows.Graphics.Imaging.BitmapPixelFormat, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
 $asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
   $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name.StartsWith('IAsyncOperation')
@@ -22,12 +20,17 @@ function Wait-Result($operation, [type]$resultType) {
   $task = $asTask.MakeGenericMethod($resultType).Invoke($null, @($operation))
   return $task.GetAwaiter().GetResult()
 }
-$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-if ($null -eq $engine) {
-  $language = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | Select-Object -First 1
-  if ($null -ne $language) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($language) }
-}
 $structured = $env:FORGE_OCR_STRUCTURED -eq '1'
+$engine = $null
+try {
+  $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+  $null = [Windows.Media.Ocr.OcrResult, Windows.Foundation, ContentType=WindowsRuntime]
+  $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+  if ($null -eq $engine) {
+    $language = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | Select-Object -First 1
+    if ($null -ne $language) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($language) }
+  }
+} catch { if (-not $structured) { throw } }
 if ($null -eq $engine -and -not $structured) { throw 'OCR has no available language.' }
 $file = [System.IO.File]::OpenRead($env:FORGE_OCR_IMAGE)
 try {
@@ -38,10 +41,13 @@ try {
     try {
       [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
       $result = $null
-      if ($null -ne $engine) { $result = Wait-Result ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult]) }
+      if ($null -ne $engine) {
+        try { $result = Wait-Result ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult]) }
+        catch { if (-not $structured) { throw } }
+      }
       if (-not $structured) { [Console]::Write(($result.Lines | ForEach-Object { $_.Text }) -join [char]10) }
       else {
-        $lines = @($result.Lines | Select-Object -First 256 | ForEach-Object {
+        $lines = @($result.Lines | Where-Object { $_ } | Select-Object -First 256 | ForEach-Object {
           $words = @($_.Words | ForEach-Object { $_.BoundingRect })
           $rectangle = $null
           if ($words.Count -gt 0) {
@@ -73,7 +79,7 @@ try {
             }
           } catch { $faceStatus = 'unavailable' }
         }
-        [Console]::Write((@{ language = $engine.RecognizerLanguage.LanguageTag; ocrStatus = $(if ($null -eq $engine) { 'unavailable' } else { 'complete' });
+        [Console]::Write((@{ language = $engine.RecognizerLanguage.LanguageTag; ocrStatus = $(if ($null -eq $result) { 'unavailable' } else { 'complete' });
           lines = $lines; faces = $faces; faceStatus = $faceStatus } | ConvertTo-Json -Depth 8 -Compress))
       }
     } finally { $bitmap.Dispose() }
@@ -104,7 +110,7 @@ export async function recognizePdfPage(rasterize, directory, { structured = fals
   const native = await windowsOcr(pixels, directory, { structured, faces, signal });
   if (!portable) return native;
   if (native?.lines?.length && !/^(?:en|ru)(?:-|$)/i.test(native.language ?? '')) return native;
-  return native ? { ...portable, faces: native.faces, faceStatus: native.faceStatus } : portable;
+  return { ...portable, faces: native?.faces ?? [], faceStatus: native?.faceStatus ?? 'unavailable' };
 }
 
 async function windowsOcr(pixels, directory, { structured, faces, signal }) {
