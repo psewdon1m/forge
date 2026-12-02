@@ -357,16 +357,25 @@ try {
     const nodes = [['source', 'signal-button'], ['slow', 'metadata-cleaner'], ['fast', 'metadata-cleaner'],
       ['dependent', 'metadata-cleaner'], ['afterFast', 'indicator']]
       .map(([id, type]) => ({ id, label: id, content: { typeId: 'forge.' + type, payload: '{}' } }));
-    const wire = (source, target, dataType = 'Signal') => ({ dataType, source: { nodeId: source },
+    const wire = (source, target, dataType = 'Signal') => ({ id: source + '-' + target, dataType, source: { nodeId: source },
       target: { nodeId: target, portId: dataType === 'Signal' ? 'trigger' : 'files' } });
     const links = [wire('source', 'slow'), wire('source', 'fast'), wire('source', 'dependent'),
       wire('slow', 'dependent', 'FileCollection'), wire('fast', 'afterFast')];
     const releaseSlow = Promise.withResolvers();
     const fastDispatched = Promise.withResolvers();
     const entered = [];
+    const fileReads = [];
     const events = [];
     const runner = new WorkflowRunner(async command => {
       if (command.kind === 'view') return { ok: true, value: { space: { nodes, links } } };
+      if (command.kind === 'linkedAssets') {
+        fileReads.push({ targetId: command.targetId, linkId: command.linkId });
+        return { ok: true, value: { sourceRevision: 'slow-output', total: 1, nextOffset: null,
+          items: [{ versionId: 'slow-file', name: 'photo.png', format: 'png', bytes: 100 }] } };
+      }
+      if (command.kind !== 'runMetadataCleaner') return { ok: false, error: {
+        code: 'UNEXPECTED_COMMAND', message: command.kind,
+      } };
       entered.push(command.targetId);
       if (command.targetId === 'slow') await releaseSlow.promise;
       return { ok: true, value: { cleaned: 1, failed: 0 } };
@@ -381,13 +390,17 @@ try {
       new Promise(resolve => { timeout = setTimeout(resolve, 4000, false); })]);
     clearTimeout(timeout);
     const beforeRelease = [...entered];
+    const readsBeforeRelease = [...fileReads];
     releaseSlow.resolve();
     const result = await workflow;
-    return { advanced, beforeRelease, entered, events, result };
+    return { advanced, beforeRelease, readsBeforeRelease, entered, fileReads, events, result };
   }, { moduleUrl: pathToFileURL(path.join(root, 'apps/desktop/workflow-runner.mjs')).href, directory: schedulerProject });
   assert(parallel.advanced, 'A ready downstream branch waited for unrelated work');
   assert.deepEqual(parallel.beforeRelease.sort(), ['fast', 'slow']);
+  assert.deepEqual(parallel.readsBeforeRelease, []);
+  assert.deepEqual(parallel.fileReads, [{ targetId: 'dependent', linkId: 'slow-dependent' }]);
   assert.equal(parallel.entered.at(-1), 'dependent');
+  assert.equal(parallel.result.value.failed, 0);
   assert.equal(parallel.result.value.success, 3);
   const initialDelivery = parallel.events.find(event => event.sourceId === 'source');
   assert(parallel.events.filter(event => event.nodeId).every(event => event.signalAt === initialDelivery.signalAt));
