@@ -151,6 +151,7 @@ async function analyzeContent(identity, units, embedded, source, directory, inpu
   const signals = [...embedded, ...generationEvidence(embedded)];
   const add = items => { for (const item of items) report.add(item.text, item.method, item.location); };
   const check = (name, status, detail) => checks.push({ name, status, detail });
+  const runtime = services.objectRuntime && path.join(services.objectRuntime, 'ocr');
   check('Source', identity.status, 'Content is bound to the SHA-256 of the selected file version. The input limit is 32 MiB.');
   if (identity.kind === 'captions') add(captionUnits(units.map(unit => unit.text)));
   else add(units);
@@ -168,7 +169,7 @@ async function analyzeContent(identity, units, embedded, source, directory, inpu
             for (const [index, line] of text.split(/\r?\n/u).entries()) report.add(line, 'pdfText', { page, line: index + 1 });
           } else if (ocr < 4) {
             ocr++;
-            const detected = await recognizePdfPage(rasterize, directory, { structured: true, signal });
+            const detected = await recognizePdfPage(rasterize, directory, { structured: true, signal, runtime });
             if (detected?.ocrStatus === 'complete') addOcr(report, detected, { page });
             else unreadablePages++;
           } else unreadablePages++;
@@ -185,8 +186,8 @@ async function analyzeContent(identity, units, embedded, source, directory, inpu
     if (identity.kind === 'image') {
       let png = await safePng(source);
       if (!png && ffmpeg()) png = await frame(source, directory, 0, signal);
-      const recognized = png && await recognizePdfPage(() => png, directory, { structured: true, faces: true, signal });
-      check('Image OCR', recognized?.ocrStatus ?? 'unavailable', 'Windows OCR reads the reviewed raster and returns line rectangles when available.');
+      const recognized = png && await recognizePdfPage(() => png, directory, { structured: true, faces: true, signal, runtime });
+      check('Image OCR', recognized?.ocrStatus ?? 'unavailable', 'Local OCR reads the reviewed raster and returns line rectangles.');
       check('Face detection', recognized?.faceStatus ?? 'unavailable', 'Windows face detection reports regions without identifying people.');
       if (recognized) {
         addOcr(report, recognized, {});
@@ -239,7 +240,7 @@ async function analyzeContent(identity, units, embedded, source, directory, inpu
             const png = await frame(source, directory, timeMs, signal);
             if (!png) continue;
             frames++;
-            const detected = await recognizePdfPage(() => png, directory, { structured: true, faces: true, signal });
+            const detected = await recognizePdfPage(() => png, directory, { structured: true, faces: true, signal, runtime });
             if (!detected) continue;
             if (detected.ocrStatus === 'complete') recognizedFrames++;
             addOcr(report, detected, { timeMs });
@@ -284,7 +285,7 @@ async function analyzeContent(identity, units, embedded, source, directory, inpu
 
 function addOcr(report, detected, location) {
   if (detected.ocrStatus !== 'complete') return;
-  for (const line of detected.lines ?? []) report.add(line.text, 'windowsOcr', {
+  for (const line of detected.lines ?? []) report.add(line.text, detected.method, {
     ...location, language: detected.language || null, ...(validBox(line.box) ? { box: line.box } : {}),
   });
 }

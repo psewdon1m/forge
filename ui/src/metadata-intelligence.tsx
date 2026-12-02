@@ -4,7 +4,7 @@ import type { MetadataIntelligence, MetadataIntelligenceProgress, MetadataSelect
 type Unit = MetadataIntelligence['units'][number];
 const methodLabels: Record<string, string> = {
   fileText: 'File text', docxText: 'DOCX body', svgText: 'SVG text', spreadsheetCells: 'Spreadsheet cells',
-  pdfText: 'PDF text layer', windowsOcr: 'Windows OCR', subtitles: 'Subtitles', whisperTranscript: 'Whisper transcript',
+  pdfText: 'PDF text layer', windowsOcr: 'Windows OCR', portableOcr: 'Local OCR', subtitles: 'Subtitles', whisperTranscript: 'Whisper transcript',
 };
 
 function coordinate({ page, line, sheet, row, startMs, endMs, timeMs, track, box, language }: Unit['location']) {

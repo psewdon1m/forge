@@ -1292,7 +1292,7 @@ try {
     installedFontLicenses: bundledFontLicenses.map(([, packaged]) => packaged),
     installedMetadataTools, installedXrayVersion: xrayRelease.version,
     ...(candidate ? { metadataRuntimeSha256, installedMetadataScenarios: ['inspection', 'yolox', 'owlvit', 'fullVideo',
-      'c2pa', 'whisper', 'binaryUsd', 'cleanerSignalSaver'] } : {}),
+      'c2pa', 'whisper', 'binaryUsd', 'cleanerSignalSaver', 'offlineBilingualOcr'] } : {}),
     installedCargoNotices: { crates: rustNoticeIndex.length, files: rustNoticeIndex.reduce((total, crate) => total + crate.files.length, 0) },
     launchedExactSlotAndCreatedLocalProject: true, runtime: check.electron, offNetwork: true,
     ...(customInstall ? { customInstallerDestination: true } : {}),

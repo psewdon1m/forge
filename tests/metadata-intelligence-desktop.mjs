@@ -92,15 +92,16 @@ function windowsOcrLanguage() {
 }
 
 try {
-  const ocrLanguage = windowsOcrLanguage();
+  const ocrLanguage = fullVideo ? 'en+ru' : windowsOcrLanguage();
   const language = ocrLanguage.split('-')[0];
   const scanText = {
     en: ['MOSCOW', 'VERIFICATION'],
     ru: ['МОСКВА', 'ПРОВЕРКА'],
+    'en+ru': ['MOSCOW', 'VERIFICATION', 'РУССКИЙ ТЕКСТ'],
   }[language];
   assert(scanText, 'The Windows qualification image needs an English or Russian OCR language. Detected: ' + ocrLanguage);
-  const matchesScanText = (unit, line) => unit.method === 'windowsOcr' &&
-    unit.text.toLocaleUpperCase(ocrLanguage).includes(scanText[line]);
+  const matchesScanText = (unit, line) => unit.method === (fullVideo ? 'portableOcr' : 'windowsOcr') &&
+    unit.text.toUpperCase().includes(scanText[line]);
   const port = !slot && !process.env.FORGE_OBJECT_RUNTIME ? await startSpeech() : undefined;
   app = await _electron.launch({ executablePath: slot ? path.join(slot, 'Forge.exe') : executablePath, args: slot ? [] : [root],
     env: slot ? { ...process.env, FORGE_INSTALLATION_ROOT: installation } : {
@@ -119,9 +120,8 @@ try {
     context.fillStyle = 'white';
     context.fillRect(0, 0, 1024, 360);
     context.fillStyle = 'black';
-    context.font = 'bold 86px Arial';
-    context.fillText(words[0], 54, 128);
-    context.fillText(words[1], 54, 270);
+    context.font = 'bold 76px Arial';
+    words.forEach((word, index) => context.fillText(word, 54, 94 + index * 111));
     return canvas.toDataURL('image/png').split(',')[1];
   }, scanText), 'base64');
 
@@ -270,9 +270,11 @@ try {
   assert((await scan('02-related.md')).signals.some(item => item.kind === 'relatedText' && item.sourceVersionId === notes.source.versionId));
   const document = await scan('03-pages.pdf');
   assert(document.units.some(unit => unit.location.page === 1 && unit.method === 'pdfText' && /invoice/i.test(unit.text)));
-  assert(document.units.some(unit => unit.location.page === 2 && matchesScanText(unit, 0)));
+  assert(document.units.some(unit => unit.location.page === 2 && matchesScanText(unit, 0)), JSON.stringify(document));
   const scanned = await scan('04-scan.png');
-  assert(scanned.units.some(unit => matchesScanText(unit, 1) && unit.location.box?.length === 4));
+  for (const index of scanText.keys()) {
+    assert(scanned.units.some(unit => matchesScanText(unit, index) && unit.location.box?.length === 4), JSON.stringify(scanned));
+  }
   assert(scanned.signals.some(item => item.kind === 'recordedWorkflow' && item.links[0]?.from === '1'));
   const audio = await scan('05-speech.wav');
   assert(audio.signals.some(item => item.kind === 'audioMeasurements' && item.endMs > 9000 && item.peakDbfs < 0));

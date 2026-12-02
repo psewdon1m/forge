@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fileDigest } from './release-format.mjs';
 import { exifToolRelease } from '../apps/desktop/bundled-metadata.mjs';
+import { intelligenceDownload } from './stage-intelligence-tools.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const directory = path.join(root, '.local', 'metadata-tools');
@@ -18,6 +19,7 @@ const tools = [
     folder: exifToolRelease.folder,
     executable: 'exiftool.exe',
     url: 'https://downloads.sourceforge.net/project/exiftool/exiftool-13.64_64.zip',
+    mirror: 'https://master.dl.sourceforge.net/project/exiftool/exiftool-13.64_64.zip',
     sha256: exifToolRelease.sha256,
   },
   {
@@ -59,11 +61,7 @@ async function downloadArchive(tool, name) {
   const failures = [];
   for (const url of [tool.url, tool.mirror].filter(Boolean)) {
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
-      if (!response.ok) throw new Error('HTTP ' + response.status);
-      const bytes = Buffer.from(await response.arrayBuffer());
-      if (createHash('sha256').update(bytes).digest('hex') !== tool.sha256) throw new Error('SHA-256 mismatch');
-      return bytes;
+      return await intelligenceDownload(name, [url, 'sha256', tool.sha256]);
     } catch (error) {
       failures.push(new URL(url).hostname + ': ' + error.message);
     }

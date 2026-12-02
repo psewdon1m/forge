@@ -180,7 +180,10 @@ pub(crate) fn check(root: &Path, slot: &Path, job_id: Uuid, version: &str) -> Re
     let directory = root.join(format!("health-{nonce}"));
     fs::create_dir(&directory)?;
     let project = ProbeProject(directory);
-    let project_id = Project::create(&project.0, "Forge startup check".into())?
+    // SQLite needs the extended Windows path when the probe's staging and
+    // journal names exceed the legacy path limit. Keep the challenge path
+    // unchanged so Electron establishes the same installation identity.
+    let project_id = Project::create(&fs::canonicalize(&project.0)?, "Forge startup check".into())?
         .view()?
         .space
         .project_id;

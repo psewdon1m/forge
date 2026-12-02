@@ -38,7 +38,7 @@ if (metadataRuntimeRequired(version)) {
     : execFileSync('unzip', ['-p', archive, member], { maxBuffer: 4096 });
   if (bytes < 1 || bytes > 512 * 1024 * 1024 || descriptor !== canonical(metadataRuntime) || embedded.toString() !== descriptor ||
       smoke.metadataRuntimeSha256 !== metadataRuntime.sha256 || canonical(smoke.installedMetadataScenarios ?? []) !==
-        canonical(['inspection', 'yolox', 'owlvit', 'fullVideo', 'c2pa', 'whisper', 'binaryUsd', 'cleanerSignalSaver'])) {
+        canonical(['inspection', 'yolox', 'owlvit', 'fullVideo', 'c2pa', 'whisper', 'binaryUsd', 'cleanerSignalSaver', 'offlineBilingualOcr'])) {
     throw new Error('Metadata runtime differs from the exact installed candidate');
   }
 }

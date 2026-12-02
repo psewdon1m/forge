@@ -1,4 +1,5 @@
 import { open } from 'node:fs/promises';
+import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { nativeImage } from 'electron';
 import { blocks, decodeTrack, frameTimestamps, probeVideo } from './metadata-video-media.mjs';
@@ -36,6 +37,7 @@ export async function scanFullVideo(identity, source, directory, timeline, selec
   const signals = [];
   const tracks = [];
   const sampleObjects = [];
+  const ocrRuntime = services.objectRuntime && path.join(services.objectRuntime, 'ocr');
   try {
     await append({ type: 'source', versionId: identity.versionId, sha256: identity.sha256, bytes: identity.sourceBytes,
       durationMs: media.durationMs, visualMode: selection.visualMode, detector: detectorDescription });
@@ -58,7 +60,7 @@ export async function scanFullVideo(identity, source, directory, timeline, selec
         progress({ phase: track.kind, track: track.index, trackNumber: order + 1, tracks: media.tracks.length, timeMs: 0, durationMs: media.durationMs });
         try {
           if (track.kind === 'video') {
-            await videoTrack(source, directory, track, report, detector, selection.visualMode, signal, advance, append, addText, sampleObjects);
+            await videoTrack(source, directory, track, report, detector, selection.visualMode, signal, advance, append, addText, sampleObjects, ocrRuntime);
           } else if (track.kind === 'audio') {
             await audioTrack(source, directory, track, report, selection, services.transcribe, signal, advance, append, addText);
           } else if (bitmapSubtitles.has(track.codec)) {
@@ -91,7 +93,7 @@ export async function scanFullVideo(identity, source, directory, timeline, selec
   return { algorithm: 'forge.metadata.intelligence.v1', ...base, signals, checks: [...checks, ...base.checks], timeline: summary };
 }
 
-async function videoTrack(source, directory, track, report, detector, mode, signal, advance, append, addText, preview) {
+async function videoTrack(source, directory, track, report, detector, mode, signal, advance, append, addText, preview, runtime) {
   let nextOcr = 0;
   const filters = (mode === 'sampled' ? 'fps=1/2,' : '') + 'showinfo,' + detectorFilter;
   const finished = await decodeTrack(source, directory, track.index, ['-vf', filters, '-fps_mode', 'passthrough',
@@ -121,11 +123,11 @@ async function videoTrack(source, directory, track, report, detector, mode, sign
         confidence: 'inferred', location: { track: track.index, timeMs }, detections: objects });
       if (timeMs >= nextOcr) {
         nextOcr = timeMs + ocrIntervalMs;
-        const ocr = await recognizePdfPage(() => pngFromRgb(rgb), directory, { structured: true, faces: true, signal });
+        const ocr = await recognizePdfPage(() => pngFromRgb(rgb), directory, { structured: true, faces: true, signal, runtime });
         if (ocr?.ocrStatus === 'complete') {
           report.ocrFrames++;
           for (const line of ocr.lines ?? []) {
-            await addText(line.text, 'windowsOcr', { track: track.index, timeMs, box: line.box, language: ocr.language || null });
+            await addText(line.text, ocr.method, { track: track.index, timeMs, box: line.box, language: ocr.language || null });
           }
         }
         if (ocr?.faces?.length) await append({ type: 'faceRegions', track: track.index, timeMs, regions: ocr.faces });

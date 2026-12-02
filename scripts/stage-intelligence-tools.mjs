@@ -65,7 +65,7 @@ export async function intelligenceDownload(name, source = intelligenceSources[na
   await mkdir(intelligenceCache, { recursive: true });
   const scratch = await mkdtemp(path.join(intelligenceCache, '.download-'));
   try {
-    console.log('Downloading pinned metadata dependency ' + name);
+    console.error('Downloading pinned metadata dependency ' + name);
     const file = path.join(scratch, name);
     const curl = process.platform === 'win32' ? 'curl.exe' : 'curl';
     try {

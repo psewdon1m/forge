@@ -1,7 +1,10 @@
 import { execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { Worker } from 'node:worker_threads';
 
 const execute = promisify(execFile);
 const command = Buffer.from(String.raw`$ErrorActionPreference = 'Stop'
@@ -78,19 +81,45 @@ try {
 } finally { $file.Dispose() }
 `, 'utf16le').toString('base64');
 
-export async function recognizePdfPage(rasterize, directory, { structured = false, faces = false, signal } = {}) {
+async function bundledOcr(runtime, image, signal) {
+  const worker = new Worker(new URL('./workflow-ocr-worker.mjs', import.meta.url), { workerData: { runtime, image } });
+  try {
+    const deadline = AbortSignal.timeout(8_000);
+    const [lines] = await once(worker, 'message', { signal: signal ? AbortSignal.any([signal, deadline]) : deadline });
+    return { language: 'en+ru', method: 'portableOcr', ocrStatus: 'complete', lines, faces: [], faceStatus: 'unsupported' };
+  } catch {
+    signal?.throwIfAborted();
+    return null;
+  } finally {
+    await worker.terminate();
+  }
+}
+
+export async function recognizePdfPage(rasterize, directory, { structured = false, faces = false, signal, runtime } = {}) {
+  const pixels = Buffer.from(await rasterize());
+  const portable = structured && runtime && pixels.length <= 16 * 1024 * 1024 &&
+    existsSync(path.join(runtime, 'tesseract.cjs'))
+    ? await bundledOcr(runtime, pixels, signal) : null;
+  if (portable && !faces) return portable;
+  const native = await windowsOcr(pixels, directory, { structured, faces, signal });
+  if (!portable) return native;
+  if (native?.lines?.length && !/^(?:en|ru)(?:-|$)/i.test(native.language ?? '')) return native;
+  return native ? { ...portable, faces: native.faces, faceStatus: native.faceStatus } : portable;
+}
+
+async function windowsOcr(pixels, directory, { structured, faces, signal }) {
   const { SystemRoot, WINDIR } = process.env;
   if (process.platform !== 'win32' || !SystemRoot || !path.isAbsolute(SystemRoot)) return null;
   const executable = path.join(SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const image = path.join(directory, 'ocr-page.png');
-  await writeFile(image, await rasterize(), { flag: 'wx' });
+  await writeFile(image, pixels, { flag: 'wx' });
   try {
     const { stdout } = await execute(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', command], {
       cwd: directory, env: { SystemRoot, WINDIR, TEMP: directory, TMP: directory, FORGE_OCR_IMAGE: image,
         FORGE_OCR_STRUCTURED: structured ? '1' : '0', FORGE_OCR_FACE: faces ? '1' : '0' },
       encoding: 'utf8', windowsHide: true, timeout: 20_000, maxBuffer: 1024 * 1024, signal,
     });
-    return structured ? JSON.parse(stdout) : stdout.trim();
+    return structured ? { ...JSON.parse(stdout), method: 'windowsOcr' } : stdout.trim();
   } catch {
     return null;
   } finally {

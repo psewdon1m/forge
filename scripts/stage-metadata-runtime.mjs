@@ -20,7 +20,12 @@ const sources = {
   'yolox-license.txt': ['https://raw.githubusercontent.com/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/object_detection_yolox/LICENSE', '0ec3668d3274bcf29e8a29e9576d5a2cd96fc78d3c5bec4387355a796e5d9088'],
   'owlvit-card.txt': ['https://huggingface.co/Xenova/owlvit-base-patch32/raw/b75f4e52949639c3bb0b96546ea4149482f6e7ef/README.md', '902f8bc944a784357a194fdd3d9ee4eb0a5474102b220b9eca56f354aab5d465'],
   'owlvit-base-card.txt': ['https://huggingface.co/google/owlvit-base-patch32/raw/cbc355fb364588351c5d51c7f74465e8e7ec6f72/README.md', 'a16c707494da894773e85c1be976ae605a7b3a3ce92cf9ed277623dd25f236bf'],
+  'ocr-eng.traineddata': ['https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/eng.traineddata', '7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2'],
+  'ocr-rus.traineddata': ['https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/rus.traineddata', 'e16e5e036cce1d9ec2b00063cf8b54472625b9e14d893a169e2b0dedeb4df225'],
+  'ocr-data-license.txt': ['https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/LICENSE', 'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30'],
 };
+const ocrCore = ['https://registry.npmjs.org/tesseract.js-core/-/tesseract.js-core-7.0.0.tgz', 'sha512',
+  'WnNH518NzmbSq9zgTPeoF8c+xmilS8rFIl1YKbk/ptuuc7p6cLNELNuPAzcmsYw450ca6bLa8j3t0VAtq435Vw=='];
 
 const components = [
   ['application', 'c2patool', '0.29.0', 'MIT OR Apache-2.0', 'c2patool.zip'],
@@ -35,10 +40,13 @@ const components = [
   ['application', 'whisper.cpp', '1.8.3', 'MIT', 'whisper.zip'],
   ['machine-learning-model', 'Whisper tiny multilingual', '80da2d8bfee42b0e836fc3a9890373e5defc00a6', 'MIT', 'ggml-tiny.bin'],
   ['application', '7-Zip', '26.06', 'LGPL-2.1-or-later', '7zip.msi'],
+  ['library', 'Tesseract.js Core', '7.0.0', 'Apache-2.0', 'ocr-core.tgz'],
+  ['machine-learning-model', 'Tesseract English language data', '4.1.0', 'Apache-2.0', 'ocr-eng.traineddata'],
+  ['machine-learning-model', 'Tesseract Russian language data', '4.1.0', 'Apache-2.0', 'ocr-rus.traineddata'],
 ];
 
 const materials = Object.fromEntries(Object.entries({
-  ...intelligenceSources, ...vocabularySources,
+  ...intelligenceSources, ...vocabularySources, 'ocr-core.tgz': ocrCore,
   ...Object.fromEntries(Object.entries(sources).map(([name, [url, digest]]) => [name, [url, 'sha256', digest]])),
 }).map(([name, [url, algorithm, digest]]) => [name, {
   url, algorithm, digest: algorithm === 'sha512' ? Buffer.from(digest, 'base64').toString('hex') : digest,
@@ -60,11 +68,21 @@ export async function assembleMetadataRuntime(output, version, commitSha) {
     const usd = path.join(python, 'Lib', 'site-packages');
     const whisper = path.join(output, 'whisper');
     const sevenZip = path.join(output, '7zip');
-    await Promise.all([notices, usd, whisper, sevenZip].map(dir => mkdir(dir, { recursive: true })));
+    const ocr = path.join(output, 'ocr');
+    await Promise.all([notices, usd, whisper, sevenZip, ocr].map(dir => mkdir(dir, { recursive: true })));
     await Promise.all(Object.entries(sources).map(async ([name, [url, digest]]) => {
       const folder = name.endsWith('.txt') ? notices : name === 'ggml-tiny.bin' ? whisper : scratch;
       await writeFile(path.join(folder, name), await intelligenceDownload(name, [url, 'sha256', digest]), { flag: 'wx' });
     }));
+    const ocrArchive = path.join(scratch, 'ocr-core.tgz');
+    await writeFile(ocrArchive, await intelligenceDownload('ocr-core.tgz', ocrCore), { flag: 'wx' });
+    extract(ocrArchive, scratch, ['package/tesseract-core-lstm.wasm.js', 'package/LICENSE']);
+    await Promise.all([
+      cp(path.join(scratch, 'package', 'tesseract-core-lstm.wasm.js'), path.join(ocr, 'tesseract.cjs')),
+      cp(path.join(scratch, 'package', 'LICENSE'), path.join(notices, 'ocr-core-license.txt')),
+      cp(path.join(scratch, 'ocr-eng.traineddata'), path.join(ocr, 'eng.traineddata')),
+      cp(path.join(scratch, 'ocr-rus.traineddata'), path.join(ocr, 'rus.traineddata')),
+    ]);
     extract(path.join(scratch, 'python.zip'), python);
     await writeFile(path.join(python, 'python313._pth'), 'python313.zip\n.\nLib\\site-packages\nimport site\n');
     await cp(fileURLToPath(new URL('./windows/openusd-sitecustomize.py', import.meta.url)), path.join(python, 'sitecustomize.py'));
@@ -88,6 +106,7 @@ export async function assembleMetadataRuntime(output, version, commitSha) {
       'ONNX Runtime source: https://github.com/microsoft/onnxruntime',
       'OWL-ViT is distributed under Apache-2.0. See the model cards and the Apache-2.0 text in this directory.',
       'Whisper model source: https://github.com/openai/whisper',
+      'Tesseract.js Core source: https://github.com/naptha/tesseract.js-core/tree/v7.0.0',
     ].join('\n') + '\n');
     await writeRecord(path.join(output, 'metadata-sbom.cdx.json'), {
       bomFormat: 'CycloneDX', specVersion: '1.6', version: 1,
