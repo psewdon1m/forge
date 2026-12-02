@@ -66,7 +66,7 @@ try {
   await expect(page.getByText('2 objects · 0 links')).toBeVisible();
   await chromeCommand(page, 'Add object', 'Add Palette');
   await expect(page.getByText('3 objects · 0 links')).toBeVisible();
-  await chromeCommand(page, 'Add object', 'Add Metadata');
+  await chromeCommand(page, 'Add object', 'Add Metadata Inspection');
   await expect(page.getByText('4 objects · 0 links')).toBeVisible();
   const first = await view();
   const gallery = first.space.nodes.find(node => node.content.typeId === 'forge.gallery');

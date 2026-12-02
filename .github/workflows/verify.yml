@@ -95,7 +95,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [windows-desktop, windows-workspace, windows-media, windows-editor, windows-metadata, windows-updates, windows-updates-local, windows-updates-recovery]
+        suite: [windows-desktop, windows-workspace, windows-media, windows-editor, windows-updates, windows-updates-local, windows-updates-recovery]
     defaults:
       run:
         shell: pwsh
@@ -136,52 +136,6 @@ jobs:
       - name: Verify downstream Editor file output
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-editor' }}
         run: node tests/live-editor-output-windows.mjs
-      - name: Stage pinned Metadata dependencies and fixtures
-        id: metadata
-        if: ${{ matrix.suite == 'windows-metadata' }}
-        run: |
-          node scripts/stage-metadata-tools.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $fixtures = Join-Path $env:RUNNER_TEMP 'forge-metadata-fixtures'
-          node scripts/stage-metadata-test-fixtures.mjs $fixtures
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $metadataRuntime = Join-Path $env:RUNNER_TEMP 'forge-metadata-runtime'
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          node scripts/stage-metadata-runtime.mjs $metadataRuntime $version $env:GITHUB_SHA
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $tools = node --input-type=module -e "import { developmentMetadataEnvironment } from './scripts/stage-metadata-tools.mjs'; for (const [key, value] of Object.entries(await developmentMetadataEnvironment())) console.log(key + '=' + value);"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          @($tools
-            "FORGE_OBJECT_RUNTIME=$metadataRuntime"
-            "FORGE_C2PA_EXECUTABLE=$metadataRuntime\c2patool.exe"
-            "FORGE_METADATA_7Z=$metadataRuntime\7zip\7z.exe"
-            "FORGE_METADATA_USD_PYTHON=$metadataRuntime\openusd\python.exe"
-            "FORGE_METADATA_TEST_FIXTURES=$fixtures"
-            "FORGE_C2PA_TEST_FIXTURES=$fixtures\c2patool\sample"
-            'FORGE_TEST_FULL_VIDEO=1'
-          ) | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
-      - name: Verify deep inspection, forensic findings, C2PA, and Editor outputs
-        timeout-minutes: 12
-        if: ${{ !cancelled() && steps.metadata.outcome == 'success' && matrix.suite == 'windows-metadata' }}
-        run: |
-          foreach ($test in @('file-intelligence-windows', 'metadata-forensic-windows', 'metadata-c2pa-windows', 'metadata-live-editor-windows')) {
-            node "tests/$test.mjs"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-      - name: Verify both local detectors, speech and all tracks of long video
-        timeout-minutes: 12
-        if: ${{ !cancelled() && steps.metadata.outcome == 'success' && matrix.suite == 'windows-metadata' }}
-        run: node tests/metadata-intelligence-desktop.mjs
-      - name: Verify Cleaner formats, linked Dataset and Signal to Saver
-        timeout-minutes: 12
-        if: ${{ !cancelled() && steps.metadata.outcome == 'success' && matrix.suite == 'windows-metadata' }}
-        run: |
-          foreach ($test in @('metadata-cleaner-windows', 'metadata-cleaner-desktop')) {
-            node "tests/$test.mjs"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          node tests/metadata-cleaner-expanded-windows.mjs --generated-fixtures
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify project restart
         timeout-minutes: 8
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-desktop' }}
@@ -348,3 +302,107 @@ jobs:
           node tests/release-windows.mjs --updates --failed-startup
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tests/release-windows.mjs --updates --interrupted-startup
+
+  windows-metadata-dependencies:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.14.0'
+          package-manager-cache: false
+      - name: Stage pinned Metadata dependencies and fixtures
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'forge-metadata-dependencies'
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          node scripts/stage-metadata-test-fixtures.mjs (Join-Path $stage 'fixtures')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          node scripts/stage-metadata-runtime.mjs (Join-Path $stage 'runtime') $version $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: forge-metadata-test-runtime-${{ github.sha }}
+          path: ${{ runner.temp }}/forge-metadata-dependencies
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  windows-metadata:
+    needs: [windows-build, windows-metadata-dependencies]
+    runs-on: windows-2025
+    timeout-minutes: 48
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.14.0'
+          package-manager-cache: false
+      - name: Install locked dependencies
+        run: ./scripts/setup.ps1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: forge-verify-runtime-${{ github.sha }}
+          path: .local/forge-verify-runtime
+      - name: Use the runtime from the verified commit
+        id: runtime
+        run: |
+          New-Item -ItemType Directory -Path '.local/bin' -Force | Out-Null
+          Copy-Item -LiteralPath '.local/forge-verify-runtime/forge-core.exe' -Destination '.local/bin/forge-core.exe'
+          Copy-Item -LiteralPath '.local/forge-verify-runtime/dist' -Destination '.' -Recurse
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: forge-metadata-test-runtime-${{ github.sha }}
+          path: ${{ runner.temp }}/forge-metadata-dependencies
+      - name: Select verified media tools and Metadata runtime
+        id: metadata
+        run: |
+          node scripts/stage-metadata-tools.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $stage = Join-Path $env:RUNNER_TEMP 'forge-metadata-dependencies'
+          $fixtures = Join-Path $stage 'fixtures'
+          $metadataRuntime = Join-Path $stage 'runtime'
+          $tools = node --input-type=module -e "import { developmentMetadataEnvironment } from './scripts/stage-metadata-tools.mjs'; for (const [key, value] of Object.entries(await developmentMetadataEnvironment())) console.log(key + '=' + value);"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @($tools
+            "FORGE_OBJECT_RUNTIME=$metadataRuntime"
+            "FORGE_C2PA_EXECUTABLE=$metadataRuntime\c2patool.exe"
+            "FORGE_METADATA_7Z=$metadataRuntime\7zip\7z.exe"
+            "FORGE_METADATA_USD_PYTHON=$metadataRuntime\openusd\python.exe"
+            "FORGE_METADATA_TEST_FIXTURES=$fixtures"
+            "FORGE_C2PA_TEST_FIXTURES=$fixtures\c2patool\sample"
+            'FORGE_TEST_FULL_VIDEO=1'
+          ) | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+      - name: Verify deep inspection, forensic findings, C2PA, and Editor outputs
+        timeout-minutes: 12
+        if: ${{ !cancelled() && steps.metadata.outcome == 'success' }}
+        run: |
+          foreach ($test in @('file-intelligence-windows', 'metadata-forensic-windows', 'metadata-c2pa-windows', 'metadata-live-editor-windows')) {
+            node "tests/$test.mjs"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Verify both local detectors, speech and all tracks of long video
+        timeout-minutes: 12
+        if: ${{ !cancelled() && steps.metadata.outcome == 'success' }}
+        run: node tests/metadata-intelligence-desktop.mjs
+      - name: Verify Cleaner formats, linked Dataset and Signal to Saver
+        timeout-minutes: 12
+        if: ${{ !cancelled() && steps.metadata.outcome == 'success' }}
+        run: |
+          foreach ($test in @('metadata-cleaner-windows', 'metadata-cleaner-desktop')) {
+            node "tests/$test.mjs"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          node tests/metadata-cleaner-expanded-windows.mjs --generated-fixtures
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

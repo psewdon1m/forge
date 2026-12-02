@@ -84,7 +84,7 @@ try {
   const oldLocal = await revisionAsset(localId);
   await chromeCommand(page, 'Add object', 'Add Scheme');
   await chromeCommand(page, 'Add object', 'Add Directory');
-  await chromeCommand(page, 'Add object', 'Add Metadata');
+  await chromeCommand(page, 'Add object', 'Add Metadata Inspection');
   const current = await view();
   const scheme = current.space.nodes.find(node => node.content.typeId === 'forge.scheme').id;
   const directory = current.space.nodes.find(node => node.content.typeId === 'forge.directory').id;
@@ -113,7 +113,7 @@ try {
   await expect(localPreview).toBeVisible();
   const beforeExternalPreview = await externalPreview.getAttribute('src');
   const beforeLocalPreview = await localPreview.getAttribute('src');
-  await chromeCommand(page, 'Add object', 'Add Metadata');
+  await chromeCommand(page, 'Add object', 'Add Metadata Inspection');
   const direct = (await view()).space.nodes.find(node => node.content.typeId === 'forge.metadata' && node.id !== metadata).id;
   const directSelection = { ...selection, targetId: direct };
   await chromeCommand(page, 'View', 'Data Links…');

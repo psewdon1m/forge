@@ -1,10 +1,12 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+const execute = promisify(execFile);
 const tools = path.join(root, '.local', 'metadata-tools');
 export const intelligenceCache = path.join(tools, 'file-intelligence');
 export const intelligenceRuntime = path.join(tools, 'file-intelligence-runtime');
@@ -49,15 +51,37 @@ export const vocabularySources = {
 
 export async function intelligenceDownload(name, source = intelligenceSources[name] ?? vocabularySources[name]) {
   const [url, algorithm, reference] = source;
-  const bytes = await readFile(path.join(intelligenceCache, name)).catch(async error => {
+  const cache = path.join(intelligenceCache, name);
+  const checked = bytes => {
+    const sum = createHash(algorithm).update(bytes).digest(algorithm === 'sha512' ? 'base64' : 'hex');
+    if (sum !== reference) throw new Error(name + ' checksum mismatch.');
+    return bytes;
+  };
+  try {
+    return checked(await readFile(cache));
+  } catch (error) {
     if (error.code !== 'ENOENT') throw error;
-    const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
-    if (!response.ok) throw new Error(name + ' download returned HTTP ' + response.status);
-    return Buffer.from(await response.arrayBuffer());
-  });
-  const sum = createHash(algorithm).update(bytes).digest(algorithm === 'sha512' ? 'base64' : 'hex');
-  if (sum !== reference) throw new Error(name + ' checksum mismatch.');
-  return bytes;
+  }
+  await mkdir(intelligenceCache, { recursive: true });
+  const scratch = await mkdtemp(path.join(intelligenceCache, '.download-'));
+  try {
+    console.log('Downloading pinned metadata dependency ' + name);
+    const file = path.join(scratch, name);
+    const curl = process.platform === 'win32' ? 'curl.exe' : 'curl';
+    try {
+      await execute(curl, ['-q', '--silent', '--show-error', '--fail', '--location',
+        '--proto', '=https', '--proto-redir', '=https', '--connect-timeout', '18',
+        '--max-time', '200', '--retry', '2', '--retry-all-errors', '--retry-delay', '2',
+        '--output', file, url], { windowsHide: true, timeout: 620_000 });
+    } catch (error) {
+      throw new Error('Download failed for pinned metadata dependency ' + name, { cause: error });
+    }
+    const bytes = checked(await readFile(file));
+    await rename(file, cache);
+    return bytes;
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 }
 
 function extract(archive, folder, members) {
