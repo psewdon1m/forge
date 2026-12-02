@@ -79,7 +79,28 @@ function fixtureTool(program, args) {
   execFileSync(program, args, { windowsHide: true, stdio: 'pipe', timeout: 30_000 });
 }
 
+function windowsOcrLanguage() {
+  const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const script = `$ErrorActionPreference = 'Stop'
+    $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+    if ($null -ne $engine) { $engine.RecognizerLanguage.LanguageTag }
+    else { [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | Select-Object -First 1 -ExpandProperty LanguageTag }`;
+  return execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8', windowsHide: true, timeout: 20_000,
+  }).trim();
+}
+
 try {
+  const ocrLanguage = windowsOcrLanguage();
+  const language = ocrLanguage.split('-')[0];
+  const scanText = {
+    en: ['MOSCOW', 'VERIFICATION'],
+    ru: ['МОСКВА', 'ПРОВЕРКА'],
+  }[language];
+  assert(scanText, 'The Windows qualification image needs an English or Russian OCR language. Detected: ' + ocrLanguage);
+  const matchesScanText = (unit, line) => unit.method === 'windowsOcr' &&
+    unit.text.toLocaleUpperCase(ocrLanguage).includes(scanText[line]);
   const port = !slot && !process.env.FORGE_OBJECT_RUNTIME ? await startSpeech() : undefined;
   app = await _electron.launch({ executablePath: slot ? path.join(slot, 'Forge.exe') : executablePath, args: slot ? [] : [root],
     env: slot ? { ...process.env, FORGE_INSTALLATION_ROOT: installation } : {
@@ -90,7 +111,7 @@ try {
   const browserWindow = await app.browserWindow(page);
   await browserWindow.evaluate(window => window.webContents.setBackgroundThrottling(false));
   await browserWindow.dispose();
-  const image = Buffer.from(await page.evaluate(() => {
+  const image = Buffer.from(await page.evaluate(words => {
     const canvas = document.createElement('canvas');
     canvas.width = 1024;
     canvas.height = 360;
@@ -99,10 +120,10 @@ try {
     context.fillRect(0, 0, 1024, 360);
     context.fillStyle = 'black';
     context.font = 'bold 86px Arial';
-    context.fillText('МОСКВА', 54, 128);
-    context.fillText('ПРОВЕРКА', 54, 270);
+    context.fillText(words[0], 54, 128);
+    context.fillText(words[1], 54, 270);
     return canvas.toDataURL('image/png').split(',')[1];
-  }), 'base64');
+  }, scanText), 'base64');
 
   const png = Buffer.concat([image.subarray(0, -12), chunk('tEXt', 'prompt\0' + JSON.stringify({
     1: { class_type: 'CheckpointLoader' }, 2: { class_type: 'KSampler', inputs: { model: ['1', 0] } },
@@ -200,9 +221,6 @@ try {
   const directory = await portal('directory'), targetId = await portal('metadata'), dataset = await portal('dataset');
   await apply({ kind: 'connect', id: randomUUID(), source: { nodeId: directory, portId: 'files' }, target: { nodeId: targetId, portId: 'files' } });
   await apply({ kind: 'connect', id: randomUUID(), source: { nodeId: targetId, portId: 'metadata' }, target: { nodeId: dataset, portId: 'data' } });
-  const analyzed = await request({ kind: 'runMetadata', request: { baseRevision: revision, operationId: randomUUID(), targetId } });
-  const before = await request({ kind: 'datasetWorkbook', nodeId: dataset });
-  const { files } = await request({ kind: 'metadataFiles', targetId, resultId: analyzed.id, offset: 0, limit: 100 });
   core.close();
 
   await app.evaluate(({ dialog }, paths) => {
@@ -214,6 +232,22 @@ try {
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await expect(page.getByRole('group', { name: 'Open projects' })).toContainText(title);
   await expect(page.locator('.react-flow__node[data-id="' + targetId + '"]')).toContainText('Metadata Inspection');
+  const target = { projectId, targetId };
+  let analyzed;
+  await expect.poll(async () => {
+    const reply = await page.evaluate(input => window.forge.project.metadataStatus(input), target);
+    analyzed = reply.ok && reply.value.state === 'current' ? reply.value.latest : undefined;
+    return analyzed?.itemCount;
+  }, { timeout: 45_000 }).toBe(Object.keys(fixture).length + (fullVideo ? 3 : 1));
+  const pageFiles = await page.evaluate(input => window.forge.project.metadataFiles(input),
+    { ...target, resultId: analyzed.id, offset: 0, limit: 100 });
+  make(pageFiles);
+  const { files } = pageFiles.value;
+  const linkedTable = { projectId, nodeId: dataset };
+  const workbook = await page.evaluate(input => window.forge.project.datasetWorkbook(input), linkedTable);
+  make(workbook);
+  const before = workbook.value;
+  assert(before.workbook.sheets.some(sheet => sheet.name === 'Metadata Inspection'));
   const selection = name => {
     const file = files.find(file => file.asset.name === name);
     assert(file, name);
@@ -236,9 +270,9 @@ try {
   assert((await scan('02-related.md')).signals.some(item => item.kind === 'relatedText' && item.sourceVersionId === notes.source.versionId));
   const document = await scan('03-pages.pdf');
   assert(document.units.some(unit => unit.location.page === 1 && unit.method === 'pdfText' && /invoice/i.test(unit.text)));
-  assert(document.units.some(unit => unit.location.page === 2 && unit.method === 'windowsOcr' && /москва/iu.test(unit.text)));
+  assert(document.units.some(unit => unit.location.page === 2 && matchesScanText(unit, 0)));
   const scanned = await scan('04-scan.png');
-  assert(scanned.units.some(unit => /проверка/iu.test(unit.text) && unit.location.box?.length === 4));
+  assert(scanned.units.some(unit => matchesScanText(unit, 1) && unit.location.box?.length === 4));
   assert(scanned.signals.some(item => item.kind === 'recordedWorkflow' && item.links[0]?.from === '1'));
   const audio = await scan('05-speech.wav');
   assert(audio.signals.some(item => item.kind === 'audioMeasurements' && item.endMs > 9000 && item.peakDbfs < 0));
@@ -277,7 +311,7 @@ try {
   assert.equal((await scan('12-broken.pdf')).checks.find(item => item.name === 'PDF pages').status, 'unreadable');
   const video = await scan('13-video.mp4');
   assert(video.units.some(unit => unit.method === 'subtitles' && unit.location.track === 1 && /meeting agenda/i.test(unit.text)));
-  assert(video.units.some(unit => unit.method === 'windowsOcr' && unit.location.timeMs === 0 && /москва/iu.test(unit.text)));
+  assert(video.units.some(unit => unit.location.timeMs === 0 && matchesScanText(unit, 0)));
   assert((await scan('14-word.docx')).units.some(unit => unit.method === 'docxText' && /secure protocol/.test(unit.text)));
   assert((await scan('15-sheet.xlsx')).units.some(unit => unit.method === 'spreadsheetCells' &&
     unit.location.row === 1 && unit.location.sheet === 'Example' && /2026-12-15/.test(unit.text)));
@@ -341,7 +375,7 @@ try {
     assert.deepEqual(actual.value, before);
   } finally { reopened.close(); }
   await writeFile(path.join(run, 'reports.json'), JSON.stringify(reports, null, 2));
-  console.log(JSON.stringify({ outcome: 'PASS', run, scenarios: Object.keys(reports), stableData: true, speech: 'real whisper.cpp' }));
+  console.log(JSON.stringify({ outcome: 'PASS', run, scenarios: Object.keys(reports), stableData: true, speech: 'real whisper.cpp', ocrLanguage }));
 } catch (error) {
   if (app) {
     const page = await app.firstWindow().catch(() => undefined);

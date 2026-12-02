@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { cp, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { canonical, fileDigest, metadataRuntimeName } from './release-format.mjs';
 import { intelligenceCache, intelligenceDownload, intelligenceSources, stageIntelligenceRuntime, stageOpenVocabulary, vocabularySources } from './stage-intelligence-tools.mjs';
 
@@ -66,7 +66,8 @@ export async function assembleMetadataRuntime(output, version, commitSha) {
       await writeFile(path.join(folder, name), await intelligenceDownload(name, [url, 'sha256', digest]), { flag: 'wx' });
     }));
     extract(path.join(scratch, 'python.zip'), python);
-    await writeFile(path.join(python, 'python313._pth'), 'python313.zip\n.\nLib\\site-packages\n');
+    await writeFile(path.join(python, 'python313._pth'), 'python313.zip\n.\nLib\\site-packages\nimport site\n');
+    await cp(fileURLToPath(new URL('./windows/openusd-sitecustomize.py', import.meta.url)), path.join(python, 'sitecustomize.py'));
     extract(path.join(scratch, 'usd.whl'), usd);
     await cp(path.join(usd, 'usd_core-26.8.dist-info', 'licenses', 'LICENSE.txt'), path.join(notices, 'openusd-license.txt'));
     await cp(path.join(python, 'LICENSE.txt'), path.join(notices, 'python-license.txt'));
