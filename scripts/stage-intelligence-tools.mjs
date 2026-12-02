@@ -70,7 +70,8 @@ export async function stageIntelligenceRuntime(destination = intelligenceRuntime
   if (destination === intelligenceRuntime && await stat(path.join(destination, 'c2patool.exe')).then(info => info.isFile(), () => false)) return destination;
   const scratch = await mkdtemp(path.join(tools, '.intelligence-'));
   try {
-    const output = path.join(scratch, 'runtime');
+    const development = destination === intelligenceRuntime;
+    const output = development ? path.join(scratch, 'runtime') : destination;
     await mkdir(output);
     await Promise.all(Object.keys(intelligenceSources).map(async name => {
       const destination = name.endsWith('.onnx') || name.endsWith('.pem') ? output : scratch;
@@ -93,7 +94,7 @@ export async function stageIntelligenceRuntime(destination = intelligenceRuntime
       await cp(path.join(folder, 'package'), destination, { recursive: true });
     }
     await writeFile(path.join(output, 'runtime.json'), JSON.stringify({ c2paVersion, ortVersion, modelRevision, trustRevision }, null, 2));
-    await rename(output, destination);
+    if (development) await rename(output, destination);
     return destination;
   } finally {
     if (path.dirname(scratch) === tools) await rm(scratch, { recursive: true, force: true });
@@ -105,7 +106,7 @@ export async function stageOpenVocabulary(runtime, portable = false) {
   if (await stat(path.join(destination, 'owlvit.onnx')).then(info => info.isFile(), () => false)) return destination;
   const scratch = await mkdtemp(path.join(tools, '.open-vocabulary-'));
   try {
-    const output = path.join(scratch, 'runtime');
+    const output = portable ? destination : path.join(scratch, 'runtime');
     await mkdir(output);
     for (const [name, file] of [
       ['owlvit.onnx', 'owlvit.onnx'], ['owlvit-tokenizer.json', 'tokenizer.json'],
@@ -117,7 +118,7 @@ export async function stageOpenVocabulary(runtime, portable = false) {
     const scope = portable ? output : path.join(output, 'node_modules', '@huggingface');
     if (!portable) await mkdir(scope, { recursive: true });
     await rename(path.join(scratch, 'package'), path.join(scope, 'tokenizers'));
-    await rename(output, destination);
+    if (!portable) await rename(output, destination);
     return destination;
   } finally {
     if (path.dirname(scratch) === tools) await rm(scratch, { recursive: true, force: true });

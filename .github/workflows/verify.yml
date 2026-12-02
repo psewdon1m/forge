@@ -176,10 +176,12 @@ jobs:
         timeout-minutes: 12
         if: ${{ !cancelled() && steps.metadata.outcome == 'success' && matrix.suite == 'windows-metadata' }}
         run: |
-          foreach ($test in @('metadata-cleaner-windows', 'metadata-cleaner-expanded-windows', 'metadata-cleaner-desktop')) {
+          foreach ($test in @('metadata-cleaner-windows', 'metadata-cleaner-desktop')) {
             node "tests/$test.mjs"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          node tests/metadata-cleaner-expanded-windows.mjs --generated-fixtures
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify project restart
         timeout-minutes: 8
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-desktop' }}

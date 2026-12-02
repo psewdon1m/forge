@@ -19,7 +19,7 @@ try {
 
     & (Join-Path $PSScriptRoot 'verify.ps1') -Suite Integration
 
-    $packageArguments = @('tests/release-windows.mjs')
+    $packageArguments = @('tests/release-windows.mjs', '--committed')
     if ($Docker) { $packageArguments += '--docker' }
     node @packageArguments
     if ($LASTEXITCODE -ne 0) { throw 'Candidate packaging or signed first-install smoke failed.' }

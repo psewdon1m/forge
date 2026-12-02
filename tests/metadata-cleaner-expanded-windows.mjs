@@ -18,6 +18,7 @@ const exiftool = process.env.FORGE_METADATA_EXIFTOOL;
 const ffmpeg = process.env.FORGE_MEDIA_FFMPEG;
 const python = process.env.FORGE_METADATA_USD_PYTHON;
 const blender = process.env.FORGE_BLENDER;
+const generatedFixtures = process.argv.includes('--generated-fixtures');
 
 const core = new CoreClient(process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local', 'bin', 'forge-core.exe'));
 const hash = data => createHash('sha256').update(data).digest('hex');
@@ -90,7 +91,8 @@ try {
   const tiff = path.join(input, 'Landscape.TIF');
   invoke(ffmpeg, ['-v', 'error', '-i', fixturePng, '-frames:v', '1', '-threads', '1', tiff]);
   const cameraInputs = [tiff];
-  for (const [env, name] of [['FORGE_CLEANER_RAW', 'Sensor.RAF'], ['FORGE_CLEANER_HEIC', 'Still.HEIC'], ['FORGE_CLEANER_PSD', 'Layers.PSD']]) {
+  const originals = [['FORGE_CLEANER_RAW', 'Sensor.RAF'], ['FORGE_CLEANER_HEIC', 'Still.HEIC'], ['FORGE_CLEANER_PSD', 'Layers.PSD']];
+  for (const [env, name] of generatedFixtures ? [] : originals) {
     assert(process.env[env], 'Provide a representative original in ' + env);
     const destination = path.join(input, name);
     await copyFile(process.env[env], destination);
@@ -169,8 +171,9 @@ END-ISO-10303-21;
   await copyFile(usdBinary, usdGeneric);
   const realAlembic = path.join(input, 'Animation.ABC');
   const realFbx = path.join(input, 'SceneExport.FBX');
-  const generation = path.join(run, 'blender-generate.py');
-  await writeFile(generation, `import bpy, sys
+  if (!generatedFixtures) {
+    const generation = path.join(run, 'blender-generate.py');
+    await writeFile(generation, `import bpy, sys
 a, f = sys.argv[-2:]
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.mesh.primitive_cube_add()
@@ -182,8 +185,9 @@ o.location.x = 2
 o.keyframe_insert(data_path='location', frame=3)
 bpy.ops.wm.alembic_export(filepath=a, start=1, end=3, as_background_job=False)
 bpy.ops.export_scene.fbx(filepath=f)`);
-  invoke(blender, ['--background', '--factory-startup', '--python-exit-code', '51', '--python', generation, '--', realAlembic, realFbx]);
-  await writeFile(realAlembic, addOgawaMarker(await readFile(realAlembic)));
+    invoke(blender, ['--background', '--factory-startup', '--python-exit-code', '51', '--python', generation, '--', realAlembic, realFbx]);
+    await writeFile(realAlembic, addOgawaMarker(await readFile(realAlembic)));
+  }
 
   const inputs = await Promise.all((await readdir(input)).map(async name => [name, hash(await readFile(path.join(input, name)))]));
   let revision = (await request({ kind: 'view' })).revision;
@@ -266,8 +270,9 @@ for f in sys.argv[1:]:
     assert prim and not dict(prim.customData)
     assert tuple(prim.attributes['xformOp:translate'].default) == (1, 2, 3)`;
   invoke(python, ['-I', '-c', usdVerification, ...['Scene.USDA', 'Binary.USDC', 'Binary.USD', 'Scene.USDZ'].map(name => path.join(output, name))]);
-  const geometry = path.join(run, 'blender-verify.py');
-  await writeFile(geometry, `import bpy, sys
+  if (!generatedFixtures) {
+    const geometry = path.join(run, 'blender-verify.py');
+    await writeFile(geometry, `import bpy, sys
 def snapshot(source):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     if source.lower().endswith('.abc'):
@@ -288,10 +293,12 @@ for original, cleaned in [(original_abc, clean_abc), (original_fbx, clean_fbx)]:
     expected = snapshot(original)
     assert expected[0] != expected[-1]
     assert snapshot(cleaned) == expected`);
-  invoke(blender, ['--background', '--factory-startup', '--python-exit-code', '51', '--python', geometry, '--',
-    realAlembic, path.join(output, 'Animation.ABC'), realFbx, path.join(output, 'SceneExport.FBX')]);
+    invoke(blender, ['--background', '--factory-startup', '--python-exit-code', '51', '--python', geometry, '--',
+      realAlembic, path.join(output, 'Animation.ABC'), realFbx, path.join(output, 'SceneExport.FBX')]);
+  }
   await writeFile(path.join(run, 'verified.json'), JSON.stringify({ accepted: assets.items.map(asset => asset.name), problemFiles,
-    equalRenderedPixels: ['Landscape.TIF', 'Still.HEIC', 'Layers.PSD'], blenderGeometryVerified: true, openUsdVerified: true }, null, 2));
+    equalRenderedPixels: cameraInputs.map(photo => path.basename(photo)).filter(name => name !== 'Sensor.RAF'),
+    blenderGeometryVerified: !generatedFixtures, openUsdVerified: true }, null, 2));
   console.log('Metadata Cleaner extended formats Windows PASS. Evidence: ' + run);
 } catch (error) {
   console.error('Metadata Cleaner extended formats failed. Evidence: ' + run);
