@@ -139,6 +139,26 @@ impl Project {
         }
     }
 
+    pub fn export_live_editor_photo(
+        &self,
+        id: Uuid,
+        version: Uuid,
+        output_version: Uuid,
+        destination: &Path,
+    ) -> Result<()> {
+        let (space, _, _) = self.read_data_head()?;
+        if input(&space, id).is_none_or(|(_, asset)| asset.version_id != version) {
+            return Err(Error::Link("SOURCE_CHANGED", "The Editor input changed"));
+        }
+        let asset = self
+            .live_editor_asset(&space, id)
+            .filter(|asset| {
+                asset.version_id == output_version && crate::data_links::is_image(asset.format)
+            })
+            .ok_or(Error::AssetUnavailable)?;
+        self.export_source_for_viewing(SourceFile::Managed(asset), destination)
+    }
+
     pub(super) fn verify_generated_asset(
         &self,
         asset: &AssetRef,

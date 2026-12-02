@@ -2,11 +2,13 @@ mod assets;
 mod byte_size;
 mod calendar;
 mod checklist;
+pub mod cinema;
 mod data_links;
 pub mod dataset;
 pub mod diagnostics;
 mod directory;
 pub mod editor;
+mod file_filter;
 pub mod git;
 pub mod intelligent;
 mod local_tool;
@@ -42,10 +44,11 @@ pub use project::workflow_zip;
 pub use project::{
     AnalysisPhase, AssetPage, BackupInfo, ChecklistRecordPage, ClipboardAttachment,
     ComparisonMediaSelection, ComparisonRequest, ComparisonSide, DocumentaryPage, EditRequest,
-    EditTextAssetRequest, EditorExportRequest, EditorPreviewRequest, LinkedText, MetadataRequest,
-    MetadataSummary, PaletteFrame, PaletteRequest, PaletteStatus, PaletteSummary, Project,
-    ProjectView, RefreshImportedAssets, ReplaceAssetRequest, ResearchStatus, RevisionEntry,
-    SettingsBackupInfo, create_settings_backup, inspect_settings_backup, read_settings_backup,
+    EditTextAssetRequest, EditorExportRequest, EditorPreviewRequest, FlattenedCleanerPdf,
+    LinkedText, MetadataRequest, MetadataSummary, PaletteFrame, PaletteRequest, PaletteStatus,
+    PaletteSummary, Project, ProjectView, RefreshImportedAssets, ReplaceAssetRequest,
+    ResearchStatus, RevisionEntry, SettingsBackupInfo, create_settings_backup,
+    inspect_settings_backup, read_settings_backup,
 };
 pub use project::{
     PreparedUpdateBackup, RecoveredUpdateBackup, UpdateBackupInfo, UpdateBackupReceipt,

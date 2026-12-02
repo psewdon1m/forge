@@ -6,12 +6,13 @@ export const applicationChapters: DocChapter[] = [
     summary: 'Look up the processing stages available within a Pipeline and how to connect them.',
     articles: [
       {
-        id: 'pipeline-endpoints', title: 'Import, View and Export',
+        id: 'pipeline-endpoints', title: 'Import, Viewer and Export',
         summary: 'Route an image into the graph, inspect intermediate results, and publish the chosen branch.',
         sections: [
           { title: 'Image endpoints', terms: [
-            ['Import', 'Supplies the current image from Pipeline’s input on Space. Reconnect Image on Space to switch to another individual File.'],
-            ['View', 'Shows the connected image. It passes the image through on Image out, so you can keep it in the main branch or attach it to an inspection branch. Transparency appears over a checkerboard.'],
+            ['Import', 'Supplies the image from Pipeline’s Image input on Space. Media A and Media B supply individual image, audio or video files from the corresponding Space inputs.'],
+            ['Viewer', 'Connect either input for Single view. With any pair of images or videos, choose Single, Side by side, Horizontal split, Vertical split, or Opacity on the card. Drag a divider to compare split views. Zoom with the wheel, drag to pan, and double-tap Space with the viewer focused to fit. Playback and seeking affect videos and synchronize when both inputs are videos.'],
+            ['Viewer Image out', 'Passes the image from A through the graph, or the image from B if A is unconnected. Comparison modes affect the display. Video uses the media inputs.'],
             ['Export', 'Publishes the image connected to its input through Pipeline’s Image output on Space. A pass-through graph can retain the source version. A disconnected Export supplies no image.'],
           ] },
           { title: 'Run a batch', paragraphs: [
@@ -31,7 +32,8 @@ export const applicationChapters: DocChapter[] = [
             ['Rectangle, Ellipse and Polygon masks', 'Create a mask with shape coverage in alpha. Adjust the geometry, feather, opacity or inversion. Connect Mask out to Merge’s Mask input.'],
           ] },
           { title: 'Position and combine', terms: [
-            ['Transform', 'Moves, scales, rotates or flips an image within its frame. Center is its placement and Pivot is the origin for geometric operations. Select a Transform to adjust placement in a connected View.'],
+            ['Transform', 'Moves, scales, rotates or flips an image within its frame. Center is its placement and Pivot is the origin for geometric operations. Select a Transform to adjust placement in a connected Viewer.'],
+            ['Crop', 'Connect an image and choose Crop & rotate. Drag the edges or move the frame. Hold Shift to keep the original ratio or Alt for symmetrical resizing. Type an angle or use the rotation handle. Press Enter or Apply crop to publish the new frame downstream.'],
             ['Merge', 'Connect the base to Background and the layer to Foreground. An optional Mask restricts the foreground. Merge uses alpha in a transparent mask and luminance for an opaque one. Apply Mode controls color blending, and Operator controls alpha combination.'],
             ['Channels', 'Keep selected RGBA components. Alpha alone produces a white mask with the original coverage and can drive Merge’s Mask input.'],
           ] },
@@ -40,7 +42,7 @@ export const applicationChapters: DocChapter[] = [
       },
       {
         id: 'pipeline-color', title: 'Color, tone and detail',
-        summary: 'Use dedicated adjustments in sequence. Add a View or scope on either side to compare the stages.',
+        summary: 'Use dedicated adjustments in sequence. Connect two stages to a Viewer or measure them with scopes.',
         sections: [
           { title: 'Primary adjustments', terms: [
             ['Tonal Adjustment', 'Set Gain, Lift, Gamma, Contrast, Brightness and input or output levels. Raising a black point changes the tonal range before later nodes run.'],
@@ -51,6 +53,7 @@ export const applicationChapters: DocChapter[] = [
           { title: 'Specialized stages', terms: [
             ['Curves', 'Remap values with control points. Choose the color space and channel, and adjust the curve or set precise In and Out values. The diagonal preserves the values.'],
             ['Blur', 'Choose a filter and pixel size. Lock the axes for an even blur or adjust them separately. Channels and Blend control the contribution of the result.'],
+            ['Color Channels', 'Connect R, G, B, Y, Cb, Cr or alpha as separate grayscale images at the input size. Y, Cb and Cr use BT.709 coefficients with full-range levels and no chroma subsampling. The RGBA toggles affect Image out.'],
             ['RAW Develop', 'Adjust developer controls such as white balance and exposure for a compatible RAW source.'],
             ['EXR Slicer', 'Choose an available image pass from an OpenEXR source. The layer outputs depend on the passes present in the file.'],
           ] },
@@ -62,7 +65,7 @@ export const applicationChapters: DocChapter[] = [
       },
       {
         id: 'pipeline-monitors', title: 'Monitor a Pipeline stage',
-        summary: 'Attach the four image scopes directly to the stage you want to measure.',
+        summary: 'Attach image scopes to processing stages and audio scopes to media inputs.',
         sections: [
           { title: 'Branch from Image out', terms: [
             ['Vectorscope', 'Chroma magnitude and hue distribution.'],
@@ -73,6 +76,12 @@ export const applicationChapters: DocChapter[] = [
           { title: 'Compare two points', paragraphs: [
             'Connect one instance before an adjustment and another after. The scopes render inside their Pipeline cards. On Space, the corresponding standalone scope has a larger Plain with a pointer readout.',
           ] },
+          { title: 'Read audio', terms: [
+            ['Frequency Spectrum', 'Displays levels across frequency at the current playback position.'],
+            ['Spectrogram', 'Maps changing frequency content across time.'],
+            ['Audio Waveform', 'Shows the signal envelope across the file.'],
+            ['Oscilloscope', 'Shows individual audio samples on a millisecond scale.'],
+          ], paragraphs: ['Connect Media A or Media B from Import to Audio. The controls are on the card. When the source plays, the monitor follows its playback position.'] },
         ],
         related: ['node-vectorscope', 'node-histogram', 'node-rgb-parade', 'node-waveform'],
       },
@@ -80,7 +89,7 @@ export const applicationChapters: DocChapter[] = [
   },
   {
     id: 'settings-help', title: 'Settings', group: 'Application',
-    summary: 'Understand the seven settings families and what each option changes.',
+    summary: 'Find workspace preferences, local tools, storage and updates.',
     articles: [
       {
         id: 'settings-startup', title: 'Startup preferences', action: 'startup',
@@ -99,7 +108,7 @@ export const applicationChapters: DocChapter[] = [
           ['Snap to grid', 'Off allows free placement. On aligns supported moves and sizes to the grid. You can also toggle it from the canvas.'],
           ['Grid spacing', 'Choose 8, 16, 24, 32, 48 or 64 px. The default is 16 px. A larger step makes the snapping less fine.'],
           ['Show minimap', 'Show the navigable overview on canvas. It is on by default.'],
-          ['Auto-refresh imported files', 'On by default. Space and Scheme file cards follow changes at the original path. Turning this off pauses the file cards. A Directory node continues to read its selected folder live.'],
+          ['Auto-refresh imported files', 'On by default. Space and Scheme files follow changes at the original path and publish updated versions to connected nodes such as Metadata Inspection. Turning this off pauses that refresh. Directory continues to read its selected folder live.'],
         ] }],
         related: ['space-navigation', 'live-file-sources'],
       },
@@ -111,7 +120,7 @@ export const applicationChapters: DocChapter[] = [
           ['Hardware acceleration', 'Use the GPU for supported graphics and media work. New Editor renders use this setting as soon as it is saved. Restart Forge to apply the change fully to its interface.'],
           ['Editor video render', 'With acceleration enabled, Forge tries NVIDIA NVENC for supported encodes and CUDA decoding where available. It can use CPU encoding, CPU decoding, or both as required. Video filters may still run on the CPU.'],
           ['View render logs', 'Open Logs filtered to Editor video renders to check the request, processing path, fallback and duration.'],
-          ['Pipeline preview quality', 'Fast uses smaller working previews. Balanced is the default. Detail uses larger previews where possible. This setting applies to View previews in the graph.'],
+          ['Pipeline preview quality', 'Fast uses smaller working previews. Balanced is the default. Detail uses larger previews where possible. This setting applies to Viewer previews in the graph.'],
           ['Show resource indicators', 'Display CPU, RAM, disk and FPS in Space and Pipeline. The dot reflects the canvas rendering rate. Turning this off removes the overlay and stops its sampling.'],
         ] }],
         related: ['pipeline-graph', 'node-editor', 'diagnostic-logs'],
@@ -125,6 +134,23 @@ export const applicationChapters: DocChapter[] = [
           ['Move between views', 'An active file player continues in the same project. Stop playback from the original player or close the project.'],
         ] }],
         related: ['file-viewer'],
+      },
+      {
+        id: 'settings-metadata', title: 'File analysis and the Metadata runtime', action: 'metadata',
+        summary: 'Check whether the signed local analysis tools are ready and recover from an interrupted installation.',
+        keywords: 'metadata runtime c2pa ocr whisper yolox owl-vit openusd 7zip install retry file analysis',
+        sections: [
+          { title: 'Tools supplied by Forge', paragraphs: [
+            'The standard installation includes ExifTool, FFmpeg and FFprobe for file properties and media streams. The extended component adds C2PA verification, object models, OCR, local Whisper, OpenUSD and archive tools.',
+            'Use Settings → File analysis to check the installed component. The full Windows installer includes it. An update can prepare the component after Forge opens.',
+            'Forge renders PDF pages for layer comparison and cleaning. The extended component supplies OCR to help identify text in the compared regions.',
+          ] },
+          { title: 'Recover an interrupted installation', steps: [
+            'If installation fails, choose View Metadata logs and open Prepare signed Metadata runtime. The event distinguishes a descriptor, download or installation failure.',
+            'Choose Retry installation to fetch and verify the component for your current release. The full installer can install the bundled component offline.',
+          ] },
+        ],
+        related: ['node-metadata', 'metadata-evidence', 'metadata-intelligence', 'node-metadata-cleaner', 'diagnostic-logs'],
       },
       {
         id: 'settings-keyboard', title: 'Keyboard shortcuts', action: 'keyboard',
@@ -239,12 +265,18 @@ export const applicationChapters: DocChapter[] = [
             ['Refresh imported files', 'Forge groups the changed sources it processes in one check. Details show counts, the project revision and duration. A rejected replacement is a warning. Unchanged sources and routine checks create no entry.'],
             ['Complete Calendar schedule mark', 'The result of recording completion in Calendar after a scheduled workflow. Search by the reference to find related workflow events. If a workflow task fails, inspect its error and check the Calendar mark.'],
           ] },
+          { title: 'File analysis events', terms: [
+            ['Metadata shortcut', 'Show events from Metadata Inspection, Metadata Cleaner and the signed runtime. Search by an event name or reference when you need a particular step.'],
+            ['Metadata Inspection', 'Logs records completed deep and forensic scans, import observations, content and full-video analyses, and report or asset exports. A canceled analysis or export is shown as canceled.'],
+            ['Metadata Cleaner', 'Open the Cleaner workflow step for its mode, completed and failed counts, trigger and duration. A partial batch has a warning and no completion signal. The connected Dataset identifies the failed inputs, including PDFs that could not be flattened.'],
+            ['Signed Metadata runtime', 'A preparation event identifies a descriptor, download or installation failure. Use File analysis in Settings to check the component and retry. Logs omit metadata values, prompts, extracted text, file names and paths.'],
+          ] },
           { title: 'Keep local diagnostics bounded', paragraphs: [
             'Use Log storage in Logs or Settings → Storage & backups. Select how many days to keep, clean expired entries immediately, or clear the diagnostic logs with confirmation.',
             'Forge applies retention and rotates diagnostics at its storage limits. Cleanup applies to this profile’s diagnostics. Project workflow records are available as individual files in the project’s .history folder.',
           ] },
         ],
-        related: ['workflow-history', 'workflow-troubleshooting', 'node-editor', 'settings-performance', 'live-file-sources', 'settings-storage'],
+        related: ['workflow-history', 'workflow-troubleshooting', 'node-editor', 'settings-performance', 'settings-metadata', 'live-file-sources', 'settings-storage'],
       },
     ],
   },

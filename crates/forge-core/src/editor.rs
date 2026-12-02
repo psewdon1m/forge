@@ -12,7 +12,7 @@ mod text;
 mod transform;
 
 pub use blur::Blur;
-pub use channels::Channels;
+pub use channels::{Channels, ColorChannel};
 #[cfg(windows)]
 pub(crate) use color_processing::{Alpha, Range};
 pub use contrast::Contrast;
@@ -41,7 +41,10 @@ use uuid::Uuid;
 pub enum PreviewTarget {
     View(Uuid),
     Scope(Uuid),
+    Input(Uuid, crate::scheme::ImageInput),
 }
+mod crop;
+pub use crop::Crop;
 
 use crate::{
     AssetFormat, AssetRef, Content, Error, Result, assets::image_reader, data_links::is_image,

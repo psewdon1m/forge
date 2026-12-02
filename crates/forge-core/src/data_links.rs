@@ -18,7 +18,7 @@ pub(crate) const POOL: &str = "forge.pool";
 const MAX_LINKS: usize = 50_000;
 const MAX_ITEMS: usize = 5_000;
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash, Serialize)]
 pub enum DataType {
     FileCollection,
     ImageCollection,
@@ -131,6 +131,9 @@ fn pool_output_type(
     }
     match (portal_type(target), port) {
         (Some(crate::web_sources::TYPE_ID), "links") => return Some(DataType::LinkCollection),
+        (Some(kind), "files") if crate::file_filter::Filter::from_type(kind).is_some() => {
+            return Some(DataType::FileCollection);
+        }
         (Some(crate::dataset::TYPE_ID), "data") | (Some(POOL), "assets") => {
             return Some(DataType::FileCollection);
         }
@@ -386,6 +389,9 @@ pub(crate) fn set_gallery(node: &mut Node, gallery: &Gallery) -> Result<()> {
 }
 
 fn output(content: &Content, port: &str) -> Option<DataType> {
+    if let Some(filter) = crate::file_filter::Filter::from_content(content) {
+        return filter.provides(port).then_some(DataType::FileCollection);
+    }
     if portal_type(content) == Some(POOL) {
         return match port {
             "out" => pool_type(content),
@@ -420,6 +426,7 @@ fn output(content: &Content, port: &str) -> Option<DataType> {
             }
             (Some(GALLERY), "images") => Some(DataType::ImageCollection),
             (Some(crate::editor::TYPE_ID), "batch") => Some(DataType::FileCollection),
+            (Some(crate::cinema::TYPE_ID), "batch") => Some(DataType::FileCollection),
             (Some(crate::editor::TYPE_ID), crate::editor::OUTPUT_PORT) => {
                 Some(DataType::ImageCollection)
             }
@@ -492,6 +499,14 @@ pub(crate) fn inline_text<'a>(content: &'a Content, port: &str) -> Result<Option
 }
 
 fn input(content: &Content, port: &str, data_type: DataType) -> Option<usize> {
+    if crate::file_filter::Filter::from_content(content).is_some() {
+        return (port == "files"
+            && matches!(
+                data_type,
+                DataType::FileCollection | DataType::ImageCollection
+            ))
+        .then_some(64);
+    }
     if portal_type(content) == Some(POOL) {
         return (port == "assets" && poolable(data_type)).then_some(64);
     }
@@ -505,6 +520,7 @@ fn input(content: &Content, port: &str, data_type: DataType) -> Option<usize> {
         return Some(8);
     }
     match (portal_type(content), port, data_type) {
+        (Some(crate::cinema::TYPE_ID), "url", DataType::TextContent) => Some(1),
         (Some(kind), "audio", DataType::FileCollection) if crate::workflow::audio_scope(kind) => {
             Some(1)
         }
@@ -554,6 +570,11 @@ fn input(content: &Content, port: &str, data_type: DataType) -> Option<usize> {
             Some(crate::editor::TYPE_ID),
             crate::editor::INPUT_PORT,
             DataType::ImageCollection | DataType::FileCollection,
+        ) => Some(1),
+        (
+            Some(crate::editor::TYPE_ID),
+            "mediaA" | "mediaB",
+            DataType::FileCollection | DataType::ImageCollection,
         ) => Some(1),
         (Some(PALETTE), "images", DataType::ImageCollection | DataType::FileCollection)
         | (Some(METADATA), "files", DataType::FileCollection | DataType::ImageCollection) => {
@@ -630,9 +651,13 @@ pub(crate) fn comparison_source(content: &Content, port: &str) -> bool {
             matches!(port, "files" | "images") && comparison_format(asset.format)
         }
         Content::Portal { type_id, .. } if type_id == POOL => port == "out",
+        _ if crate::file_filter::Filter::from_content(content).is_some() => {
+            output(content, port).is_some()
+        }
         _ => matches!(
             (portal_type(content), port),
             (Some(GALLERY), "images" | "files")
+                | (Some(crate::workflow::EDITOR), "files")
                 | (Some(crate::editor::TYPE_ID), crate::editor::OUTPUT_PORT)
         ),
     }
@@ -641,7 +666,8 @@ pub(crate) fn comparison_source(content: &Content, port: &str) -> bool {
 fn opaque(content: &Content) -> bool {
     matches!(content, Content::Portal { .. })
         && !portal_type(content).is_some_and(|kind| {
-            crate::workflow::known(kind)
+            crate::file_filter::Filter::from_type(kind).is_some()
+                || crate::workflow::known(kind)
                 || crate::workflow::scope(kind)
                 || crate::workflow::audio_scope(kind)
         })
@@ -1045,6 +1071,7 @@ fn check_endpoints(
     }
     if portal_type(recipient) == Some(crate::dataset::TYPE_ID)
         && target_port == "data"
+        && crate::file_filter::Filter::from_content(provider).is_none()
         && matches!(
             output(provider, source_port),
             Some(DataType::FileCollection)
@@ -1053,6 +1080,16 @@ fn check_endpoints(
         return Err(Error::Link(
             "LINK_INCOMPATIBLE",
             "Connect a table or Pool to Dataset",
+        ));
+    }
+    if portal_type(recipient) == Some(crate::editor::TYPE_ID)
+        && matches!(target_port, "mediaA" | "mediaB")
+        && !matches!(provider, Content::Asset { asset }
+            if matches!(source_port, "files" | "images") && (audio_scope_format(asset.format) || is_gallery_media(asset.format)))
+    {
+        return Err(Error::Link(
+            "LINK_INCOMPATIBLE",
+            "Connect one image, audio or video file to a Pipeline media input",
         ));
     }
     if portal_type(recipient) == Some(crate::editor::TYPE_ID)
@@ -1101,6 +1138,9 @@ fn check_endpoints(
                 (source_port == "images" && is_image(asset.format))
                     || (source_port == "files" && crate::video::is_video(asset.format))
             }
+            _ if crate::file_filter::Filter::from_content(provider).is_some() => {
+                output(provider, source_port).is_some()
+            }
             _ => matches!(
                 (portal_type(provider), source_port),
                 (Some(GALLERY), "images")
@@ -1138,7 +1178,7 @@ fn check_endpoints(
     {
         return Err(Error::Link(
             "LINK_INCOMPATIBLE",
-            "Connect media files to Comparison directly or through a Gallery or Pool",
+            "Connect visual files or the output of Editor, Gallery, or Pool to Comparison",
         ));
     }
     if portal_type(provider) == Some(COMPARISON) {

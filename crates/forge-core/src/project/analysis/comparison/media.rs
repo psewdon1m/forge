@@ -58,11 +58,14 @@ impl Project {
         if !is_image(format) && !format.is_vector() {
             return Err(Error::Invalid("Choose an image for Comparison"));
         }
+        let mut bytes = Vec::new();
         if let SourceFile::Managed(asset) = &file {
+            if self.verify_generated_asset(asset, &mut bytes, MAX_FILE_BYTES, || Ok(()))? {
+                return crate::assets::visual_thumbnail_bytes(bytes, format, 384);
+            }
             return AssetStore::open(&self.root, &self.connection, false)?
                 .visual_thumbnail(asset, 384);
         }
-        let mut bytes = Vec::new();
         file.verify(self, &mut bytes, MAX_FILE_BYTES, || Ok(()))?;
         crate::assets::visual_thumbnail_bytes(bytes, format, 384)
     }
@@ -98,6 +101,9 @@ fn comparison_collection<'a>(
         Content::Asset { asset } => Ok(LinkedCollection::Managed(ManagedCollection::File(
             Cow::Borrowed(asset),
         ))),
+        Content::Portal { type_id, .. } if type_id == crate::workflow::EDITOR => {
+            LinkedCollection::from_link(project, space, node, link)
+        }
         Content::Portal { type_id, .. } if type_id == crate::editor::TYPE_ID => {
             Ok(LinkedCollection::Managed(
                 super::super::editor::output_asset(

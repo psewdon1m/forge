@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import executablePath from 'electron';
 import { _electron, expect } from '@playwright/test';
-import { chromeCommand } from './chrome-command.mjs';
+import { chromeCommand, openSpaceNode } from './chrome-command.mjs';
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const parent = path.join(root, '.local', 'qualification');
@@ -49,7 +49,7 @@ try {
   await choose([file]);
   await button(page, 'Import files').click();
   await expect.poll(async () => (await api('view')).space.nodes.length).toBe(1);
-  await chromeCommand(page, 'Add object', 'Add Editor');
+  await chromeCommand(page, 'Add object', 'Add Pipeline');
   await button(page, 'Fit all').click();
   const { space } = await api('view');
   const projectId = space.projectId;
@@ -63,8 +63,8 @@ try {
   await links.getByLabel('Target port').selectOption(editorId + ':images');
   await button(links, 'Connect').click();
   await button(links, 'Close links').click();
-  await editor.dblclick();
-  const canvas = page.getByLabel('Editor canvas', { exact: true });
+  await openSpaceNode(page, editor);
+  const canvas = page.getByLabel('Pipeline canvas', { exact: true });
   const corrector = canvas.getByRole('group', { name: 'Corrector', exact: true });
   await chromeCommand(page, 'New node', 'Corrector');
   await expect(button(corrector, 'Resize Corrector')).toBeEnabled();
@@ -89,9 +89,9 @@ try {
   await button(page, 'Fit all').click();
   const output = async () => (await api('view')).editorOutputs[editorId];
   assert.equal((await output()).versionId, asset.content.asset.versionId);
-  await editor.dblclick();
+  await openSpaceNode(page, editor);
   await button(canvas, 'Fit all').click();
-  const rendered = canvas.getByRole('group', { name: 'View', exact: true }).locator('.editor-view-body img');
+  const rendered = canvas.getByRole('group', { name: 'Viewer', exact: true }).locator(':is(.editor-view-body,.comparison-stage) img');
   await expect(rendered).toHaveClass('alpha-checker');
   const reference = corrector.locator('.react-flow__handle.target[data-handleid="reference"]');
   await expect(reference).toHaveAttribute('aria-label', 'Reference input, unconnected');

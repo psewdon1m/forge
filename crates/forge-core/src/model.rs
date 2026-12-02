@@ -277,6 +277,10 @@ pub enum Change {
         id: Uuid,
         site: site::Site,
     },
+    EditCinema {
+        id: Uuid,
+        journal: crate::cinema::Journal,
+    },
     EditResearch {
         id: Uuid,
         action: research::Action,
@@ -500,13 +504,15 @@ impl Space {
                     } else if type_id == scheme::TYPE_ID && *schema_version == 1 {
                         scheme::Document::decode(payload)?;
                     } else if crate::workflow::known(type_id) && *schema_version == 1 {
-                        crate::workflow::Document::decode(payload)?;
+                        crate::workflow::Document::from_content(&node.content)?;
                     } else if type_id == crate::calendar::TYPE_ID && *schema_version == 1 {
                         crate::calendar::Calendar::decode(payload)?;
                     } else if type_id == crate::web_sources::TYPE_ID && *schema_version == 1 {
                         crate::web_sources::Sources::decode(payload)?;
                     } else if type_id == site::TYPE_ID && *schema_version == 1 {
                         site::Site::decode(payload)?;
+                    } else if type_id == crate::cinema::TYPE_ID && *schema_version == 1 {
+                        crate::cinema::Journal::decode(payload)?;
                     } else if type_id == research::TYPE_ID && *schema_version == 1 {
                         research::Document::decode(payload)?;
                     } else if type_id == intelligent::TYPE_ID && *schema_version == 1 {
@@ -703,6 +709,7 @@ impl Space {
                 crate::web_sources::Sources::edit(&mut self.node_mut(id)?.content, links)?
             }
             Change::EditSite { id, site } => site.store(&mut self.node_mut(id)?.content)?,
+            Change::EditCinema { id, journal } => journal.store(&mut self.node_mut(id)?.content)?,
             Change::Connect { id, source, target } => {
                 data_links::connect(&mut self.nodes, &mut self.links, id, source, target)?;
             }

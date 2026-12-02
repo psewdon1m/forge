@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import executablePath from 'electron';
 import { _electron, expect } from '@playwright/test';
-import { chromeCommand } from './chrome-command.mjs';
+import { chromeCommand, openSpaceNode } from './chrome-command.mjs';
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const parent = path.join(root, '.local', 'qualification');
@@ -33,14 +33,14 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name', { exact: true }).fill(title);
   await button(page, 'Create project').click();
-  await chromeCommand(page, 'Add object', 'Add Editor');
+  await chromeCommand(page, 'Add object', 'Add Pipeline');
   const { space } = await api('view');
   const projectId = space.projectId;
   const editorId = space.nodes.find(item => item.content.typeId === 'forge.pipeline').id;
   const editor = page.getByLabel('Space canvas', { exact: true }).locator(`.react-flow__node[data-id="${editorId}"]`);
   const preview = editor.locator('.asset-card-preview');
-  await editor.dblclick();
-  const canvas = page.getByLabel('Editor canvas', { exact: true });
+  await openSpaceNode(page, editor);
+  const canvas = page.getByLabel('Pipeline canvas', { exact: true });
   const card = name => canvas.getByRole('group', { name, exact: true });
   const shapes = ['Rectangle', 'Ellipse', 'Polygon'];
   for (const name of shapes) {
@@ -75,9 +75,9 @@ try {
   await chromeCommand(page, 'File', 'Open Project…');
   await expect(button(page, 'Fit all')).toBeEnabled();
   await button(page, 'Fit all').click();
-  await editor.dblclick();
+  await openSpaceNode(page, editor);
   await button(canvas, 'Fit all').click();
-  const rendered = card('View').locator('.editor-view-body img');
+  const rendered = card('Viewer').locator(':is(.editor-view-body,.comparison-stage) img');
   await expect(rendered).toHaveClass('alpha-checker');
   const output = async () => (await api('view')).editorOutputs?.[editorId];
   const pixels = async () => {
@@ -138,7 +138,7 @@ try {
   await expect.poll(async () => (await pixels())[3]).toEqual([127, 128, 0, 255]);
   await button(page, 'Back').click();
   await expect.poll(() => preview.evaluate(img => [img.naturalWidth, img.naturalHeight])).toEqual([80, 40]);
-  await editor.dblclick();
+  await openSpaceNode(page, editor);
   await card('Frame').getByText('Frame', { exact: true }).click();
   await page.keyboard.press('Delete');
   await expect(card('Frame')).toHaveCount(0);

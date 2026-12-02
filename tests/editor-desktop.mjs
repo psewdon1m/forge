@@ -71,7 +71,7 @@ try {
   const space = page.getByLabel('Space canvas', { exact: true });
   const card = space.locator(`.react-flow__node[data-id="${targetId}"]`);
   const preview = card.locator('.asset-card-preview');
-  await expect(card.locator('.react-flow__handle.target')).toHaveCount(1);
+  await expect(card.locator('.react-flow__handle.target')).toHaveCount(3);
   await expect(card.locator('.react-flow__handle.source')).toHaveCount(2);
   await expect(preview).toHaveCount(0);
 
@@ -173,7 +173,7 @@ try {
     await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 5 });
     await page.mouse.up();
   }
-  const wire = () => drag(node('Import').locator('.react-flow__handle.source'), node('Export').locator('.react-flow__handle.target'));
+  const wire = () => drag(node('Import').locator('.react-flow__handle.source[data-handleid="image"]'), node('Export').locator('.react-flow__handle.target'));
   await wire();
   await expect.poll(async () => (await current()).lines.length).toBe(1);
   await expect(edge).toHaveCount(1);
@@ -227,13 +227,13 @@ try {
   assert.ok(emptyY < surface.height - 40, 'The new View must start in empty canvas space');
   await page.mouse.click(surface.x + 224, surface.y + emptyY);
   await page.keyboard.press('Tab');
-  await canvas.getByRole('menuitem', { name: 'View', exact: true }).click();
-  const viewer = node('View');
-  const original = viewer.locator('.editor-view-body img');
-  const port = (name, direction) => node(name).locator('.react-flow__handle.' + direction);
+  await canvas.getByRole('menuitem', { name: 'Viewer', exact: true }).click();
+  const viewer = node('Viewer');
+  const original = viewer.locator('.comparison-stage img');
+  const port = (name, direction) => node(name).locator('.react-flow__handle.' + direction + '[data-handleid="image"]');
   await expect(original).toHaveCount(0);
   await button(canvas, 'Fit all').click();
-  await drag(port('Import', 'source'), port('View', 'target'));
+  await drag(port('Import', 'source'), port('Viewer', 'target'));
   await expect.poll(async () => {
     const graph = await current();
     const importId = graph.elements.find(item => item.kind === 'import')?.id;
@@ -247,7 +247,7 @@ try {
   const settings = await snap.getAttribute('aria-pressed');
   if (settings === 'true') await snap.click();
   await expect(snap).toHaveAttribute('aria-pressed', 'false');
-  const resize = viewer.getByRole('button', { name: 'Resize View', exact: true });
+  const resize = viewer.getByRole('button', { name: 'Resize Viewer', exact: true });
   const viewItem = async () => (await current()).elements.find(item => item.kind === 'view');
   const before = await viewItem();
   const grip = await resize.boundingBox();
@@ -274,12 +274,12 @@ try {
     return (item.position.y + item.height) % 16;
   }).toBe(0);
   assert.deepEqual(await original.evaluate(image => {
-    const body = image.closest('.editor-view-body');
+    const body = image.closest('.comparison-stage');
     return [getComputedStyle(body).padding, image.offsetWidth <= body.clientWidth && image.offsetHeight <= body.clientHeight,
       image.offsetWidth === body.clientWidth || image.offsetHeight === body.clientHeight, getComputedStyle(image).objectFit];
   }), ['0px', true, true, 'contain']);
 
-  await drag(port('View', 'source'), port('Export', 'target'));
+  await drag(port('Viewer', 'source'), port('Export', 'target'));
   await expect.poll(async () => {
     const { elements, lines } = await current();
     const kind = id => elements.find(item => item.id === id)?.kind;
@@ -331,7 +331,7 @@ try {
   await button(page, 'Fit all').click();
   await page.getByLabel('Space canvas', { exact: true }).locator(`.react-flow__node[data-id="${targetId}"]`).press('Enter');
   await expect(page.getByLabel('Pipeline canvas').getByRole('group', { name: 'Export', exact: true })).toContainText('Blue.jpg');
-  await expect.poll(() => page.locator('.editor-view-body img').evaluate(image => image.naturalWidth)).toBe(2048);
+  await expect.poll(() => page.locator(':is(.editor-view-body,.comparison-stage) img').evaluate(image => image.naturalWidth)).toBe(2048);
 } finally {
   await app.close();
 }

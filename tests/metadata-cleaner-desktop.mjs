@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { copyFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import electron from 'electron';
 import { _electron, expect } from '@playwright/test';
+import { PDFDict, PDFDocument, PDFName, PDFOperator, PDFRawStream, PDFString, rgb } from 'pdf-lib';
 import { chromeCommand, openSpaceNode } from './chrome-command.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -52,6 +53,7 @@ try {
   await expect(article('Metadata Cleaner')).toBeVisible();
   const graph = await value('view');
   const id = graph.space.nodes.find(node => node.content.typeId === 'forge.metadata-cleaner').id;
+  const inspector = graph.space.nodes.find(node => node.content.typeId === 'forge.metadata').id;
   const report = randomUUID(), directory = randomUUID(), trigger = randomUUID(), sink = randomUUID();
   for (const [nodeId, type, label, x, y, payload] of [
     [directory, 'directory', 'Inputs', -430, 20, { folder: ['inputs'] }],
@@ -65,7 +67,7 @@ try {
   }
   for (const [source, output, target, input] of [
     [directory, 'files', id, 'files'], [trigger, 'signal', id, 'trigger'], [id, 'signal', sink, 'trigger'],
-    [id, 'files', sink, 'files'], [id, 'data', report, 'data'],
+    [id, 'files', sink, 'files'], [id, 'data', report, 'data'], [id, 'files', inspector, 'files'],
   ]) {
     await apply({ kind: 'connect', id: randomUUID(), source: { nodeId: source, portId: output },
       target: { nodeId: target, portId: input } });
@@ -77,9 +79,22 @@ try {
   execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=64x48:r=12:d=1',
     '-threads', '1', '-metadata', 'title=' + privateTitle, '-c:v', 'libx264', media], { windowsHide: true, timeout: 25_000 });
   for (let i = 1; i < 6; i++) await copyFile(media, path.join(input, 'clip-' + i + '.MP4'));
+  const layered = await PDFDocument.create();
+  const paper = layered.addPage([420, 240]);
+  const image = await layered.embedPng(await readFile(path.join(root, 'tests', 'fixtures', 'forge-test-grid.png')));
+  paper.drawImage(image, { x: 0, y: 0, width: 420, height: 240 });
+  paper.drawRectangle({ x: 20, y: 30, width: 65, height: 45, color: rgb(1, 1, 1) });
+  const hidden = layered.context.register(layered.context.obj({ Type: 'OCG', Name: PDFString.of('Hidden') }));
+  layered.catalog.set(PDFName.of('OCProperties'), layered.context.obj({ OCGs: [hidden], D: { OFF: [hidden] } }));
+  paper.node.Resources().set(PDFName.of('Properties'), layered.context.obj({ Hidden: hidden }));
+  paper.pushOperators(PDFOperator.of('BDC', [PDFName.of('OC'), PDFName.of('Hidden')]));
+  paper.drawText(privateTitle, { x: 20, y: 100, size: 10 });
+  paper.pushOperators(PDFOperator.of('EMC'));
+  await layered.attach(new TextEncoder().encode(privateTitle), 'hidden.txt');
+  await writeFile(path.join(input, 'layered.pdf'), await layered.save());
   const python = slot && path.join(slot, 'resources', 'bin', 'metadata-tools', 'file-intelligence', 'openusd', 'python.exe');
   const scene = path.join(input, 'scene.USDC');
-  const fileCount = python ? 7 : 6;
+  const fileCount = python ? 8 : 7;
   if (python) {
     const ascii = path.join(run, 'scene.usda');
     await writeFile(ascii, '#usda 1.0\n(\n    "' + privateTitle + '"\n)\ndef Xform "GeometryAnchor" {}\n');
@@ -89,11 +104,24 @@ try {
   await chromeCommand(page, 'File', 'Revert to Saved Project…');
   await button(page, 'Fit all').click();
   const cleaner = article('Metadata Cleaner');
+  const cleaningMode = cleaner.getByLabel('Cleaning mode', { exact: true });
+  await expect(cleaningMode).toHaveValue('balance');
+  await cleaningMode.click();
+  await expect(cleaningMode).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect.poll(async () => {
+    const node = (await value('view')).space.nodes.find(node => node.id === id);
+    return JSON.parse(node.content.payload).config?.mode;
+  }).toBe('full');
+  await chromeCommand(page, 'File', 'Revert to Saved Project…');
+  await button(page, 'Fit all').click();
+  await expect(cleaningMode).toHaveValue('full');
   await expect(cleaner.locator('.lucide-eraser')).toHaveCount(1);
   await expect(cleaner.locator('.space-port.target')).toHaveCount(2);
   await expect(cleaner.locator('.space-port.source')).toHaveCount(3);
   await expect(cleaner.getByText(fileCount + ' files', { exact: true })).toBeVisible();
-  await expect(button(cleaner, 'Run Metadata Cleaner')).toBeEnabled();
+  await expect(button(cleaner, 'Run Metadata Cleaner')).toHaveCount(0);
   await cleaner.press('Enter');
   await cleaner.dblclick({ position: { x: 50, y: 17 } });
   await expect(cleaner).toBeVisible();
@@ -115,6 +143,27 @@ try {
   const exported = await readFile(path.join(project, 'exported', 'clip-0.MP4'));
   assert(!exported.includes(privateTitle));
   assert((await readFile(media)).includes(privateTitle));
+  async function assertFlattened() {
+    const flattened = await PDFDocument.load(await readFile(path.join(project, 'exported', 'layered.pdf')), { updateMetadata: false });
+    assert.equal(flattened.getPageCount(), 1);
+    assert(!flattened.catalog.has(PDFName.of('Names')));
+    assert(!flattened.catalog.has(PDFName.of('OCProperties')));
+    const pageResources = flattened.getPage(0).node.Resources();
+    assert.equal(pageResources.lookup(PDFName.of('XObject'), PDFDict).keys().length, 1);
+    assert.equal(pageResources.lookup(PDFName.of('Font'), PDFDict).keys().length, 0);
+    const imageStreams = flattened.context.enumerateIndirectObjects().filter(([, object]) => object instanceof PDFRawStream &&
+      object.dict.get(PDFName.of('Subtype'))?.toString() === '/Image');
+    assert.equal(imageStreams.length, 1);
+
+    const selection = { projectId: graph.space.projectId, targetId: inspector };
+    const { id: resultId } = await value('runMetadata', { ...selection, operationId: randomUUID(), baseRevision: (await value('view')).revision });
+    const { files } = await value('metadataFiles', { ...selection, resultId, offset: 0, limit: 25 });
+    const { asset } = files.find(file => file.asset.name === 'layered.pdf');
+    const forensic = await value('metadataForensic', { ...selection, resultId, versionId: asset.versionId });
+    assert.equal(forensic.pdfLayers?.rasterOnlyPages, 1);
+    assert.deepEqual(forensic.pdfLayers.regions, []);
+  }
+  await assertFlattened();
   if (python) {
     const dump = 'from pxr import Sdf; import sys; print(Sdf.Layer.FindOrOpen(sys.argv[1]).ExportToString())';
     const flags = { windowsHide: true, encoding: 'utf8', timeout: 25_000 };
@@ -126,11 +175,21 @@ try {
   const args = { projectId: graph.space.projectId, nodeId: report };
   const workbook = await value('datasetWorkbook', args);
   assert(JSON.stringify(workbook).includes('Media tag title'));
+  assert(JSON.stringify(workbook).includes('Full'));
   assert(!JSON.stringify(workbook).includes(privateTitle));
+  const completedSaves = () => page.evaluate(sink => window.cleanerTestEvents.filter(event =>
+    event.nodeId === sink && event.status.state === 'done').length, sink);
+  const beforeBalance = await completedSaves();
+  await cleaningMode.selectOption('balance');
+  await expect.poll(async () => JSON.parse((await value('view')).space.nodes.find(node => node.id === id).content.payload).config?.mode ?? 'balance')
+    .toBe('balance');
+  await button(article('Signal Button'), 'Send signal').click();
+  await expect.poll(completedSaves, { timeout: 45_000 }).toBe(beforeBalance + 1);
+  await assertFlattened();
   const exportedBefore = await readFile(path.join(project, 'exported', 'clip-0.MP4'));
   await writeFile(path.join(input, 'unsupported.bin'), 'unsupported file');
   await expect(cleaner.getByText((fileCount + 1) + ' files', { exact: true })).toBeVisible({ timeout: 8_000 });
-  await button(cleaner, 'Run Metadata Cleaner').click();
+  await button(article('Signal Button'), 'Send signal').click();
   await expect(cleaner.getByRole('alert')).toContainText(fileCount + ' of ' + (fileCount + 1) + ' files cleaned', { timeout: 45_000 });
   const events = await page.evaluate(() => window.cleanerTestEvents);
   const failure = events.findLast(event => event.nodeId === id && event.status.state === 'error');
@@ -138,6 +197,25 @@ try {
   assert(!events.some(event => event.nodeId === sink && event.status.pulse === failure.status.pulse));
   assert.deepEqual(await readFile(path.join(project, 'exported', 'clip-0.MP4')), exportedBefore);
   assert(JSON.stringify(await value('datasetWorkbook', args)).includes('Unsupported'));
+  const history = path.join(project, '.history');
+  const records = (await readdir(history)).filter(name => name.includes('_metadata-cleaner_'));
+  assert.equal(records.length, 3);
+  const actions = await Promise.all(records.map(name => readFile(path.join(history, name), 'utf8')));
+  assert(actions.some(line => line.includes('Metadata Cleaner') && line.includes('Success')));
+  assert(actions.some(line => line.includes('Metadata Cleaner') && line.includes('Failed') && line.includes(failure.status.pulse)));
+  await expect.poll(async () => {
+    const { rows } = await value('logsPage', { before: null, query: 'component:metadata' });
+    const steps = rows.filter(row => row.summary === 'Run Metadata Cleaner');
+    if (steps.length !== 3) return undefined;
+    assert(!JSON.stringify(steps).includes(privateTitle));
+    assert(!JSON.stringify(steps).includes('unsupported.bin'));
+    const [warning, success] = steps;
+    assert.equal(warning.error?.code, 'CLEAN_PARTIAL');
+    assert.equal(warning.correlationId, failure.status.pulse);
+    assert(warning.occurredAt > 0);
+    assert(warning.details.durationMs > 0);
+    return steps.map(row => [row.severity, row.details.cleaningMode, row.details.completed, row.details.failed]);
+  }).toEqual([['warning', 'balance', fileCount, 1], ['info', 'balance', fileCount, 0], ['info', 'full', fileCount, 0]]);
   await openSpaceNode(page, page.locator('.react-flow__node[data-id="' + report + '"]'));
   await button(page.getByRole('group', { name: 'Worksheets' }), 'Metadata Cleaner').click();
   await expect(page.getByText('Media tag title', { exact: true }).first()).toBeVisible();

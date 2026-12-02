@@ -208,6 +208,16 @@ function ArchiveContents({ entries, total }: { entries: MetadataArchiveEntry[]; 
   </section>;
 }
 
+const metadataGroupHelp: Record<string, string> = {
+  'Raw tags': 'Read original values from local metadata extractors for the selected version.',
+  Origin: 'Show the original file dates, sidecars and Windows download-zone information recorded by Forge.',
+  Structure: 'Inspect the format’s internal blocks, streams or parts.',
+  'Embedded assets': 'Browse and export supported resources inside the selected file.',
+  Coverage: 'Check which readers completed, reached a limit, or could not analyze this format.',
+  Forensic: 'Verify the selected version and inspect forensic findings, C2PA and recoverable resources.',
+  Intelligence: 'Analyze text, objects and supported media tracks locally.',
+};
+
 function FileFields({ file, selection, canReveal, collection, group, setGroup }: {
   file: MetadataFile; selection: ResultSelection; canReveal: boolean; collection?: MetadataCollection;
   group: string; setGroup: (name: string) => void;
@@ -242,7 +252,7 @@ function FileFields({ file, selection, canReveal, collection, group, setGroup }:
           ? 'Embedded JPEG' : 'Embedded image'} />}
     </div>
     <div className="metadata-tabs" role="group" aria-label="Metadata groups">
-      {groups.map(name => <button key={name} type="button" aria-pressed={name === active} onClick={() => {
+      {groups.map(name => <button key={name} type="button" aria-pressed={name === active} data-help={metadataGroupHelp[name]} onClick={() => {
         setFocusedTag(undefined);
         setGroup(name);
       }}>{name}</button>)}
@@ -261,7 +271,8 @@ function FileFields({ file, selection, canReveal, collection, group, setGroup }:
         <dd>{field.label === 'File SHA-256' ? <code>{field.value}</code> : field.label.startsWith('Filesystem ') &&
           /^\d+$/.test(field.value) ? new Date(Number(field.value)).toLocaleString() : field.value}</dd>
         <dd className="metadata-origin" data-origin={field.origin}>{originLabels[field.origin]}
-          {field.sourceTag && canReveal && <button type="button" title={field.sourceTag} onClick={() => {
+          {field.sourceTag && canReveal && <button type="button" title={field.sourceTag}
+            data-help="Open this field’s original value in Raw tags." onClick={() => {
             if (field.sourceTag) setFocusedTag({ key, tag: field.sourceTag });
             setGroup('Raw tags');
           }}>Raw tag</button>}

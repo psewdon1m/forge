@@ -18,6 +18,8 @@ pub struct SemanticSource {
     source_bytes: u64,
     units: Vec<TextUnit>,
     signals: Vec<Json>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    embedded_preview: Option<(String, u64)>,
 }
 
 #[derive(Serialize)]
@@ -67,6 +69,7 @@ impl Project {
             status: "limit",
             units: Vec::new(),
             signals: Vec::new(),
+            embedded_preview: None,
         };
         if source_bytes > MAX_SPACE_IMPORT_BYTES {
             return Ok(report);
@@ -101,7 +104,8 @@ impl Project {
         version: Uuid,
         destination: Option<&Path>,
     ) -> Result<SemanticSource> {
-        let mut saved = self.current_metadata_file(target, result, version)?.asset;
+        let file = self.current_metadata_file(target, result, version)?;
+        let mut saved = file.asset.clone();
         let source_bytes = saved.bytes();
         let mut report = SemanticSource {
             sha256: None,
@@ -111,7 +115,48 @@ impl Project {
             status: "unsupported",
             units: Vec::new(),
             signals: Vec::new(),
+            embedded_preview: None,
         };
+        if let Some(inspection) = &file.inspection {
+            if inspection.is_raw() && source_bytes <= MAX_FILE_BYTES {
+                report.kind = "image";
+                let Some(preview::MetadataPreview::Image { png }) = preview::embedded(self, file)?
+                else {
+                    return Ok(report);
+                };
+                report.sha256 = Some(copy_verified_media(
+                    self,
+                    &mut saved,
+                    &mut std::io::sink(),
+                    || Ok(()),
+                )?);
+                report.embedded_preview = Some((digest(&png), png.len() as u64));
+                report.status = "complete";
+                if let Some(destination) = destination {
+                    crate::assets::publish_export(destination, |output| {
+                        output.write_all(&png)?;
+                        Ok(())
+                    })?;
+                }
+                return Ok(report);
+            }
+            if source_bytes > MAX_INPUT
+                && let Some(destination) = destination
+                && (inspection.mime.starts_with("video/") || inspection.mime.starts_with("audio/"))
+            {
+                report.kind = if inspection.mime.starts_with("video/") {
+                    "video"
+                } else {
+                    "audio"
+                };
+                crate::assets::publish_export(destination, |output| {
+                    report.sha256 = Some(copy_verified_media(self, &mut saved, output, || Ok(()))?);
+                    Ok(())
+                })?;
+                report.status = "complete";
+                return Ok(report);
+            }
+        }
         if source_bytes > MAX_INPUT {
             report.status = "limit";
             return Ok(report);

@@ -154,7 +154,7 @@ impl Transform {
     }
 }
 
-fn sample<T: Primitive>(
+pub(super) fn sample<T: Primitive>(
     image: &ImageBuffer<Rgba<T>, Vec<T>>,
     x: f64,
     y: f64,

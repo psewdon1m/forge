@@ -13,7 +13,8 @@ pub(super) fn live_sources(space: &Space, target: Uuid) -> impl Iterator<Item = 
                     | DataType::MetadataCollection
                     | DataType::TabularData
             ) || (matches!(link.data_type, DataType::TableSource | DataType::FileCollection) && space.nodes.iter().any(|node| node.id == link.source.node_id &&
-                matches!(&node.content, Content::Portal { type_id, .. } if type_id == data_links::POOL))))
+                matches!(&node.content, Content::Portal { type_id, .. } if type_id == data_links::POOL)
+                || crate::file_filter::Filter::from_content(&node.content).is_some())))
     })
 }
 
@@ -40,14 +41,17 @@ impl Project {
         for link in live_sources(space, node.id) {
             let (source, _) = linked_source(space, node.id, link.id)?;
             let pooled = matches!(&source.content, Content::Portal { type_id, .. } if type_id == data_links::POOL);
-            let origins = if pooled {
-                let collection = LinkedCollection::pool(self, space, source.id)?;
+            let filtered = crate::file_filter::Filter::from_content(&source.content).is_some();
+            let origins = if pooled || filtered {
+                let collection = LinkedCollection::from_link(self, space, source, link)?;
                 for mut file in collection.files(&self.connection, 0..collection.len())? {
                     let Some(format) = file.format().filter(|format| format.is_table()) else {
                         continue;
                     };
                     let table = match &file {
-                        SourceFile::Managed(asset) if !self.is_cleaner_asset(asset) => {
+                        SourceFile::Managed(asset)
+                            if self.open_generated_asset(asset)?.is_none() =>
+                        {
                             let store = AssetStore::open(&self.root, &self.connection, false)?;
                             dataset::table_asset(&store, asset)?
                         }
@@ -68,7 +72,11 @@ impl Project {
                     };
                     workbook.append_pool_sheets(table)?;
                 }
-                sources::pool_sources(space, &space.links, source.id)?
+                if pooled {
+                    sources::pool_sources(space, &space.links, source.id)?
+                } else {
+                    Vec::new()
+                }
             } else {
                 vec![(source, link)]
             };

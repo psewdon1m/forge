@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { MetadataIntelligence, MetadataIntelligenceProgress, MetadataSelection } from './project-api';
+import { useMetadataReport } from './metadata-report';
 
 type Unit = MetadataIntelligence['units'][number];
 const methodLabels: Record<string, string> = {
@@ -17,7 +18,7 @@ function coordinate({ page, line, sheet, row, startMs, endMs, timeMs, track, box
 }
 
 export function IntelligenceEvidence({ video, image, ...selection }: MetadataSelection & { video: boolean; image: boolean }) {
-  const [report, setReport] = useState<MetadataIntelligence>();
+  const [report, setReport] = useMetadataReport(selection, 'intelligence');
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [language, setLanguage] = useState<'auto' | 'en' | 'ru'>('auto');
@@ -35,16 +36,17 @@ export function IntelligenceEvidence({ video, image, ...selection }: MetadataSel
     !query || unit.text.toLowerCase().includes(query.toLowerCase())).slice(0, count) ?? [];
 
   const { projectId, targetId, resultId, versionId } = selection;
+  const analyzing = busy || progress !== null;
   useEffect(() => {
-    if (!busy) return;
     let live = true;
     const update = async () => {
       const result = await window.forge?.project.metadataIntelligenceProgress({ projectId, targetId, resultId, versionId }).catch(() => undefined);
       if (live && result?.ok) setProgress(result.value);
     };
-    const timer = setInterval(() => void update(), 400);
+    void update();
+    const timer = analyzing ? setInterval(() => void update(), 400) : undefined;
     return () => { live = false; clearInterval(timer); };
-  }, [busy, projectId, targetId, resultId, versionId]);
+  }, [analyzing, projectId, targetId, resultId, versionId]);
 
   async function analyze(transcribe: boolean, fullVideo = false) {
     setBusy(true);
@@ -56,7 +58,7 @@ export function IntelligenceEvidence({ video, image, ...selection }: MetadataSel
       if (result?.ok) { setReport(result.value); setQuery(''); setFocused(undefined); setCount(12); }
       else setMessage(result?.error.message ?? 'Intelligence analysis is unavailable.');
     } catch { setMessage('Could not analyze this file.'); }
-    finally { setBusy(false); }
+    finally { setProgress(null); setBusy(false); }
   }
 
   async function save(timeline = false) {
@@ -76,35 +78,49 @@ export function IntelligenceEvidence({ video, image, ...selection }: MetadataSel
     requestAnimationFrame(() => extract.current?.focus());
   }
 
-  return <section className="metadata-structure" aria-label="Intelligence analysis">
-    {image && <label>Objects to find (optional, English, comma-separated)
-      <input value={objectLabels} maxLength={640} disabled={busy || saving}
-        placeholder="helmet, American flag" onChange={event => setObjectLabels(event.target.value)} />
-    </label>}
-    <button type="button" disabled={busy || saving} onClick={() => void analyze(false)}>
-      {report ? 'Analyze again' : 'Analyze content'}
-    </button>
-    {busy && <button type="button" onClick={() => void window.forge?.project.cancelMetadataIntelligence(selection)}>Cancel analysis</button>}
-    {report && <button type="button" disabled={busy || saving} onClick={() => void save()}>Export Intelligence report</button>}
-    {(video || report?.source.kind === 'video') && <fieldset disabled={busy || saving}>
-      <legend>Full video</legend>
-      <label>Object detection <select value={visualMode} onChange={event => setVisualMode(event.target.value as typeof visualMode)}>
-        <option value="everyFrame">Every frame</option><option value="sampled">Every two seconds</option>
-      </select></label>
-      <label><input type="checkbox" checked={includeSpeech} onChange={event => setIncludeSpeech(event.target.checked)} />
-        Transcribe the full audio locally with Whisper</label>
-      {includeSpeech && <label>Full video speech language <select value={language} onChange={event => setLanguage(event.target.value as typeof language)}>
-        <option value="auto">Auto</option><option value="en">English</option><option value="ru">Russian</option>
-      </select></label>}
-      <button type="button" onClick={() => void analyze(includeSpeech, true)}>Analyze full video</button>
-    </fieldset>}
-    <p role="status">{busy ? progress?.track !== undefined
+  return <section className="metadata-report" aria-label="Intelligence analysis" aria-busy={analyzing}>
+    <div className="metadata-report-grid metadata-analysis-controls">
+      <section className="metadata-report-panel">
+        <h3>Content analysis</h3>
+        {image && <label className="metadata-report-field">Objects to find (optional, English, comma-separated)
+          <input value={objectLabels} maxLength={640} disabled={analyzing || saving}
+            data-help="Enter up to eight English descriptions for OWL-ViT. Leave blank to use the default YOLOX detector."
+            placeholder="helmet, American flag" onChange={event => setObjectLabels(event.target.value)} />
+        </label>}
+        <div className="metadata-report-actions">
+          <button type="button" disabled={analyzing || saving} onClick={() => void analyze(false)}>
+            {report ? 'Analyze again' : 'Analyze content'}
+          </button>
+          {analyzing && <button type="button" onClick={() => void window.forge?.project.cancelMetadataIntelligence(selection)}>Cancel analysis</button>}
+          {report && <button type="button" disabled={analyzing || saving} onClick={() => void save()}>Export Intelligence report</button>}
+        </div>
+      </section>
+      {(video || report?.source.kind === 'video') && <fieldset className="metadata-video-controls metadata-report-panel" disabled={analyzing || saving}>
+        <legend>Full video</legend>
+        <label className="metadata-report-field">Object detection <select value={visualMode}
+          data-help="Check every frame for short events, or sample one frame every two seconds for a faster overview."
+          onChange={event => setVisualMode(event.target.value as typeof visualMode)}>
+          <option value="everyFrame">Every frame</option><option value="sampled">Every two seconds</option>
+        </select></label>
+        <label className="metadata-report-check"><input type="checkbox" checked={includeSpeech}
+          data-help="Run local Whisper on the full audio tracks. This increases processing time."
+          onChange={event => setIncludeSpeech(event.target.checked)} />
+          Transcribe the full audio locally with Whisper</label>
+        {includeSpeech && <label className="metadata-report-field">Full video speech language <select value={language}
+          data-help="Choose the spoken language or let Whisper detect it."
+          onChange={event => setLanguage(event.target.value as typeof language)}>
+          <option value="auto">Auto</option><option value="en">English</option><option value="ru">Russian</option>
+        </select></label>}
+        <button type="button" onClick={() => void analyze(includeSpeech, true)}>Analyze full video</button>
+      </fieldset>}
+    </div>
+    <p role="status" className="metadata-report-message">{analyzing ? progress?.track !== undefined
       ? 'Analyzing ' + progress.phase + ' track ' + progress.trackNumber + ' of ' + progress.tracks + ' · ' + ((progress.timeMs ?? 0) / 1000).toFixed(1) + ' s'
       : progress?.phase === 'verify' ? 'Verifying selected version…' : 'Analyzing…'
       : message}</p>
     {report && <>
-      {report.source.sha256 && <p>SHA-256 <code>{report.source.sha256}</code></p>}
-      {report.timeline ? <section aria-label="Full video timeline">
+      {report.source.sha256 && <p className="metadata-report-hash"><span>SHA-256</span><code>{report.source.sha256}</code></p>}
+      {report.timeline ? <section className="metadata-report-panel" aria-label="Full video timeline">
         <h3>Full video timeline</h3>
         <p>{report.timeline.status} · {report.timeline.visualMode === 'everyFrame' ? 'Every frame' : 'Every two seconds'}
           {report.timeline.durationMs !== null && ' · ' + (report.timeline.durationMs / 1000).toFixed(3) + ' s'}</p>
@@ -115,14 +131,18 @@ export function IntelligenceEvidence({ video, image, ...selection }: MetadataSel
               : track.kind === 'audio' ? track.audioWindows + ' audio windows · ' + track.transcriptWindows + ' transcribed'
               : track.cues + ' cues'}</td><td>{track.status}</td>
           </tr>)}</tbody></table>
-        {report.timeline.exportable && <button type="button" disabled={busy || saving} onClick={() => void save(true)}>Export full video timeline</button>}
-      </section> : ['audio', 'video'].includes(report.source.kind) && <>
-        <label>Speech language <select value={language} disabled={busy} onChange={event => setLanguage(event.target.value as typeof language)}>
+        {report.timeline.exportable && <button type="button" disabled={analyzing || saving} onClick={() => void save(true)}>Export full video timeline</button>}
+      </section> : ['audio', 'video'].includes(report.source.kind) && <section className="metadata-report-panel">
+        <h3>Speech sample</h3>
+        <label className="metadata-report-field">Speech language <select value={language} disabled={analyzing}
+          data-help="Choose the language for the audio sample or let Whisper detect it."
+          onChange={event => setLanguage(event.target.value as typeof language)}>
           <option value="auto">Auto</option><option value="en">English</option><option value="ru">Russian</option>
         </select></label>
-        <button type="button" disabled={busy || saving} onClick={() => void analyze(true)}>Transcribe with local Whisper</button>
-        <p>Sends up to 45 seconds of audio to the local whisper.cpp service at 127.0.0.1.</p>
-      </>}
+        <button type="button" disabled={analyzing || saving} onClick={() => void analyze(true)}>Transcribe with local Whisper</button>
+      </section>}
+      <div className="metadata-report-grid">
+      <section className="metadata-report-panel">
       {report.summary.length > 0 && <>
         <h3>Key excerpts</h3>
         <ul>{report.summary.map(id => <li key={id}>
@@ -149,7 +169,8 @@ export function IntelligenceEvidence({ video, image, ...selection }: MetadataSel
       </details>}
       <h3 ref={extract} tabIndex={-1}>Text evidence</h3>
       {report.units.length === 0 ? <p>No text found in the completed checks.</p> : <>
-        <label>Find in text <input value={query} onChange={event => { setQuery(event.target.value); setFocused(undefined); setCount(12); }} /></label>
+        <label className="metadata-report-field">Find in text <input value={query} data-help="Filter extracted text and transcripts in this report."
+          onChange={event => { setQuery(event.target.value); setFocused(undefined); setCount(12); }} /></label>
         {focused && <button type="button" onClick={() => setFocused(undefined)}>Show all text</button>}
         <ol>{visible.map(unit => <li key={unit.id} value={unit.id}><strong>{methodLabels[unit.method] ?? unit.method}
           {coordinate(unit.location) && ' · ' + coordinate(unit.location)}</strong><p>{unit.text}</p></li>)}</ol>
@@ -174,10 +195,14 @@ export function IntelligenceEvidence({ video, image, ...selection }: MetadataSel
           <details><summary>{item.kind} · {item.method}</summary><pre>{JSON.stringify(item, null, 2)}</pre></details>
         </li>)}</ul>
       </details>}
+      </section>
+      <section className="metadata-report-panel">
       <h3>Check coverage</h3>
-      <ul>{report.checks.map(check => <li key={check.name}>
-        <details><summary>{check.name} · {check.status}</summary><p>{check.detail}</p></details>
+      <ul className="metadata-report-list">{report.checks.map(check => <li key={check.name}>
+        <details><summary>{check.name} <span className="metadata-report-status" data-status={check.status}>{check.status}</span></summary><p>{check.detail}</p></details>
       </li>)}</ul>
+      </section>
+      </div>
     </>}
   </section>;
 }

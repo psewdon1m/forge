@@ -246,6 +246,10 @@ try {
     await expect(framing).toHaveAttribute('aria-pressed', 'false');
     await ready();
     await page.mouse.up();
+    await page.keyboard.press('Control+z');
+    await expect.poll(() => picture.evaluate(image => image.naturalWidth)).toBe(160);
+    await page.keyboard.press('Control+Shift+z');
+    await expect.poll(() => picture.evaluate(image => image.naturalWidth)).toBe(136);
     await framing.click();
     await resetEdits.click();
     await button(editor, 'Crop top').press('Tab');
@@ -298,6 +302,11 @@ try {
     await rotationAngle.fill('90');
     await rotationAngle.press('Tab');
     await expect(rotationAngle).toHaveValue('90.0');
+    await editor.locator('.live-media-view').focus();
+    await page.keyboard.press('Control+z');
+    await expect(rotationAngle).toHaveValue('-12.5');
+    await page.keyboard.press('Control+Shift+z');
+    await expect(rotationAngle).toHaveValue('90.0');
     await framing.click();
     const viewport = editor.locator('.live-media-view');
     await viewport.hover();
@@ -323,8 +332,19 @@ try {
     await expect.poll(async () => (await previewPixel(frame, .15))[0]).toBeLessThan(beforeVignette[0] - 12);
     await vignette.click({ modifiers: ['Control'] });
     await exposure.fill('.50');
-    await editor.getByLabel('Shadows color').fill('#5678aa');
+    const shadowsColor = editor.getByLabel('Shadows color');
+    await shadowsColor.fill('#5678aa');
+    await shadowsColor.press('Control+z');
+    await expect(shadowsColor).toHaveValue('#808080');
+    await shadowsColor.press('Control+z');
+    await expect(exposure).toHaveValue('0');
+    await exposure.press('Control+Shift+z');
+    await expect(exposure).toHaveValue('0.5');
+    await exposure.press('Control+Shift+z');
+    await expect(shadowsColor).toHaveValue('#5678aa');
     await ready();
+    await expect(picture).not.toHaveAttribute('src', source);
+    await expect(picture).toHaveCSS('filter', 'none');
     assert.equal(sha(await readFile(file('sample.png'))), sha(documents['sample.png']));
     await leave();
     const cardPhoto = cardPreview.locator('img');
@@ -869,7 +889,18 @@ try {
     await page.keyboard.press('Space');
     await expect(transport).toHaveAccessibleName('Play preview');
     const renderSelector = { projectId, nodeId: editorId, versionId: (await currentAsset('render-signal.mp4')).versionId };
-    await editor.getByRole('slider', { name: 'Exposure', exact: true }).fill('.35');
+    const exposure = editor.getByRole('slider', { name: 'Exposure', exact: true });
+    await exposure.fill('.35');
+    await exposure.press('Control+z');
+    await expect(exposure).toHaveValue('0');
+    await exposure.press('Control+Shift+z');
+    await expect(exposure).toHaveValue('0.35');
+    const rendersBeforePlayback = (await videoRenderLogs()).rows.length;
+    await button(editor, 'Render').press('Space');
+    await expect(transport).toHaveAccessibleName('Pause preview');
+    await button(editor, 'Render').press('Space');
+    await expect(transport).toHaveAccessibleName('Play preview');
+    assert.equal((await videoRenderLogs()).rows.length, rendersBeforePlayback);
     await button(editor, 'Render').click();
     await expect(editor.getByRole('progressbar', { name: 'Render progress' })).toBeVisible();
     await expect(editor.getByText(/^Elapsed /)).toBeVisible();
@@ -942,6 +973,19 @@ try {
     assert.equal(savedOnDemand.failed, 0);
     await expect.poll(async () => (await videoRenderLogs()).rows.find(row => row.correlationId === savedOnDemand.pulse)?.details.operation)
       .toBe('editorRenderSaver');
+
+    const renders = (await videoRenderLogs()).rows.length;
+    await open('clip.mp4');
+    await exposure.fill('.6');
+    await leave();
+    assert.equal((await videoRenderLogs()).rows.length, renders);
+    await open('clip.mp4');
+    await expect(exposure).toHaveValue('0.6');
+    await exposure.fill('.7');
+    await button(page, 'New project').click();
+    await expect.poll(async () => (await coreView()).space.projectId).not.toBe(projectId);
+    await expect(editor).toHaveCount(0);
+    assert.equal((await videoRenderLogs()).rows.length, renders);
   }
 
   const renderOnly = process.argv.includes('--render-workflow');

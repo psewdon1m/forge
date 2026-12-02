@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { CanvasThumbnail } from './canvas-file-preview';
+import { imageFormat } from './data-links';
 import { fileThumbnail, type FileThumbnail } from './file-thumbnail';
 import { requestPlaybackSource } from './media-playback';
 import type { AssetRef } from './project-api';
@@ -7,6 +8,12 @@ import { videoFormat } from './video-player';
 
 export type EditorInput = { nodeId: string; asset: AssetRef };
 type Preview = FileThumbnail | { kind: 'video'; src: string };
+type MediaPreview = Extract<Preview, { kind: 'image' | 'video' }>;
+
+function releaseOriginal(preview: MediaPreview) {
+  const api = window.forge?.project;
+  return preview.kind === 'video' ? api?.videoRelease(preview.src) : api?.releaseImage(preview.src);
+}
 
 function PassiveVideo({ src, active }: { src: string; active: boolean }) {
   const video = useRef<HTMLVideoElement>(null);
@@ -27,17 +34,18 @@ export function EditorCardPreview({ projectId, nodeId, input, active }: {
   const [revision, refresh] = useState(0);
   const [preview, setPreview] = useState<Preview | null>();
   const loaded = useRef(-1);
-  const original = useRef<string>(undefined);
+  const original = useRef<MediaPreview>(undefined);
   const { asset, nodeId: sourceId } = input;
   const { format, versionId } = asset;
   const video = videoFormat(format) ? format : undefined;
+  const photo = imageFormat(format);
 
   useEffect(() => window.forge?.project.onLiveEditorChanged?.((project, node) => {
     if (project === projectId && node === nodeId) refresh(value => value + 1);
   }), [projectId, nodeId]);
 
   useEffect(() => () => {
-    if (original.current) void window.forge?.project.videoRelease(original.current);
+    if (original.current) void releaseOriginal(original.current);
   }, []);
 
   useEffect(() => {
@@ -45,7 +53,7 @@ export function EditorCardPreview({ projectId, nodeId, input, active }: {
     if (!api || !active || loaded.current === revision) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const request = { projectId, nodeId, versionId, video: Boolean(video), docxPage: format === 'docx' };
+    const request = { projectId, nodeId, versionId, video: Boolean(video), photo, docxPage: format === 'docx' };
 
     async function load() {
       const reply = await requestPlaybackSource(() => api!.liveEditorCardPreview(request), signal);
@@ -54,22 +62,25 @@ export function EditorCardPreview({ projectId, nodeId, input, active }: {
       let next: Preview | undefined;
       if (reply.ok && reply.value) {
         next = reply.value.kind === 'video' ? reply.value : await fileThumbnail(reply.value, signal);
-      } else if (reply.ok && video) {
+      } else if (reply.ok && (video || photo)) {
         if (!original.current) {
-          const opened = await requestPlaybackSource(() => api!.videoOpen({
-            projectId, nodeId: sourceId, versionId, format: video, inline: true,
-            compatibility: video === 'mkv' || video === 'mov' ? 'playback' : undefined,
-          }), signal);
+          const selection = { projectId, nodeId: sourceId, versionId };
+          const opened = await requestPlaybackSource<{ src: string }>(() => video
+            ? api!.videoOpen({ ...selection, format: video, inline: true,
+              compatibility: video === 'mkv' || video === 'mov' ? 'playback' : undefined })
+            : api!.viewerAsset(selection), signal);
           if (opened?.ok) {
-            if (signal.aborted) { void api!.videoRelease(opened.value.src); return; }
-            original.current = opened.value.src;
+            const { src } = opened.value;
+            const media: MediaPreview = video ? { kind: 'video', src } : { kind: 'image', src, label: 'File preview' };
+            if (signal.aborted) { void releaseOriginal(media); return; }
+            original.current = media;
           }
         }
-        if (original.current) next = { kind: 'video', src: original.current };
+        next = original.current;
       }
       if (signal.aborted) return;
-      if (original.current && (next?.kind !== 'video' || next.src !== original.current)) {
-        void api!.videoRelease(original.current);
+      if (original.current && next !== original.current) {
+        void releaseOriginal(original.current);
         original.current = undefined;
       }
       loaded.current = revision;
@@ -79,7 +90,7 @@ export function EditorCardPreview({ projectId, nodeId, input, active }: {
       if (!signal.aborted) setPreview(current => current ?? null);
     });
     return () => controller.abort();
-  }, [active, format, nodeId, projectId, revision, sourceId, versionId, video]);
+  }, [active, format, nodeId, photo, projectId, revision, sourceId, versionId, video]);
 
   return <div className="editor-card-preview" role="group" aria-label="Editor file preview">
     {preview?.kind === 'video' ? <PassiveVideo src={preview.src} active={active} /> :

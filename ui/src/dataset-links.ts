@@ -10,15 +10,19 @@ export const LiveDatasets = createContext<ReadonlyMap<string, DatasetWorkbook>>(
 export function useLiveDatasetWorkbooks(projectId: string, links: DataLink[], palettes: ReturnType<typeof useLivePalettes>,
   metadata: ReturnType<typeof useLiveMetadata>, sourceVersions: ReadonlyMap<string, string>, revision: number, paused: boolean) {
   const [cache, setCache] = useState<{ projectId: string; revision: number; key: string; workbooks: Map<string, DatasetWorkbook> }>();
+  const [reportRevision, updateReports] = useState(0);
+  useEffect(() => window.forge?.project.onMetadataReport(changed => {
+    if (changed === projectId) updateReports(value => value + 1);
+  }), [projectId]);
   const inputs = new Map<string, Source[]>();
   for (const link of links) {
-    const pooledTable = ['TableSource', 'FileCollection'].includes(link.dataType) && link.source.portId === 'out';
+    const liveFiles = link.dataType === 'FileCollection' || (link.dataType === 'TableSource' && link.source.portId === 'out');
     if (link.target.portId !== 'data' ||
-      (!pooledTable && !['TabularData', 'ColorPalette', 'ChecklistCompletionRecords', 'MetadataCollection', 'CalendarRecords'].includes(link.dataType))) continue;
+      (!liveFiles && !['TabularData', 'ColorPalette', 'ChecklistCompletionRecords', 'MetadataCollection', 'CalendarRecords'].includes(link.dataType))) continue;
     const id = link.target.nodeId;
     const list = inputs.get(id) ?? [];
     const result = link.dataType === 'MetadataCollection' ? metadata.get(link.source.nodeId) : undefined;
-    const resultId = pooledTable ? sourceVersions.get(link.source.nodeId) : link.dataType === 'ColorPalette' ? palettes.get(link.source.nodeId)?.summary?.id
+    const resultId = liveFiles ? sourceVersions.get(link.source.nodeId) : link.dataType === 'ColorPalette' ? palettes.get(link.source.nodeId)?.summary?.id
       : result ? (!result.pending ? result.summary?.id : undefined)
       : link.dataType === 'MetadataCollection' ? sourceVersions.get(link.source.nodeId) : undefined;
     list.push([link.id, resultId]);
@@ -55,7 +59,7 @@ export function useLiveDatasetWorkbooks(projectId: string, links: DataLink[], pa
     }
     for (const [nodeId] of datasets) void refresh(nodeId);
     return () => { active = false; };
-  }, [key, paused, projectId, revision]);
+  }, [key, paused, projectId, reportRevision, revision]);
 
   return useMemo(() => cache?.projectId === projectId && cache.revision === revision && cache.key === key
     ? cache.workbooks : new Map<string, DatasetWorkbook>(), [cache, key, projectId, revision]);

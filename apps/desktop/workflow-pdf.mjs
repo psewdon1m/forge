@@ -2,6 +2,7 @@ import { BrowserWindow } from 'electron';
 import { open, writeFile } from 'node:fs/promises';
 import { withDocumentRenderer } from './document-renderer.mjs';
 import { recognizePdfPage } from './workflow-ocr.mjs';
+import { PDFDocument } from 'pdf-lib';
 
 const escape = value => String(value).replace(/[&<>"']/g, character => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;',
@@ -40,6 +41,35 @@ export async function convertWorkflowPdf(rendererDirectory, source, format, page
     }
     return pageCount;
   }, { label: 'PDF', timeout });
+}
+
+export async function flattenWorkflowPdf(rendererDirectory, source, destination) {
+  const limit = 128 * 1024 * 1024;
+  await withDocumentRenderer(rendererDirectory, 'workflow-pdf.html', source, async ({ size, evaluate }) => {
+    async function invoke(method, argument) {
+      const result = await evaluate(`window.workflowPdf.${method}(${argument})`);
+      if ('error' in result) throw new Error(result.error);
+      return result.value;
+    }
+    const count = await invoke('open', size);
+    if (!Number.isSafeInteger(count) || count < 1 || count > 128) throw new Error('PDF page limit reached.');
+    const pdf = await PDFDocument.create({ updateMetadata: false });
+    let bytes = 0, pixels = 0;
+    for (let page = 1; page <= count; page++) {
+      const image = await invoke('raster', page);
+      bytes += image.bytes.length;
+      if (bytes > limit || ![image.width, image.height].every(value => Number.isFinite(value) && value > 0)) {
+        throw new Error('PDF raster limit reached.');
+      }
+      const raster = await pdf.embedPng(new Uint8Array(image.bytes));
+      pixels += raster.width * raster.height;
+      if (pixels > 80_000_000) throw new Error('PDF raster limit reached.');
+      pdf.addPage([image.width, image.height]).drawImage(raster, { x: 0, y: 0, width: image.width, height: image.height });
+    }
+    const flattened = await pdf.save({ addDefaultPage: false, updateFieldAppearances: false });
+    if (flattened.length > limit) throw new Error('Flattened PDF exceeds the size limit.');
+    await writeFile(destination, flattened, { flag: 'wx', mode: 0o600 });
+  }, { label: 'PDF flattening', timeout: 25_000 });
 }
 
 export async function convertWorkflowMarkdown(rendererDirectory, source, destination, pageLimit, directory, onProgress) {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { MetadataDeep, MetadataDeepStatus, MetadataImportOrigin, MetadataObservation, MetadataSelection } from './project-api';
+import type { MetadataDeepStatus, MetadataImportOrigin, MetadataObservation, MetadataSelection } from './project-api';
+import { useMetadataReport } from './metadata-report';
 import './metadata-evidence.css';
 
 const deepStatus: Record<MetadataDeepStatus, string> = {
@@ -13,7 +14,7 @@ const deepStatus: Record<MetadataDeepStatus, string> = {
 };
 
 export function RawMetadata({ projectId, targetId, resultId, versionId, sourceTag }: MetadataSelection & { sourceTag?: string }) {
-  const [report, setReport] = useState<MetadataDeep>();
+  const [report, setReport] = useMetadataReport({ projectId, targetId, resultId, versionId }, 'deep');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const scan = useCallback(async () => {
@@ -30,7 +31,7 @@ export function RawMetadata({ projectId, targetId, resultId, versionId, sourceTa
     } finally {
       setBusy(false);
     }
-  }, [projectId, targetId, resultId, versionId]);
+  }, [projectId, targetId, resultId, versionId, setReport]);
 
   useEffect(() => {
     if (sourceTag) void scan();

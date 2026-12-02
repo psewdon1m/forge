@@ -3,24 +3,28 @@ mod containers;
 mod images;
 mod media;
 mod models;
+mod photo_crop;
 
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{File as NativeFile, OpenOptions},
-    io::Seek,
+    io::{Read, Seek},
+    path::PathBuf,
 };
 
 use super::*;
 use crate::{
-    assets::{MAX_BATCH_BYTES, MAX_FILE_BYTES},
+    assets::{MAX_BATCH_BYTES, MAX_FILE_BYTES, MAX_SPACE_IMPORT_BYTES},
     data_links::DataType,
-    workflow::METADATA_CLEANER,
+    local_tool::Scratch,
+    workflow::{self, CleanerMode, METADATA_CLEANER},
 };
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CleanerSummary {
     pub id: Uuid,
+    mode: CleanerMode,
     pub total: usize,
     pub cleaned: usize,
     pub failed: usize,
@@ -31,6 +35,13 @@ pub struct CleanerSummary {
 pub struct CleanerStatus {
     pub total: usize,
     pub last: Option<CleanerSummary>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FlattenedCleanerPdf {
+    sha256: String,
+    destination: PathBuf,
 }
 
 struct CleanedFile {
@@ -75,11 +86,15 @@ fn unsupported() -> Error {
 }
 
 impl Project {
-    fn cleaner_input(&self, space: &Space, target: Uuid) -> Result<(Vec<SourceFile>, usize)> {
-        if !space.nodes.iter().any(|node| node.id == target &&
-            matches!(&node.content, Content::Portal { type_id, schema_version: 1, .. } if type_id == METADATA_CLEANER)) {
-            return Err(Error::Invalid("Choose a Metadata Cleaner object"));
-        }
+    fn cleaner_input(
+        &self,
+        space: &Space,
+        target: Uuid,
+    ) -> Result<(Vec<SourceFile>, usize, CleanerMode)> {
+        let node = space.nodes.iter().find(|node| node.id == target &&
+            matches!(&node.content, Content::Portal { type_id, schema_version: 1, .. } if type_id == METADATA_CLEANER))
+            .ok_or(Error::Invalid("Choose a Metadata Cleaner object"))?;
+        let mode = workflow::Document::from_content(&node.content)?.cleaner_mode()?;
         let mut known = HashSet::new();
         let mut result = Vec::new();
         let mut unavailable = 0;
@@ -103,12 +118,12 @@ impl Project {
                 }
             }
         }
-        Ok((result, unavailable))
+        Ok((result, unavailable, mode))
     }
 
     pub fn metadata_cleaner_status(&self, target: Uuid) -> Result<CleanerStatus> {
         let (space, _, _) = self.read_data_head()?;
-        let (files, unavailable) = self.cleaner_input(&space, target)?;
+        let (files, unavailable, _) = self.cleaner_input(&space, target)?;
         Ok(CleanerStatus {
             total: files.len() + unavailable,
             last: self
@@ -122,10 +137,11 @@ impl Project {
         &mut self,
         target: Uuid,
         run: Uuid,
+        flattened_pdfs: Option<&BTreeMap<Uuid, FlattenedCleanerPdf>>,
         mut observe: impl FnMut(u64, u64) -> Result<()>,
     ) -> Result<CleanerSummary> {
         let (space, _, _) = self.read_data_head()?;
-        let (inputs, unavailable) = self.cleaner_input(&space, target)?;
+        let (inputs, unavailable, mode) = self.cleaner_input(&space, target)?;
         let total = inputs.len() + unavailable;
         if total == 0 {
             self.cleaner_outputs.remove(&target);
@@ -139,6 +155,7 @@ impl Project {
             report: Vec::new(),
             summary: CleanerSummary {
                 id: run,
+                mode,
                 total,
                 cleaned: 0,
                 failed: 0,
@@ -146,6 +163,7 @@ impl Project {
         };
         let total_units = total as u64 * 100;
         let mut budget = MAX_BATCH_BYTES;
+        let mut media_budget = MAX_SPACE_IMPORT_BYTES;
         observe(0, total_units)?;
         for (index, source) in inputs.iter().enumerate() {
             let mut input = source.clone();
@@ -170,37 +188,89 @@ impl Project {
             };
             let result = (|| -> Result<CleanedFile> {
                 let format = input.format().ok_or_else(unsupported)?;
-                if input.bytes() > MAX_FILE_BYTES || input.bytes() > budget {
-                    return Err(Error::Limit);
-                }
                 let expected = match &input {
                     SourceFile::Directory(file) => file.sha256.clone(),
                     _ => None,
                 };
-                let mut bytes = Vec::new();
-                input.verify(self, &mut bytes, MAX_FILE_BYTES, || {
-                    observe(start, total_units)
-                })?;
-                if expected.is_some_and(|hash| digest(&bytes) != hash) {
-                    return Err(Error::AssetIntegrity);
-                }
-                budget -= bytes.len() as u64;
-                observe(start + 25, total_units)?;
-                let (cleaned, removed) = clean(format, &filename, bytes)?;
+                let mut handle = ephemeral()?;
+                let (bytes, sha256, removed) = if media::requires_remux(format) {
+                    let length = input.bytes();
+                    if length > media_budget {
+                        return Err(Error::Link(
+                            "CLEAN_SIZE_LIMIT",
+                            "Media inputs exceed the Metadata Cleaner batch limit of 10 GiB",
+                        ));
+                    }
+                    let scratch = Scratch::empty(&filename)?;
+                    let mut file = NativeFile::create(&scratch.file)?;
+                    input.verify(self, &mut file, media_budget, || {
+                        observe(start, total_units)
+                    })?;
+                    drop(file);
+                    if let (Some(expected), SourceFile::Directory(file)) = (&expected, &input)
+                        && file.sha256.as_ref() != Some(expected)
+                    {
+                        return Err(Error::AssetIntegrity);
+                    }
+                    media_budget -= length;
+                    observe(start + 25, total_units)?;
+                    media::remux(format, &scratch, mode, &mut handle, &mut || {
+                        observe(start + 25, total_units)
+                    })?
+                } else {
+                    if input.bytes() > MAX_FILE_BYTES || input.bytes() > budget {
+                        return Err(Error::Limit);
+                    }
+                    let mut bytes = Vec::new();
+                    input.verify(self, &mut bytes, MAX_FILE_BYTES, || {
+                        observe(start, total_units)
+                    })?;
+                    if expected.is_some_and(|hash| digest(&bytes) != hash) {
+                        return Err(Error::AssetIntegrity);
+                    }
+                    budget -= bytes.len() as u64;
+                    observe(start + 25, total_units)?;
+                    let (cleaned, removed) = if format == AssetFormat::Pdf {
+                        let pdf = flattened_pdfs
+                            .and_then(|pdfs| pdfs.get(&input.version_id()))
+                            .ok_or(Error::Link(
+                                "CLEAN_PDF_RENDER_FAILED",
+                                "No complete visible-page render was available for this PDF.",
+                            ))?;
+                        if pdf.sha256 != digest(&bytes) {
+                            return Err(Error::AssetIntegrity);
+                        }
+                        let mut raster = Vec::new();
+                        NativeFile::open(&pdf.destination)?
+                            .take(MAX_FILE_BYTES + 1)
+                            .read_to_end(&mut raster)?;
+                        if raster.len() as u64 > MAX_FILE_BYTES {
+                            return Err(Error::Limit);
+                        }
+                        let (output, mut removed) = containers::pdf(&raster, mode)?;
+                        note(
+                            &mut removed,
+                            "PDF hidden content, layers, attachments and original rendering resources",
+                        );
+                        (output, removed)
+                    } else {
+                        clean(format, &filename, bytes, mode)?
+                    };
+                    if cleaned.len() as u64 > MAX_FILE_BYTES {
+                        return Err(Error::Limit);
+                    }
+                    handle.write_all(&cleaned)?;
+                    (cleaned.len() as u64, digest(&cleaned), removed)
+                };
                 observe(start + 85, total_units)?;
-                if cleaned.len() as u64 > MAX_FILE_BYTES {
-                    return Err(Error::Limit);
-                }
                 let asset = AssetRef {
                     asset_id: Uuid::new_v4(),
                     version_id: Uuid::new_v4(),
                     name: filename.clone(),
                     format,
-                    bytes: cleaned.len() as u64,
-                    sha256: digest(&cleaned),
+                    bytes,
+                    sha256,
                 };
-                let mut handle = ephemeral()?;
-                handle.write_all(&cleaned)?;
                 handle.rewind()?;
                 entry.state = if removed.is_empty() {
                     "No removable metadata"
@@ -208,16 +278,24 @@ impl Project {
                     "Cleaned"
                 };
                 entry.removed = removed;
-                entry.detail = match format {
+                entry.detail = if mode.full() {
+                    match format {
+                        AssetFormat::Raw | AssetFormat::Tiff | AssetFormat::Heic => "ExifTool removes writable groups. Structural and read-only tags may remain.",
+                        AssetFormat::Abc => "Ogawa archive properties were scrubbed. Object metadata required by Alembic readers remains.",
+                        AssetFormat::Gltf | AssetFormat::Glb => "Optional names and application metadata were scrubbed. Resource references and unrecognized extensions are retained.",
+                        AssetFormat::Psd => "The visible merged image is retained. Layers and embedded smart objects are removed.",
+                        _ => "",
+                    }
+                } else { match format {
                     AssetFormat::Raw => "Sensor calibration, camera identity, and proprietary MakerNotes are retained.",
                     AssetFormat::Tiff | AssetFormat::Heic => "Image layout, orientation and color information are retained.",
-                    AssetFormat::Psd => "Document image resources were checked. Layer and smart-object data are retained.",
+                    AssetFormat::Psd => "The visible merged image is retained. Layers and embedded smart objects are removed.",
                     AssetFormat::Gltf | AssetFormat::Glb => "Scene data and resource references are retained. Embedded binary resources are kept intact.",
                     AssetFormat::Fbx => "Scene connections, objects and animation are retained.",
                     AssetFormat::Usd => "Scene composition and resource references are retained.",
                     AssetFormat::Abc => "Archive-level metadata was checked. Schema, object metadata and samples are retained.",
                     _ => "",
-                }.into();
+                }}.into();
                 Ok(CleanedFile { asset, handle })
             })();
             match result {
@@ -227,7 +305,7 @@ impl Project {
                 }
                 Err(error) => {
                     entry.state = match error {
-                        Error::Limit => "Limit",
+                        Error::Limit | Error::Link("CLEAN_SIZE_LIMIT", _) => "Limit",
                         Error::Link("CLEAN_FORMAT_UNAVAILABLE", _) => "Unsupported",
                         _ => "Failed",
                     };
@@ -249,8 +327,9 @@ impl Project {
             batch.summary.failed += unavailable;
         }
         let (current, _, _) = self.read_data_head()?;
-        let (files, absent) = self.cleaner_input(&current, target)?;
-        if absent != unavailable
+        let (files, absent, current_mode) = self.cleaner_input(&current, target)?;
+        if current_mode != mode
+            || absent != unavailable
             || files.len() != inputs.len()
             || files.iter().zip(&inputs).any(|(a, b)| !a.same_version(b))
         {
@@ -313,6 +392,7 @@ impl Project {
                 };
                 add("File", "Name", &item.name);
                 add("File", "Format", &item.format);
+                add("File", "Mode", batch.summary.mode.label());
                 add("File", "Status", item.state);
                 if !item.detail.is_empty() {
                     add("File", "Detail", &item.detail);
@@ -346,23 +426,26 @@ fn ephemeral() -> Result<NativeFile> {
     Ok(file)
 }
 
-fn clean(format: AssetFormat, name: &str, bytes: Vec<u8>) -> Result<Cleaned> {
+fn clean(format: AssetFormat, name: &str, bytes: Vec<u8>, mode: CleanerMode) -> Result<Cleaned> {
     use AssetFormat::*;
+    if matches!(format, Jpeg | Png | Webp)
+        && let Some(cropped) = photo_crop::apply(format, name, &bytes, mode)?
+    {
+        return Ok(cropped);
+    }
     match format {
-        Jpeg => images::jpeg(&bytes),
-        Png => images::png(&bytes),
-        Webp => images::webp(&bytes),
-        Gif => images::gif(&bytes),
-        Tiff | Raw | Heic => camera::clean(format, name, bytes),
-        Psd => camera::psd(&bytes),
-        Wav => media::wav(&bytes),
-        Flac => media::flac(&bytes),
-        Mp3 | Aac | M4a | Mp4 | Mov | Mkv | Webm => media::remux(format, name, bytes),
-        Pdf => containers::pdf(&bytes),
-        Zip | Docx | Xlsx | Pptx | Odt => containers::zip(format, &bytes),
-        Svg | Svgz => containers::svg(format, &bytes),
-        Obj | Fbx | Gltf | Glb | Usd | Abc | Step => models::clean(format, name, bytes),
-        Md => markdown(bytes),
+        Jpeg => images::jpeg(&bytes, mode),
+        Png => images::png(&bytes, mode),
+        Webp => images::webp(&bytes, mode),
+        Gif => images::gif(&bytes, mode),
+        Tiff | Raw | Heic => camera::clean(format, name, bytes, mode),
+        Psd => camera::psd(&bytes, mode),
+        Wav => media::wav(&bytes, mode),
+        Flac => media::flac(&bytes, mode),
+        Zip | Docx | Xlsx | Pptx | Odt => containers::zip(format, &bytes, mode),
+        Svg | Svgz => containers::svg(format, &bytes, mode),
+        Obj | Fbx | Gltf | Glb | Usd | Abc | Step => models::clean(format, name, bytes, mode),
+        Md => markdown(bytes, mode),
         Txt | Csv | Tsv | Json => {
             if bytes.contains(&0)
                 && !(bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]))
@@ -375,7 +458,62 @@ fn clean(format: AssetFormat, name: &str, bytes: Vec<u8>) -> Result<Cleaned> {
     }
 }
 
-fn markdown(mut bytes: Vec<u8>) -> Result<Cleaned> {
+fn markdown(bytes: Vec<u8>, mode: CleanerMode) -> Result<Cleaned> {
+    let (mut bytes, mut removed) = markdown_front_matter(bytes)?;
+    if mode.full() {
+        // Inline HTML comments outside fenced or indented code are not part of rendered Markdown.
+        let text = std::str::from_utf8(&bytes).map_err(|_| unsupported())?;
+        let mut out = String::with_capacity(text.len());
+        let mut comment = false;
+        let mut fence: Option<(u8, usize)> = None;
+        for line in text.split_inclusive('\n') {
+            let trimmed = line.trim_start_matches(' ');
+            let indent = line.len() - trimmed.len();
+            let marker = trimmed.as_bytes().first().copied();
+            let run = trimmed.bytes().take_while(|ch| Some(*ch) == marker).count();
+            if !comment && indent < 4 && run >= 3 && matches!(marker, Some(b'`' | b'~')) {
+                if fence.is_none() {
+                    fence = marker.map(|marker| (marker, run));
+                    out.push_str(line);
+                    continue;
+                }
+                if fence.is_some_and(|(start, len)| Some(start) == marker && run >= len)
+                    && trimmed[run..].trim().is_empty()
+                {
+                    fence = None;
+                    out.push_str(line);
+                    continue;
+                }
+            }
+            if !comment
+                && (fence.is_some() || indent >= 4 || line.starts_with('\t') || line.contains('`'))
+            {
+                out.push_str(line);
+                continue;
+            }
+            let mut part = line;
+            loop {
+                if comment {
+                    let Some(end) = part.find("-->") else { break };
+                    part = &part[end + 3..];
+                    comment = false;
+                } else if let Some(start) = part.find("<!--") {
+                    out.push_str(&part[..start]);
+                    part = &part[start + 4..];
+                    note(&mut removed, "Markdown HTML comment");
+                    comment = true;
+                } else {
+                    out.push_str(part);
+                    break;
+                }
+            }
+        }
+        bytes = out.into_bytes();
+    }
+    Ok((bytes, removed))
+}
+
+fn markdown_front_matter(mut bytes: Vec<u8>) -> Result<Cleaned> {
     if bytes.contains(&0) {
         return Err(unsupported());
     }

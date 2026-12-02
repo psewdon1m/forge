@@ -6,6 +6,8 @@ import type { Notify } from './notifications';
 import type { LogLevel, LogStorage, LogsCursor, LogsHealth, LogsMaintenance, LogsPage, LogsRow } from './project-api';
 import { ProjectDialog } from './project-chrome';
 
+export const metadataLogQuery = 'component:metadata';
+
 const clock = new Intl.DateTimeFormat(undefined, {
   hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3, hourCycle: 'h23',
 });
@@ -55,6 +57,7 @@ function EventDetails({ row, onClose }: { row: LogsRow; onClose: () => void }) {
     ['Project UUID', row.targetId],
     ['Node UUID', info?.nodeId],
     ['Revision', info?.revision],
+    ['Cleaning mode', info?.cleaningMode === 'full' ? 'Full' : info?.cleaningMode === 'balance' ? 'Balance' : undefined],
     ['Completed', info?.completed],
     ['Failed', info?.failed],
     ['App version', row.appVersion],
@@ -293,6 +296,7 @@ export function DiagnosticsLogs({ initialQuery, health, busy, onOpenGuide, notif
     </button>}
   </nav>;
 
+  const metadataSelected = query.trim().toLowerCase() === metadataLogQuery;
   return <section ref={section} className="diagnostics-log" aria-label="Application logs">
     <div className="logs-toolbar">
       <div className="logs-filters" role="group" aria-label="Severity">
@@ -301,10 +305,13 @@ export function DiagnosticsLogs({ initialQuery, health, busy, onOpenGuide, notif
       </div>
       <label className="logs-search">
         <input type="search" placeholder="Search events" aria-label="Search events" value={query} maxLength={96}
-          data-help="Search event names, error codes, render backends such as NVENC, or a copied reference to find related steps."
+          data-help="Search for Metadata, an event name, an error code, a render backend such as NVENC, or a copied reference."
           onChange={event => { setQuery(event.currentTarget.value); navigate([null]); }} />
       </label>
       <div className="logs-actions">
+        <button type="button" aria-pressed={metadataSelected}
+          data-help="Filter by Metadata Inspection, Cleaner and runtime events."
+          onClick={() => { setQuery(metadataSelected ? '' : metadataLogQuery); navigate([null]); }}>Metadata</button>
         <button type="button" onClick={onOpenGuide}><BookOpen size={15} aria-hidden /> Logs guide</button>
         <button type="button" disabled={!api || busy} onClick={() => setStorage(true)}>Log storage</button>
         <button type="button" disabled={!api || exporting || busy} onClick={() => { void archive(); }}>

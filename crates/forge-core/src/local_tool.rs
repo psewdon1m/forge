@@ -47,6 +47,12 @@ pub(crate) struct Scratch {
 
 impl Scratch {
     pub fn new(name: &str, bytes: &[u8]) -> Result<Self> {
+        let scratch = Self::empty(name)?;
+        fs::write(&scratch.file, bytes)?;
+        Ok(scratch)
+    }
+
+    pub(crate) fn empty(name: &str) -> Result<Self> {
         let directory = std::env::temp_dir().join(format!("forge-tool-{}", Uuid::new_v4()));
         let mut builder = fs::DirBuilder::new();
         builder.recursive(false);
@@ -63,12 +69,10 @@ impl Scratch {
                 part.len() <= 12 && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
             })
             .unwrap_or("bin");
-        let scratch = Self {
+        Ok(Self {
             file: directory.join(format!("input.{extension}")),
             directory,
-        };
-        fs::write(&scratch.file, bytes)?;
-        Ok(scratch)
+        })
     }
 }
 

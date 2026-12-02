@@ -175,6 +175,12 @@ contextBridge.exposeInMainWorld('forge', {
     siteDetach: lease => ipcRenderer.invoke('forge:project:site-detach', lease),
     siteBounds: input => ipcRenderer.invoke('forge:project:site-bounds', input),
     siteCommand: input => ipcRenderer.invoke('forge:project:site-command', input),
+    cinemaEdit: input => ipcRenderer.invoke('forge:project:cinema-edit', input),
+    onCinemaShortcut: listener => {
+      const handler = (_event, value) => listener(value);
+      ipcRenderer.on('forge:cinema:shortcut', handler);
+      return () => ipcRenderer.removeListener('forge:cinema:shortcut', handler);
+    },
     onSiteState: listener => {
       const handler = (_event, value) => listener(value);
       ipcRenderer.on('forge:site:state', handler);
@@ -197,12 +203,20 @@ contextBridge.exposeInMainWorld('forge', {
     paletteFiles: input => ipcRenderer.invoke('forge:project:palette-files', input),
     runMetadata: input => ipcRenderer.invoke('forge:project:run-metadata', input),
     metadataStatus: input => ipcRenderer.invoke('forge:project:metadata-status', input),
+    metadataRuntimeStatus: () => ipcRenderer.invoke('forge:project:metadata-runtime-status'),
+    retryMetadataRuntime: () => ipcRenderer.invoke('forge:project:metadata-runtime-retry'),
     metadataCleanerStatus: input => ipcRenderer.invoke('forge:project:metadata-cleaner-status', input),
     metadataHistory: input => ipcRenderer.invoke('forge:project:metadata-history', input),
     metadataFiles: input => ipcRenderer.invoke('forge:project:metadata-files', input),
     metadataPreview: input => ipcRenderer.invoke('forge:project:metadata-preview', input),
     metadataLocation: input => ipcRenderer.invoke('forge:project:metadata-location', input),
     metadataDeep: input => ipcRenderer.invoke('forge:project:metadata-deep', input),
+    metadataReport: input => ipcRenderer.invoke('forge:project:metadata-report', input),
+    onMetadataReport: listener => {
+      const handler = (_event, projectId) => listener(projectId);
+      ipcRenderer.on('forge:project:metadata-report-ready', handler);
+      return () => ipcRenderer.removeListener('forge:project:metadata-report-ready', handler);
+    },
     metadataForensic: input => ipcRenderer.invoke('forge:project:metadata-forensic', input),
     metadataIntelligence: input => ipcRenderer.invoke('forge:project:metadata-intelligence', input),
     cancelMetadataIntelligence: input => ipcRenderer.invoke('forge:project:metadata-intelligence-cancel', input),
@@ -268,6 +282,7 @@ contextBridge.exposeInMainWorld('forge', {
     viewerTable: input => ipcRenderer.invoke('forge:project:viewer-table', input),
     viewerExcerpt: input => ipcRenderer.invoke('forge:project:viewer-excerpt', input),
     poolContents: input => ipcRenderer.invoke('forge:project:pool-contents', input),
+    fileFilterPorts: input => ipcRenderer.invoke('forge:project:file-filter-ports', input),
     openAsset: input => ipcRenderer.invoke('forge:project:open-asset', input),
     editorOpenImage: input => ipcRenderer.invoke('forge:project:editor-open-image', input),
     runPipelineBatch: input => ipcRenderer.invoke('forge:project:pipeline-batch', input),

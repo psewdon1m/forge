@@ -86,6 +86,7 @@ function ConnectedEditor({ projectId, nodeId, versionId, renderStatus }: AssetSe
   }, [nodeId, projectId, versionId]);
 
   const publish: PublishEditor = async change => {
+    if (!alive.current) return;
     if (change.kind === 'media' && state && ['mp4', 'mov', 'mkv', 'webm'].includes(state.asset.format)) {
       try {
         const reply = await window.forge?.project.liveEditorUpdate({ projectId, nodeId, versionId, change });

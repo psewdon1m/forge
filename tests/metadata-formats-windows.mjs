@@ -271,7 +271,7 @@ try {
   if (files['clip.mp4'] && process.env.FORGE_MEDIA_FFMPEG) {
     const clip = files['clip.mp4'];
     const large = path.join(run, 'large-video.mp4');
-    const length = 129 * 1024 * 1024;
+    const length = 400 * 1024 * 1024;
     const padding = Buffer.alloc(8);
     padding.writeUInt32BE(length - clip.length);
     padding.write('free', 4);
@@ -306,6 +306,17 @@ try {
     });
     const previewRequest = { kind: 'metadataPreview', targetId: target, resultId: largeResult.id,
       versionId: managed.asset.versionId };
+    const deep = await request({ ...previewRequest, kind: 'metadataDeep' });
+    assert.equal(deep.fileSha256, managed.asset.sha256);
+    assert(deep.extractors.some(item => item.tool === 'FFprobe' && item.status === 'complete' &&
+      item.tags.streams.some(stream => stream.codec_name === 'aac')));
+    assert(deep.structure.diagnostics.some(item => item.analyzer === 'Binary structure' && item.status === 'limit'));
+    const videoSource = path.join(run, 'large-content-source.bin');
+    const prepared = await request({ ...previewRequest, kind: 'metadataSemantic', destination: videoSource });
+    assert.equal(prepared.status, 'complete');
+    assert.equal(prepared.kind, 'video');
+    assert.equal(prepared.sha256, managed.asset.sha256);
+    assert.equal((await stat(videoSource)).size, length);
     const thumbnail = await request(previewRequest);
     assert.equal(thumbnail.kind, 'image');
     assert.deepEqual(thumbnail.png.slice(0, 8), [137, 80, 78, 71, 13, 10, 26, 10]);
@@ -317,6 +328,25 @@ try {
       await blob.close();
     }
     assert.equal((await core.request(previewRequest)).error?.code, 'ASSET_INTEGRITY');
+  }
+  if (process.env.FORGE_TEST_RAW_PREVIEW) {
+    const imported = await request({ kind: 'importAssets', request: {
+      baseRevision: (await request({ kind: 'view' })).revision, operationId: randomUUID(),
+      paths: [process.env.FORGE_TEST_RAW_PREVIEW], position: { x: 120, y: 100 },
+    } });
+    const raw = imported.items[0];
+    await apply({ kind: 'connect', id: randomUUID(), source: { nodeId: raw.nodeId, portId: 'files' },
+      target: { nodeId: target, portId: 'files' } });
+    const scanned = await inspect();
+    const destination = path.join(run, 'raw-intelligence.png');
+    const prepared = await request({ kind: 'metadataSemantic', targetId: target, resultId: scanned.id,
+      versionId: raw.asset.versionId, destination });
+    assert.equal(prepared.status, 'complete');
+    assert.equal(prepared.kind, 'image');
+    assert.equal(prepared.sha256, raw.asset.sha256);
+    const image = await readFile(destination);
+    assert.deepEqual(prepared.embeddedPreview, [checksum(image), image.length]);
+    assert.deepEqual([...image.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
   }
   console.log(JSON.stringify({ outcome: 'PASS', run, formats: result.collection.formats, ffprobe: !!files['clip.mp4'] }, null, 2));
 } finally {

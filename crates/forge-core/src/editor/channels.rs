@@ -5,6 +5,56 @@ use serde::{Deserialize, Serialize};
 #[serde(transparent)]
 pub struct Channels([bool; 4]);
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorChannel {
+    R,
+    G,
+    B,
+    Y,
+    Cb,
+    Cr,
+    A,
+}
+
+impl ColorChannel {
+    pub(crate) fn component(self) -> Option<usize> {
+        match self {
+            Self::R => Some(0),
+            Self::G => Some(1),
+            Self::B => Some(2),
+            Self::A => Some(3),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_rgb(self) -> bool {
+        matches!(self, Self::R | Self::G | Self::B)
+    }
+
+    pub(crate) fn render(self, mut image: Rgba32FImage) -> Rgba32FImage {
+        if let Some(index) = self.component() {
+            for pixel in image.pixels_mut() {
+                let value = pixel[index];
+                pixel.0 = [value, value, value, 1.];
+            }
+            return image;
+        }
+        for pixel in image.pixels_mut() {
+            let [r, g, b, _] = pixel.0;
+            // BT.709 coefficients on encoded RGB, with chroma stored around 0.5 at full range.
+            let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let value = match self {
+                Self::Cb => 0.5 + (b - y) / 1.8556,
+                Self::Cr => 0.5 + (r - y) / 1.5748,
+                _ => y,
+            };
+            pixel.0 = [value, value, value, 1.];
+        }
+        image
+    }
+}
+
 impl Channels {
     pub(crate) fn render_float(self, mut image: Rgba32FImage) -> Rgba32FImage {
         let keeps_color = self.0[..3].contains(&true);

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { AssetSelection, SchemeDocument } from './project-api';
+import type { AssetSelection, EditorFrame, SchemeDocument } from './project-api';
 
 type Source = {
   key: string;
@@ -7,8 +7,9 @@ type Source = {
   name: string;
 } & (
   { selection: AssetSelection } |
-  { projectId: string; targetId: string; viewId: string; draft?: SchemeDocument; initialDraft?: SchemeDocument; previewEdge: number; draftEdge: number; firstFor?: string }
+  { projectId: string; targetId: string; viewId: string; draft?: SchemeDocument; initialDraft?: SchemeDocument; previewEdge: number; draftEdge: number; firstFor?: string; inputPort?: 'image' | 'reference' }
 );
+type ViewState = { ready: boolean; error?: string; src?: string; frame?: EditorFrame };
 
 type ImageApi = NonNullable<Window['forge']>['project'];
 type ImageReply = ReturnType<ImageApi['editorOpenImage']>;
@@ -57,7 +58,7 @@ class ViewRenderer {
   private displayedKey?: string;
 
   constructor(private container: HTMLElement, private api: ImageApi,
-    private report: (state: { ready: boolean; error?: string }) => void) {}
+    private report: (state: ViewState) => void) {}
 
   update(source: Source | undefined, active: boolean) {
     this.active = active;
@@ -126,6 +127,7 @@ class ViewRenderer {
       else {
         const pending = this.api.editorOpenCanvasImage({
           projectId: source.projectId, targetId: source.targetId, viewId: source.viewId,
+          inputPort: source.inputPort,
           draft: source.draft ?? source.initialDraft, previewEdge: isDraft ? source.draftEdge : source.previewEdge,
         });
         lease = { pending, release: () => releaseReply(this.api, pending) };
@@ -157,10 +159,11 @@ class ViewRenderer {
       this.current = lease;
       lease = undefined;
       previous?.release();
-      this.report({ ready: true });
+      const frame = 'frame' in reply.value ? reply.value.frame as EditorFrame | undefined : undefined;
+      this.report({ ready: true, src: decoded.src, frame });
     } catch (error) {
       if (!isDraft && !this.ended && this.desired?.key === source.key) {
-        this.report({ ready: !!this.image, error: error instanceof Error ? error.message : 'Could not load the image.' });
+        this.report({ ready: !!this.image, src: this.image?.src, error: error instanceof Error ? error.message : 'Could not load the image.' });
       }
     } finally {
       lease?.release();
@@ -177,7 +180,7 @@ class ViewRenderer {
 export function usePipelineView(source?: Source, active = true) {
   const output = useRef<HTMLDivElement>(null);
   const renderer = useRef<ViewRenderer>(undefined);
-  const [state, report] = useState<{ ready: boolean; error?: string }>({ ready: false });
+  const [state, report] = useState<ViewState>({ ready: false });
   useLayoutEffect(() => {
     const api = window.forge?.project;
     if (!output.current || !api) return;

@@ -29,6 +29,7 @@ import { startUninstall } from './remove-installation.mjs';
 import { DesktopDiagnostics } from './diagnostics.mjs';
 import { Intelligent } from './intelligent.mjs';
 import { MetadataIntelligence } from './metadata-intelligence.mjs';
+import { inspectPdfLayers } from './metadata-pdf-layers.mjs';
 import { Transcription, transcribeBundledWav, transcribeLocalWav } from './transcription.mjs';
 import { metadataRuntime } from './metadata-runtime.mjs';
 import { allowedSiteUrl, clearSiteSession, denySitePermissions, siteViewOptions } from './site-policy.mjs';
@@ -42,7 +43,9 @@ import { completeStartup, readStartupChallenge, watchStartup } from './update-st
 const root = fileURLToPath(new URL('../../', import.meta.url));
 // The Windows development executable has Forge's name but still launches the source app explicitly.
 const packaged = app.isPackaged && !process.defaultApp;
-const installedMetadata = packaged ? metadataRuntime(process.resourcesPath, app.getVersion()) : undefined;
+const installedMetadata = packaged ? metadataRuntime(process.resourcesPath, app.getVersion(), event => {
+  void diagnostics.metadataRuntime(event);
+}) : undefined;
 if (!packaged) {
   const { developmentMetadataEnvironment } = await import('../../scripts/stage-metadata-tools.mjs');
   Object.assign(process.env, await developmentMetadataEnvironment());
@@ -159,9 +162,9 @@ const workflow = new WorkflowRunner(async (command, options) => {
   return coreRequestWhenAvailable({ projectId }, command, options);
 },
   projectId => projectId === openedProjectId ? openedDirectory : undefined,
-  (projectId, nodeId, status, view, signalSchedules) => {
+  (projectId, nodeId, status, view, signalSchedules, signalDelivery) => {
     if (view && openedDirectory && projectId === openedProjectId) void remember(view.space, openedDirectory, { ok: true, value: view });
-    if (window && !window.isDestroyed()) window.webContents.send('forge:project:workflow-event', { projectId, nodeId, status, view, signalSchedules });
+    if (window && !window.isDestroyed()) window.webContents.send('forge:project:workflow-event', { projectId, nodeId, status, view, signalSchedules, signalDelivery });
   }, rendererDirectory, () => hardwareAcceleration, event => diagnostics.workflowStep(event),
   (projectId, nodeId, context) => liveEditors.ready(projectId, nodeId, context),
   (projectId, nodeId, expectedVersion, context) => liveEditors.render(projectId, nodeId, expectedVersion, context));
@@ -271,6 +274,12 @@ function projectError(code, message) {
 }
 
 bridge('update-status', async () => ({ ok: true, value: await desktopUpdates.status() }), { needsCore: false });
+bridge('metadata-runtime-status', () => ({ ok: true, value: installedMetadata?.status() ?? { state: 'development' } }),
+  { needsCore: false, observe: false });
+bridge('metadata-runtime-retry', () => {
+  if (installedMetadata?.status().state === 'unavailable') void installedMetadata.ensure().catch(() => {});
+  return { ok: true, value: installedMetadata?.status() ?? { state: 'development' } };
+}, { needsCore: false, observe: false });
 bridge('check-updates', async () => {
   const status = await desktopUpdates.check();
   if (status.state !== 'error') return { ok: true, value: status };
@@ -1174,6 +1183,7 @@ bridge('apply', async envelope => {
   const { projectId: _projectId, ...request } = envelope;
   if (request.change?.kind === 'setPipelineBatch') return projectError('FORBIDDEN', 'Run Pipeline to publish its results.');
   if (request.change?.kind === 'publishWorkflow') return projectError('FORBIDDEN', 'Run a workflow to publish its result.');
+  if (request.change?.kind === 'editCinema') return projectError('FORBIDDEN', 'Edit the journal from Cinema Viewer.');
   if (request.change?.kind === 'completeCalendarSchedule') return projectError('FORBIDDEN', 'Run the linked schedule to complete its Calendar mark.');
   if (request.change?.kind === 'editWorkflow' && Object.hasOwn(request.change.config ?? {}, 'folder')) {
     try {
@@ -1212,7 +1222,7 @@ bridge('apply', async envelope => {
       const remaining = after?.ok && after.value.space.projectId === envelope.projectId
         ? new Set(after.value.space.nodes.map(node => node.id)) : undefined;
       const sites = before.value.space.nodes.filter(({ id, content }) =>
-        content.kind === 'portal' && content.typeId === 'forge.site' && (deleted.includes(id) || (remaining && !remaining.has(id))));
+        content.kind === 'portal' && siteNodeType(content.typeId) && (deleted.includes(id) || (remaining && !remaining.has(id))));
       const purged = await Promise.allSettled(sites.map(({ id, content }) => discardSiteBrowser(envelope.projectId, id, content)));
       if ((restored && !remaining) || purged.some(item => item.status === 'rejected')) result.warning = 'A deleted Site profile could not be fully cleared.';
     }
@@ -1223,7 +1233,7 @@ bridge('apply', async envelope => {
       view.value.revision === result.value.revision && openedDirectory === directory) {
     workflow.observe(envelope.projectId, view.value.space, view.value.resolvedLinks);
     if (['restoreRevision', 'undo', 'redo'].includes(request.change.kind)) {
-      const sites = new Set(view.value.space.nodes.filter(node => node.content.typeId === 'forge.site').map(node => node.id));
+      const sites = new Set(view.value.space.nodes.filter(node => siteNodeType(node.content.typeId)).map(node => node.id));
       for (const id of siteBrowsers.keys()) if (!sites.has(id)) closeSiteBrowser(id);
     }
     return remember(view.value.space, directory, result);
@@ -2327,6 +2337,45 @@ function metadataDetails(input, kind, details = {}) {
   return core.request({ kind, ...details, targetId, resultId, versionId });
 }
 
+function savedMetadataReport(input, reportKind, staged) {
+  const { targetId, resultId, versionId } = input;
+  return coreRequestWhenAvailable(input, { kind: 'metadataReport', targetId, resultId, versionId, reportKind, staged });
+}
+
+async function publishMetadataReport(input, kind, reply) {
+  if (!reply.ok) return reply;
+  const directory = await mkdtemp(path.join(app.getPath('userData'), 'forge-metadata-report-'));
+  const staging = path.join(directory, 'report.json');
+  try {
+    await writeFile(staging, JSON.stringify(reply.value), { flag: 'wx', mode: 0o600 });
+    const stored = await savedMetadataReport(input, kind, staging);
+    if (!stored.ok) return stored;
+    if (input.projectId === openedProjectId && window && !window.isDestroyed()) {
+      window.webContents.send('forge:project:metadata-report-ready', input.projectId);
+    }
+    return reply;
+  } finally {
+    await unlink(staging).catch(() => {});
+    await rmdir(directory).catch(() => {});
+  }
+}
+
+async function loadIntelligenceReport(input) {
+  const saved = await savedMetadataReport(input, 'intelligence');
+  if (saved.ok && saved.value?.timeline?.exportable) {
+    const timeline = await metadataIntelligence.timeline(input);
+    if (!timeline.ok) saved.value.timeline.exportable = false;
+  }
+  return saved;
+}
+
+bridge('metadata-report', input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  if (!['deep', 'forensic', 'intelligence'].includes(input.reportKind)) return projectError('INVALID_INPUT', 'Choose a Metadata report.');
+  return input.reportKind === 'intelligence' ? loadIntelligenceReport(input) : savedMetadataReport(input, input.reportKind);
+}, { observe: false });
+
 bridge('metadata-cleaner-status', input => {
   const current = currentAsset(input);
   return current.ok ? core.request({ kind: 'metadataCleanerStatus', targetId: input.targetId }) : current;
@@ -2338,8 +2387,8 @@ bridge('metadata-intelligence', async input => {
   try { await installedMetadata?.ensure(); }
   catch { return projectError('METADATA_RUNTIME_UNAVAILABLE', 'Forge could not install the signed Metadata runtime. Retry with an internet connection or run the full Forge installer.'); }
   const active = currentAsset(input);
-  return active.ok ? metadataIntelligence.run(input) : active;
-}, { observe: false });
+  return active.ok ? publishMetadataReport(input, 'intelligence', await metadataIntelligence.run(input)) : active;
+});
 bridge('metadata-intelligence-cancel', input => {
   const current = currentAsset(input);
   return current.ok ? metadataIntelligence.cancel(input) : current;
@@ -2349,7 +2398,10 @@ bridge('metadata-intelligence-progress', input => {
   return current.ok ? metadataIntelligence.progress(input) : current;
 }, { observe: false });
 bridge('metadata-export-intelligence', input =>
-  exportMetadataReport(input, selection => metadataIntelligence.result(selection), 'Export Intelligence report', 'metadata-intelligence.json'), { observe: false });
+  exportMetadataReport(input, async selection => {
+    const report = await loadIntelligenceReport(selection);
+    return report.ok && !report.value ? metadataIntelligence.result(selection) : report;
+  }, 'Export Intelligence report', 'metadata-intelligence.json'));
 bridge('metadata-export-video-timeline', async input => {
   const report = await metadataIntelligence.timeline(input);
   if (!report.ok) return report;
@@ -2373,9 +2425,9 @@ bridge('metadata-export-video-timeline', async input => {
     if (staged) await unlink(staged).catch(() => {});
     if (directory) await rmdir(directory).catch(() => {});
   }
-}, { observe: false });
+});
 
-bridge('metadata-deep', input => metadataDetails(input, 'metadataDeep'), { observe: false });
+bridge('metadata-deep', async input => publishMetadataReport(input, 'deep', await metadataDetails(input, 'metadataDeep')));
 
 bridge('metadata-export-artifact', async input => {
   const current = currentAsset(input);
@@ -2392,13 +2444,13 @@ bridge('metadata-export-artifact', async input => {
   if (!stillCurrent.ok) return stillCurrent;
   const reply = await core.request({ kind: 'metadataExportArtifact', targetId, resultId, versionId, artifactId, destination: selected.filePath });
   return reply.ok ? { ok: true, value: true } : reply;
-}, { observe: false });
+});
 
 bridge('metadata-origin', async input => {
   const asset = await metadataDetails(input, 'metadataImportAsset');
   if (!asset.ok) return asset;
   return { ok: true, value: asset.value ? await importedFiles.evidence(input.projectId, asset.value) : [] };
-}, { observe: false });
+});
 
 async function metadataForensic(input) {
   const current = currentAsset(input);
@@ -2417,10 +2469,38 @@ async function metadataForensic(input) {
     timesChanged: first.state.createdAt !== last.state.createdAt || first.state.modifiedAt !== last.state.modifiedAt,
     sidecarsChanged: JSON.stringify(first.state.sidecars ?? []) !== JSON.stringify(last.state.sidecars ?? []),
   })).slice(0, 32);
-  return { ok: true, value: { ...report.value, origin: evidence } };
+  const value = { ...report.value, origin: evidence };
+  if (value.fileSha256 && value.checks.some(check => check.name === 'PDF revision recovery')) {
+    const directory = await mkdtemp(path.join(app.getPath('userData'), 'forge-pdf-layers-'));
+    const source = path.join(directory, 'review.pdf');
+    try {
+      const staged = await metadataDetails(input, 'metadataSemantic', { destination: source });
+      if (!staged.ok) return staged;
+      if (staged.value.sha256 && staged.value.sha256 !== value.fileSha256) {
+        return projectError('SOURCE_CHANGED', 'The PDF changed during forensic analysis.');
+      }
+      const comparison = staged.value.kind === 'pdf' && staged.value.status === 'complete'
+        ? await inspectPdfLayers(rendererDirectory, source, directory, path.join(objectRuntime, 'ocr')) : undefined;
+      if (comparison) {
+        value.pdfLayers = comparison.layers;
+        value.pdfLayerImages = comparison.images;
+      }
+      value.checks.push({ name: 'PDF page layers', status: !comparison ? 'limit' : comparison.layers.partial ? 'partial'
+        : comparison.layers.comparablePages || comparison.layers.rasterOnlyPages ? 'complete' : 'unsupported',
+      detail: comparison && comparison.layers.rasterOnlyPages === comparison.layers.pages
+        ? 'Every page consists of a single raster with no separate page overlays.'
+        : 'Compares a page-sized embedded raster with the final page. OCR transcriptions are estimates. Pages without a comparable raster are skipped.' });
+    } catch {
+      value.checks.push({ name: 'PDF page layers', status: 'unavailable', detail: 'The PDF pages could not be compared.' });
+    } finally {
+      await unlink(source).catch(() => {});
+      await rmdir(directory).catch(() => {});
+    }
+  }
+  return { ok: true, value };
 }
 
-bridge('metadata-forensic', metadataForensic, { observe: false });
+bridge('metadata-forensic', async input => publishMetadataReport(input, 'forensic', await metadataForensic(input)));
 
 bridge('metadata-export-recovered', async input => {
   const current = currentAsset(input);
@@ -2436,7 +2516,7 @@ bridge('metadata-export-recovered', async input => {
   if (!stillCurrent.ok) return stillCurrent;
   const reply = await core.request({ kind: 'metadataExportRecovered', targetId, resultId, versionId, resourceId, destination: selected.filePath });
   return reply.ok ? { ok: true, value: true } : reply;
-}, { observe: false });
+});
 
 async function exportMetadataReport(input, load, title, filename) {
   const result = await load(input);
@@ -2466,9 +2546,15 @@ async function exportMetadataReport(input, load, title, filename) {
 }
 
 bridge('metadata-export-deep', input =>
-  exportMetadataReport(input, selection => metadataDetails(selection, 'metadataDeep'), 'Export raw metadata', 'metadata-raw.json'), { observe: false });
+  exportMetadataReport(input, async selection => {
+    const saved = await savedMetadataReport(selection, 'deep');
+    return saved.ok && !saved.value ? metadataDetails(selection, 'metadataDeep') : saved;
+  }, 'Export raw metadata', 'metadata-raw.json'));
 bridge('metadata-export-forensic', input =>
-  exportMetadataReport(input, metadataForensic, 'Export forensic report', 'metadata-forensic.json'), { observe: false });
+  exportMetadataReport(input, async selection => {
+    const saved = await savedMetadataReport(selection, 'forensic');
+    return saved.ok && !saved.value ? metadataForensic(selection) : saved;
+  }, 'Export forensic report', 'metadata-forensic.json'));
 
 bridge('comparison-choices', input => {
   const current = currentAsset(input);
@@ -2688,6 +2774,7 @@ bridge('preview-asset', async input => {
 });
 
 bridge('pool-contents', input => coreRequestWhenAvailable(input, { kind: 'poolContents', nodeId: input?.nodeId }));
+bridge('file-filter-ports', input => coreRequestWhenAvailable(input, { kind: 'fileFilterPorts' }));
 bridge('office-pages', input => coreRequestWhenAvailable(input, { kind: 'officePages', nodeId: input?.nodeId, versionId: input?.versionId }));
 bridge('viewer-table', input => coreRequestWhenAvailable(input, { kind: 'viewerTable', nodeId: input?.nodeId,
   versionId: input?.versionId, sheet: input?.sheet, row: input?.row, column: input?.column }), { observe: false });
@@ -2781,6 +2868,7 @@ bridge('live-editor-card-preview', async input => {
     const picture = await liveEditors.cardDocx(input, projectDocxThumbnail);
     if (!picture.ok || picture.value) return picture;
   }
+  if (input.photo === true) return liveEditors.cardPhoto(input);
   const result = input.video === true ? await liveEditors.cardVideo(input) :
     await coreRequestWhenAvailable(input, { kind: 'liveEditorExcerpt', id: input.nodeId, version: input.versionId });
   return result.ok && result.value ? assetPreviewForRenderer(result) : result;
@@ -2933,8 +3021,8 @@ function pipelineDraftLimit() {
 }
 
 function renderPipelinePreview(input, destination, directory, scope = false) {
-  const { projectId, targetId, viewId, draft, previewEdge } = input;
-  const key = JSON.stringify([projectId, targetId, viewId]);
+  const { projectId, targetId, viewId, draft, previewEdge, inputPort } = input;
+  const key = JSON.stringify([projectId, targetId, viewId, inputPort]);
   const ticket = Symbol();
   pipelinePreviewRequests.set(key, ticket);
   const render = pipelinePreviewQueue.then(() => {
@@ -2944,7 +3032,7 @@ function renderPipelinePreview(input, destination, directory, scope = false) {
     if (directory !== openedDirectory) return projectError('PROJECT_CHANGED', 'The image source changed.');
     if (!pipelinePreviewCore?.pid) pipelinePreviewCore = new CoreClient(coreExecutable);
     return pipelinePreviewCore.request({
-      kind: 'exportPipelineDraft', directory, projectId, targetId, viewId, destination, draft, hardwareAcceleration,
+      kind: 'exportPipelineDraft', directory, projectId, targetId, viewId, destination, draft, hardwareAcceleration, inputPort,
       previewEdge: Number.isInteger(previewEdge) ? Math.max(128, Math.min(2304, previewEdge)) : undefined, scope,
     });
   });
@@ -2957,18 +3045,25 @@ function renderPipelinePreview(input, destination, directory, scope = false) {
 bridge('editor-open-canvas-image', async input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
-  const { projectId, targetId, viewId, draft } = input;
+  const { projectId, targetId, viewId, draft, inputPort } = input;
   if (draft !== undefined && !validPipelineDraft(draft)) return pipelineDraftLimit();
+  if (inputPort !== undefined && (!draft || !['image', 'reference'].includes(inputPort))) {
+    return projectError('INVALID_INPUT', 'Choose an input on the Pipeline preview.');
+  }
   const directory = openedDirectory;
-  const copy = await copyProjectAsset(projectId, 'png', destination => draft
-    ? renderPipelinePreview(input, destination, directory)
-    : coreRequestWhenAvailable(input, { kind: 'exportEditorCanvasImage', targetId, viewId, destination }));
+  let frame;
+  const copy = await copyProjectAsset(projectId, 'png', async destination => {
+    if (!draft) return coreRequestWhenAvailable(input, { kind: 'exportEditorCanvasImage', targetId, viewId, destination });
+    const rendered = await renderPipelinePreview(input, destination, directory);
+    if (rendered.ok) frame = rendered.value ?? undefined;
+    return rendered;
+  });
   if (!copy.ok) return copy;
   if (projectId !== openedProjectId || directory !== openedDirectory) {
     await assetOpen.discard(copy.value.directory);
     return projectError('PROJECT_CHANGED', 'The image source changed.');
   }
-  return { ok: true, value: { src: await assetOpen.presentImage(copy.value, true) } };
+  return { ok: true, value: { src: await assetOpen.presentImage(copy.value, true), frame } };
 });
 
 bridge('edit-text-asset', async input => {
@@ -3035,6 +3130,8 @@ bridge('replace-asset', async input => {
 });
 
 const siteIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const cinemaType = 'forge.cinema-viewer';
+const siteNodeType = type => type === 'forge.site' || type === cinemaType;
 
 function closeActiveSite() {
   const binding = activeSite;
@@ -3110,7 +3207,7 @@ function browserForSite(projectId, nodeId, createEmpty = false) {
       return projectError('PROJECT_CHANGED', 'This Site no longer belongs to the open project.');
     }
     const content = reply.value.space.nodes.find(node => node.id === nodeId)?.content;
-    if (content?.kind !== 'portal' || content.typeId !== 'forge.site' || content.schemaVersion !== 1) {
+    if (content?.kind !== 'portal' || !siteNodeType(content.typeId) || content.schemaVersion !== 1) {
       return projectError('INVALID_INPUT', 'Choose a Site card from Space.');
     }
     const { url, reference, anonymous } = JSON.parse(content.payload);
@@ -3121,6 +3218,7 @@ function browserForSite(projectId, nodeId, createEmpty = false) {
     }
     const browser = new SiteBrowser(window, {
       projectId, plainId: content.plainId, anonymous: anonymous === true || draftProjects.contains(openedDirectory),
+      cinema: content.typeId === cinemaType,
       profileDirectory,
       xrayExecutable,
       configureTestCertificate: fixtureMode ? useFixtureCertificate : undefined,
@@ -3174,8 +3272,13 @@ bridge('site-attach', async input => {
       onWheelBack: () => {
         if (activeSite === binding && !window.isDestroyed()) window.webContents.send('forge:site:wheel-back', binding.lease);
       },
+      onCinemaShortcut: action => {
+        if (activeSite === binding && !window.isDestroyed()) {
+          window.webContents.send('forge:cinema:shortcut', { lease: binding.lease, action });
+        }
+      },
     });
-    if (binding.bounds) binding.browser.setBounds(binding.bounds);
+    if (binding.bounds) binding.browser.setBounds(binding.bounds, binding.journalInset);
     return { ok: true, value: true };
   } catch {
     if (activeSite === binding) closeActiveSite();
@@ -3198,12 +3301,15 @@ bridge('site-bounds', input => {
     return projectError('INVALID_INPUT', 'Invalid Site view bounds.');
   }
   const zoom = window.webContents.getZoomFactor();
+  const inset = input.journalInset ?? 0;
+  if (!Number.isInteger(inset) || inset < 0 || inset > 16384) return projectError('INVALID_INPUT', 'Invalid Cinema Viewer journal bounds.');
   const bounds = box && {
     x: Math.round(box.x * zoom), y: Math.round(box.y * zoom),
     width: Math.round(box.width * zoom), height: Math.round(box.height * zoom),
   };
   activeSite.bounds = bounds;
-  activeSite.browser?.setBounds(bounds);
+  activeSite.journalInset = activeSite.browser?.cinema ? Math.round(inset * zoom) : 0;
+  activeSite.browser?.setBounds(bounds, activeSite.journalInset);
   return { ok: true, value: true };
 }, { needsCore: false });
 
@@ -3243,7 +3349,8 @@ bridge('site-command', async input => {
     return projectError('SITE_UNAVAILABLE', 'Open the active Site before browsing.');
   }
   try {
-    if (input.action === 'mute') browser.toggleMute();
+    if (input.action === 'cinema-focus' && browser.cinema) browser.focusCinema(input.journal === true);
+    else if (input.action === 'mute') browser.toggleMute();
     else if (input.action === 'set-proxy') {
       if (typeof input.link !== 'string') return projectError('INVALID_INPUT', 'Enter a vless:// link.');
       return { ok: true, value: await browser.setProxy(input.link) };
@@ -3265,6 +3372,62 @@ bridge('site-command', async input => {
       ? message : 'The Site settings could not be updated.');
   }
 }, { needsCore: false });
+
+bridge('cinema-edit', async input => {
+  const binding = activeSite;
+  const browser = binding?.browser;
+  const address = browser?.cinemaAddress;
+  if (!address || input?.lease !== binding.lease || binding.projectId !== openedProjectId || choosingDirectory) {
+    return projectError('CINEMA_UNAVAILABLE', 'Open a video site in Cinema Viewer first.');
+  }
+  const kind = input.action?.kind;
+  let action, text, inspecting;
+  if (kind === 'open') action = { kind };
+  else if (kind === 'delete' || kind === 'setTime') {
+    const { id, timeMs } = input.action;
+    if (typeof id !== 'string' || !siteIdPattern.test(id) || kind === 'setTime' &&
+        (!Number.isSafeInteger(timeMs) || timeMs < 0 || timeMs >= 3_600_000_000)) {
+      return projectError('INVALID_INPUT', 'Enter a timecode in HH:MM:SS format.');
+    }
+    action = kind === 'delete' ? { kind, id } : { kind, id, timeMs };
+  } else if (['note', 'capture', 'test'].includes(kind)) {
+    text = kind === 'note' && typeof input.action.text === 'string' ? input.action.text.trim() : undefined;
+    if (kind === 'note' && (!text || typeof text !== 'string' || Buffer.byteLength(text) > 16 * 1024 || text.includes('\0'))) {
+      return projectError('INVALID_INPUT', 'Enter a note of up to 16 KiB.');
+    }
+    inspecting = browser.inspectCinema(kind === 'note' ? 'clock' : kind).catch(() => null);
+  } else return projectError('INVALID_INPUT', 'Unknown Cinema Viewer action.');
+
+  const saving = (binding.journalQueue ?? Promise.resolve()).then(async () => {
+    let screenshot;
+    if (inspecting) {
+      const probe = await inspecting;
+      if (!probe) return projectError('CINEMA_CHANGED', 'The video page changed. Try again.');
+      if (kind === 'capture' && !probe.png) {
+        return projectError('CINEMA_CAPTURE', probe.protected ? 'This player protects its video frames.' : 'A frame could not be captured.');
+      }
+      screenshot = probe.png;
+      action = kind === 'test' ? { kind, clock: probe.clock, capture: probe.capture, protected: probe.protected }
+        : { kind, timeMs: probe.timeMs, ...(kind === 'note' ? { text } : {}) };
+    }
+    let directory, file;
+    try {
+      if (screenshot) {
+        directory = await mkdtemp(path.join(tmpdir(), 'forge-cinema-'));
+        file = path.join(directory, 'frame.png');
+        await writeFile(file, screenshot, { flag: 'wx' });
+        action.file = file;
+      }
+      if (activeSite !== binding || browser.cinemaAddress !== address) return projectError('CINEMA_CHANGED', 'The video page changed. Try again.');
+      return await coreRequestWhenAvailable(binding, { kind: 'updateCinema', id: binding.nodeId, url: address, action }, { interactive: true });
+    } finally {
+      if (file) await unlink(file).catch(() => {});
+      if (directory) await rmdir(directory).catch(() => {});
+    }
+  });
+  binding.journalQueue = saving.catch(() => {});
+  return saving;
+}, { observe: false });
 
 function closeSite() {
   if (!site) return;

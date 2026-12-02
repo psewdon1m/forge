@@ -13,6 +13,7 @@ use lopdf::{DecompressError, Document, LoadOptions};
 
 pub const ARGUMENT: &str = "--extract-research-pdf";
 pub const CLEAN_ARGUMENT: &str = "--clean-metadata-pdf";
+pub const CLEAN_FULL_ARGUMENT: &str = "--clean-metadata-pdf-full";
 const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
 const STREAM_LIMIT: usize = 8 * 1024 * 1024;
 const PAGE_LIMIT: usize = 256;
@@ -453,24 +454,145 @@ fn bounded_pdf_text(bytes: &[u8]) -> String {
     }
 }
 
-pub fn clean_metadata() -> io::Result<()> {
+fn has_only_raster_pages(document: &Document) -> bool {
+    use lopdf::{ObjectId, content::Content};
+
+    fn raster_page(document: &Document, page_id: ObjectId) -> Option<()> {
+        let page = document.get_object(page_id).ok()?.as_dict().ok()?;
+        if page.iter().any(|(key, _)| {
+            !matches!(
+                key.as_slice(),
+                b"Type" | b"Parent" | b"Resources" | b"MediaBox" | b"Annots" | b"Contents"
+            )
+        }) || page
+            .get(b"Annots")
+            .is_ok_and(|value| !value.as_array().is_ok_and(Vec::is_empty))
+        {
+            return None;
+        }
+        let resolve = |object| document.dereference(object).ok().map(|(_, value)| value);
+        let resources = resolve(page.get(b"Resources").ok()?)?.as_dict().ok()?;
+        for (key, value) in resources.iter() {
+            if key.as_slice() != b"XObject"
+                && (!matches!(key.as_slice(), b"Font" | b"ExtGState")
+                    || !resolve(value)?.as_dict().ok()?.is_empty())
+            {
+                return None;
+            }
+        }
+        let images = resolve(resources.get(b"XObject").ok()?)?.as_dict().ok()?;
+        let (name, reference) = images.iter().next()?;
+        let image = &resolve(reference)?.as_stream().ok()?.dict;
+        if images.len() != 1
+            || image.get(b"Subtype").ok()?.as_name().ok()? != b"Image"
+            || image.iter().any(|(key, _)| {
+                !matches!(
+                    key.as_slice(),
+                    b"Type"
+                        | b"Subtype"
+                        | b"Width"
+                        | b"Height"
+                        | b"BitsPerComponent"
+                        | b"ColorSpace"
+                        | b"Filter"
+                        | b"Length"
+                )
+            })
+            || image.get(b"ColorSpace").ok()?.as_name().ok()? != b"DeviceRGB"
+        {
+            return None;
+        }
+        let commands = document.get_page_contents(page_id);
+        let [stream] = commands.as_slice() else {
+            return None;
+        };
+        let stream = document.get_object(*stream).ok()?.as_stream().ok()?;
+        if stream.content.len() > 4096 {
+            return None;
+        }
+        let bytes = stream.get_plain_content().ok()?;
+        let operations = Content::decode(&bytes).ok()?.operations;
+        let mut paints = 0;
+        for op in operations {
+            match op.operator.as_str() {
+                "q" | "Q" | "cm" => continue,
+                "Do" if op.operands.len() == 1 && op.operands[0].as_name().ok()? == name => {
+                    paints += 1
+                }
+                _ => return None,
+            }
+        }
+        (paints == 1).then_some(())
+    }
+
+    let Ok(catalog) = document.catalog() else {
+        return false;
+    };
+    let pages = document.get_pages();
+    !pages.is_empty()
+        && catalog
+            .iter()
+            .all(|(key, _)| matches!(key.as_slice(), b"Type" | b"Pages"))
+        && pages
+            .values()
+            .all(|&id| raster_page(document, id).is_some())
+}
+
+pub fn clean_metadata(full: bool) -> io::Result<()> {
     use lopdf::{Dictionary, Object};
 
-    fn clean_dict(dictionary: &mut Dictionary, count: &mut u32, depth: usize) -> io::Result<()> {
+    fn clean_dict(
+        dictionary: &mut Dictionary,
+        count: &mut u32,
+        depth: usize,
+        full: bool,
+    ) -> io::Result<()> {
         let kind = dictionary
             .get(b"Type")
             .and_then(Object::as_name)
             .unwrap_or_default();
-        if kind == b"EmbeddedFile" || dictionary.has(b"EF") || dictionary.has(b"EmbeddedFiles") {
-            return Err(io::Error::other("PDF embedded file"));
-        }
         let annotation = kind == b"Annot" || dictionary.has(b"Rect") && dictionary.has(b"Subtype");
+        let catalog = kind == b"Catalog";
+        let file_attachment = annotation
+            && dictionary
+                .get(b"Subtype")
+                .and_then(Object::as_name)
+                .is_ok_and(|name| name == b"FileAttachment");
         let signed = dictionary
             .get(b"FT")
             .and_then(Object::as_name)
             .is_ok_and(|name| name == b"Sig");
-        for key in ["Metadata", "PieceInfo", "LastModified", "Perms", "DSS"] {
+        for key in [
+            "Metadata",
+            "PieceInfo",
+            "LastModified",
+            "Perms",
+            "DSS",
+            "AF",
+            "EF",
+            "EmbeddedFiles",
+            "Thumb",
+        ] {
             *count += u32::from(dictionary.remove(key.as_bytes()).is_some());
+        }
+        if catalog {
+            *count += u32::from(dictionary.remove(b"Info").is_some());
+        }
+        if file_attachment {
+            *count += u32::from(dictionary.remove(b"FS").is_some());
+        }
+        if full && catalog {
+            for key in [
+                "Collection",
+                "Lang",
+                "PageLabels",
+                "Outlines",
+                "ViewerPreferences",
+                "StructTreeRoot",
+                "MarkInfo",
+            ] {
+                *count += u32::from(dictionary.remove(key.as_bytes()).is_some());
+            }
         }
         if annotation {
             for key in ["T", "M", "CreationDate", "Subj", "NM"] {
@@ -481,21 +603,36 @@ pub fn clean_metadata() -> io::Result<()> {
             *count += u32::from(dictionary.remove(b"V").is_some());
         }
         for (_, entry) in dictionary.iter_mut() {
-            clean_object(entry, count, depth + 1)?;
+            clean_object(entry, count, depth + 1, full)?;
         }
         Ok(())
     }
 
-    fn clean_object(object: &mut Object, count: &mut u32, depth: usize) -> io::Result<()> {
+    fn clean_object(
+        object: &mut Object,
+        count: &mut u32,
+        depth: usize,
+        full: bool,
+    ) -> io::Result<()> {
         if depth >= 80 {
             return Err(io::Error::other("PDF object nesting limit"));
         }
         match object {
-            Object::Dictionary(dictionary) => clean_dict(dictionary, count, depth)?,
-            Object::Stream(stream) => clean_dict(&mut stream.dict, count, depth)?,
+            Object::Stream(stream)
+                if stream
+                    .dict
+                    .get(b"Type")
+                    .and_then(Object::as_name)
+                    .is_ok_and(|kind| kind == b"EmbeddedFile") =>
+            {
+                *object = Object::Null;
+                *count += 1;
+            }
+            Object::Dictionary(dictionary) => clean_dict(dictionary, count, depth, full)?,
+            Object::Stream(stream) => clean_dict(&mut stream.dict, count, depth, full)?,
             Object::Array(entries) => {
                 for entry in entries {
-                    clean_object(entry, count, depth + 1)?;
+                    clean_object(entry, count, depth + 1, full)?;
                 }
             }
             _ => {}
@@ -524,15 +661,34 @@ pub fn clean_metadata() -> io::Result<()> {
     if document.is_encrypted() || document.page_iter().next().is_none() {
         return Err(io::Error::other("The PDF cannot be cleaned"));
     }
+    if document.objects.values().any(|object| {
+        let dictionary = match object {
+            Object::Dictionary(dictionary) => dictionary,
+            Object::Stream(stream) => &stream.dict,
+            _ => return false,
+        };
+        dictionary.has(b"OCProperties")
+            || dictionary
+                .get(b"Subtype")
+                .and_then(Object::as_name)
+                .is_ok_and(|name| name == b"Form")
+    }) {
+        return Err(io::Error::other("This PDF requires visible-page rendering"));
+    }
     let mut count = 0;
     for key in ["Info", "ID", "Prev", "XRefStm"] {
         count += u32::from(document.trailer.remove(key.as_bytes()).is_some());
     }
     for object in document.objects.values_mut() {
-        clean_object(object, &mut count, 0)?;
+        clean_object(object, &mut count, 0, full)?;
     }
     let pruned = document.prune_objects().len();
     count = count.saturating_add(u32::try_from(pruned).unwrap_or(u32::MAX));
+    if !has_only_raster_pages(&document) {
+        return Err(io::Error::other(
+            "PDF output must contain only rendered pages",
+        ));
+    }
     document.renumber_objects();
     let mut out = io::stdout().lock();
     out.write_all(&count.to_le_bytes())?;

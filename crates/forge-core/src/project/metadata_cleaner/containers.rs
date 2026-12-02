@@ -14,7 +14,8 @@ use quick_xml::{
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use super::{
-    AssetFormat, Cleaned, Error, MAX_FILE_BYTES, Removed, Result, images, malformed, media, note,
+    AssetFormat, Cleaned, CleanerMode, Error, MAX_FILE_BYTES, Removed, Result, images, malformed,
+    media, note,
 };
 use crate::local_tool::{Scratch, ToolOutput, run_bounded};
 
@@ -24,13 +25,17 @@ fn add_value(removed: &mut Removed, field: &str, count: u32) {
     }
 }
 
-pub(super) fn pdf(bytes: &[u8]) -> Result<Cleaned> {
+pub(super) fn pdf(bytes: &[u8], mode: CleanerMode) -> Result<Cleaned> {
     let scratch = Scratch::new("input.pdf", bytes)?;
     let executable = std::env::current_exe()?;
     let reply = run_bounded(
         &executable,
         &scratch.directory,
-        &["--clean-metadata-pdf"],
+        &[if mode.full() {
+            "--clean-metadata-pdf-full"
+        } else {
+            "--clean-metadata-pdf"
+        }],
         Stdio::from(fs::File::open(&scratch.file)?),
         (Duration::from_secs(25), MAX_FILE_BYTES + 4),
         &mut || Ok(()),
@@ -40,7 +45,7 @@ pub(super) fn pdf(bytes: &[u8]) -> Result<Cleaned> {
         ToolOutput::OutputLimit | ToolOutput::TimedOut => return Err(Error::Limit),
         _ => {
             return Err(Error::Invalid(
-                "The PDF could not be rewritten safely. Check for encryption, attachments or invalid structure",
+                "The PDF requires visible-page rendering or has encryption or invalid structure",
             ));
         }
     };
@@ -49,7 +54,7 @@ pub(super) fn pdf(bytes: &[u8]) -> Result<Cleaned> {
     let mut removed = Removed::new();
     add_value(
         &mut removed,
-        "PDF properties, identifiers, signatures and previous revisions",
+        "PDF properties, identifiers, signatures, attachments and previous revisions",
         count,
     );
     Ok((result, removed))
@@ -57,7 +62,7 @@ pub(super) fn pdf(bytes: &[u8]) -> Result<Cleaned> {
 
 fn rewrite_xml(
     input: &[u8],
-    strip_envelope: bool,
+    remove_instructions: bool,
     omit: impl Fn(&BytesStart<'_>) -> bool,
     removed: &mut Removed,
 ) -> Result<Vec<u8>> {
@@ -103,7 +108,14 @@ fn rewrite_xml(
                     continue;
                 }
             }
-            Event::Comment(_) | Event::PI(_) if strip_envelope && skipping == 0 => {
+            Event::Comment(_) if skipping == 0 => {
+                note(removed, "XML comments and processing instructions");
+                continue;
+            }
+            Event::PI(instruction)
+                if skipping == 0
+                    && (remove_instructions || instruction.target() != "xml-stylesheet") =>
+            {
                 note(removed, "XML comments and processing instructions");
                 continue;
             }
@@ -119,7 +131,7 @@ fn rewrite_xml(
     Ok(writer.into_inner())
 }
 
-pub(super) fn svg(format: AssetFormat, bytes: &[u8]) -> Result<Cleaned> {
+pub(super) fn svg(format: AssetFormat, bytes: &[u8], mode: CleanerMode) -> Result<Cleaned> {
     let mut removed = Removed::new();
     let compressed = format == AssetFormat::Svgz;
     let mut decoded = Vec::new();
@@ -141,8 +153,12 @@ pub(super) fn svg(format: AssetFormat, bytes: &[u8]) -> Result<Cleaned> {
     };
     let result = rewrite_xml(
         source,
-        true,
-        |element| element.local_name().as_ref() == "metadata",
+        mode.full(),
+        |element| {
+            let local = element.local_name();
+            local.as_ref() == "metadata"
+                || mode.full() && matches!(local.as_ref(), "title" | "desc")
+        },
         &mut removed,
     )?;
     if !compressed {
@@ -163,7 +179,12 @@ fn property_part(format: AssetFormat, path: &str) -> bool {
     }
 }
 
-fn package_ref(format: AssetFormat, element: &BytesStart<'_>) -> bool {
+fn signature_part(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    path.starts_with("_xmlsignatures/") || path == "meta-inf/documentsignatures.xml"
+}
+
+fn package_ref(format: AssetFormat, element: &BytesStart<'_>, mode: CleanerMode) -> bool {
     let local = element.local_name();
     let attribute = match local.as_ref() {
         "Override" => "PartName",
@@ -172,17 +193,27 @@ fn package_ref(format: AssetFormat, element: &BytesStart<'_>) -> bool {
         _ => return false,
     };
     element.attributes().flatten().any(|item| {
-        item.key.local_name().as_ref() == attribute
-            && property_part(format, item.value.trim_start_matches('/'))
+        let key = item.key.local_name();
+        if key.as_ref() == attribute {
+            let path = item.value.trim_start_matches('/');
+            return property_part(format, path) || mode.full() && signature_part(path);
+        }
+        mode.full() && key.as_ref() == "Type" && item.value.contains("/digital-signature/")
     })
 }
 
-pub(super) fn zip(format: AssetFormat, bytes: &[u8]) -> Result<Cleaned> {
+pub(super) fn zip(format: AssetFormat, bytes: &[u8], mode: CleanerMode) -> Result<Cleaned> {
     let mut quota = MAX_FILE_BYTES;
-    clean_zip(format, bytes, 0, &mut quota)
+    clean_zip(format, bytes, 0, &mut quota, mode)
 }
 
-fn clean_zip(format: AssetFormat, bytes: &[u8], depth: usize, quota: &mut u64) -> Result<Cleaned> {
+fn clean_zip(
+    format: AssetFormat,
+    bytes: &[u8],
+    depth: usize,
+    quota: &mut u64,
+    mode: CleanerMode,
+) -> Result<Cleaned> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|_| malformed())?;
     if archive.len() > 10_000 || depth > 3 {
         return Err(Error::Limit);
@@ -205,7 +236,11 @@ fn clean_zip(format: AssetFormat, bytes: &[u8], depth: usize, quota: &mut u64) -
         {
             return Err(malformed());
         }
-        if name.starts_with("_xmlsignatures/") || name == "META-INF/documentsignatures.xml" {
+        if format != AssetFormat::Zip && signature_part(&name) {
+            if mode.full() {
+                note(&mut removed, "Office digital signatures");
+                continue;
+            }
             return Err(Error::Invalid(
                 "Signed office packages require a signature-aware cleaner",
             ));
@@ -248,17 +283,18 @@ fn clean_zip(format: AssetFormat, bytes: &[u8], depth: usize, quota: &mut u64) -
             return Err(malformed());
         }
         let cleaned = if format != AssetFormat::Zip
-            && matches!(
+            && (matches!(
                 name.as_str(),
                 "[Content_Types].xml" | "_rels/.rels" | "META-INF/manifest.xml"
-            ) {
+            ) || mode.full() && (name.ends_with(".xml") || name.ends_with(".rels")))
+        {
             rewrite_xml(
                 &content,
                 true,
-                |element| package_ref(format, element),
+                |element| package_ref(format, element, mode),
                 &mut removed,
             )?
-        } else if let Some((cleaned, tags)) = clean_member(&name, &content, depth, quota)? {
+        } else if let Some((cleaned, tags)) = clean_member(&name, &content, depth, quota, mode)? {
             add_value(
                 &mut removed,
                 "Metadata in embedded files",
@@ -304,6 +340,7 @@ fn clean_member(
     content: &[u8],
     depth: usize,
     quota: &mut u64,
+    mode: CleanerMode,
 ) -> Result<Option<Cleaned>> {
     let extension = name
         .rsplit_once('.')
@@ -311,15 +348,15 @@ fn clean_member(
             extension.to_ascii_lowercase()
         });
     let cleaned = match extension.as_str() {
-        "jpg" | "jpeg" if content.starts_with(b"\xff\xd8") => images::jpeg(content)?,
-        "png" if content.starts_with(b"\x89PNG\r\n\x1a\n") => images::png(content)?,
-        "gif" if content.starts_with(b"GIF8") => images::gif(content)?,
-        "webp" if content.get(8..12) == Some(b"WEBP") => images::webp(content)?,
-        "wav" if content.get(8..12) == Some(b"WAVE") => media::wav(content)?,
-        "flac" if content.starts_with(b"fLaC") => media::flac(content)?,
-        "pdf" if content.starts_with(b"%PDF-") => pdf(content)?,
-        "svg" => svg(AssetFormat::Svg, content)?,
-        "svgz" => svg(AssetFormat::Svgz, content)?,
+        "jpg" | "jpeg" if content.starts_with(b"\xff\xd8") => images::jpeg(content, mode)?,
+        "png" if content.starts_with(b"\x89PNG\r\n\x1a\n") => images::png(content, mode)?,
+        "gif" if content.starts_with(b"GIF8") => images::gif(content, mode)?,
+        "webp" if content.get(8..12) == Some(b"WEBP") => images::webp(content, mode)?,
+        "wav" if content.get(8..12) == Some(b"WAVE") => media::wav(content, mode)?,
+        "flac" if content.starts_with(b"fLaC") => media::flac(content, mode)?,
+        "pdf" if content.starts_with(b"%PDF-") => pdf(content, mode)?,
+        "svg" => svg(AssetFormat::Svg, content, mode)?,
+        "svgz" => svg(AssetFormat::Svgz, content, mode)?,
         "zip" | "docx" | "xlsx" | "pptx" | "odt" if content.starts_with(b"PK") => {
             let format = match extension.as_str() {
                 "docx" => AssetFormat::Docx,
@@ -328,7 +365,28 @@ fn clean_member(
                 "odt" => AssetFormat::Odt,
                 _ => AssetFormat::Zip,
             };
-            clean_zip(format, content, depth + 1, quota)?
+            clean_zip(format, content, depth + 1, quota, mode)?
+        }
+        _ if mode.full() => {
+            let leaf = name.rsplit('/').next().unwrap_or(name);
+            let Ok(format) = AssetFormat::from_path(std::path::Path::new(leaf)) else {
+                return Ok(None);
+            };
+            if matches!(
+                format,
+                AssetFormat::Zip
+                    | AssetFormat::Docx
+                    | AssetFormat::Xlsx
+                    | AssetFormat::Pptx
+                    | AssetFormat::Odt
+            ) {
+                return Ok(None);
+            }
+            match super::clean(format, leaf, content.to_vec(), mode) {
+                Ok(cleaned) => cleaned,
+                Err(Error::Link("CLEAN_FORMAT_UNAVAILABLE", _)) => return Ok(None),
+                Err(error) => return Err(error),
+            }
         }
         _ => return Ok(None),
     };

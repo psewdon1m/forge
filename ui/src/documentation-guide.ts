@@ -100,12 +100,12 @@ export const guide: DocChapter[] = [
       },
       {
         id: 'pipeline-graph', title: 'Build an image Pipeline',
-        summary: 'Pipeline evaluates a graph from image sources through processing nodes to View, scopes and Export.',
+        summary: 'Pipeline evaluates images through processing nodes to Viewer, scopes and Export. Media inputs supply Viewer and audio scopes.',
         sections: [
           { title: 'From image input to result', steps: [
             'On Space, connect a supported file, a Gallery, or a compatible Pool output to Pipeline’s Image input. JPG, PNG, camera RAW and OpenEXR are supported direct file inputs.',
             'Open Pipeline. Import supplies the current input image on the inner canvas. To work on a different individual image, change the linked File on Space.',
-            'Press Tab to add a processing node such as Tonal Adjustment. Connect Import to its Image in, then connect Image out to View. Adjust a control and watch View update.',
+            'Press Tab to add a processing node such as Tonal Adjustment. Connect Import to its Image in, then connect Image out to Viewer. Adjust a control and watch the preview update.',
             'Connect the result to Export to make it available from Pipeline’s Image output on Space. Run batch applies the setup to multiple inputs and publishes files on Batch.',
           ] },
           { title: 'Preview and export', paragraphs: [
@@ -153,11 +153,12 @@ export const guide: DocChapter[] = [
             ['Directory', 'Reads its selected project folder and eligible subfolders live. Its outputs reflect file additions, replacements and removals independently of the file-card setting.'],
             ['Gallery and Dataset attachments', 'Directly imported attachments are snapshots. Import the updated file to replace a captured copy.'],
             ['Replace file and document edits', 'Replacing a Space file manually, editing its text in Forge or importing changes from a writable copy switches the card to the version you selected.'],
+            ['Metadata Inspection', 'After a replacement, open the new file version to run Deep, Forensic or Intelligence again. Origin shows the original dates, sidecars and Windows Zone.Identifier where Forge observed them.'],
             ['Backups', 'An archive contains the current contents of a linked project file. Use an earlier backup to recover bytes that were overwritten at the original path.'],
             ['Logs', 'Search for Refresh imported files to see successful updates and rejected source changes. Check the source path and file format if a replacement does not appear.'],
           ] },
         ],
-        related: ['settings-workspace', 'node-directory', 'diagnostic-logs', 'backup-restore'],
+        related: ['settings-workspace', 'node-directory', 'metadata-evidence', 'diagnostic-logs', 'backup-restore'],
       },
       {
         id: 'file-formats', title: 'Supported formats',
@@ -280,7 +281,8 @@ export const guide: DocChapter[] = [
             'Open File → Logs and search Render Editor video to see the request, duration and GPU or CPU path. A copied reference finds related steps from the same run.',
           ] },
           { title: 'Order and failure behavior', paragraphs: [
-            'Each Signal input accepts one incoming connection. A new connection replaces the old one. You can fan out one Signal to multiple tasks when they can run independently.',
+            'Each Signal input accepts one incoming connection. A new connection replaces the old one. All inputs wired to the same Signal output receive the pulse with the same millisecond timestamp, including through Junctions.',
+            'Independent tasks can start in parallel. A task with a data dependency starts once that data is ready. Files and external tools can take different amounts of time to process.',
             'A task that fails stops its downstream Signal branch. If one task depends on another, connect the second task to the first task’s Signal output and data output, then read the first reported error before retrying.',
             'Use Signal Schedule for a date and time, or Signal Timer for a repeating interval. Enter and save the value inside the button body. The app schedules workflow work for the active project while Forge is running.',
           ] },

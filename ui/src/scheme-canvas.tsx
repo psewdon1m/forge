@@ -3,12 +3,13 @@ import { ArrowPath } from './space-arrows';
 
 export const schemeLabels: Record<SchemeElement['kind'], string> = {
   rectangle: 'Rectangle', ellipse: 'Circle', diamond: 'Diamond', text: 'Note', line: 'Line',
-  note: 'Note', checklist: 'Checklist', asset: 'File', arrow: 'Arrow', import: 'Import', export: 'Export', view: 'View',
+  note: 'Note', checklist: 'Checklist', asset: 'File', arrow: 'Arrow', import: 'Import', export: 'Export', view: 'Viewer', crop: 'Crop',
+  frequencySpectrum: 'Frequency Spectrum', spectrogram: 'Spectrogram', audioWaveform: 'Audio Waveform', oscilloscope: 'Oscilloscope',
   vectorscope: 'Vectorscope', histogram: 'Histogram', rgbParade: 'RGB Parade', waveform: 'Waveform',
   background: 'Background', frame: 'Frame', transform: 'Transform', merge: 'Merge', editorText: 'Text',
   tonalAdjustment: 'Tonal Adjustment', chromaticAdjustment: 'Chromatic Adjustment', statisticalAdjustment: 'Statistical Adjustment',
   processingControls: 'Processing Controls', rawDevelop: 'RAW Develop', exrSlicer: 'EXR Slicer',
-  corrector: 'Corrector', curves: 'Curves', contrast: 'Contrast', blur: 'Blur', shapeMask: 'Shape mask', channels: 'Channels',
+  corrector: 'Corrector', curves: 'Curves', contrast: 'Contrast', blur: 'Blur', shapeMask: 'Shape mask', channels: 'Color Channels',
   junction: 'Junction',
 };
 

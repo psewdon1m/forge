@@ -15,6 +15,7 @@ mod font;
 mod forensic;
 mod intelligence;
 mod preview;
+mod reports;
 mod semantic;
 mod stats;
 mod table;

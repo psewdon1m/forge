@@ -1,12 +1,18 @@
 # Local diagnostics
 
-Open **File → Logs** for application events. Filter by **Debug**, **Info**, **Warning** or **Error** and search by event name, component, error code or reference. Select a row to see the local time, its UTC equivalent and any available operation details. The latest page updates when new events are recorded. **Refresh latest** appears when the current page is scrolled or an event is selected. **Project history** opens separately when a project is active.
+Open **File → Logs** for application events. Filter by **Debug**, **Info**, **Warning** or **Error** and search by event name, component, error code or reference. Select a row to see the local time, its UTC equivalent and any available operation details. The latest page updates when new events are recorded. **Refresh latest** appears when the current page is scrolled or an event is selected.
 
 Select **Export ZIP** to save a copy of the currently retained diagnostics. The ZIP contains all retained levels and components. The export outcome is recorded after the ZIP is saved or the operation ends.
 
 ## Stored fields
 
 New events can record the application version, duration, project and node UUIDs, revision, workflow trigger and result counts. A workflow pulse shares its reference across the run and its actions. Legacy events show the fields recorded at the time. Forge uses stable error codes and controlled descriptions. Project names, filenames, paths, URLs, user content and raw exception text are excluded.
+
+## File analysis
+
+Use **Metadata** in Logs or **View Metadata logs** in **Settings → File analysis** to filter those events. Metadata Inspection records the result and duration of extended scans and exports. Progress polls and preview reads are omitted. Metadata Cleaner records Balance or Full along with the completed and failed file counts. A partial batch is logged as a warning. Open the linked Dataset for per-file details, including PDFs withheld because page rendering failed, and the field groups removed from successful files.
+
+**Prepare signed Metadata runtime** records the result of an installation attempt and identifies descriptor, download or installer failures. Settings shows the current state and lets the user retry. The event payload omits metadata values, source or destination paths, recognition prompts and reports.
 
 ## Storage and cleanup
 
@@ -26,4 +32,4 @@ The archive contains a manifest, an audit JSONL stream, a separate error array, 
 
 From a verified managed install, `manifest.json` also records the installed package SHA-256 and the last native update job, when present. The job includes its ID, phase, source and target versions, and target package SHA-256. Match `update.job.id` to the `correlationId` of the `update-stage` event. This links the package and durable job to the UTC time at which Settings recorded preparation. The snapshot comes from the local updater without a network request. Export still works when the updater is unavailable or the app runs outside a managed install. In those cases the manifest omits `update`.
 
-Copy the Logs reference shown in Updates and match it to an `update-check` or `update-stage` event. Metadata failures record a controlled reason. HTTP failures also record the numeric status and an approved host. A selection rejected during verification has an audit reference before any update job or ZIP exists. A package HTTP failure uses its durable job ID and records the download stage. These events exclude URLs, response bodies and transport exception text.
+Copy the Logs reference shown in Updates and match it to an `update-check` or `update-stage` event. Release-channel failures record a controlled reason. HTTP failures also record the numeric status and an approved host. A selection rejected during verification has an audit reference before any update job or ZIP exists. A package HTTP failure uses its durable job ID and records the download stage. These events exclude URLs, response bodies and transport exception text.

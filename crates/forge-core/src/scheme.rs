@@ -35,10 +35,15 @@ pub enum ShapeKind {
     Import,
     Export,
     View,
+    Crop,
     Vectorscope,
     Histogram,
     RgbParade,
     Waveform,
+    FrequencySpectrum,
+    Spectrogram,
+    AudioWaveform,
+    Oscilloscope,
     Background,
     Frame,
     Transform,
@@ -60,6 +65,12 @@ pub enum ShapeKind {
 }
 
 impl ShapeKind {
+    fn is_audio_scope(self) -> bool {
+        matches!(
+            self,
+            Self::FrequencySpectrum | Self::Spectrogram | Self::AudioWaveform | Self::Oscilloscope
+        )
+    }
     pub(crate) fn is_scope(self) -> bool {
         matches!(
             self,
@@ -122,6 +133,8 @@ pub struct Element {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform: Option<crate::editor::Transform>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<crate::editor::Crop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge: Option<crate::editor::Merge>,
     #[serde(
         default,
@@ -183,6 +196,7 @@ pub enum ImageInput {
     Foreground,
     Mask,
     Controls,
+    Audio,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -191,8 +205,26 @@ pub enum SourcePort {
     Text,
     Image,
     Controls,
+    MediaA,
+    MediaB,
     Layer(String),
+    Channel(crate::editor::ColorChannel),
     Routed,
+}
+
+const IMAGE_TYPE: u8 = 1;
+const MEDIA_TYPE: u8 = 2;
+const CONTROLS_TYPE: u8 = 4;
+
+fn editor_port_types(kind: ShapeKind, input: ImageInput) -> u8 {
+    match input {
+        ImageInput::Audio => MEDIA_TYPE,
+        ImageInput::Controls => CONTROLS_TYPE,
+        ImageInput::Image | ImageInput::Reference if kind == ShapeKind::View => {
+            IMAGE_TYPE | MEDIA_TYPE
+        }
+        _ => IMAGE_TYPE,
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -308,9 +340,11 @@ impl Document {
             );
             let image_node = singleton
                 || element.kind.is_scope()
+                || element.kind.is_audio_scope()
                 || matches!(
                     element.kind,
                     ShapeKind::View
+                        | ShapeKind::Crop
                         | ShapeKind::Background
                         | ShapeKind::Transform
                         | ShapeKind::Merge
@@ -338,6 +372,7 @@ impl Document {
                 || (element.kind == ShapeKind::Background) != element.background.is_some()
                 || (element.kind == ShapeKind::Frame) != element.frame.is_some()
                 || (element.kind == ShapeKind::Transform) != element.transform.is_some()
+                || (element.kind == ShapeKind::Crop) != element.crop.is_some()
                 || (element.kind == ShapeKind::Merge) != element.merge.is_some()
                 || (element.kind == ShapeKind::EditorText) != element.editor_text.is_some()
                 || (element.kind == ShapeKind::Corrector) != element.corrector.is_some()
@@ -368,6 +403,9 @@ impl Document {
             }
             if let Some(transform) = element.transform {
                 transform.validate()?;
+            }
+            if let Some(crop) = element.crop {
+                crop.validate()?;
             }
             if let Some(merge) = element.merge {
                 merge.validate()?;
@@ -539,8 +577,10 @@ impl Document {
                         input,
                         ImageInput::Background | ImageInput::Foreground | ImageInput::Mask
                     ),
-                    ShapeKind::View
-                    | ShapeKind::Export
+                    kind if kind.is_audio_scope() => input == ImageInput::Audio,
+                    ShapeKind::View => matches!(input, ImageInput::Image | ImageInput::Reference),
+                    ShapeKind::Export
+                    | ShapeKind::Crop
                     | ShapeKind::Transform
                     | ShapeKind::Curves
                     | ShapeKind::Contrast
@@ -568,16 +608,23 @@ impl Document {
                     }
                     Some(SourcePort::Layer(id)) => {
                         kinds[&line.from] == ShapeKind::ExrSlicer
-                            && input != ImageInput::Controls
+                            && (junction
+                                || editor_port_types(kinds[&line.to], input) & IMAGE_TYPE != 0)
                             && id.len() == 64
                             && id.bytes().all(|byte| byte.is_ascii_hexdigit())
                     }
+                    Some(SourcePort::Channel(_)) => {
+                        kinds[&line.from] == ShapeKind::Channels
+                            && (junction
+                                || editor_port_types(kinds[&line.to], input) & IMAGE_TYPE != 0)
+                    }
                     Some(SourcePort::Image) => {
-                        input != ImageInput::Controls
+                        (junction || editor_port_types(kinds[&line.to], input) & IMAGE_TYPE != 0)
                             && matches!(
                                 kinds[&line.from],
                                 ShapeKind::Import
                                     | ShapeKind::View
+                                    | ShapeKind::Crop
                                     | ShapeKind::Background
                                     | ShapeKind::Frame
                                     | ShapeKind::Transform
@@ -594,6 +641,11 @@ impl Document {
                                     | ShapeKind::StatisticalAdjustment
                                     | ShapeKind::RawDevelop
                             )
+                    }
+                    Some(SourcePort::MediaA | SourcePort::MediaB) => {
+                        kinds[&line.from] == ShapeKind::Import
+                            && (junction
+                                || editor_port_types(kinds[&line.to], input) & MEDIA_TYPE != 0)
                     }
                     Some(SourcePort::Routed) => kinds[&line.from] == ShapeKind::Junction,
                     _ => false,
@@ -718,11 +770,21 @@ impl Document {
                 continue;
             }
             let (root, source) = Self::junction_origin(&inputs, line.from);
-            let controls = line.target_port == Some(ImageInput::Controls);
+            let accepted = editor_port_types(
+                kinds[&line.to],
+                line.target_port.unwrap_or(ImageInput::Image),
+            );
             let valid = if let Some((_, port)) = source {
-                controls == (port == Some(&SourcePort::Controls))
+                let source_type = match port {
+                    Some(SourcePort::Controls) => CONTROLS_TYPE,
+                    Some(SourcePort::MediaA | SourcePort::MediaB) => MEDIA_TYPE,
+                    _ => IMAGE_TYPE,
+                };
+                accepted & source_type != 0
             } else {
-                *dangling.entry(root).or_insert(controls) == controls
+                let possible = dangling.entry(root).or_insert(accepted);
+                *possible &= accepted;
+                *possible != 0
             };
             if !valid {
                 return Err(Error::Link(
@@ -950,6 +1012,7 @@ mod tests {
                 background: None,
                 frame: None,
                 transform: None,
+                crop: None,
                 merge: None,
                 editor_text: None,
                 corrector: None,

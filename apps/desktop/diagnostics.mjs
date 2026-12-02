@@ -22,6 +22,12 @@ const cancelWithNull = new Set([
   'settings-backup-export', 'settings-backup-inspect', 'settings-backup-restore',
 ]);
 const cancelWithFalse = new Set(['directory-change', 'download-asset', 'discard-edit-copy', 'dataset-export', 'scheme-export']);
+const metadataOperations = new Map([
+  ['metadata-deep', 'metadataDeep'], ['metadata-forensic', 'metadataForensic'], ['metadata-origin', 'metadataOrigin'],
+  ['metadata-export-deep', 'metadataRawExport'], ['metadata-export-forensic', 'metadataForensicExport'],
+  ['metadata-export-intelligence', 'metadataIntelligenceExport'], ['metadata-export-video-timeline', 'metadataTimelineExport'],
+  ['metadata-export-artifact', 'metadataEmbeddedExport'], ['metadata-export-recovered', 'metadataRecoveredExport'],
+]);
 const backgroundActions = new Map([
   ['editor-open-canvas-image', 'pipeline-preview'], ['pipeline-scope-pixels', 'pipeline-preview'],
   ['video-open', 'media-playback'], ['directory-video-open', 'media-playback'], ['viewer-asset', 'media-playback'],
@@ -112,12 +118,17 @@ export class DesktopDiagnostics {
   observe(command, previousProjectId, reply, input, started) {
     const location = command === 'project-location-change';
     const hardware = command === 'hardware-acceleration-save';
-    let action = command === 'remove-recent' ? 'remove-project' : location || hardware ? 'settings-save' : command;
+    const intelligence = command === 'metadata-intelligence';
+    const metadata = intelligence || metadataOperations.has(command);
+    let action = metadata ? 'run-metadata' : command === 'remove-recent' ? 'remove-project' : location || hardware ? 'settings-save' : command;
     const autoRefresh = command === 'settings-save' ? input?.preferences?.desktop?.refreshImportedFiles : undefined;
-    const operation = location ? (input === true ? 'resetProjectFolder' : 'chooseProjectFolder')
+    const operation = intelligence ? (input?.fullVideo === true ? 'metadataFullVideo' : 'metadataIntelligence')
+      : metadata ? metadataOperations.get(command)
+      : location ? (input === true ? 'resetProjectFolder' : 'chooseProjectFolder')
       : hardware && typeof input === 'boolean' ? (input ? 'enableHardwareAcceleration' : 'disableHardwareAcceleration')
       : typeof autoRefresh === 'boolean' ? (autoRefresh ? 'enableImportedFileRefresh' : 'disableImportedFileRefresh')
       : audioOperations.get(command);
+    if (command === 'run-metadata' && !reply.ok && transientCodes.has(reply.error.code)) return reply;
     if (!actions.has(action)) {
       action = backgroundActions.get(command);
       if (!action || reply.ok || transientCodes.has(reply.error.code)) return reply;
@@ -134,10 +145,11 @@ export class DesktopDiagnostics {
     const code = reply.ok ? (details.failed ? (action === 'workflow-run' ? 'WORKFLOW_FAILED' : 'IMPORT_PARTIAL') :
       reply.warning ? 'PROJECT_CATALOG' : null) : reply.error.code;
     const canceled = reply.ok
-      ? (reply.value === null && (location || cancelWithNull.has(action))) || (reply.value === false && cancelWithFalse.has(action))
-      : code === 'CANCELLED' || code === 'IMPORT_CANCELED';
+      ? (reply.value === null && (location || cancelWithNull.has(action))) || (reply.value === false && (metadata || cancelWithFalse.has(action)))
+      : code === 'CANCELLED' || code === 'IMPORT_CANCELED' || code === 'SEMANTIC_CANCELED';
     const outcome = canceled ? 'canceled' : code === 'FORBIDDEN' ? 'denied' :
-      code === 'AUDIO_TRACK_MISSING' ? 'warning' : reply.ok ? (code ? 'warning' : 'success') : 'error';
+      code === 'AUDIO_TRACK_MISSING' || code === 'SEMANTIC_BUSY' || (metadata && code === 'SOURCE_CHANGED')
+        ? 'warning' : reply.ok ? (code ? 'warning' : 'success') : 'error';
     const projectId = appActions.has(action) ? null :
       reply.value?.space?.projectId ?? reply.value?.projectId ?? input?.projectId ?? previousProjectId;
     const correlationId = validId(reply.value?.pulse) ?? validId(input?.operationId) ?? randomUUID();
@@ -153,10 +165,19 @@ export class DesktopDiagnostics {
     });
   }
 
-  workflowStep({ projectId, nodeId, type, pulse, trigger, duration, errorCode, revision }) {
-    return this.#record('workflow-step', errorCode ? 'error' : 'success', {
+  metadataRuntime({ duration, errorCode }) {
+    return this.#record('run-metadata', errorCode ? 'error' : 'success', {
+      errorCode, details: { operation: 'metadataRuntime', durationMs: count(Math.round(duration)) },
+    });
+  }
+
+  workflowStep({ projectId, nodeId, type, pulse, trigger, duration, errorCode, revision, cleaning }) {
+    const outcome = errorCode === 'CLEAN_PARTIAL' && cleaning?.cleaned > 0 ? 'warning' : errorCode ? 'error' : 'success';
+    return this.#record('workflow-step', outcome, {
       projectId, correlationId: pulse, errorCode,
       details: { nodeId: validId(nodeId), operation: name(type), trigger, revision: count(revision),
+        completed: count(cleaning?.cleaned), failed: count(cleaning?.failed),
+        cleaningMode: cleaning?.mode === 'balance' || cleaning?.mode === 'full' ? cleaning.mode : undefined,
         durationMs: count(Math.round(duration)) },
     });
   }

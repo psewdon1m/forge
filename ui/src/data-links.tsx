@@ -6,6 +6,7 @@ import { vectorFormat } from './vector-preview';
 import { audioScopeFormat } from './audio-scope-media';
 import { audioScopeKind } from './space-audio-scopes';
 import { isSignalKind } from './signal-controls';
+import { isFileFilterKind } from './file-filters';
 
 export const analysisTypes = {
   palette: 'forge.palette',
@@ -45,7 +46,7 @@ export function scopeSource(kind: string, format: AssetFormat | undefined, port:
 }
 
 export function paletteSource(kind: string, format: AssetFormat | undefined, port: string) {
-  return (kind === 'editor' && port === 'image') ||
+  return isFileFilterKind(kind) || (kind === 'editor' && port === 'image') ||
     (port === 'images' && (kind === 'gallery' || (kind === 'asset' && !!format && imageFormat(format)))) ||
     (port === 'files' && kind === 'asset' && !!format && videoFormat(format));
 }
@@ -58,8 +59,10 @@ export function gallerySource(kind: string, format: AssetFormat | undefined, por
 }
 
 export function comparisonSource(kind: string, format: AssetFormat | undefined, port: string) {
+  if (isFileFilterKind(kind)) return true;
   if (kind === 'pool') return port === 'out';
   if (kind === 'gallery') return port === 'images' || port === 'files';
+  if (kind === 'simpleEditor') return port === 'files';
   if (kind === 'editor') return port === 'image';
   return kind === 'asset' && !!format && ['files', 'images'].includes(port) &&
     (vectorFormat(format) || imageFormat(format) || videoFormat(format));
@@ -74,7 +77,10 @@ export function displayInputPort(kind: string | undefined, port: string) {
   return kind === 'documents' && port === 'scheme' ? 'files' : port;
 }
 
-export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataType): { inputs: Port[]; outputs: Port[] } {
+export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataType, fileFilterOutputs?: Port[]): { inputs: Port[]; outputs: Port[] } {
+  if (isFileFilterKind(kind)) return {
+    inputs: [{ id: 'files', label: 'Files', types: fileCollections, required: true }], outputs: fileFilterOutputs ?? [],
+  };
   if (kind === 'pool') return {
     inputs: [{ id: 'assets', label: 'Assets', types: poolTypes, required: true }],
     outputs: [
@@ -92,7 +98,11 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
     { id: 'data', types: ['TableSource'], label: 'Data', description: 'Save a tabular result to a linked Dataset' },
   ] };
   if (kind === 'editor') return {
-    inputs: [{ id: 'images', types: fileCollections, label: 'Image', description: 'JPG, PNG, camera RAW, OpenEXR, or Gallery' }],
+    inputs: [
+      { id: 'images', types: fileCollections, label: 'Image', description: 'JPG, PNG, camera RAW, OpenEXR, or Gallery' },
+      { id: 'mediaA', types: fileCollections, label: 'Media A', description: 'An individual image, audio or video file' },
+      { id: 'mediaB', types: fileCollections, label: 'Media B', description: 'A second individual image, audio or video file' },
+    ],
     outputs: [{ id: 'image', types: ['ImageCollection'], label: 'Image', description: 'Image connected to Export' },
       { id: 'batch', types: ['FileCollection'], label: 'Batch', description: 'Files produced by the last batch' }],
   };
@@ -149,6 +159,10 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
     outputs: [{ id: 'links', types: ['LinkCollection'], label: 'Links' },
       { id: 'linkCount', types: ['TextContent'], label: 'Link count', description: 'Number of unique links in Sources' }] };
   if (kind === 'site') return { inputs: [], outputs: [{ id: 'url', types: ['TextContent'], label: 'URL' }] };
+  if (kind === 'cinemaViewer') return {
+    inputs: [{ id: 'url', types: ['TextContent'], label: 'URL', description: 'The HTTPS address of a video page' }],
+    outputs: [{ id: 'batch', types: ['FileCollection'], label: 'Batch', description: 'Markdown journal and PNG frames for the current video' }],
+  };
   if (kind === 'gallery') return {
     inputs: [{ id: 'files', types: fileCollections, label: 'Files', description: 'Add supported images and videos to Gallery' }],
     outputs: [
@@ -163,7 +177,7 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
     { id: 'path', types: ['ExportPath'], label: 'Path', description: 'Folder selected for preview and outputs' },
   ] };
   if (kind === 'dataset') return { inputs: [
-    { id: 'data', types: ['TableSource', 'FileCollection', 'TabularData', 'ColorPalette', 'ChecklistCompletionRecords', 'MetadataCollection', 'CalendarRecords'], label: 'Data', description: 'Table file, Pool, Dataset, Intelligent result, Palette, Checklist, Calendar, or Metadata' },
+    { id: 'data', types: ['TableSource', 'FileCollection', 'TabularData', 'ColorPalette', 'ChecklistCompletionRecords', 'MetadataCollection', 'CalendarRecords'], label: 'Data', description: 'Tables, file collections, and outputs from nodes such as Metadata Inspection and Metadata Cleaner' },
   ], outputs: [
     { id: 'rows', types: ['TabularData'], label: 'Data', description: 'Complete workbook, including all worksheets' },
   ] };
@@ -185,8 +199,9 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
     { id: 'text', types: ['TextContent'] }, { id: 'completions', types: ['ChecklistCompletionRecords'], label: 'Data' },
   ] };
   if (kind === 'palette') return { inputs: [{ id: 'images', types: fileCollections, label: 'Media', description: 'Image, selected video frame, or Gallery', required: true }], outputs: [{ id: 'palette', types: ['ColorPalette'] }] };
-  if (kind === 'metadata') return { inputs: [{ id: 'files', types: fileCollections, required: true }], outputs: [
-    { id: 'metadata', types: ['MetadataCollection'], description: 'Metadata for the entire connected file collection' },
+  if (kind === 'metadata') return { inputs: [{ id: 'files', types: fileCollections, required: true,
+    description: 'Read a File or a collection from Gallery, Directory, Pool or a compatible Editor output' }], outputs: [
+    { id: 'metadata', types: ['MetadataCollection'], description: 'Publish file properties and saved Deep, Forensic and Intelligence reports to Dataset' },
   ] };
   if (kind === 'metadataCleaner') return {
     inputs: [{ id: 'files', label: 'Files', types: fileCollections, required: true }, signalInput],
@@ -203,10 +218,10 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
   return { inputs: [], outputs: [] };
 }
 
-export type LinkNode = { id: string; title: string; kind: string; format?: AssetFormat; routedType?: DataType; assetVersionId?: string; research?: ResearchDocument };
+export type LinkNode = { id: string; title: string; kind: string; format?: AssetFormat; routedType?: DataType; assetVersionId?: string; research?: ResearchDocument; fileFilterOutputs?: Port[] };
 type LinkChoice = { key: string; endpoint: LinkPort; node: LinkNode; port: Port; label: string };
 
-type PortObject = Pick<LinkNode, 'kind' | 'format' | 'routedType'>;
+type PortObject = Pick<LinkNode, 'kind' | 'format' | 'routedType' | 'fileFilterOutputs'>;
 function acceptsSource(source: PortObject, output: string, target: PortObject) {
   if (target.kind === 'documents' && source.kind === 'site' && output === 'url') return false;
   if (source.kind === 'pool' && output === 'out') return true;
@@ -237,17 +252,22 @@ export function linkCompatibility(nodes: ReadonlyMap<string, PortObject>, links:
   function destinationAccepts(target: PortObject, input: string, type: DataType, source: PortObject | undefined, output: string) {
     if (!dataPorts(target.kind, target.format, target.routedType).inputs.some(port => port.id === input && port.types.includes(type))) return false;
     if (!source) return true;
-    if (target.kind === 'dataset' && type === 'FileCollection' && source.kind !== 'pool') return false;
+    if (target.kind === 'dataset' && type === 'FileCollection' && source.kind !== 'pool' && !isFileFilterKind(source.kind)) return false;
     if (target.kind === 'layout' && input === 'files' && (!source.format || !imageFormat(source.format))) return false;
     if (target.kind === 'simpleEditor' && input === 'files') return source.kind === 'asset' && Boolean(source.format &&
       ['txt', 'md', 'json', 'pdf', 'docx', 'xlsx', 'csv', 'tsv', 'jpeg', 'png', 'webp', 'tiff', 'mp4', 'mov', 'mkv', 'webm'].includes(source.format));
     const assetPort = type === 'ImageCollection' ? 'images' : type === 'TextContent' ? 'text' : type === 'TableSource' ? 'data' : 'files';
+    if (target.kind === 'editor' && (input === 'mediaA' || input === 'mediaB')) {
+      return source.kind === 'asset' && !!source.format &&
+        (comparisonSource(source.kind, source.format, output === 'file' ? assetPort : output) ||
+          audioScopeSource(source.kind, source.format, output === 'file' ? assetPort : output));
+    }
     return acceptsSource(source, source.kind === 'asset' && output === 'file' ? assetPort : output, target);
   }
 
   return function canConnect(source: PortObject, output: string, target: PortObject, input: string, sourceId?: string, targetId?: string) {
     if (sourceId && sourceId === targetId) return false;
-    const sourcePort = dataPorts(source.kind, source.format, source.routedType).outputs.find(port => port.id ===
+    const sourcePort = dataPorts(source.kind, source.format, source.routedType, source.fileFilterOutputs).outputs.find(port => port.id ===
       (source.kind === 'asset' ? 'file' : output));
     if (!sourcePort) return false;
     let origin = sourceId ? { nodeId: sourceId, portId: output } : undefined;
@@ -289,7 +309,7 @@ export function linkCompatibility(nodes: ReadonlyMap<string, PortObject>, links:
 }
 
 function choices(nodes: LinkNode[], direction: 'inputs' | 'outputs'): LinkChoice[] {
-  return nodes.flatMap(node => dataPorts(node.kind, node.format, node.routedType)[direction].map(port => ({
+  return nodes.flatMap(node => dataPorts(node.kind, node.format, node.routedType, node.fileFilterOutputs)[direction].map(port => ({
     key: node.id + ':' + port.id,
     endpoint: { nodeId: node.id, portId: port.id },
     node,

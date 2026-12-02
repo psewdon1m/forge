@@ -270,6 +270,8 @@ try {
   assert(notes.categories.some(item => item.label === 'finance' && item.confidence === 'inferred'));
   assert(notes.entities.some(item => item.type === 'email' && item.evidence[0] === 2));
   assert.equal(notes.source.sha256, sourceDigest(fixture['01-notes.txt']));
+  make(await page.evaluate(input => window.forge.project.metadataDeep(input), selection('01-notes.txt')));
+  make(await page.evaluate(input => window.forge.project.metadataForensic(input), selection('01-notes.txt')));
   assert((await scan('02-related.md')).signals.some(item => item.kind === 'relatedText' && item.sourceVersionId === notes.source.versionId));
   const document = await scan('03-pages.pdf');
   assert(document.units.some(unit => unit.location.page === 1 && unit.method === 'pdfText' && /invoice/i.test(unit.text)));
@@ -335,8 +337,7 @@ try {
   const inspector = page.getByRole('region', { name: 'Selected file fields' });
   await inspector.getByRole('button', { name: 'Intelligence', exact: true }).click();
   const panel = inspector.getByRole('region', { name: 'Intelligence analysis' });
-  await expect(panel.getByRole('heading', { name: 'Text evidence' })).toHaveCount(0);
-  await panel.getByRole('button', { name: 'Analyze content' }).click();
+  await expect(panel.getByRole('button', { name: 'Analyze again' })).toBeVisible();
   await expect(panel.getByRole('heading', { name: 'Inferred topics' })).toBeVisible({ timeout: 20_000 });
   await panel.getByRole('button', { name: 'Show evidence 2' }).first().click();
   await expect(panel.getByRole('listitem').filter({ hasText: 'File text · Line 2' })).toContainText('finance@example.test');
@@ -352,6 +353,11 @@ try {
     await panel.getByRole('button', { name: 'Analyze full video', exact: true }).click();
     await expect(panel.getByRole('status')).toContainText(/Analyzing|Verifying/u);
     await expect(panel.getByRole('region', { name: 'Full video timeline' })).toBeVisible({ timeout: 300_000 });
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
+    await openSpaceNode(page, card);
+    await page.getByRole('button', { name: '16-full-video.mp4', exact: true }).click();
+    if (!await panel.isVisible()) await inspector.getByRole('button', { name: 'Intelligence', exact: true }).click();
+    await expect(panel.getByRole('region', { name: 'Full video timeline' })).toBeVisible();
     await panel.getByRole('button', { name: 'Export full video timeline', exact: true }).click();
     await expect(panel.getByRole('status')).toHaveText('Video timeline exported.');
     const records = (await readFile(timelineSave, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
@@ -372,16 +378,21 @@ try {
     await inspector.getByRole('button', { name: 'Forensic', exact: true }).click();
     const forensic = inspector.getByRole('region', { name: 'Forensic analysis' });
     await forensic.getByRole('button', { name: 'Run forensic scan' }).click();
-    await expect(forensic.getByText('C2PA cryptographic validation · Valid asset binding, signer untrusted', { exact: true })).toBeVisible({ timeout: 25_000 });
+    await expect(forensic.locator('summary').filter({ hasText: 'C2PA cryptographic validation' })).toContainText('Valid asset binding, signer untrusted', { timeout: 25_000 });
   }
   const actual = await page.evaluate(input => window.forge.project.datasetWorkbook(input), linkedTable);
   make(actual);
-  assert.deepEqual(actual.value, before);
+  assert.notEqual(actual.value.sourceRevision, before.sourceRevision);
+  const sheet = actual.value.workbook.sheets.find(item => item.name === 'Metadata Inspection');
+  assert(sheet.rows.some(({ cells }) => cells[1] === 'Deep' && cells[2] === 'fileSha256' && cells[3] === notes.source.sha256));
+  assert(sheet.rows.some(({ cells }) => cells[1] === 'Forensic' && cells[2] === 'fileSha256' && cells[3] === notes.source.sha256));
+  assert(sheet.rows.some(({ cells }) => cells[1] === 'Intelligence' && cells[2].startsWith('units ') && cells[3].includes('finance@example.test')));
+  if (fullVideo) assert(sheet.rows.some(({ cells }) => cells[1] === 'Intelligence' && cells[2].startsWith('timeline / tracks ') && cells[3].includes('transcriptWindows')));
   await app.close();
   app = undefined;
   assert(!(await readdir(profile)).some(name => name.startsWith('forge-intelligence-')));
   await writeFile(path.join(run, 'reports.json'), JSON.stringify(reports, null, 2));
-  console.log(JSON.stringify({ outcome: 'PASS', run, scenarios: Object.keys(reports), stableData: true, speech: 'real whisper.cpp', ocrLanguage, faceDetected }));
+  console.log(JSON.stringify({ outcome: 'PASS', run, scenarios: Object.keys(reports), publishedReports: true, speech: 'real whisper.cpp', ocrLanguage, faceDetected }));
 } catch (error) {
   if (app) {
     const page = await app.firstWindow().catch(() => undefined);

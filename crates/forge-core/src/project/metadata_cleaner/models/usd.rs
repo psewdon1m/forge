@@ -10,7 +10,7 @@ use std::{
 
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-use super::{AssetFormat, Cleaned, Removed, Result, malformed, note, replace_ranges};
+use super::{AssetFormat, Cleaned, CleanerMode, Removed, Result, malformed, note, replace_ranges};
 use crate::{
     Error,
     assets::MAX_FILE_BYTES,
@@ -18,32 +18,32 @@ use crate::{
     project::metadata_cleaner::images,
 };
 
-pub(super) fn clean(name: &str, bytes: &[u8]) -> Result<Cleaned> {
+pub(super) fn clean(name: &str, bytes: &[u8], mode: CleanerMode) -> Result<Cleaned> {
     let ext = Path::new(name)
         .extension()
         .and_then(|ext| ext.to_str())
         .ok_or_else(malformed)?;
     if ext.eq_ignore_ascii_case("usdz") && bytes.starts_with(b"PK\x03\x04") {
-        return package(bytes);
+        return package(bytes, mode);
     }
     if bytes.starts_with(b"#usda ")
         && ["usd", "usda"]
             .iter()
             .any(|kind| ext.eq_ignore_ascii_case(kind))
     {
-        return ascii(bytes);
+        return ascii(bytes, mode);
     }
     if bytes.starts_with(b"PXR-USDC")
         && ["usd", "usdc"]
             .iter()
             .any(|kind| ext.eq_ignore_ascii_case(kind))
     {
-        return binary(bytes);
+        return binary(bytes, mode);
     }
     Err(malformed())
 }
 
-fn ascii(bytes: &[u8]) -> Result<Cleaned> {
+fn ascii(bytes: &[u8], mode: CleanerMode) -> Result<Cleaned> {
     if !bytes.starts_with(b"#usda 1.0") || std::str::from_utf8(bytes).is_err() || bytes.contains(&0)
     {
         return Err(malformed());
@@ -109,6 +109,7 @@ fn ascii(bytes: &[u8]) -> Result<Cleaned> {
                     b"comment" => "USD authored comments",
                     b"customLayerData" | b"customData" => "USD custom metadata",
                     b"assetInfo" => "USD asset provenance",
+                    b"displayName" | b"displayGroup" if mode.full() => "USD display labels",
                     _ => continue,
                 };
                 let eq = next_token(bytes, at)?;
@@ -297,11 +298,11 @@ fn convert(scratch: &Scratch, input: &str, output: &str) -> Result<Vec<u8>> {
     Ok(fs::read(path)?)
 }
 
-fn binary(input: &[u8]) -> Result<Cleaned> {
+fn binary(input: &[u8], mode: CleanerMode) -> Result<Cleaned> {
     let scratch = Scratch::new("layer.usdc", input)?;
     let result = (|| {
         let ascii_layer = convert(&scratch, "input.usdc", "source.usda")?;
-        let (layer, removed) = ascii(&ascii_layer)?;
+        let (layer, removed) = ascii(&ascii_layer, mode)?;
         if removed.is_empty() {
             return Ok((input.to_vec(), removed));
         }
@@ -311,7 +312,7 @@ fn binary(input: &[u8]) -> Result<Cleaned> {
             return Err(malformed());
         }
         let verify = convert(&scratch, "cleaned.usdc", "verified.usda")?;
-        if !ascii(&verify)?.1.is_empty() {
+        if !ascii(&verify, mode)?.1.is_empty() {
             return Err(malformed());
         }
         Ok((cleaned, removed))
@@ -327,7 +328,7 @@ fn binary(input: &[u8]) -> Result<Cleaned> {
     result
 }
 
-fn package(bytes: &[u8]) -> Result<Cleaned> {
+fn package(bytes: &[u8], mode: CleanerMode) -> Result<Cleaned> {
     let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(|_| malformed())?;
     if zip.is_empty() || zip.len() > 4096 {
         return Err(malformed());
@@ -375,11 +376,16 @@ fn package(bytes: &[u8]) -> Result<Cleaned> {
             return Err(malformed());
         }
         let cleaned = match format {
-            Some(AssetFormat::Usd) if content.starts_with(b"#usda ") => Some(ascii(&content)?),
-            Some(AssetFormat::Usd) if content.starts_with(b"PXR-USDC") => Some(binary(&content)?),
+            Some(AssetFormat::Usd) if content.starts_with(b"#usda ") => {
+                Some(ascii(&content, mode)?)
+            }
+            Some(AssetFormat::Usd) if content.starts_with(b"PXR-USDC") => {
+                Some(binary(&content, mode)?)
+            }
             Some(AssetFormat::Usd) => return Err(malformed()),
-            Some(AssetFormat::Jpeg) => Some(images::jpeg(&content)?),
-            Some(AssetFormat::Png) => Some(images::png(&content)?),
+            Some(AssetFormat::Jpeg) => Some(images::jpeg(&content, mode)?),
+            Some(AssetFormat::Png) => Some(images::png(&content, mode)?),
+            Some(AssetFormat::Webp) => Some(images::webp(&content, mode)?),
             _ => None,
         };
         let data = if let Some((cleaned, tags)) = cleaned {

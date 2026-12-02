@@ -4,8 +4,8 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use super::*;
 use crate::{
     editor::{
-        Blur, Channels, Contrast, Corrector, CorrectorScopes, CurveColorSpace, CurveInput,
-        CurveOperation, Frame, Grade, GradeMode, Merge, ProcessingControls,
+        Blur, Channels, ColorChannel, Contrast, Corrector, CorrectorScopes, Crop, CurveColorSpace,
+        CurveInput, CurveOperation, Frame, Grade, GradeMode, Merge, ProcessingControls,
     },
     scheme::{ImageInput, ShapeKind, SourcePort},
 };
@@ -35,6 +35,10 @@ enum Step {
         source: usize,
         settings: Transform,
     },
+    Crop {
+        source: usize,
+        settings: Crop,
+    },
     Corrector {
         source: usize,
         reference: Option<usize>,
@@ -56,6 +60,10 @@ enum Step {
         source: usize,
         settings: Channels,
     },
+    Channel {
+        source: usize,
+        channel: ColorChannel,
+    },
     Merge {
         background: usize,
         foreground: usize,
@@ -69,10 +77,12 @@ impl Step {
         match *self {
             Self::Source(_) => [None; 3],
             Self::Transform { source, .. }
+            | Self::Crop { source, .. }
             | Self::Curves { source, .. }
             | Self::Contrast { source, .. }
             | Self::Blur { source, .. }
-            | Self::Channels { source, .. } => [Some(source), None, None],
+            | Self::Channels { source, .. }
+            | Self::Channel { source, .. } => [Some(source), None, None],
             Self::Corrector {
                 source, reference, ..
             }
@@ -92,10 +102,12 @@ impl Step {
         match self {
             Self::Source(_) => {}
             Self::Transform { source, .. }
+            | Self::Crop { source, .. }
             | Self::Curves { source, .. }
             | Self::Contrast { source, .. }
             | Self::Blur { source, .. }
-            | Self::Channels { source, .. } => *source = indices[*source],
+            | Self::Channels { source, .. }
+            | Self::Channel { source, .. } => *source = indices[*source],
             Self::Corrector {
                 source, reference, ..
             }
@@ -247,6 +259,7 @@ struct Plan {
     preview_keys: Option<Vec<Uuid>>,
     output: usize,
     steps: Vec<Step>,
+    input_frame: Option<Frame>,
 }
 
 #[derive(Clone, Copy)]
@@ -256,6 +269,7 @@ enum Target {
     Scope(Uuid),
     Corrector(Uuid),
     CurvesInput(Uuid),
+    Input(Uuid, ImageInput),
 }
 
 impl Target {
@@ -266,6 +280,14 @@ impl Target {
             Self::Scope(id) => element.id == id && element.kind.is_scope(),
             Self::Corrector(id) => element.id == id && element.kind == ShapeKind::Corrector,
             Self::CurvesInput(id) => element.id == id && element.kind == ShapeKind::Curves,
+            Self::Input(id, port) => {
+                element.id == id
+                    && matches!(
+                        (element.kind, port),
+                        (ShapeKind::View, ImageInput::Image | ImageInput::Reference)
+                            | (ShapeKind::Crop, ImageInput::Image)
+                    )
+            }
         }
     }
 }
@@ -305,9 +327,19 @@ impl Plan {
                 Target::Corrector(id) => Some((editor, id)),
                 _ => None,
             },
+            input_preview: match target {
+                Target::Input(id, port) => Some((editor, id, port)),
+                Target::CurvesInput(id) => Some((editor, id, ImageInput::Image)),
+                _ => None,
+            },
         };
         let Some(output) = resolver.editor(editor, target, 0)? else {
             return Ok(None);
+        };
+        let input_frame = if matches!(target, Target::Input(_, ImageInput::Image)) {
+            Some(resolver.dimensions(output)?)
+        } else {
+            None
         };
         // Source images used only to discover a frame size do not affect the render key.
         let mut used = vec![false; resolver.steps.len()];
@@ -333,6 +365,7 @@ impl Plan {
             preview_keys: None,
             output: indices[output],
             steps,
+            input_frame,
         }))
     }
 
@@ -350,11 +383,13 @@ impl Plan {
                     current = *source;
                 }
                 Step::Merge { .. }
+                | Step::Crop { .. }
                 | Step::Corrector { .. }
                 | Step::Curves { .. }
                 | Step::Contrast { .. }
                 | Step::Blur { .. }
                 | Step::Channels { .. }
+                | Step::Channel { .. }
                 | Step::Grade { .. } => return None,
             }
         }
@@ -524,6 +559,12 @@ impl Plan {
                             }
                         }
                     }
+                    Step::Crop { source, settings } => match Rc::unwrap_or_clone(take(source)) {
+                        WorkingImage::Bytes(image) => WorkingImage::Bytes(settings.render(image)?),
+                        WorkingImage::Float(image, linear) => {
+                            WorkingImage::Float(settings.render_float(image)?, linear)
+                        }
+                    },
                     Step::Curves {
                         source,
                         ref operation,
@@ -549,6 +590,21 @@ impl Plan {
                             }
                             WorkingImage::Float(image, linear) => {
                                 WorkingImage::Float(settings.render_float(image), linear)
+                            }
+                        }
+                    }
+                    Step::Channel { source, channel } => {
+                        match (Rc::unwrap_or_clone(take(source)), channel.component()) {
+                            (WorkingImage::Bytes(mut image), Some(component)) => {
+                                for pixel in image.pixels_mut() {
+                                    let value = pixel[component];
+                                    pixel.0 = [value, value, value, 255];
+                                }
+                                WorkingImage::Bytes(image)
+                            }
+                            (image, _) => {
+                                let linear = channel.is_rgb() && image.linear();
+                                WorkingImage::Float(channel.render(image.float(linear)), linear)
                             }
                         }
                     }
@@ -654,6 +710,7 @@ struct Resolver<'a> {
     results: HashMap<(Uuid, Uuid), Option<usize>>,
     input_frames: HashMap<Uuid, Option<Frame>>,
     scope_node: Option<(Uuid, Uuid)>,
+    input_preview: Option<(Uuid, Uuid, ImageInput)>,
 }
 
 impl Resolver<'_> {
@@ -682,7 +739,11 @@ impl Resolver<'_> {
                 | Step::Curves { source, .. }
                 | Step::Contrast { source, .. }
                 | Step::Blur { source, .. }
-                | Step::Channels { source, .. } => index = *source,
+                | Step::Channels { source, .. }
+                | Step::Channel { source, .. } => index = *source,
+                Step::Crop { source, settings } => {
+                    return Ok(settings.dimensions(self.dimensions(*source)?));
+                }
                 Step::Merge { background, .. } => index = *background,
             }
         }
@@ -765,15 +826,7 @@ impl Resolver<'_> {
             .map(|element| (element.id, element))
             .collect();
         let inputs = canvas.resolved_editor_inputs();
-        let start = if matches!(target, Target::CurvesInput(_)) {
-            let Some(source) = inputs.get(&(terminal.id, ImageInput::Image)) else {
-                return Ok(None);
-            };
-            source.0
-        } else {
-            terminal.id
-        };
-        let result = self.resolve(id, canvas, &elements, &inputs, start, depth)?;
+        let result = self.resolve(id, canvas, &elements, &inputs, terminal.id, depth)?;
         if matches!(target, Target::Export)
             && let Some(asset) = document.generated
             && let Some(index) = result
@@ -788,6 +841,54 @@ impl Resolver<'_> {
             return Ok(legacy);
         }
         Ok(result)
+    }
+
+    fn resolve_edge(
+        &mut self,
+        editor_id: Uuid,
+        canvas: &scheme::Document,
+        elements: &HashMap<Uuid, &scheme::Element>,
+        inputs: &HashMap<(Uuid, ImageInput), (Uuid, Option<&SourcePort>)>,
+        (from, source_port): (Uuid, Option<&SourcePort>),
+        depth: usize,
+    ) -> Result<Option<usize>> {
+        if depth >= 128 {
+            return Err(Error::Limit);
+        }
+        match source_port {
+            Some(SourcePort::MediaA | SourcePort::MediaB) => Ok(None),
+            Some(SourcePort::Channel(channel)) => {
+                let Some(edge) = inputs.get(&(from, ImageInput::Image)) else {
+                    return Ok(None);
+                };
+                let Some(source) =
+                    self.resolve_edge(editor_id, canvas, elements, inputs, *edge, depth + 1)?
+                else {
+                    return Ok(None);
+                };
+                self.push(Step::Channel {
+                    source,
+                    channel: *channel,
+                })
+            }
+            Some(SourcePort::Layer(pass)) => {
+                let Some((slicer_input, _)) = inputs.get(&(from, ImageInput::Image)) else {
+                    return Ok(None);
+                };
+                if let Some(source) =
+                    self.resolve(editor_id, canvas, elements, inputs, *slicer_input, depth)?
+                    && let Step::Source(RenderSource::Asset(asset)) = &self.steps[source]
+                    && asset.format == AssetFormat::Exr
+                {
+                    return self.push(Step::Source(RenderSource::ExrPass {
+                        asset: asset.clone(),
+                        pass: pass.clone(),
+                    }));
+                }
+                Ok(None)
+            }
+            _ => self.resolve(editor_id, canvas, elements, inputs, from, depth),
+        }
     }
 
     fn resolve(
@@ -810,32 +911,17 @@ impl Resolver<'_> {
             return Ok(None);
         };
         let input = |resolver: &mut Self, port| {
-            let Some((from, source_port)) = inputs.get(&(id, port)) else {
+            let Some(edge) = inputs.get(&(id, port)) else {
                 return Ok(None);
             };
-            if let Some(SourcePort::Layer(pass)) = source_port {
-                let Some((slicer_input, _)) = inputs.get(&(*from, ImageInput::Image)) else {
-                    return Ok(None);
-                };
-                if let Some(source) = resolver.resolve(
-                    editor_id,
-                    canvas,
-                    elements,
-                    inputs,
-                    *slicer_input,
-                    depth + 1,
-                )? && let Step::Source(RenderSource::Asset(asset)) = &resolver.steps[source]
-                    && asset.format == AssetFormat::Exr
-                {
-                    return resolver.push(Step::Source(RenderSource::ExrPass {
-                        asset: asset.clone(),
-                        pass: pass.clone(),
-                    }));
-                }
-                return Ok(None);
-            }
-            resolver.resolve(editor_id, canvas, elements, inputs, *from, depth + 1)
+            resolver.resolve_edge(editor_id, canvas, elements, inputs, *edge, depth + 1)
         };
+        if let Some((editor, preview, port)) = self.input_preview
+            && editor == editor_id
+            && preview == id
+        {
+            return input(self, port);
+        }
         let result = match element.kind {
             ShapeKind::Import => self.linked_input(editor_id, depth)?,
             ShapeKind::Frame => self.push(Step::Source(RenderSource::Generator(Generator {
@@ -859,6 +945,15 @@ impl Resolver<'_> {
                     (input(self, ImageInput::Image)?, element.transform)
                 {
                     self.push(Step::Transform { source, settings })?
+                } else {
+                    None
+                }
+            }
+            ShapeKind::Crop => {
+                if let (Some(source), Some(settings)) =
+                    (input(self, ImageInput::Image)?, element.crop)
+                {
+                    self.push(Step::Crop { source, settings })?
                 } else {
                     None
                 }
@@ -1023,7 +1118,14 @@ impl Resolver<'_> {
                     None
                 }
             }
-            ShapeKind::View | ShapeKind::Export => input(self, ImageInput::Image)?,
+            ShapeKind::View => match input(self, ImageInput::Image)? {
+                Some(source) => Some(source),
+                None if !inputs.contains_key(&(id, ImageInput::Image)) => {
+                    input(self, ImageInput::Reference)?
+                }
+                None => None,
+            },
+            ShapeKind::Export => input(self, ImageInput::Image)?,
             kind if kind.is_scope() => input(self, ImageInput::Image)?,
             _ => None,
         };
@@ -1083,7 +1185,7 @@ pub(in crate::project) fn output_asset(
         Step::Curves { .. } => "Curves.png",
         Step::Contrast { .. } => "Contrast.png",
         Step::Blur { .. } => "Blur.png",
-        Step::Channels { .. } => "Channels.png",
+        Step::Channels { .. } | Step::Channel { .. } => "Channels.png",
         _ => "Merge.png",
     };
     cache_png(db, root, version, name, || plan.render(db, root)).map(Some)
@@ -1316,7 +1418,7 @@ impl Project {
         draft: &scheme::Document,
         destination: &Path,
         preview_edge: Option<u32>,
-    ) -> Result<()> {
+    ) -> Result<Option<Frame>> {
         draft.validate_editor_canvas()?;
         let (metadata, manifest) = read_project_manifest(directory, Some(project_id))?;
         let db_path = metadata.join("workspace.sqlite");
@@ -1349,6 +1451,7 @@ impl Project {
             match preview {
                 editor::PreviewTarget::Scope(id) => Target::Scope(id),
                 editor::PreviewTarget::View(id) => Target::View(id),
+                editor::PreviewTarget::Input(id, port) => Target::Input(id, port),
             },
             None,
             Some(draft),
@@ -1367,16 +1470,18 @@ impl Project {
         plan.preview_keys = Some(preview::stage_keys(&plan.steps, scale)?);
         if matches!(preview, editor::PreviewTarget::Scope(_)) {
             let image = plan.pixels(&db, &root, None)?;
-            return crate::assets::publish_export(destination, |output| {
+            crate::assets::publish_export(destination, |output| {
                 crate::assets::write_scope_header(output, image.width(), image.height())?;
                 output.write_all(image.as_raw())?;
                 Ok(())
-            });
+            })?;
+            return Ok(None);
         }
         let png = plan.render(&db, &root)?;
         crate::assets::publish_export(destination, |output| {
             output.write_all(&png)?;
             Ok(())
-        })
+        })?;
+        Ok(plan.input_frame)
     }
 }

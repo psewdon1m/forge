@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use super::{Cleaned, Removed, Result, le32, le64, malformed, note, replace_ranges};
+use super::{Cleaned, CleanerMode, Removed, Result, le32, le64, malformed, note, replace_ranges};
 use crate::assets::{FBX_BINARY, is_fbx_header};
 
 #[derive(Clone, Copy)]
@@ -10,7 +10,7 @@ enum Field {
     Timestamp(u32),
 }
 
-fn field(name: &[u8], scopes: &[Vec<u8>]) -> Option<Field> {
+fn field(name: &[u8], scopes: &[Vec<u8>], mode: CleanerMode) -> Option<Field> {
     let header = scopes.iter().any(|part| part == b"FBXHeaderExtension");
     if (scopes.is_empty() || header) && matches!(name, b"Creator" | b"CreationTime" | b"FileId") {
         return Some(Field::Value);
@@ -33,6 +33,9 @@ fn field(name: &[u8], scopes: &[Vec<u8>]) -> Option<Field> {
     {
         if matches!(name, b"P" | b"Property") {
             return Some(Field::Property);
+        }
+        if mode.full() && scopes.last().is_some_and(|scope| scope == b"MetaData") {
+            return Some(Field::Value);
         }
         if matches!(
             name,
@@ -72,11 +75,11 @@ fn sensitive_property(name: &[u8]) -> bool {
         )
 }
 
-pub(super) fn clean(bytes: Vec<u8>) -> Result<Cleaned> {
+pub(super) fn clean(bytes: Vec<u8>, mode: CleanerMode) -> Result<Cleaned> {
     if bytes.starts_with(FBX_BINARY) {
-        return Binary::new(bytes)?.run();
+        return Binary::new(bytes, mode)?.run();
     }
-    ascii(&bytes)
+    ascii(&bytes, mode)
 }
 
 fn string_end(bytes: &[u8], mut at: usize) -> Result<usize> {
@@ -93,7 +96,7 @@ fn string_end(bytes: &[u8], mut at: usize) -> Result<usize> {
     Err(malformed())
 }
 
-fn ascii(bytes: &[u8]) -> Result<Cleaned> {
+fn ascii(bytes: &[u8], mode: CleanerMode) -> Result<Cleaned> {
     if !is_fbx_header(bytes) || std::str::from_utf8(bytes).is_err() || bytes.contains(&0) {
         return Err(malformed());
     }
@@ -147,7 +150,7 @@ fn ascii(bytes: &[u8]) -> Result<Cleaned> {
                 }
                 pending = name.to_vec();
                 at = colon + 1;
-                let Some(field) = field(name, &scope) else {
+                let Some(field) = field(name, &scope, mode) else {
                     continue;
                 };
                 let value = at
@@ -189,7 +192,7 @@ fn ascii(bytes: &[u8]) -> Result<Cleaned> {
                     let end = string_end(bytes, cursor)?;
                     let text = &bytes[cursor + 1..end - 1];
                     if index == 0 && matches!(field, Field::Property) {
-                        selected = sensitive_property(text);
+                        selected = mode.full() || sensitive_property(text);
                     }
                     if selected && (matches!(field, Field::Value) || index >= 4) && !text.is_empty()
                     {
@@ -215,10 +218,11 @@ struct Binary {
     word: usize,
     scope: Vec<Vec<u8>>,
     removed: Removed,
+    mode: CleanerMode,
 }
 
 impl Binary {
-    fn new(bytes: Vec<u8>) -> Result<Self> {
+    fn new(bytes: Vec<u8>, mode: CleanerMode) -> Result<Self> {
         let version = le32(&bytes, FBX_BINARY.len())?;
         if !(6000..8000).contains(&version) {
             return Err(malformed());
@@ -228,6 +232,7 @@ impl Binary {
             word: if version < 7500 { 4 } else { 8 },
             scope: Vec::new(),
             removed: Removed::new(),
+            mode,
         })
     }
 
@@ -270,7 +275,7 @@ impl Binary {
             return Err(malformed());
         }
         let name = self.bytes[name_start..data].to_vec();
-        if let Some(field) = field(&name, &self.scope) {
+        if let Some(field) = field(&name, &self.scope, self.mode) {
             self.properties(data, stop, count, field)?;
         }
         self.scope.push(name);
@@ -313,7 +318,7 @@ impl Binary {
                 .ok_or_else(malformed)?;
             let data = &mut self.bytes[at..next];
             if index == 0 && matches!(field, Field::Property) {
-                selected = kind == b'S' && sensitive_property(data);
+                selected = kind == b'S' && (self.mode.full() || sensitive_property(data));
             }
             if selected && (index >= 4 || !matches!(field, Field::Property)) {
                 match (kind, field) {

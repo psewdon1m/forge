@@ -326,10 +326,10 @@ try {
   await expect.poll(async () => (await doc(pipelineId)).elements.some(item => item.kind === 'junction')).toBe(true);
   const junction = (await doc(pipelineId)).elements.find(item => item.kind === 'junction');
   await expect(card(pipeline, junction.id).locator('.junction-label')).toHaveText('Image');
-  await fromPort(output(junction.id), 525, 170, 'View');
+  await fromPort(output(junction.id), 525, 170, 'Viewer · A');
   await expect.poll(async () => (await doc(pipelineId)).elements.some(item => item.kind === 'view')).toBe(true);
   const viewer = (await doc(pipelineId)).elements.find(item => item.kind === 'view');
-  const image = card(pipeline, viewer.id).locator('.editor-view-frame img');
+  const image = card(pipeline, viewer.id).locator('.comparison-stage img');
   await expect.poll(() => image.evaluate(img => img.naturalWidth)).toBe(128);
   await fromPort(output(junction.id), 490, 560, 'Blur');
   await expect.poll(async () => (await doc(pipelineId)).lines.filter(link => link.from === junction.id).length).toBe(2);

@@ -960,6 +960,29 @@ impl AssetStore {
         )
     }
 
+    pub(crate) fn prepare_generated_markdown(
+        &self,
+        db: &Connection,
+        text: &str,
+        previous: Option<Uuid>,
+    ) -> Result<AssetRef> {
+        let mut remaining = MAX_FILE_BYTES;
+        self.stage(
+            db,
+            AssetFormat::Md,
+            "notes.md".into(),
+            previous.unwrap_or_else(Uuid::new_v4),
+            |output| {
+                copy_and_hash_progress(
+                    &mut Cursor::new(text.as_bytes()),
+                    output,
+                    &mut remaining,
+                    |_| Ok(()),
+                )
+            },
+        )
+    }
+
     pub(crate) fn prepare_generated_image(
         &self,
         db: &Connection,

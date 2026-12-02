@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import executablePath from 'electron';
 import { _electron, expect } from '@playwright/test';
-import { chromeCommand } from './chrome-command.mjs';
+import { chromeCommand, openSpaceNode } from './chrome-command.mjs';
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const parent = path.join(root, '.local', 'qualification');
@@ -34,7 +34,7 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name', { exact: true }).fill(title);
   await button(page, 'Create project').click();
-  await chromeCommand(page, 'Add object', 'Add Editor');
+  await chromeCommand(page, 'Add object', 'Add Pipeline');
   await chromeCommand(page, 'Add object', 'Add Palette');
   await button(page, 'Fit all').click();
   const { space } = await state();
@@ -53,27 +53,28 @@ try {
   const output = async () => (await api('linkedAssets', { projectId, targetId: paletteId, linkId, offset: 0, limit: 1 })).items[0];
   assert.equal(await output(), undefined);
 
-  await editor.dblclick();
-  const canvas = page.getByLabel('Editor canvas', { exact: true });
+  await openSpaceNode(page, editor);
+  const canvas = page.getByLabel('Pipeline canvas', { exact: true });
   const node = name => canvas.getByRole('group', { name, exact: true });
   const surface = await canvas.boundingBox();
   assert(surface);
   async function add(name, x, y) {
-    await page.mouse.click(surface.x + surface.width * x, surface.y + surface.height * y, { button: 'right' });
+    await page.mouse.click(surface.x + surface.width * x, surface.y + surface.height * y);
+    await page.keyboard.press('Tab');
     await canvas.getByRole('menuitem', { name, exact: true }).click();
     await expect(node(name)).toHaveCount(1);
     await expect(button(node(name), 'Resize ' + name)).toBeEnabled();
   }
   await add('Background', .04, .06);
   await add('Frame', .65, .06);
-  await add('View', .43, .64);
+  await add('Viewer', .43, .64);
   await button(canvas, 'Fit all').click();
-  const body = node('View').locator('.editor-view-body img');
+  const body = node('Viewer').locator(':is(.editor-view-body,.comparison-stage) img');
   const background = node('Background');
   const frame = node('Frame');
   for (const source of [background, frame]) {
     await expect(source.locator('.react-flow__handle.target')).toHaveCount(0);
-    await expect(source.locator('.react-flow__handle.source')).toHaveCount(1);
+    await expect(source.locator('.react-flow__handle.source[data-handleid="image"]')).toHaveCount(1);
   }
   await button(page, 'New node').click();
   await expect(page.getByRole('menu', { name: 'New node' }).getByRole('menuitem', { name: 'Frame' })).toBeDisabled();
@@ -132,15 +133,15 @@ try {
   await color.getByLabel('Alpha').fill('128');
   await button(color, 'OK').click();
 
-  async function connect(from, to) {
-    const source = await node(from).locator('.react-flow__handle.source').boundingBox();
-    const target = await node(to).locator('.react-flow__handle.target').boundingBox();
+  async function connect(from, to, port = 'image') {
+    const source = await node(from).locator(`.react-flow__handle.source[data-handleid="${port}"]`).boundingBox();
+    const target = await node(to).locator('.react-flow__handle.target[data-handleid="image"]').boundingBox();
     assert(source && target);
     await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
     await page.mouse.down();
     await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 8 });
     await page.mouse.up();
-    await expect(node(to).locator('.react-flow__handle.target')).toHaveAttribute('data-connected', 'true');
+    await expect(node(to).locator('.react-flow__handle.target[data-handleid="image"]')).toHaveAttribute('data-connected', 'true');
   }
   const dimensions = image => image.evaluate(img => [img.naturalWidth, img.naturalHeight]);
   const pixels = image => image.evaluate(img => {
@@ -150,10 +151,10 @@ try {
     ctx.drawImage(img, 0, 0, 1, 1);
     return [...ctx.getImageData(0, 0, 1, 1).data];
   });
-  await connect('Background', 'View');
+  await connect('Background', 'Viewer');
   await expect(body).toHaveClass('alpha-checker');
   await expect.poll(() => dimensions(body)).toEqual([128, 96]);
-  await connect('View', 'Export');
+  await connect('Viewer', 'Export');
   await expect.poll(async () => (await output())?.name).toBe('Background.png');
   const generated = await output();
   await button(page, 'Back').click();
@@ -164,14 +165,27 @@ try {
   assert(solid.slice(0, 3).every((channel, index) => Math.abs(channel - [64, 128, 192][index]) <= 1));
   assert.equal(await preview.evaluate(img => getComputedStyle(img).backgroundImage), 'none');
 
-  await editor.dblclick();
+  await openSpaceNode(page, editor);
+  await add('Color Channels', .18, .72);
+  await button(canvas, 'Fit all').click();
+  await connect('Background', 'Color Channels');
+  // The legacy Image out mask must not affect the separate component outputs.
+  await button(node('Color Channels').getByRole('group', { name: 'Image out channels' }), 'Red').click();
+  for (const [channel, value] of Object.entries({ r: 64, g: 128, b: 192, y: 119, cb: 167, cr: 93, a: 128 })) {
+    await connect('Color Channels', 'Export', 'channel:' + channel);
+    await expect.poll(async () => (await output())?.name).toBe('Channels.png');
+    await button(page, 'Back').click();
+    await expect.poll(() => dimensions(preview)).toEqual([128, 96]);
+    await expect.poll(() => pixels(preview)).toEqual([value, value, value, 255]);
+    await openSpaceNode(page, editor);
+  }
   await connect('Frame', 'Export');
   await expect.poll(async () => (await output())?.name).toBe('Frame.png');
   await button(page, 'Back').click();
   await expect(preview).toBeVisible();
   await expect.poll(() => pixels(preview)).toEqual([0, 0, 0, 0]);
-  await editor.dblclick();
-  await connect('View', 'Export');
+  await openSpaceNode(page, editor);
+  await connect('Viewer', 'Export');
   await expect.poll(async () => (await output())?.versionId).toBe(generated.versionId);
   await frameField('Height').fill('120');
   await frameField('Height').press('Enter');
@@ -181,7 +195,7 @@ try {
   assert.notEqual((await output()).versionId, generated.versionId);
   assert.equal((await pixels(preview))[3], 128);
 
-  await editor.dblclick();
+  await openSpaceNode(page, editor);
   await frame.getByText('Frame', { exact: true }).click();
   await page.keyboard.press('Delete');
   await expect(frame).toHaveCount(0);

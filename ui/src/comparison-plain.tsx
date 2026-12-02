@@ -1,13 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Film, Image as ImageIcon } from 'lucide-react';
-import { comparisonCamera, comparisonFit, ComparisonStage, type ComparisonCamera, type ComparisonMode, type ComparisonFile } from './comparison-stage';
+import { comparisonCamera, comparisonFit, comparisonModes as modes, ComparisonStage, type ComparisonCamera, type ComparisonMode, type ComparisonFile } from './comparison-stage';
 import { videoFormat } from './video-player';
 import type { AnalysisTarget } from './project-api';
 
-export const ComparisonSources = createContext<ReadonlyMap<string, { linkId: string; source: string }[]>>(new Map());
-const modes = [
-  ['sideBySide', 'Side by side'], ['horizontal', 'Horizontal split'], ['vertical', 'Vertical split'], ['opacity', 'Opacity'],
-] as const;
+type MediaInput = { linkId: string; source: string; editorId?: string };
+type CatalogFile = ComparisonFile & { id: string };
+export const ComparisonSources = createContext<ReadonlyMap<string, MediaInput[]>>(new Map());
 const fileBatch = 96;
 const viewUpdates = new EventTarget();
 
@@ -28,16 +27,25 @@ function readView(key: string): View {
 
 function useMediaCatalog(projectId: string, targetId: string) {
   const key = JSON.stringify(useContext(ComparisonSources).get(targetId) ?? []);
-  const [catalog, setCatalog] = useState<{ key: string; files: ComparisonFile[]; unavailable: boolean }>();
+  const [generation, setGeneration] = useState(0);
+  const revision = key + ':' + generation;
+  const [catalog, setCatalog] = useState<{ revision: string; files: CatalogFile[]; unavailable: boolean }>();
+  useEffect(() => {
+    const inputs: MediaInput[] = JSON.parse(key);
+    if (!inputs.some(input => input.editorId)) return;
+    return window.forge?.project.onLiveEditorChanged((project, node) => {
+      if (project === projectId && inputs.some(input => input.editorId === node)) setGeneration(current => current + 1);
+    });
+  }, [key, projectId]);
   useEffect(() => {
     const api = window.forge?.project;
-    const inputs: { linkId: string }[] = JSON.parse(key);
+    const inputs: MediaInput[] = JSON.parse(key);
     if (!api || !inputs.length) return;
     let active = true;
     async function load() {
-      const files = new Map<string, ComparisonFile>();
+      const files = new Map<string, CatalogFile>();
       let unavailable = false;
-      for (const { linkId } of inputs) {
+      for (const { linkId, editorId } of inputs) {
         try {
           const input = { projectId, targetId, linkId };
           const reply = await api!.comparisonMedia(input);
@@ -45,7 +53,8 @@ function useMediaCatalog(projectId: string, targetId: string) {
           if (reply.ok) {
             const { sourceRevision, items } = reply.value;
             for (const { name, versionId, format } of items) {
-              if (!files.has(versionId)) files.set(versionId, { name, kind: videoFormat(format) ? 'video' : 'image',
+              const id = editorId ? 'editor:' + linkId : versionId;
+              if (!files.has(id)) files.set(id, { id, name: editorId ? name + ' (Editor)' : name, kind: videoFormat(format) ? 'video' : 'image',
                 selection: { ...input, sourceRevision, versionId, format } });
             }
           } else if (reply.error.code !== 'LINK_INCOMPATIBLE') unavailable = true;
@@ -54,36 +63,31 @@ function useMediaCatalog(projectId: string, targetId: string) {
         }
         if (!active) return;
       }
-      setCatalog({ key, files: [...files.values()], unavailable });
+      setCatalog({ revision, files: [...files.values()], unavailable });
     }
     void load();
     return () => { active = false; };
-  }, [key, projectId, targetId]);
-  return { current: catalog?.key === key ? catalog : undefined, connected: key !== '[]' };
+  }, [key, projectId, targetId, revision]);
+  return { current: catalog?.revision === revision ? catalog : undefined, connected: key !== '[]' };
 }
 
-function selectedPair(files: ComparisonFile[], aVersion?: string, bVersion?: string): [ComparisonFile | undefined, ComparisonFile | undefined] {
-  const a = files.find(file => file.selection.versionId === aVersion);
-  const b = files.find(file => file.selection.versionId === bVersion);
-  const other = (file: ComparisonFile) => files.find(item => item !== file && item.kind === file.kind);
+function selectedPair(files: CatalogFile[], aId?: string, bId?: string): [CatalogFile | undefined, CatalogFile | undefined] {
+  const a = files.find(file => file.id === aId);
+  const b = files.find(file => file.id === bId);
+  const other = (file: CatalogFile) => files.find(item => item !== file && item.kind === file.kind)
+    ?? files.find(item => item !== file);
   if (a && b) return [a, b];
-  if (a) {
-    const partner = other(a);
-    if (partner || !bVersion) return [a, partner];
-  }
-  if (b) {
-    const partner = other(b);
-    if (partner || !aVersion) return [partner, b];
-  }
+  if (a) return [a, other(a)];
+  if (b) return [other(b), b];
   const images = files.filter(file => file.kind === 'image');
   const videos = files.filter(file => file.kind === 'video');
   const first = files.find(file => file.kind === 'image' ? images.length > 1 : videos.length > 1);
-  return first ? [first, other(first)] : [files[0], undefined];
+  return first ? [first, other(first)] : [files[0], files[1]];
 }
 
 function FileList({ files, pair, slot, onSlot, onPick }: {
-  files: ComparisonFile[]; pair: ReturnType<typeof selectedPair>; slot: 0 | 1;
-  onSlot: (slot: 0 | 1) => void; onPick: (file: ComparisonFile) => void;
+  files: CatalogFile[]; pair: ReturnType<typeof selectedPair>; slot: 0 | 1;
+  onSlot: (slot: 0 | 1) => void; onPick: (file: CatalogFile) => void;
 }) {
   const sidebar = useRef<HTMLElement>(null);
   const end = useRef<HTMLLIElement>(null);
@@ -107,7 +111,7 @@ function FileList({ files, pair, slot, onSlot, onPick }: {
     <ul>{files.slice(0, limit).map(file => {
       const positions = [file === pair[0] ? 'A' : '', file === pair[1] ? 'B' : ''].filter(Boolean);
       const Icon = file.kind === 'video' ? Film : ImageIcon;
-      return <li key={file.selection.versionId}><button type="button" aria-label={file.name} aria-pressed={positions.length > 0}
+      return <li key={file.id}><button type="button" aria-label={file.name} aria-pressed={positions.length > 0}
         data-slots={positions.join(' ') || undefined} title={file.name} onClick={() => onPick(file)}>
         <Icon size={14} aria-hidden /><span>{file.name}</span>
         {positions.length > 0 && <small aria-hidden>{positions.map(position => <span key={position} data-slot={position}>{position}</span>)}</small>}
@@ -188,18 +192,17 @@ function ComparisonView({ projectId, targetId, compact = false, shortcuts = true
     };
   }, [compact, fitAll, pairKey, shortcuts]);
 
-  function choose(file: ComparisonFile) {
-    const next = file.selection.versionId;
-    update(previous => ({ ...previous, a: slot === 0 ? next : a?.selection.versionId, b: slot === 1 ? next : b?.selection.versionId }));
+  function choose(file: CatalogFile) {
+    update(previous => ({ ...previous, a: slot === 0 ? file.id : a?.id, b: slot === 1 ? file.id : b?.id }));
   }
 
   const amount = view.mode === 'sideBySide' ? 50 : view[view.mode];
   const setAmount = (value: number) => update({ ...view, [view.mode]: value });
-  const stage = a && b && a.kind === b.kind ? <ComparisonStage key={pairKey} pair={[a, b]} mode={view.mode}
+  const stage = a && b ? <ComparisonStage key={pairKey} pair={[a, b]} mode={view.mode}
     amount={amount} onAmount={setAmount} compact={compact} camera={view.camera} onCamera={updateCamera} />
     : <p className="comparison-empty" role={compact ? undefined : 'status'}>
       {connected && !current ? 'Loading media…' : current?.unavailable ? 'A connected source is unavailable.' :
-        files.length < 2 ? 'Connect at least two media files, directly or through a Gallery or Pool.' : 'Choose two images or two videos.'}
+        'Connect at least two media sources, such as a file and an Editor output.'}
     </p>;
 
   if (compact) return <div className="comparison-card-preview" aria-label="Comparison preview">{stage}</div>;

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, WebContentsView, session } from 'electron';
+import { app, BrowserWindow, View, WebContentsView, session } from 'electron';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
@@ -8,6 +8,7 @@ import { allowedSiteUrl, clearSiteSession, denySitePermissions, guardSiteNetwork
 import { SiteDownloads } from './site-downloads.mjs';
 import { SiteProfileState } from './site-profile-state.mjs';
 import { startVless, vlessOutbound } from './site-vless.mjs';
+import { probeCinemaPlayer } from './cinema-player.mjs';
 
 const blockedProxy = { mode: 'fixed_servers', proxyRules: 'socks5://127.0.0.1:1', proxyBypassRules: '<-loopback>' };
 
@@ -64,6 +65,9 @@ export class SiteBrowser {
   #partition;
   #profile;
   #view;
+  #viewport;
+  #cinema;
+  #journalInset = 0;
   #controls;
   #local;
   #frame;
@@ -86,8 +90,9 @@ export class SiteBrowser {
     address: '', title: '', status: 'Enter an HTTPS address to open a page.', level: 'ready',
   };
 
-  constructor(window, { projectId, plainId, anonymous, profileDirectory, xrayExecutable, configureTestCertificate, trackAlt, leftAltDown, url }) {
+  constructor(window, { projectId, plainId, anonymous, profileDirectory, xrayExecutable, configureTestCertificate, trackAlt, leftAltDown, url, cinema = false }) {
     this.#window = window;
+    this.#cinema = cinema;
     this.#partition = sitePartition(projectId, plainId, anonymous);
     if (clearing.has(this.#partition)) throw new Error('Site is clearing');
     this.#profile = openSiteSession(this.#partition);
@@ -155,11 +160,37 @@ export class SiteBrowser {
     this.#syncAudio();
     if (!this.#controls || !box || viewWidth < 1 || viewHeight < 1) {
       this.#view.setVisible(false);
+      this.#viewport?.setVisible(false);
       return;
     }
-    this.#view.setBounds({ x, y, width: viewWidth, height: viewHeight });
+    if (this.#viewport) {
+      this.#viewport.setBounds({ x, y, width: Math.max(1, viewWidth - this.#journalInset), height: viewHeight });
+      this.#view.setBounds({ x: 0, y: 0, width: viewWidth, height: viewHeight });
+      this.#viewport.setVisible(true);
+    } else this.#view.setBounds({ x, y, width: viewWidth, height: viewHeight });
     this.#view.setVisible(true);
   };
+
+  get cinema() { return this.#cinema; }
+
+  get cinemaAddress() {
+    return this.#cinema && !this.#closed && this.#view?.getVisible() && this.#state.level === 'ready'
+      ? publicSiteUrl(this.#state.address) : null;
+  }
+
+  async inspectCinema(mode) {
+    const address = this.cinemaAddress;
+    const view = this.#view;
+    if (!address || !view || this.#popup) return null;
+    const result = await probeCinemaPlayer(view.webContents, view.getBounds(), mode);
+    return view === this.#view && address === this.cinemaAddress ? result : null;
+  }
+
+  focusCinema(journal) {
+    if (!this.#cinema || !this.#view?.getVisible()) return;
+    const contents = journal ? this.#window.webContents : this.#view.webContents;
+    contents.focus();
+  }
 
   attach(controls) {
     this.#controls = controls;
@@ -171,6 +202,7 @@ export class SiteBrowser {
   detach() {
     this.#controls = undefined;
     this.#bounds = undefined;
+    this.#journalInset = 0;
     this.#candidate = undefined;
     this.#closePopup();
     this.#downloads.acceptFrom(undefined);
@@ -308,8 +340,9 @@ export class SiteBrowser {
     }
   }
 
-  setBounds(bounds) {
+  setBounds(bounds, journalInset = 0) {
     this.#bounds = bounds;
+    this.#journalInset = journalInset;
     this.#layout();
   }
 
@@ -352,13 +385,24 @@ export class SiteBrowser {
     view.setBounds({ x: 0, y: 0, width: 1024, height: 640 });
     contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
     this.#syncAudio();
-    this.#window.contentView.addChildView(view);
+    if (this.#cinema) {
+      this.#viewport = new View();
+      this.#viewport.setVisible(false);
+      this.#viewport.addChildView(view);
+    }
+    this.#window.contentView.addChildView(this.#viewport ?? view);
     this.#protect(contents, false);
     this.#downloads.acceptFrom(this.#controls ? contents : undefined);
     contents.on('enter-html-full-screen', () => { htmlFullscreen = true; });
     contents.on('leave-html-full-screen', () => { htmlFullscreen = false; });
     contents.on('before-input-event', (event, input) => {
       this.#trackAlt(input);
+      if (this.#cinema && active() && view.getVisible() && !this.#popup && this.#controls?.onCinemaShortcut &&
+          input.type === 'keyDown' && input.key === 'Tab' && !input.isComposing && !input.shift && !input.alt && !input.meta) {
+        event.preventDefault();
+        if (!input.isAutoRepeat) this.#controls.onCinemaShortcut(input.control ? 'capture' : 'toggle');
+        return;
+      }
       if (!active() || !view.getVisible() || this.#popup || htmlFullscreen ||
         input.type !== 'keyDown' || input.key !== 'Escape' || input.isAutoRepeat || input.isComposing ||
         input.control || input.alt || input.shift || input.meta) return;
@@ -534,7 +578,9 @@ export class SiteBrowser {
     if (!view) return;
     this.#view = undefined;
     this.#downloads.acceptFrom(undefined);
-    if (!this.#window.isDestroyed()) this.#window.contentView.removeChildView(view);
+    if (!this.#window.isDestroyed()) this.#window.contentView.removeChildView(this.#viewport ?? view);
+    this.#viewport?.removeChildView(view);
+    this.#viewport = undefined;
     if (!view.webContents.isDestroyed()) view.webContents.close();
   }
 

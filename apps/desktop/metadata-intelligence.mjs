@@ -99,7 +99,7 @@ export class MetadataIntelligence {
       const prepared = fullVideo ? await this.#services.prepareFull(input, source, signal) : await this.#services.prepare(input, source);
       if (!prepared.ok) return prepared;
       signal.throwIfAborted();
-      const { units, signals, ...identity } = prepared.value;
+      const { units, signals, embeddedPreview, ...identity } = prepared.value;
       const reviewed = { ...identity, versionId: input.versionId };
       let report;
       if (fullVideo && reviewed.status === 'complete') {
@@ -109,7 +109,7 @@ export class MetadataIntelligence {
         report = await scanFullVideo(reviewed, source, directory, timeline, { ...input, visualMode }, signal, this.#services,
           value => { job.progress = value; });
       } else {
-        report = await analyzeContent(reviewed, units, signals, source, directory, { ...input, objectQueries }, signal, this.#services);
+        report = await analyzeContent(reviewed, units, signals, source, directory, { ...input, objectQueries, embeddedPreview }, signal, this.#services);
       }
       signal.throwIfAborted();
       const current = await this.#services.validate(input);
@@ -152,13 +152,18 @@ async function analyzeContent(identity, units, embedded, source, directory, inpu
   const add = items => { for (const item of items) report.add(item.text, item.method, item.location); };
   const check = (name, status, detail) => checks.push({ name, status, detail });
   const runtime = services.objectRuntime && path.join(services.objectRuntime, 'ocr');
-  check('Source', identity.status, 'Content is bound to the SHA-256 of the selected file version. The input limit is 32 MiB.');
+  check('Source', identity.status, identity.status === 'limit'
+    ? 'The input exceeds the standard content scan limit for this format.'
+    : 'Content is bound to the SHA-256 of the selected file version.');
   if (identity.kind === 'captions') add(captionUnits(units.map(unit => unit.text)));
   else add(units);
   if (mediaKinds.has(identity.kind) && identity.status === 'complete') {
-    if (!await verifiedCopy(source, identity, signal)) {
+    const staged = input.embeddedPreview
+      ? { sha256: input.embeddedPreview[0], sourceBytes: input.embeddedPreview[1] } : identity;
+    if (!await verifiedCopy(source, staged, signal)) {
       throw new Error('The prepared input no longer matches its verified digest.');
     }
+    if (input.embeddedPreview) check('Embedded image', 'partial', 'OCR and object detection use the RAW file’s embedded preview.');
     if (identity.kind === 'pdf') {
       let ocr = 0, unreadablePages = 0;
       try {

@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { createPortal } from 'react-dom';
 import { Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, SelectionMode, applyNodeChanges, getViewportForBounds,
   useReactFlow, useStore, useUpdateNodeInternals, type Connection, type Edge, type Node, type NodeChange, type NodeProps } from '@xyflow/react';
-import { Activity, AudioLines, ChartNoAxesColumn, ArrowDownToLine, ArrowRight, ArrowUpRight, Circle, CircleDot, ClipboardPaste, Contrast, Copy, Crosshair, Diamond, Droplets, FileText, Frame, Grid2X2, Image as ImageIcon, Save,
+import { Activity, AudioLines, ChartNoAxesColumn, ArrowDownToLine, ArrowRight, ArrowUpRight, Circle, CircleDot, ClipboardPaste, Contrast, Copy, Crop as CropIcon, Crosshair, Diamond, Droplets, FileText, Frame, Grid2X2, Image as ImageIcon, Save,
   Layers2, ListChecks, Maximize, Move, Network, PaintBucket, Palette, Plus, RotateCcw, RotateCw, Scissors, SlidersHorizontal, Spline, Split, Square, Trash2, Type } from 'lucide-react';
 import { CanvasStatusBar } from './canvas-status-bar';
 import { CanvasTextCard, InlineEditingContext, SpacePort } from './canvas-text-card';
@@ -10,7 +10,7 @@ import { CanvasCopyPreview, useCanvasCopyDrag } from './canvas-copy-drag';
 import { resizeDimension, useCardResize } from './card-resize';
 import { CommandMenus, type Command } from './project-chrome';
 import { defaultGradeSettings, defaultProcessingControls, defaultRawDevelop, GradeInspector, ProcessingInspector, RawInspector, type GradeKind } from './pipeline-inspectors';
-import type { PipelineSourceInfo, AssetRef, AssetSelection, ChecklistItem, EditorFrame, EditorInputPort, EditorMaskKind, EditorRgbaMask, EditorText,
+import type { PipelineSourceInfo, AssetRef, AssetSelection, ChecklistItem, EditorCrop, EditorFrame, EditorInputPort, EditorMaskKind, EditorRgbaMask, EditorText,
   ProjectGroup, ProjectGroupFrame, ProjectNodeSize, ProjectPosition, ProjectViewport, SchemeConnection, SchemeDocument, SchemeElement, SchemeGraph, SpaceColor } from './project-api';
 import { SpaceProjectResources } from './project-resources';
 import { useDesktopPreferences } from './use-settings';
@@ -22,9 +22,11 @@ import { enclosingGroupFrame, groupMembersIn, offsetGroup, SpaceGroupDraw } from
 import { useCanvasSpaceKey } from './canvas-space-key';
 import { useSpacePreviewVisibility } from './space-preview-visibility';
 import { CanvasFilePreview } from './canvas-file-preview';
-import { compatibleJunctions, defaultFrame, downstreamImageNodes, editorCanvasSources, editorEndpointSize, editorRenderRevisions,
+import { compatibleJunctions, defaultFrame, downstreamImageNodes, editorCanvasSources, editorEndpointSize, editorImportSize, editorRenderRevisions,
   editorImageOutput, editorInputPort, editorInputPorts, editorInspectorMinimum, editorInspectorSize, editorViewMinimum,
-  editorViewSize, hasInitialEditorView, pipelineJunctionLabels, type EditorCanvasPath, type EditorImages, type EditorImageSource } from './editor-graph';
+  editorViewSize, hasInitialEditorView, pipelineChannelHandles, pipelineColorChannel, pipelineColorChannels, pipelineJunctionLabels,
+  pipelineMediaPort, pipelineMediaPorts, pipelinePortTypes, pipelineSourceType,
+  resolvedPipelineLinks, type EditorCanvasPath, type EditorImages, type EditorImageSource } from './editor-graph';
 import { EditorLivePreview } from './editor-live-preview';
 import { acquireEditorAsset, usePipelineView } from './pipeline-view';
 import { BackgroundInspector, FrameInspector, defaultBackground } from './editor-inspector';
@@ -37,17 +39,23 @@ import { ContrastInspector, defaultContrast } from './editor-contrast';
 import { BlurInspector, defaultBlur } from './editor-blur';
 import { ShapeMaskInspector, defaultShapeMask, maskIcons, maskKinds, maskNames } from './editor-shape-mask';
 import { EditorRgbaChannels } from './editor-rgba-channels';
-import { scopeKind, type ScopeKind } from './data-links';
+import { comparisonSource, scopeKind, type ScopeKind } from './data-links';
 import { loadScopePixels, type ScopeBufferSource } from './scope-media';
 import { SpaceScope } from './space-scopes';
+import { SpaceAudioScope, audioScopeKind, type AudioScopeKind } from './space-audio-scopes';
+import { audioScopeFormat } from './audio-scope-media';
+import { PipelineViewer, type PipelineViewerInput } from './pipeline-viewer';
+import { EditorMediaFrame } from './live-editor-framing';
+import type { MediaAdjustments } from './live-editor';
+import { videoFormat } from './video-player';
 import { FileViewer } from './file-viewer';
 import { formatBytes } from './byte-size';
 import { imageFormat } from './data-links';
 
 type Figure = 'rectangle' | 'ellipse' | 'diamond';
 type SingletonImageKind = 'import' | 'export' | 'frame';
-type EditorImageKind = SingletonImageKind | ScopeKind | 'view' | 'background' | 'transform' | 'merge' | 'editorText' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | GradeKind | 'processingControls' | 'rawDevelop' | 'exrSlicer' | 'junction';
-type InspectorSettings = Pick<SchemeElement, 'background' | 'frame' | 'transform' | 'merge' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | 'grade' | 'controls' | 'rawDevelop'> & { editorText?: Partial<EditorText> };
+type EditorImageKind = SingletonImageKind | ScopeKind | AudioScopeKind | 'view' | 'crop' | 'background' | 'transform' | 'merge' | 'editorText' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | GradeKind | 'processingControls' | 'rawDevelop' | 'exrSlicer' | 'junction';
+type InspectorSettings = Pick<SchemeElement, 'background' | 'frame' | 'transform' | 'crop' | 'merge' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | 'grade' | 'controls' | 'rawDevelop'> & { editorText?: Partial<EditorText> };
 type ImageDisplay = { src?: string; error?: string };
 type CanvasArrow = ArrowDrawing & { from?: string; to?: string; pointer: ProjectPosition };
 type Drawing = { kind: Figure } | CanvasArrow;
@@ -79,23 +87,27 @@ const prefix = 'FORGE-SCHEME/1\n';
 const editorPrefix = 'FORGE-EDITOR/1\n';
 const fullChannels: EditorRgbaMask = [true, true, true, true];
 const imagePort = { id: 'image', types: ['ImageCollection' as const], label: 'Image' };
+const mediaPort = { id: 'audio', types: ['FileCollection' as const], label: 'Audio' };
+const defaultCrop: EditorCrop = { top: 0, right: 0, bottom: 0, left: 0, rotation: 0 };
 const editorPortLabels: Record<EditorInputPort, string> = {
-  image: 'Image in', reference: 'Reference', background: 'Background', foreground: 'Foreground', mask: 'Mask', controls: 'Controls',
+  image: 'Image in', reference: 'Reference', background: 'Background', foreground: 'Foreground', mask: 'Mask', controls: 'Controls', audio: 'Audio',
 };
 const singletonImageNode = (kind: SchemeElement['kind']): kind is SingletonImageKind =>
   kind === 'import' || kind === 'export' || kind === 'frame';
 const imageNode = (kind: SchemeElement['kind']): kind is EditorImageKind =>
-  singletonImageNode(kind) || kind === 'view' || kind === 'junction' || scopeKind(kind) || inspectorNode(kind);
+  singletonImageNode(kind) || kind === 'view' || kind === 'crop' || kind === 'junction' || scopeKind(kind) || audioScopeKind(kind) || inspectorNode(kind);
 const inspectorNode = (kind: SchemeElement['kind']) => kind === 'background' || kind === 'frame' || kind === 'transform' ||
   kind === 'merge' || kind === 'editorText' || kind === 'corrector' || kind === 'curves' || kind === 'contrast' || kind === 'blur' ||
   kind === 'shapeMask' || kind === 'channels' || kind === 'processingControls' || kind === 'rawDevelop' || kind === 'exrSlicer' || gradeKind(kind);
 const gradeKind = (kind: SchemeElement['kind']): kind is GradeKind => kind === 'tonalAdjustment' || kind === 'chromaticAdjustment' || kind === 'statisticalAdjustment';
-const imageIcons = { import: ArrowDownToLine, export: ArrowRight, view: ImageIcon,
+const imageIcons = { import: ArrowDownToLine, export: ArrowRight, view: ImageIcon, crop: CropIcon,
   vectorscope: CircleDot, histogram: ChartNoAxesColumn, rgbParade: AudioLines, waveform: Activity, background: PaintBucket, frame: Frame,
+  frequencySpectrum: ChartNoAxesColumn, spectrogram: Grid2X2, audioWaveform: AudioLines, oscilloscope: Activity,
   transform: Move, merge: Layers2, editorText: Type, corrector: SlidersHorizontal, curves: Spline, contrast: Contrast, blur: Droplets,
   shapeMask: Square, channels: Split, tonalAdjustment: Contrast, chromaticAdjustment: Droplets, statisticalAdjustment: Spline,
   processingControls: SlidersHorizontal, rawDevelop: ImageIcon, exrSlicer: Layers2, junction: Network };
-const pipelineKinds = ['import', 'export', 'view', 'vectorscope', 'histogram', 'rgbParade', 'waveform', 'background', 'frame',
+const pipelineKinds = ['import', 'export', 'view', 'crop', 'vectorscope', 'histogram', 'rgbParade', 'waveform',
+  'frequencySpectrum', 'spectrogram', 'audioWaveform', 'oscilloscope', 'background', 'frame',
   'transform', 'merge', 'editorText', 'tonalAdjustment', 'chromaticAdjustment', 'statisticalAdjustment', 'processingControls',
   'rawDevelop', 'exrSlicer', 'curves', 'blur', 'channels'] as const;
 const figureKinds = [
@@ -111,7 +123,10 @@ const noteKind = (item: SchemeElement) => item.kind === 'note' || item.kind === 
 const clampSize = (value: number) => Math.max(16, Math.min(2048, Math.round(value)));
 
 function imageMinimum(kind: SchemeElement['kind']) {
-  return scopeKind(kind) ? { width: 352, height: 320 } : kind === 'view' ? editorViewMinimum : inspectorNode(kind) ? editorInspectorMinimum : editorEndpointSize;
+  if (kind === 'import') return editorImportSize;
+  if (kind === 'channels') return { ...editorInspectorMinimum, height: 268 };
+  return scopeKind(kind) || audioScopeKind(kind) ? { width: 352, height: 320 }
+    : kind === 'crop' ? { width: 300, height: 236 } : kind === 'view' ? editorViewMinimum : inspectorNode(kind) ? editorInspectorMinimum : editorEndpointSize;
 }
 
 function resizeImageNode(item: SchemeElement, dx: number, dy: number, snapGrid?: number) {
@@ -174,6 +189,7 @@ const Editing = createContext<{
   resizeGroup: (id: string, frame: ProjectGroupFrame) => Promise<boolean>;
   imageEditor?: Props['imageEditor'];
   canvasSources?: ReadonlyMap<string, EditorCanvasPath>;
+  pipelineRoutes: ReadonlyMap<string, SchemeConnection>;
   junctionLabels: ReadonlyMap<string, string>;
   sourceInfo?: PipelineSourceInfo;
   sourceInfoError?: string;
@@ -315,6 +331,110 @@ function EditorScope({ id, kind, path }: { id: string; kind: ScopeKind; path?: E
   </div>;
 }
 
+function pipelineInputPreview(editing: React.ContextType<typeof Editing>, id: string, port: 'image' | 'reference',
+  path: EditorCanvasPath | undefined, pixels: number, requireFrame = false): Extract<PipelineViewerInput, { preview: unknown }> | undefined {
+  const document = editing.previewDocument;
+  const targetId = editing.editorId;
+  if (!path || !document || !targetId) return undefined;
+  const imported = path.source.kind === 'import' ? editing.imageEditor?.input : undefined;
+  if (path.source.kind === 'import' && !imported) return undefined;
+  const name = path.filtered ? schemeLabels[path.filtered] : path.transforms.length ? 'Transform.png'
+    : imported?.asset.name ?? nodeLabel(path.source);
+  const family = JSON.stringify([editing.projectId, targetId, id, port, path.source.id, imported?.asset.versionId]);
+  if (imported && (imported.asset.format === 'png' || imported.asset.format === 'jpeg') &&
+      !requireFrame && !path.filtered && !path.merged && !path.transforms.length) {
+    return { key: family, kind: 'image', name, preview: { key: family, family, name,
+      selection: { projectId: editing.projectId, nodeId: imported.nodeId, versionId: imported.asset.versionId } } };
+  }
+  const previewEdge = Math.max(512, Math.min(2304, pixels));
+  const revision = editing.previewRevisions.get(id);
+  const draft = revision !== editing.renderRevisions.get(id) ? document : undefined;
+  return { key: family, kind: 'image', name, preview: {
+    key: JSON.stringify([family, revision, previewEdge]), family, name, projectId: editing.projectId,
+    targetId, viewId: id, inputPort: port, previewEdge, draftEdge: Math.min(640, previewEdge), draft, initialDraft: document,
+  } };
+}
+
+function PipelineViewerCard({ item }: { item: SchemeElement }) {
+  const editing = useContext(Editing);
+  const visibility = useSpacePreviewVisibility(true);
+  const zoom = useStore(state => Math.max(0.5, Math.ceil(state.transform[2] * 2) / 2));
+  const { previewQuality } = useDesktopPreferences();
+  const multiplier = previewQuality === 'fast' ? 1 : previewQuality === 'detail' ? 2 : 1.5;
+  const pixels = Math.ceil(Math.max(item.width, item.height) * zoom * devicePixelRatio * multiplier / 128) * 128;
+  const primary = editing.pipelineRoutes.get(item.id + ':image');
+  const primaryPath = primary && editing.canvasSources?.get(primary.from);
+  const transform = primaryPath?.transforms.at(-1);
+  const showHandles = transform && editing.selection.has(transform.id) && !editing.inspectorLocked;
+  function input(port: 'image' | 'reference'): PipelineViewerInput | undefined {
+    const route = editing.pipelineRoutes.get(item.id + ':' + port);
+    if (!route) return undefined;
+    if (pipelineMediaPort(route.sourcePort)) {
+      const linked = editing.imageEditor?.media?.[route.sourcePort];
+      if (!linked || !comparisonSource('asset', linked.asset.format, 'files')) return undefined;
+      const asset = { projectId: editing.projectId, nodeId: linked.nodeId, versionId: linked.asset.versionId };
+      const { format, name, versionId: key } = linked.asset;
+      return videoFormat(format) ? { kind: 'video', name, key, asset: { ...asset, format } } :
+        { kind: 'image', name, key, asset: { ...asset, format } };
+    }
+    return pipelineInputPreview(editing, item.id, port, editing.canvasSources?.get(route.from), pixels);
+  }
+  return <div className="pipeline-monitor-body" ref={visibility.observe}>
+    <PipelineViewer storageId={JSON.stringify(['pipeline-viewer', editing.projectId, editing.editorId, item.id])}
+      inputs={[input('image'), input('reference')]} active={visibility.near}
+      transformPreview={showHandles && <EditorView id={item.id} path={primaryPath} width={item.width} height={item.height} />} />
+  </div>;
+}
+
+function PipelineAudioScope({ id, kind }: { id: string; kind: AudioScopeKind }) {
+  const visibility = useSpacePreviewVisibility(true);
+  const editing = useContext(Editing);
+  const route = editing.pipelineRoutes.get(id + ':audio');
+  const media = route && pipelineMediaPort(route.sourcePort) ? editing.imageEditor?.media?.[route.sourcePort] : undefined;
+  return <div className="pipeline-audio-body nodrag nopan nokey nowheel" ref={visibility.observe}>
+    <SpaceAudioScope kind={kind} expanded active={visibility.near} source={media && audioScopeFormat(media.asset.format) ? {
+      projectId: editing.projectId, nodeId: media.nodeId, versionId: media.asset.versionId, name: media.asset.name,
+    } : undefined} />
+  </div>;
+}
+
+function PipelineCrop({ item, path }: { item: SchemeElement; path?: EditorCanvasPath }) {
+  const editing = useContext(Editing);
+  const visibility = useSpacePreviewVisibility(true);
+  const [framing, setFraming] = useState(false);
+  const [draft, setDraft] = useState<EditorCrop>();
+  const settings = draft ?? item.crop ?? defaultCrop;
+  const source = pipelineInputPreview(editing, item.id, 'image', path, 1024, true);
+  const image = usePipelineView(source?.preview, visibility.near);
+  function update(edit: MediaAdjustments) {
+    setDraft({ ...defaultCrop, top: edit.top ?? 0, right: edit.right ?? 0, bottom: edit.bottom ?? 0,
+      left: edit.left ?? 0, rotation: edit.rotation ?? 0 });
+  }
+  function apply() {
+    editing.setInspector(item.id, { crop: settings });
+    setFraming(false);
+    setDraft(undefined);
+  }
+  return <div className="pipeline-crop-body nodrag nopan nokey nowheel" ref={visibility.observe}>
+    <div className="pipeline-viewer-tools">
+      {framing ? <>
+        <button type="button" onClick={apply} disabled={editing.inspectorLocked}>Apply crop</button>
+        <button type="button" onClick={() => { setDraft(undefined); setFraming(false); }}>Cancel</button>
+      </> : <button type="button" disabled={!image.frame || editing.inspectorLocked} onClick={() => setFraming(true)}>Crop &amp; rotate</button>}
+      <button type="button" disabled={editing.inspectorLocked || !image.frame} onClick={() => {
+        if (framing) setDraft(defaultCrop);
+        else editing.setInspector(item.id, { crop: defaultCrop });
+      }}>Reset crop</button>
+    </div>
+    <div ref={image.output} hidden />
+    {!source || image.error ? <p className="pipeline-node-empty" role="status">{image.error ?? 'Connect an image'}</p> :
+      <EditorMediaFrame embedded source={image.frame} draft={settings} framing={framing && !editing.inspectorLocked}
+        onDraft={update} onCommit={() => {}} onApply={apply}>
+        {image.src && <img src={image.src} alt="Crop source" draggable={false} />}
+      </EditorMediaFrame>}
+  </div>;
+}
+
 function EditorPorts({ item, kind, connectable }: { item: SchemeElement; kind: EditorImageKind; connectable: boolean }) {
   const editing = useContext(Editing);
   const source = editing.canvasSources?.get(item.id);
@@ -326,10 +446,14 @@ function EditorPorts({ item, kind, connectable }: { item: SchemeElement; kind: E
   const output = kind === 'shapeMask' ? 'Mask out' : 'Image out';
   return <div className="editor-ports">
     <div className="editor-port-inputs">
-      {inputs.map(id => <span className="editor-port" data-port={id} key={id}>
-        <SpacePort type="target" port={{ ...imagePort, id }} name={editorPortLabels[id] + (id === 'image' ? '' : ' input')} connectable={connectable} />
-        {editorPortLabels[id]}
-      </span>)}
+      {inputs.map(id => {
+        const label = kind === 'view' ? id === 'image' ? 'A' : 'B' : editorPortLabels[id];
+        const name = kind === 'view' ? id === 'image' ? 'Image in' : 'Viewer B input' : label + (id === 'image' ? '' : ' input');
+        return <span className="editor-port" data-port={id} key={id}>
+          <SpacePort type="target" port={{ ...(id === 'audio' ? mediaPort : imagePort), id }} name={name} connectable={connectable} />
+          {label}
+        </span>;
+      })}
     </div>
     {kind === 'processingControls' && <span className="editor-port editor-port-output" data-port="controls">Controls out
       <SpacePort type="source" port={{ ...imagePort, id: 'controls' }} name="Controls out" connectable={connectable} />
@@ -338,9 +462,21 @@ function EditorPorts({ item, kind, connectable }: { item: SchemeElement; kind: E
       title={layer.channels.join(', ')} data-port={layer.color ? 'image' : 'exr-data'}>{layer.label}
       <SpacePort type="source" port={{ ...imagePort, id: 'layer:' + layer.id }} name={layer.label} connectable={connectable} />
     </span>)}</div> : null}
-    {editorImageOutput(kind) && <span className="editor-port editor-port-output" data-port={kind === 'shapeMask' ? 'mask' : undefined}>
-      {output}<SpacePort type="source" port={imagePort} name={output} connectable={connectable} />
-    </span>}
+    {editorImageOutput(kind) && <div className="editor-import-outputs">
+      <span className="editor-port editor-port-output" data-port={kind === 'shapeMask' ? 'mask' : undefined}>
+        {output}<SpacePort type="source" port={imagePort} name={output} connectable={connectable} />
+      </span>
+      {kind === 'import' && pipelineMediaPorts.map((id, index) => <span className="editor-port editor-port-output" key={id}>
+        Media {index === 0 ? 'A' : 'B'}<SpacePort type="source" port={{ ...mediaPort, id }}
+          name={index === 0 ? 'Media A output' : 'Media B output'} connectable={connectable} />
+      </span>)}
+      {kind === 'channels' && Object.entries(pipelineColorChannels).map(([channel, label]) => {
+        const id = 'channel:' + channel;
+        return <span className="editor-port editor-port-output" key={id}>{label}
+          <SpacePort type="source" port={{ ...imagePort, id }} name={label + ' output'} connectable={connectable} />
+        </span>;
+      })}
+    </div>}
   </div>;
 }
 
@@ -353,7 +489,10 @@ function EditorImageCard({ item, kind, selected }: { item: SchemeElement; kind: 
   const endpoint = kind === 'import' || kind === 'export';
   return <article className={`card editor-image-node ${endpoint ? 'editor-endpoint' : 'editor-' + kind}${selected ? ' selected' : ''}`}>
     <div className="card-head"><Icon size={15} aria-hidden /><strong>{title}</strong></div>
-    {kind === 'view' ? <EditorView id={item.id} path={path} width={item.width} height={item.height} /> : scopeKind(kind) ? <EditorScope id={item.id} kind={kind} path={path} /> : kind === 'background' ?
+    {kind === 'view' ? <PipelineViewerCard item={item} />
+      : kind === 'crop' ? <PipelineCrop item={item} path={path} />
+      : audioScopeKind(kind) ? <PipelineAudioScope id={item.id} kind={kind} />
+      : scopeKind(kind) ? <EditorScope id={item.id} kind={kind} path={path} /> : kind === 'background' ?
       <BackgroundInspector value={item.background ?? defaultBackground} locked={editing.inspectorLocked}
         onChange={background => editing.setInspector(item.id, { background })} /> : kind === 'frame' ?
       <FrameInspector value={item.frame ?? defaultFrame} locked={editing.inspectorLocked} onChange={frame => editing.setInspector(item.id, { frame })} /> :
@@ -378,7 +517,7 @@ function EditorImageCard({ item, kind, selected }: { item: SchemeElement; kind: 
         frame={editing.imageEditor?.input ? editing.inputFrame : editing.frame} image={editing.originalImage?.src}
         onChange={shapeMask => editing.setInspector(item.id, { shapeMask })} /> :
       kind === 'channels' ? <fieldset disabled={editing.inspectorLocked} className="editor-inspector nodrag nopan nokey nowheel">
-        <EditorRgbaChannels label="Output channels" value={item.channels ?? fullChannels} initial={fullChannels}
+        <EditorRgbaChannels label="Image out channels" caption="Image out" value={item.channels ?? fullChannels} initial={fullChannels}
           onChange={channels => editing.setInspector(item.id, { channels })} />
       </fieldset> :
       gradeKind(kind) ? <GradeInspector kind={kind} value={item.grade ?? defaultGradeSettings} locked={editing.inspectorLocked}
@@ -493,7 +632,8 @@ function Shape(props: NodeProps<ShapeNode>) {
 const nodeTypes = { schemeShape: Shape };
 function nodeStyle(item: SchemeElement): ShapeNode['style'] {
   if (noteKind(item) || item.kind === 'checklist' || item.kind === 'junction' || item.asset) return undefined;
-  return item.arrow ? { pointerEvents: 'none' } : { width: item.width, height: item.height };
+  return item.arrow ? { pointerEvents: 'none' } : { width: item.width,
+    height: item.kind === 'import' ? Math.max(item.height, imageMinimum('import').height) : item.height };
 }
 
 function nodeFor(item: SchemeElement, selected = false): ShapeNode {
@@ -578,6 +718,8 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
   const isImageEditor = Boolean(imageEditor);
   const canvasName = isImageEditor ? 'Pipeline' : 'Scheme';
   const canvasSources = useMemo(() => isImageEditor ? editorCanvasSources(graph) : undefined, [isImageEditor, graph]);
+  const pipelineRoutes = useMemo(() => new Map(isImageEditor
+    ? resolvedPipelineLinks(graph).map(line => [line.to + ':' + (line.targetPort ?? 'image'), line]) : []), [graph, isImageEditor]);
   const junctionLabels = useMemo(() => pipelineJunctionLabels(graph), [graph]);
   const inputVersion = imageEditor?.input?.asset.versionId;
   const inputNode = imageEditor?.input?.nodeId;
@@ -893,7 +1035,8 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
   }
 
   function newImageNode(kind: EditorImageKind, screen: ProjectPosition, maskKind: EditorMaskKind = 'rectangle'): SchemeElement {
-    const size = kind === 'junction' ? { width: 36, height: 24 } : scopeKind(kind) ? { width: 520, height: 416 }
+    const size = kind === 'junction' ? { width: 36, height: 24 } : scopeKind(kind) || audioScopeKind(kind) ? { width: 520, height: 416 }
+      : kind === 'crop' ? { width: 430, height: 360 }
       : kind === 'view' ? editorViewSize : kind === 'editorText' ? { width: 384, height: 576 }
       : kind === 'corrector' ? { width: 384, height: 672 }
       : kind === 'curves' ? { width: 352, height: 416 }
@@ -902,13 +1045,14 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
       : kind === 'shapeMask' ? { width: 352, height: 456 }
       : kind === 'tonalAdjustment' ? { width: 352, height: 440 }
       : kind === 'processingControls' ? { width: 320, height: 320 }
-      : kind === 'channels' ? editorInspectorMinimum
+      : kind === 'channels' ? imageMinimum(kind)
       : kind === 'transform' || kind === 'merge' ? { ...editorInspectorSize, height: 328 }
-      : inspectorNode(kind) ? editorInspectorSize : editorEndpointSize;
+      : inspectorNode(kind) ? editorInspectorSize : imageMinimum(kind);
     const item: SchemeElement = { id: crypto.randomUUID(), kind, position: at(screen), ...size, text: '' };
     if (kind === 'frame') item.frame = defaultFrame;
     if (kind === 'background') item.background = defaultBackground;
     if (kind === 'transform') item.transform = defaultTransform;
+    if (kind === 'crop') item.crop = defaultCrop;
     if (kind === 'merge') item.merge = defaultMerge;
     if (kind === 'editorText') item.editorText = defaultEditorText;
     if (kind === 'corrector') item.corrector = defaultCorrector;
@@ -1084,7 +1228,9 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
   }), [nodes, view]);
   const edges = useMemo<Edge[]>(() => graph.lines.map(item => ({
     id: item.id, source: item.from, target: item.to, type: item.route === 'straight' ? 'straight' : 'step',
-    sourceHandle: typeof item.sourcePort === 'object' ? 'layer:' + item.sourcePort.layer : item.sourcePort === 'routed' ? 'junction' : item.sourcePort ?? 'legacy',
+    sourceHandle: typeof item.sourcePort === 'object'
+      ? 'channel' in item.sourcePort ? 'channel:' + item.sourcePort.channel : 'layer:' + item.sourcePort.layer
+      : item.sourcePort === 'routed' ? 'junction' : item.sourcePort ?? 'legacy',
     targetHandle: view.get(item.to)?.kind === 'junction' ? 'junction' :
       item.targetPort ?? (item.sourcePort ? isImageEditor ? 'image' : 'text' : 'legacy'),
     label: !isImageEditor && item.sourcePort ? 'TextContent' : item.sourcePort ? undefined : item.text,
@@ -1102,15 +1248,18 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     const from = graph.elements.find(item => item.id === source)?.kind;
     const to = graph.elements.find(item => item.id === target)?.kind;
     if (to === 'junction' ? targetHandle !== 'junction' : !editorInputPort(to, targetHandle)) return;
+    const channel = from === 'channels' ? pipelineColorChannel(sourceHandle) : undefined;
     let sourcePort: SchemeConnection['sourcePort'];
     if (from === 'junction' && sourceHandle === 'junction') sourcePort = 'routed';
     else if (from === 'processingControls' && sourceHandle === 'controls') sourcePort = 'controls';
+    else if (from === 'import' && pipelineMediaPort(sourceHandle)) sourcePort = sourceHandle;
+    else if (channel) sourcePort = { channel };
     else if (editorImageOutput(from) && sourceHandle === 'image') sourcePort = 'image';
     else if (from === 'exrSlicer' && sourceInfo?.exr?.passes.some(layer => sourceHandle === 'layer:' + layer.id)) {
       sourcePort = { layer: sourceHandle!.slice(6) };
     }
     if (!sourcePort || (to !== 'junction' && sourcePort !== 'routed' &&
-      (targetHandle === 'controls') !== (sourcePort === 'controls'))) return;
+      !(pipelinePortTypes(to, targetHandle) & pipelineSourceType(sourcePort)))) return;
     const targetPort = editorInputPort(to, targetHandle) && targetHandle !== 'image' ? targetHandle : undefined;
     const existing = graph.lines.find(link => link.to === target && (link.targetPort ?? 'image') === (targetPort ?? 'image'));
     if ((graph.lines.length >= 1000 && !existing) || (existing?.from === source &&
@@ -1470,12 +1619,17 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
       const { kind, label, icon: Icon } = candidate;
       if (singletonImageNode(kind) && graph.elements.some(item => item.kind === kind)) return [];
       const ports = kind === 'junction' ? ['junction'] : menu.port.direction === 'source' ? editorInputPorts(kind)
-        : kind === 'processingControls' ? ['controls'] : editorImageOutput(kind) ? ['image']
+        : kind === 'import' ? ['image', ...pipelineMediaPorts] : kind === 'processingControls' ? ['controls']
+        : kind === 'channels' ? ['image', ...pipelineChannelHandles] : editorImageOutput(kind) ? ['image']
         : kind === 'exrSlicer' ? (sourceInfo?.exr?.passes ?? []).map(pass => 'layer:' + pass.id) : [];
       const sample = { ...newImageNode(kind, menu.screen), id: 'candidate' };
       const proposed = { ...graph, elements: [...graph.elements, sample] };
       return ports.filter(handle => pipelineConnection(proposed, wiring(menu.port, sample.id, handle))).map(handle => {
+        const channel = pipelineColorChannel(handle);
         const portName = handle.startsWith('layer:') ? sourceInfo?.exr?.passes.find(pass => pass.id === handle.slice(6))?.label :
+          channel ? pipelineColorChannels[channel] : kind === 'channels' && menu.port.direction === 'target' ? 'Image out' :
+          kind === 'view' ? (handle === 'image' ? 'A' : 'B') :
+          kind === 'import' ? (handle === 'image' ? 'Image out' : handle === 'mediaA' ? 'Media A' : 'Media B') :
           menu.port.direction === 'source' ? editorPortLabels[handle as EditorInputPort] : undefined;
         return { label: portName && (ports.length > 1 || handle.startsWith('layer:')) ? label + ' · ' + portName : label,
           help: kind === 'junction' ? 'Route this wire to one or more compatible inputs.'
@@ -1623,7 +1777,7 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
       }}>
       <Editing.Provider value={{ id: editing, text: updateText, resizeCard, grid: snap ? grid : undefined,
         editingGroup, renameGroup, resizeGroup: (id, frame) => updateGroup(id, { frame, members: groupMembersIn(frame, groupableNodes(), id) }),
-        draftNoteId: draftNote.current?.id, linkedValues, begin, locked, inspectorLocked, imageEditor, canvasSources, junctionLabels, originalImage, frame, inputFrame,
+        draftNoteId: draftNote.current?.id, linkedValues, begin, locked, inspectorLocked, imageEditor, canvasSources, pipelineRoutes, junctionLabels, originalImage, frame, inputFrame,
         selection: ids, projectId, schemeId: canvasId, openAsset: setViewer, setInspector, editorId, renderRevisions, previewRevisions, previewDocument, committedDocument: document, sourceInfo,
         sourceInfoError: sourceState?.version === inputVersion ? sourceState?.error : undefined }}>
       <EditorLivePreview.Provider value={updateLivePreview}>

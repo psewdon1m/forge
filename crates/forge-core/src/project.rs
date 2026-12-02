@@ -32,14 +32,17 @@ use crate::{
 
 mod analysis;
 mod backup;
+mod cinema;
 mod clipboard;
 mod dataset_sources;
 mod editor;
+mod file_filters;
 mod gallery_input;
 mod imported_sources;
 mod intelligent;
 mod live_editor;
 mod metadata_cleaner;
+pub use metadata_cleaner::FlattenedCleanerPdf;
 mod research;
 mod sources;
 mod workflow;
@@ -2049,6 +2052,21 @@ fn validate_asset_refs(db: &Connection, space: &Space) -> Result<()> {
                 validate_asset_ref(&mut statement, asset)?;
             }
         }
+        if crate::cinema::portal(&node.content) {
+            for session in crate::cinema::Journal::from_content(&node.content)?.sessions {
+                for (item, name) in session.assets() {
+                    let asset = managed_item(&mut statement, item)?;
+                    let format = if name == "notes.md" {
+                        AssetFormat::Md
+                    } else {
+                        AssetFormat::Png
+                    };
+                    if asset.name != name || asset.format != format {
+                        return Err(Error::Invalid("Invalid Cinema Viewer file"));
+                    }
+                }
+            }
+        }
         if let Ok(document) = crate::workflow::Document::from_content(&node.content) {
             for item in document.output {
                 managed_item(&mut statement, &item)?;
@@ -2260,6 +2278,7 @@ impl<'a> ManagedCollection<'a> {
         *budget = budget.checked_sub(origins.len()).ok_or(Error::Limit)?;
         for (source, link) in origins {
             if matches!(&source.content, Content::Portal { type_id, .. } if type_id == crate::workflow::EDITOR)
+                || crate::file_filter::Filter::from_content(&source.content).is_some()
             {
                 continue;
             }
@@ -2366,6 +2385,9 @@ impl<'a> ManagedCollection<'a> {
             Content::Portal { type_id, .. } if type_id == crate::editor::TYPE_ID => {
                 Ok(editor::output_asset(db, root, space, node.id)?
                     .map_or(Self::Empty, |asset| Self::File(Cow::Owned(asset))))
+            }
+            content if crate::cinema::portal(content) => {
+                Ok(Self::from_items(crate::cinema::Journal::from_content(content)?.batch()))
             }
             Content::Portal { type_id, .. } if crate::workflow::produces_files(type_id) => {
                 let document = crate::workflow::Document::from_content(&node.content)?;
@@ -2570,6 +2592,7 @@ fn reason(edit: &Change) -> &'static str {
         Change::EditWorkflow { .. } => "editWorkflow",
         Change::PublishWorkflow { .. } => "runWorkflow",
         Change::EditSite { .. } => "editSite",
+        Change::EditCinema { .. } => "editCinema",
         Change::EditResearch { .. } => "editResearch",
         Change::EditEditor { .. } => "editEditor",
         Change::SetPipelineBatch { .. } => "runPipelineBatch",

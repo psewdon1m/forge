@@ -1,10 +1,11 @@
 import { AnnotationMode, getDocument, PDFDataRangeTransport, PDFWorker, type PDFDocumentProxy } from 'pdfjs-dist';
 import ConvertWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&inline';
+import { comparePdfLayers } from './pdf-layer-comparison';
 
 declare global {
   interface Window {
     workflowPdfSource: { read(start: number, end: number): Promise<Uint8Array> };
-    workflowPdf: { open: typeof open; page: typeof convertPage };
+    workflowPdf: { open: typeof open; page: typeof convertPage; layers: typeof compareLayers; raster: typeof rasterPage };
   }
 }
 
@@ -84,6 +85,23 @@ function open(size: number) {
   });
 }
 
+async function renderPage(page: Awaited<ReturnType<PDFDocumentProxy['getPage']>>, format: 'png' | 'jpeg') {
+  const natural = page.getViewport({ scale: 1 });
+  const longest = Math.max(natural.width, natural.height);
+  if (!(longest > 0 && Number.isFinite(longest))) throw new Error('The PDF page has invalid dimensions.');
+  const viewport = page.getViewport({ scale: Math.min(200 / 72, 4096 / longest) });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.ceil(viewport.width));
+  canvas.height = Math.max(1, Math.ceil(viewport.height));
+  try {
+    await page.render({ canvas, viewport, annotationMode: AnnotationMode.ENABLE, background: '#fff' }).promise;
+    const image = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Could not encode the PDF page.')), 'image/' + format, .95);
+    });
+    return { bytes: new Uint8Array(await image.arrayBuffer()), width: natural.width, height: natural.height };
+  } finally { canvas.width = canvas.height = 0; }
+}
+
 function convertPage(number: number, format: 'txt' | 'png' | 'jpeg') {
   return reply(async () => {
     const page = await pdf.getPage(number);
@@ -93,22 +111,25 @@ function convertPage(number: number, format: 'txt' | 'png' | 'jpeg') {
         const text = items.map(item => 'str' in item ? item.str + (item.hasEOL ? '\n' : '') : '').join('').trimEnd();
         return new TextEncoder().encode(text + '\n');
       }
-      const natural = page.getViewport({ scale: 1 });
-      const longest = Math.max(natural.width, natural.height);
-      if (!(longest > 0 && Number.isFinite(longest))) throw new Error('The PDF page has invalid dimensions.');
-      const viewport = page.getViewport({ scale: Math.min(200 / 72, 4096 / longest) });
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.ceil(viewport.width));
-      canvas.height = Math.max(1, Math.ceil(viewport.height));
-      try {
-        await page.render({ canvas, viewport, annotationMode: AnnotationMode.ENABLE, background: '#fff' }).promise;
-        const image = await new Promise<Blob>((resolve, reject) => {
-          canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Could not encode the PDF page.')), 'image/' + format, .95);
-        });
-        return new Uint8Array(await image.arrayBuffer());
-      } finally { canvas.width = canvas.height = 0; }
+      return (await renderPage(page, format)).bytes;
     } finally { page.cleanup(); }
   });
 }
 
-window.workflowPdf = { open, page: convertPage };
+function compareLayers(number: number, limit: number) {
+  return reply(async () => {
+    const page = await pdf.getPage(number);
+    try { return await comparePdfLayers(page, limit); }
+    finally { page.cleanup(); }
+  });
+}
+
+function rasterPage(number: number) {
+  return reply(async () => {
+    const page = await pdf.getPage(number);
+    try { return await renderPage(page, 'png'); }
+    finally { page.cleanup(); }
+  });
+}
+
+window.workflowPdf = { open, page: convertPage, layers: compareLayers, raster: rasterPage };

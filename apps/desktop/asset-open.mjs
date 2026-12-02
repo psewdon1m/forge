@@ -92,7 +92,7 @@ export class AssetOpen {
     const src = scheme + '://view/' + randomUUID();
     const timer = retained ? undefined : setTimeout(() => { void this.releaseImage(src); }, previewLifetime);
     timer?.unref();
-    this.#images.set(src, { ...copy, timer, retained });
+    this.#images.set(src, { ...copy, timer, retained, streams: new Set() });
     const disposable = [...this.#images].filter(([, image]) => !image.retained);
     if (disposable.length > 4) await this.releaseImage(disposable[0][0]);
     return src;
@@ -102,7 +102,14 @@ export class AssetOpen {
     const image = this.#images.get(request.url);
     if (request.method !== 'GET' || !image) return new Response(null, { status: 404 });
     try {
-      const stream = (await open(image.file, 'r')).createReadStream();
+      const file = await open(image.file, 'r');
+      if (this.#images.get(request.url) !== image) {
+        await file.close();
+        return new Response(null, { status: 404 });
+      }
+      const stream = file.createReadStream();
+      image.streams.add(stream);
+      stream.once('close', () => image.streams.delete(stream));
       return new Response(Readable.toWeb(stream), {
         headers: {
           'content-type': image.mime,
@@ -116,12 +123,8 @@ export class AssetOpen {
     }
   }
 
-  async releaseImage(src) {
-    const image = this.#images.get(src);
-    if (!image) return;
-    this.#images.delete(src);
-    clearTimeout(image.timer);
-    await this.discard(image.directory);
+  releaseImage(src) {
+    return this.#releaseMedia(this.#images, src);
   }
 
   async releaseImages() {

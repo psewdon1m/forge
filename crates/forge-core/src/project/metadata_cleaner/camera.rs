@@ -2,32 +2,50 @@ use std::{collections::BTreeMap, fs, path::Path, process::Stdio, time::Duration}
 
 use serde_json::Value;
 
-use super::{AssetFormat, Cleaned, Error, MAX_FILE_BYTES, Removed, Result, malformed, note};
+use super::{
+    AssetFormat, Cleaned, CleanerMode, Error, MAX_FILE_BYTES, Removed, Result, malformed, note,
+    photo_crop,
+};
 use crate::local_tool::{Scratch, ToolOutput, executable, run_bounded};
 
 const PRIVATE_TAGS: &[&str] = &[
     "Artist",
     "Author",
+    "ApertureValue",
+    "BrightnessValue",
     "CameraOwnerName",
     "Comment",
     "Copyright",
     "CreateDate",
     "DateTimeOriginal",
+    "DigitalZoomRatio",
     "DocumentName",
+    "ExposureCompensation",
+    "ExposureMode",
+    "ExposureProgram",
+    "ExposureTime",
+    "FNumber",
+    "Flash",
+    "FocalLengthIn35mmFormat",
+    "FocalLength",
     "HostComputer",
     "ImageDescription",
     "ImageHistory",
+    "ISO",
+    "LensInfo",
     "LensSerialNumber",
     "ModifyDate",
     "OffsetTime",
     "OffsetTimeOriginal",
     "OffsetTimeDigitized",
     "OwnerName",
+    "MeteringMode",
     "ProcessingSoftware",
     "SerialNumber",
     "BodySerialNumber",
     "ImageUniqueID",
     "Software",
+    "ShutterSpeedValue",
     "SubSecTime",
     "SubSecTimeOriginal",
     "SubSecTimeDigitized",
@@ -65,8 +83,23 @@ const PICTURE_TAGS: &[&str] = &[
     "Make",
     "Model",
 ];
+const CAMERA_IDENTITY: &[&str] = &[
+    "Make",
+    "Model",
+    "CameraModelName",
+    "CameraType",
+    "UniqueCameraModel",
+    "LocalizedCameraModel",
+    "LensMake",
+    "LensModel",
+    "LensType",
+    "LensID",
+    "CameraSerialNumber",
+    "LensSerialNumber",
+    "InternalSerialNumber",
+];
 
-type Tags = BTreeMap<String, Value>;
+pub(super) type Tags = BTreeMap<String, Value>;
 
 fn tool(program: &Path, scratch: &Scratch, args: &[&str]) -> Result<Vec<u8>> {
     match run_bounded(
@@ -85,7 +118,12 @@ fn tool(program: &Path, scratch: &Scratch, args: &[&str]) -> Result<Vec<u8>> {
     }
 }
 
-fn inspect(program: &Path, scratch: &Scratch, file: &str) -> Result<Tags> {
+pub(super) fn inspect(
+    program: &Path,
+    scratch: &Scratch,
+    file: &str,
+    mode: CleanerMode,
+) -> Result<Tags> {
     let mut args = vec![
         "-config".into(),
         String::new(),
@@ -94,20 +132,26 @@ fn inspect(program: &Path, scratch: &Scratch, file: &str) -> Result<Tags> {
         "-s".into(),
         "-n".into(),
         "-j".into(),
-        "-XMP:all".into(),
-        "-IPTC:all".into(),
-        "-GPS:all".into(),
-        "-ICC_Profile:ProfileDescription".into(),
-        "-Keys:all".into(),
-        "-ItemList:all".into(),
-        "-UserData:all".into(),
     ];
-    args.extend(
-        PRIVATE_TAGS
-            .iter()
-            .chain(PICTURE_TAGS)
-            .map(|tag| format!("-{tag}")),
-    );
+    if mode.full() {
+        args.push("-u".into());
+    } else {
+        args.extend([
+            "-XMP:all".into(),
+            "-IPTC:all".into(),
+            "-GPS:all".into(),
+            "-ICC_Profile:ProfileDescription".into(),
+            "-Keys:all".into(),
+            "-ItemList:all".into(),
+            "-UserData:all".into(),
+        ]);
+        args.extend(
+            PRIVATE_TAGS
+                .iter()
+                .chain(PICTURE_TAGS)
+                .map(|tag| format!("-{tag}")),
+        );
+    }
     args.push(file.into());
     let args = args.iter().map(String::as_str).collect::<Vec<_>>();
     let bytes = tool(program, scratch, &args)?;
@@ -123,7 +167,18 @@ fn private(format: AssetFormat, key: &str) -> bool {
     let group = groups.split(':').next().unwrap_or_default();
     matches!(group, "XMP" | "IPTC")
         || groups.split(':').any(|part| part == "GPS")
-        || (group == "EXIF" && PRIVATE_TAGS.contains(&tag))
+        || (group == "EXIF"
+            && PRIVATE_TAGS.contains(&tag)
+            && !(format == AssetFormat::Raw
+                && matches!(
+                    tag,
+                    "ISO"
+                        | "ExposureTime"
+                        | "FNumber"
+                        | "ApertureValue"
+                        | "FocalLength"
+                        | "LensInfo"
+                )))
         || (format == AssetFormat::Heic
             && groups
                 .split(':')
@@ -147,11 +202,7 @@ fn picture(tags: &Tags) -> Tags {
 }
 
 fn recognized(format: AssetFormat, tags: &Tags) -> bool {
-    let kind = tags
-        .iter()
-        .find_map(|(key, tag)| key.ends_with(":FileType").then_some(tag))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let kind = file_type(tags);
     match format {
         AssetFormat::Tiff => matches!(kind, "TIFF" | "BTF"),
         AssetFormat::Heic => matches!(kind, "HEIC" | "HEIF"),
@@ -190,7 +241,43 @@ fn recognized(format: AssetFormat, tags: &Tags) -> bool {
     }
 }
 
-pub(super) fn clean(format: AssetFormat, name: &str, source: Vec<u8>) -> Result<Cleaned> {
+fn file_type(tags: &Tags) -> &str {
+    tags.iter()
+        .find_map(|(key, tag)| key.ends_with(":FileType").then_some(tag))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+fn exif_deletions(tags: &Tags, mut remove: impl FnMut(&str, &str) -> bool) -> Vec<String> {
+    let mut args = Vec::new();
+    for key in tags.keys() {
+        let Some((groups, tag)) = key.rsplit_once(':') else {
+            continue;
+        };
+        let mut groups = groups.split(':');
+        if groups.next() != Some("EXIF") || !remove(key, tag) {
+            continue;
+        }
+        let directory = groups.next().unwrap_or("EXIF");
+        if !directory.is_empty()
+            && directory.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            && tag.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        {
+            let deletion = format!("-{directory}:{tag}=");
+            if !args.contains(&deletion) {
+                args.push(deletion);
+            }
+        }
+    }
+    args
+}
+
+pub(super) fn clean(
+    format: AssetFormat,
+    name: &str,
+    source: Vec<u8>,
+    mode: CleanerMode,
+) -> Result<Cleaned> {
     let program = executable("FORGE_METADATA_EXIFTOOL", "exiftool").ok_or(Error::Link(
         "CLEAN_FORMAT_UNAVAILABLE",
         "ExifTool is required for RAW, TIFF and HEIC cleaning",
@@ -201,9 +288,90 @@ pub(super) fn clean(format: AssetFormat, name: &str, source: Vec<u8>) -> Result<
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or_else(malformed)?;
-    let before = inspect(&program, &scratch, input)?;
+    let before = inspect(&program, &scratch, input, mode)?;
     if !recognized(format, &before) {
         return Err(malformed());
+    }
+    if photo_crop::recipe(&before)?.is_some()
+        || format == AssetFormat::Heic && source.windows(8).any(|header| header == b"\0\0\0(clap")
+    {
+        return Err(photo_crop::unavailable());
+    }
+    if mode.full() {
+        let kind = file_type(&before);
+        let mut args = vec![
+            "-config",
+            "",
+            "-overwrite_original",
+            "-all=",
+            "-Trailer:all=",
+        ];
+        match kind {
+            // These RAW variants require the group itself. Strip writable fields separately.
+            "CRW" => args.push("--MakerNotes:all"),
+            "X3F" => args.push("--EXIF:all"),
+            _ => {}
+        }
+        args.push(input);
+        let result = tool(&program, &scratch, &args);
+        clear_backups(&scratch, input);
+        result?;
+        let mut after = inspect(&program, &scratch, input, mode)?;
+        // TIFF metadata in IFD0 can survive ExifTool's group deletion.
+        let deletions = exif_deletions(&after, |_, tag| {
+            PRIVATE_TAGS.contains(&tag)
+                || CAMERA_IDENTITY.contains(&tag)
+                || matches!(
+                    tag,
+                    "Orientation"
+                        | "Make"
+                        | "Model"
+                        | "XResolution"
+                        | "YResolution"
+                        | "ResolutionUnit"
+                        | "ColorSpace"
+                        | "LensModel"
+                        | "LensMake"
+                        | "ImageNumber"
+                        | "PageName"
+                        | "PageNumber"
+                        | "DocumentName"
+                )
+        });
+        if !deletions.is_empty() {
+            let mut args = vec!["-config", "", "-overwrite_original"];
+            if kind == "X3F" {
+                // Some Sigma MakerNotes have offsets ExifTool treats as a minor error.
+                args.push("-m");
+            }
+            args.extend(deletions.iter().map(String::as_str));
+            args.push(input);
+            let result = tool(&program, &scratch, &args);
+            clear_backups(&scratch, input);
+            result?;
+            after = inspect(&program, &scratch, input, mode)?;
+        }
+        if !recognized(format, &after) {
+            return Err(malformed());
+        }
+        if after.keys().any(|key| private(format, key)) {
+            return Err(Error::Link(
+                "CLEAN_FORMAT_UNAVAILABLE",
+                "This image variant retained writable metadata after the full rewrite",
+            ));
+        }
+        let mut removed = Removed::new();
+        for (key, value) in &before {
+            let group = key.split(':').next().unwrap_or_default();
+            if !matches!(
+                group,
+                "ExifTool" | "File" | "System" | "Composite" | "ImageData"
+            ) && after.get(key) != Some(value)
+            {
+                note(&mut removed, format!("{group} metadata"));
+            }
+        }
+        return Ok((read_output(&scratch)?, removed));
     }
     let mut removed = Removed::new();
     for key in before.keys().filter(|key| private(format, key)) {
@@ -230,19 +398,7 @@ pub(super) fn clean(format: AssetFormat, name: &str, source: Vec<u8>) -> Result<
         "-IPTC:all=".into(),
         "-GPS:all=".into(),
     ];
-    for key in before.keys().filter(|key| private(format, key)) {
-        let (groups, tag) = key.rsplit_once(':').ok_or_else(malformed)?;
-        let mut groups = groups.split(':');
-        if groups.next() == Some("EXIF") && PRIVATE_TAGS.contains(&tag) {
-            let directory = groups.next().unwrap_or("EXIF");
-            if !directory.is_empty() && directory.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
-                let deletion = format!("-{directory}:{tag}=");
-                if !args.contains(&deletion) {
-                    args.push(deletion);
-                }
-            }
-        }
-    }
+    args.extend(exif_deletions(&before, |key, _| private(format, key)));
     if format == AssetFormat::Heic {
         args.extend(["-Keys:all=", "-ItemList:all=", "-UserData:all="].map(str::to_owned));
     }
@@ -252,11 +408,9 @@ pub(super) fn clean(format: AssetFormat, name: &str, source: Vec<u8>) -> Result<
         &scratch,
         &args.iter().map(String::as_str).collect::<Vec<_>>(),
     );
-    for suffix in ["_exiftool_tmp", "_original"] {
-        let _ = fs::remove_file(scratch.directory.join(format!("{input}{suffix}")));
-    }
+    clear_backups(&scratch, input);
     rewrite?;
-    let after = inspect(&program, &scratch, input)?;
+    let after = inspect(&program, &scratch, input, mode)?;
     if !recognized(format, &after) || picture(&before) != picture(&after) {
         return Err(Error::Invalid(
             "Cleaning changed image, orientation or camera calibration tags",
@@ -268,13 +422,23 @@ pub(super) fn clean(format: AssetFormat, name: &str, source: Vec<u8>) -> Result<
             "This file variant retained targeted metadata after rewriting",
         ));
     }
+    Ok((read_output(&scratch)?, removed))
+}
+
+fn clear_backups(scratch: &Scratch, input: &str) {
+    for suffix in ["_exiftool_tmp", "_original"] {
+        let _ = fs::remove_file(scratch.directory.join(format!("{input}{suffix}")));
+    }
+}
+
+fn read_output(scratch: &Scratch) -> Result<Vec<u8>> {
     if fs::metadata(&scratch.file)?.len() > MAX_FILE_BYTES {
         return Err(Error::Limit);
     }
-    Ok((fs::read(&scratch.file)?, removed))
+    Ok(fs::read(&scratch.file)?)
 }
 
-pub(super) fn psd(bytes: &[u8]) -> Result<Cleaned> {
+pub(super) fn psd(bytes: &[u8], mode: CleanerMode) -> Result<Cleaned> {
     if !bytes.starts_with(b"8BPS\0\x01") || bytes.get(6..12) != Some(&[0; 6]) {
         return Err(malformed());
     }
@@ -283,10 +447,8 @@ pub(super) fn psd(bytes: &[u8]) -> Result<Cleaned> {
     }
     let resource_len = field_end(bytes, 26)?;
     let resource_end = field_end(bytes, resource_len)?;
-    if field_end(bytes, resource_end)?
-        .checked_add(2)
-        .is_none_or(|end| end > bytes.len())
-    {
+    let composite = field_end(bytes, resource_end)?;
+    if composite.checked_add(2).is_none_or(|end| end > bytes.len()) {
         return Err(malformed());
     }
     let mut out = bytes[..resource_len + 4].to_vec();
@@ -307,6 +469,11 @@ pub(super) fn psd(bytes: &[u8]) -> Result<Cleaned> {
         let name = usize::from(*bytes.get(offset + 6).ok_or_else(malformed)?) + 1;
         offset += 6 + name.next_multiple_of(2);
         let data = be_size(bytes, offset)?;
+        if id == 1057 && data >= 5 && bytes.get(offset + 8) == Some(&0) {
+            return Err(Error::Invalid(
+                "The Photoshop document does not contain a verified merged image",
+            ));
+        }
         offset = offset
             .checked_add(4 + data.next_multiple_of(2))
             .ok_or_else(malformed)?;
@@ -322,6 +489,7 @@ pub(super) fn psd(bytes: &[u8]) -> Result<Cleaned> {
             1058 | 1059 => "EXIF",
             1060 => "XMP",
             1086 | 1087 => "Photoshop autosave and current path",
+            _ if mode.full() => "Photoshop image resources",
             _ => {
                 out.extend_from_slice(&bytes[start..offset]);
                 continue;
@@ -331,7 +499,14 @@ pub(super) fn psd(bytes: &[u8]) -> Result<Cleaned> {
     }
     let new_length = u32::try_from(out.len() - resource_len - 4).map_err(|_| malformed())?;
     out[resource_len..resource_len + 4].copy_from_slice(&new_length.to_be_bytes());
-    out.extend_from_slice(&bytes[resource_end..]);
+    if composite > resource_end + 4 {
+        note(
+            &mut removed,
+            "Photoshop layers and pixels outside the canvas",
+        );
+    }
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&bytes[composite..]);
     Ok((out, removed))
 }
 

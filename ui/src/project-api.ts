@@ -108,7 +108,9 @@ export type EditorMaskGeometry =
   | { kind: 'polygon'; points: EditorMaskPoint[] };
 export type EditorShapeMask = { geometry: EditorMaskGeometry; feather: number; opacity: number; invert: boolean };
 export type EditorCurveInput = { kind: 'image'; src: string } | { kind: 'sample'; values: [number, number, number, number] };
-export type EditorInputPort = 'image' | 'reference' | 'background' | 'foreground' | 'mask' | 'controls';
+export type EditorInputPort = 'image' | 'reference' | 'background' | 'foreground' | 'mask' | 'controls' | 'audio';
+export type EditorCrop = { top: number; right: number; bottom: number; left: number; rotation: number };
+export type PipelineMediaPort = 'mediaA' | 'mediaB';
 export type EditorGradeSettings = {
   gain: number; lift: number; gamma: number; contrast: number; brightness: number; inputLow: number; inputHigh: number;
   outputLow: number; outputHigh: number; hue: number; saturation: number; tint: number; suppression: number[];
@@ -123,7 +125,7 @@ export type PipelineSourceInfo = {
   raw?: { camera: string; profile: string; whiteBalance: boolean; width: number; height: number };
   exr?: { deepParts: number; passes: { id: string; label: string; channels: string[]; width: number; height: number; color: boolean }[] };
 };
-export type SchemeKind = 'rectangle' | 'ellipse' | 'diamond' | 'text' | 'line' | 'note' | 'checklist' | 'asset' | 'arrow' | 'import' | 'export' | 'view' | 'vectorscope' | 'histogram' | 'rgbParade' | 'waveform' | 'background' | 'frame' | 'transform' | 'merge' | 'editorText' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | 'tonalAdjustment' | 'chromaticAdjustment' | 'statisticalAdjustment' | 'processingControls' | 'rawDevelop' | 'exrSlicer' | 'junction';
+export type SchemeKind = 'rectangle' | 'ellipse' | 'diamond' | 'text' | 'line' | 'note' | 'checklist' | 'asset' | 'arrow' | 'import' | 'export' | 'view' | 'crop' | 'vectorscope' | 'histogram' | 'rgbParade' | 'waveform' | 'frequencySpectrum' | 'spectrogram' | 'audioWaveform' | 'oscilloscope' | 'background' | 'frame' | 'transform' | 'merge' | 'editorText' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | 'tonalAdjustment' | 'chromaticAdjustment' | 'statisticalAdjustment' | 'processingControls' | 'rawDevelop' | 'exrSlicer' | 'junction';
 export type SchemeElement = {
   id: string; kind: SchemeKind; position: ProjectPosition; width: number; height: number; text: string; angle?: number;
   color?: SpaceColor;
@@ -132,6 +134,7 @@ export type SchemeElement = {
   background?: EditorBackground;
   frame?: EditorFrame;
   transform?: EditorTransform;
+  crop?: EditorCrop;
   merge?: EditorMerge;
   editorText?: EditorText;
   corrector?: EditorCorrector;
@@ -145,8 +148,9 @@ export type SchemeElement = {
   rawDevelop?: EditorRawDevelop;
   arrow?: { kind: 'straight' | 'bezier'; points: ProjectPosition[]; from?: string; to?: string };
 };
+export type PipelineColorChannel = 'r' | 'g' | 'b' | 'y' | 'cb' | 'cr' | 'a';
 export type SchemeConnection = { id: string; from: string; to: string; route: 'straight' | 'orthogonal'; text: string;
-  sourcePort?: 'text' | 'image' | 'controls' | 'routed' | { layer: string }; targetPort?: EditorInputPort };
+  sourcePort?: 'text' | 'image' | 'controls' | 'routed' | PipelineMediaPort | { layer: string } | { channel: PipelineColorChannel }; targetPort?: EditorInputPort };
 export type SchemeGraph = { elements: SchemeElement[]; lines: SchemeConnection[]; groups?: ProjectGroup[] };
 export type SchemeDocument = SchemeGraph & { viewport: ProjectViewport };
 export type VideoFormat = 'webm' | 'mp4' | 'mov' | 'mkv';
@@ -166,6 +170,8 @@ export type DirectoryFile = Omit<AssetRef, 'format' | 'sha256'> & {
 };
 export type SourceFile = AssetRef | DirectoryFile;
 export type LinkedFilePage = Omit<AssetPage, 'items'> & { items: SourceFile[]; unavailableCount?: number };
+export type FileFilterPort = { id: string; label: string; count: number };
+export type FileFilterPorts = Record<string, { outputs: FileFilterPort[]; revision: string; error?: string }>;
 export type DataType = 'FileCollection' | 'ImageCollection' | 'TextContent' | 'ColorPalette' | 'MetadataCollection' | 'ComparisonResult' | 'ChecklistCompletionRecords' | 'TabularData' | 'TableSource' | 'GraphData' | 'ResearchSources' | 'CalendarRecords' | 'CalendarTasks' | 'CalendarSchedules' | 'LinkCollection' | 'Signal' | 'ExportPath';
 export type LinkPort = { nodeId: string; portId: string };
 export type DataLink = { id: string; source: LinkPort; target: LinkPort; dataType: DataType; contractVersion: number; access: 'readOnly' };
@@ -251,6 +257,8 @@ export type MetadataObservation = {
 };
 export type MetadataImportOrigin = { file: string; first: MetadataObservation; last: MetadataObservation };
 export type MetadataSelection = AnalysisTarget & { resultId: string; versionId: string };
+export type MetadataReports = { deep: MetadataDeep; forensic: MetadataForensic; intelligence: MetadataIntelligence };
+export type MetadataRuntimeStatus = { state: 'checking' | 'preparing' | 'ready' | 'unavailable' | 'notIncluded' | 'development' };
 export type MetadataIntelligence = {
   algorithm: string;
   source: { sha256: string | null; versionId: string; name: string; sourceBytes: number; kind: string; status: string };
@@ -276,6 +284,9 @@ export type MetadataIntelligenceProgress = {
   phase: string; track?: number; trackNumber?: number; tracks?: number; timeMs?: number; durationMs?: number | null;
 };
 export type MetadataForensic = {
+  pdfLayers?: { pages: number; scannedPages: number; rasterOnlyPages?: number; comparablePages: number; partial: boolean;
+    regions: { page: number; box: [number, number, number, number]; label?: string; beforeText?: string; afterText?: string }[] };
+  pdfLayerImages?: { before: string; after: string }[];
   algorithm: string;
   fileSha256: string | null;
   findings: {
@@ -487,6 +498,7 @@ export type LogsRow = {
   summary: string; actor: string; target: string; targetId: string | null; correlationId: string;
   severity: LogLevel; action: string; appVersion: string | null; component: string; transport: string;
   details: { operation?: string; durationMs?: number; revision?: number; nodeId?: string; completed?: number; failed?: number;
+    cleaningMode?: 'balance' | 'full';
     trigger?: 'manual' | 'signal-button' | 'scheduled-date' | 'scheduled-interval';
     renderBackend?: 'nvenc-cuda' | 'nvenc' | 'cpu-cuda' | 'cpu'; renderFallback?: boolean } | null;
   context: { stage: string; code: string; http?: { status: number; endpoint: string } } | null;
@@ -501,6 +513,15 @@ export type CalendarEntry = {
   done?: boolean; completion?: ChecklistItem['completion'];
 };
 export type SiteData = { reference: SiteReference | null; url?: string; anonymous?: boolean };
+export type CinemaClock = 'htmlVideo' | 'playerApi' | 'accessibleClock';
+export type CinemaCapture = 'videoRegion' | 'videoFrame' | 'pageRegion';
+export type CinemaEntry = { id: string } & (
+  { kind: 'note'; timeMs: number | null; text: string } |
+  { kind: 'capture'; timeMs: number | null; name: string; image: GalleryItem } |
+  { kind: 'test'; clock: CinemaClock | null; capture: CinemaCapture | null; protected: boolean });
+export type CinemaJournal = { url: string | null; sessions: { url: string; entries: CinemaEntry[]; markdown: GalleryItem }[] };
+export type CinemaAction = { kind: 'open' | 'capture' | 'test' } | { kind: 'note'; text: string } |
+  { kind: 'delete'; id: string } | { kind: 'setTime'; id: string; timeMs: number };
 export type SourceBookmark = { url: string; title?: string };
 export type TranscriptSegment = { startMs: number; endMs: number; text: string };
 export type TranscriptionLanguage = 'auto' | 'en' | 'ru';
@@ -550,7 +571,8 @@ export type ModelResult = { id: string; occurredAt: number; provider: ModelProvi
   responseSha256: string; text: string; materials: ModelManifestItem[] };
 export type SiteBounds = { x: number; y: number; width: number; height: number };
 export type SiteAction = 'back' | 'forward' | 'reload' | 'mute' | 'disable-proxy' | 'login' | 'discard-login' | 'save-download' | 'cancel-download' | 'dismiss-download' | 'clear';
-export type SiteCommand = { action: 'go'; address: string } | { action: 'set-proxy'; link: string } | { action: SiteAction };
+export type SiteCommand = { action: 'go'; address: string } | { action: 'set-proxy'; link: string } |
+  { action: 'cinema-focus'; journal: boolean } | { action: SiteAction };
 export type SiteState = {
   address: string; publicUrl: string | null; muted: boolean; proxy: 'off' | 'connecting' | 'on' | 'error'; title: string; status: string; level: 'ready' | 'error' | 'loading';
   canBack: boolean; canForward: boolean; hasPage: boolean; loginOrigin: string | null; loginOpen: boolean; clearing: boolean;
@@ -664,7 +686,9 @@ declare global {
         schemeExport(input: { projectId: string; nodeId: string; baseRevision: number }): Promise<Reply<boolean>>;
         siteAttach(input: { projectId: string; nodeId: string; lease: string; sourceUrl?: string }): Promise<Reply<boolean>>;
         siteDetach(lease: string): Promise<Reply<boolean>>;
-        siteBounds(input: { lease: string; bounds: SiteBounds | null }): Promise<Reply<boolean>>;
+        siteBounds(input: { lease: string; bounds: SiteBounds | null; journalInset?: number }): Promise<Reply<boolean>>;
+        cinemaEdit(input: { lease: string; action: CinemaAction }): Promise<Reply<{ revision: number; journal: CinemaJournal }>>;
+        onCinemaShortcut(listener: (value: { lease: string; action: 'capture' | 'toggle' }) => void): () => void;
         siteCommand(input: { lease: string } & SiteCommand): Promise<Reply<boolean>>;
         sitePreview(input: { projectId: string; nodeId: string; loaded?: boolean }): Promise<Reply<string | null>>;
         sourcePreview(input: { projectId: string; nodeId: string; url: string }): Promise<Reply<{ image: string; title: string } | null>>;
@@ -678,12 +702,16 @@ declare global {
         paletteFiles(input: AnalysisTarget & { resultId: string; offset: number; limit: number }): Promise<Reply<PalettePage>>;
         runMetadata(input: AnalysisRun): Promise<Reply<MetadataSummary>>;
         metadataStatus(input: AnalysisTarget): Promise<Reply<AnalysisStatus<MetadataSummary>>>;
-        metadataCleanerStatus(input: AnalysisTarget): Promise<Reply<{ total: number; last: { id: string; total: number; cleaned: number; failed: number } | null }>>;
+        metadataRuntimeStatus(): Promise<Reply<MetadataRuntimeStatus>>;
+        retryMetadataRuntime(): Promise<Reply<MetadataRuntimeStatus>>;
+        metadataCleanerStatus(input: AnalysisTarget): Promise<Reply<{ total: number; last: { id: string; mode: 'balance' | 'full'; total: number; cleaned: number; failed: number } | null }>>;
         metadataHistory(input: AnalysisTarget & { before?: number }): Promise<Reply<AnalysisHistoryItem<MetadataSummary>[]>>;
         metadataFiles(input: AnalysisTarget & { resultId: string; offset: number; limit: number }): Promise<Reply<MetadataPage>>;
         metadataPreview(input: AnalysisTarget & { resultId: string; versionId: string; embedded?: boolean }): Promise<Reply<MetadataPreview | null>>;
         metadataLocation(input: AnalysisTarget & { resultId: string; versionId: string }): Promise<Reply<ExifLocation | null>>;
         metadataDeep(input: MetadataSelection): Promise<Reply<MetadataDeep>>;
+        metadataReport<K extends keyof MetadataReports>(input: MetadataSelection & { reportKind: K }): Promise<Reply<MetadataReports[K] | null>>;
+        onMetadataReport(listener: (projectId: string) => void): () => void;
         metadataForensic(input: MetadataSelection): Promise<Reply<MetadataForensic>>;
         metadataIntelligence(input: MetadataSelection & { language: 'auto' | 'en' | 'ru'; transcribe: boolean;
           fullVideo?: boolean; visualMode?: 'everyFrame' | 'sampled'; objectQueries?: string[] }): Promise<Reply<MetadataIntelligence>>;
@@ -730,18 +758,19 @@ declare global {
         liveEditorUpdate(input: AssetSelection & { change: import('./live-editor').EditorChange }):
           Promise<Reply<import('./live-editor').EditorChangeResult>>;
         liveEditorDocument(input: AssetSelection & { change: import('./live-editor').DocumentUpdate }): Promise<Reply<null>>;
-        liveEditorCardPreview(input: AssetSelection & { video?: boolean; docxPage?: boolean }):
+        liveEditorCardPreview(input: AssetSelection & { video?: boolean; photo?: boolean; docxPage?: boolean }):
           Promise<Reply<MetadataPreview | { kind: 'video'; src: string } | null>>;
         onLiveEditorChanged(listener: (projectId: string, nodeId: string) => void): () => void;
         officePages(input: AssetSelection): Promise<Reply<string[]>>;
         viewerTable(input: AssetSelection & { sheet: number; row: number; column: number }): Promise<Reply<ViewerTablePage>>;
         viewerExcerpt(input: AssetSelection & { docxPage?: boolean }): Promise<Reply<MetadataPreview | null>>;
         poolContents(input: { projectId: string; nodeId: string }): Promise<Reply<{ files: SourceFile[]; text?: string | null }>>;
+        fileFilterPorts(input: { projectId: string }): Promise<Reply<FileFilterPorts>>;
         openAsset(input: AssetSelection): Promise<Reply<{ kind: 'image'; src: string } | { kind: 'external' }>>;
         editorOpenImage(input: AssetSelection): Promise<Reply<{ src: string }>>;
         runPipelineBatch(input: { projectId: string; nodeId: string; operationId: string; baseRevision: number }): Promise<Reply<ProjectView>>;
         pipelineSourceInfo(input: AssetSelection): Promise<Reply<PipelineSourceInfo>>;
-        editorOpenCanvasImage(input: { projectId: string; targetId: string; viewId: string; draft?: SchemeDocument; previewEdge?: number }): Promise<Reply<{ src: string }>>;
+        editorOpenCanvasImage(input: { projectId: string; targetId: string; viewId: string; draft?: SchemeDocument; previewEdge?: number; inputPort?: 'image' | 'reference' }): Promise<Reply<{ src: string; frame?: EditorFrame }>>;
         editorImageDimensions(input: AssetSelection): Promise<Reply<[number, number]>>;
         editorFonts(input: { projectId: string }): Promise<Reply<EditorFontFamily[]>>;
         editorCorrectorScopes(input: { projectId: string; targetId: string; correctorId: string }): Promise<Reply<EditorCorrectorScopes | null>>;

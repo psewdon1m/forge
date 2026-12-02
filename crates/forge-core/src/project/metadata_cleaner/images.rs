@@ -1,6 +1,51 @@
-use super::{Cleaned, Removed, Result, malformed, note};
+use super::{Cleaned, CleanerMode, Removed, Result, malformed, note};
 
-pub(super) fn jpeg(bytes: &[u8]) -> Result<Cleaned> {
+fn orientation(bytes: &[u8]) -> Option<[u8; 26]> {
+    let bytes = bytes.strip_prefix(b"Exif\0\0").unwrap_or(bytes);
+    let little = match bytes.get(..4)? {
+        b"II*\0" => true,
+        b"MM\0*" => false,
+        _ => return None,
+    };
+    let word = |bytes: &[u8]| {
+        let bytes = bytes.try_into().ok()?;
+        Some(if little {
+            u16::from_le_bytes(bytes)
+        } else {
+            u16::from_be_bytes(bytes)
+        })
+    };
+    let long = |bytes: &[u8]| {
+        let bytes = bytes.try_into().ok()?;
+        Some(if little {
+            u32::from_le_bytes(bytes)
+        } else {
+            u32::from_be_bytes(bytes)
+        })
+    };
+    let offset = long(bytes.get(4..8)?)? as usize;
+    let entries = bytes.get(offset..)?;
+    let count = usize::from(word(entries.get(..2)?)?);
+    let directory = entries.get(2..2 + count * 12)?;
+    for entry in directory.chunks_exact(12) {
+        if word(&entry[..2]) != Some(0x112)
+            || word(&entry[2..4]) != Some(3)
+            || long(&entry[4..8]) != Some(1)
+        {
+            continue;
+        }
+        let value = word(&entry[8..10])?;
+        if !(2..=8).contains(&value) {
+            return None;
+        }
+        let mut minimal = *b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\0\0\0\0\0\0\0\0";
+        minimal[18..20].copy_from_slice(&value.to_le_bytes());
+        return Some(minimal);
+    }
+    None
+}
+
+pub(super) fn jpeg(bytes: &[u8], mode: CleanerMode) -> Result<Cleaned> {
     if !bytes.starts_with(b"\xff\xd8\xff") {
         return Err(malformed());
     }
@@ -66,14 +111,14 @@ pub(super) fn jpeg(bytes: &[u8]) -> Result<Cleaned> {
         let end = offset + length;
         let data = bytes.get(offset + 2..end).ok_or_else(malformed)?;
         match marker {
-            0xe0 if data.starts_with(b"JFIF\0") && data.len() >= 14 => {
+            0xe0 if !mode.full() && data.starts_with(b"JFIF\0") && data.len() >= 14 => {
                 let neutral = b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00";
                 if bytes[marker_start..end] != *neutral {
                     note(&mut removed, "JFIF density and thumbnail");
                 }
                 out.extend_from_slice(neutral);
             }
-            0xee if data.starts_with(b"Adobe") && data.len() >= 12 => {
+            0xee if !mode.full() && data.starts_with(b"Adobe") && data.len() >= 12 => {
                 // The transform byte determines color interpretation for some CMYK/YCCK images.
                 let normalized = [
                     0xff, 0xee, 0x00, 0x0e, b'A', b'd', b'o', b'b', b'e', 0, 100, 0, 0, 0, 0,
@@ -85,9 +130,19 @@ pub(super) fn jpeg(bytes: &[u8]) -> Result<Cleaned> {
                 out.extend_from_slice(&normalized);
             }
             0xe1 if data.starts_with(b"Exif\0\0") => {
-                note(&mut removed, "EXIF / camera, GPS and thumbnail")
+                let minimal = (!mode.full()).then(|| orientation(data)).flatten();
+                if let Some(minimal) = minimal {
+                    out.extend_from_slice(b"\xff\xe1\0\x22Exif\0\0");
+                    out.extend_from_slice(&minimal);
+                }
+                if minimal.is_none_or(|minimal| data[6..] != minimal) {
+                    note(&mut removed, "EXIF / camera, GPS and thumbnail");
+                }
             }
             0xe1 if data.starts_with(b"http://ns.adobe.com/") => note(&mut removed, "XMP"),
+            0xe2 if !mode.full() && data.starts_with(b"ICC_PROFILE\0") => {
+                out.extend_from_slice(&bytes[marker_start..end])
+            }
             0xe2 if data.starts_with(b"ICC_PROFILE\0") => note(&mut removed, "ICC profile"),
             0xeb => note(&mut removed, "APP11 / JUMBF and Content Credentials"),
             0xed => note(&mut removed, "IPTC / Photoshop resources"),
@@ -105,7 +160,7 @@ pub(super) fn jpeg(bytes: &[u8]) -> Result<Cleaned> {
     }
 }
 
-pub(super) fn png(bytes: &[u8]) -> Result<Cleaned> {
+pub(super) fn png(bytes: &[u8], mode: CleanerMode) -> Result<Cleaned> {
     let signature = b"\x89PNG\r\n\x1a\n";
     if !bytes.starts_with(signature) {
         return Err(malformed());
@@ -133,6 +188,29 @@ pub(super) fn png(bytes: &[u8]) -> Result<Cleaned> {
         match kind {
             b"IHDR" | b"PLTE" | b"tRNS" | b"acTL" | b"fcTL" | b"fdAT" => {
                 out.extend_from_slice(chunk)
+            }
+            b"iCCP" | b"cICP" | b"cHRM" | b"gAMA" | b"sRGB" | b"sBIT" if !mode.full() => {
+                out.extend_from_slice(chunk)
+            }
+            b"pHYs" if !mode.full() && count == 9 && chunk[8..12] != chunk[12..16] => {
+                out.extend_from_slice(chunk)
+            }
+            b"eXIf" if !mode.full() => {
+                let data = &chunk[8..chunk.len() - 4];
+                if let Some(minimal) = orientation(data) {
+                    out.extend_from_slice(&(minimal.len() as u32).to_be_bytes());
+                    out.extend_from_slice(b"eXIf");
+                    out.extend_from_slice(&minimal);
+                    let mut crc = flate2::Crc::new();
+                    crc.update(b"eXIf");
+                    crc.update(&minimal);
+                    out.extend_from_slice(&crc.sum().to_be_bytes());
+                    if data == minimal {
+                        offset = end;
+                        continue;
+                    }
+                }
+                note(&mut removed, "EXIF");
             }
             b"IDAT" => {
                 data_seen = true;
@@ -162,14 +240,14 @@ pub(super) fn png(bytes: &[u8]) -> Result<Cleaned> {
     Err(malformed())
 }
 
-pub(super) fn webp(bytes: &[u8]) -> Result<Cleaned> {
+pub(super) fn webp(bytes: &[u8], mode: CleanerMode) -> Result<Cleaned> {
     if !bytes.starts_with(b"RIFF") || bytes.get(8..12) != Some(b"WEBP") {
         return Err(malformed());
     }
     let end = declared_riff_end(bytes)?;
     let mut out = bytes[..12].to_vec();
     let mut removed = Removed::new();
-    webp_chunks(&bytes[12..end], &mut out, &mut removed, false)?;
+    webp_chunks(&bytes[12..end], &mut out, &mut removed, false, mode)?;
     if end < bytes.len() {
         note(&mut removed, "Data after WebP container");
     }
@@ -177,9 +255,17 @@ pub(super) fn webp(bytes: &[u8]) -> Result<Cleaned> {
     Ok((out, removed))
 }
 
-fn webp_chunks(bytes: &[u8], out: &mut Vec<u8>, removed: &mut Removed, frame: bool) -> Result<()> {
+fn webp_chunks(
+    bytes: &[u8],
+    out: &mut Vec<u8>,
+    removed: &mut Removed,
+    frame: bool,
+    mode: CleanerMode,
+) -> Result<()> {
     let mut offset = 0;
     let mut image = false;
+    let mut feature_offset = None;
+    let mut kept_metadata = 0;
     while offset < bytes.len() {
         let (kind, content, end) = riff_chunk(bytes, offset)?;
         match kind {
@@ -190,12 +276,28 @@ fn webp_chunks(bytes: &[u8], out: &mut Vec<u8>, removed: &mut Removed, frame: bo
             b"VP8X" if content.len() == 10 && !frame => {
                 let mut features = content.to_vec();
                 features[0] &= 0b0001_0010; // alpha and animation
+                feature_offset = Some(out.len() + 8);
                 push_chunk(out, kind, &features)?;
+            }
+            b"ICCP" if !frame && !mode.full() => {
+                kept_metadata |= 0x20;
+                push_chunk(out, kind, content)?;
+            }
+            b"EXIF" if !frame && !mode.full() => {
+                if let Some(minimal) = orientation(content) {
+                    kept_metadata |= 0x08;
+                    push_chunk(out, kind, &minimal)?;
+                    if content == minimal {
+                        offset = end;
+                        continue;
+                    }
+                }
+                note(removed, "EXIF");
             }
             b"ANIM" if content.len() == 6 && !frame => push_chunk(out, kind, content)?,
             b"ANMF" if content.len() >= 16 && !frame => {
                 let mut cleaned = content[..16].to_vec();
-                webp_chunks(&content[16..], &mut cleaned, removed, true)?;
+                webp_chunks(&content[16..], &mut cleaned, removed, true, mode)?;
                 push_chunk(out, kind, &cleaned)?;
                 image = true;
             }
@@ -213,6 +315,9 @@ fn webp_chunks(bytes: &[u8], out: &mut Vec<u8>, removed: &mut Removed, frame: bo
     }
     if !image {
         return Err(malformed());
+    }
+    if let Some(index) = feature_offset {
+        out[index] |= kept_metadata;
     }
     Ok(())
 }
@@ -261,7 +366,7 @@ pub(super) fn finish_riff(out: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn gif(bytes: &[u8]) -> Result<Cleaned> {
+pub(super) fn gif(bytes: &[u8], mode: CleanerMode) -> Result<Cleaned> {
     if !bytes.starts_with(b"GIF87a") && !bytes.starts_with(b"GIF89a") {
         return Err(malformed());
     }
@@ -276,6 +381,10 @@ pub(super) fn gif(bytes: &[u8]) -> Result<Cleaned> {
     let mut offset = 13 + palette(header[10]);
     let mut out = bytes.get(..offset).ok_or_else(malformed)?.to_vec();
     let mut removed = Removed::new();
+    if mode.full() && out[12] != 0 {
+        out[12] = 0;
+        note(&mut removed, "GIF pixel aspect ratio");
+    }
     let mut image = false;
     while let Some(&tag) = bytes.get(offset) {
         let start = offset;
@@ -302,7 +411,7 @@ pub(super) fn gif(bytes: &[u8]) -> Result<Cleaned> {
                 offset = subblocks(bytes, offset)?;
                 let keep = match extension {
                     0xf9 | 0x01 => true,
-                    0xff => bytes.get(payload..payload + 12).is_some_and(|value| {
+                    0xff if !mode.full() => bytes.get(payload..payload + 12).is_some_and(|value| {
                         value == b"\x0bNETSCAPE2.0" || value == b"\x0bANIMEXTS1.0"
                     }),
                     _ => false,

@@ -68,7 +68,11 @@ const descriptions = new Map(Object.entries({
   'grid spacing': 'Set the distance between snap points on the canvases.',
   'show minimap': 'Display the navigable canvas overview.',
   'hardware acceleration': 'Use the GPU for supported operations. A restart may be needed.',
-  'pipeline preview quality': 'Choose the image detail used in Pipeline View previews while editing.',
+  'pipeline preview quality': 'Choose the image detail used in Pipeline Viewer previews while editing.',
+  'viewer mode': 'Compare any pair of images or videos. Single shows the selected input.',
+  'viewer input': 'Select A or B when the Viewer is in Single mode.',
+  'fit viewer': 'Reset zoom and pan in this Viewer.',
+  'apply crop': 'Commit the crop and rotation to the output of this Pipeline node.',
   'show resource indicators': 'Show CPU, RAM, disk usage and FPS on Space and Pipeline.',
   'default volume': 'Set the audio preview volume and the starting volume of the expanded player. Canvas video stays muted.',
   'loop audio and video': 'Replay a file from the beginning when it reaches the end.',
@@ -86,6 +90,24 @@ const descriptions = new Map(Object.entries({
   'copy reference': 'Copy this event’s reference ID for troubleshooting.',
   'open logs': 'Open the application’s diagnostic event list.',
   'search events': 'Find events by text or paste a reference to find related workflow actions. Use levels to narrow results.',
+  'file analysis': 'Check or repair the signed component for local analysis and format support.',
+  'run deep scan': 'Read raw tags and format structures for the selected file version.',
+  'read deep result again': 'Reload the Deep scan report for the selected file version.',
+  'export raw json': 'Save the extractor names and original tag values from this report.',
+  'show import source': 'Read the original file dates, sidecars and Windows download zone observed during import and refresh.',
+  'hide import source': 'Collapse the recorded source observations.',
+  'export forensic report': 'Save the findings and their coverage as a JSON report.',
+  'export embedded asset': 'Save the selected resource stored inside this file.',
+  'show file structure': 'Return to the top-level structure of the selected file.',
+  'analyze content': 'Read a bounded sample using local text, object and media analyzers.',
+  'analyze again': 'Run local content analysis for the selected version and current options.',
+  'cancel analysis': 'Stop this Intelligence run. Start it again to produce a new report.',
+  'export intelligence report': 'Save local observations, evidence and coverage as JSON.',
+  'analyze full video': 'Inspect the complete clip and report the analyzed video, audio and subtitle tracks.',
+  'export full video timeline': 'Save the timestamped analysis as JSONL with the selected version’s SHA-256.',
+  'transcribe with local whisper': 'Run local speech recognition on the standard audio sample.',
+  'show all text': 'Clear the current evidence selection and show all matching extracts.',
+  'show more text': 'Load more text excerpts from this result.',
   'export project': 'Write the open project and its history to a verified backup ZIP.',
   'inspect archive': 'Read the project name, revision and contents of a backup before restoring it.',
   'restore as copy': 'Extract the verified backup into a separate project folder.',
@@ -150,6 +172,7 @@ const descriptions = new Map(Object.entries({
   'vless proxy': 'Open the proxy settings for this Site session.',
   'vless link': 'Enter the proxy connection URL for this Site session.',
   'clear site data': 'Clear the browser data stored for this Site after confirmation.',
+  'cleaning mode': 'Both modes flatten visible PDF pages and remove hidden layers and attachments. For other formats, Balance keeps metadata needed for display or playback. Full removes more where supported.',
   'previous month': 'Show the previous month and its entries.',
   'next month': 'Show the next month and its entries.',
   'capture source': 'Save the selected linked material as a source version for this research.',
@@ -167,9 +190,9 @@ const descriptions = new Map(Object.entries({
   'top file opacity': 'Change how much file B covers file A.',
   'horizontal divider': 'Drag or use the arrow keys to change the visible area above and below the divider.',
   'vertical divider': 'Drag or use the arrow keys to change the visible area on either side.',
-  'comparison playback position': 'Seek through the two clips on their shared timeline.',
-  'play comparison': 'Play both clips together.',
-  'pause comparison': 'Pause both clips at their current positions.',
+  'comparison playback position': 'Seek through the video inputs. Still images stay in place.',
+  'play comparison': 'Play the video inputs on the shared timeline.',
+  'pause comparison': 'Pause the video inputs at their current positions.',
   'volume': 'Adjust the playback volume.',
   'mute': 'Turn off audio output without stopping playback.',
   'unmute': 'Restore audio output at the current volume.',
@@ -276,6 +299,10 @@ export function describeControl(control: Element, label: string) {
   if (control.closest('.site-panel')) {
     if (normalized === 'previous page') return 'Go back in this Site’s browser history.';
     if (normalized === 'next page') return 'Go forward in this Site’s browser history.';
+    if (normalized === 'test' && control.classList.contains('cinema-tool'))
+      return 'Check the playback clock and frame capture methods, then record the result in the journal.';
+    if (normalized === 'journal' && control.classList.contains('cinema-tool'))
+      return 'Open or close the viewing journal (Tab). Capture a frame with Ctrl+Tab.';
   }
   if (control.closest('.comparison-sidebar li')) return 'Use this source in the currently selected comparison slot.';
   if (normalized === 'opacity' && control.closest('[aria-label="Comparison mode"]')) return 'Overlay file B and adjust how much it covers file A.';

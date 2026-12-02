@@ -98,15 +98,22 @@ try {
 
   await connect(node('A.png'), 'file', 'A.png · files');
   await open(targetId);
-  const mediaHint = 'Connect at least two media files, directly or through a Gallery or Pool.';
+  const mediaHint = 'Connect at least two media sources, such as a file and an Editor output.';
   await expect(plane().getByText(mediaHint)).toBeVisible();
+  await back();
+  await connect(node('One.mp4'), 'file', 'One.mp4 · files');
+  await open(targetId);
+  await expect(plane().getByRole('img', { name: 'A · A.png' })).toBeVisible();
+  await expect(plane().locator('.comparison-layer-b video')).toBeVisible();
+  await expect(plane().getByRole('slider', { name: 'Comparison playback position' })).toBeEnabled();
   await back();
   await connect(node('B.png'), 'file', 'B.png · files');
   await connect(node('C.png'), 'file', 'C.png · files');
-  await connect(node('One.mp4'), 'file', 'One.mp4 · files');
   await open(targetId);
   const files = plane().getByRole('navigation', { name: 'Comparison files' });
   const stage = plane().locator('.comparison-stage');
+  const timeline = plane().getByRole('slider', { name: 'Comparison playback position' });
+  const frames = plane().getByLabel('Frame counter', { exact: true });
   const mode = name => button(plane().getByRole('group', { name: 'Comparison mode' }), name);
   const zoom = () => button(plane(), 'Fit all');
   async function zoomMedia(delta) {
@@ -154,7 +161,19 @@ try {
   await resetWithSpace();
   await expect.poll(async () => (await layerTransforms(stage)).every(item => item.scale === 1 && !item.x && !item.y)).toBe(true);
   await button(files, 'One.mp4').click();
-  await expect(plane().getByText('Choose two images or two videos.')).toBeVisible();
+  const videoA = stage.locator('.comparison-layer-a video');
+  const stillB = stage.getByRole('img', { name: 'B · B.png' });
+  await expect(videoA).toBeVisible();
+  await expect(stillB).toBeVisible();
+  await expect(timeline).toBeEnabled();
+  const stillSource = await stillB.getAttribute('src');
+  await timeline.press('End');
+  await expect.poll(() => videoA.evaluate(video => video.currentTime)).toBeCloseTo(2);
+  await expect(stillB).toHaveAttribute('src', stillSource);
+  await timeline.press('Home');
+  await button(plane(), 'Play comparison').click();
+  await expect.poll(() => videoA.evaluate(video => video.currentTime)).toBeGreaterThan(.08);
+  await button(plane(), 'Pause comparison').click();
   await expect(button(files, 'Choose file A')).toHaveAttribute('aria-pressed', 'true');
   await expect(button(files, 'B.png')).toHaveAttribute('aria-pressed', 'true');
   await button(files, 'B.png').click();
@@ -164,6 +183,25 @@ try {
   await button(files, 'C.png').click();
   await expect(stage.getByRole('img', { name: 'A · C.png' })).toBeVisible();
   await expect(stage.getByRole('img', { name: 'B · B.png' })).toBeVisible();
+  await button(files, 'Choose file B').click();
+  await button(files, 'One.mp4').click();
+  const videoB = stage.locator('.comparison-layer-b video');
+  await expect(stage.getByRole('img', { name: 'A · C.png' })).toBeVisible();
+  await expect(videoB).toBeVisible();
+  await expect(timeline).toBeEnabled();
+  await timeline.press('End');
+  await expect.poll(() => videoB.evaluate(video => video.currentTime)).toBeCloseTo(2);
+  if (process.env.FORGE_MEDIA_FFMPEG) {
+    await expect(frames).toHaveAttribute('title', /^File B · .* fps$/);
+    await expect(frames).toHaveText('Frame 24 / 24');
+  }
+  await timeline.press('Home');
+  await back();
+  await fit();
+  await expect(cardPreview.getByRole('img', { name: 'A · C.png' })).toBeVisible();
+  await expect.poll(() => cardPreview.locator('video').evaluate(video => !video.paused)).toBe(true);
+  await open(targetId);
+  await expect(videoB).toBeVisible();
   await button(files, 'Choose file B').click();
   await button(files, 'C.png').click();
   await expect(stage.getByRole('img', { name: 'A · C.png' })).toBeVisible();
@@ -220,11 +258,13 @@ try {
   await expect(button(files, 'Two.mov')).toBeVisible();
   await expect(button(files, 'C.png')).toHaveCount(0);
   await mode('Side by side').click();
+  await button(files, 'Choose file A').click();
+  await button(files, 'One.mp4').click();
+  await button(files, 'Choose file B').click();
+  await button(files, 'Two.mov').click();
   await expect(stage.locator('video')).toHaveCount(2, { timeout: 20_000 });
   await expect(button(plane(), 'Play comparison')).toBeEnabled({ timeout: 20_000 });
-  const timeline = plane().getByRole('slider', { name: 'Comparison playback position' });
   await expect(timeline).toHaveClass('comparison-slider');
-  const frames = plane().getByLabel('Frame counter', { exact: true });
   await expect(frames).toBeVisible();
   if (process.env.FORGE_MEDIA_FFMPEG) {
     await timeline.press('Home');
@@ -307,7 +347,102 @@ try {
   await expect(button(files, 'A.png')).toBeVisible();
   await expect(button(files, 'One.mp4')).toHaveCount(1);
   await expect(button(files, 'Two.mov')).toHaveCount(1);
-  console.log('Comparison media, input changes, layouts, Pool sources and live video PASS:', run);
+  await back();
+  await make('Editor');
+  await make('Comparison');
+  const withEditor = await view();
+  const editorId = withEditor.space.nodes.find(entry => entry.content.typeId === 'forge.simple-editor').id;
+  const comparisonId = withEditor.space.nodes.find(entry => entry.content.typeId === 'forge.comparison' && entry.id !== targetId).id;
+  const editorInput = { id: editorId, title: 'Editor', port: 'files', label: 'Files' };
+  const comparisonInput = { id: comparisonId, title: 'Comparison', port: 'sources', label: 'Media' };
+  const editorSelection = async id => ({ projectId, nodeId: editorId,
+    versionId: (await view()).space.nodes.find(entry => entry.id === id).content.asset.versionId });
+  const photoId = node('A.png');
+  const videoId = node('One.mp4');
+  await connect(photoId, 'file', 'A.png · files', editorInput);
+  await connect(photoId, 'file', 'A.png · files', comparisonInput);
+  await connect(editorId, 'files', 'Editor · Files', comparisonInput);
+  const { id: linkId } = (await view()).space.links.find(link => link.source.nodeId === editorId && link.target.nodeId === comparisonId);
+  const editorMedia = { projectId, targetId: comparisonId, linkId };
+  const editorCatalog = async () => value(await invoke('comparisonMedia', editorMedia));
+  await open(comparisonId);
+  const originalPhoto = plane().getByRole('img', { name: 'A · A.png', exact: true });
+  const editedPhoto = plane().getByRole('img', { name: 'B · A.png (Editor)', exact: true });
+  await expect(originalPhoto).toBeVisible();
+  await expect(editedPhoto).toBeVisible();
+  await button(files, 'Choose file B').click();
+  await button(files, 'A.png (Editor)').click();
+  const photo = await editorSelection(photoId);
+  value(await invoke('liveEditorOpen', photo));
+  const photoOutput = value(await invoke('liveEditorUpdate', { ...photo, change: { kind: 'media', recipe: {
+    left: .2, exposure: -.12, saturation: .23, tint: -.27, shadows: .04, shadowColor: '#9da0a9',
+    vignette: 1, sharpen: .93, grain: .62,
+  } } }));
+  assert.notEqual(photoOutput.asset.versionId, photo.versionId);
+  await expect.poll(() => editedPhoto.evaluateAll(images => images[0]?.naturalWidth)).toBe(72);
+  assert.equal(await originalPhoto.evaluate(image => image.naturalWidth), 90);
+  const { sourceRevision, items: [photoItem] } = await editorCatalog();
+  assert.equal(photoItem.versionId, photoOutput.asset.versionId);
+  assert.equal(value(await invoke('comparisonThumbnail', { ...editorMedia, sourceRevision,
+    versionId: photoItem.versionId, format: photoItem.format })).kind, 'image');
+  await page.evaluate(() => {
+    const sample = document.createElement('img');
+    sample.id = 'comparison-color-sample';
+    sample.style.cssText = 'position:fixed;inset:0 auto auto 0;z-index:2147483647;width:96px;height:96px;object-fit:contain;background:white';
+    document.body.append(sample);
+  });
+  const sample = page.locator('#comparison-color-sample');
+  const photoWindow = await app.browserWindow(page);
+  async function photoPixels(src) {
+    await sample.evaluate(async (image, url) => {
+      image.src = url;
+      await image.decode();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }, src);
+    return photoWindow.evaluate(async window => {
+      const pixels = await window.webContents.capturePage({ x: 0, y: 0, width: 96, height: 96 }, { stayHidden: true, stayAwake: true });
+      return pixels.toBitmap().toString('base64');
+    });
+  }
+  try {
+    const inside = Buffer.from(await photoPixels(photoOutput.preview), 'base64');
+    const downstream = Buffer.from(await photoPixels(await editedPhoto.getAttribute('src')), 'base64');
+    assert.equal(inside.length, downstream.length);
+    const meanDifference = inside.reduce((total, value, index) => total + Math.abs(value - downstream[index]), 0) / inside.length;
+    assert(meanDifference <= 1, `Editor and Comparison colors differ by ${meanDifference.toFixed(2)} levels on average`);
+  } finally {
+    await sample.evaluate(image => image.remove());
+    await photoWindow.dispose();
+  }
+
+  await back();
+  const editorCardPhoto = card(editorId).getByLabel('Editor file preview').locator('img');
+  await expect(editorCardPhoto).toHaveAttribute('src', photoOutput.preview);
+  await open(editorId);
+  const editorPhoto = page.getByRole('region', { name: 'Editor workbench' }).getByRole('img', { name: 'A.png', exact: true });
+  await expect(editorPhoto).toHaveAttribute('src', photoOutput.preview);
+  await expect(editorPhoto).toHaveCSS('filter', 'none');
+  assert.equal(await editorPhoto.evaluate(image => image.naturalWidth), 72);
+  await back();
+  await connect(videoId, 'file', 'One.mp4 · files', editorInput);
+  await connect(videoId, 'file', 'One.mp4 · files', comparisonInput);
+  await open(comparisonId);
+  await button(files, 'Choose file A').click();
+  await button(files, 'One.mp4').click();
+  await expect(button(files, 'One.mp4 (Editor)')).toHaveAttribute('data-slots', 'B');
+  const editedVideo = plane().locator('.comparison-layer-b video');
+  await expect(editedVideo).toBeVisible();
+  const oldVideo = await editedVideo.getAttribute('src');
+  const video = await editorSelection(videoId);
+  value(await invoke('liveEditorOpen', video));
+  value(await invoke('liveEditorUpdate', { ...video, change: { kind: 'media', recipe: { exposure: .35 } } }));
+  assert.equal((await editorCatalog()).items[0].versionId, video.versionId);
+  const videoOutput = value(await invoke('liveEditorUpdate', { ...video, change: { kind: 'renderVideo' } }));
+  assert.notEqual(videoOutput.asset.versionId, video.versionId);
+  assert.equal((await editorCatalog()).items[0].versionId, videoOutput.asset.versionId);
+  await expect.poll(() => editedVideo.evaluateAll((videos, previous) => videos[0]?.getAttribute('src') ?? previous, oldVideo)).not.toBe(oldVideo);
+  await expect(button(plane(), 'Play comparison')).toBeEnabled();
+  console.log('Comparison media, layouts, Pool and Editor photo/video sources PASS:', run);
 } finally {
   await app.close();
 }

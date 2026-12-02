@@ -6,7 +6,7 @@ import path from 'node:path';
 import { crc32, gzipSync, gunzipSync } from 'node:zlib';
 import { zipSync, unzipSync } from 'fflate';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
-import { onePagePdf } from './document-fixtures.mjs';
+import { onePagePdf, oneWorksheetXlsx } from './document-fixtures.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const qualification = path.join(root, '.local', 'qualification');
@@ -15,6 +15,8 @@ const run = await mkdtemp(path.join(qualification, 'metadata-cleaner-core-'));
 const project = path.join(run, 'Metadata cleaner project');
 const executable = process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local', 'bin', 'forge-core.exe');
 const privateValue = 'PRIVATE_METADATA_FIXTURE';
+const optionalValue = 'FULL_ONLY_METADATA_FIXTURE';
+const mode = process.argv.includes('--full') ? 'full' : 'balance';
 const png = await readFile(path.join(root, 'tests', 'fixtures', 'forge-test-grid.png'));
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const ffmpeg = process.env.FORGE_MEDIA_FFMPEG;
@@ -70,7 +72,8 @@ try {
   await Promise.all([mkdir(inputs), mkdir(output)]);
   const taggedPng = Buffer.concat([png.subarray(0, -12), pngChunk('tEXt', 'Author\0' + privateValue),
     png.subarray(-12), Buffer.from(privateValue)]);
-  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>';
+  const svgTitle = '<title>' + optionalValue + '</title>';
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">' + svgTitle + '<rect width="10" height="10"/></svg>';
   const taggedSvg = svg.replace('<rect', `<!--${privateValue}--><metadata><x>${privateValue}</x></metadata><rect`);
   const documentBody = '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Visible Word content</w:t></w:r></w:p></w:body></w:document>';
   const docx = zipSync({
@@ -89,23 +92,67 @@ try {
     'Archive.zip': zipSync({ 'Photo.png': taggedPng, 'Plain.txt': Buffer.from('Plain archive content') }),
     'Read me.txt': Buffer.from('Keep the source bytes.\r\n'),
     'Empty.txt': Buffer.alloc(0),
-    'Notes.md': Buffer.from('---\nauthor: ' + privateValue + '\n---\n# Visible Markdown\n'),
+    'Values.CSV': Buffer.from('Key,Value\nAmount,12\n'),
+    'Values.TSV': Buffer.from('Key\tValue\nAmount\t12\n'),
+    'Values.JSON': Buffer.from('{"amount":12}'),
+    'Notes.md': Buffer.from('---\nauthor: ' + privateValue + '\n---\n# Visible Markdown\n<!-- ' + optionalValue + ' -->\n'),
     'broken.png': png.subarray(0, 20),
     'unknown.bin': Buffer.from('A format without a verified cleanup adapter'),
   };
+  const orientation = Buffer.from('49492a0008000000010012010300010000000600000000000000', 'hex');
+  fixtures['Orientation.PNG'] = Buffer.concat([png.subarray(0, 33), pngChunk('eXIf', orientation),
+    pngChunk('pHYs', Buffer.from('000000020000000100', 'hex')), png.subarray(33)]);
+  const property = { 'docProps/core.xml': Buffer.from('<properties><creator>' + privateValue + '</creator></properties>') };
+  fixtures['Workbook.XLSX'] = zipSync({ ...unzipSync(oneWorksheetXlsx('Visible workbook cell')), ...property });
+  fixtures['Slides.PPTX'] = zipSync({
+    'ppt/presentation.xml': Buffer.from('<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>'), ...property,
+  });
+  fixtures['Document.ODT'] = zipSync({
+    mimetype: Buffer.from('application/vnd.oasis.opendocument.text'),
+    'content.xml': Buffer.from('<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"><office:body/></office:document-content>'),
+    'meta.xml': Buffer.from('<metadata>' + privateValue + '</metadata>'),
+  }, { level: 0 });
   if (ffmpeg && ffprobe && exiftool) {
     const jpeg = path.join(run, 'Camera.JPG');
     const mp3 = path.join(run, 'Audio.MP3');
     const mp4 = path.join(run, 'Video.MP4');
     const pngPath = path.join(root, 'tests', 'fixtures', 'forge-test-grid.png');
     subprocess(ffmpeg, ['-v', 'error', '-i', pngPath, '-frames:v', '1', '-threads', '1', jpeg]);
-    subprocess(exiftool, ['-overwrite_original', '-EXIF:Artist=' + privateValue,
+    subprocess(exiftool, ['-overwrite_original', '-EXIF:Artist=' + privateValue, '-EXIF:Orientation#=6',
       '-XMP-dc:Identifier=' + privateValue, '-IPTC:By-line=' + privateValue, jpeg]);
     subprocess(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=600:duration=1', '-threads', '1',
       '-metadata', 'artist=' + privateValue, '-metadata', 'title=' + privateValue, '-c:a', 'libmp3lame', mp3]);
     subprocess(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=64x48:r=12:d=1', '-threads', '1',
       '-metadata', 'title=' + privateValue, '-c:v', 'libx264', mp4]);
     for (const source of [jpeg, mp3, mp4]) fixtures[path.basename(source)] = await readFile(source);
+    fixtures['Photo.JPEG'] = fixtures['Camera.JPG'];
+    for (const [extension, codec, container] of [['AAC', 'aac', 'adts'], ['M4A', 'aac', 'ipod'], ['FLAC', 'flac', 'flac']]) {
+      const destination = path.join(run, 'Audio.' + extension);
+      subprocess(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=600:duration=1', '-threads', '1',
+        '-metadata', 'artist=' + privateValue, '-c:a', codec, '-f', container, destination]);
+      fixtures[path.basename(destination)] = await readFile(destination);
+    }
+    for (const [extension, container] of [['WEBM', 'webm'], ['MKV', 'matroska']]) {
+      const destination = path.join(run, 'Video.' + extension);
+      subprocess(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=64x48:r=12:d=1', '-threads', '1',
+        '-metadata', 'title=' + privateValue, '-c:v', 'libvpx-vp9', '-f', container, destination]);
+      fixtures[path.basename(destination)] = await readFile(destination);
+    }
+    const rotated = path.join(run, 'Video.MOV');
+    subprocess(ffmpeg, ['-v', 'error', '-display_rotation:v', '90', '-i', mp4, '-map', '0:v', '-c:v', 'copy',
+      '-metadata:s:v:0', 'language=eng', '-f', 'mov', rotated]);
+    fixtures['Video.MOV'] = await readFile(rotated);
+    const prores = path.join(run, 'Video.PRORES');
+    subprocess(ffmpeg, ['-v', 'error', '-i', mp4, '-c:v', 'prores_ks', '-threads', '1', '-profile:v', '0', '-f', 'mov', prores]);
+    fixtures['Video.PRORES'] = await readFile(prores);
+    for (const [extension, codec] of [['WEBP', 'libwebp'], ['GIF', 'gif']]) {
+      const destination = path.join(run, 'Artwork.' + extension);
+      subprocess(ffmpeg, ['-v', 'error', '-i', pngPath, '-frames:v', '1', '-threads', '1', '-c:v', codec, destination]);
+      if (extension === 'WEBP') {
+        subprocess(exiftool, ['-overwrite_original', '-EXIF:Orientation#=6', '-EXIF:Artist=' + privateValue, destination]);
+      }
+      fixtures[path.basename(destination)] = await readFile(destination);
+    }
   }
   await Promise.all(Object.entries(fixtures).map(([name, bytes]) => writeFile(path.join(inputs, name), bytes)));
   if (process.platform === 'win32') {
@@ -127,7 +174,7 @@ try {
     return id;
   }
   const directory = await portal('directory', 'Input files', { folder: ['input'] });
-  const cleaner = await portal('metadata-cleaner', 'Metadata Cleaner');
+  const cleaner = await portal('metadata-cleaner', 'Metadata Cleaner', mode === 'full' ? { config: { mode } } : {});
   const dataset = await portal('dataset', 'Clean report');
   const inspection = await portal('metadata', 'Metadata');
   const trigger = await portal('signal-button', 'Signal Button');
@@ -150,18 +197,20 @@ try {
     { onProgress: update => progress.push(update) });
   const table = await request({ kind: 'datasetWorkbook', nodeId: dataset });
   await writeFile(path.join(run, 'report.json'), JSON.stringify({ result, table, progress }, null, 2));
-  assert.deepEqual(result, { id: result.id, total: Object.keys(fixtures).length, cleaned: Object.keys(fixtures).length - 2, failed: 2 });
+  assert.deepEqual(result, { id: result.id, mode, total: Object.keys(fixtures).length, cleaned: Object.keys(fixtures).length - 3, failed: 3 });
   assert.equal(progress.at(0).bytes, 0);
   assert.deepEqual(progress.at(-1), { bytes: result.total * 100, total: result.total * 100 });
   assert.deepEqual((await readdir(project, { recursive: true })).sort(), projectsBefore.sort(), 'Cleaner must not create project files');
   assert.equal((await request({ kind: 'view' })).revision, revision);
   assert(!JSON.stringify(table).includes(privateValue));
   for (const name of Object.keys(fixtures)) assert(JSON.stringify(table).includes(name), name);
-  for (const field of ['PNG text', 'Unsupported', 'Failed', 'Office document properties', 'Metadata in embedded files', 'PDF properties']) {
+  for (const field of ['PNG text', 'Unsupported', 'Failed', 'Office document properties', 'Metadata in embedded files',
+    'No complete visible-page render was available for this PDF.']) {
     assert(JSON.stringify(table).includes(field), field);
   }
   const assets = await request({ kind: 'linkedAssets', targetId: inspection, linkId: filesLink, offset: 0, limit: 100 });
   assert.equal(assets.total, result.cleaned);
+  assert(!assets.items.some(item => item.name === 'Original.PDF'));
   for (const item of assets.items) {
     assert(Object.hasOwn(fixtures, item.name), item.name);
     const destination = path.join(output, item.name);
@@ -170,27 +219,58 @@ try {
     const bytes = await readFile(destination);
     assert(!bytes.includes(privateValue), item.name);
     assert.equal(hash(await readFile(path.join(inputs, item.name))), hash(fixtures[item.name]));
-    if (item.name.endsWith('.PNG')) assert.deepEqual(bytes, png);
-    if (item.name.endsWith('.svg')) assert.equal(bytes.toString(), svg);
-    if (item.name.endsWith('.svgz')) assert.equal(gunzipSync(bytes).toString(), svg);
-    if (item.name.endsWith('.WAV')) assert.deepEqual(bytes, wave());
-    if (item.name.endsWith('.PDF')) {
-      assert(bytes.includes('Visible PDF text'));
-      assert(!bytes.includes('/Info'));
+    if (item.name === 'Photo [1].PNG') assert.deepEqual(bytes, png);
+    if (item.name === 'Orientation.PNG') {
+      assert.equal(bytes.includes(pngChunk('eXIf', orientation)), mode === 'balance');
+      assert.equal(bytes.includes('pHYs'), mode === 'balance');
     }
+    const expectedSvg = mode === 'full' ? svg.replace(svgTitle, '') : svg;
+    if (item.name.endsWith('.svg')) assert.equal(bytes.toString(), expectedSvg);
+    if (item.name.endsWith('.svgz')) assert.equal(gunzipSync(bytes).toString(), expectedSvg);
+    if (item.name.endsWith('.WAV')) assert.deepEqual(bytes, wave());
     if (item.name.endsWith('.DOCX')) {
       const unpacked = unzipSync(bytes);
       assert.equal(Buffer.from(unpacked['word/document.xml']).toString(), documentBody);
       assert(!unpacked['docProps/core.xml']);
       assert(!Buffer.from(unpacked['_rels/.rels']).includes('docProps'));
     }
+    if (item.name.endsWith('.XLSX')) {
+      const parts = unzipSync(bytes);
+      assert(Object.keys(parts).some(name => name.startsWith('xl/worksheets/')));
+      assert(!parts['docProps/core.xml']);
+    }
+    if (item.name.endsWith('.PPTX')) {
+      const parts = unzipSync(bytes);
+      assert(parts['ppt/presentation.xml']);
+      assert(!parts['docProps/core.xml']);
+    }
+    if (item.name.endsWith('.ODT')) {
+      const parts = unzipSync(bytes);
+      assert(parts['content.xml']);
+      assert(!parts['meta.xml']);
+    }
     if (item.name.endsWith('.zip')) assert.deepEqual(Buffer.from(unzipSync(bytes)['Photo.png']), png);
     if (item.name.endsWith('.txt')) assert.deepEqual(bytes, fixtures[item.name]);
-    if (item.name.endsWith('.md')) assert.equal(bytes.toString(), '# Visible Markdown\n');
-    if (['.MP3', '.MP4'].includes(path.extname(item.name))) {
+    if (item.name.endsWith('.md')) {
+      assert(bytes.toString().startsWith('# Visible Markdown\n'));
+      assert.equal(bytes.includes(optionalValue), mode === 'balance');
+    }
+    const extension = path.extname(item.name);
+    if (['.JPG', '.JPEG', '.WEBP'].includes(extension)) {
+      const tags = JSON.parse(subprocess(exiftool, ['-j', '-n', '-Orientation', destination]))[0];
+      assert.equal(tags.Orientation, mode === 'full' ? undefined : 6, item.name);
+    }
+    const expectedCodecs = { '.MP3': 'mp3', '.MP4': 'h264', '.AAC': 'aac', '.M4A': 'aac', '.FLAC': 'flac',
+      '.WEBM': 'vp9', '.MKV': 'vp9', '.MOV': 'h264', '.PRORES': 'prores', '.GIF': 'gif', '.WEBP': 'webp' };
+    if (extension in expectedCodecs) {
       const media = JSON.parse(subprocess(ffprobe, ['-v', 'error', '-show_format', '-show_streams', '-of', 'json', destination]));
-      assert.equal(media.streams[0].codec_name, item.name.endsWith('.MP3') ? 'mp3' : 'h264');
+      assert.equal(media.streams[0].codec_name, expectedCodecs[extension], item.name);
       assert(!JSON.stringify(media).includes(privateValue));
+      if (extension === '.MOV') {
+        assert.equal(media.streams[0].side_data_list?.find(side => side.rotation)?.rotation, mode === 'full' ? undefined : 90, item.name);
+        assert.equal(media.streams[0].tags?.language === 'eng', mode === 'balance', item.name);
+      }
+      if (extension === '.FLAC') assert.equal(bytes.subarray(26, 42).every(byte => byte === 0), mode === 'full');
     }
   }
   if (process.platform === 'win32') {
@@ -206,6 +286,8 @@ try {
   core.close();
   core = new CoreClient(executable);
   await request({ kind: 'open', directory: project });
+  const restored = (await request({ kind: 'view' })).space.nodes.find(node => node.id === cleaner);
+  assert.equal(JSON.parse(restored.content.payload).config?.mode ?? 'balance', mode);
   assert.equal((await request({ kind: 'metadataCleanerStatus', targetId: cleaner })).last, null);
   assert.equal((await request({ kind: 'linkedAssets', targetId: inspection, linkId: filesLink, offset: 0, limit: 100 })).total, 0);
   const csv = path.join(run, 'Unmodified table.CSV');
@@ -222,7 +304,7 @@ try {
   assert.equal((await request({ kind: 'metadataCleanerStatus', targetId: single })).total, 1);
   assert.equal((await request({ kind: 'runMetadataCleaner', targetId: single, operationId: randomUUID() })).cleaned, 1);
   assert(JSON.stringify(await request({ kind: 'datasetWorkbook', nodeId: tables })).includes('Example'));
-  console.log('Metadata Cleaner Windows core PASS. Evidence: ' + run);
+  console.log('Metadata Cleaner ' + mode + ' Windows core PASS (' + Object.keys(fixtures).length + ' inputs). Evidence: ' + run);
 } catch (error) {
   console.error('Metadata Cleaner Windows core failed. Evidence: ' + run);
   throw error;

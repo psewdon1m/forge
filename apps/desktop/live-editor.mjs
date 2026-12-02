@@ -12,6 +12,7 @@ const superseded = () => failed('SOURCE_CHANGED', 'The Editor source or draft ch
 
 export class LiveEditors {
   #editors = new Map();
+  #generation = 0;
   #core;
   #copy;
   #open;
@@ -32,6 +33,11 @@ export class LiveEditors {
 
   #key({ projectId, nodeId }) { return projectId + ':' + nodeId; }
 
+  #releasePreview(entry) {
+    if (!entry.preview) return;
+    return video.has(entry.asset.format) ? this.#open.releaseVideo(entry.preview) : this.#open.releaseImage(entry.preview);
+  }
+
   async #discard(entry) {
     entry.token?.abort();
     entry.documentWork?.resolve();
@@ -39,11 +45,12 @@ export class LiveEditors {
     await entry.pending?.catch(() => {});
     const source = await entry.mediaSource?.catch(() => undefined);
     if (source?.ok) await this.#open.discard(source.value.directory);
-    if (entry.preview) await this.#open.releaseVideo(entry.preview);
+    await this.#releasePreview(entry);
     if (entry.output) await this.#open.discard(entry.output.directory);
   }
 
   async clear() {
+    this.#generation++;
     const entries = [...this.#editors.values()];
     this.#editors.clear();
     await Promise.all(entries.map(entry => this.#discard(entry)));
@@ -59,7 +66,9 @@ export class LiveEditors {
   }
 
   async #source(input) {
+    const generation = this.#generation;
     const result = await this.#core(input, { kind: 'liveEditorInput', id: input.nodeId });
+    if (generation !== this.#generation) return superseded();
     if (!result.ok) return result;
     if (result.value.asset.versionId !== input.versionId) return superseded();
     const key = this.#key(input);
@@ -127,6 +136,19 @@ export class LiveEditors {
       ? failed('PREVIEW_UNAVAILABLE', 'Could not preview the edited video.') : excerpt;
   }
 
+  async cardPhoto(input) {
+    const result = await this.#source(input);
+    if (!result.ok) return result;
+    const entry = result.value;
+    const output = entry.output;
+    if (!output || !editorMedia(entry.asset.format) || video.has(entry.asset.format)) return succeeded(null);
+    await entry.presentation;
+    if (entry.output !== output || this.#editors.get(this.#key(input)) !== entry) return superseded();
+    if (entry.preview) return succeeded({ kind: 'image', src: entry.preview });
+    return entry.outputAsset?.versionId === input.versionId ? succeeded(null)
+      : failed('PREVIEW_UNAVAILABLE', 'Could not preview the edited photo.');
+  }
+
   async cardDocx(input, thumbnail) {
     const result = await this.#source(input);
     if (!result.ok) return result;
@@ -148,12 +170,11 @@ export class LiveEditors {
     const key = this.#key(input);
     const entry = this.#editors.get(key);
     if (!entry || entry.asset.versionId !== input.versionId) return superseded();
-    if (video.has(entry.asset.format)) {
-      if (input.change?.kind === 'media' && input.change.recipe && typeof input.change.recipe === 'object' &&
-          !Array.isArray(input.change.recipe)) {
-        entry.recipe = input.change.recipe;
-        return succeeded({ asset: entry.outputAsset ?? entry.asset, preview: entry.preview });
-      }
+    if (video.has(entry.asset.format) && input.change?.kind === 'media') {
+      const recipe = input.change.recipe;
+      if (!recipe || typeof recipe !== 'object' || Array.isArray(recipe)) return failed('INVALID_INPUT', 'Choose a video draft.');
+      entry.recipe = recipe;
+      return succeeded({ asset: entry.outputAsset ?? entry.asset, preview: entry.preview });
     }
     if (input.change?.kind === 'beginDocument' && ['pdf', 'docx'].includes(entry.asset.format)) {
       entry.documentWork?.resolve();
@@ -180,8 +201,7 @@ export class LiveEditors {
     return pending;
   }
 
-  #renderVideo(input, entry, context) {
-    const recipe = entry.recipe;
+  #renderVideo(input, entry, recipe, context) {
     if (entry.videoWork && entry.videoWork.recipe === recipe) return entry.videoWork.pending;
     if (entry.renderedRecipe === recipe && !entry.videoWork) {
       return Promise.resolve(succeeded({ asset: entry.outputAsset ?? entry.asset, preview: entry.preview }));
@@ -197,7 +217,8 @@ export class LiveEditors {
     let backend;
     let fallback;
     const report = (state, detail) => {
-      if (latest()) this.#renderStatus(input.projectId, input.nodeId, { state, detail, sourceVersion: input.versionId, render: {
+      if (latest()) this.#renderStatus(input.projectId, input.nodeId, { state, detail, pulse: context?.pulse, signalAt: context?.signalAt,
+        sourceVersion: input.versionId, render: {
         ...progress, ...(state !== 'running' && { finishedAt: Date.now() }),
       } });
     };
@@ -299,7 +320,7 @@ export class LiveEditors {
       updateRender?.('finishing', .97);
       const reply = await this.#core(input, { kind: 'liveEditorOutput', id: nodeId, version: versionId, file: output?.file });
       if (!reply.ok) return reply;
-      if (entry.preview) await this.#open.releaseVideo(entry.preview);
+      await this.#releasePreview(entry);
       if (entry.output) await this.#open.discard(entry.output.directory);
       entry.preview = undefined;
       entry.output = output;
@@ -308,8 +329,8 @@ export class LiveEditors {
       if (!updateRender) entry.recipe = change.kind === 'media' ? change.recipe : undefined;
       if (workbook) entry.workbook = workbook;
       const published = entry.output;
-      entry.presentation = published && video.has(format)
-        ? this.#showResult(input, entry, published,
+      entry.presentation = published && (video.has(format) || editorMedia(format) && reply.value.versionId !== versionId)
+        ? this.#showResult(input, entry, published, reply.value.versionId,
           () => this.#editors.get(this.#key(input)) === entry && entry.output === published).catch(() => {}) : undefined;
       await entry.presentation;
       if (latest()) this.#changed(projectId, nodeId);
@@ -319,8 +340,9 @@ export class LiveEditors {
     }
   }
 
-  async #showResult(input, entry, copy, isCurrent) {
+  async #showResult(input, entry, copy, outputVersion, isCurrent) {
     const { format } = entry.asset;
+    const movie = video.has(format);
     let staged;
     let lease;
     try {
@@ -332,19 +354,27 @@ export class LiveEditors {
         });
         if (!result.ok) return;
         staged = result.value;
+      } else if (format === 'tiff') {
+        const result = await this.#copy(input.projectId, 'png', destination =>
+          this.#core(input, { kind: 'exportLiveEditorPhoto', id: input.nodeId, version: input.versionId,
+            outputVersion, destination }));
+        if (!result.ok) return;
+        staged = result.value;
       }
-      const playback = staged ? await compatibleVideo(staged, format, 'playback', isCurrent, input.projectId) : copy;
+      const playback = format === 'mkv' ? await compatibleVideo(staged, format, 'playback', isCurrent, input.projectId) : staged ?? copy;
       if (!isCurrent() || !playback) return;
       // Editor MOV results contain H.264/AAC. Chromium opens these with its MP4 media type.
-      const playbackFormat = staged ? 'webm' : format === 'mov' ? 'mp4' : format;
-      lease = await this.#open.presentVideo({ ...playback, borrowed: !staged }, playbackFormat, input.nodeId, true);
+      const playbackFormat = format === 'mkv' ? 'webm' : format === 'mov' ? 'mp4' : format;
+      const display = { ...playback, borrowed: !staged };
+      lease = movie ? await this.#open.presentVideo(display, playbackFormat, input.nodeId, true)
+        : await this.#open.presentImage(display, true);
       if (isCurrent()) {
         entry.preview = lease;
         staged = undefined;
         lease = undefined;
       }
     } finally {
-      if (lease) await this.#open.releaseVideo(lease);
+      if (lease) await (movie ? this.#open.releaseVideo(lease) : this.#open.releaseImage(lease));
       else if (staged) await this.#open.discard(staged.directory);
     }
   }
@@ -370,7 +400,11 @@ export class LiveEditors {
   }
 
   async render(projectId, nodeId, expectedVersion, context) {
+    const generation = this.#generation;
+    const requested = this.#editors.get(this.#key({ projectId, nodeId }));
+    const recipe = requested?.recipe;
     const result = await this.#core({ projectId }, { kind: 'liveEditorInput', id: nodeId });
+    if (generation !== this.#generation) throw new Error('The Editor project changed.');
     if (!result.ok) throw new Error(result.error.message);
     if (!video.has(result.value.asset.format)) throw new Error('Connect a video before rendering Editor.');
     if (expectedVersion !== undefined && result.value.asset.versionId !== expectedVersion) {
@@ -379,13 +413,16 @@ export class LiveEditors {
     const input = { projectId, nodeId, versionId: result.value.asset.versionId };
     const source = await this.#source(input);
     if (!source.ok) throw new Error(source.error.message);
-    return this.#readyVideo(input, source.value, context);
+    const entry = source.value;
+    const rendered = await this.#renderVideo(input, entry, entry === requested ? recipe : entry.recipe, context);
+    if (!rendered.ok) throw new Error(rendered.error.message);
+    return rendered.value;
   }
 
   async #readyVideo(input, entry, context) {
     while (entry.videoWork || entry.recipe !== entry.renderedRecipe) {
       const recipe = entry.recipe;
-      const reply = await this.#renderVideo(input, entry, context);
+      const reply = await this.#renderVideo(input, entry, recipe, context);
       if (this.#editors.get(this.#key(input)) !== entry) throw new Error('The Editor input changed.');
       if (entry.recipe !== recipe || entry.videoWork) continue;
       if (!reply.ok) throw new Error(reply.error.message);

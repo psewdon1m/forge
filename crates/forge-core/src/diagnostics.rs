@@ -101,9 +101,8 @@ impl Action {
             Self::Apply | Self::SchemeRead | Self::SchemeExport => "Canvas",
             Self::PipelinePreview | Self::PipelineBatch => "Pipeline",
             Self::WorkflowRun | Self::WorkflowStep => "Workflow",
-            Self::RunPalette | Self::RunMetadata | Self::RunComparison | Self::AudioAnalysis => {
-                "Analysis"
-            }
+            Self::RunMetadata => "Metadata",
+            Self::RunPalette | Self::RunComparison | Self::AudioAnalysis => "Analysis",
             Self::MediaPlayback | Self::ModelPreview => "Viewer",
             Self::EditTextAsset
             | Self::ReplaceAsset
@@ -171,12 +170,51 @@ impl Action {
                 ("forge.documents", "Create Documentary revision"),
                 ("forge.converter", "Convert files"),
                 ("forge.compressor", "Compress files"),
+                ("forge.metadata-cleaner", "Run Metadata Cleaner"),
                 ("forge.saver", "Save workflow files"),
                 ("forge.simple-editor", "Run Editor workflow step"),
                 ("editorRenderManual", "Render Editor video · Render button"),
                 ("editorRenderSignal", "Render Editor video · Signal"),
                 ("editorRenderSaver", "Render Editor video · Saver request"),
                 ("forge.layout", "Render layout"),
+            ],
+            Self::RunMetadata => &[
+                ("metadataRuntime", "Prepare signed Metadata runtime"),
+                ("metadataDeep", "Metadata Inspection · Deep scan"),
+                ("metadataForensic", "Metadata Inspection · Forensic scan"),
+                (
+                    "metadataOrigin",
+                    "Metadata Inspection · Read import observations",
+                ),
+                (
+                    "metadataIntelligence",
+                    "Metadata Inspection · Analyze content",
+                ),
+                (
+                    "metadataFullVideo",
+                    "Metadata Inspection · Analyze full video",
+                ),
+                ("metadataRawExport", "Metadata Inspection · Export raw JSON"),
+                (
+                    "metadataForensicExport",
+                    "Metadata Inspection · Export Forensic report",
+                ),
+                (
+                    "metadataIntelligenceExport",
+                    "Metadata Inspection · Export Intelligence report",
+                ),
+                (
+                    "metadataTimelineExport",
+                    "Metadata Inspection · Export video timeline",
+                ),
+                (
+                    "metadataEmbeddedExport",
+                    "Metadata Inspection · Export embedded asset",
+                ),
+                (
+                    "metadataRecoveredExport",
+                    "Metadata Inspection · Export recovered resource",
+                ),
             ],
             Self::AudioAnalysis => &[
                 ("audioOverview", "Analyze audio overview"),
@@ -236,7 +274,7 @@ impl Action {
             Self::OpenAsset => "Open file",
             Self::DownloadAsset => "Save verified file",
             Self::RunPalette => "Calculate Palette",
-            Self::RunMetadata => "Read Metadata",
+            Self::RunMetadata => "Read Metadata Inspection",
             Self::RunComparison => "Calculate Comparison",
             Self::BackupExport => "Export project backup",
             Self::BackupInspect => "Inspect project backup",
@@ -313,6 +351,8 @@ struct EventDetails {
     completed: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     failed: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cleaning_mode: Option<crate::workflow::CleanerMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     trigger: Option<Trigger>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -516,6 +556,9 @@ impl Observation {
             details.node_id = details.node_id.filter(|value| !value.is_nil());
             details.completed = details.completed.filter(|value| *value <= 100_000);
             details.failed = details.failed.filter(|value| *value <= 100_000);
+            if details.operation.as_deref() != Some(crate::workflow::METADATA_CLEANER) {
+                details.cleaning_mode = None;
+            }
         }
         if !matches!(self.action, Action::UpdateCheck | Action::UpdateStage)
             || !matches!(self.outcome, Outcome::Error)
@@ -552,6 +595,8 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "COMPARISON_UNSUPPORTED",
         "CORE_BUSY",
         "CORE_UNAVAILABLE",
+        "CLEAN_FORMAT_UNAVAILABLE",
+        "CLEAN_PARTIAL",
         "DIRECTORY_CHANGED",
         "DATASET_ENCODING",
         "DATASET_INVALID",
@@ -577,6 +622,10 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "LOGS_UNAVAILABLE",
         "MODEL_UNAVAILABLE",
         "MEDIA_WAVEFORM_UNAVAILABLE",
+        "METADATA_RUNTIME_DESCRIPTOR",
+        "METADATA_RUNTIME_DOWNLOAD",
+        "METADATA_RUNTIME_INSTALL",
+        "METADATA_RUNTIME_UNAVAILABLE",
         "OPEN_IO_ERROR",
         "PROJECT_BUSY",
         "PROJECT_CATALOG",
@@ -593,6 +642,10 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "SCHEMA_UNSUPPORTED",
         "SCHEME_INVALID",
         "SCHEME_LIMIT",
+        "SEMANTIC_BUSY",
+        "SEMANTIC_FAILED",
+        "SEMANTIC_RESULT_REQUIRED",
+        "SEMANTIC_TIMEOUT",
         "SETTINGS_CHANGED",
         "SETTINGS_UNAVAILABLE",
         "SOURCE_CHANGED",
@@ -625,6 +678,34 @@ fn error_message(code: &str) -> Option<&'static str> {
         "AUDIO_TRACK_MISSING" => "The connected file has no audio track.",
         "CORE_UNAVAILABLE" => "The desktop service could not reach Forge Core.",
         "CORE_BUSY" | "PROJECT_BUSY" => "The service was busy with another operation.",
+        "CLEAN_FORMAT_UNAVAILABLE" => {
+            "This format or its required local tool is unavailable for cleaning."
+        }
+        "CLEAN_PARTIAL" => {
+            "One or more files could not be cleaned. Open the connected Dataset for per-file results."
+        }
+        "METADATA_RUNTIME_DESCRIPTOR" => {
+            "The Metadata runtime manifest could not be read or matched to this release."
+        }
+        "METADATA_RUNTIME_DOWNLOAD" => {
+            "Forge could not fetch the full Metadata runtime. Check the connection and retry in Settings."
+        }
+        "METADATA_RUNTIME_INSTALL" => {
+            "Forge could not verify or install the downloaded Metadata runtime."
+        }
+        "METADATA_RUNTIME_UNAVAILABLE" => {
+            "The extended Metadata runtime is unavailable. Check its status in Settings."
+        }
+        "SEMANTIC_BUSY" => {
+            "Another content analysis is already running or the analysis queue is full."
+        }
+        "SEMANTIC_FAILED" => {
+            "Local content analysis could not complete. Check the selected file and the runtime status."
+        }
+        "SEMANTIC_RESULT_REQUIRED" => {
+            "Run Intelligence on the selected file version before exporting."
+        }
+        "SEMANTIC_TIMEOUT" => "Local content analysis exceeded its time budget.",
         "DIRECTORY_CHANGED" | "SOURCE_CHANGED" => {
             "The source changed while the operation was running."
         }
@@ -733,6 +814,7 @@ impl StoredEvent {
             Outcome::Success | Outcome::Canceled => Level::Info,
         };
         let automatic = row.action.operational()
+            || operation == Some("metadataRuntime")
             || row.details.as_ref().is_some_and(|details| {
                 matches!(
                     details.trigger,
@@ -743,7 +825,13 @@ impl StoredEvent {
             id: self.id,
             occurred_at: self.occurred_at,
             severity,
-            component: row.action.component(),
+            component: if matches!(row.action, Action::WorkflowStep)
+                && operation == Some("forge.metadata-cleaner")
+            {
+                "Metadata"
+            } else {
+                row.action.component()
+            },
             app_version: self
                 .app_version
                 .as_deref()
@@ -1224,6 +1312,9 @@ impl Diagnostics {
 }
 
 fn search_matches(event: &Event<'_>, query: &str) -> bool {
+    if let Some(component) = query.strip_prefix("component:") {
+        return event.component.eq_ignore_ascii_case(component.trim());
+    }
     query.is_empty()
         || [
             Some(event.summary),
@@ -1237,6 +1328,11 @@ fn search_matches(event: &Event<'_>, query: &str) -> bool {
             event
                 .details
                 .and_then(|details| details.render_backend.map(RenderBackend::search_text)),
+            event.details.and_then(|details| {
+                details
+                    .cleaning_mode
+                    .map(crate::workflow::CleanerMode::label)
+            }),
             event
                 .details
                 .filter(|details| details.render_fallback == Some(true))
@@ -1456,6 +1552,59 @@ mod tests {
         let page = reopened.page(None, Filter::default()).unwrap();
         assert_eq!(page.storage.retention_days, 7);
         assert!(page.rows.is_empty());
+    }
+
+    #[test]
+    fn metadata_component_keeps_runtime_and_cleaning_separate_from_release_metadata() {
+        let profile = Profile::new();
+        let mut store = Diagnostics::open(&profile.0).unwrap();
+        let at = now().unwrap();
+        let mut runtime = observation(
+            Action::RunMetadata,
+            Outcome::Error,
+            Some("METADATA_RUNTIME_INSTALL"),
+        );
+        runtime.details = Some(EventDetails {
+            operation: Some("metadataRuntime".into()),
+            duration_ms: Some(50),
+            ..Default::default()
+        });
+        store.record_at(runtime, at).unwrap();
+        let mut cleaning = observation(
+            Action::WorkflowStep,
+            Outcome::Warning,
+            Some("CLEAN_PARTIAL"),
+        );
+        cleaning.details = Some(EventDetails {
+            operation: Some("forge.metadata-cleaner".into()),
+            completed: Some(2),
+            failed: Some(1),
+            ..Default::default()
+        });
+        store.record_at(cleaning, at + 1).unwrap();
+        store
+            .record_at(
+                observation(Action::UpdateCheck, Outcome::Success, None),
+                at + 2,
+            )
+            .unwrap();
+
+        let page = store
+            .page(
+                None,
+                Filter {
+                    query: Some("component:Metadata".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(page.rows.len(), 2);
+        assert_eq!(page.rows[0]["summary"], "Run Metadata Cleaner");
+        assert_eq!(page.rows[0]["details"]["failed"], 1);
+        assert_eq!(page.rows[1]["action"], "run-metadata");
+        assert_eq!(page.rows[1]["actor"], "Forge");
+        assert_eq!(page.rows[1]["summary"], "Prepare signed Metadata runtime");
+        assert_eq!(page.rows[1]["error"]["code"], "METADATA_RUNTIME_INSTALL");
     }
 
     #[test]

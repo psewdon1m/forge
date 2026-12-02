@@ -15,6 +15,7 @@ impl Project {
         let mut rows = Vec::new();
         for (index, file) in files.into_iter().enumerate() {
             let number = (index + 1).to_string();
+            let version = file.asset.version_id();
             append_file(file, |group, field, value, origin| {
                 rows.push([
                     number.clone(),
@@ -24,6 +25,13 @@ impl Project {
                     origin.into(),
                 ]);
             });
+            self.append_metadata_reports(
+                target,
+                summary.provenance.id,
+                version,
+                &number,
+                &mut rows,
+            )?;
         }
 
         let mut add = |group: &str, field: &str, value: String| {

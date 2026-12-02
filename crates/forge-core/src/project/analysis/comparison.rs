@@ -569,9 +569,15 @@ impl Project {
         };
         let asset = self.comparison_image_source(&space, target, &saved.pair[index])?;
         match asset {
-            SourceFile::Managed(asset) => AssetStore::open(&self.root, &self.connection, false)
-                .map_err(|_| Error::AssetIntegrity)?
-                .preview(asset),
+            SourceFile::Managed(asset) => {
+                let mut bytes = Vec::new();
+                if self.verify_generated_asset(asset, &mut bytes, MAX_FILE_BYTES, || Ok(()))? {
+                    return preview_image(bytes, asset.format);
+                }
+                AssetStore::open(&self.root, &self.connection, false)
+                    .map_err(|_| Error::AssetIntegrity)?
+                    .preview(asset)
+            }
             SourceFile::Directory(_) => {
                 let format = asset
                     .format()

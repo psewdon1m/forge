@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import executablePath from 'electron';
 import { _electron, expect } from '@playwright/test';
-import { chromeCommand } from './chrome-command.mjs';
+import { chromeCommand, openSpaceNode } from './chrome-command.mjs';
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const parent = path.join(root, '.local', 'qualification');
@@ -53,38 +53,39 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name', { exact: true }).fill('Editor Text qualification');
   await button(page, 'Create project').click();
-  await chromeCommand(page, 'Add object', 'Add Editor');
+  await chromeCommand(page, 'Add object', 'Add Pipeline');
   const editorId = (await state()).nodes.find(item => item.content.typeId === 'forge.pipeline').id;
   const editor = page.getByLabel('Space canvas', { exact: true }).locator(`.react-flow__node[data-id="${editorId}"]`);
   const preview = editor.locator('.asset-card-preview');
-  await editor.dblclick();
-  const canvas = page.getByLabel('Editor canvas', { exact: true });
+  await openSpaceNode(page, editor);
+  const canvas = page.getByLabel('Pipeline canvas', { exact: true });
   const node = name => canvas.getByRole('group', { name, exact: true });
   const surface = await canvas.boundingBox();
   assert(surface);
   async function add(name, x, y) {
-    await page.mouse.click(surface.x + surface.width * x, surface.y + surface.height * y, { button: 'right' });
+    await page.mouse.click(surface.x + surface.width * x, surface.y + surface.height * y);
+    await page.keyboard.press('Tab');
     await canvas.getByRole('menuitem', { name, exact: true }).click();
     await expect(button(node(name), 'Resize ' + name)).toBeEnabled();
   }
   async function connect(from, to) {
-    const source = await node(from).locator('.react-flow__handle.source').boundingBox();
-    const target = await node(to).locator('.react-flow__handle.target').boundingBox();
+    const source = await node(from).locator('.react-flow__handle.source[data-handleid="image"]').boundingBox();
+    const target = await node(to).locator('.react-flow__handle.target[data-handleid="image"]').boundingBox();
     assert(source && target);
     await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
     await page.mouse.down();
     await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 8 });
     await page.mouse.up();
-    await expect(node(to).locator('.react-flow__handle.target')).toHaveAttribute('data-connected', 'true');
+    await expect(node(to).locator('.react-flow__handle.target[data-handleid="image"]')).toHaveAttribute('data-connected', 'true');
     await expect(button(node(to), 'Resize ' + to)).toBeEnabled();
   }
 
   await add('Text', .04, .05);
-  await add('View', .60, .08);
+  await add('Viewer', .60, .08);
   await button(canvas, 'Fit all').click();
   const text = node('Text');
   const field = text.getByRole('textbox', { name: 'Text', exact: true });
-  const rendered = node('View').locator('.editor-view-body img');
+  const rendered = node('Viewer').locator(':is(.editor-view-body,.comparison-stage) img');
   await expect(text.locator('.react-flow__handle.target')).toHaveCount(0);
   await expect(text.getByText('Image out', { exact: true })).toBeVisible();
   const font = text.getByLabel('Font', { exact: true });
@@ -100,12 +101,12 @@ try {
   await size.press('Enter');
   await size.click({ modifiers: ['Control'] });
   await expect(size).toHaveValue('0.08');
-  await connect('Text', 'View');
-  await connect('View', 'Export');
+  await connect('Text', 'Viewer');
+  await connect('Viewer', 'Export');
   await expect(rendered).toHaveCount(0);
   await button(page, 'Back').click();
   await expect(preview).toHaveCount(0);
-  await editor.dblclick();
+  await openSpaceNode(page, editor);
   await add('Frame', .75, .75);
   await button(canvas, 'Fit all').click();
   const width = node('Frame').getByRole('spinbutton', { name: 'Width', exact: true });

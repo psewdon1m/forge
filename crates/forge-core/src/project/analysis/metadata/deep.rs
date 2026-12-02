@@ -4,10 +4,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha512};
 
 use super::intelligence::{self, Intelligence};
-use super::*;
+use super::{semantic::copy_verified_media, *};
 use crate::local_tool::{Scratch, ToolOutput, run_bounded};
 
-const ALGORITHM: &str = "forge.metadata.deep.v2";
+const ALGORITHM: &str = "forge.metadata.deep.v3";
 const TOOL_LIMIT: u64 = 2 * 1024 * 1024;
 const TOOL_DEADLINE: Duration = Duration::from_secs(12);
 const MAX_CACHED_BYTES: usize = 4_195_328;
@@ -129,21 +129,24 @@ impl Project {
         let saved = self.current_metadata_file(target, result, version)?;
         let mut file = saved.asset.clone();
         let mut structure = Intelligence::new();
-        if file.bytes() > MAX_FILE_BYTES {
-            structure.diagnostic(
-                "root",
-                "Structure",
-                intelligence::Status::Limit,
-                "The file exceeds the Deep input limit.",
-            );
-            return Ok(DeepReport {
-                algorithm: ALGORITHM.into(),
-                file_sha256: None,
-                extractors: vec![Extraction::new("Metadata", Status::InputLimit)],
-                structure,
-            });
-        }
-        let (bytes, sha256) = verified_bytes(self, &mut file)?;
+        let large = file.bytes() > MAX_FILE_BYTES;
+        let (scratch, bytes, sha256) = if large {
+            let scratch = Scratch::new(file.name(), &[])?;
+            let sha256 = copy_verified_media(
+                self,
+                &mut file,
+                &mut File::create(&scratch.file)?,
+                || Ok(()),
+            )?;
+            let mut header = Vec::new();
+            File::open(&scratch.file)?
+                .take(HEADER_LIMIT as u64)
+                .read_to_end(&mut header)?;
+            (scratch, header, sha256)
+        } else {
+            let (bytes, sha256) = verified_bytes(self, &mut file)?;
+            (Scratch::new(file.name(), &bytes)?, bytes, sha256)
+        };
         let tools = Tools::detect();
         let key = digest(&encode(&(
             ALGORITHM,
@@ -166,19 +169,23 @@ impl Project {
             return Ok(report);
         }
         let format = details::detect(&bytes[..bytes.len().min(HEADER_LIMIT)], file.name());
-        let scratch = Scratch::new(file.name(), &bytes)?;
         let mut inspection = Inspection::new(format, String::new());
-        details::builtin(&mut inspection, &bytes, true);
-        intelligence::analyze(file.name(), &bytes, &tools, &mut structure)?;
+        if large {
+            structure.diagnostic("root", "Binary structure", intelligence::Status::Limit,
+                "The in-memory binary parser is limited to 128 MiB. Stream and container tags are read separately.");
+        } else {
+            details::builtin(&mut inspection, &bytes, true);
+            intelligence::analyze(file.name(), &bytes, &tools, &mut structure)?;
+            structure.metric(
+                "root",
+                "Integrity",
+                "SHA-512",
+                serde_json::json!(format!("{:x}", Sha512::digest(&bytes))),
+            );
+        }
         structure.standard_fields(&saved);
-        structure.metric(
-            "root",
-            "Integrity",
-            "SHA-512",
-            serde_json::json!(format!("{:x}", Sha512::digest(&bytes))),
-        );
         let mut extractors = vec![
-            exif(&tools, &scratch, &inspection)?,
+            exif_mode(&tools, &scratch, &inspection, !large)?,
             probe(&tools, &scratch, format.media)?,
         ];
         for extractor in &extractors {
@@ -275,6 +282,15 @@ pub(super) fn exif(
     scratch: &Scratch,
     inspection: &Inspection,
 ) -> Result<Extraction> {
+    exif_mode(tools, scratch, inspection, true)
+}
+
+fn exif_mode(
+    tools: &Tools,
+    scratch: &Scratch,
+    inspection: &Inspection,
+    embedded: bool,
+) -> Result<Extraction> {
     let tool = "ExifTool";
     if inspection.mime.starts_with("text/")
         || matches!(
@@ -292,22 +308,18 @@ pub(super) fn exif(
         .file_name()
         .and_then(|name| name.to_str())
         .expect("generated name");
-    let args = [
-        "-config",
-        "",
-        "-j",
-        "-G1:4",
-        "-s",
-        "-a",
-        "-u",
-        "-ee3",
+    let mut args = vec!["-config", "", "-j", "-G1:4", "-s", "-a", "-u"];
+    if embedded {
+        args.push("-ee3");
+    }
+    args.extend([
         "-struct",
         "-api",
         "RequestAll=3",
         "--System:all",
         "--",
         name,
-    ];
+    ]);
     let output = run_bounded(
         program,
         &scratch.directory,

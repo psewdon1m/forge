@@ -1,11 +1,12 @@
-use std::{fs, path::Path, process::Stdio, time::Duration};
+use std::{fs, io::Write, path::Path, process::Stdio, time::Duration};
 
 use serde_json::Value;
 
-use super::{AssetFormat, Cleaned, Error, Removed, Result, images, malformed, note};
+use super::{AssetFormat, Cleaned, CleanerMode, Error, Removed, Result, images, malformed, note};
+use crate::assets::{MAX_SPACE_IMPORT_BYTES, copy_and_hash_progress};
 use crate::local_tool::{Scratch, ToolOutput, executable, run_bounded};
 
-pub(super) fn wav(bytes: &[u8]) -> Result<Cleaned> {
+pub(super) fn wav(bytes: &[u8], mode: CleanerMode) -> Result<Cleaned> {
     if !bytes.starts_with(b"RIFF") || bytes.get(8..12) != Some(b"WAVE") {
         return Err(malformed());
     }
@@ -17,7 +18,7 @@ pub(super) fn wav(bytes: &[u8]) -> Result<Cleaned> {
     let mut samples = false;
     while offset < end {
         let (kind, content, next) = images::riff_chunk(&bytes[..end], offset)?;
-        if matches!(kind, b"fmt " | b"fact" | b"data") {
+        if matches!(kind, b"fmt " | b"data") || kind == b"fact" && !mode.full() {
             format |= kind == b"fmt " && content.len() >= 16;
             samples |= kind == b"data";
             images::push_chunk(&mut out, kind, content)?;
@@ -49,7 +50,7 @@ fn code(bytes: &[u8]) -> String {
         .collect()
 }
 
-pub(super) fn flac(bytes: &[u8]) -> Result<Cleaned> {
+pub(super) fn flac(bytes: &[u8], mode: CleanerMode) -> Result<Cleaned> {
     if !bytes.starts_with(b"fLaC") {
         return Err(malformed());
     }
@@ -69,6 +70,10 @@ pub(super) fn flac(bytes: &[u8]) -> Result<Cleaned> {
             }
             out.extend_from_slice(block);
             out[4] = 0x80;
+            if mode.full() && out[26..42] != [0; 16] {
+                out[26..42].fill(0);
+                note(&mut removed, "FLAC stream MD5");
+            }
         } else {
             if kind == 0 || kind == 127 {
                 return Err(malformed());
@@ -115,6 +120,7 @@ fn tool(
     args: &[&str],
     time: u64,
     limit: u64,
+    checkpoint: &mut impl FnMut() -> Result<()>,
 ) -> Result<Vec<u8>> {
     let reply = run_bounded(
         path,
@@ -122,7 +128,7 @@ fn tool(
         args,
         Stdio::from(fs::File::open(input)?),
         (Duration::from_secs(time), limit),
-        &mut || Ok(()),
+        checkpoint,
     )?;
     match reply {
         ToolOutput::Complete(data) => Ok(data),
@@ -131,7 +137,12 @@ fn tool(
     }
 }
 
-fn inspect(program: &Path, scratch: &Scratch, path: &Path) -> Result<Value> {
+fn inspect(
+    program: &Path,
+    scratch: &Scratch,
+    path: &Path,
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<Value> {
     let data = tool(
         program,
         scratch,
@@ -152,6 +163,7 @@ fn inspect(program: &Path, scratch: &Scratch, path: &Path) -> Result<Value> {
         ],
         20,
         1024 * 1024,
+        checkpoint,
     )?;
     serde_json::from_slice(&data).map_err(|_| malformed())
 }
@@ -175,6 +187,36 @@ fn playable(stream: &Value) -> bool {
         .pointer("/disposition/attached_pic")
         .and_then(Value::as_u64)
         != Some(1)
+}
+
+pub(super) fn requires_remux(kind: AssetFormat) -> bool {
+    matches!(
+        kind,
+        AssetFormat::Mp3
+            | AssetFormat::Aac
+            | AssetFormat::M4a
+            | AssetFormat::Mp4
+            | AssetFormat::Mov
+            | AssetFormat::Mkv
+            | AssetFormat::Webm
+    )
+}
+
+fn timecode_track(stream: &Value) -> bool {
+    stream.get("codec_type").and_then(Value::as_str) == Some("data")
+        && stream.get("codec_tag_string").and_then(Value::as_str) == Some("tmcd")
+}
+
+fn timecode(stream: &Value) -> Option<&str> {
+    let text = stream.pointer("/tags/timecode")?.as_str()?;
+    let bytes = text.as_bytes();
+    (bytes.len() == 11
+        && bytes.iter().enumerate().all(|(index, byte)| match index {
+            2 | 5 => *byte == b':',
+            8 => matches!(byte, b':' | b';'),
+            _ => byte.is_ascii_digit(),
+        }))
+    .then_some(text)
 }
 
 fn expected_variants(kind: AssetFormat) -> (&'static str, &'static str) {
@@ -203,16 +245,40 @@ fn known_technical(group: &str) -> bool {
     )
 }
 
-fn verify_tags(before: Option<&Value>, after: Option<&Value>, removed: &mut Removed) -> Result<()> {
+fn language(stream: &Value) -> Option<&str> {
+    let title = stream
+        .pointer("/tags/language")
+        .or_else(|| stream.pointer("/tags/LANGUAGE"))?
+        .as_str()?;
+    (title.len() <= 24
+        && !title.is_empty()
+        && title
+            .bytes()
+            .all(|byte| byte.is_ascii_alphabetic() || byte == b'-'))
+    .then_some(title)
+}
+
+fn verify_tags(
+    before: Option<&Value>,
+    after: Option<&Value>,
+    language: Option<&str>,
+    timecode: Option<&str>,
+    removed: &mut Removed,
+) -> Result<()> {
     if let Some(after) = after.and_then(Value::as_object) {
         for (key, value) in after {
             let neutral = match key.to_ascii_lowercase().as_str() {
-                "handler_name" => matches!(
-                    value.as_str(),
-                    Some("VideoHandler" | "SoundHandler" | "SubtitleHandler")
-                ),
-                "language" => matches!(value.as_str(), Some("und" | "")),
+                "handler_name" => {
+                    matches!(
+                        value.as_str(),
+                        Some("VideoHandler" | "SoundHandler" | "SubtitleHandler")
+                    ) || timecode.is_some() && value.as_str() == Some("TimeCodeHandler")
+                }
+                "language" => {
+                    matches!(value.as_str(), Some("und" | "")) || value.as_str() == language
+                }
                 "encoder" => matches!(value.as_str(), Some("Lavf" | "Lavc" | "")),
+                "timecode" => timecode.is_some() && value.as_str() == timecode,
                 _ => known_technical(key),
             };
             if !neutral {
@@ -239,7 +305,13 @@ fn verify_tags(before: Option<&Value>, after: Option<&Value>, removed: &mut Remo
     Ok(())
 }
 
-pub(super) fn remux(kind: AssetFormat, name: &str, bytes: Vec<u8>) -> Result<Cleaned> {
+pub(super) fn remux(
+    kind: AssetFormat,
+    scratch: &Scratch,
+    mode: CleanerMode,
+    destination: &mut impl Write,
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<(u64, String, Removed)> {
     let missing = || {
         Error::Link(
             "CLEAN_FORMAT_UNAVAILABLE",
@@ -248,9 +320,7 @@ pub(super) fn remux(kind: AssetFormat, name: &str, bytes: Vec<u8>) -> Result<Cle
     };
     let ffmpeg = executable("FORGE_MEDIA_FFMPEG", "ffmpeg").ok_or_else(missing)?;
     let ffprobe = executable("FORGE_METADATA_FFPROBE", "ffprobe").ok_or_else(missing)?;
-    let scratch = Scratch::new(name, &bytes)?;
-    drop(bytes);
-    let original = inspect(&ffprobe, &scratch, &scratch.file)?;
+    let original = inspect(&ffprobe, scratch, &scratch.file, checkpoint)?;
     let (probe_kind, muxer) = expected_variants(kind);
     if !original
         .pointer("/format/format_name")
@@ -268,6 +338,8 @@ pub(super) fn remux(kind: AssetFormat, name: &str, bytes: Vec<u8>) -> Result<Cle
     if expected.is_empty() {
         return Err(malformed());
     }
+    let mov_family = matches!(kind, AssetFormat::Mp4 | AssetFormat::Mov);
+    let mut retained_timecode = None;
     let mut removed = Removed::new();
     for stream in originals.iter().filter(|stream| !playable(stream)) {
         if stream
@@ -276,6 +348,22 @@ pub(super) fn remux(kind: AssetFormat, name: &str, bytes: Vec<u8>) -> Result<Cle
             == Some(1)
         {
             note(&mut removed, "Attached cover art");
+        } else if mode.full() {
+            note(&mut removed, "Media attachment or timed metadata track");
+        } else if mov_family
+            && timecode_track(stream)
+            && retained_timecode.is_none()
+            && let Some(code) = timecode(stream)
+        {
+            let mut videos = expected.iter().enumerate().filter(|(_, video)| {
+                video.get("codec_type").and_then(Value::as_str) == Some("video")
+                    && timecode(video) == Some(code)
+            });
+            let (index, _) = videos.next().ok_or_else(malformed)?;
+            if videos.next().is_some() {
+                return Err(malformed());
+            }
+            retained_timecode = Some((index, code, stream));
         } else {
             return Err(Error::Link(
                 "CLEAN_FORMAT_UNAVAILABLE",
@@ -296,33 +384,68 @@ pub(super) fn remux(kind: AssetFormat, name: &str, bytes: Vec<u8>) -> Result<Cle
         DEMUXERS,
         "-fflags",
         "+bitexact",
-        "-i",
-        "fd:",
-        "-map_metadata",
-        "-1",
-        "-map_metadata:s",
-        "-1",
-        "-map_chapters",
-        "-1",
-        "-c",
-        "copy",
-        "-fflags",
-        "+bitexact",
     ]
     .into_iter()
     .map(str::to_owned)
     .collect::<Vec<_>>();
+    if mode.full()
+        && originals
+            .iter()
+            .any(|stream| stream.get("codec_type").and_then(Value::as_str) == Some("video"))
+    {
+        owned.extend(["-display_rotation:v", "0"].map(str::to_owned));
+        for stream in &originals {
+            if stream
+                .get("side_data_list")
+                .and_then(Value::as_array)
+                .is_some_and(|entries| {
+                    entries.iter().any(|entry| {
+                        entry.get("side_data_type").and_then(Value::as_str)
+                            == Some("Display Matrix")
+                    })
+                })
+            {
+                note(&mut removed, "Video display orientation");
+            }
+        }
+    }
+    owned.extend(
+        [
+            "-i",
+            "fd:",
+            "-map_metadata",
+            "-1",
+            "-map_metadata:s",
+            "-1",
+            "-map_chapters",
+            "-1",
+            "-c",
+            "copy",
+            "-fflags",
+            "+bitexact",
+        ]
+        .map(str::to_owned),
+    );
     let mut video = 0;
-    for item in &expected {
+    for (output_stream, item) in expected.iter().enumerate() {
         let index = item
             .get("index")
             .and_then(Value::as_u64)
             .ok_or_else(malformed)?;
         owned.extend(["-map".into(), format!("0:{index}")]);
-        if item.get("codec_type").and_then(Value::as_str) == Some("video") {
+        if !mode.full()
+            && let Some(language) = language(item)
+        {
+            owned.extend([
+                format!("-metadata:s:{output_stream}"),
+                format!("language={language}"),
+            ]);
+        }
+        if mode.full() && item.get("codec_type").and_then(Value::as_str) == Some("video") {
             if let Some(filter) = match item.get("codec_name").and_then(Value::as_str) {
                 Some("h264") => Some("filter_units=remove_types=6"),
                 Some("hevc") => Some("filter_units=remove_types=39|40"),
+                Some("av1") => Some("filter_units=remove_types=5"),
                 _ => None,
             } {
                 owned.extend([format!("-bsf:v:{video}"), filter.into()]);
@@ -334,12 +457,55 @@ pub(super) fn remux(kind: AssetFormat, name: &str, bytes: Vec<u8>) -> Result<Cle
     if kind == AssetFormat::Mp3 {
         owned.extend(["-id3v2_version", "0", "-write_id3v1", "0"].map(str::to_owned));
     }
-    owned.extend(["-fs", "134217728", "-f", muxer, "cleaned-media.bin"].map(str::to_owned));
+    if mov_family {
+        if let Some((index, code, _)) = retained_timecode {
+            owned.extend([format!("-metadata:s:{index}"), format!("timecode={code}")]);
+        }
+        owned.extend([
+            "-write_tmcd".into(),
+            u8::from(retained_timecode.is_some()).to_string(),
+        ]);
+    }
+    owned.extend([
+        "-fs".into(),
+        (MAX_SPACE_IMPORT_BYTES + 1).to_string(),
+        "-f".into(),
+        muxer.into(),
+        "cleaned-media.bin".into(),
+    ]);
     let args: Vec<_> = owned.iter().map(String::as_str).collect();
     let result = (|| {
-        tool(&ffmpeg, &scratch, &scratch.file, &args, 90, 64 * 1024)?;
-        let sanitized = inspect(&ffprobe, &scratch, &output)?;
-        let after = streams(&sanitized)?;
+        let timeout = 90 + fs::metadata(&scratch.file)?.len() / (32 * 1024 * 1024);
+        tool(
+            &ffmpeg,
+            scratch,
+            &scratch.file,
+            &args,
+            timeout,
+            64 * 1024,
+            checkpoint,
+        )?;
+        if fs::metadata(&output)?.len() > MAX_SPACE_IMPORT_BYTES {
+            return Err(Error::Limit);
+        }
+        let sanitized = inspect(&ffprobe, scratch, &output, checkpoint)?;
+        let mut after = streams(&sanitized)?;
+        if let Some((index, code, original_track)) = retained_timecode {
+            let track = after
+                .pop()
+                .filter(|track| timecode_track(track) && timecode(track) == Some(code))
+                .ok_or_else(malformed)?;
+            if after.get(index).and_then(|stream| timecode(stream)) != Some(code) {
+                return Err(malformed());
+            }
+            verify_tags(
+                original_track.get("tags"),
+                track.get("tags"),
+                Some("eng"),
+                Some(code),
+                &mut removed,
+            )?;
+        }
         let field = |item: &Value, key: &str| item.get(key).cloned();
         if after.len() != expected.len()
             || expected.iter().zip(&after).any(|(a, b)| {
@@ -365,14 +531,18 @@ pub(super) fn remux(kind: AssetFormat, name: &str, bytes: Vec<u8>) -> Result<Cle
         verify_tags(
             original.pointer("/format/tags"),
             sanitized.pointer("/format/tags"),
+            None,
+            None,
             &mut removed,
         )?;
-        for (a, b) in expected.iter().zip(&after) {
-            verify_tags(a.get("tags"), b.get("tags"), &mut removed)?;
-        }
-        let length = fs::metadata(&output)?.len();
-        if length >= crate::assets::MAX_FILE_BYTES {
-            return Err(Error::Limit);
+        for (index, (a, b)) in expected.iter().zip(&after).enumerate() {
+            verify_tags(
+                a.get("tags"),
+                b.get("tags"),
+                (!mode.full()).then(|| language(a)).flatten(),
+                retained_timecode.and_then(|(video, code, _)| (index == video).then_some(code)),
+                &mut removed,
+            )?;
         }
         // A bounded remux must cover the source duration. MP3/raw AAC probes can differ by a packet.
         let duration = |value: &Value| {
@@ -386,7 +556,14 @@ pub(super) fn remux(kind: AssetFormat, name: &str, bytes: Vec<u8>) -> Result<Cle
         {
             return Err(malformed());
         }
-        Ok((fs::read(&output)?, removed))
+        let mut remaining = MAX_SPACE_IMPORT_BYTES;
+        let (bytes, sha256) = copy_and_hash_progress(
+            &mut fs::File::open(&output)?,
+            destination,
+            &mut remaining,
+            |_| checkpoint(),
+        )?;
+        Ok((bytes, sha256, removed))
     })();
     let _ = fs::remove_file(output);
     result

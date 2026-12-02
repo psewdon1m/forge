@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import electron from 'electron';
 import { _electron, expect } from '@playwright/test';
 import { chromeCommand, openSpaceNode } from './chrome-command.mjs';
@@ -313,7 +313,85 @@ try {
   assert.equal((await completionEvents()).length, 1);
   assert.equal((await flashes()).length, 2, 'A failed Saver must not send a pulse');
   assert.deepEqual(await indicatorRecords(), records, 'A blocked pulse must not be recorded as an Indicator activation');
-  console.log('Signal controls, Indicator flashes, Calendar completion, reopening and failure behavior PASS. Evidence: ' + run);
+
+  const relay = randomUUID();
+  const add = (id, type, label, payload = {}) => apply({ kind: 'add', node: { id, label, position: { x: 800, y: 680 },
+    content: { kind: 'portal', typeId: 'forge.' + type, plainId: randomUUID(), schemaVersion: 1, payload: JSON.stringify(payload) } } });
+  const connect = (source, port, target, input) => apply({ kind: 'connect', id: randomUUID(),
+    source: { nodeId: source, portId: port }, target: { nodeId: target, portId: input } });
+  await add(relay, 'junction', 'Relay', 'Signal');
+  await connect(buttonId, 'signal', relay, 'in');
+  const parallelIndicators = [indicatorId, ...Array.from({ length: 23 }, () => randomUUID())];
+  for (const [index, id] of parallelIndicators.entries()) {
+    if (index) await add(id, 'indicator', 'Parallel Indicator ' + index);
+    await connect(index ? relay : buttonId, index ? 'out' : 'signal', id, 'trigger');
+  }
+  await page.evaluate(() => {
+    window.testSignalDeliveries = [];
+    window.forge.project.onWorkflow(event => {
+      if (event.signalDelivery) window.testSignalDeliveries.push(event.signalDelivery);
+    });
+  });
+  const sent = await value('runWorkflow', { projectId: savedSchedule.projectId, nodeId: buttonId });
+  assert.equal(sent.failed, 0);
+  const deliveries = await page.evaluate(() => window.testSignalDeliveries);
+  assert.equal(deliveries.length, 1);
+  const [delivery] = deliveries;
+  assert.equal(delivery.sourceId, buttonId);
+  assert.equal(delivery.pulse, sent.pulse);
+  assert(Number.isSafeInteger(delivery.signalAt));
+  assert.deepEqual(delivery.targets.map(target => target.nodeId).sort(), parallelIndicators.sort());
+  assert(delivery.targets.every(target => target.indicator && target.portId === 'trigger'));
+  const added = (await indicatorRecords()).filter(name => !records.includes(name));
+  assert.equal(added.length, parallelIndicators.length);
+  for (const name of added) {
+    const line = await readFile(path.join(history, name), 'utf8');
+    assert(line.startsWith(new Date(delivery.signalAt).toISOString() + ' — '), line);
+    assert(line.includes('[' + sent.pulse + ']'), line);
+  }
+  const schedulerProject = path.join(run, 'Scheduler');
+  await mkdir(schedulerProject);
+  const parallel = await app.evaluate(async (_, { moduleUrl, directory }) => {
+    const require = process.getBuiltinModule('module').createRequire(moduleUrl);
+    const { WorkflowRunner } = require(process.getBuiltinModule('url').fileURLToPath(moduleUrl));
+    const nodes = [['source', 'signal-button'], ['slow', 'metadata-cleaner'], ['fast', 'metadata-cleaner'],
+      ['dependent', 'metadata-cleaner'], ['afterFast', 'indicator']]
+      .map(([id, type]) => ({ id, label: id, content: { typeId: 'forge.' + type, payload: '{}' } }));
+    const wire = (source, target, dataType = 'Signal') => ({ dataType, source: { nodeId: source },
+      target: { nodeId: target, portId: dataType === 'Signal' ? 'trigger' : 'files' } });
+    const links = [wire('source', 'slow'), wire('source', 'fast'), wire('source', 'dependent'),
+      wire('slow', 'dependent', 'FileCollection'), wire('fast', 'afterFast')];
+    const releaseSlow = Promise.withResolvers();
+    const fastDispatched = Promise.withResolvers();
+    const entered = [];
+    const events = [];
+    const runner = new WorkflowRunner(async command => {
+      if (command.kind === 'view') return { ok: true, value: { space: { nodes, links } } };
+      entered.push(command.targetId);
+      if (command.targetId === 'slow') await releaseSlow.promise;
+      return { ok: true, value: { cleaned: 1, failed: 0 } };
+    }, () => directory, (_project, nodeId, status, _view, _schedules, pulse) => {
+      if (pulse) events.push(pulse);
+      if (pulse?.sourceId === 'fast') fastDispatched.resolve();
+      if (status?.state === 'running' && nodeId !== 'source') events.push({ nodeId, signalAt: status.signalAt });
+    });
+    const workflow = runner.run('project', 'source');
+    let timeout;
+    const advanced = await Promise.race([fastDispatched.promise.then(() => true),
+      new Promise(resolve => { timeout = setTimeout(resolve, 4000, false); })]);
+    clearTimeout(timeout);
+    const beforeRelease = [...entered];
+    releaseSlow.resolve();
+    const result = await workflow;
+    return { advanced, beforeRelease, entered, events, result };
+  }, { moduleUrl: pathToFileURL(path.join(root, 'apps/desktop/workflow-runner.mjs')).href, directory: schedulerProject });
+  assert(parallel.advanced, 'A ready downstream branch waited for unrelated work');
+  assert.deepEqual(parallel.beforeRelease.sort(), ['fast', 'slow']);
+  assert.equal(parallel.entered.at(-1), 'dependent');
+  assert.equal(parallel.result.value.success, 3);
+  const initialDelivery = parallel.events.find(event => event.sourceId === 'source');
+  assert(parallel.events.filter(event => event.nodeId).every(event => event.signalAt === initialDelivery.signalAt));
+  console.log('Signal controls, synchronized fan-out, Indicator flashes and Calendar behavior PASS. Evidence: ' + run);
 } finally {
   await app.close();
 }

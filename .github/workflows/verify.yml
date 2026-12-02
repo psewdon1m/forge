@@ -226,12 +226,18 @@ jobs:
       - name: Verify file import parity and mixed Pool outputs
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
         run: node tests/file-pool-desktop.mjs
+      - name: Verify live file filters and downstream files
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
+        run: node tests/file-filters-desktop.mjs
       - name: Verify Sources previews and URL collections
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
         run: node tests/sources-desktop.mjs
       - name: Verify Compressor modes, naming, and Saver handoff
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
         run: node tests/compressor-desktop.mjs
+      - name: Verify synchronized Signal delivery and Calendar workflows
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
+        run: node tests/signal-controls-desktop.mjs
       - name: Verify application settings export and restore across desktop profiles
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
         run: node tests/settings-backup-desktop.mjs
@@ -283,6 +289,12 @@ jobs:
       - name: Verify Editor graph, preview cancellation, export and restore
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-media' }}
         run: node tests/editor-desktop.mjs
+      - name: Verify Pipeline Viewer, Crop and audio monitors
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-media' }}
+        run: node tests/pipeline-media-desktop.mjs
+      - name: Verify Cinema Viewer journals and capture
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-media' }}
+        run: node tests/cinema-viewer-desktop.mjs
       - name: Verify Git review, commits, safe checkout and restored cards
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-media' }}
         run: node tests/git-desktop.mjs
@@ -418,5 +430,9 @@ jobs:
             node "tests/$test.mjs"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          node tests/metadata-cleaner-windows.mjs --full
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tests/metadata-cleaner-expanded-windows.mjs --generated-fixtures
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/metadata-cleaner-expanded-windows.mjs --generated-fixtures --full
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

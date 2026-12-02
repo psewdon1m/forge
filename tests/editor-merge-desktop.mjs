@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import executablePath from 'electron';
 import { _electron, expect } from '@playwright/test';
-import { chromeCommand } from './chrome-command.mjs';
+import { chromeCommand, openSpaceNode } from './chrome-command.mjs';
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const parent = path.join(root, '.local', 'qualification');
@@ -49,7 +49,7 @@ try {
   await choose([file]);
   await button(page, 'Import files').click();
   await expect.poll(async () => (await api('view')).space.nodes.length).toBe(1);
-  await chromeCommand(page, 'Add object', 'Add Editor');
+  await chromeCommand(page, 'Add object', 'Add Pipeline');
   await chromeCommand(page, 'Add object', 'Add Palette');
   await button(page, 'Fit all').click();
   const { space } = await api('view');
@@ -67,7 +67,7 @@ try {
     await button(links, 'Connect').click();
     await button(links, 'Close links').click();
   }
-  await dataLink(bg.id + ':images', editorId + ':images');
+  await dataLink(bg.id + ':file', editorId + ':images');
   await dataLink(editorId + ':image', paletteId + ':images');
   const linkId = (await api('view')).space.links.find(link => link.source.nodeId === editorId).id;
   const output = async () => (await api('linkedAssets', { projectId, targetId: paletteId, linkId, offset: 0, limit: 1 })).items[0];
@@ -82,8 +82,8 @@ try {
       change: { kind: 'editEditorCanvas', id: editorId, document: edit(document) } });
   }
 
-  await editor.dblclick();
-  const canvas = page.getByLabel('Editor canvas', { exact: true });
+  await openSpaceNode(page, editor);
+  const canvas = page.getByLabel('Pipeline canvas', { exact: true });
   const node = name => canvas.getByRole('group', { name, exact: true });
   await chromeCommand(page, 'New node', 'Merge');
   await expect(button(node('Merge'), 'Resize Merge')).toBeEnabled();
@@ -105,10 +105,10 @@ try {
   await chromeCommand(page, 'File', 'Open Project…');
   await expect(button(page, 'Fit all')).toBeEnabled();
   await button(page, 'Fit all').click();
-  await editor.dblclick();
+  await openSpaceNode(page, editor);
   const handle = (id, direction) => canvas.locator(`.react-flow__node[data-id="${id}"] .react-flow__handle.${direction}`);
   const input = target => node('Merge').locator(`.react-flow__handle.target[data-handleid="${target}"]`);
-  const outputPort = name => node(name).locator('.react-flow__handle.source');
+  const outputPort = name => node(name).locator('.react-flow__handle.source[data-handleid="image"]');
   await expect(canvas.locator(`.react-flow__node[data-id="${viewer.id}"]`)).toHaveCount(1);
   await button(canvas, 'Fit all').click();
   for (const [port, label] of [['background', 'Background'], ['foreground', 'Foreground'], ['mask', 'Mask']]) {
@@ -118,7 +118,7 @@ try {
   const colors = await Promise.all(['background', 'foreground', 'mask'].map(port =>
     input(port).evaluate(handle => getComputedStyle(handle).borderTopColor)));
   assert.equal(new Set(colors).size, 3);
-  for (const name of ['Import', 'Background', 'Frame', 'View', 'Merge']) {
+  for (const name of ['Import', 'Background', 'Frame', 'Viewer', 'Merge']) {
     const scope = name === 'Background' ? node(name).first() : node(name);
     await expect(scope.getByText('Image out', { exact: true })).toBeVisible();
   }
@@ -134,12 +134,12 @@ try {
     await expect(button(node('Merge'), 'Resize Merge')).toBeEnabled();
   }
   await connect(handle(mask.id, 'source'), input('mask'));
-  await connect(outputPort('Merge'), node('View').locator('.react-flow__handle.target'));
-  await connect(outputPort('View'), node('Export').locator('.react-flow__handle.target'));
+  await connect(outputPort('Merge'), node('Viewer').locator('.react-flow__handle.target[data-handleid="image"]'));
+  await connect(outputPort('Viewer'), node('Export').locator('.react-flow__handle.target'));
   assert.equal(await output(), undefined);
   await connect(outputPort('Import'), input('background'));
   await expect.poll(async () => (await output())?.versionId).toBe(bg.content.asset.versionId);
-  await expect(node('View').locator('.editor-view-body img')).toHaveClass('alpha-checker');
+  await expect(node('Viewer').locator(':is(.editor-view-body,.comparison-stage) img')).toHaveClass('alpha-checker');
   await connect(handle(foreground.id, 'source'), input('foreground'));
   await expect.poll(async () => (await output())?.name).toBe('Merge.png');
   await button(page, 'Back').click();
@@ -153,22 +153,22 @@ try {
   });
   await expect(preview).toBeVisible();
   await expect.poll(() => pixels(preview)).toEqual([[64, 0, 0, 255], [0, 64, 0, 255]]);
-  await editor.dblclick();
+  await openSpaceNode(page, editor);
   await node('Merge').getByLabel('Apply Mode', { exact: true }).selectOption('screen');
   await button(page, 'Back').click();
   await expect.poll(() => pixels(preview)).toEqual([[64, 0, 0, 255], [64, 64, 0, 255]]);
-  await editor.dblclick();
+  await openSpaceNode(page, editor);
   await node('Merge').getByLabel('Operator', { exact: true }).selectOption('stencil');
   await button(page, 'Back').click();
   await expect.poll(() => pixels(preview)).toEqual([[64, 0, 0, 255], [0, 0, 0, 0]]);
-  await editor.dblclick();
+  await openSpaceNode(page, editor);
   await connect(handle(foreground.id, 'source'), input('mask'));
   const incoming = (await state()).document.lines.filter(line => line.to === mergeId);
   assert.equal(incoming.length, 3);
   assert.deepEqual(incoming.filter(line => line.from === foreground.id).map(line => line.targetPort).sort(), ['foreground', 'mask']);
   await button(page, 'Back').click();
   await expect.poll(async () => (await pixels(preview)).map(pixel => pixel[3])).toEqual([209, 209]);
-  await editor.dblclick();
+  await openSpaceNode(page, editor);
   const merge = node('Merge');
   const mode = merge.getByLabel('Apply Mode', { exact: true });
   const operator = merge.getByLabel('Operator', { exact: true });

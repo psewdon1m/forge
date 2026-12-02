@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { MetadataSelection, MetadataStructure, MetadataStructureStatus } from './project-api';
+import { useMetadataReport } from './metadata-report';
 
 export type StructureView = 'Structure' | 'Embedded assets' | 'Coverage';
 
@@ -51,13 +52,14 @@ function Observations({ structure, selected }: { structure: MetadataStructure; s
       <td>{typeof field.value === 'string' ? field.value :
         typeof field.value === 'object' && field.value !== null ? <details><summary>Show {field.dataType}</summary>
           <pre>{JSON.stringify(field.value, null, 2)}</pre></details> : String(field.value)}</td>
-      <td>{field.evidence.analyzer} · {field.evidence.key}</td>
+      <td className="metadata-source"><strong>{field.evidence.analyzer}</strong><code>{field.evidence.key}</code></td>
     </tr>)}</tbody>
   </table>;
 }
 
 export function StructureEvidence({ view, ...selection }: MetadataSelection & { view: StructureView }) {
-  const [report, setReport] = useState<MetadataStructure>();
+  const [deep, setReport] = useMetadataReport(selection, 'deep');
+  const report = deep?.structure;
   const [selected, select] = useState('root');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -69,7 +71,7 @@ export function StructureEvidence({ view, ...selection }: MetadataSelection & { 
     setMessage('');
     try {
       const result = await window.forge?.project.metadataDeep(selection);
-      if (result?.ok && result.value.structure) setReport(result.value.structure);
+      if (result?.ok && result.value.structure) setReport(result.value);
       else setMessage(result && !result.ok ? result.error.message : 'Structure inspection is unavailable.');
     } catch {
       setMessage('Could not read the structure.');
@@ -94,7 +96,7 @@ export function StructureEvidence({ view, ...selection }: MetadataSelection & { 
     }
   }
 
-  return <section className="metadata-evidence" aria-label={view} aria-busy={busy}>
+  return <section className="metadata-report metadata-evidence" aria-label={view} aria-busy={busy}>
     {!report && <button type="button" disabled={busy} onClick={() => void scan()}>Run Deep scan</button>}
     {busy && <p role="status">Working…</p>}
     {message && <p role="status">{message}</p>}
@@ -116,13 +118,16 @@ export function StructureEvidence({ view, ...selection }: MetadataSelection & { 
       </section>}
     </> : <>
       {item && <button type="button" onClick={() => select('root')}>Show file structure</button>}
-      {blocks.length > 0 && <table aria-label="Binary blocks">
+      {blocks.length > 0 && <section className="metadata-report-panel"><h3>Binary blocks</h3><table aria-label="Binary blocks">
         <thead><tr><th scope="col">Block</th><th scope="col">Offset</th><th scope="col">Bytes</th></tr></thead>
         <tbody>{blocks.map((block, index) => <tr key={index}>
           <th scope="row">{block.kind}</th><td>{block.offset}</td><td>{block.bytes}</td>
         </tr>)}</tbody>
-      </table>}
-      <Observations structure={report} selected={selected} />
+      </table></section>}
+      <section className="metadata-report-panel">
+        <h3>Structure observations <small>{report.observations.filter(field => field.file === selected).length}</small></h3>
+        <Observations structure={report} selected={selected} />
+      </section>
     </>)}
   </section>;
 }

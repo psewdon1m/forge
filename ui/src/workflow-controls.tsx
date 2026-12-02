@@ -23,6 +23,7 @@ export type WorkflowStatus = { state: 'done' | 'error' | 'running'; pulse?: stri
   conversion?: Progress; compression?: Progress; revision?: Progress; render?: Progress; cleaning?: Progress };
 export type WorkflowEvent = {
   projectId: string; nodeId?: string; status?: WorkflowStatus; view?: ProjectView; signalSchedules?: Record<string, number>;
+  signalDelivery?: { sourceId: string; pulse: string; signalAt: number; targets: { nodeId: string; portId: string; indicator: boolean }[] };
 };
 export const workflowCardOnly = (kind: string) => ['converter', 'compressor', 'saver', 'metadataCleaner'].includes(kind) || isSignalKind(kind);
 
@@ -117,7 +118,7 @@ export function WorkflowControls({ kind, settings, status, disabled, onSave, onR
         <div className="workflow-export-path">
           <label>Export path
             <input value={pathDraft ?? displayExportPath(exportPath)} placeholder={displayExportPath(linkedExportPath?.folder ?? 'root')}
-              data-help="Set the output folder. Saver replaces files with the same final name in this folder."
+              data-help="Saver writes files directly into this folder, creates missing folders in the path, and replaces files with the same final name."
               onChange={event => { setPathDraft(event.currentTarget.value); setPathError(''); }} />
           </label>
           <button type="button" onClick={() => void chooseExportPath()} disabled={!projectId}>Choose</button>
@@ -164,9 +165,10 @@ export function WorkflowProgress({ state, progress, label }: { state: WorkflowSt
   </div>;
 }
 
-export function MetadataCleanerPreview({ projectId, targetId, revision, active, disabled, status, onRun }: {
-  projectId?: string; targetId: string; revision: number; active: boolean; disabled: boolean;
-  status?: WorkflowStatus; onRun: () => void;
+export function MetadataCleanerPreview({ projectId, targetId, revision, active, status, settings, disabled, onSave }: {
+  projectId?: string; targetId: string; revision: number; active: boolean;
+  status?: WorkflowStatus; settings: WorkflowConfig; disabled: boolean;
+  onSave: (settings: WorkflowConfig) => Promise<boolean>;
 }) {
   const [count, setCount] = useState<number>();
   const running = status?.state === 'running';
@@ -190,13 +192,18 @@ export function MetadataCleanerPreview({ projectId, targetId, revision, active, 
     return () => { current = false; window.clearTimeout(timer); };
   }, [projectId, targetId, revision, active, running, status?.pulse]);
   const total = (running ? status?.cleaning?.total : undefined) ?? count;
-  return <div className="workflow-controls nodrag nopan nokey" role="region" aria-label="Metadata Cleaner">
+  return <div className="workflow-controls nodrag nopan nowheel nokey" role="region" aria-label="Metadata Cleaner"
+    onClick={event => event.stopPropagation()}>
+    <label>Cleaning mode
+      <select aria-label="Cleaning mode" value={settings.mode === 'full' ? 'full' : 'balance'} disabled={disabled || running}
+        onChange={event => { void onSave({ ...settings, mode: event.currentTarget.value }); }}>
+        <option value="balance">Balance</option>
+        <option value="full">Full</option>
+      </select>
+    </label>
     <span>{total === undefined ? 'Counting files…' : `${total.toLocaleString()} ${total === 1 ? 'file' : 'files'}`}</span>
     {running && status.cleaning && <WorkflowProgress state={status.state} progress={status.cleaning} label="Metadata cleaning progress" />}
     {!running && status?.detail && <span role={status.state === 'error' ? 'alert' : 'status'}>{status.detail}</span>}
-    <button type="button" className="control" onClick={onRun} disabled={disabled || running || !total} aria-label="Run Metadata Cleaner">
-      <Play size={13} aria-hidden /> Run
-    </button>
   </div>;
 }
 

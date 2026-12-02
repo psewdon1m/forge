@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowRight, BookOpen, Gauge, Grid2X2, HardDrive, Keyboard, Play, RefreshCw, Rocket, Search, X } from 'lucide-react';
+import { ArrowRight, BookOpen, FileSearch, Gauge, Grid2X2, HardDrive, Keyboard, Play, RefreshCw, Rocket, Search, X } from 'lucide-react';
 import { BackupSettings } from './backup-settings';
-import { LogStorageSettings } from './diagnostics-logs';
+import { LogStorageSettings, metadataLogQuery } from './diagnostics-logs';
 import { HotkeySettings, type useHotkeys } from './hotkeys';
 import type { Notify } from './notifications';
-import type { DesktopPreferences, ProjectLocation } from './project-api';
+import type { DesktopPreferences, MetadataRuntimeStatus, ProjectLocation } from './project-api';
 import { UninstallSettings } from './uninstall-settings';
 import { UpdateSettings } from './update-settings';
 import type { useHardwareAcceleration, useSettings } from './use-settings';
@@ -19,6 +19,8 @@ const sections = [
     fields: ['Hardware acceleration', 'Pipeline preview quality', 'Show resource indicators', 'GPU', 'NVENC', 'CUDA', 'CPU', 'FPS', 'Editor render', 'View render logs'] },
   { id: 'playback', title: 'Playback', icon: Play, description: 'Choose how Forge plays audio and video files.',
     fields: ['Default volume', 'Loop audio and video'] },
+  { id: 'metadata', title: 'File analysis', icon: FileSearch, description: 'Check the extended local runtime for Metadata Inspection and Metadata Cleaner.',
+    fields: ['Metadata runtime', 'Retry installation', 'View Metadata logs', 'ExifTool', 'FFmpeg', 'FFprobe', 'PDF layers', 'C2PA', 'Intelligence', 'YOLOX', 'OWL-ViT', 'OCR', 'Whisper', 'OpenUSD'] },
   { id: 'keyboard', title: 'Keyboard', icon: Keyboard, description: 'Customize keyboard shortcuts and restore their defaults.',
     fields: ['Keyboard shortcuts', 'Reset shortcuts'] },
   { id: 'storage', title: 'Storage & backups', icon: HardDrive, description: 'Choose where projects start, manage backups, and control log storage.',
@@ -49,6 +51,72 @@ function Toggle({ title, description, help, checked, disabled, change }: {
     <input type="checkbox" role="switch" aria-label={title} data-help={help} className="settings-switch" checked={checked} disabled={disabled}
       onChange={event => change(event.currentTarget.checked)} />
   </SettingRow>;
+}
+
+const runtimeStatus: Record<MetadataRuntimeStatus['state'], string> = {
+  checking: 'Checking this installation…',
+  preparing: 'Downloading and verifying the signed component…',
+  ready: 'Installed for this release.',
+  unavailable: 'Installation failed. Check Metadata logs for the stage that failed.',
+  notIncluded: 'This installation has no extended component.',
+  development: 'This development build uses locally configured tools and models.',
+};
+
+function MetadataRuntimeSettings({ onOpenLogs }: { onOpenLogs: () => void }) {
+  const api = window.forge?.project;
+  const [status, setStatus] = useState<MetadataRuntimeStatus>();
+  const [error, setError] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  useEffect(() => {
+    if (!api) return;
+    let active = true;
+    let timer: number;
+    async function read() {
+      try {
+        const reply = await api?.metadataRuntimeStatus();
+        if (!reply?.ok) throw new Error('Metadata runtime status unavailable');
+        if (!active) return;
+        setStatus(reply.value);
+        setError(false);
+        if (reply.value.state === 'checking' || reply.value.state === 'preparing') {
+          timer = window.setTimeout(() => void read(), 1000);
+        }
+      } catch {
+        if (active) setError(true);
+      }
+    }
+    void read();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [api, retrying]);
+
+  async function retry() {
+    setRetrying(true);
+    setError(false);
+    try {
+      const reply = await api?.retryMetadataRuntime();
+      if (reply?.ok) setStatus(reply.value);
+      else setError(true);
+    } catch {
+      setError(true);
+    } finally {
+      setRetrying(false);
+    }
+  }
+
+  return <section className="panel" aria-labelledby="settings-metadata-runtime">
+    <h2 id="settings-metadata-runtime">Metadata runtime</h2>
+    <p>Forge renders PDF pages for layer comparison and cleaning. The Windows package also includes ExifTool, FFmpeg and FFprobe for file tags and media streams.</p>
+    <p>The extended component supplies local object detection, OCR and speech transcription, C2PA verification, and tools for formats such as binary USD and 7z.</p>
+    <p role="status">{error || !api ? 'Could not read the Metadata runtime status.' : status ? runtimeStatus[status.state] : 'Checking this installation…'}</p>
+    {status?.state === 'notIncluded' && <p>Install the current full Windows release to use these capabilities.</p>}
+    <div className="backup-actions">
+      {status?.state === 'unavailable' && <button type="button" disabled={retrying}
+        data-help="Download the component for this Forge version, verify it and retry the installation."
+        onClick={() => void retry()}>Retry installation</button>}
+      <button type="button" disabled={!api} onClick={onOpenLogs}
+        data-help="Show Metadata Inspection, Cleaner and runtime events in Logs.">View Metadata logs</button>
+    </div>
+  </section>;
 }
 
 function ProjectLocationSetting({ disabled }: { disabled: boolean }) {
@@ -215,8 +283,8 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
           </SettingRow>
           <Toggle title="Show minimap" description="Show the overview in Space, Scheme and Pipeline."
             disabled={disabled} checked={desktop.minimap} change={minimap => change({ minimap })} />
-          <Toggle title="Auto-refresh imported files" description="Update imported file cards and their outputs when the source changes on disk."
-            help="Update Space and Scheme file cards when the original changes. Directory keeps reading its selected folder live."
+          <Toggle title="Auto-refresh imported files" description="Update imported files and downstream results when the source changes on disk."
+            help="Update Space and Scheme file cards and connected nodes such as Metadata Inspection when the original changes. Directory reads its folder live."
             disabled={disabled} checked={desktop.refreshImportedFiles !== false}
             change={refreshImportedFiles => change({ refreshImportedFiles })} />
         </div>}
@@ -248,6 +316,7 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
             disabled={disabled} checked={desktop.loopMedia} change={loopMedia => change({ loopMedia })} />
           <p className="settings-behavior">File playback continues when you open another view in the same project. Reopen the source player to pause it.</p>
         </div>}
+        {section === 'metadata' && <MetadataRuntimeSettings onOpenLogs={() => onOpenLogs(metadataLogQuery)} />}
         {section === 'keyboard' && <HotkeySettings hotkeys={hotkeys} />}
         {section === 'storage' && <>
           <ProjectLocationSetting disabled={busy} />

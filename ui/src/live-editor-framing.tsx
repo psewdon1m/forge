@@ -97,9 +97,10 @@ function cropRect({ top = 0, right = 0, bottom = 0, left = 0 }: Edges, { width, 
   };
 }
 
-export function EditorMediaFrame({ source, draft, framing, onDraft, onCommit, onApply, children }: {
+export function EditorMediaFrame({ source, draft, framing, onDraft, onCommit, onApply, children, embedded = false }: {
   source?: Size; draft: MediaAdjustments; framing: boolean;
   onDraft: (edit: MediaAdjustments, commit?: boolean) => void; onCommit: () => void; onApply: () => void; children: ReactNode;
+  embedded?: boolean;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
@@ -111,7 +112,7 @@ export function EditorMediaFrame({ source, draft, framing, onDraft, onCommit, on
   const cancelAngle = useRef(false);
   const gesture = useRef<{
     pointer: number; startX: number; startY: number; original: MediaAdjustments; box: DOMRect; rotated: Size; source: Size;
-    edges?: Edge[]; delta?: Edges; angle?: number; pan?: typeof fit; selection?: ReturnType<typeof cropRect>;
+    edges?: Edge[]; delta?: Edges; angle?: number; pan?: typeof fit & { pointerScale: number }; selection?: ReturnType<typeof cropRect>;
   }>(undefined);
   const angle = draft.rotation ?? 0;
   const displayedAngle = angle.toFixed(1);
@@ -120,7 +121,8 @@ export function EditorMediaFrame({ source, draft, framing, onDraft, onCommit, on
   const movableCrop = Boolean(crop && rotated && (crop.width < rotated.width || crop.height < rotated.height));
   const shown = framing ? rotated : crop;
   const scale = shown ? Math.max(0, Math.min(
-    (size.width - (framing ? 150 : 0)) / shown.width, (size.height - (framing ? 60 : 0)) / shown.height,
+    (size.width - (framing ? embedded ? Math.min(100, size.width / 3) : 150 : 0)) / shown.width,
+    (size.height - (framing ? embedded ? 44 : 60 : 0)) / shown.height,
   )) : 0;
   const updateCropModifiers = useEffectEvent((event: KeyboardEvent) => {
     const active = gesture.current;
@@ -145,8 +147,9 @@ export function EditorMediaFrame({ source, draft, framing, onDraft, onCommit, on
       element.focus({ preventScroll: true });
       const sensitivity = event.deltaMode === 1 ? .035 : event.deltaMode === 2 ? .5 : .0018;
       const box = element.getBoundingClientRect();
-      const x = event.clientX - box.x - box.width / 2;
-      const y = event.clientY - box.y - box.height / 2;
+      const pointerScale = element.clientWidth / box.width;
+      const x = (event.clientX - box.x - box.width / 2) * pointerScale;
+      const y = (event.clientY - box.y - box.height / 2) * pointerScale;
       setView(previous => {
         const next = clamp(previous.scale * Math.exp(-event.deltaY * sensitivity), .15, 16);
         if (next === previous.scale) return previous;
@@ -156,6 +159,7 @@ export function EditorMediaFrame({ source, draft, framing, onDraft, onCommit, on
     }
     function onKey(event: KeyboardEvent) {
       updateCropModifiers(event);
+      if (embedded && !element?.contains(document.activeElement)) return;
       if (event.code !== 'Space' || event.repeat || event.ctrlKey || event.metaKey || event.altKey ||
           event.target instanceof HTMLElement &&
           event.target.closest('button, input:not([type="range"]), textarea, select, [contenteditable]')) return;
@@ -177,7 +181,7 @@ export function EditorMediaFrame({ source, draft, framing, onDraft, onCommit, on
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, []);
+  }, [embedded]);
 
   useEffect(() => {
     if (framing) viewport.current?.focus({ preventScroll: true });
@@ -192,7 +196,7 @@ export function EditorMediaFrame({ source, draft, framing, onDraft, onCommit, on
     const { clientX: startX, clientY: startY } = event;
     gesture.current = {
       pointer: event.pointerId, startX, startY, original: draft, box, rotated, source,
-      ...(control === 'pan' ? { pan: view } :
+      ...(control === 'pan' ? { pan: { ...view, pointerScale: frame.current.offsetWidth * view.scale / box.width } } :
         control === 'rotate' ? { angle: Math.atan2(startY - box.y - box.height / 2, startX - box.x - box.width / 2) } :
           control === 'moveCrop' ? { selection: crop } : { edges: control }),
     };
@@ -207,7 +211,7 @@ export function EditorMediaFrame({ source, draft, framing, onDraft, onCommit, on
     const dx = event.clientX - active.startX;
     const dy = event.clientY - active.startY;
     if (pan) {
-      setView({ ...pan, x: pan.x + dx, y: pan.y + dy });
+      setView({ scale: pan.scale, x: pan.x + dx * pan.pointerScale, y: pan.y + dy * pan.pointerScale });
     } else if (selection) {
       const x = clamp(selection.x + Math.round(dx * rotated.width / box.width), 0, rotated.width - selection.width);
       const y = clamp(selection.y + Math.round(dy * rotated.height / box.height), 0, rotated.height - selection.height);

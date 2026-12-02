@@ -243,7 +243,7 @@ try {
   if (process.env.FORGE_METADATA_EXIFTOOL) assert.match(exported, /forge-test-raw-identifier/);
   assert.equal(JSON.parse(exported).fileSha256, file.content.asset.sha256);
   await fields().getByRole('button', { name: 'Structure', exact: true }).click();
-  await fields().getByRole('button', { name: 'Run Deep scan' }).click();
+  await expect(fields().getByRole('button', { name: 'Run Deep scan' })).toHaveCount(0);
   await expect(fields().getByRole('table', { name: 'Binary blocks' })
     .getByRole('rowheader', { name: 'APP1 EXIF' })).toBeVisible();
   await fields().getByRole('button', { name: 'Coverage', exact: true }).click();
@@ -257,8 +257,11 @@ try {
   const forensic = fields().getByRole('region', { name: 'Forensic analysis' });
   await expect(forensic.getByRole('heading', { name: 'Findings' })).toHaveCount(0);
   await forensic.getByRole('button', { name: 'Run forensic scan' }).click();
-  await expect(forensic.getByText('Bytes after the logical file end · Observed', { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(forensic.locator('summary').filter({ hasText: 'Bytes after the logical file end' })).toContainText('Observed', { timeout: 15_000 });
   await expect(forensic.getByText(/^Zone\.Identifier present · changed/)).toBeVisible();
+  const runAgain = await forensic.getByRole('button', { name: 'Run again' }).boundingBox();
+  const forensicExport = await forensic.getByRole('button', { name: 'Export forensic report' }).boundingBox();
+  assert(forensicExport.x - (runAgain.x + runAgain.width) >= 7);
   await forensic.getByRole('button', { name: /^Export recovered-\d+\.png$/ }).click();
   await expect(forensic.getByRole('status')).toHaveText('Recovered resource exported.');
   assert.deepEqual(await readFile(path.join(run, 'recovered.png')), images[2]);
@@ -267,6 +270,10 @@ try {
   const forensicText = await readFile(path.join(run, 'metadata-forensic.json'), 'utf8');
   assert.doesNotMatch(forensicText, /45\.5\b|-122\.75\b|GPSLatitude|GPSLongitude|example\.test|camera\.xmp/);
   assert.equal(JSON.parse(forensicText).origin[0].zoneChanged, true);
+  await back();
+  await openSpaceNode(page, card(metadata.id));
+  await fields().getByRole('button', { name: 'Forensic', exact: true }).click();
+  await expect(forensic.getByRole('button', { name: 'Export forensic report' })).toBeVisible();
   await back();
   await expect(card(metadata.id).locator('.metadata-hero-name')).toHaveText('camera.jpg');
   await expect(card(metadata.id).locator('.metadata-hero-media img')).toBeVisible();
@@ -301,6 +308,19 @@ try {
     ...target, resultId: first.id, versionId: file.content.asset.versionId,
   });
   assert.equal(staleForensic.error.code, 'SOURCE_CHANGED');
+  await expect.poll(async () => {
+    const result = await page.evaluate(() => window.forge.project.logsPage({ before: null, query: 'component:metadata' }));
+    assert(result.ok, JSON.stringify(result.error));
+    const warning = result.value.rows.find(event => event.correlationId === staleForensic.error.correlationId);
+    if (!warning) return undefined;
+    assert.equal(warning.severity, 'warning');
+    assert.equal(warning.error.code, 'SOURCE_CHANGED');
+    assert.doesNotMatch(JSON.stringify(result.value), /forge-test-raw-identifier|example\.test|camera\.jpg/);
+    return result.value.rows.map(event => event.summary);
+  }).toEqual(expect.arrayContaining([
+    'Metadata Inspection · Deep scan', 'Metadata Inspection · Forensic scan',
+    'Metadata Inspection · Export raw JSON', 'Metadata Inspection · Export recovered resource',
+  ]));
   assert.notEqual(second.source.revision, first.source.revision);
   assert.notEqual(second.resultDigest, first.resultDigest);
   const historical = await rows({ ...target, resultId: first.id, offset: 0, limit: 1 });

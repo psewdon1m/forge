@@ -17,3 +17,12 @@ CREATE TABLE IF NOT EXISTS metadata_deep_cache (
   cache_key TEXT NOT NULL UNIQUE CHECK (length(cache_key) = 64),
   result BLOB NOT NULL CHECK (length(result) <= 4195328)
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS metadata_reports (
+  target_id TEXT NOT NULL,
+  result_id TEXT NOT NULL REFERENCES analyses(operation_id) ON DELETE CASCADE,
+  version_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('deep', 'forensic', 'intelligence')),
+  report BLOB NOT NULL CHECK (length(report) <= 8388608),
+  PRIMARY KEY (target_id, result_id, version_id, kind)
+) STRICT;

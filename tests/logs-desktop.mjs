@@ -33,7 +33,8 @@ async function launch() {
   await app.evaluate(({ dialog, BrowserWindow }, paths) => {
     const window = BrowserWindow.getAllWindows()[0];
     if (paths.capture) window.setContentSize(1400, 860);
-    window.showInactive();
+    window.show();
+    window.webContents.setBackgroundThrottling(false);
     globalThis.cancelDiagnosticDownload = true;
     globalThis.confirmDiagnosticsClear = false;
     dialog.showMessageBox = async () => ({ response: globalThis.confirmDiagnosticsClear ? 1 : 0 });
@@ -98,6 +99,27 @@ try {
   await page.getByRole('button', { name: 'Performance', exact: true }).click();
   await page.getByRole('button', { name: 'View render logs', exact: true }).click();
   await expect(page.getByRole('searchbox', { name: 'Search events' })).toHaveValue('Render Editor video');
+  await chromeCommand(page, 'File', 'Settings');
+  await page.getByRole('button', { name: 'File analysis', exact: true }).click();
+  const runtime = page.getByRole('region', { name: 'Metadata runtime', exact: true });
+  await expect(runtime.getByRole('status')).toHaveText('This development build uses locally configured tools and models.');
+  await page.getByRole('button', { name: 'Section guide', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'File analysis and the Metadata runtime', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Open this section in Settings', exact: true }).click();
+  const metadataLogs = runtime.getByRole('button', { name: 'View Metadata logs' });
+  await expect(runtime.getByRole('status')).toHaveText('This development build uses locally configured tools and models.');
+  await expect(async () => {
+    await runtime.getByRole('heading', { name: 'Metadata runtime' }).hover();
+    await metadataLogs.hover();
+    await expect(page.getByRole('tooltip')).toContainText('Show Metadata Inspection, Cleaner and runtime events in Logs.', { timeout: 1800 });
+  }).toPass({ timeout: 7500 });
+  await metadataLogs.click();
+  const search = page.getByRole('searchbox', { name: 'Search events' });
+  await expect(search).toHaveValue('component:metadata');
+  await expect(conflict).toHaveCount(0);
+  await page.getByRole('button', { name: 'Metadata', exact: true }).click();
+  await expect(search).toHaveValue('');
+  await expect(conflict).toBeVisible();
   await chromeCommand(page, 'File', 'Settings');
   await page.getByRole('button', { name: 'Storage & backups', exact: true }).click();
   await page.getByRole('button', { name: 'Section guide', exact: true }).click();

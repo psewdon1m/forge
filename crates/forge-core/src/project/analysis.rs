@@ -253,7 +253,7 @@ impl Project {
             LinkedCollection::Editor(_)
             | LinkedCollection::Directory(..)
             | LinkedCollection::Cleaner(_)
-            | LinkedCollection::Pool { .. } => 0,
+            | LinkedCollection::Live { .. } => 0,
         };
         let mut combined = Histogram::default();
         let mut files = Vec::with_capacity(collection.len());

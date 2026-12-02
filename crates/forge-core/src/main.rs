@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::{self, BufRead, Read, Write},
     path::PathBuf,
     sync::{
@@ -18,8 +18,8 @@ use forge_core::settings::{Preferences, ProfileSettings};
 use forge_core::{
     AnalysisPhase, ClipboardAttachment, ComparisonMediaSelection, ComparisonRequest,
     ComparisonSide, DirectoryChange, DirectorySelection, EditRequest, EditTextAssetRequest,
-    EditorExportRequest, EditorPreviewRequest, Error, ImportProgress, ImportRequest,
-    MetadataRequest, PaletteRequest, Project, ReplaceAssetRequest, Result, Viewport,
+    EditorExportRequest, EditorPreviewRequest, Error, FlattenedCleanerPdf, ImportProgress,
+    ImportRequest, MetadataRequest, PaletteRequest, Project, ReplaceAssetRequest, Result, Viewport,
     create_settings_backup, inspect_settings_backup, read_settings_backup,
 };
 use serde::{Deserialize, Serialize};
@@ -236,6 +236,12 @@ enum Command {
         id: Uuid,
         version: Uuid,
     },
+    ExportLiveEditorPhoto {
+        id: Uuid,
+        version: Uuid,
+        output_version: Uuid,
+        destination: PathBuf,
+    },
     LiveEditorTable {
         id: Uuid,
         version: Uuid,
@@ -254,6 +260,11 @@ enum Command {
         base_revision: i64,
         paths: Vec<PathBuf>,
         archive_path: Option<PathBuf>,
+    },
+    UpdateCinema {
+        id: Uuid,
+        url: String,
+        action: forge_core::cinema::Action,
     },
     ExportClipboardAsset {
         version_id: Uuid,
@@ -278,6 +289,7 @@ enum Command {
     PoolContents {
         node_id: Uuid,
     },
+    FileFilterPorts,
     OfficePages {
         node_id: Uuid,
         version_id: Uuid,
@@ -460,6 +472,8 @@ enum Command {
     RunMetadataCleaner {
         target_id: Uuid,
         operation_id: Uuid,
+        #[serde(default)]
+        flattened_pdfs: Option<BTreeMap<Uuid, FlattenedCleanerPdf>>,
     },
     MetadataStatus {
         target_id: Uuid,
@@ -495,6 +509,13 @@ enum Command {
         target_id: Uuid,
         result_id: Uuid,
         version_id: Uuid,
+    },
+    MetadataReport {
+        target_id: Uuid,
+        result_id: Uuid,
+        version_id: Uuid,
+        report_kind: String,
+        staged: Option<PathBuf>,
     },
     MetadataSemantic {
         target_id: Uuid,
@@ -577,6 +598,7 @@ enum Command {
         preview_edge: Option<u32>,
         #[serde(default)]
         scope: bool,
+        input_port: Option<forge_core::scheme::ImageInput>,
     },
     RunPipelineBatch {
         id: Uuid,
@@ -783,14 +805,17 @@ fn execute(
             hardware_acceleration,
             preview_edge,
             scope,
+            input_port,
         } => {
             forge_core::editor::set_hardware_acceleration(hardware_acceleration);
-            Project::export_editor_canvas_preview(
+            let frame = Project::export_editor_canvas_preview(
                 &directory,
                 project_id,
                 target_id,
                 if scope {
                     forge_core::editor::PreviewTarget::Scope(view_id)
+                } else if let Some(port) = input_port {
+                    forge_core::editor::PreviewTarget::Input(view_id, port)
                 } else {
                     forge_core::editor::PreviewTarget::View(view_id)
                 },
@@ -798,7 +823,7 @@ fn execute(
                 &destination,
                 preview_edge,
             )?;
-            Ok(Value::Null)
+            Ok(serde_json::to_value(frame)?)
         }
         Command::Create { directory, title } => {
             let project = Project::create(&directory, title)?;
@@ -997,6 +1022,15 @@ fn execute(
                 Command::LiveEditorExcerpt { id, version } => Ok(serde_json::to_value(
                     project.live_editor_excerpt(id, version)?,
                 )?),
+                Command::ExportLiveEditorPhoto {
+                    id,
+                    version,
+                    output_version,
+                    destination,
+                } => {
+                    project.export_live_editor_photo(id, version, output_version, &destination)?;
+                    Ok(Value::Null)
+                }
                 Command::LiveEditorTable { id, version, file } => Ok(serde_json::to_value(
                     project.live_editor_table(id, version, &file)?,
                 )?),
@@ -1024,6 +1058,10 @@ fn execute(
                         observe(CommandProgress::Workflow { bytes, total })
                     })? }),
                 ),
+                Command::UpdateCinema { id, url, action } => {
+                    let (revision, journal) = project.update_cinema(id, url, action)?;
+                    Ok(json!({ "revision": revision, "journal": journal }))
+                }
                 Command::ExportClipboardAsset {
                     version_id,
                     destination,
@@ -1054,6 +1092,7 @@ fn execute(
                     project.refresh_imported_assets(request)?,
                 )?),
                 Command::PoolContents { node_id } => project.pool_contents(node_id),
+                Command::FileFilterPorts => Ok(serde_json::to_value(project.file_filter_ports()?)?),
                 Command::ViewerDetails {
                     node_id,
                     version_id,
@@ -1337,9 +1376,11 @@ fn execute(
                 Command::RunMetadataCleaner {
                     target_id,
                     operation_id,
+                    flattened_pdfs,
                 } => Ok(serde_json::to_value(project.run_metadata_cleaner(
                     target_id,
                     operation_id,
+                    flattened_pdfs.as_ref(),
                     |bytes, total| {
                         observe_analysis(AnalysisPhase::Working)?;
                         observe(CommandProgress::Workflow { bytes, total })
@@ -1388,6 +1429,19 @@ fn execute(
                 } => Ok(serde_json::to_value(
                     project.metadata_forensic(target_id, result_id, version_id)?,
                 )?),
+                Command::MetadataReport {
+                    target_id,
+                    result_id,
+                    version_id,
+                    report_kind,
+                    staged,
+                } => Ok(serde_json::to_value(project.metadata_report(
+                    target_id,
+                    result_id,
+                    version_id,
+                    &report_kind,
+                    staged.as_deref(),
+                )?)?),
                 Command::MetadataSemantic {
                     target_id,
                     result_id,
@@ -1837,7 +1891,12 @@ fn main() -> io::Result<()> {
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new(pdf_worker::CLEAN_ARGUMENT))
     {
-        return pdf_worker::clean_metadata();
+        return pdf_worker::clean_metadata(false);
+    }
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(pdf_worker::CLEAN_FULL_ARGUMENT))
+    {
+        return pdf_worker::clean_metadata(true);
     }
     #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--open-with")) {

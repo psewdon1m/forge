@@ -8,6 +8,27 @@ pub(crate) const DOCUMENTS: &str = "forge.documents";
 pub(crate) const CONVERTER: &str = "forge.converter";
 pub(crate) const COMPRESSOR: &str = "forge.compressor";
 pub(crate) const METADATA_CLEANER: &str = "forge.metadata-cleaner";
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum CleanerMode {
+    #[default]
+    Balance,
+    Full,
+}
+
+impl CleanerMode {
+    pub(crate) fn full(self) -> bool {
+        self == Self::Full
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Balance => "Balance",
+            Self::Full => "Full",
+        }
+    }
+}
 pub(crate) const SAVER: &str = "forge.saver";
 pub(crate) const INDICATOR: &str = "forge.indicator";
 pub(crate) const SIGNAL_SCHEDULE: &str = "forge.signal-schedule";
@@ -144,8 +165,22 @@ impl Document {
                 schema_version: 1,
                 payload,
                 ..
-            } if known(type_id) => Self::decode(payload),
+            } if known(type_id) => {
+                let document = Self::decode(payload)?;
+                if type_id == METADATA_CLEANER {
+                    document.cleaner_mode()?;
+                }
+                Ok(document)
+            }
             _ => Err(Error::Invalid("Choose a workflow object")),
+        }
+    }
+
+    pub(crate) fn cleaner_mode(&self) -> Result<CleanerMode> {
+        match self.config.get("mode") {
+            None => Ok(CleanerMode::default()),
+            Some(mode) => serde_json::from_value(mode.clone())
+                .map_err(|_| Error::Invalid("Choose Balance or Full for Metadata Cleaner")),
         }
     }
 
@@ -159,6 +194,9 @@ impl Document {
         let mut document = Self::from_content(content)?;
         if let Some(config) = config {
             document.config = config;
+            if matches!(content, Content::Portal { type_id, .. } if type_id == METADATA_CLEANER) {
+                document.cleaner_mode()?;
+            }
         }
         if let Some(output) = output {
             document.output = output;

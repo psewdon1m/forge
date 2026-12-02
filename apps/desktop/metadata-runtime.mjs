@@ -30,24 +30,34 @@ async function publicArchive(url, signal) {
   throw new Error('Too many metadata runtime download redirects');
 }
 
-export function metadataRuntime(resourcesPath, version) {
+export function metadataRuntime(resourcesPath, version, onPreparation = () => {}) {
   const bin = path.join(resourcesPath, 'bin');
   const directory = path.join(bin, 'metadata-tools', 'file-intelligence');
   let pending;
+  let state = 'checking';
+  let failureCode;
 
   async function prepare() {
     const descriptor = await readFile(path.join(bin, 'metadata-runtime.json'), 'utf8').catch(error => {
       if (error.code !== 'ENOENT') throw error;
       return undefined;
     });
-    if (descriptor === undefined) return;
+    if (descriptor === undefined) {
+      state = 'notIncluded';
+      return;
+    }
     const data = JSON.parse(descriptor);
     if (data.schemaVersion !== 1 || data.version !== version || !/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(version) ||
         !/^[a-f0-9]{40}$/.test(data.commitSha) || !/^[a-f0-9]{64}$/.test(data.sha256) ||
         !Number.isSafeInteger(data.bytes) || data.bytes < 1 || data.bytes > maximumBytes) {
       throw new Error('Invalid signed metadata runtime descriptor');
     }
-    if (await readFile(path.join(directory, '.forge-runtime.json'), 'utf8').catch(() => undefined) === descriptor) return;
+    if (await readFile(path.join(directory, '.forge-runtime.json'), 'utf8').catch(() => undefined) === descriptor) {
+      state = 'ready';
+      return;
+    }
+    state = 'preparing';
+    failureCode = 'METADATA_RUNTIME_DOWNLOAD';
     const temporary = await mkdtemp(path.join(tmpdir(), 'forge-metadata-'));
     try {
       const name = 'forge-' + version + '-metadata-windows-x64.zip';
@@ -64,21 +74,33 @@ export function metadataRuntime(resourcesPath, version) {
       const signal = AbortSignal.timeout(9 * 60_000);
       await pipeline(Readable.fromWeb(await publicArchive(endpoint, signal)), cap, createWriteStream(archive, { flags: 'wx' }), { signal });
       if (received !== data.bytes) throw new Error('Metadata runtime download is incomplete');
+      failureCode = 'METADATA_RUNTIME_INSTALL';
       await run(path.join(resourcesPath, '..', 'forge-update-helper.exe'), ['install-metadata-runtime', archive], {
         windowsHide: true, timeout: 180_000, maxBuffer: 64 * 1024,
       });
     } finally {
       await rm(temporary, { recursive: true, force: true });
     }
+    state = 'ready';
   }
 
   return {
     directory,
+    status() { return { state }; },
     ensure() {
-      return pending ??= prepare().catch(error => {
+      if (pending) return pending;
+      state = 'checking';
+      failureCode = undefined;
+      const started = performance.now();
+      pending = prepare().then(() => {
+        if (failureCode) onPreparation({ duration: performance.now() - started });
+      }, error => {
+        state = 'unavailable';
         pending = undefined;
+        onPreparation({ errorCode: failureCode ?? 'METADATA_RUNTIME_DESCRIPTOR', duration: performance.now() - started });
         throw error;
       });
+      return pending;
     },
   };
 }

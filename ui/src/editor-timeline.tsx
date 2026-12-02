@@ -437,16 +437,14 @@ export function EditorTimeline({ clips, layout, time, rate, sourceDuration, src,
     const key = event.key.toLowerCase();
     const command = event.ctrlKey || event.metaKey;
     const direction = key === 'arrowleft' ? -1 : 1;
-    if (command && key === 'z' && !readOnly) recall(event.shiftKey);
-    else if (command && key === 'y' && !readOnly) recall(true);
-    else if (command && key === 'b' && !readOnly) {
+    if (command && key === 'b' && !readOnly) {
       const index = sourcePosition(layout, shownTime)?.segment.index;
       if (index !== undefined) { pause(); split(index, shownTime); }
     }
     else if (event.code === 'Space') playPause();
     else if (key === '+' || key === '=') zoomAt(zoom * 1.5, area / 2);
     else if (key === '-') zoomAt(zoom / 1.5, area / 2);
-    else if (key === 'z' && event.shiftKey) zoomAt(1, 0);
+    else if (key === 'z' && event.shiftKey && !command) zoomAt(1, 0);
     else if (key === 'home' || key === 'end') { pause(); seek(key === 'home' ? 0 : duration); }
     else if (key === 'arrowleft' || key === 'arrowright') { pause(); seek(clampTime(shownTime + direction / rate, duration)); }
     else if (key === 'arrowup' || key === 'arrowdown') {
@@ -497,6 +495,11 @@ export function EditorTimeline({ clips, layout, time, rate, sourceDuration, src,
         {resultReady && <button type="button" className="editor-timeline-result" aria-pressed={readOnly}
           onClick={showResult}>{readOnly ? 'Edit clips' : 'Last render'}</button>}
         <button type="button" className="editor-timeline-result" aria-label="Render" aria-busy={rendering}
+          onKeyDown={event => {
+            if (event.code !== 'Space') return;
+            event.preventDefault();
+            if (!event.repeat) playPause();
+          }}
           onClick={renderResult}>{rendering ? 'Rendering…' : 'Render'}</button>
       </div>
     </div>

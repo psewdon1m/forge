@@ -7,22 +7,27 @@ use std::ops::Range;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 
-use super::{AssetFormat, Cleaned, Removed, Result, images, malformed, note};
+use super::{AssetFormat, Cleaned, CleanerMode, Removed, Result, images, malformed, note};
 
-pub(super) fn clean(format: AssetFormat, name: &str, bytes: Vec<u8>) -> Result<Cleaned> {
+pub(super) fn clean(
+    format: AssetFormat,
+    name: &str,
+    bytes: Vec<u8>,
+    mode: CleanerMode,
+) -> Result<Cleaned> {
     match format {
-        AssetFormat::Obj => obj(&bytes),
-        AssetFormat::Fbx => fbx::clean(bytes),
-        AssetFormat::Gltf => gltf(&bytes),
-        AssetFormat::Glb => glb(&bytes),
-        AssetFormat::Usd => usd::clean(name, &bytes),
+        AssetFormat::Obj => obj(&bytes, mode),
+        AssetFormat::Fbx => fbx::clean(bytes, mode),
+        AssetFormat::Gltf => gltf(&bytes, mode),
+        AssetFormat::Glb => glb(&bytes, mode),
+        AssetFormat::Usd => usd::clean(name, &bytes, mode),
         AssetFormat::Abc => alembic::clean(bytes),
-        AssetFormat::Step => step(&bytes),
+        AssetFormat::Step => step(&bytes, mode),
         _ => Err(malformed()),
     }
 }
 
-fn obj(bytes: &[u8]) -> Result<Cleaned> {
+fn obj(bytes: &[u8], mode: CleanerMode) -> Result<Cleaned> {
     let input = std::str::from_utf8(bytes).map_err(|_| malformed())?;
     if input.contains('\0') {
         return Err(malformed());
@@ -38,7 +43,18 @@ fn obj(bytes: &[u8]) -> Result<Cleaned> {
         }
         let token = content.split_ascii_whitespace().next().unwrap_or_default();
         scene |= matches!(token, "v" | "o" | "g" | "mtllib");
-        out.push_str(line);
+        if mode.full()
+            && matches!(token, "v" | "vn" | "vt" | "f" | "l" | "p" | "s")
+            && let Some((data, _)) = line.split_once('#')
+        {
+            out.push_str(data.trim_end());
+            if line.ends_with('\n') {
+                out.push('\n');
+            }
+            note(&mut removed, "OBJ inline comments");
+        } else {
+            out.push_str(line);
+        }
     }
     if !scene {
         return Err(malformed());
@@ -46,7 +62,7 @@ fn obj(bytes: &[u8]) -> Result<Cleaned> {
     Ok((out.into_bytes(), removed))
 }
 
-fn gltf(bytes: &[u8]) -> Result<Cleaned> {
+fn gltf(bytes: &[u8], mode: CleanerMode) -> Result<Cleaned> {
     let mut root: Value = serde_json::from_slice(bytes).map_err(|_| malformed())?;
     let asset = root
         .get_mut("asset")
@@ -61,8 +77,8 @@ fn gltf(bytes: &[u8]) -> Result<Cleaned> {
             note(&mut removed, format!("glTF asset {key}"));
         }
     }
-    strip_gltf(&mut root, &mut removed);
-    clean_gltf_images(&mut root, &mut removed)?;
+    strip_gltf(&mut root, &mut removed, mode);
+    clean_gltf_images(&mut root, &mut removed, mode)?;
     for field in ["extensionsUsed", "extensionsRequired"] {
         if let Some(extensions) = root.get_mut(field).and_then(Value::as_array_mut) {
             extensions.retain(|name| name.as_str() != Some("KHR_xmp_json_ld"));
@@ -74,7 +90,7 @@ fn gltf(bytes: &[u8]) -> Result<Cleaned> {
     Ok((serde_json::to_vec(&root)?, removed))
 }
 
-fn clean_gltf_images(root: &mut Value, removed: &mut Removed) -> Result<()> {
+fn clean_gltf_images(root: &mut Value, removed: &mut Removed, mode: CleanerMode) -> Result<()> {
     let Some(items) = root.get_mut("images").and_then(Value::as_array_mut) else {
         return Ok(());
     };
@@ -86,14 +102,14 @@ fn clean_gltf_images(root: &mut Value, removed: &mut Removed) -> Result<()> {
         else {
             continue;
         };
-        let clean: fn(&[u8]) -> Result<Cleaned> = match header {
+        let clean: fn(&[u8], CleanerMode) -> Result<Cleaned> = match header {
             "data:image/png;base64" => images::png,
             "data:image/jpeg;base64" => images::jpeg,
             "data:image/webp;base64" => images::webp,
             _ => continue,
         };
         let image = STANDARD.decode(content).map_err(|_| malformed())?;
-        let (encoded, tags) = clean(&image)?;
+        let (encoded, tags) = clean(&image, mode)?;
         if !tags.is_empty() {
             *removed
                 .entry("glTF inline texture metadata".into())
@@ -104,11 +120,14 @@ fn clean_gltf_images(root: &mut Value, removed: &mut Removed) -> Result<()> {
     Ok(())
 }
 
-fn strip_gltf(value: &mut Value, removed: &mut Removed) {
+fn strip_gltf(value: &mut Value, removed: &mut Removed, mode: CleanerMode) {
     match value {
         Value::Object(properties) => {
             if properties.remove("extras").is_some() {
                 note(removed, "glTF application extras");
+            }
+            if mode.full() && properties.remove("name").is_some() {
+                note(removed, "glTF object names");
             }
             if let Some(extensions) = properties
                 .get_mut("extensions")
@@ -119,20 +138,20 @@ fn strip_gltf(value: &mut Value, removed: &mut Removed) {
             }
             for (key, value) in properties {
                 if !matches!(key.as_str(), "extensions" | "attributes" | "targets") {
-                    strip_gltf(value, removed);
+                    strip_gltf(value, removed, mode);
                 }
             }
         }
         Value::Array(items) => {
             for item in items {
-                strip_gltf(item, removed);
+                strip_gltf(item, removed, mode);
             }
         }
         _ => {}
     }
 }
 
-fn glb(bytes: &[u8]) -> Result<Cleaned> {
+fn glb(bytes: &[u8], mode: CleanerMode) -> Result<Cleaned> {
     if !bytes.starts_with(b"glTF\x02\0\0\0") || le32(bytes, 8)? as usize != bytes.len() {
         return Err(malformed());
     }
@@ -153,7 +172,7 @@ fn glb(bytes: &[u8]) -> Result<Cleaned> {
     if remaining != bytes.len() {
         return Err(malformed());
     }
-    let (mut scrubbed, removed) = gltf(json)?;
+    let (mut scrubbed, removed) = gltf(json, mode)?;
     if removed.is_empty() {
         return Ok((bytes.to_vec(), removed));
     }
@@ -169,7 +188,7 @@ fn glb(bytes: &[u8]) -> Result<Cleaned> {
 }
 
 // The STEP header uses quoted strings and nested aggregate parameters.
-fn step(bytes: &[u8]) -> Result<Cleaned> {
+fn step(bytes: &[u8], mode: CleanerMode) -> Result<Cleaned> {
     if !bytes.trim_ascii_start().starts_with(b"ISO-10303-21;") || bytes.contains(&0) {
         return Err(malformed());
     }
@@ -205,6 +224,22 @@ fn step(bytes: &[u8]) -> Result<Cleaned> {
                     b"ENDSEC" if header => header = false,
                     b"DATA" if !header => data = true,
                     b"FILE_SCHEMA" if header => schema = true,
+                    b"FILE_POPULATION" | b"SECTION_LANGUAGE" | b"SECTION_CONTEXT"
+                        if header && mode.full() =>
+                    {
+                        let (_, end) = step_values(bytes, offset)?;
+                        let terminator = end
+                            + bytes[end..]
+                                .iter()
+                                .take_while(|byte| byte.is_ascii_whitespace())
+                                .count();
+                        if bytes.get(terminator) != Some(&b';') {
+                            return Err(malformed());
+                        }
+                        offset = terminator + 1;
+                        edits.push((start..offset, b" "));
+                        note(&mut removed, "STEP optional header records");
+                    }
                     field @ (b"FILE_NAME" | b"FILE_DESCRIPTION") if header => {
                         let (values, end) = step_values(bytes, offset)?;
                         let replacements: &[&[u8]] = if field == b"FILE_NAME" {
