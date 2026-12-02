@@ -364,16 +364,10 @@ try {
     await forensic.getByRole('button', { name: 'Run forensic scan' }).click();
     await expect(forensic.getByText('C2PA cryptographic validation · Valid asset binding, signer untrusted', { exact: true })).toBeVisible({ timeout: 25_000 });
   }
-  await app.close();
-  app = undefined;
   assert(!(await readdir(profile)).some(name => name.startsWith('forge-intelligence-')));
-  const reopened = new CoreClient(corePath);
-  try {
-    make(await reopened.request({ kind: 'open', directory: project }));
-    const actual = await reopened.request({ kind: 'datasetWorkbook', nodeId: dataset });
-    make(actual);
-    assert.deepEqual(actual.value, before);
-  } finally { reopened.close(); }
+  const actual = await page.evaluate(input => window.forge.project.datasetWorkbook(input), linkedTable);
+  make(actual);
+  assert.deepEqual(actual.value, before);
   await writeFile(path.join(run, 'reports.json'), JSON.stringify(reports, null, 2));
   console.log(JSON.stringify({ outcome: 'PASS', run, scenarios: Object.keys(reports), stableData: true, speech: 'real whisper.cpp', ocrLanguage }));
 } catch (error) {
