@@ -2,7 +2,9 @@ import { BrowserWindow } from 'electron';
 import { open, writeFile } from 'node:fs/promises';
 import { withDocumentRenderer } from './document-renderer.mjs';
 import { recognizePdfPage } from './workflow-ocr.mjs';
-import { PDFDocument } from 'pdf-lib';
+import pdfLib from 'pdf-lib';
+
+const { PDFDocument } = pdfLib;
 
 const escape = value => String(value).replace(/[&<>"']/g, character => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;',

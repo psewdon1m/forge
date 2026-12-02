@@ -54,6 +54,21 @@ async function writeJson(file, value) {
   await writeFile(file, canonical(value), { flag: 'wx' });
 }
 
+async function bundlePdfLib() {
+  const entry = 'node_modules/pdf-lib';
+  const source = path.join(root, entry);
+  const destination = path.join(app, entry);
+  const { name, version } = await readJson(path.join(source, 'package.json'));
+  if (name !== 'pdf-lib' || version !== lock.packages[entry].version) {
+    throw new Error('The desktop PDF library does not match the lockfile');
+  }
+  // The upstream CommonJS-compatible bundle includes the dependencies with scoped npm paths.
+  const main = 'dist/pdf-lib.min.js';
+  await mkdir(path.join(destination, 'dist'), { recursive: true });
+  await cp(path.join(source, main), path.join(destination, main), { errorOnExist: true, force: false });
+  await writeJson(path.join(destination, 'package.json'), { name, version, main, type: 'commonjs' });
+}
+
 async function copyNpmNotices() {
   for (const [entry, item] of runtimeNpmPackages) {
     const installedPackage = path.join(root, entry);
@@ -160,6 +175,7 @@ try {
     cp(helper, path.join(staging, 'forge-update-helper.exe')),
     cp(path.join(root, 'docs', 'licenses', 'git'), path.join(staging, 'notices', 'git'), { recursive: true }),
     cp(path.join(root, 'dist'), path.join(app, 'dist'), { recursive: true }),
+    bundlePdfLib(),
     cp(path.join(root, 'apps'), path.join(app, 'apps'), { recursive: true, filter: file => {
       const relative = path.relative(path.join(root, 'apps'), file);
       return relative === '' || relative === 'desktop' || relative === path.join('desktop', 'alembic-preview.py')
