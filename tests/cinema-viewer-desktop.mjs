@@ -70,13 +70,16 @@ const app = await _electron.launch({ executablePath, args: [root], env: {
 } });
 
 try {
-  await app.evaluate(({ BrowserWindow, dialog }, directory) => {
+  const page = await app.firstWindow();
+  await app.evaluate(({ dialog }, directory) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] });
-    const window = BrowserWindow.getAllWindows().find(candidate => !candidate.getParentWindow());
+  }, run);
+  const mainWindow = await app.browserWindow(page);
+  await mainWindow.evaluate(window => {
     window.setBounds({ width: 1440, height: 900 });
     window.show();
-  }, run);
-  const page = await app.firstWindow();
+  });
+  await mainWindow.dispose();
   page.setDefaultTimeout(15_000);
   const button = name => page.getByRole('button', { name, exact: true });
   const api = (method, input) => page.evaluate(([method, input]) => window.forge.project[method](input), [method, input]);
