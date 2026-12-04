@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { MediaControls } from './media-controls';
 import { PhotoViewer } from './photo-viewer';
+import { MediaGuides, MediaViewControls, mediaFlip, type MediaView } from './media-view-tools';
 
 type Frame = { displayWidth: number; displayHeight: number; close(): void };
 type Decoder = {
@@ -53,6 +54,8 @@ export function AnimatedPicture({ src, name, format }: { src: string; name: stri
   const [staticPicture, setStaticPicture] = useState(false);
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
+  const [tools, setTools] = useState<MediaView>({});
+  const [aspect, setAspect] = useState<number>();
   const canvas = useRef<HTMLCanvasElement>(null);
   const duration = animation?.ends.at(-1) ?? 0;
   const index = animation ? Math.max(0, animation.ends.findIndex(end => time < end)) : 0;
@@ -91,6 +94,7 @@ export function AnimatedPicture({ src, name, format }: { src: string; name: stri
         target.width = image.displayWidth;
         target.height = image.displayHeight;
         target.getContext('2d')?.drawImage(image, 0, 0);
+        setAspect(image.displayWidth / image.displayHeight);
       } finally { image.close(); }
     }).catch(() => {});
     return () => { active = false; };
@@ -112,7 +116,11 @@ export function AnimatedPicture({ src, name, format }: { src: string; name: stri
   if (staticPicture) return <PhotoViewer src={src} name={name} />;
   if (!animation) return <p role="status">Opening image…</p>;
   return <section className="file-viewer-video">
-    <div className="file-viewer-picture"><canvas ref={canvas} aria-label={name} /></div>
+    <MediaViewControls value={tools} onChange={key => setTools(current => ({ ...current, [key]: !current[key] }))} />
+    <div className="file-viewer-picture">
+      <canvas ref={canvas} aria-label={name} style={{ transform: mediaFlip(tools) }} />
+      {aspect && <MediaGuides value={tools} aspect={aspect} />}
+    </div>
     <MediaControls media="animation" time={time} duration={duration} playing={playing}
       frame={'Frame ' + (index + 1) + '/' + animation.ends.length} onPlayPause={() => setPlaying(!playing)}
       onSeek={value => setTime(Math.min(value, Math.max(0, duration - .00001)))} />

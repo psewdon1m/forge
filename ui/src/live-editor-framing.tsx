@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { PointerEvent, ReactNode } from 'react';
 import { RotateCw } from 'lucide-react';
 import { resetEditorControl } from './editor-reset';
+import { MediaGuides, mediaFlip, type MediaView } from './media-view-tools';
 import type { MediaAdjustments } from './live-editor';
 
 type Size = { width: number; height: number };
@@ -97,9 +98,10 @@ function cropRect({ top = 0, right = 0, bottom = 0, left = 0 }: Edges, { width, 
   };
 }
 
-export function EditorMediaFrame({ source, draft, framing, onDraft, onCommit, onApply, children, embedded = false }: {
+export function EditorMediaFrame({ source, draft, framing, onDraft, onCommit, onApply, children, embedded = false, guides }: {
   source?: Size; draft: MediaAdjustments; framing: boolean;
   onDraft: (edit: MediaAdjustments, commit?: boolean) => void; onCommit: () => void; onApply: () => void; children: ReactNode;
+  guides?: MediaView;
   embedded?: boolean;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
@@ -115,6 +117,7 @@ export function EditorMediaFrame({ source, draft, framing, onDraft, onCommit, on
     edges?: Edge[]; delta?: Edges; angle?: number; pan?: typeof fit & { pointerScale: number }; selection?: ReturnType<typeof cropRect>;
   }>(undefined);
   const angle = draft.rotation ?? 0;
+  const mirror = mediaFlip(draft);
   const displayedAngle = angle.toFixed(1);
   const rotated = source && rotatedSize(source, angle);
   const crop = rotated && cropRect(draft, rotated);
@@ -278,8 +281,9 @@ export function EditorMediaFrame({ source, draft, framing, onDraft, onCommit, on
       <div className="live-media-plane" hidden={!ready} style={source && rotated ? {
         width: source.width * scale, height: source.height * scale,
         left: (rotated.width / 2 - x) * scale, top: (rotated.height / 2 - y) * scale,
-        transform: 'translate(-50%, -50%) rotate(' + angle + 'deg)',
+        transform: 'translate(-50%, -50%) ' + (mirror ? mirror + ' ' : '') + 'rotate(' + angle + 'deg)',
       } : undefined}>{children}</div>
+      {!framing && ready && guides && <MediaGuides value={guides} />}
       {framing && rotated && crop && ready && <svg className="live-framing-shade" viewBox={`0 0 ${rotated.width} ${rotated.height}`}
         preserveAspectRatio="none" aria-hidden="true">
         <path fillRule="evenodd" d={`M0 0H${rotated.width}V${rotated.height}H0Z M${crop.x} ${crop.y}h${crop.width}v${crop.height}h${-crop.width}Z`} />
@@ -287,9 +291,7 @@ export function EditorMediaFrame({ source, draft, framing, onDraft, onCommit, on
       {framing && crop && ready && <div className="live-framing" aria-label="Crop frame" data-movable={movableCrop || undefined}
         onPointerDown={movableCrop ? event => begin(event, 'moveCrop') : undefined}
         style={{ left: crop.x * scale, top: crop.y * scale, width: crop.width * scale, height: crop.height * scale }}>
-        <svg viewBox="0 0 300 300" preserveAspectRatio="none" aria-hidden="true">
-          <path d="M100 0v300 M200 0v300 M0 100h300 M0 200h300" vectorEffect="non-scaling-stroke" />
-        </svg>
+        <MediaGuides value={guides ?? { thirds: true }} />
         <span className="live-framing-width">{crop.width} px</span>
         <span className="live-framing-height">{crop.height} px</span>
         {Object.entries(handles).map(([name, edges]) => <button key={name} type="button"

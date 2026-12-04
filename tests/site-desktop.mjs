@@ -68,7 +68,7 @@ const clientAddress = app => native(app, 'document.querySelector("#client-addres
 
 async function stopFixtureClient(app, route) {
   const address = route.match(/^SOCKS5 (127\.0\.0\.1:\d+)$/)?.[1];
-  assert(address, 'The active Site must have its own local SOCKS listener');
+  assert(address, 'The active Web must have its own local SOCKS listener');
   const sockets = execFileSync('netstat.exe', ['-ano', '-p', 'TCP'], { encoding: 'utf8', windowsHide: true, timeout: 10_000 });
   const rows = sockets.split(/\r?\n/).map(line => line.trim().split(/\s+/));
   const pid = Number(rows.find(([protocol, local, remote]) => protocol === 'TCP' && local === address && remote === '0.0.0.0:0')?.at(-1));
@@ -86,7 +86,7 @@ function probeSiteSession(app, storagePath, address) {
   return app.evaluate(async ({ BrowserWindow }, { storagePath, address }) => {
     const main = BrowserWindow.getAllWindows().find(item => !item.getParentWindow());
     const guest = main.contentView.children.find(child => child.webContents?.session.storagePath === storagePath);
-    if (!guest) throw new Error('The test Site browser is absent.');
+    if (!guest) throw new Error('The test Web browser is absent.');
     try {
       const response = await guest.webContents.session.fetch(address, { signal: AbortSignal.timeout(5000) });
       return { source: response.headers.get('X-Fixture-Client'), prefetch: response.headers.get('X-DNS-Prefetch-Control') };
@@ -273,7 +273,7 @@ async function capture(app, page) {
     const browser = window.contentView.children.find(child => child.webContents && child.webContents !== window.webContents && child.getVisible());
     const results = await Promise.all([window.webContents, browser.webContents].map(contents =>
       contents.capturePage(undefined, { stayHidden: true, stayAwake: true })));
-    if (results.some(image => image.isEmpty())) throw new Error('Site capture is empty');
+    if (results.some(image => image.isEmpty())) throw new Error('Web capture is empty');
     return results.map(image => image.toPNG().toString('base64'));
   });
   await Promise.all([chromeScreenshot, pageScreenshot].map((file, index) => writeFile(file, Buffer.from(captures[index], 'base64'))));
@@ -290,7 +290,7 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Studio lighting reference');
   await button(page, 'Create project').click();
-  await chromeCommand(page, 'Add object', 'Add Site');
+  await chromeCommand(page, 'Add object', 'Add Web');
   ({ space: { projectId, nodes: [{ id: firstId, content: { plainId: firstPlainId } }] } } = await view(page));
   assert.equal(await account(app), null);
   await page.locator('.react-flow__node[data-id="' + firstId + '"]').dblclick();
@@ -346,14 +346,14 @@ try {
   await app.evaluate(() => { globalThis.forgeSiteDestination = null; });
   await clickLink(app, '/download');
   await button(page, 'Save download').click();
-  await expect(page.getByText(/Site download canceled/)).toBeVisible();
+  await expect(page.getByText(/Web download canceled/)).toBeVisible();
   await assert.rejects(stat(savedDownload), { code: 'ENOENT' });
   await app.evaluate((_electron, file) => { globalThis.forgeSiteDestination = file; }, savedDownload);
   await clickLink(app, '/download');
   await expect(page.getByText('lighting.txt', { exact: true })).toBeVisible();
   await assert.rejects(stat(savedDownload), { code: 'ENOENT' });
   await button(page, 'Save download').click();
-  await expect(page.getByText(/Site download saved/)).toBeVisible();
+  await expect(page.getByText(/Web download saved/)).toBeVisible();
   assert.equal(await readFile(savedDownload, 'utf8'), lighting);
   if (process.platform === 'win32') assert.match(await readFile(savedDownload + ':Zone.Identifier', 'utf8'), /ZoneId=3/);
   await clickLink(app, '/download');
@@ -371,10 +371,10 @@ try {
   assert.doesNotMatch(JSON.stringify(await siteData()), /token|private|lighting_session/);
   await expect(page.getByText('Page loaded.', { exact: true })).toBeVisible();
   const firstStore = await siteStorage(app);
-  await button(page, 'Mute Site').click();
-  await expect(button(page, 'Unmute Site')).toBeVisible();
-  await button(page, 'Unmute Site').click();
-  await expect(button(page, 'Mute Site')).toBeVisible();
+  await button(page, 'Mute Web').click();
+  await expect(button(page, 'Unmute Web')).toBeVisible();
+  await button(page, 'Unmute Web').click();
+  await expect(button(page, 'Mute Web')).toBeVisible();
 
   await native(app, `(async () => {
     document.body.style.margin = 0;
@@ -412,8 +412,8 @@ try {
   assert.ok(await app.evaluate(({ webContents }, id) => webContents.fromId(id).isAudioMuted(), viewId));
   await openExisting(page, firstId);
   await expect.poll(() => native(app, 'document.querySelector("#live")?.currentTime ?? 0')).toBeGreaterThan(0);
-  await expect(button(page, 'Mute Site')).toBeVisible();
-  await button(page, 'Mute Site').click();
+  await expect(button(page, 'Mute Web')).toBeVisible();
+  await button(page, 'Mute Web').click();
   await button(page, 'Reload').click();
   await expect.poll(() => account(app)).toBe('Signed in');
   const defaultRoute = await resolvedDefaultProxy(app, origin);
@@ -433,7 +433,7 @@ try {
   }
   await button(page, 'Back').click();
   await expect(card.locator('.card-output-label')).toHaveText('URL');
-  await chromeCommand(page, 'Add object', 'Add Site');
+  await chromeCommand(page, 'Add object', 'Add Web');
   secondId = (await view(page)).space.nodes.find(node => node.id !== firstId).id;
   await page.locator('.react-flow__node[data-id="' + secondId + '"]').dblclick();
   await go(page, origin + '/');
@@ -468,7 +468,7 @@ try {
     assert.equal(await probeSiteSession(app, secondStore, origin + '/must-not-fall-back'), null);
     assert.equal(routes.get('/must-not-fall-back'), undefined);
     await stopFixtureClient(app, await resolvedProxy(app));
-    await expect(page.getByRole('alert').filter({ hasText: 'Xray stopped. Site access is blocked.' })).toBeVisible();
+    await expect(page.getByRole('alert').filter({ hasText: 'Xray stopped. Web access is blocked.' })).toBeVisible();
     await go(page, origin + '/must-not-load-after-xray-exit');
     assert.equal(routes.get('/must-not-load-after-xray-exit'), undefined);
     assert.equal(await account(app), null);
@@ -493,7 +493,7 @@ try {
   await expect.poll(() => account(app)).toBe('Signed in');
   assert.equal(await siteStorage(app), firstStore);
   if (useLongProfile) await assert.rejects(stat(legacyStore), { code: 'ENOENT' });
-  await expect(button(page, 'Unmute Site')).toBeVisible();
+  await expect(button(page, 'Unmute Web')).toBeVisible();
   if (xray) {
     await expect(button(page, 'VLESS proxy')).toHaveAttribute('data-connected', 'true');
     await button(page, 'VLESS proxy').click();
@@ -502,7 +502,7 @@ try {
     await expect.poll(() => resolvedProxy(app)).not.toMatch(/^SOCKS5 127\.0\.0\.1:/);
     await expect.poll(() => account(app)).toBe('Signed in');
   }
-  const clear = page.getByRole('dialog', { name: 'Clear data for this Site?' });
+  const clear = page.getByRole('dialog', { name: 'Clear data for this Web card?' });
   await button(page, 'Clear site data').click();
   await expect(clear).toBeVisible();
   await expect(button(clear, 'Cancel')).toBeFocused();
@@ -515,14 +515,14 @@ try {
   await expect.poll(() => account(app)).toBe('Signed in');
   await button(page, 'Clear site data').click();
   await button(clear, 'Clear site data').click();
-  await expect(page.getByText(/Site data cleared/)).toBeVisible();
+  await expect(page.getByText(/Web data cleared/)).toBeVisible();
   assert.equal(await account(app), null);
   await go(page, origin + '/');
   await expect.poll(() => account(app)).toBe('Guest');
   await button(page, 'Back').click();
   await openExisting(page, secondId);
   if (xray) {
-    await expect(page.getByRole('alert').filter({ hasText: 'Site access is blocked' })).toBeVisible();
+    await expect(page.getByRole('alert').filter({ hasText: 'Web access is blocked' })).toBeVisible();
     await go(page, origin + '/must-not-load-after-restart');
     assert.equal(routes.get('/must-not-load-after-restart'), undefined);
     assert.equal(await account(app), null);
@@ -547,7 +547,7 @@ try {
   const offlineAddress = 'https://127.0.0.1:' + offline.address().port + '/';
   await new Promise((resolve, reject) => offline.close(error => error ? reject(error) : resolve()));
   await go(page, offlineAddress);
-  await expect(page.getByRole('alert').filter({ hasText: 'Site is unreachable' })).toBeVisible();
+  await expect(page.getByRole('alert').filter({ hasText: 'Web is unreachable' })).toBeVisible();
 
   await button(page, 'Back').click();
   await app.evaluate((_electron, file) => { globalThis.forgeSiteDestination = file; }, archive);

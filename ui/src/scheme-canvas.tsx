@@ -9,7 +9,8 @@ export const schemeLabels: Record<SchemeElement['kind'], string> = {
   background: 'Background', frame: 'Frame', transform: 'Transform', merge: 'Merge', editorText: 'Text',
   tonalAdjustment: 'Tonal Adjustment', chromaticAdjustment: 'Chromatic Adjustment', statisticalAdjustment: 'Statistical Adjustment',
   processingControls: 'Processing Controls', rawDevelop: 'RAW Develop', exrSlicer: 'EXR Slicer',
-  corrector: 'Corrector', curves: 'Curves', contrast: 'Contrast', blur: 'Blur', shapeMask: 'Shape mask', channels: 'Color Channels',
+  corrector: 'Corrector', curves: 'Curves', contrast: 'Contrast', blur: 'Blur', shapeMask: 'Shape mask', channels: 'Channel Separation',
+  inverseMatrix: 'Inverse Matrix', invert: 'Invert',
   junction: 'Junction',
 };
 

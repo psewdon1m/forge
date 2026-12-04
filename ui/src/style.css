@@ -260,6 +260,25 @@ input.space-group-name { pointer-events: auto; width: 100%; min-width: 48px; pad
 .file-viewer-photo { overflow: hidden; min-width: 0; touch-action: none; }
 .file-viewer-photo[data-zoomed=true] { cursor: grab; }
 .file-viewer-photo[data-zoomed=true]:active { cursor: grabbing; }
+.file-viewer-picture { position: relative; }
+.media-view-tools { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 3px; align-self: flex-start; max-width: 100%; }
+.media-view-tools button {
+  display: grid; place-items: center; width: 27px; min-width: 0; min-height: 26px; padding: 0;
+  border: 1px solid transparent; background: transparent; color: inherit;
+}
+.media-view-tools button[aria-pressed=true] { border-color: currentColor; background: color-mix(in srgb, currentColor 9%, transparent); }
+.media-view-tools button:focus-visible { outline: 1px solid currentColor; outline-offset: 1px; }
+.media-guides {
+  display: block; position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; fill: none;
+  stroke: #ffffffe8; stroke-width: 1px; filter: drop-shadow(0 0 1px #121212); transform-origin: center;
+}
+.media-guides [data-guide=axes] { stroke-dasharray: 7 3; }
+.media-guides [data-guide=diagonals] { stroke-dasharray: 2 3; }
+.canvas-media-view { margin-top: 6px; }
+.canvas-media-view > div:first-child { position: relative; }
+.canvas-media-view .asset-card-preview { margin-top: 0; }
+.canvas-media-view .media-view-tools, .space-video-preview:not(.file-viewer-video) .media-view-tools { margin-block: 4px; gap: 2px; }
+.canvas-media-view .media-view-tools button, .space-video-preview:not(.file-viewer-video) .media-view-tools button { width: 23px; min-height: 22px; }
 .file-viewer-audio { align-self: center; width: min(100%, 620px); margin: auto; }
 .file-viewer-audio .audio-cover { max-height: min(55vh, 420px); }
 .model-viewer { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
@@ -576,6 +595,8 @@ button.gallery-tile:focus-visible { outline-offset: -3px; z-index: 1; }
 .comparison-toolbar .comparison-zoom { margin-inline-start: auto; min-width: 63px; font: 11px var(--mono); font-variant-numeric: tabular-nums; }
 .comparison-toolbar label, .comparison-playback span, .comparison-frame-count, .comparison-selection { font: 11px var(--mono); }
 .comparison-selection { display: flex; gap: 8px; color: var(--muted); }
+.comparison-selection-file { display: flex; align-items: center; flex: 1; min-width: 0; gap: 8px; flex-wrap: wrap; }
+.comparison-selection-file .media-view-tools { color: var(--ink); }
 .comparison-selection span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .comparison-stage { --comparison-surface: var(--canvas); flex: 1 1 auto; min-height: 0; min-width: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   position: relative; overflow: hidden; }
@@ -589,12 +610,18 @@ button.gallery-tile:focus-visible { outline-offset: -3px; z-index: 1; }
 .comparison-stage[data-mode=horizontal] .comparison-layer-b { clip-path: inset(0 0 calc(100% - var(--comparison-percent)) 0); }
 .comparison-stage:is([data-mode=vertical], [data-mode=horizontal]) .comparison-layer-b { background: var(--comparison-surface); }
 .comparison-stage[data-mode=opacity] .comparison-layer-b { opacity: var(--comparison-opacity); }
-.comparison-layer :is(img, video) {
+.comparison-layer {
   --comparison-fit-width: min(100cqw, calc(100cqh * var(--comparison-aspect, 1)));
   --comparison-fit-height: min(100cqh, calc(100cqw / var(--comparison-aspect, 1)));
-  width: 100%; height: 100%; min-height: 0; display: block; object-fit: contain;
-  transform: translate(calc(var(--comparison-fit-width) * var(--comparison-x)), calc(var(--comparison-fit-height) * var(--comparison-y)))
+  --comparison-camera: translate(calc(var(--comparison-fit-width) * var(--comparison-x)), calc(var(--comparison-fit-height) * var(--comparison-y)))
     scale(var(--comparison-scale));
+}
+.comparison-layer :is(img, video) {
+  width: 100%; height: 100%; min-height: 0; display: block; object-fit: contain;
+  transform: var(--comparison-camera) scale(var(--comparison-flip-x, 1), var(--comparison-flip-y, 1));
+}
+.comparison-layer .media-guides {
+  width: var(--comparison-fit-width); height: var(--comparison-fit-height); margin: auto; transform: var(--comparison-camera);
 }
 .comparison-media-message, .comparison-empty { margin: 0; padding: 8px; color: var(--muted); font-size: 12px; }
 .comparison-divider { position: absolute; z-index: 2; touch-action: none; }
@@ -623,6 +650,8 @@ button.gallery-tile:focus-visible { outline-offset: -3px; z-index: 1; }
   margin-top: auto; border-top: 1px solid var(--line); font: 10px/21px var(--mono); }
 .editor-port-inputs { display: flex; flex-direction: column; }
 .editor-import-outputs { display: flex; flex-direction: column; align-items: flex-end; }
+.editor-channel-group { width: 100%; text-align: end; }
+.editor-channel-group-label { display: block; border-top: 1px solid var(--soft-line); padding: 3px 24px 2px 12px; color: var(--muted); line-height: 15px; }
 .editor-port { position: relative; display: block; min-height: 21px; padding-inline: 12px; white-space: nowrap; }
 .editor-port-output { padding-right: 24px; }
 .editor-port[data-port=background] { --editor-port-color: #d39300; }
@@ -1569,6 +1598,16 @@ button.source-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; 
   width: 100%; min-width: 0; height: 22px; padding: 1px 0;
   color: inherit; border: 0; border-bottom: 1px solid currentColor; border-radius: 0; font: 11px var(--mono); background: var(--paper);
 }
+.signal-instrument[data-kind=signalTimer] .signal-settings { grid-template-columns: minmax(0, 1fr) auto auto; }
+.signal-settings .signal-timer-repeat { display: flex; align-items: center; gap: 4px; min-height: 22px; cursor: pointer; }
+.signal-timer-repeat input[type=checkbox] {
+  appearance: none; display: grid; place-items: center; width: 13px; height: 13px; margin: 0; padding: 0;
+  border: 1px solid currentColor; cursor: inherit;
+}
+.signal-timer-repeat input:checked::after {
+  content: ''; width: 4px; height: 7px; margin-top: -2px; border: solid currentColor; border-width: 0 1px 1px 0; rotate: 45deg;
+}
+.signal-timer-repeat:has(input:disabled) { opacity: .5; cursor: default; }
 .signal-settings button {
   min-height: 22px; padding: 2px 6px; border: 1px solid currentColor; background: transparent; font: 10px var(--mono);
 }

@@ -192,7 +192,7 @@ async function folderIn(root, segments) {
     const info = await lstat(location);
     const resolved = await realpath(location);
     if (!info.isDirectory() || info.isSymbolicLink() || path.relative(expectedParent, path.dirname(resolved)) !== '') {
-      throw new Error('Choose a real folder inside the project.');
+      throw new Error('Choose a regular destination folder.');
     }
     location = resolved;
   }
@@ -206,6 +206,56 @@ export function relativeFolder(value, fallback) {
   if (parts.length > 25) throw new Error('The destination is too deeply nested.');
   if (['.forge', '.archive', 'assets', '.history'].includes(parts[0].toLowerCase())) throw new Error('Choose a destination outside project internals.');
   return parts.map(safePart);
+}
+
+export function saverExportFolder(project, value) {
+  const folder = String(value || 'root');
+  if (!path.isAbsolute(folder)) return { folder, segments: relativeFolder(folder, 'root') };
+  if (process.platform === 'win32') {
+    const { root } = path.parse(folder);
+    const share = /^[\\/]{2}([^\\/]+)[\\/]([^\\/]+)[\\/]?$/.exec(root);
+    if (share) share.slice(1).forEach(safePart);
+    else if (!/^[a-z]:[\\/]$/i.test(root)) throw new Error('Use a full drive or network folder path.');
+  }
+  const absolute = path.resolve(folder);
+  const relative = path.relative(project, absolute);
+  if (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) {
+    const local = relative === 'root' ? './root' : relative.split(path.sep).join('/') || 'root';
+    return { folder: local, segments: relativeFolder(local, 'root') };
+  }
+  const segments = absolute.slice(path.parse(absolute).root.length).split(path.sep).filter(Boolean);
+  segments.forEach(safePart);
+  return { folder: absolute, external: true };
+}
+
+async function openSaverFolder(project, destination) {
+  if (!destination.external) return folderIn(project, destination.segments);
+  let folder = destination.folder;
+  const missing = [];
+  for (;;) {
+    const existing = await realpath(folder).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (existing) {
+      if (!(await stat(existing)).isDirectory()) throw new Error('Choose a destination folder.');
+      // Recheck the real destination in case a drive or junction resolves to project internals.
+      saverExportFolder(await realpath(project), path.join(existing, ...missing));
+      return folderIn(existing, missing);
+    }
+    const parent = path.dirname(folder);
+    if (parent === folder) throw new Error('The destination drive or network share is unavailable.');
+    missing.unshift(path.basename(folder));
+    folder = parent;
+  }
+}
+
+async function linkOrCopy(source, destination) {
+  try {
+    await link(source, destination);
+  } catch (error) {
+    if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'ENOSYS', 'EINVAL'].includes(error.code)) throw error;
+    await copyFile(source, destination, constants.COPYFILE_EXCL);
+  }
 }
 
 const readText = async file => {
@@ -338,13 +388,23 @@ export class WorkflowRunner {
       const calendar = scheduleSources.get(node.id);
       const entry = calendars.get(calendar)?.get(config.scheduleEntryId);
       const date = mode === 'date' ? scheduleDate(config, calendar, entry) : NaN;
-      const signature = JSON.stringify([mode, config, calendar, date]);
-      if (this.#schedule.get(node.id)?.signature === signature) continue;
+      const minutes = Number(config.minutes);
+      const interval = mode === 'interval' && Number.isInteger(minutes) && minutes >= 1 && minutes <= 525600 ? minutes * 60_000 : 0;
+      const dueAt = Number.isSafeInteger(config.timerDueAt) && config.timerDueAt > 0 ? config.timerDueAt : undefined;
+      const repeat = config.timerMode === 'repeat';
+      const previous = this.#schedule.get(node.id);
+      const signature = mode === 'interval' ? JSON.stringify([mode, interval, dueAt, repeat])
+        : JSON.stringify([mode, config, calendar, date]);
+      if (previous?.signature === signature) continue;
       const now = Date.now();
-      const interval = Number(config.minutes);
-      const next = mode === 'interval' && Number.isInteger(interval) && interval >= 1 && interval <= 525600
-        ? now + interval * 60_000 : mode === 'date' && date > now ? date : Infinity;
-      this.#schedule.set(node.id, { signature, next, interval: mode === 'interval' ? interval : 0 });
+      let next = Infinity;
+      if (interval) {
+        if (dueAt === undefined) next = now + interval;
+        else if (dueAt === previous?.next || dueAt > now) next = dueAt;
+        else if (repeat) next = now + interval;
+      } else if (mode === 'date' && date > now) next = date;
+      const cause = mode === 'interval' ? 'Scheduled interval' : 'Scheduled date';
+      this.#schedule.set(node.id, { signature, next, repeatInterval: repeat ? interval : 0, cause });
       changed = true;
     }
     if (changed) this.#report(projectId, undefined, undefined, undefined, this.signalSchedules());
@@ -361,9 +421,9 @@ export class WorkflowRunner {
       if (!entry) return this.#arm();
       const [nodeId, schedule] = entry;
       const scheduledAt = schedule.next;
-      schedule.next = schedule.interval ? Date.now() + schedule.interval * 60_000 : Infinity;
+      schedule.next = schedule.repeatInterval ? Date.now() + schedule.repeatInterval : Infinity;
       this.#report(this.#project, undefined, undefined, undefined, this.signalSchedules());
-      void this.run(this.#project, nodeId, schedule.interval ? 'Scheduled interval' : 'Scheduled date', scheduledAt);
+      void this.run(this.#project, nodeId, schedule.cause, scheduledAt);
     }, Math.max(5, Math.min(2147483647, next - Date.now())));
   }
 
@@ -405,8 +465,11 @@ export class WorkflowRunner {
       if (signal) this.#report(projectId, nodeId, { state: 'running', pulse });
       const mode = signalModes.get(start.content.typeId) ??
         (start.content.typeId === legacySignal ? settings(start).mode ?? 'manual' : undefined);
-      const reason = cause !== 'Manual' || mode === 'manual' ? cause + ' · ' + workflowLabel(start) : cause;
-      const trigger = cause === 'Scheduled date' ? 'scheduled-date' : cause === 'Scheduled interval' ? 'scheduled-interval'
+      const timer = cause === 'Scheduled interval';
+      const repeating = timer && settings(start).timerMode === 'repeat';
+      const reason = timer ? (repeating ? 'Repeating timer' : 'One-shot timer') + ' · ' + workflowLabel(start)
+        : cause !== 'Manual' || mode === 'manual' ? cause + ' · ' + workflowLabel(start) : cause;
+      const trigger = cause === 'Scheduled date' ? 'scheduled-date' : timer ? (repeating ? 'timer-repeat' : 'timer-once')
         : mode === 'manual' ? 'signal-button' : 'manual';
       const nodes = new Map(initial.space.nodes.map(node => [node.id, node]));
       const { order, dependencies, signals } = workflowPlan(nodeId, links, nodes);
@@ -414,6 +477,9 @@ export class WorkflowRunner {
       const runAction = limitWork(8);
       const recordIndicators = limitWork(8);
       const dispatch = sourceId => {
+        if (timer && sourceId === nodeId) {
+          this.#diagnose({ projectId, nodeId, type: 'forge.signal-timer', pulse, trigger });
+        }
         const ports = signals.get(sourceId);
         if (!ports?.length) return;
         const signalAt = Date.now();
@@ -590,10 +656,16 @@ export class WorkflowRunner {
     if (type === 'forge.saver') {
       const pathLink = incoming.find(link => link.target.portId === 'exportPath' && link.dataType === 'ExportPath');
       const linkedFolder = linkedExportFolder(sources.get(pathLink?.source.nodeId));
-      if (pathLink && linkedFolder === undefined) throw new Error('The linked Export path is unavailable.');
+      if (pathLink && linkedFolder === undefined) {
+        throw workflowError('SAVER_PATH_INVALID', 'The linked Export path is unavailable.');
+      }
       const overrideFor = pathLink && JSON.stringify([pathLink.id, linkedFolder]);
       const folder = linkedFolder && config.exportPathOverrideFor !== overrideFor ? linkedFolder : config.folder;
-      saverDestination = relativeFolder(folder, 'root');
+      try {
+        saverDestination = saverExportFolder(root, folder);
+      } catch (error) {
+        throw workflowError('SAVER_PATH_INVALID', error.message);
+      }
     }
     const scratchBase = await folderIn(root, ['.forge', 'workflow-work']);
     const scratch = await mkdtemp(path.join(scratchBase, 'run-'));
@@ -864,7 +936,12 @@ export class WorkflowRunner {
 
   async #save(root, destination, input, prefix, suffix) {
     if (prefix.length > 100 || suffix.length > 100) throw new Error('Use a shorter filename prefix or suffix.');
-    const folder = await folderIn(root, destination);
+    let folder;
+    try {
+      folder = await openSaverFolder(root, destination);
+    } catch (error) {
+      throw workflowError('SAVER_DESTINATION_UNAVAILABLE', error.message);
+    }
     const changes = [];
     try {
       for (const item of input) {
@@ -875,7 +952,7 @@ export class WorkflowRunner {
         try {
           await copyFile(item.file, staging, constants.COPYFILE_EXCL);
           try {
-            await link(staging, file);
+            await linkOrCopy(staging, file);
             changes.push({ file });
             continue;
           } catch (error) {
@@ -884,7 +961,7 @@ export class WorkflowRunner {
           if (await alreadySaved(file, (await stat(staging)).size, () => fileDigest(createReadStream(staging)))) continue;
           if (!(await lstat(file)).isFile()) throw new Error('Only a regular file can be replaced.');
           const backup = staging + '-previous';
-          await link(file, backup);
+          await linkOrCopy(file, backup);
           try {
             await rename(staging, file);
           } catch (error) {
@@ -907,7 +984,7 @@ export class WorkflowRunner {
         }
       }
       if (failures.length) throw new AggregateError([error, ...failures], error.message + ' Some files could not be restored.');
-      throw error;
+      throw workflowError(error.code === 'ENOSPC' ? 'STORAGE_FULL' : 'SAVER_WRITE_FAILED', error.message);
     }
     await Promise.allSettled(changes.filter(change => change.backup).map(({ backup }) => rm(backup, { force: true })));
   }

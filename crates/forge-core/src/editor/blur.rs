@@ -1,4 +1,4 @@
-use image::RgbaImage;
+use image::{ImageBuffer, Pixel, Primitive, Rgba, Rgba32FImage, RgbaImage};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
@@ -73,7 +73,23 @@ impl Blur {
         self.blend > 0. && self.channels.contains(&true) && self.sizes().iter().any(|&s| s > 0.)
     }
 
-    pub(crate) fn render(self, mut image: RgbaImage) -> RgbaImage {
+    pub(crate) fn render(self, image: RgbaImage) -> RgbaImage {
+        self.render_samples(image, |sample| f32::from(sample) / 255., byte)
+    }
+
+    pub(crate) fn render_float(self, image: Rgba32FImage) -> Rgba32FImage {
+        self.render_samples(image, |sample| sample, |sample| sample)
+    }
+
+    fn render_samples<T: Primitive>(
+        self,
+        mut image: ImageBuffer<Rgba<T>, Vec<T>>,
+        unpack: impl Fn(T) -> f32,
+        pack: impl Fn(f32) -> T,
+    ) -> ImageBuffer<Rgba<T>, Vec<T>>
+    where
+        Rgba<T>: Pixel<Subpixel = T>,
+    {
         let width = image.width() as usize;
         let height = image.height() as usize;
         if !self.active() || width == 0 || height == 0 {
@@ -86,9 +102,9 @@ impl Blur {
             horizontal.apply(samples, width, height, false);
             vertical.apply(samples, width, height, true);
         };
-        let opaque = image.pixels().all(|pixel| pixel[3] == 255);
+        let opaque = image.pixels().all(|pixel| unpack(pixel[3]) == 1.);
         let alpha = (!opaque).then(|| {
-            let mut samples: Vec<_> = image.pixels().map(|p| f32::from(p[3]) / 255.).collect();
+            let mut samples: Vec<_> = image.pixels().map(|p| unpack(p[3])).collect();
             filter(&mut samples);
             samples
         });
@@ -98,15 +114,11 @@ impl Blur {
                 continue;
             }
             samples.clear();
-            samples.extend(
-                image
-                    .pixels()
-                    .map(|p| f32::from(p[channel]) * f32::from(p[3]) / (255. * 255.)),
-            );
+            samples.extend(image.pixels().map(|p| unpack(p[channel]) * unpack(p[3])));
             filter(&mut samples);
             for (i, pixel) in image.pixels_mut().enumerate() {
-                let input_color = f32::from(pixel[channel]) / 255.;
-                let input_alpha = f32::from(pixel[3]) / 255.;
+                let input_color = unpack(pixel[channel]);
+                let input_alpha = unpack(pixel[3]);
                 let blurred_alpha = alpha.as_ref().map_or(1., |alpha| alpha[i]);
                 let value = if self.channels[3] {
                     let mixed = mix(input_alpha, blurred_alpha, self.blend);
@@ -121,14 +133,14 @@ impl Blur {
                         self.blend,
                     )
                 };
-                pixel[channel] = byte(value);
+                pixel[channel] = pack(value);
             }
         }
         if self.channels[3]
             && let Some(alpha) = alpha
         {
             for (pixel, blurred) in image.pixels_mut().zip(alpha) {
-                pixel[3] = byte(mix(f32::from(pixel[3]) / 255., blurred, self.blend));
+                pixel[3] = pack(mix(unpack(pixel[3]), blurred, self.blend));
             }
         }
         image

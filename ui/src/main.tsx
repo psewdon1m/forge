@@ -11,13 +11,14 @@ import {
 import {
   Archive, ArchiveRestore, PanelsTopLeft, Activity, ChartSpline, Waves, ChartNoAxesColumn, CircleDot, AudioLines, CalendarDays, CalendarClock, Timer, Bookmark, Files, Zap, FileCog, Package, ArrowDownToLine as SaveToDisk, ArrowDownToLine, ArrowLeft, ArrowUpRight, Box, Columns2, Crosshair, FileText, FolderOpen, GitBranch, Globe, Grid2X2, ListChecks, Maximize,
   Minus, Network, Palette, Play, Plus, SlidersHorizontal, X, Link2, Scan, Square, Spline, ZoomIn, ZoomOut, FilePlus, Folder, History, Info, Lightbulb, Power, Save, SaveAll, Scissors, Copy, ClipboardPaste, Trash2, Undo2, Redo2, RotateCcw, Eraser, Filter, ListFilter,
-  BookOpenText, BrainCircuit, ChartBarStacked, ChartScatter, Clapperboard, FileSearch, Images, Layers, SquareActivity, StickyNote, Table2, Waypoints, Workflow,
+  BookOpenText, BrainCircuit, ChartBarStacked, ChartScatter, Clapperboard, FileSearch, Hand, Images, Layers, SquareActivity, StickyNote, Table2, Waypoints, Workflow,
 } from 'lucide-react';
 import '@fontsource-variable/space-grotesk';
 import '@fontsource/ibm-plex-mono/400.css';
 import '@xyflow/react/dist/style.css';
 import './style.css';
 import { CanvasStatusBar } from './canvas-status-bar';
+import { useCanvasSpaceKey } from './canvas-space-key';
 import { CalendarCardPreview, CalendarPlain } from './calendar-plain';
 import { SourcesPlain, type WebSource } from './sources-plain';
 import { CompressorControls, ConverterControls, defaultDocumentaryFolder, EditorRenderProgress, MetadataCleanerPreview, RevisionStatus, WorkflowControls, workflowCardOnly, workflowTypes, type LinkedExportPath, type WorkflowKind, type WorkflowConfig, type WorkflowStatus } from './workflow-controls';
@@ -113,7 +114,7 @@ const kindLabel: Record<CardKind, string> = {
   layout: 'Layout', documents: 'Documentary', converter: 'Converter', compressor: 'Compressor', saver: 'Saver', metadataCleaner: 'Metadata Cleaner',
   signalButton: 'Signal Button', signalSchedule: 'Signal Schedule', signalTimer: 'Signal Timer', indicator: 'Indicator', simpleEditor: 'Editor',
   fileTypeFilter: 'File Type Filter', fileExtensionFilter: 'File Extension Filter',
-  calendar: 'Calendar', sources: 'Sources', notes: 'Note', asset: 'File', checklist: 'Checklist', directory: 'Directory', gallery: 'Gallery', dataset: 'Dataset', scheme: 'Scheme', site: 'Site', cinemaViewer: 'Cinema Viewer', collection: 'Gallery',
+  calendar: 'Calendar', sources: 'Sources', notes: 'Note', asset: 'File', checklist: 'Checklist', directory: 'Directory', gallery: 'Gallery', dataset: 'Dataset', scheme: 'Scheme', site: 'Web', cinemaViewer: 'Cinema Viewer', collection: 'Gallery',
   research: 'Research', intelligent: 'Intelligent', editor: 'Pipeline', git: 'Git', analysis: 'Palette', palette: 'Palette', metadata: 'Metadata Inspection', comparison: 'Comparison', arrow: 'Arrow', group: 'Group', junction: 'Junction', pool: 'Pool', unresolved: 'Unavailable Plain',
 };
 const kindIcon = {
@@ -127,8 +128,6 @@ const kindIcon = {
 };
 const plainTypes: Record<Exclude<AddKind, 'note'>, string> = { ...scopeTypes, ...audioScopeTypes, ...workflowTypes, ...fileFilterTypes, indicator: indicatorType, calendar: 'forge.calendar', sources: 'forge.sources', checklist: checklistType, directory: directoryType, gallery: galleryType, dataset: datasetType, scheme: schemeType, site: siteType, cinemaViewer: cinemaType, research: researchType, intelligent: intelligentType, editor: editorType, git: gitType, pool: poolType, ...analysisTypes };
 const fixture = new URLSearchParams(location.search).get('fixture');
-const fitShortcutInterval = 320;
-const isSpaceKey = ({ code, key }: Pick<KeyboardEvent, 'code' | 'key'>) => code === 'Space' || key === ' ';
 const fitShortcutLabel = 'Space × 2';
 const largeFixture = fixture === '500';
 const sampleEnabled = fixture === 'sample' || largeFixture;
@@ -547,7 +546,7 @@ function projectCardContent(node: ProjectNode, groupId?: string): CardNode {
   if (content.kind === 'portal' && content.typeId === siteType && content.schemaVersion === 1) {
     const site = JSON.parse(content.payload) as SiteData;
     return { ...base, data: {
-      title: node.label, kind: 'site', site, groupId, description: '',
+      title: node.label === 'Site' ? kindLabel.site : node.label, kind: 'site', site, groupId, description: '',
     } };
   }
   if (content.kind === 'portal' && content.typeId === cinemaType && content.schemaVersion === 1) {
@@ -700,9 +699,6 @@ function Workspace() {
   const dragOrigins = useRef(new Map<string, ProjectPosition>());
   const plainReturnFocus = useRef<{ nodeId: string; trigger?: HTMLElement } | undefined>(undefined);
   const fitRequest = useRef(0);
-  const lastFitSpace = useRef<number | undefined>(undefined);
-  const spaceTapStarted = useRef<number | undefined>(undefined);
-  const [spaceHeld, setSpaceHeld] = useState(false);
   const plainWheelUntil = useRef(0);
   const flowStore = useStoreApi<CardNode, Edge>();
   const extendSelection = useKeyPress('Shift', { actInsideInputWithModifier: false });
@@ -1962,6 +1958,7 @@ function Workspace() {
   }
 
   function startMarquee(event: React.PointerEvent) {
+    spaceKey.cancelTaps();
     if (drawingGroup || spacePanning) return;
     copyDrag.capture(event, canEditGraph && !arrowDrawing);
     if (placeArrowPoint(event)) return;
@@ -2954,74 +2951,10 @@ function Workspace() {
 
   const spacePanAvailable = canvasShown && !projectDialog && !closeIntent && !spaceMenu && !linkPanel &&
     !openMenuCount && !arrowDrawing && !drawingGroup && !webSearchLocation;
-  const spacePanning = spaceHeld && spacePanAvailable;
+  const spaceKey = useCanvasSpaceKey(canvasElement, spacePanAvailable, fitAll);
+  const spacePanning = spaceKey.panning;
 
-  function suppressCanvasSpace(event: React.KeyboardEvent) {
-    if (!isSpaceKey(event) || event.ctrlKey || event.altKey || event.shiftKey || event.metaKey ||
-      event.nativeEvent.isComposing) return false;
-    const target = event.target instanceof Element ? event.target : null;
-    if (!target || !canvasElement.current?.contains(target) ||
-      target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="menu"], .inline-checklist button')) return false;
-    event.preventDefault();
-    event.stopPropagation();
-    return true;
-  }
-
-  const resetFitShortcut = useCallback(() => {
-    lastFitSpace.current = undefined;
-    spaceTapStarted.current = undefined;
-  }, []);
-
-  useEffect(() => {
-    const cancel = () => { setSpaceHeld(false); resetFitShortcut(); };
-    const release = (event: KeyboardEvent) => { if (isSpaceKey(event)) cancel(); };
-    window.addEventListener('blur', cancel);
-    window.addEventListener('keyup', release);
-    return () => {
-      window.removeEventListener('blur', cancel);
-      window.removeEventListener('keyup', release);
-    };
-  }, [resetFitShortcut]);
-
-  useEffect(() => {
-    if (!spacePanAvailable) {
-      setSpaceHeld(false);
-      resetFitShortcut();
-    }
-  }, [spacePanAvailable, resetFitShortcut]);
-
-  function beginSpaceShortcut(event: React.KeyboardEvent) {
-    const suppressed = suppressCanvasSpace(event);
-    if (!suppressed || !spacePanAvailable || !(event.target instanceof Element) ||
-      event.target.closest('button, a[href], [role="button"], .space-minimap, .inline-checklist, .inline-note-draft')) {
-      resetFitShortcut();
-      return;
-    }
-    if (event.repeat) return;
-    spaceTapStarted.current = event.timeStamp;
-    setSpaceHeld(true);
-  }
-
-  function finishSpaceShortcut(event: React.KeyboardEvent) {
-    if (!isSpaceKey(event)) return;
-    setSpaceHeld(false);
-    const started = spaceTapStarted.current;
-    spaceTapStarted.current = undefined;
-    const now = event.timeStamp;
-    if (!suppressCanvasSpace(event) || started === undefined || now - started > fitShortcutInterval) {
-      resetFitShortcut();
-      return;
-    }
-    const previous = lastFitSpace.current;
-    if (previous !== undefined && now - previous <= fitShortcutInterval) {
-      resetFitShortcut();
-      fitAll();
-    } else lastFitSpace.current = now;
-  }
-
-  return <DesktopPreferencesContext.Provider value={desktopPreferences}><MediaPlayback key={projectId.current}><div className="app" onBlurCapture={resetFitShortcut} onPointerDownCapture={resetFitShortcut}
-    onKeyUpCapture={finishSpaceShortcut} onKeyDownCapture={event => {
-    beginSpaceShortcut(event);
+  return <DesktopPreferencesContext.Provider value={desktopPreferences}><MediaPlayback key={projectId.current}><div className="app" onKeyDownCapture={event => {
     if (!event.defaultPrevented && event.key === 'Enter' && !projectDialog && !closeIntent && !opened &&
       event.target instanceof HTMLElement && event.target.matches('.react-flow__node')) {
       const node = nodes.find(item => item.id === (event.target as HTMLElement).dataset.id);
@@ -3207,6 +3140,7 @@ function Workspace() {
               completeArrow(arrowDrawing.points, arrowDrawing.kind)) saveSpaceArrow(arrowDrawing);
           }}
           onPointerDownCapture={startMarquee} onPointerUpCapture={endMarquee} onPointerCancelCapture={endMarquee}
+          onWheelCapture={spaceKey.cancelTaps}
           onPointerMove={event => {
             const point = { x: event.clientX, y: event.clientY };
             spacePointer.current = point;
@@ -3308,9 +3242,10 @@ function Workspace() {
             onMoveEnd={finishMove}
             snapToGrid={snap} snapGrid={[spaceGrid, spaceGrid]} defaultEdgeOptions={defaultEdgeOptions}
             zoomOnDoubleClick={false} panActivationKeyCode={null} panOnDrag={spacePanning ? [0, 1, 2] : [1, 2]}
+            panOnScroll={spacePanning} panOnScrollSpeed={1}
             selectionOnDrag={!spacePanning} selectionMode={SelectionMode.Full} selectionKeyCode={null} multiSelectionKeyCode="Shift" minZoom={0.05} maxZoom={8}
-            nodesDraggable={!realProject || pendingWrites === 0}
-            nodesConnectable={realProject && pendingWrites === 0} deleteKeyCode={realProject || noteDrafts.size ? null : ['Backspace', 'Delete']} proOptions={{ hideAttribution: true }}
+            nodesDraggable={!spacePanning && (!realProject || pendingWrites === 0)}
+            nodesConnectable={!spacePanning && realProject && pendingWrites === 0} deleteKeyCode={realProject || noteDrafts.size ? null : ['Backspace', 'Delete']} proOptions={{ hideAttribution: true }}
           />
           {arrowDrawing?.pointer && <ArrowDraft points={[...arrowDrawing.points, arrowDrawing.pointer]} />}
           {copyDrag.preview && <CanvasCopyPreview preview={copyDrag.preview} />}
@@ -3343,7 +3278,10 @@ function Workspace() {
             screen={spaceMenu.screen} commands={popupCommands} search={spaceMenu.mode === 'objects' || spaceMenu.mode === 'compatible'}
             twoColumns={spaceMenu.mode === 'objects'} onClose={closeSpaceMenu}
             onSelect={command => { closeSpaceMenu(true); command.run?.(); }} />}
-          <div className="tools" aria-label="Canvas controls">
+          <div className="tools" aria-label="Canvas controls"
+            onClick={event => { if (event.detail > 0) canvasElement.current?.focus({ preventScroll: true }); }}>
+            <button aria-label="Pan canvas" title="Pan canvas (Space)" aria-pressed={spaceKey.hand}
+              disabled={!spacePanAvailable} onClick={spaceKey.toggleHand}><Hand size={15} /></button>
             <button aria-label="Snap to grid" title="Snap to grid" aria-pressed={snap} disabled={!settings.canToggle} onClick={() => { void settings.toggleSnap(); }}><Grid2X2 size={15} /></button>
             <button aria-label="Fit all" title={'Fit all (' + fitShortcutLabel + ')'} onClick={fitAll}><Maximize size={15} /></button>
             <button aria-label="Reset view" title="Reset view" onClick={() => changeView(setViewport({ x: 0, y: 0, zoom: 1 }))}><Crosshair size={15} /></button>

@@ -151,7 +151,7 @@ impl Action {
                 ("editCalendar", "Edit Calendar"),
                 ("editGallery", "Edit Gallery"),
                 ("editSources", "Edit Sources"),
-                ("editSite", "Edit Site"),
+                ("editSite", "Edit Web card"),
                 ("editWorkflow", "Edit workflow settings"),
                 ("setSpaceColors", "Set object colors"),
                 ("setSpaceColor", "Set object color"),
@@ -172,6 +172,8 @@ impl Action {
                 ("forge.compressor", "Compress files"),
                 ("forge.metadata-cleaner", "Run Metadata Cleaner"),
                 ("forge.saver", "Save workflow files"),
+                ("forge.signal-timer", "Send Signal Timer pulse"),
+                ("forge.indicator", "Record Indicator activation"),
                 ("forge.simple-editor", "Run Editor workflow step"),
                 ("editorRenderManual", "Render Editor video · Render button"),
                 ("editorRenderSignal", "Render Editor video · Signal"),
@@ -381,13 +383,28 @@ impl RenderBackend {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum Trigger {
     Manual,
     SignalButton,
     ScheduledDate,
     ScheduledInterval,
+    TimerOnce,
+    TimerRepeat,
+}
+
+impl Trigger {
+    fn search_text(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::SignalButton => "signal button",
+            Self::ScheduledDate => "scheduled date",
+            Self::ScheduledInterval => "scheduled interval",
+            Self::TimerOnce => "one-shot timer",
+            Self::TimerRepeat => "repeating timer",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -632,6 +649,7 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "PROJECT_CHANGED",
         "PROJECT_CORRUPT",
         "PROJECT_EXISTS",
+        "PROJECT_HISTORY_WRITE_FAILED",
         "PROJECT_IO_ERROR",
         "PROJECT_LOCKED",
         "PROJECT_NOT_RECENT",
@@ -639,6 +657,9 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "RENDERER_EXIT",
         "GPU_EXIT",
         "REVISION_CONFLICT",
+        "SAVER_DESTINATION_UNAVAILABLE",
+        "SAVER_PATH_INVALID",
+        "SAVER_WRITE_FAILED",
         "SCHEMA_UNSUPPORTED",
         "SCHEME_INVALID",
         "SCHEME_LIMIT",
@@ -729,7 +750,19 @@ fn error_message(code: &str) -> Option<&'static str> {
         "PROJECT_CHANGED" => "The active project changed before the operation completed.",
         "PROJECT_LOCKED" => "The project is locked by another process.",
         "PROJECT_CATALOG" => "The operation completed, but updating Recent Projects failed.",
+        "PROJECT_HISTORY_WRITE_FAILED" => {
+            "The Indicator received the pulse, but Forge could not write its project history entry."
+        }
         "REVISION_CONFLICT" => "The project changed after the operation was prepared.",
+        "SAVER_DESTINATION_UNAVAILABLE" => {
+            "Forge could not open or create the destination folder. Check the drive, network share and folder permissions."
+        }
+        "SAVER_PATH_INVALID" => {
+            "Check the configured or linked Export path. Use an absolute folder path or a path relative to the project."
+        }
+        "SAVER_WRITE_FAILED" => {
+            "Forge could not write or replace a file in the destination. Check the filename, folder permissions and whether another app has the file open."
+        }
         "SETTINGS_UNAVAILABLE" => "Forge could not read or save the local application preferences.",
         "STORAGE_FULL" => "The operation reached a disk space limit.",
         "VIDEO_UNAVAILABLE" => "The video could not be opened or decoded.",
@@ -818,7 +851,12 @@ impl StoredEvent {
             || row.details.as_ref().is_some_and(|details| {
                 matches!(
                     details.trigger,
-                    Some(Trigger::ScheduledDate | Trigger::ScheduledInterval)
+                    Some(
+                        Trigger::ScheduledDate
+                            | Trigger::ScheduledInterval
+                            | Trigger::TimerOnce
+                            | Trigger::TimerRepeat
+                    )
                 )
             });
         Event {
@@ -1325,6 +1363,9 @@ fn search_matches(event: &Event<'_>, query: &str) -> bool {
             event
                 .details
                 .and_then(|details| details.operation.as_deref()),
+            event
+                .details
+                .and_then(|details| details.trigger.map(Trigger::search_text)),
             event
                 .details
                 .and_then(|details| details.render_backend.map(RenderBackend::search_text)),

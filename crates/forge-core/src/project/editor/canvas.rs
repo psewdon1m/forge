@@ -4,8 +4,9 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use super::*;
 use crate::{
     editor::{
-        Blur, Channels, ColorChannel, Contrast, Corrector, CorrectorScopes, Crop, CurveColorSpace,
-        CurveInput, CurveOperation, Frame, Grade, GradeMode, Merge, ProcessingControls,
+        Blur, Channels, ChromaRepresentation, ColorChannel, Contrast, Corrector, CorrectorScopes,
+        Crop, CurveColorSpace, CurveInput, CurveOperation, Frame, Grade, GradeMode, InverseMatrix,
+        Merge, PipelineDelivery, ProcessingControls,
     },
     scheme::{ImageInput, ShapeKind, SourcePort},
 };
@@ -56,6 +57,9 @@ enum Step {
         source: usize,
         settings: Blur,
     },
+    Invert {
+        source: usize,
+    },
     Channels {
         source: usize,
         settings: Channels,
@@ -63,6 +67,8 @@ enum Step {
     Channel {
         source: usize,
         channel: ColorChannel,
+        chroma: Option<ChromaRepresentation>,
+        premultiplied_alpha: bool,
     },
     Merge {
         background: usize,
@@ -70,31 +76,46 @@ enum Step {
         mask: Option<usize>,
         settings: Merge,
     },
+    InverseMatrix {
+        luma: usize,
+        blue: usize,
+        red: usize,
+        alpha: Option<usize>,
+        operation: InverseMatrix,
+    },
 }
 
 impl Step {
-    fn inputs(&self) -> [Option<usize>; 3] {
+    fn inputs(&self) -> [Option<usize>; 4] {
         match *self {
-            Self::Source(_) => [None; 3],
+            Self::Source(_) => [None; 4],
             Self::Transform { source, .. }
             | Self::Crop { source, .. }
             | Self::Curves { source, .. }
             | Self::Contrast { source, .. }
             | Self::Blur { source, .. }
+            | Self::Invert { source }
             | Self::Channels { source, .. }
-            | Self::Channel { source, .. } => [Some(source), None, None],
+            | Self::Channel { source, .. } => [Some(source), None, None, None],
             Self::Corrector {
                 source, reference, ..
             }
             | Self::Grade {
                 source, reference, ..
-            } => [Some(source), reference, None],
+            } => [Some(source), reference, None, None],
             Self::Merge {
                 background,
                 foreground,
                 mask,
                 ..
-            } => [Some(background), Some(foreground), mask],
+            } => [Some(background), Some(foreground), mask, None],
+            Self::InverseMatrix {
+                luma,
+                blue,
+                red,
+                alpha,
+                ..
+            } => [Some(luma), Some(blue), Some(red), alpha],
         }
     }
 
@@ -106,6 +127,7 @@ impl Step {
             | Self::Curves { source, .. }
             | Self::Contrast { source, .. }
             | Self::Blur { source, .. }
+            | Self::Invert { source }
             | Self::Channels { source, .. }
             | Self::Channel { source, .. } => *source = indices[*source],
             Self::Corrector {
@@ -127,6 +149,18 @@ impl Step {
                 *foreground = indices[*foreground];
                 *mask = mask.map(|index| indices[index]);
             }
+            Self::InverseMatrix {
+                luma,
+                blue,
+                red,
+                alpha,
+                ..
+            } => {
+                *luma = indices[*luma];
+                *blue = indices[*blue];
+                *red = indices[*red];
+                *alpha = alpha.map(|index| indices[index]);
+            }
         }
     }
 }
@@ -134,7 +168,23 @@ impl Step {
 #[derive(Clone)]
 enum WorkingImage {
     Bytes(RgbaImage),
-    Float(Rgba32FImage, bool),
+    Float(Rgba32FImage, ColorEncoding),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColorEncoding {
+    LinearSrgb,
+    EncodedSrgb,
+}
+
+impl ColorEncoding {
+    fn from_linear(linear: bool) -> Self {
+        if linear {
+            Self::LinearSrgb
+        } else {
+            Self::EncodedSrgb
+        }
+    }
 }
 
 struct RawFrame {
@@ -167,7 +217,7 @@ fn developed_raw(
         gpu::discard_source();
         let image = Rc::new(WorkingImage::Float(
             store.develop_raw(asset, settings)?,
-            true,
+            ColorEncoding::LinearSrgb,
         ));
         // Keep one float image up to 640 MB, including a full 40 MP camera frame.
         if image.area() <= 160_000_000 {
@@ -182,6 +232,65 @@ fn developed_raw(
 }
 
 impl WorkingImage {
+    fn write_scope(self, output: &mut impl Write) -> Result<()> {
+        let range = match &self {
+            Self::Float(image, ColorEncoding::LinearSrgb) => Some(SceneRange::measure(image)),
+            _ => None,
+        };
+        let image = self.display();
+        crate::assets::write_scope_header(output, image.width(), image.height())?;
+        output.write_all(image.as_raw())?;
+        if let Some(range) = range {
+            output.write_all(b"FSR1")?;
+            output.write_all(&range.above_white.to_le_bytes())?;
+            output.write_all(&range.below_black.to_le_bytes())?;
+            output.write_all(&range.peak.to_le_bytes())?;
+        }
+        Ok(())
+    }
+
+    fn invert(self) -> Self {
+        match self {
+            Self::Bytes(mut image) => {
+                image::imageops::invert(&mut image);
+                Self::Bytes(image)
+            }
+            float => {
+                let mut image = float.float(false);
+                image::imageops::invert(&mut image);
+                Self::Float(image, ColorEncoding::EncodedSrgb)
+            }
+        }
+    }
+
+    fn select_channels(self, settings: Channels) -> Self {
+        match self {
+            Self::Bytes(image) => Self::Bytes(settings.render(image)),
+            Self::Float(image, linear) => Self::Float(settings.render_float(image), linear),
+        }
+    }
+
+    fn unpremultiply(self) -> Self {
+        let linear = self.linear();
+        let mut image = self.float(linear);
+        for pixel in image.pixels_mut() {
+            let [r, g, b, alpha] = pixel.0;
+            let rgb = if alpha > 0. {
+                [r / alpha, g / alpha, b / alpha]
+            } else {
+                [0.; 3]
+            };
+            pixel.0 = [rgb[0], rgb[1], rgb[2], alpha];
+        }
+        Self::Float(image, ColorEncoding::from_linear(linear))
+    }
+
+    fn grade_display_domain(self, grade: impl FnOnce(Rgba32FImage) -> Rgba32FImage) -> Self {
+        let linear = self.linear();
+        let adjusted = Self::Float(grade(self.float(false)), ColorEncoding::EncodedSrgb);
+        Self::Float(adjusted.float(linear), ColorEncoding::from_linear(linear))
+    }
+
     fn area(&self) -> u64 {
         let (width, height, cost) = match self {
             Self::Bytes(image) => (image.width(), image.height(), 1),
@@ -199,7 +308,7 @@ impl WorkingImage {
             }
         };
         match self {
-            Self::Float(image, current) if current == linear => image,
+            Self::Float(image, current) if current == ColorEncoding::from_linear(linear) => image,
             Self::Float(mut image, _) => {
                 for pixel in image.pixels_mut() {
                     for color in &mut pixel.0[..3] {
@@ -227,10 +336,10 @@ impl WorkingImage {
     fn display(self) -> RgbaImage {
         match self {
             Self::Bytes(image) => image,
-            Self::Float(image, linear) => {
+            Self::Float(image, encoding) => {
                 RgbaImage::from_fn(image.width(), image.height(), |x, y| {
                     let [r, g, b, a] = image.get_pixel(x, y).0;
-                    let [r, g, b] = if linear {
+                    let [r, g, b] = if encoding == ColorEncoding::LinearSrgb {
                         [r, g, b].map(linear_to_srgb)
                     } else {
                         [r, g, b]
@@ -242,7 +351,29 @@ impl WorkingImage {
     }
 
     fn linear(&self) -> bool {
-        matches!(self, Self::Float(_, true))
+        matches!(self, Self::Float(_, ColorEncoding::LinearSrgb))
+    }
+}
+
+#[derive(Default)]
+struct SceneRange {
+    above_white: u32,
+    below_black: u32,
+    peak: f32,
+}
+
+impl SceneRange {
+    fn measure(image: &Rgba32FImage) -> Self {
+        let mut range = Self::default();
+        for &Rgba([r, g, b, alpha]) in image.pixels() {
+            if alpha > 0. {
+                let peak = r.max(g).max(b);
+                range.peak = range.peak.max(peak);
+                range.above_white += u32::from(peak > 1.);
+                range.below_black += u32::from(r.min(g).min(b) < 0.);
+            }
+        }
+        range
     }
 }
 
@@ -260,6 +391,7 @@ struct Plan {
     output: usize,
     steps: Vec<Step>,
     input_frame: Option<Frame>,
+    delivery: PipelineDelivery,
 }
 
 #[derive(Clone, Copy)]
@@ -323,6 +455,7 @@ impl Plan {
             steps: Vec::new(),
             results: HashMap::new(),
             input_frames: HashMap::new(),
+            delivery: PipelineDelivery::Auto,
             scope_node: match target {
                 Target::Corrector(id) => Some((editor, id)),
                 _ => None,
@@ -366,6 +499,7 @@ impl Plan {
             output: indices[output],
             steps,
             input_frame,
+            delivery: resolver.delivery,
         }))
     }
 
@@ -388,8 +522,10 @@ impl Plan {
                 | Step::Curves { .. }
                 | Step::Contrast { .. }
                 | Step::Blur { .. }
+                | Step::Invert { .. }
                 | Step::Channels { .. }
                 | Step::Channel { .. }
+                | Step::InverseMatrix { .. }
                 | Step::Grade { .. } => return None,
             }
         }
@@ -397,6 +533,19 @@ impl Plan {
 
     fn render(&self, db: &Connection, root: &Dir) -> Result<Vec<u8>> {
         editor::encode_output(self.pixels(db, root, None)?, OutputFormat::Png, || Ok(()))
+    }
+
+    fn render_delivery(&self, db: &Connection, root: &Dir) -> Result<Vec<u8>> {
+        if self.delivery != PipelineDelivery::LinearExr {
+            return self.render(db, root);
+        }
+        let image = self.working(db, root, self.output, None)?;
+        let WorkingImage::Float(pixels, ColorEncoding::LinearSrgb) = image.as_ref() else {
+            return Err(Error::Invalid(
+                "Connect a linear RGB source to export OpenEXR",
+            ));
+        };
+        crate::assets::encode_linear_exr(pixels)
     }
 
     fn pixels(
@@ -458,7 +607,7 @@ impl Plan {
                     let linear = image.linear();
                     WorkingImage::Float(
                         settings.apply(GradeMode::Tonal, controls, image.float(linear), None),
-                        linear,
+                        ColorEncoding::from_linear(linear),
                     )
                 }
             };
@@ -523,7 +672,7 @@ impl Plan {
                     }) => {
                         let (image, color) =
                             AssetStore::open(root, db, false)?.exr_pass(asset, pass)?;
-                        WorkingImage::Float(image, color)
+                        WorkingImage::Float(image, ColorEncoding::from_linear(color))
                     }
                     Step::Source(ref source) => WorkingImage::Bytes(source.pixels(db, root)?),
                     Step::Grade {
@@ -544,7 +693,7 @@ impl Plan {
                                 source.float(linear),
                                 reference.as_ref(),
                             ),
-                            linear,
+                            ColorEncoding::from_linear(linear),
                         )
                     }
                     Step::Transform { source, settings } => {
@@ -568,22 +717,23 @@ impl Plan {
                     Step::Curves {
                         source,
                         ref operation,
-                    } => WorkingImage::Bytes(
-                        operation.render(Rc::unwrap_or_clone(take(source)).display()),
-                    ),
+                    } => match Rc::unwrap_or_clone(take(source)) {
+                        WorkingImage::Bytes(image) => WorkingImage::Bytes(operation.render(image)),
+                        image => image.grade_display_domain(|image| operation.render_float(image)),
+                    },
                     Step::Contrast {
                         source,
                         ref operations,
-                    } => WorkingImage::Bytes(Contrast::render(
-                        operations,
-                        Rc::unwrap_or_clone(take(source)).display(),
-                    )),
-                    Step::Blur { source, settings } => WorkingImage::Bytes(
-                        settings
-                            .preview(self.preview_scale.unwrap_or(1.))
-                            .render(Rc::unwrap_or_clone(take(source)).display()),
-                    ),
-                    Step::Channels { source, settings } => {
+                    } => match Rc::unwrap_or_clone(take(source)) {
+                        WorkingImage::Bytes(image) => {
+                            WorkingImage::Bytes(Contrast::render(operations, image))
+                        }
+                        WorkingImage::Float(image, linear) => {
+                            WorkingImage::Float(Contrast::render_float(operations, image), linear)
+                        }
+                    },
+                    Step::Blur { source, settings } => {
+                        let settings = settings.preview(self.preview_scale.unwrap_or(1.));
                         match Rc::unwrap_or_clone(take(source)) {
                             WorkingImage::Bytes(image) => {
                                 WorkingImage::Bytes(settings.render(image))
@@ -593,31 +743,49 @@ impl Plan {
                             }
                         }
                     }
-                    Step::Channel { source, channel } => {
-                        match (Rc::unwrap_or_clone(take(source)), channel.component()) {
-                            (WorkingImage::Bytes(mut image), Some(component)) => {
-                                for pixel in image.pixels_mut() {
-                                    let value = pixel[component];
-                                    pixel.0 = [value, value, value, 255];
-                                }
-                                WorkingImage::Bytes(image)
-                            }
-                            (image, _) => {
-                                let linear = channel.is_rgb() && image.linear();
-                                WorkingImage::Float(channel.render(image.float(linear)), linear)
-                            }
-                        }
+                    Step::Invert { source } => Rc::unwrap_or_clone(take(source)).invert(),
+                    Step::Channels { source, settings } => {
+                        Rc::unwrap_or_clone(take(source)).select_channels(settings)
+                    }
+                    Step::Channel {
+                        source,
+                        channel,
+                        chroma,
+                        premultiplied_alpha,
+                    } => {
+                        let image = Rc::unwrap_or_clone(take(source));
+                        let image = if premultiplied_alpha {
+                            image.unpremultiply()
+                        } else {
+                            image
+                        };
+                        WorkingImage::Float(
+                            channel.render_encoded(image.float(false), chroma.unwrap_or_default()),
+                            ColorEncoding::EncodedSrgb,
+                        )
                     }
                     Step::Corrector {
                         source,
                         reference,
                         ref settings,
                     } => {
-                        let source = Rc::unwrap_or_clone(take(source)).display();
-                        let reference =
-                            reference.map(|input| Rc::unwrap_or_clone(take(input)).display());
+                        let source = Rc::unwrap_or_clone(take(source));
+                        let reference = reference.map(|input| Rc::unwrap_or_clone(take(input)));
                         let scopes = if index == output { scopes.take() } else { None };
-                        WorkingImage::Bytes(settings.render(source, reference.as_ref(), scopes))
+                        match source {
+                            WorkingImage::Bytes(image) => {
+                                let reference = reference.map(WorkingImage::display);
+                                WorkingImage::Bytes(settings.render(
+                                    image,
+                                    reference.as_ref(),
+                                    scopes,
+                                ))
+                            }
+                            image => image.grade_display_domain(|image| {
+                                let reference = reference.map(|image| image.float(false));
+                                settings.render_float(image, reference.as_ref(), scopes)
+                            }),
+                        }
                     }
                     Step::Merge {
                         background,
@@ -638,7 +806,7 @@ impl Plan {
                                     &foreground.float(linear),
                                     mask.map(|image| image.float(false)).as_ref(),
                                 ),
-                                linear,
+                                ColorEncoding::from_linear(linear),
                             )
                         } else {
                             WorkingImage::Bytes(settings.render(
@@ -647,6 +815,23 @@ impl Plan {
                                 mask.map(WorkingImage::display).as_ref(),
                             ))
                         }
+                    }
+                    Step::InverseMatrix {
+                        luma,
+                        blue,
+                        red,
+                        alpha,
+                        operation,
+                    } => {
+                        let mut image = |input| Rc::unwrap_or_clone(take(input)).float(false);
+                        let luma = image(luma);
+                        let blue = image(blue);
+                        let red = image(red);
+                        let alpha = alpha.map(image);
+                        WorkingImage::Float(
+                            operation.render(luma, &blue, &red, alpha.as_ref())?,
+                            ColorEncoding::EncodedSrgb,
+                        )
                     }
                 })
             };
@@ -711,6 +896,7 @@ struct Resolver<'a> {
     input_frames: HashMap<Uuid, Option<Frame>>,
     scope_node: Option<(Uuid, Uuid)>,
     input_preview: Option<(Uuid, Uuid, ImageInput)>,
+    delivery: PipelineDelivery,
 }
 
 impl Resolver<'_> {
@@ -739,12 +925,14 @@ impl Resolver<'_> {
                 | Step::Curves { source, .. }
                 | Step::Contrast { source, .. }
                 | Step::Blur { source, .. }
+                | Step::Invert { source }
                 | Step::Channels { source, .. }
                 | Step::Channel { source, .. } => index = *source,
                 Step::Crop { source, settings } => {
                     return Ok(settings.dimensions(self.dimensions(*source)?));
                 }
                 Step::Merge { background, .. } => index = *background,
+                Step::InverseMatrix { luma, .. } => index = *luma,
             }
         }
     }
@@ -816,6 +1004,9 @@ impl Resolver<'_> {
         else {
             return Ok(None);
         };
+        if depth == 0 && matches!(target, Target::Export) {
+            self.delivery = terminal.delivery.unwrap_or_default();
+        }
         let key = (id, terminal.id);
         if let Some(result) = self.results.get(&key) {
             return Ok(*result);
@@ -866,9 +1057,15 @@ impl Resolver<'_> {
                 else {
                     return Ok(None);
                 };
+                let settings = elements.get(&from);
                 self.push(Step::Channel {
                     source,
                     channel: *channel,
+                    chroma: channel
+                        .is_chroma()
+                        .then(|| settings.and_then(|item| item.chroma).unwrap_or_default()),
+                    premultiplied_alpha: *channel != ColorChannel::A
+                        && settings.is_some_and(|item| item.premultiplied_alpha == Some(true)),
                 })
             }
             Some(SourcePort::Layer(pass)) => {
@@ -1072,6 +1269,41 @@ impl Resolver<'_> {
                     source
                 }
             }
+            ShapeKind::Invert => match input(self, ImageInput::Image)? {
+                Some(source) => self.push(Step::Invert { source })?,
+                None => None,
+            },
+            ShapeKind::InverseMatrix => {
+                if let (Some(luma), Some(blue), Some(red), Some(operation)) = (
+                    input(self, ImageInput::Luma)?,
+                    input(self, ImageInput::BlueDifference)?,
+                    input(self, ImageInput::RedDifference)?,
+                    element.inverse_matrix,
+                ) {
+                    let alpha = input(self, ImageInput::Alpha)?;
+                    if alpha.is_none() && inputs.contains_key(&(id, ImageInput::Alpha)) {
+                        None
+                    } else {
+                        let frame = self.dimensions(luma)?;
+                        for channel in [Some(blue), Some(red), alpha].into_iter().flatten() {
+                            if self.dimensions(channel)? != frame {
+                                return Err(Error::Invalid(
+                                    "Inverse Matrix inputs must have the same dimensions",
+                                ));
+                            }
+                        }
+                        self.push(Step::InverseMatrix {
+                            luma,
+                            blue,
+                            red,
+                            alpha,
+                            operation,
+                        })?
+                    }
+                } else {
+                    None
+                }
+            }
             ShapeKind::RawDevelop => {
                 let source = input(self, ImageInput::Image)?;
                 if let (Some(source), Some(settings)) = (source, element.raw_develop)
@@ -1143,7 +1375,9 @@ pub(in crate::project) fn output_asset(
     let Some(plan) = Plan::resolve(db, root, space, id, Target::Export, None)? else {
         return Ok(None);
     };
-    if let Some((source, transforms)) = plan.linear() {
+    if plan.delivery == PipelineDelivery::Auto
+        && let Some((source, transforms)) = plan.linear()
+    {
         if transforms.is_empty()
             && let RenderSource::Asset(asset) = source
         {
@@ -1155,8 +1389,15 @@ pub(in crate::project) fn output_asset(
         {
             let version = render_key(source, &transforms)?;
             validate_transforms(&transforms)?;
-            return cache_png(db, root, version, "Transform.png", || plan.render(db, root))
-                .map(Some);
+            return cache_pipeline_image(
+                db,
+                root,
+                version,
+                "Transform.png",
+                AssetFormat::Png,
+                || plan.render(db, root),
+            )
+            .map(Some);
         }
     }
     let version = if plan
@@ -1167,11 +1408,17 @@ pub(in crate::project) fn output_asset(
         render_version(&encode(&(
             "editor-text-v1",
             plan.output,
+            plan.delivery,
             &plan.steps,
             editor::font_revision(),
         ))?)
     } else {
-        render_version(&encode(&("editor-composite-v1", plan.output, &plan.steps))?)
+        render_version(&encode(&(
+            "editor-composite-v2",
+            plan.output,
+            plan.delivery,
+            &plan.steps,
+        ))?)
     };
     let name = match &plan.steps[plan.output] {
         Step::Source(RenderSource::Generator(generator)) => generator.name(),
@@ -1185,10 +1432,17 @@ pub(in crate::project) fn output_asset(
         Step::Curves { .. } => "Curves.png",
         Step::Contrast { .. } => "Contrast.png",
         Step::Blur { .. } => "Blur.png",
+        Step::Invert { .. } => "Invert.png",
         Step::Channels { .. } | Step::Channel { .. } => "Channels.png",
+        Step::InverseMatrix { .. } => "Inverse Matrix.png",
         _ => "Merge.png",
     };
-    cache_png(db, root, version, name, || plan.render(db, root)).map(Some)
+    let format = plan.delivery.format();
+    let name = Path::new(name).with_extension(format.suffix());
+    cache_pipeline_image(db, root, version, &name.to_string_lossy(), format, || {
+        plan.render_delivery(db, root)
+    })
+    .map(Some)
 }
 
 pub(in crate::project) fn first_pipeline_asset(
@@ -1255,7 +1509,8 @@ impl Project {
                 Some(asset.clone()),
             )?
             .ok_or(Error::Invalid("Connect the processing chain to Export"))?;
-            let rendered = if let Some((RenderSource::Asset(input), transforms)) = plan.linear()
+            let rendered = if plan.delivery == PipelineDelivery::Auto
+                && let Some((RenderSource::Asset(input), transforms)) = plan.linear()
                 && transforms.is_empty()
             {
                 input.clone()
@@ -1264,16 +1519,22 @@ impl Project {
                     .file_stem()
                     .and_then(|stem| stem.to_str())
                     .unwrap_or("Image");
-                let name = format!("{}.png", filename.chars().take(200).collect::<String>());
+                let format = plan.delivery.format();
+                let name = format!(
+                    "{}.{}",
+                    filename.chars().take(200).collect::<String>(),
+                    format.suffix()
+                );
                 let version = render_version(&encode(&(
-                    "pipeline-batch-v1",
+                    "pipeline-batch-v2",
                     &name,
                     plan.output,
+                    plan.delivery,
                     &plan.steps,
                     editor::font_revision(),
                 ))?);
-                cache_png(&self.connection, &self.root, version, &name, || {
-                    plan.render(&self.connection, &self.root)
+                cache_pipeline_image(&self.connection, &self.root, version, &name, format, || {
+                    plan.render_delivery(&self.connection, &self.root)
                 })?
             };
             output.push(GalleryItem {
@@ -1402,11 +1663,9 @@ impl Project {
             return AssetStore::open(&self.root, &self.connection, false)?
                 .export_scope_pixels(asset, destination);
         }
-        let image = plan.pixels(&self.connection, &self.root, None)?;
+        let image = plan.working(&self.connection, &self.root, plan.output, None)?;
         crate::assets::publish_export(destination, |output| {
-            crate::assets::write_scope_header(output, image.width(), image.height())?;
-            output.write_all(image.as_raw())?;
-            Ok(())
+            Rc::unwrap_or_clone(image).write_scope(output)
         })
     }
 
@@ -1469,11 +1728,9 @@ impl Project {
         plan.preview_scale = Some(scale);
         plan.preview_keys = Some(preview::stage_keys(&plan.steps, scale)?);
         if matches!(preview, editor::PreviewTarget::Scope(_)) {
-            let image = plan.pixels(&db, &root, None)?;
+            let image = plan.working(&db, &root, plan.output, None)?;
             crate::assets::publish_export(destination, |output| {
-                crate::assets::write_scope_header(output, image.width(), image.height())?;
-                output.write_all(image.as_raw())?;
-                Ok(())
+                Rc::unwrap_or_clone(image).write_scope(output)
             })?;
             return Ok(None);
         }

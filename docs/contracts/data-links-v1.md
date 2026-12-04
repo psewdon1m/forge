@@ -11,7 +11,7 @@ Space stores a link's UUID, source node and port, target node and port, data typ
 | Checklist | `text` TextContent, `completions` ChecklistCompletionRecords | |
 | Dataset | `rows` TabularData | `data` TableSource, ColorPalette, ChecklistCompletionRecords or MetadataCollection, 16 |
 | [Scheme](scheme-v1.md) | `graph` GraphData (Data) | |
-| [Site](site-profile.md) | `url` TextContent | |
+| [Web](site-profile.md) | `url` TextContent | |
 | Gallery | `images` ImageCollection, `imageCount` TextContent, `totalSize` TextContent | `files` FileCollection or ImageCollection, 64 |
 | Directory | `fileCount` TextContent, `folderSize` TextContent, `files` FileCollection | |
 | Palette | `palette` ColorPalette | `images` ImageCollection, 1 |
@@ -32,7 +32,7 @@ Collection reads are scoped to a live link and its target. They return metadata 
 
 The Dataset `rows` port exposes the complete workbook through `linkedDataset`. It returns every sheet in workbook order, including live Palette, Checklist and Metadata worksheets, with cell values, types, and attachment references at the verified source revision. [Dataset](dataset-v1.md)
 
-A Note displays incoming TextContent values on Space below its own text. Its Text output starts with its saved text and appends the current inputs in link order, including text composed by upstream Notes. Directory and Gallery metrics carry their labels and units when forwarded by a Note. Linked values are read-only and the composed output is limited to 256 KiB. Displayed links update when the project changes. On a visible Space, Directory values also refresh through chains of Notes after external file changes. Site quotes forwarded through a Note still require explicit approval in Intelligent.
+A Note displays incoming TextContent values on Space below its own text. Its Text output starts with its saved text and appends the current inputs in link order, including text composed by upstream Notes. Directory and Gallery metrics carry their labels and units when forwarded by a Note. Linked values are read-only and the composed output is limited to 256 KiB. Displayed links update when the project changes. On a visible Space, Directory values also refresh through chains of Notes after external file changes. Web quotes forwarded through a Note still require explicit approval in Intelligent.
 
 Gallery imports PNG, JPEG, TIFF, HEIC, PSD, camera RAW, WebP, GIF, OpenEXR, WebM, MP4, MOV and MKV through the file picker or by dropping files into Gallery. ProRes is accepted in QuickTime or Matroska containers. Its version digest covers the ordered logical asset IDs and immutable versions. Reordering, removal or adding a member creates a new revision. Changes to a separate file card leave its earlier referenced version available. The `images` port preserves image order and uses the complete Gallery revision. `imageCount` returns the number of images as decimal text. Palette uses the first frame of GIF images, the rendered pixels of EXR and RAW files, and records the count of skipped videos. Existing `files` links remain readable and retain their original scope. [Gallery media](file-lifecycle.md#gallery-and-file-video)
 
@@ -100,7 +100,7 @@ EXIF coordinates are hidden by default. **Show EXIF location** requests a fresh 
 
 ## Comparison
 
-Connect at least two File objects or a Gallery using the Media input. Compare two still images or two videos. Supported stills include JPG, PNG, TIFF, RAW, HEIC, PSD, WebP and [vector artwork](file-lifecycle.md#vector-artwork). Supported videos include MP4, MOV and MKV, with ProRes available through the Gallery playback decoder. The sidebar selects files A and B. The canvas supports side-by-side, horizontal and vertical wipes, and an opacity overlay. Scroll over the canvas to zoom both files around the pointer, then drag to pan. Press Space twice quickly to fit both files. The percentage is relative to the fitted view. Video pairs share playback controls and a common time range. Space shows the selected pair, layout and magnification with muted live playback. The viewer updates from the connected source versions.
+Connect at least two visual files using the Media input. File, Gallery, Pool and compatible Editor outputs can provide media. Compare two still images, two videos, or a still and a video. Supported stills include JPG, PNG, TIFF, RAW, HEIC, PSD, WebP and vector artwork. The sidebar selects files A and B. Use side-by-side, horizontal and vertical wipes, or an opacity overlay. The two inputs have separate guide and flip controls. Scroll to zoom both files around the pointer, drag to pan, or press Space twice to fit. In a mixed pair, playback and seeking affect the video. For two videos, the timeline synchronizes playback. Space shows the selected pair with muted playback. The viewer follows the connected versions, including the last render available from a video Editor. [Vector artwork](file-lifecycle.md#vector-artwork)
 
 ### Legacy analysis records
 

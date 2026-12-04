@@ -30,6 +30,17 @@ impl RawDevelop {
     }
 }
 
+pub(crate) fn expose_raw(image: &mut Rgba32FImage, exposure: f32) {
+    if exposure != 0. {
+        let gain = exposure.exp2();
+        for pixel in image.pixels_mut() {
+            for channel in &mut pixel.0[..3] {
+                *channel *= gain;
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum GradeMode {

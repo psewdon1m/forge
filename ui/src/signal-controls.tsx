@@ -110,6 +110,7 @@ function ScheduleFace({ date, waiting }: { date?: Date; waiting: boolean }) {
 
 export function SignalControls({ kind, title, color, selected, input, output, schedules, settings, status, nextAt, disabled, onSave, onRun }: SignalControlsProps) {
   const scheduled = kind === 'signalSchedule';
+  const repeat = settings.timerMode === 'repeat';
   const linked = scheduled && schedules !== undefined;
   const saved = scheduled ? linked ? String(settings.scheduleEntryId ?? '') : localDate(settings.date) : String(settings.minutes ?? '');
   const [draft, setDraft] = useState(saved);
@@ -126,7 +127,12 @@ export function SignalControls({ kind, title, color, selected, input, output, sc
   const minutes = Number(draft);
   const valid = !draft || (scheduled ? linked ? schedules.some(entry => entry.id === draft) : Boolean(typedDate)
     : /^\d+$/.test(draft) && Number.isInteger(minutes) && minutes >= 1 && minutes <= 525600);
+  const canSave = valid && (draft !== saved || (!scheduled && Boolean(draft) && nextAt === undefined));
   const statusText = status?.state === 'running' ? 'Running…' : status?.state === 'error' ? status.detail || 'Failed' : '';
+  function save(config: WorkflowConfig) {
+    setSaving(true);
+    void onSave(config).finally(() => setSaving(false));
+  }
 
   return <article className={'card signal-instrument' + (selected ? ' selected' : '')} data-kind={kind} data-space-color={color}
     data-state={status?.state}
@@ -141,12 +147,10 @@ export function SignalControls({ kind, title, color, selected, input, output, sc
     {kind !== 'signalButton' && <form className="signal-settings nodrag nopan nowheel nokey"
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onSubmit={event => {
         event.preventDefault();
-        if (busy || draft === saved || !valid) return;
-        const config = scheduled
+        if (busy || !canSave) return;
+        save(scheduled
           ? { ...settings, date: typedDate?.toISOString() ?? '', scheduleEntryId: linked ? draft : '' }
-          : { ...settings, minutes: draft ? minutes : '' };
-        setSaving(true);
-        void onSave(config).finally(() => setSaving(false));
+          : { ...settings, minutes: draft ? minutes : '', timerDueAt: draft ? Date.now() + minutes * 60_000 : '' });
       }}>
         {linked ? <label>Calendar mark
           <select aria-label="Calendar mark" value={draft} disabled={saving}
@@ -157,7 +161,7 @@ export function SignalControls({ kind, title, color, selected, input, output, sc
             {schedules.map(entry => <option key={entry.id} value={entry.id}>{entry.label} · {entry.date} {entry.scheduleTime}</option>)}
           </select>
         </label> : <div className="signal-settings-field">
-          <label>{scheduled ? 'Date and time' : 'Every (minutes)'}
+          <label>{scheduled ? 'Date and time' : 'Delay (minutes)'}
             <input type="text" inputMode={scheduled ? undefined : 'numeric'} maxLength={scheduled ? 16 : 6}
               placeholder={scheduled ? 'YYYY-MM-DD HH:mm' : undefined} value={draft} disabled={saving}
               onChange={event => setDraft(event.currentTarget.value)} />
@@ -165,7 +169,17 @@ export function SignalControls({ kind, title, color, selected, input, output, sc
           {scheduled && <button type="button" className="signal-picker-trigger" aria-label="Open date picker"
             aria-haspopup="dialog" disabled={saving} onClick={() => setPickingDate(true)}><CalendarDays size={13} /></button>}
         </div>}
-        <button type="submit" disabled={busy || draft === saved || !valid} aria-label="Save signal settings">Save</button>
+        {!scheduled && <label className="signal-timer-repeat"
+          data-help="Repeat the pulse at the saved interval. Clear the checkbox to stop after the next pulse.">
+          <input type="checkbox" checked={repeat} disabled={busy} onChange={event => {
+            const enabled = event.currentTarget.checked;
+            const interval = Number(saved);
+            const dueAt = nextAt ?? (enabled && interval > 0 ? Date.now() + interval * 60_000 : settings.timerDueAt ?? '');
+            save({ ...settings, timerMode: enabled ? 'repeat' : 'once', timerDueAt: dueAt });
+          }} />
+          Repeat
+        </label>}
+        <button type="submit" disabled={busy || !canSave} aria-label="Save signal settings">Save</button>
       </form>}
     <div className="signal-footer">
       {input && <span>Schedule</span>}

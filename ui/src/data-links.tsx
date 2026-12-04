@@ -30,7 +30,7 @@ const poolTypes: DataType[] = ['FileCollection', 'ImageCollection', 'TextContent
 const fileCollections: DataType[] = ['FileCollection', 'ImageCollection'];
 const signalPort: Port = { id: 'signal', types: ['Signal'], label: 'Signal' };
 const signalInput: Port = { ...signalPort, id: 'trigger', description: 'One incoming signal. A new connection replaces the existing input.' };
-const exportPathPort: Port = { id: 'exportPath', types: ['ExportPath'], label: 'Export path', description: 'Folder relative to the project root' };
+const exportPathPort: Port = { id: 'exportPath', types: ['ExportPath'], label: 'Export path', description: 'Destination folder' };
 
 export function imageFormat(format: AssetFormat) {
   return ['png', 'jpeg', 'webp', 'gif', 'exr', 'raw', 'tiff', 'heic', 'psd'].includes(format);

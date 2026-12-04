@@ -348,6 +348,7 @@ pub(super) fn render(source: &Rc<WorkingImage>, steps: &[GpuStep]) -> Option<Rgb
 
 #[cfg(test)]
 mod tests {
+    use super::super::ColorEncoding;
     use super::*;
     use crate::editor::{Grade, GradeMode, ProcessingControls, Transform};
     use image::{Rgba, Rgba32FImage};
@@ -390,12 +391,12 @@ mod tests {
                 transform.render_float(picture.clone()),
                 None,
             ),
-            true,
+            ColorEncoding::LinearSrgb,
         )
         .display();
         let actual = renderer
             .render(
-                &Rc::new(WorkingImage::Float(picture, true)),
+                &Rc::new(WorkingImage::Float(picture, ColorEncoding::LinearSrgb)),
                 &[
                     GpuStep::Transform(transform),
                     GpuStep::Tonal(settings, controls),

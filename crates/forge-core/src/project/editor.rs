@@ -82,11 +82,12 @@ fn render_version(key: &[u8]) -> Uuid {
     Uuid::from_bytes(uuid)
 }
 
-fn cache_png(
+fn cache_pipeline_image(
     db: &Connection,
     root: &Dir,
     version: Uuid,
     name: &str,
+    format: AssetFormat,
     render: impl FnOnce() -> Result<Vec<u8>>,
 ) -> Result<AssetRef> {
     let existing: Option<String> = db
@@ -103,10 +104,10 @@ fn cache_png(
             "Retry when the Editor output is ready",
         ));
     }
-    let png = render()?;
+    let bytes = render()?;
     let store = AssetStore::open(root, db, true)?;
     store.recover(db)?;
-    let asset = store.prepare_editor_render(db, version, name, &png)?;
+    let asset = store.prepare_editor_render(db, version, name, format, &bytes)?;
     let result = (|| {
         let tx = db.unchecked_transaction()?;
         record_asset_version(&tx, &asset)?;

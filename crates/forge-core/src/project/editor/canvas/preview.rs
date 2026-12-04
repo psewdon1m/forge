@@ -235,7 +235,10 @@ pub(super) fn pixels(
                 } else {
                     developed
                 };
-                Ok(Rc::new(WorkingImage::Float(image, true)))
+                Ok(Rc::new(WorkingImage::Float(
+                    image,
+                    ColorEncoding::LinearSrgb,
+                )))
             })
         };
         let base = if scale == master_scale {
@@ -249,7 +252,10 @@ pub(super) fn pixels(
                 let (width, height) = size(frame.width, frame.height, scale);
                 let pixels =
                     reduced_float(image, width.min(image.width()), height.min(image.height()));
-                Ok(Rc::new(WorkingImage::Float(pixels, true)))
+                Ok(Rc::new(WorkingImage::Float(
+                    pixels,
+                    ColorEncoding::LinearSrgb,
+                )))
             })?
         };
         if settings.exposure == 0. {
@@ -258,15 +264,21 @@ pub(super) fn pixels(
         let WorkingImage::Float(mut image, _) = Rc::unwrap_or_clone(base) else {
             unreachable!("RAW proxy is linear float")
         };
-        expose(&mut image, settings.exposure);
-        return Ok(Rc::new(WorkingImage::Float(image, true)));
+        editor::expose_raw(&mut image, settings.exposure);
+        return Ok(Rc::new(WorkingImage::Float(
+            image,
+            ColorEncoding::LinearSrgb,
+        )));
     }
     let key = encode(&(source, scale))?;
     source_image(key, || {
         let image = match source {
             RenderSource::ExrPass { asset, pass } => {
                 let (image, linear) = AssetStore::open(root, db, false)?.exr_pass(asset, pass)?;
-                WorkingImage::Float(small_float(&image, scale), linear)
+                WorkingImage::Float(
+                    small_float(&image, scale),
+                    ColorEncoding::from_linear(linear),
+                )
             }
             _ => {
                 let image = source.pixels(db, root)?;
@@ -281,18 +293,6 @@ pub(super) fn pixels(
         };
         Ok(Rc::new(image))
     })
-}
-
-fn expose(image: &mut Rgba32FImage, stops: f32) {
-    if stops == 0. {
-        return;
-    }
-    let gain = stops.exp2();
-    for pixel in image.pixels_mut() {
-        for channel in &mut pixel.0[..3] {
-            *channel *= gain;
-        }
-    }
 }
 
 #[cfg(test)]

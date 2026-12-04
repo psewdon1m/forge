@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { publishAudioPosition } from './audio-scope-media';
 import { useDesktopPreferences } from './use-settings';
 import { MediaControls, useMediaWaveform } from './media-controls';
+import { MediaGuides, MediaViewControls, mediaFlip, type MediaView } from './media-view-tools';
 import { requestPlaybackSource, useMediaClock, useMediaPlaying } from './media-playback';
 import { getScopeMedia, publishScopeVideoFrame, sampleScopeFrame, scopeMediaKey, tracksScopeVideo, type ScopeSource } from './scope-media';
 import type { AssetFormat, DirectoryVideoSelection, VideoFormat, VideoPlayback, VideoSelection } from './project-api';
@@ -105,6 +106,8 @@ export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevisi
   const { playbackVolume, loopMedia } = useDesktopPreferences();
   const [volume, setVolume] = useState(playbackVolume / 100);
   const [muted, setMuted] = useState(false);
+  const [viewTools, setViewTools] = useState<MediaView>({});
+  const [aspect, setAspect] = useState<number>();
   const [frames, setFrames] = useState<{ rate: number; count?: number; estimated?: boolean }>();
   const customControls = card || viewer;
   const [compatibility, setCompatibility] = useState<VideoPlayback['compatibility']>();
@@ -256,13 +259,16 @@ export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevisi
     }
   }
 
+  const mirror = mediaFlip(viewTools);
   const video = src && <video ref={player} aria-label={name} controls={!customControls} muted={Boolean(card) || muted} loop={loopMedia} playsInline crossOrigin={tracked ? 'anonymous' : undefined}
+      style={{ transform: mirror }}
       preload={tracked ? 'auto' : 'metadata'} poster={poster ?? undefined} src={src}
       disablePictureInPicture disableRemotePlayback controlsList="nodownload noremoteplayback"
       onLoadedMetadata={event => {
         const video = event.currentTarget;
         if (!card) video.volume = volume;
         if (!supportedSize(video)) { failed('The video has no supported picture or exceeds the playback dimensions.'); return; }
+        setAspect(video.videoWidth / video.videoHeight);
         const time = tracked ? getScopeMedia(mediaKey)?.frame?.time : undefined;
         if (card && time && time < video.duration) video.currentTime = time;
         if (card && playOnLoad.current) playCard(video);
@@ -288,8 +294,12 @@ export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevisi
     const frame = frames && (frames.estimated ? '~' : '') + 'Frame ' +
       Math.min(count || Infinity, 1 + Math.floor(time * frames.rate)) + (count ? '/' + count : '');
     return <section className={'space-video-preview' + (viewer ? ' file-viewer-video' : '')} aria-label={viewer ? 'Video player' : 'Video preview'}>
+      {(src || poster) && <MediaViewControls value={viewTools} onChange={key => setViewTools(current => ({ ...current, [key]: !current[key] }))} />}
       <div className="space-video-picture" aria-busy={opening}>
-        {video || (poster && <img className="space-video-poster" src={poster} alt="" draggable={false} />)}
+        {video || (poster && <img className="space-video-poster" src={poster} alt="" draggable={false}
+          onLoad={({ currentTarget: image }) => setAspect(image.naturalWidth / image.naturalHeight)}
+          style={{ transform: mirror }} />)}
+        {aspect && <MediaGuides value={viewTools} aspect={aspect} />}
         {opening && <span role="status">{compatibility ? 'Preparing video…' : 'Opening video…'}</span>}
       </div>
       <MediaControls media="video" time={time} duration={src ? duration : 0} opening={opening}

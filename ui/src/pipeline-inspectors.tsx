@@ -96,7 +96,7 @@ export function RawInspector({ value, profile, locked, onChange }: {
   return <fieldset className="editor-inspector pipeline-inspector nodrag nopan nokey nowheel" disabled={locked}>
     {profile ? <div className="pipeline-profile"><strong>{profile.camera || 'Unknown camera'}</strong>
       <span>{profile.profile === 'None' ? 'Uncalibrated camera RGB' : profile.profile.replace(/([a-z])([A-Z])/g, '$1 $2')}</span>
-      <span>{profile.width} × {profile.height} · Linear sRGB</span>
+      <span>{profile.width} × {profile.height} · {profile.profile === 'None' ? 'Float32' : 'Linear sRGB Float32'}</span>
       {!profile.whiteBalance && <span>As-shot white balance unavailable</span>}</div> : <p>Connect a camera RAW source.</p>}
     <EditorAmount label="Exposure (EV)" value={value.exposure} initial={0} min={-8} max={8} step={.1}
       onChange={exposure => onChange({ ...value, exposure })} />

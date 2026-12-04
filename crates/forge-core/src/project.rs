@@ -592,7 +592,8 @@ impl Project {
                         | scheme::ShapeKind::Merge | scheme::ShapeKind::Transform | scheme::ShapeKind::EditorText
                         | scheme::ShapeKind::Corrector | scheme::ShapeKind::Curves
                         | scheme::ShapeKind::Contrast | scheme::ShapeKind::Blur
-                        | scheme::ShapeKind::ShapeMask | scheme::ShapeKind::Channels | scheme::ShapeKind::TonalAdjustment
+                        | scheme::ShapeKind::ShapeMask | scheme::ShapeKind::Channels | scheme::ShapeKind::InverseMatrix
+                        | scheme::ShapeKind::Invert | scheme::ShapeKind::TonalAdjustment
                         | scheme::ShapeKind::ChromaticAdjustment | scheme::ShapeKind::StatisticalAdjustment | scheme::ShapeKind::RawDevelop | scheme::ShapeKind::ExrSlicer)) { return None; }
                 let asset = editor::output_asset(&self.connection, &self.root, &data, node.id).ok()??;
                 Some((node.id, asset))
@@ -1110,7 +1111,12 @@ impl Project {
         let format = source.format().ok_or(Error::AssetUnavailable)?;
         if format.needs_display_image() {
             let mut bytes = Vec::new();
-            source.verify(self, &mut bytes, MAX_FILE_BYTES, || Ok(()))?;
+            source.verify(
+                self,
+                &mut bytes,
+                crate::assets::image_file_limit(format),
+                || Ok(()),
+            )?;
             return AssetStore::write_display_bytes(bytes, format, destination, None);
         }
         if !destination.is_absolute() || AssetFormat::from_path(destination)? != format {

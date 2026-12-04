@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { MediaGuides, MediaViewControls, mediaFlip, type MediaView } from './media-view-tools';
 
 const fit = { scale: 1, x: 0, y: 0 };
 
@@ -7,6 +8,8 @@ export function PhotoViewer({ src, name, onError }: { src: string; name: string;
   const lastSpace = useRef(0);
   const drag = useRef<{ x: number; y: number }>(undefined);
   const [view, setView] = useState(fit);
+  const [tools, setTools] = useState<MediaView>({});
+  const [aspect, setAspect] = useState<number>();
   useEffect(() => {
     const element = picture.current;
     if (!element) return;
@@ -24,7 +27,7 @@ export function PhotoViewer({ src, name, onError }: { src: string; name: string;
       });
     };
     const reset = (event: KeyboardEvent) => {
-      if (event.code !== 'Space' || event.repeat) return;
+      if (event.code !== 'Space' || event.repeat || (event.target instanceof Element && event.target.closest('button'))) return;
       event.preventDefault();
       const now = performance.now();
       if (lastSpace.current && now - lastSpace.current < 400) {
@@ -36,22 +39,29 @@ export function PhotoViewer({ src, name, onError }: { src: string; name: string;
     dialog?.addEventListener('keydown', reset);
     return () => { element.removeEventListener('wheel', zoom); dialog?.removeEventListener('keydown', reset); };
   }, []);
-  return <div ref={picture} className="file-viewer-picture file-viewer-photo" data-zoomed={view.scale !== 1}
-    onPointerDown={event => {
-      if (event.button !== 0 || view.scale === 1) return;
-      drag.current = { x: event.clientX, y: event.clientY };
-      event.currentTarget.setPointerCapture(event.pointerId);
-    }}
-    onPointerMove={event => {
-      const previous = drag.current;
-      if (!previous) return;
-      const x = event.clientX - previous.x;
-      const y = event.clientY - previous.y;
-      drag.current = { x: event.clientX, y: event.clientY };
-      setView(current => ({ ...current, x: current.x + x, y: current.y + y }));
-    }}
-    onLostPointerCapture={() => { drag.current = undefined; }}>
-    <img src={src} alt={name} draggable={false} onError={onError}
-      style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }} />
-  </div>;
+  const transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
+  const flip = mediaFlip(tools);
+  return <>
+    <MediaViewControls value={tools} onChange={key => setTools(current => ({ ...current, [key]: !current[key] }))} />
+    <div ref={picture} className="file-viewer-picture file-viewer-photo" data-zoomed={view.scale !== 1}
+      onPointerDown={event => {
+        if (event.button !== 0 || view.scale === 1) return;
+        drag.current = { x: event.clientX, y: event.clientY };
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={event => {
+        const previous = drag.current;
+        if (!previous) return;
+        const x = event.clientX - previous.x;
+        const y = event.clientY - previous.y;
+        drag.current = { x: event.clientX, y: event.clientY };
+        setView(current => ({ ...current, x: current.x + x, y: current.y + y }));
+      }}
+      onLostPointerCapture={() => { drag.current = undefined; }}>
+      <img src={src} alt={name} draggable={false} onError={onError}
+        onLoad={({ currentTarget: image }) => setAspect(image.naturalWidth / image.naturalHeight)}
+        style={{ transform: flip ? transform + ' ' + flip : transform }} />
+      {aspect && <MediaGuides value={tools} aspect={aspect} style={{ transform }} />}
+    </div>
+  </>;
 }

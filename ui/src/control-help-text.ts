@@ -42,6 +42,7 @@ const descriptions = new Map(Object.entries({
   'snap to grid': 'Align supported moves and resizes to the current grid spacing.',
   'fit all': 'Adjust the view so all content fits in the available area.',
   'reset view': 'Return to the default position and scale.',
+  'pan canvas': 'Toggle the hand tool. Hold Space for temporary panning. Drag with the mouse or use two fingers on the touchpad. Escape exits the hand tool.',
   'zoom in': 'Increase the scale of the current view.',
   'zoom out': 'Decrease the scale of the current view.',
   'full screen': 'Expand Forge to fill the display or return to the previous window mode.',
@@ -122,7 +123,7 @@ const descriptions = new Map(Object.entries({
   'clear documentation search': 'Clear the query and return to the current documentation topic.',
   'documentation section': 'Choose a chapter of the Forge guide.',
   'open this section in settings': 'Go directly to the preferences explained on this page.',
-  'export path': 'Set an output folder relative to the project root.',
+  'export path': 'Set the destination for this node.',
   'prefix': 'Add text before the original file stem, separated by an underscore.',
   'suffix': 'Add text after the original file stem and before the extension.',
   'compression': 'Choose whether to prioritize quality, file size or a balance of the two.',
@@ -133,8 +134,9 @@ const descriptions = new Map(Object.entries({
   'date and time': 'Enter local date and time in YYYY-MM-DD HH:mm format, or use the date picker. Press Save to activate it.',
   'open date picker': 'Pick a day from the calendar and enter a local time for the pulse.',
   'add schedule mark': 'Create a Calendar entry with a date and time for a connected Signal Schedule.',
-  'every (minutes)': 'Enter a whole number of minutes between pulses. Press Save to start the repeating countdown.',
+  'delay (minutes)': 'Enter a whole number of minutes and press Save to start the countdown. Check Repeat to use the same delay between pulses.',
   'time until next pulse': 'Shows the remaining time for the saved interval.',
+  'repeat': 'Send a pulse at every saved timer interval. Uncheck to stop after the next pulse.',
   'save workflow settings': 'Apply the settings shown on this node.',
   'select (a)': 'Select a clip or drag it to another time or track. Click the ruler to move the playhead.',
   'trim (t)': 'Drag either edge of a clip to trim the source.',
@@ -167,11 +169,11 @@ const descriptions = new Map(Object.entries({
   'add worksheet': 'Create an editable sheet in this workbook.',
   'save table name': 'Save the new workbook name.',
   'delimiter': 'Choose the character that separates columns in this text file.',
-  'https address': 'Enter the HTTPS URL you want to open in this Site.',
-  'open address': 'Navigate this Site to the entered address.',
-  'vless proxy': 'Open the proxy settings for this Site session.',
-  'vless link': 'Enter the proxy connection URL for this Site session.',
-  'clear site data': 'Clear the browser data stored for this Site after confirmation.',
+  'https address': 'Enter the HTTPS URL you want to open in Web.',
+  'open address': 'Open the entered address.',
+  'vless proxy': 'Open the proxy settings for this Web session.',
+  'vless link': 'Enter the proxy connection URL for this Web session.',
+  'clear site data': 'Clear the browser data stored for this Web card after confirmation.',
   'cleaning mode': 'Both modes flatten visible PDF pages and remove hidden layers and attachments. For other formats, Balance keeps metadata needed for display or playback. Full removes more where supported.',
   'previous month': 'Show the previous month and its entries.',
   'next month': 'Show the next month and its entries.',
@@ -196,8 +198,8 @@ const descriptions = new Map(Object.entries({
   'volume': 'Adjust the playback volume.',
   'mute': 'Turn off audio output without stopping playback.',
   'unmute': 'Restore audio output at the current volume.',
-  'mute site': 'Turn off sound from this embedded Site.',
-  'unmute site': 'Restore sound from this embedded Site.',
+  'mute web': 'Turn off sound from the embedded page.',
+  'unmute web': 'Restore sound from the embedded page.',
   'aspect ratio': 'Set the proportion between the frame width and height.',
   'coordinates': 'Choose relative or pixel coordinates for placement.',
   'move transform center': 'Drag to reposition the image within the frame.',
@@ -205,6 +207,11 @@ const descriptions = new Map(Object.entries({
   'flip vertically': 'Mirror the image from top to bottom.',
   'flip horizontal': 'Mirror the image from left to right.',
   'flip vertical': 'Mirror the image from top to bottom.',
+  'rule of thirds': 'Show or hide the four lines that divide the picture into thirds.',
+  'center axes': 'Show or hide the horizontal and vertical center lines.',
+  'diagonals': 'Show or hide the two corner-to-corner guides.',
+  'chroma': 'Choose Constant Luma for the matrix color axes, or Complementary for red–cyan and blue–yellow. This changes Cr, Cb, V and U.',
+  'input alpha': 'Choose Premultiplied when the input RGB channels already include alpha. Channel Separation recovers straight RGB before splitting.',
   'gain': 'Multiply image levels to raise or lower their intensity.',
   'lift': 'Adjust the baseline level, with the most visible effect in dark tones.',
   'gamma': 'Remap the midtones with a nonlinear adjustment.',
@@ -288,7 +295,21 @@ export function describeControl(control: Element, label: string) {
   }
   if (control.hasAttribute('data-project-tab')) return 'Switch to this project.';
   if (control.classList.contains('tab-close')) return descriptions.get('close project');
-  if (normalized === 'choose' && control.closest('.workflow-export-path')) return 'Choose the output folder using the system folder picker.';
+  if (normalized === 'choose' && control.closest('.workflow-export-path')) return 'Use the system picker to choose an existing folder for Saver, including a folder outside the project.';
+  if (control.closest('[aria-label="Image out channels"]')) {
+    return 'Toggle this component on the composite Image out port. The nine individual channel ports stay available.';
+  }
+  if (control.closest('.live-media-controls')) {
+    if (normalized === 'exposure') return 'Adjust exposure for this photo or the selected video clip. Ctrl + click restores zero.';
+    if (normalized === 'temperature') return 'Shift the white balance toward cooler or warmer colors. Ctrl + click restores zero.';
+    if (normalized === 'tint') return 'Shift the white balance between green and magenta. Ctrl + click restores zero.';
+    if (normalized === 'grain') return 'Adjust the strength of grain. Set it to zero to remove the effect.';
+    if (normalized === 'volume') return 'Adjust the selected audio clip’s volume. Ctrl + click restores 100%.';
+    if (normalized === 'flip horizontally' || normalized === 'flip vertically') {
+      const direction = normalized === 'flip horizontally' ? 'left to right' : 'top to bottom';
+      return 'Mirror this photo or video clip from ' + direction + ' in the edited output.';
+    }
+  }
   if (normalized === 'mode' && control.closest('[data-kind="compressor"], .compressor-controls')) {
     return 'Compress the input as separate files or write it to a single archive.';
   }
@@ -297,8 +318,8 @@ export function describeControl(control: Element, label: string) {
     if (normalized === 'next page') return 'Show the next page of this file.';
   }
   if (control.closest('.site-panel')) {
-    if (normalized === 'previous page') return 'Go back in this Site’s browser history.';
-    if (normalized === 'next page') return 'Go forward in this Site’s browser history.';
+    if (normalized === 'previous page') return 'Go back in the browser history.';
+    if (normalized === 'next page') return 'Go forward in the browser history.';
     if (normalized === 'test' && control.classList.contains('cinema-tool'))
       return 'Check the playback clock and frame capture methods, then record the result in the journal.';
     if (normalized === 'journal' && control.classList.contains('cinema-tool'))

@@ -3,6 +3,7 @@ import { Pause, Play } from 'lucide-react';
 import { supportedSize } from './video-player';
 import { vectorFormat, visualPreview } from './vector-preview';
 import { publishAudioPosition } from './audio-scope-media';
+import { MediaGuides, MediaViewControls, type MediaView, type MediaViewTool } from './media-view-tools';
 import type { AssetFormat, AssetSelection, ComparisonMediaSelection, ComparisonVideoFrames, VideoFormat } from './project-api';
 
 export type ComparisonMode = 'sideBySide' | 'horizontal' | 'vertical' | 'opacity';
@@ -42,7 +43,7 @@ function framedMedia(stage: HTMLDivElement, target: EventTarget | null) {
 
 function setAspect(media: HTMLImageElement | HTMLVideoElement) {
   const [width, height] = mediaSize(media);
-  if (width && height) media.style.setProperty('--comparison-aspect', String(width / height));
+  if (width && height) media.parentElement?.style.setProperty('--comparison-aspect', String(width / height));
 }
 
 function useFile(file: ComparisonStageFile, compact: boolean, countFrames = false) {
@@ -146,11 +147,12 @@ function publishPlayback(file: ComparisonStageFile, position: number) {
   if (file.kind === 'video' && 'asset' in file) publishAudioPosition(file.asset.projectId, file.asset.versionId, position);
 }
 
-export function ComparisonStage({ pair, mode, amount, onAmount, compact, camera, onCamera, single = false, playbackId }: {
+export function ComparisonStage({ pair, mode, amount, onAmount, compact, camera, onCamera, single = false, playbackId, views, onTool }: {
   pair: [ComparisonStageFile, ComparisonStageFile]; mode: ComparisonMode;
   amount: number; onAmount: (amount: number) => void; compact: boolean;
   camera: ComparisonCamera; onCamera: (change: (current: ComparisonCamera) => ComparisonCamera) => void;
   single?: boolean; playbackId?: string;
+  views?: [MediaView, MediaView]; onTool?: (index: 0 | 1, key: MediaViewTool) => void;
 }) {
   const videoA = pair[0].kind === 'video';
   const videoB = !single && pair[1].kind === 'video';
@@ -301,7 +303,9 @@ export function ComparisonStage({ pair, mode, amount, onAmount, compact, camera,
   function renderFile(index: 0 | 1, media: ReturnType<typeof useFile>) {
     const file = pair[index];
     const label = single ? file.name : (index === 0 ? 'A' : 'B') + ' · ' + file.name;
-    return <div className={'comparison-layer comparison-layer-' + (index === 0 ? 'a' : 'b')} aria-label={label}>
+    const view = views?.[index];
+    const flip = view && { '--comparison-flip-x': view.flipX ? -1 : 1, '--comparison-flip-y': view.flipY ? -1 : 1 } as CSSProperties;
+    return <div className={'comparison-layer comparison-layer-' + (index === 0 ? 'a' : 'b')} aria-label={label} style={flip}>
       {!media.src ? <span className="comparison-media-message" role={compact ? undefined : 'status'}>{media.error || 'Loading media…'}</span>
         : file.kind === 'video' ? <video ref={index === 0 ? first : second} src={media.src} aria-label={label}
           muted playsInline preload="auto" disablePictureInPicture disableRemotePlayback
@@ -320,12 +324,21 @@ export function ComparisonStage({ pair, mode, amount, onAmount, compact, camera,
           }} />
         : <img src={media.src} alt={label} className={playbackId && 'alpha-checker'} draggable={false} onLoad={event => setAspect(event.currentTarget)}
           onError={() => media.failed()} />}
+      {media.src && view && <MediaGuides value={view} />}
     </div>;
   }
 
   return <div className="comparison-view">
     {!compact && !single && <div className="comparison-selection" aria-label="Selected files">
-      {(['A', 'B'] as const).map((label, index) => <span key={label} title={pair[index].name}>{label} · {pair[index].name}</span>)}
+      {([0, 1] as const).map(index => {
+        const label = index === 0 ? 'A' : 'B';
+        const name = pair[index].name;
+        return <div key={label} className="comparison-selection-file">
+          <span title={name}>{label} · {name}</span>
+          {views && onTool && <MediaViewControls value={views[index]} label={'File ' + label + ' view tools'}
+            onChange={key => onTool(index, key)} />}
+        </div>;
+      })}
     </div>}
     <div ref={stage} className="comparison-stage" data-mode={single ? 'single' : mode} data-zoomed={!compact && camera.scale > 1 || undefined}
       tabIndex={compact ? undefined : 0} aria-label={compact ? undefined : 'Comparison canvas'}

@@ -134,7 +134,7 @@ export default function IntelligentPlain({ projectId, targetId, revision, links,
     </fieldset>
     <fieldset disabled={Boolean(working)}>
       <legend>Linked sources</legend>
-      {!available.length && <p>Use Links in Space to connect Palette, Research, Dataset, Site or text.</p>}
+      {!available.length && <p>Use Links in Space to connect Palette, Research, Dataset, Web or text.</p>}
       {available.map(({ link, node, pick }) => {
         const port = dataPorts(node.kind, node.format).outputs.find(port => port.id === link.source.portId);
         const selected = choices[link.id];
@@ -164,7 +164,7 @@ export default function IntelligentPlain({ projectId, targetId, revision, links,
       {destination && <p>{tableFormat}</p>}
       {review.materials.map(({ manifest, text }, index) => <details key={index}><summary>{index + 1}. @{manifest.title} · {manifest.kind} · {formatBytes(manifest.bytes)}</summary>
         <Provenance item={manifest} /><pre>{text}</pre></details>)}
-      {review.requiresSiteApproval && <label className="model-check"><input type="checkbox" checked={approveSite} onChange={event => setApproveSite(event.currentTarget.checked)} /> Allow the Site quotes in this review</label>}
+      {review.requiresSiteApproval && <label className="model-check"><input type="checkbox" checked={approveSite} onChange={event => setApproveSite(event.currentTarget.checked)} /> Allow the Web quotes in this review</label>}
       <button className="primary" disabled={review.requiresSiteApproval && !approveSite} onClick={() => { void send(); }}>Send</button>
     </section>}
     {working === 'send' && <div><p role="status">Waiting for the model…</p><button onClick={() => { void api?.modelCancel({ projectId, targetId }); }}>Cancel request</button></div>}

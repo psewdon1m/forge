@@ -13,13 +13,21 @@ export async function loadScopePixels(request: ScopePixelsReply): Promise<ScopeF
     if (!response.ok) throw new Error('The source pixels are unavailable.');
     const buffer = await response.arrayBuffer();
     if (buffer.byteLength < 8) throw new Error('The source pixels are incomplete.');
-    const header = new DataView(buffer, 0, 8);
-    const width = header.getUint32(0, true);
-    const height = header.getUint32(4, true);
-    if (!width || !height || buffer.byteLength !== 8 + width * height * 4) {
+    const view = new DataView(buffer);
+    const width = view.getUint32(0, true);
+    const height = view.getUint32(4, true);
+    const end = 8 + width * height * 4;
+    const hasSceneRange = buffer.byteLength === end + 16 &&
+      String.fromCharCode(...new Uint8Array(buffer, end, 4)) === 'FSR1';
+    if (!width || !height || (buffer.byteLength !== end && !hasSceneRange)) {
       throw new Error('The source pixel dimensions are invalid.');
     }
-    return { pixels: new ImageData(new Uint8ClampedArray(buffer, 8), width, height) };
+    const sceneRange = hasSceneRange ? {
+      aboveWhite: view.getUint32(end + 4, true),
+      belowBlack: view.getUint32(end + 8, true),
+      peak: view.getFloat32(end + 12, true),
+    } : undefined;
+    return { pixels: new ImageData(new Uint8ClampedArray(buffer, 8, end - 8), width, height), sceneRange };
   } finally {
     void window.forge?.project.releaseImage(src).catch(() => {});
   }
@@ -27,6 +35,7 @@ export async function loadScopePixels(request: ScopePixelsReply): Promise<ScopeF
 export type ScopeFrame = {
   pixels: ImageData;
   time?: number;
+  sceneRange?: { aboveWhite: number; belowBlack: number; peak: number };
 };
 
 type ScopeMedia = { frame?: ScopeFrame; error?: string };

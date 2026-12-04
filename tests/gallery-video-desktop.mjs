@@ -93,6 +93,12 @@ async function assertPlayback(area, name) {
   await expect.poll(() => video.evaluate(element => element.readyState), { timeout: 8000 }).toBeGreaterThanOrEqual(1);
   assert.equal(await video.evaluate(element => element.videoWidth), 128);
   assert.equal(await video.evaluate(element => element.videoHeight), 64);
+  await button(player, 'Center axes').click();
+  await expect(player.locator('[data-guide=axes]')).toBeAttached();
+  await button(player, 'Flip horizontally').click();
+  await expect(video).toHaveCSS('transform', 'matrix(-1, 0, 0, 1, 0, 0)');
+  await button(player, 'Flip horizontally').click();
+  await button(player, 'Center axes').click();
   await video.evaluate(async element => { element.muted = true; await element.play(); });
   await expect.poll(() => video.evaluate(element => element.currentTime), { timeout: 5000 }).toBeGreaterThan(0.08);
   await video.evaluate(element => { element.pause(); element.currentTime = 1.25; });

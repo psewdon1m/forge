@@ -171,7 +171,7 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, busy
       if (!mounted) return;
       if (reply.ok) setConnected(true);
       else setError(reply.error.message);
-    }).catch(() => { if (mounted) setError('The Site browser could not open.'); });
+    }).catch(() => { if (mounted) setError('The Web browser could not open.'); });
     return () => {
       mounted = false;
       unsubscribe();
@@ -216,15 +216,15 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, busy
       if (!reply.ok) setError(reply.error.message);
       return reply.ok && reply.value;
     } catch {
-      setError('The Site browser could not complete the action.');
+      setError('The Web browser could not complete the action.');
     }
   }
 
   const locked = !connected || Boolean(state?.clearing || state?.loginOpen) || busy;
   const networking = proxyBusy || state?.proxy === 'connecting';
   const download = state?.download;
-  const displayStatus = error || state?.status || 'Opening Site…';
-  return <div className="site-panel" aria-label={cinema ? 'Cinema Viewer controls' : 'Site controls'}>
+  const displayStatus = error || state?.status || 'Opening browser…';
+  return <div className="site-panel" aria-label={cinema ? 'Cinema Viewer controls' : 'Web controls'}>
     <div className="site-toolbar">
       <button aria-label="Previous page" title="Previous page" disabled={locked || !state?.canBack}
         onClick={() => { void run({ action: 'back' }); }}><ArrowLeft size={15} aria-hidden /></button>
@@ -242,7 +242,7 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, busy
           <Search size={16} aria-hidden />
         </button>
       </form>
-      <button type="button" aria-label={state?.muted ? 'Unmute Site' : 'Mute Site'} title={state?.muted ? 'Unmute Site' : 'Mute Site'}
+      <button type="button" aria-label={state?.muted ? 'Unmute Web' : 'Mute Web'} title={state?.muted ? 'Unmute Web' : 'Mute Web'}
         disabled={locked} onClick={() => { void run({ action: 'mute' }); }}>
         {state?.muted ? <VolumeX size={17} aria-hidden /> : <Volume2 size={17} aria-hidden />}
       </button>
@@ -299,8 +299,8 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, busy
           onOpen={address => { void run({ action: 'go', address }); }} />
       </div>
     </div> : <div className="site-stage" aria-label="Website view" role="region" ref={stage} />}
-    {confirmClear && <ProjectDialog title="Clear data for this Site?"
-      description="This removes the saved session and local website data for this Site. You’ll need to sign in again."
+    {confirmClear && <ProjectDialog title="Clear data for this Web card?"
+      description="This removes the saved session and local website data for this card. You’ll need to sign in again."
       onClose={() => setConfirmClear(false)}>
       <div className="dialog-actions">
         <button type="button" autoFocus onClick={() => setConfirmClear(false)}>Cancel</button>

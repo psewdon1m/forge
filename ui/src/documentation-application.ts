@@ -13,7 +13,7 @@ export const applicationChapters: DocChapter[] = [
             ['Import', 'Supplies the image from Pipeline’s Image input on Space. Media A and Media B supply individual image, audio or video files from the corresponding Space inputs.'],
             ['Viewer', 'Connect either input for Single view. With any pair of images or videos, choose Single, Side by side, Horizontal split, Vertical split, or Opacity on the card. Drag a divider to compare split views. Zoom with the wheel, drag to pan, and double-tap Space with the viewer focused to fit. Playback and seeking affect videos and synchronize when both inputs are videos.'],
             ['Viewer Image out', 'Passes the image from A through the graph, or the image from B if A is unconnected. Comparison modes affect the display. Video uses the media inputs.'],
-            ['Export', 'Publishes the image connected to its input through Pipeline’s Image output on Space. A pass-through graph can retain the source version. A disconnected Export supplies no image.'],
+            ['Export', 'Publishes the connected image through Pipeline’s Image output on Space. Auto retains the source file on a pass-through branch. SDR PNG encodes the visible range for standard displays. Linear OpenEXR writes a lossless Float32 master when the branch carries scene-linear RGB. The same format applies to Run batch.'],
           ] },
           { title: 'Run a batch', paragraphs: [
             'Connect a collection with supported images on Space. Run batch applies the graph to the images and exposes the produced files on Batch. To put those files in a project folder, connect Batch to Saver’s Files and trigger Saver after checking the batch result.',
@@ -53,8 +53,10 @@ export const applicationChapters: DocChapter[] = [
           { title: 'Specialized stages', terms: [
             ['Curves', 'Remap values with control points. Choose the color space and channel, and adjust the curve or set precise In and Out values. The diagonal preserves the values.'],
             ['Blur', 'Choose a filter and pixel size. Lock the axes for an even blur or adjust them separately. Channels and Blend control the contribution of the result.'],
-            ['Color Channels', 'Connect R, G, B, Y, Cb, Cr or alpha as separate grayscale images at the input size. Y, Cb and Cr use BT.709 coefficients with full-range levels and no chroma subsampling. The RGBA toggles affect Image out.'],
-            ['RAW Develop', 'Adjust developer controls such as white balance and exposure for a compatible RAW source.'],
+            ['Invert', 'Connect an image to invert its RGB values while preserving alpha.'],
+            ['Channel Separation', 'The nine individual outputs are opaque RGB images at the input size. R, G and B isolate their colors. Y′ shows BT.709 luma and Alpha shows the original coverage in grayscale. Cr and Cb encode red and blue minus BT.709 luma. V and U use the corresponding normalized BT.601 differences. Constant Luma keeps neutral gray luma across each chroma axis. Complementary uses red–cyan and blue–yellow. Set Input alpha to Premultiplied when the incoming RGB has already been multiplied by alpha. The RGBA toggles affect Image out only.'],
+            ['Inverse Matrix', 'Reconnect Y′ and Cb / Cr for YCbCr or Y′ and U / V for YUV. Both operations accept the BT.709 Y′ from Channel Separation and both chroma representations. Connect the grayscale Alpha output to restore transparency. An unconnected Alpha port produces an opaque image. All inputs must have the same pixel dimensions. Direct links preserve Float32 precision until export.'],
+            ['RAW Develop', 'Develop camera data to linear Float32 with white balance and exposure. Scene RGB values above display white survive processing. Image scopes report the linear peak and how many sampled pixels lie above white or below black. Select Linear OpenEXR on Export to retain this range in the file.'],
             ['EXR Slicer', 'Choose an available image pass from an OpenEXR source. The layer outputs depend on the passes present in the file.'],
           ] },
           { title: 'Work on an adjustment', paragraphs: [
@@ -108,7 +110,7 @@ export const applicationChapters: DocChapter[] = [
           ['Snap to grid', 'Off allows free placement. On aligns supported moves and sizes to the grid. You can also toggle it from the canvas.'],
           ['Grid spacing', 'Choose 8, 16, 24, 32, 48 or 64 px. The default is 16 px. A larger step makes the snapping less fine.'],
           ['Show minimap', 'Show the navigable overview on canvas. It is on by default.'],
-          ['Auto-refresh imported files', 'On by default. Space and Scheme files follow changes at the original path and publish updated versions to connected nodes such as Metadata Inspection. Turning this off pauses that refresh. Directory continues to read its selected folder live.'],
+          ['Auto-refresh imported files', 'On by default. Space and Scheme files follow changes at the original path, including replacements written by Saver, and publish updated versions to connected nodes. Turning this off pauses that refresh. Directory continues to read its selected folder live.'],
         ] }],
         related: ['space-navigation', 'live-file-sources'],
       },
@@ -120,7 +122,7 @@ export const applicationChapters: DocChapter[] = [
           ['Hardware acceleration', 'Use the GPU for supported graphics and media work. New Editor renders use this setting as soon as it is saved. Restart Forge to apply the change fully to its interface.'],
           ['Editor video render', 'With acceleration enabled, Forge tries NVIDIA NVENC for supported encodes and CUDA decoding where available. It can use CPU encoding, CPU decoding, or both as required. Video filters may still run on the CPU.'],
           ['View render logs', 'Open Logs filtered to Editor video renders to check the request, processing path, fallback and duration.'],
-          ['Pipeline preview quality', 'Fast uses smaller working previews. Balanced is the default. Detail uses larger previews where possible. This setting applies to Viewer previews in the graph.'],
+          ['Pipeline preview quality', 'Fast uses smaller working previews. Balanced is the default. Detail uses larger previews where possible. The graph determines the output resolution and Export controls the file format.'],
           ['Show resource indicators', 'Display CPU, RAM, disk and FPS in Space and Pipeline. The dot reflects the canvas rendering rate. Turning this off removes the overlay and stops its sampling.'],
         ] }],
         related: ['pipeline-graph', 'node-editor', 'diagnostic-logs'],
@@ -163,7 +165,7 @@ export const applicationChapters: DocChapter[] = [
           ] },
           { title: 'Useful defaults', terms: [
             ['Tab', 'Open the creation menu over the canvas.'],
-            ['Ctrl+N', 'Open Web search. Choosing a result creates a Site node and opens it immediately.'],
+            ['Ctrl+N', 'Open Web search. Choosing a result creates a Web node and opens it immediately.'],
             ['Ctrl+S and Ctrl+Shift+S', 'Save Project, or Save Project As for a draft and Save Version for a saved project.'],
             ['Ctrl+Z and Ctrl+Shift+Z', 'Undo and Redo.'],
             ['F11', 'Toggle full screen.'],
@@ -175,13 +177,13 @@ export const applicationChapters: DocChapter[] = [
         id: 'settings-storage', title: 'Storage & backups preferences', action: 'storage',
         summary: 'Choose the default project folder, manage archives and control log storage.',
         sections: [{ title: 'Available tools', terms: [
-          ['Default project folder', 'Choose where the first-save dialog starts on this device. You can select another folder when saving. Forge falls back to Documents if the chosen folder is unavailable. Reset also returns to Documents.'],
+          ['Default project folder', 'Choose where the first-save dialog starts on this device. Forge falls back to Documents if the chosen folder is unavailable. Reset also returns to Documents. Choose file export destinations on each Saver card.'],
           ['Project archives', 'Export the open project, or inspect a backup and restore it as a copy.'],
           ['Application settings', 'Export or restore the profile’s startup, workspace, preview and playback preferences. The default project folder is stored on this device separately from the settings ZIP. Inspect a ZIP before confirming a restore.'],
           ['Older settings backups', 'Restoring a settings ZIP from before the auto-refresh preference was added uses the default, with imported file auto-refresh enabled.'],
           ['Diagnostics', 'Open Logs or manage retention and cleanup. Forge defaults to 30 days and offers 7 or 14 days as shorter retention periods.'],
         ] }],
-        related: ['backup-restore', 'diagnostic-logs'],
+        related: ['backup-restore', 'diagnostic-logs', 'node-saver'],
       },
       {
         id: 'interface-help', title: 'Use control help',
@@ -241,7 +243,7 @@ export const applicationChapters: DocChapter[] = [
       {
         id: 'diagnostic-logs', title: 'Read and manage Logs', action: 'logs',
         summary: 'Use File → Logs to find warnings, errors and details about what Forge was doing.',
-        keywords: 'debug error warning info diagnostics logs retention cleanup export audio analysis oscilloscope waveform trigger settings calendar source refresh editor video render nvenc gpu cpu fallback',
+        keywords: 'debug error warning info diagnostics logs retention cleanup export audio analysis oscilloscope waveform trigger settings calendar timer repeat saver destination source refresh editor video render nvenc gpu cpu fallback',
         sections: [
           { title: 'Investigate an event', steps: [
             'Open Logs and filter by level or search by text. Debug and Info help reconstruct what happened. Warning and Error draw attention to failures or recoverable problems.',
@@ -261,9 +263,11 @@ export const applicationChapters: DocChapter[] = [
             ['Set or reset the default project folder', 'The result of changing the first-save location. Profile diagnostics omit the folder path.'],
             ['Enable or disable imported file auto-refresh', 'The result of changing the Workspace preference in this profile.'],
           ] },
-          { title: 'Source changes and Calendar runs', terms: [
+          { title: 'Source changes and workflow runs', terms: [
             ['Refresh imported files', 'Forge groups the changed sources it processes in one check. Details show counts, the project revision and duration. A rejected replacement is a warning. Unchanged sources and routine checks create no entry.'],
             ['Complete Calendar schedule mark', 'The result of recording completion in Calendar after a scheduled workflow. Search by the reference to find related workflow events. If a workflow task fails, inspect its error and check the Calendar mark.'],
+            ['Send Signal Timer pulse', 'Each emitted timer pulse has an event. Trigger shows One-shot timer or Repeating timer. Search by the reference to see the downstream steps from that pulse.'],
+            ['Save workflow files', 'Saver failures distinguish an invalid Export path, a destination folder Forge cannot open or create, and a file write or replacement failure. Diagnostic events omit the destination path.'],
           ] },
           { title: 'File analysis events', terms: [
             ['Metadata shortcut', 'Show events from Metadata Inspection, Metadata Cleaner and the signed runtime. Search by an event name or reference when you need a particular step.'],
@@ -276,7 +280,7 @@ export const applicationChapters: DocChapter[] = [
             'Forge applies retention and rotates diagnostics at its storage limits. Cleanup applies to this profile’s diagnostics. Project workflow records are available as individual files in the project’s .history folder.',
           ] },
         ],
-        related: ['workflow-history', 'workflow-troubleshooting', 'node-editor', 'settings-performance', 'settings-metadata', 'live-file-sources', 'settings-storage'],
+        related: ['workflow-history', 'workflow-troubleshooting', 'node-editor', 'node-saver', 'node-signal-timer', 'settings-performance', 'settings-metadata', 'live-file-sources', 'settings-storage'],
       },
     ],
   },

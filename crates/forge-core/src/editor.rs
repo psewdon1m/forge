@@ -1,18 +1,20 @@
 mod blur;
 mod channels;
 mod color_processing;
+pub(crate) use color_processing::expose_raw;
 pub use color_processing::{Grade, GradeMode, ProcessingControls, RawBalance, RawDevelop};
 mod contrast;
 mod corrector;
 mod curves;
 mod generator;
+mod inverse_matrix;
 mod merge;
 mod shape_mask;
 mod text;
 mod transform;
 
 pub use blur::Blur;
-pub use channels::{Channels, ColorChannel};
+pub use channels::{Channels, ChromaRepresentation, ColorChannel};
 #[cfg(windows)]
 pub(crate) use color_processing::{Alpha, Range};
 pub use contrast::Contrast;
@@ -20,6 +22,7 @@ pub use corrector::{Corrector, CorrectorScopes};
 pub(crate) use curves::CurveOperation;
 pub use curves::{CurveColorSpace, CurveInput, Curves};
 pub use generator::{Background, Frame, Generator};
+pub use inverse_matrix::InverseMatrix;
 pub use merge::Merge;
 pub use shape_mask::ShapeMask;
 pub(crate) use text::font_revision;
@@ -164,6 +167,24 @@ pub(crate) fn accepts_format(format: AssetFormat) -> bool {
 pub enum OutputFormat {
     Png,
     Jpeg,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PipelineDelivery {
+    #[default]
+    Auto,
+    SdrPng,
+    LinearExr,
+}
+
+impl PipelineDelivery {
+    pub(crate) fn format(self) -> AssetFormat {
+        match self {
+            Self::Auto | Self::SdrPng => AssetFormat::Png,
+            Self::LinearExr => AssetFormat::Exr,
+        }
+    }
 }
 
 impl OutputFormat {

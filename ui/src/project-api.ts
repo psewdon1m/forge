@@ -108,9 +108,12 @@ export type EditorMaskGeometry =
   | { kind: 'polygon'; points: EditorMaskPoint[] };
 export type EditorShapeMask = { geometry: EditorMaskGeometry; feather: number; opacity: number; invert: boolean };
 export type EditorCurveInput = { kind: 'image'; src: string } | { kind: 'sample'; values: [number, number, number, number] };
-export type EditorInputPort = 'image' | 'reference' | 'background' | 'foreground' | 'mask' | 'controls' | 'audio';
+export type EditorInputPort = 'image' | 'reference' | 'background' | 'foreground' | 'mask' | 'controls' | 'audio'
+  | 'luma' | 'blueDifference' | 'redDifference' | 'alpha';
 export type EditorCrop = { top: number; right: number; bottom: number; left: number; rotation: number };
 export type PipelineMediaPort = 'mediaA' | 'mediaB';
+export type PipelineChromaRepresentation = 'constantLuma' | 'complementary';
+export type PipelineInverseMatrix = 'ycbcr709' | 'yuv601';
 export type EditorGradeSettings = {
   gain: number; lift: number; gamma: number; contrast: number; brightness: number; inputLow: number; inputHigh: number;
   outputLow: number; outputHigh: number; hue: number; saturation: number; tint: number; suppression: number[];
@@ -125,7 +128,7 @@ export type PipelineSourceInfo = {
   raw?: { camera: string; profile: string; whiteBalance: boolean; width: number; height: number };
   exr?: { deepParts: number; passes: { id: string; label: string; channels: string[]; width: number; height: number; color: boolean }[] };
 };
-export type SchemeKind = 'rectangle' | 'ellipse' | 'diamond' | 'text' | 'line' | 'note' | 'checklist' | 'asset' | 'arrow' | 'import' | 'export' | 'view' | 'crop' | 'vectorscope' | 'histogram' | 'rgbParade' | 'waveform' | 'frequencySpectrum' | 'spectrogram' | 'audioWaveform' | 'oscilloscope' | 'background' | 'frame' | 'transform' | 'merge' | 'editorText' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | 'tonalAdjustment' | 'chromaticAdjustment' | 'statisticalAdjustment' | 'processingControls' | 'rawDevelop' | 'exrSlicer' | 'junction';
+export type SchemeKind = 'rectangle' | 'ellipse' | 'diamond' | 'text' | 'line' | 'note' | 'checklist' | 'asset' | 'arrow' | 'import' | 'export' | 'view' | 'crop' | 'vectorscope' | 'histogram' | 'rgbParade' | 'waveform' | 'frequencySpectrum' | 'spectrogram' | 'audioWaveform' | 'oscilloscope' | 'background' | 'frame' | 'transform' | 'merge' | 'editorText' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | 'inverseMatrix' | 'invert' | 'tonalAdjustment' | 'chromaticAdjustment' | 'statisticalAdjustment' | 'processingControls' | 'rawDevelop' | 'exrSlicer' | 'junction';
 export type SchemeElement = {
   id: string; kind: SchemeKind; position: ProjectPosition; width: number; height: number; text: string; angle?: number;
   color?: SpaceColor;
@@ -143,12 +146,16 @@ export type SchemeElement = {
   blur?: EditorBlur;
   shapeMask?: EditorShapeMask;
   channels?: EditorRgbaMask;
+  chroma?: PipelineChromaRepresentation;
+  premultipliedAlpha?: boolean;
+  inverseMatrix?: PipelineInverseMatrix;
   grade?: EditorGradeSettings;
   controls?: EditorProcessingControls;
   rawDevelop?: EditorRawDevelop;
+  delivery?: 'auto' | 'sdrPng' | 'linearExr';
   arrow?: { kind: 'straight' | 'bezier'; points: ProjectPosition[]; from?: string; to?: string };
 };
-export type PipelineColorChannel = 'r' | 'g' | 'b' | 'y' | 'cb' | 'cr' | 'a';
+export type PipelineColorChannel = 'r' | 'g' | 'b' | 'y' | 'cb' | 'cr' | 'u' | 'v' | 'a';
 export type SchemeConnection = { id: string; from: string; to: string; route: 'straight' | 'orthogonal'; text: string;
   sourcePort?: 'text' | 'image' | 'controls' | 'routed' | PipelineMediaPort | { layer: string } | { channel: PipelineColorChannel }; targetPort?: EditorInputPort };
 export type SchemeGraph = { elements: SchemeElement[]; lines: SchemeConnection[]; groups?: ProjectGroup[] };
@@ -499,7 +506,7 @@ export type LogsRow = {
   severity: LogLevel; action: string; appVersion: string | null; component: string; transport: string;
   details: { operation?: string; durationMs?: number; revision?: number; nodeId?: string; completed?: number; failed?: number;
     cleaningMode?: 'balance' | 'full';
-    trigger?: 'manual' | 'signal-button' | 'scheduled-date' | 'scheduled-interval';
+    trigger?: 'manual' | 'signal-button' | 'scheduled-date' | 'scheduled-interval' | 'timer-once' | 'timer-repeat';
     renderBackend?: 'nvenc-cuda' | 'nvenc' | 'cpu-cuda' | 'cpu'; renderFallback?: boolean } | null;
   context: { stage: string; code: string; http?: { status: number; endpoint: string } } | null;
   error: { code: string; message?: string | null } | null;

@@ -1,4 +1,4 @@
-use image::RgbaImage;
+use image::{Rgba32FImage, RgbaImage};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
@@ -93,6 +93,16 @@ impl Contrast {
                 value = operation.apply(value);
             }
             pixel.0 = value.map(|channel| (channel.clamp(0., 1.) * 255.).round() as u8);
+        }
+        image
+    }
+
+    pub(crate) fn render_float(operations: &[Self], mut image: Rgba32FImage) -> Rgba32FImage {
+        let operations: Vec<_> = operations.iter().copied().map(Operation::new).collect();
+        for pixel in image.pixels_mut() {
+            for operation in &operations {
+                pixel.0 = operation.apply(pixel.0);
+            }
         }
         image
     }

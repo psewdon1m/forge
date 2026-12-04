@@ -1,8 +1,8 @@
-# Editor Plain
+# Pipeline
 
-Add **Editor** from Space and connect one project-managed JPG or PNG, or the image output of another Editor. A new compatible connection replaces the previous input. Import exposes the live source on the Editor canvas. Export publishes the image it receives to the Editor's Space output and preview.
+Add **Pipeline** from Space and connect a supported image. Import exposes the current source on the inner canvas. Export publishes the branch connected to it on the Image output in Space. Use the separate **Editor** node to adjust a single file and pass the result to another Space node.
 
-A new canvas opens with Import and Export connected and centered. Choose **New node** or press **Tab** to add a node. View displays its full-resolution input in its card body and passes it through unchanged. Resize image cards from their bottom grip. Snap to grid aligns the moving edges when enabled. Notes have no ports. The canvas uses Scheme selection, movement, zoom, clipboard, and project history controls. Ctrl-drag duplicates Notes, Views, and Backgrounds. Import, Export, and Frame are singletons, including during paste.
+A new canvas opens with Import and Export connected and centered. Choose **New node** or press **Tab** to add a node. **Viewer** shows one input in Single mode or compares two inputs on its card. It passes through A, or B if A is unconnected. Resize image cards from their bottom grip. Snap to grid aligns the moving edges when enabled. Notes have no ports. The canvas uses Scheme selection, movement, zoom, clipboard, and project history controls. Import, Export and Frame are singletons, including during paste.
 
 **Ctrl + left click** resets an Editor parameter to its default. The same gesture applies to numeric fields, sliders, menus, toggles, color controls, and the Transform center handle in View. Linked dimensions retain their usual aspect-ratio behavior. Resetting a color swatch restores its full color, while resetting a channel changes that channel in the color dialog or inspector.
 
@@ -30,11 +30,15 @@ Apply Mode controls color blending. Operator controls the alpha combination. Ble
 
 **Rectangle**, **Ellipse** and **Polygon** generate a white RGBA image with mask coverage in alpha. Connect Mask out to Merge's Mask input to restrict the foreground composite. Shapes use the image linked to Editor for their dimensions, or Frame when Editor has no input. The inspector uses frame-relative coordinates and shows the linked image as a placement reference. Rectangle and Ellipse can be moved, resized and rotated. Polygon vertices can be dragged, removed or redrawn. Feather is measured in pixels. Opacity and Invert change mask coverage.
 
-**Channels** keeps the selected RGB components at their original values and sets the other RGB components to zero. When a color component is selected, Alpha preserves the source transparency if enabled and gives an opaque image otherwise. Alpha alone yields a white mask with the original coverage and can feed Merge's Mask input. An empty selection yields a transparent image. Selecting all four channels passes the original through.
+**Channel Separation** publishes nine opaque RGB images at the input resolution. R, G and B isolate the original color components. Y′ shows BT.709 luma and A shows alpha coverage in grayscale. Cr and Cb encode the signed red and blue differences from BT.709 luma. V and U encode the corresponding normalized BT.601 differences. Constant Luma uses the color axes of the respective matrices. Complementary uses red–cyan and blue–yellow. Input alpha accepts straight or premultiplied RGB. The RGBA toggles change the composite Image out port. The nine individual outputs are available independently.
+
+**Inverse Matrix** reconstructs RGB from Y′ plus Cb and Cr or U and V. Both modes take the BT.709 Y′ output from Channel Separation and work with either chroma representation. Connect A to restore transparency. Inputs must match in size. **Invert** reverses RGB values while retaining alpha.
+
+**RAW Develop** works in scene-linear Float32. Values above display white remain available to compatible graph operations and scopes. Choose Linear OpenEXR to keep the extended range in the exported file.
 
 ## Graph and compatibility
 
-The canvas stores node positions, sizes, settings, connections and the viewport in the Editor payload. Core validates input ports and rejects cycles. Each input port accepts one connection, and reconnecting it preserves the other input connections. Export preserves the original managed version on a pass-through path. Generators and processing nodes produce RGBA PNG output. A disconnected Export returns an empty collection. Derived output is reused for the same source version and settings.
+The canvas stores node positions, sizes, settings, connections and the viewport in the Pipeline payload. Core validates input ports and rejects cycles. Each input port accepts one connection, and reconnecting it preserves the other input connections. Export in Auto mode preserves the original managed version on a pass-through path. SDR PNG encodes for standard display. Linear OpenEXR writes lossless Float32 for a scene-linear branch. The selected format also applies to Run batch. A disconnected Export returns an empty collection. Derived output is reused for the same source version and settings.
 
 Existing recipes and export receipts remain readable and retain their managed asset references for project history and ZIPs. An older Editor without a canvas opens with the two default endpoints. Prior recipe operations are stored as legacy data.
 

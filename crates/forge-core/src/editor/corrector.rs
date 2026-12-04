@@ -1,4 +1,4 @@
-use image::RgbaImage;
+use image::{ImageBuffer, Pixel, Primitive, Rgba, Rgba32FImage, RgbaImage};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
@@ -166,17 +166,49 @@ impl Corrector {
 
     pub(crate) fn render(
         self,
-        mut image: RgbaImage,
+        image: RgbaImage,
         reference: Option<&RgbaImage>,
         scopes: Option<&mut CorrectorScopes>,
     ) -> RgbaImage {
+        self.render_samples(
+            image,
+            reference,
+            scopes,
+            |value| f32::from(value) / 255.,
+            byte,
+        )
+    }
+
+    pub(crate) fn render_float(
+        self,
+        image: Rgba32FImage,
+        reference: Option<&Rgba32FImage>,
+        scopes: Option<&mut CorrectorScopes>,
+    ) -> Rgba32FImage {
+        self.render_samples(image, reference, scopes, |value| value, |value| value)
+    }
+
+    fn render_samples<T: Primitive>(
+        self,
+        mut image: ImageBuffer<Rgba<T>, Vec<T>>,
+        reference: Option<&ImageBuffer<Rgba<T>, Vec<T>>>,
+        scopes: Option<&mut CorrectorScopes>,
+        unpack: impl Fn(T) -> f32 + Copy,
+        pack: impl Fn(f32) -> T + Copy,
+    ) -> ImageBuffer<Rgba<T>, Vec<T>>
+    where
+        Rgba<T>: Pixel<Subpixel = T>,
+    {
         let grades = self
             .ranges
             .map(|grade| grade.active().then(|| Stage::new(grade)));
+        let histogram = |image: &ImageBuffer<Rgba<T>, Vec<T>>| {
+            histogram(image.pixels().map(|pixel| pixel.0.map(unpack)))
+        };
         let reference = reference.map(histogram);
         let input = scopes.as_ref().map(|_| histogram(&image));
         if grades.iter().any(Option::is_some) {
-            map_pixels(&mut image, |rgb| grade_pixel(rgb, &grades));
+            map_pixels(&mut image, unpack, pack, |rgb| grade_pixel(rgb, &grades));
         }
         let use_histogram = self.histogram.contains(&HistogramMode::Equalize)
             || (reference.is_some() && self.uses_reference());
@@ -193,7 +225,7 @@ impl Corrector {
             [None; 4]
         };
         if curves.iter().any(Option::is_some) {
-            map_pixels(&mut image, |rgb| map_histogram(rgb, &curves));
+            map_pixels(&mut image, unpack, pack, |rgb| map_histogram(rgb, &curves));
         }
         if let Some(scopes) = scopes {
             scopes.input = input.expect("scope input histogram");
@@ -408,20 +440,31 @@ fn lookup(curve: &Curve, x: f32) -> f32 {
     lerp(curve[lo], curve[(lo + 1).min(255)], position.fract())
 }
 
-fn map_pixels(image: &mut RgbaImage, map: impl Fn(Rgb) -> Rgb) {
+fn map_pixels<T: Primitive>(
+    image: &mut ImageBuffer<Rgba<T>, Vec<T>>,
+    unpack: impl Fn(T) -> f32,
+    pack: impl Fn(f32) -> T,
+    map: impl Fn(Rgb) -> Rgb,
+) where
+    Rgba<T>: Pixel<Subpixel = T>,
+{
     for pixel in image.pixels_mut() {
-        let [r, g, b, a] = pixel.0;
-        if a != 0 {
-            let [r, g, b] = map([r, g, b].map(|v| f32::from(v) / 255.)).map(byte);
-            pixel.0 = [r, g, b, a];
+        let [r, g, b, a] = pixel.0.map(&unpack);
+        if a != 0. {
+            let rgb = [r, g, b];
+            let bounded = rgb.map(unit);
+            let adjusted = map(bounded);
+            for i in 0..3 {
+                pixel.0[i] = pack(adjusted[i] + (rgb[i] - bounded[i]));
+            }
         }
     }
 }
 
-fn histogram(image: &RgbaImage) -> Histogram {
+fn histogram(pixels: impl Iterator<Item = [f32; 4]>) -> Histogram {
     let mut hist = std::array::from_fn(|_| vec![0; BINS]);
-    for pixel in image.pixels() {
-        let [r, g, b, a] = pixel.0;
+    for pixel in pixels {
+        let [r, g, b, a] = pixel.map(byte);
         if a == 0 {
             continue;
         }

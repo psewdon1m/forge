@@ -165,7 +165,7 @@ try {
   await button(panel, 'Review context').click();
   await expect(panel.getByRole('region', { name: 'Exact model context' })).toBeVisible();
   await expect(button(panel, 'Send')).toBeDisabled();
-  await panel.getByLabel('Allow the Site quotes in this review').check();
+  await panel.getByLabel('Allow the Web quotes in this review').check();
   await button(panel, 'Send').click();
   await expect(panel.getByText(/Local deterministic response/)).toBeVisible();
   await button(panel, 'Save result to project').click();

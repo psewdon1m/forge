@@ -151,7 +151,7 @@ try {
   await page.getByLabel('Project name').fill('Field study');
   await button(page, 'Create project').click();
   await chromeCommand(page, 'Add object', 'Add Research');
-  await chromeCommand(page, 'Add object', 'Add Site');
+  await chromeCommand(page, 'Add object', 'Add Web');
   await chromeCommand(page, 'Add object', 'Add Gallery');
   await picker(app, [textPath, imagePath, pdfPath, scanPath, brokenPath, longPath, audioPath, malformedWav]);
   await button(page, 'Import files').click();

@@ -69,7 +69,7 @@ export const guide: DocChapter[] = [
         keywords: 'space navigation pan zoom minimap group color arrow shortcuts',
         sections: [
           { title: 'Move around', terms: [
-            ['Pan and zoom', 'Hold Space and drag with the left mouse button to pan. Use the wheel to zoom. Drag the viewport rectangle in the minimap to move a long distance.'],
+            ['Pan and zoom', 'Hold Space or enable the hand button in the canvas controls. Then drag with the left mouse button or slide two fingers on the touchpad to pan. Press Escape to exit the hand tool. Use the wheel to zoom outside pan mode, or pinch to zoom. Drag the viewport rectangle in the minimap to move a long distance.'],
             ['Fit all and Reset view', 'Fit all frames the content. Press Space twice quickly on the canvas to invoke it. Reset view returns to the canvas origin and 100% zoom.'],
             ['Open a Plain', 'Use the arrow in a node header, double-click the node, or focus it and press Enter. Back, Esc or Alt + mouse wheel returns to the parent view where supported.'],
             ['Canvas footer', 'Space, Scheme and Pipeline show their own object and link counts and zoom controls. Other views use that area for their content.'],
@@ -194,6 +194,7 @@ export const guide: DocChapter[] = [
         sections: [
           { title: 'Images and pages', paragraphs: [
             'The viewer fits the complete picture and uses its normal background around the media. Bars encoded in a file keep their original appearance. Open a still image, scroll to zoom and press Space twice to reset its view.',
+            'Use the view buttons for thirds, center axes and diagonals. Each guide works independently. Flip horizontally or vertically to inspect the image or video from a different orientation without editing the file.',
             'Use the page controls to move through a multipage document. Text previews show an excerpt. The full text view uses pages for longer files.',
             'DOCX opens as a read-only document with its page layout, fonts, paragraph formatting, tables and images. Scroll to read the next page. Forge shows a notice when a font needs a substitute.',
             'Hold Ctrl while scrolling to zoom in a DOCX or PDF, both in the file viewer and in Editor.',
@@ -284,7 +285,7 @@ export const guide: DocChapter[] = [
             'Each Signal input accepts one incoming connection. A new connection replaces the old one. All inputs wired to the same Signal output receive the pulse with the same millisecond timestamp, including through Junctions.',
             'Independent tasks can start in parallel. A task with a data dependency starts once that data is ready. Files and external tools can take different amounts of time to process.',
             'A task that fails stops its downstream Signal branch. If one task depends on another, connect the second task to the first task’s Signal output and data output, then read the first reported error before retrying.',
-            'Use Signal Schedule for a date and time, or Signal Timer for a repeating interval. Enter and save the value inside the button body. The app schedules workflow work for the active project while Forge is running.',
+            'Use Signal Schedule for a date and time, or Signal Timer for a delay in minutes. Enter and save the value inside the button body. Signal Timer sends one pulse by default. Check Repeat to send a pulse every interval. The app schedules workflow work for the active project while Forge is running.',
           ] },
           { title: 'Run a workflow from Calendar', steps: [
             'In Calendar, right-click a future day and choose Add schedule mark. Enter a title and local time, then save the entry.',
@@ -300,13 +301,13 @@ export const guide: DocChapter[] = [
         summary: 'Find one text file per supported event in the project’s .history folder. Use Logs for detailed application diagnostics.',
         sections: [
           { title: 'Which events are recorded', paragraphs: [
-            'History includes the Space operations Documentary, Converter, Compressor and Saver, along with each Indicator activation. Creating or restoring a full project archive and removing a project from Forge also have entries where the project folder is available.',
-            'Each line records the event time, cause, action or node, result, run UUID and Forge version. Documentary and Saver have separate files even when the same pulse triggered both.',
+            'History includes Documentary, Converter, Compressor, Metadata Cleaner and Saver results along with each Indicator activation. Creating or restoring a full project archive and removing a project from Forge also have entries where the project folder is available.',
+            'Each line records the event time, cause, action or node, result, run UUID and Forge version. Search Logs by that UUID to trace the same pulse. Indicator entries use the shared arrival timestamp for their branch.',
           ] },
           { title: 'Identify the trigger', terms: [
             ['Manual', 'An action started directly. Manual · <button name> identifies a pulse started by a Signal Button.'],
             ['Scheduled date', 'A pulse from a named Signal Schedule.'],
-            ['Scheduled interval', 'A pulse from a named Signal Timer.'],
+            ['One-shot timer and Repeating timer', 'A pulse from a named Signal Timer. Older history entries use Scheduled interval.'],
           ] },
         ],
         related: ['diagnostic-logs', 'signal-chain', 'project-revisions'],
@@ -319,7 +320,7 @@ export const guide: DocChapter[] = [
             ['No output files', 'Check the input collection and run the producer. Stateful workflow nodes publish a result after a successful run.'],
             ['Converter shows Skip or Unavailable', 'Choose a supported target for each source format you want to convert. The list is based on the connected files and available conversion routes.'],
             ['Editor did not send Signal', 'Check that a supported video is connected and that the render finished. The editing preview can be ahead of Files while the render is pending. Inspect Render Editor video in Logs and retry from Editor.'],
-            ['Saver did not run', 'Connect a successful upstream Signal and a Files output. Check that the destination is inside the project and that the folder and volume support saving.'],
+            ['Saver did not run', 'Connect a successful upstream Signal and a Files output. Check Export path, folder permissions and whether the drive or network share is available. In Logs, search Save workflow files and open the failed event.'],
             ['Stored file failed its integrity check', 'Check whether the original was moved or changed outside Forge. Restore a verified copy or import the intended version again.'],
             ['No video frame or metadata', 'Try the file viewer. Check whether the format, stream and dependencies are available. FFprobe provides stream information and ExifTool reads embedded tags.'],
           ] },

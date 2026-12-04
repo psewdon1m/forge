@@ -22,7 +22,8 @@ const names: Record<LogLevel | 'all', string> = {
 };
 const triggers = {
   manual: 'Manual', 'signal-button': 'Signal Button', 'scheduled-date': 'Scheduled date', 'scheduled-interval': 'Scheduled interval',
-};
+  'timer-once': 'One-shot timer', 'timer-repeat': 'Repeating timer',
+} satisfies Record<NonNullable<NonNullable<LogsRow['details']>['trigger']>, string>;
 const renderBackends = {
   'nvenc-cuda': 'NVIDIA NVENC · CUDA decoding', nvenc: 'NVIDIA NVENC · CPU decoding',
   'cpu-cuda': 'CPU encoding · CUDA decoding', cpu: 'CPU encoding and decoding',

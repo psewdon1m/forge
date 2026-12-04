@@ -21,6 +21,7 @@ try {
   await window.dispose();
   await app.evaluate(({ dialog }, folder) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
+    globalThis.testSystemNow = Date.now;
   }, run);
   const button = (owner, name) => owner.getByRole('button', { name, exact: true });
   const call = (method, args) => page.evaluate(([method, args]) => window.forge.project[method](args), [method, args]);
@@ -151,7 +152,11 @@ try {
   assert.equal(pulses.size, 2);
   await expect(article('Signal Button').getByText('Pulse sent')).toHaveCount(0);
   const timer = article('Signal Timer');
-  const interval = timer.getByLabel('Every (minutes)');
+  const interval = timer.getByLabel('Delay (minutes)');
+  const repeat = timer.getByRole('checkbox', { name: 'Repeat' });
+  await expect(repeat).not.toBeChecked();
+  await expect(repeat).toHaveCSS('width', '13px');
+  await expect(repeat).toHaveCSS('border-top-width', '1px');
   await expect(interval).toHaveAttribute('type', 'text');
   await interval.click();
   await expect(interval).toBeFocused();
@@ -404,7 +409,78 @@ try {
   assert.equal(parallel.result.value.success, 3);
   const initialDelivery = parallel.events.find(event => event.sourceId === 'source');
   assert(parallel.events.filter(event => event.nodeId).every(event => event.signalAt === initialDelivery.signalAt));
-  console.log('Signal controls, synchronized fan-out, Indicator flashes and Calendar behavior PASS. Evidence: ' + run);
+
+  await app.evaluate(() => { Date.now = globalThis.testSystemNow; });
+  const timerId = final.space.nodes.find(node => node.label === 'Signal Timer').id;
+  await connect(timerId, 'signal', indicatorId, 'trigger');
+  await chromeCommand(page, 'File', 'Close Project');
+  await button(recent, 'Signals').click();
+  await button(page, 'Fit all').click();
+  const timerNext = () => page.evaluate(id => window.testSignalSchedules?.[id] ?? null, timerId);
+  const timerPulses = () => page.evaluate(id => window.testSignalDeliveries.filter(event => event.sourceId === id).length, timerId);
+  let move = 0;
+  async function advanceTimer(time) {
+    await app.evaluate((_, time) => {
+      const now = globalThis.testSystemNow;
+      const offset = time - now();
+      Date.now = () => now() + offset;
+    }, time);
+    await apply({ kind: 'move', id: relay, position: { x: 800 + ++move, y: 680 } });
+  }
+  const saveTimer = button(timer, 'Save signal settings');
+  const countdown = timer.getByLabel('Time until next pulse');
+  await interval.fill('1');
+  await saveTimer.click();
+  await expect.poll(async () => {
+    const { space } = await value('view');
+    return JSON.parse(space.nodes.find(node => node.id === timerId).content.payload).config.minutes;
+  }).toBe(1);
+  await expect.poll(timerNext).not.toBe(null);
+  const firstPulse = await timerNext();
+  await advanceTimer(firstPulse);
+  await expect.poll(timerPulses).toBe(1);
+  await expect(countdown).toHaveText('--:--:--');
+  await expect(saveTimer).toBeEnabled();
+  await advanceTimer(firstPulse + 3 * 60_000);
+  assert.equal(await timerNext(), null);
+  await chromeCommand(page, 'File', 'Close Project');
+  await button(recent, 'Signals').click();
+  await expect(countdown).toHaveText('--:--:--');
+
+  await repeat.click();
+  await expect(repeat).toBeChecked();
+  await expect.poll(timerNext).not.toBe(null);
+  const nextRepeat = await timerNext();
+  await advanceTimer(nextRepeat);
+  await expect.poll(timerPulses).toBe(2);
+  const followingRepeat = await timerNext();
+  assert(followingRepeat >= nextRepeat + 60_000);
+  await advanceTimer(followingRepeat);
+  await expect.poll(timerPulses).toBe(3);
+
+  const lastPulse = await timerNext();
+  await repeat.click();
+  await expect(repeat).not.toBeChecked();
+  assert.equal(await timerNext(), lastPulse, 'Turning off Repeat preserves the pending deadline');
+  await advanceTimer(lastPulse);
+  await expect.poll(timerPulses).toBe(4);
+  await expect(countdown).toHaveText('--:--:--');
+  await expect(saveTimer).toBeEnabled();
+  await chromeCommand(page, 'File', 'Close Project');
+  await button(recent, 'Signals').click();
+  await expect(repeat).not.toBeChecked();
+  await expect(countdown).toHaveText('--:--:--');
+  await expect(interval).toHaveValue('1');
+  assert.equal(await timerPulses(), 4);
+  const timerEvents = async query => (await value('logsPage', { before: null, query })).rows
+    .filter(row => row.details?.operation === 'forge.signal-timer');
+  await expect.poll(async () => (await timerEvents('Send Signal Timer pulse')).length).toBe(4);
+  assert.equal((await timerEvents('one-shot timer')).length, 2);
+  assert.equal((await timerEvents('repeating timer')).length, 2);
+  const timerDeliveries = await page.evaluate(id => window.testSignalDeliveries.filter(event => event.sourceId === id), timerId);
+  assert.deepEqual(new Set((await timerEvents('Send Signal Timer pulse')).map(row => row.correlationId)),
+    new Set(timerDeliveries.map(event => event.pulse)));
+  console.log('Signal controls, one-shot and repeating timers, synchronized fan-out, Indicator flashes and Calendar behavior PASS. Evidence: ' + run);
 } finally {
   await app.close();
 }

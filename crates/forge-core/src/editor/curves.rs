@@ -1,4 +1,4 @@
-use image::RgbaImage;
+use image::{Rgba32FImage, RgbaImage};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
@@ -115,6 +115,37 @@ impl CurveOperation {
         }
         image
     }
+
+    pub(crate) fn render_float(&self, mut image: Rgba32FImage) -> Rgba32FImage {
+        let tables = self
+            .color
+            .each_ref()
+            .map(|points| points.as_deref().map(table));
+        let alpha_table = self.alpha.as_deref().map(table);
+        let color = tables.iter().any(Option::is_some);
+        for pixel in image.pixels_mut() {
+            let [r, g, b, alpha] = pixel.0;
+            let a = alpha_table
+                .as_ref()
+                .map_or(alpha, |table| lookup(table, alpha));
+            if color && (alpha != 0. || a != 0.) {
+                let rgb = [r, g, b];
+                let bounded = rgb.map(unit);
+                let mut channels = self.color_space.components(bounded);
+                for (channel, table) in channels.iter_mut().zip(&tables) {
+                    if let Some(table) = table {
+                        *channel = lookup(table, *channel);
+                    }
+                }
+                let adjusted = self.color_space.rgb(channels);
+                for i in 0..3 {
+                    pixel.0[i] = adjusted[i] + (rgb[i] - bounded[i]);
+                }
+            }
+            pixel.0[3] = a;
+        }
+        image
+    }
 }
 
 fn normalized(value: u8) -> f32 {
@@ -138,7 +169,7 @@ impl CurveColorSpace {
         let y = 0.299 * r + 0.587 * g + 0.114 * b;
         match self {
             Self::Rgb => rgb,
-            Self::Yuv => [y, (b - y) / 1.772 + 0.5, (r - y) / 1.402 + 0.5],
+            Self::Yuv => super::channels::rgb_to_yuv(rgb),
             Self::Hls => {
                 let high = r.max(g).max(b);
                 let low = r.min(g).min(b);

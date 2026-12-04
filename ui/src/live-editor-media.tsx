@@ -6,17 +6,22 @@ import { EditorMediaFrame } from './live-editor-framing';
 import { EditorTimeline, type TimelineSelection } from './editor-timeline';
 import { clampTime, clipEpsilon, sourceClips, sourcePosition, timelineLayout } from './editor-video-tracks';
 import { requestPlaybackSource } from './media-playback';
+import { MediaViewControls, type MediaView } from './media-view-tools';
 import { videoFormat } from './video-player';
 import type { AssetRef } from './project-api';
 import type { MediaAdjustments, MediaRecipe, PublishEditor, TimelineClip } from './live-editor';
 
-type NumericKey = Exclude<keyof MediaAdjustments, 'highlightColor' | 'shadowColor'>;
-type Slider = [NumericKey, string, number, number];
+type NumericKey = Exclude<keyof MediaAdjustments, 'highlightColor' | 'shadowColor' | 'flipX' | 'flipY' | 'grainColored'>;
+type Slider = [NumericKey, string, number, number, { step?: number; initial?: number; help?: string }?];
 const tone: Slider[] = [
   ['exposure', 'Exposure', -2, 2], ['contrast', 'Contrast', -.8, 1],
   ['saturation', 'Saturation', -1, 2], ['temperature', 'Temperature', -1, 1], ['tint', 'Tint', -1, 1],
 ];
-const texture: Slider[] = [['vignette', 'Vignette', 0, 1], ['sharpen', 'Sharpen', 0, 1.5], ['grain', 'Grain', 0, 1]];
+const texture: Slider[] = [
+  ['vignette', 'Vignette', 0, 1], ['sharpen', 'Sharpen', 0, 1.5], ['grain', 'Grain', 0, 1],
+  ['grainThreshold', 'Grain threshold', 0, 1, { help: 'Keep grain out of tones darker than this level.' }],
+  ['grainSize', 'Grain size', 1, 12, { initial: 1, step: 1, help: 'Increase for coarser grain.' }],
+];
 const unedited: MediaAdjustments = {};
 type EditHistory = { undo: MediaRecipe[]; redo: MediaRecipe[] };
 
@@ -35,6 +40,35 @@ function ToneColor({ label, value, preview, commit }: {
     onInput={event => preview(event.currentTarget.value)} onBlur={commit} /></label>;
 }
 
+function AdjustmentValue({ name, value, min, max, unit, reset, onChange }: {
+  name: string; value: number; min: number; max: number; unit: '%' | '×'; reset: () => void;
+  onChange: (value: number) => void;
+}) {
+  const [draft, setDraft] = useState<string>();
+  function apply() {
+    setDraft(undefined);
+    const text = draft?.trim().replace(/\s*(?:%|×|x)$/i, '').replace(',', '.');
+    if (!text || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(text)) return;
+    const number = Number(text);
+    if (Number.isFinite(number)) onChange(Math.max(min, Math.min(max, Math.round(number))));
+  }
+  return <span className="live-media-value">
+    <input type="text" inputMode="decimal" aria-label={`${name} value (${unit})`} value={draft ?? value}
+      data-help="Type a value and press Enter or leave the field to apply. Escape cancels. Ctrl + click resets."
+      {...resetEditorControl(() => { setDraft(undefined); reset(); })}
+      onFocus={event => event.currentTarget.select()}
+      onChange={event => setDraft(event.currentTarget.value)} onBlur={apply}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === 'Enter') event.currentTarget.blur();
+        else setDraft(undefined);
+      }} />
+    <span aria-hidden="true">{unit}</span>
+  </span>;
+}
+
 export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, preview, publish, report }: {
   projectId: string; nodeId: string; sourceId: string; asset: AssetRef; recipe?: MediaRecipe; preview?: string;
   publish: PublishEditor; report: (message: string) => void;
@@ -43,12 +77,11 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
   const [draft, setDraft] = useState(recipe ?? unedited);
   const [source, setSource] = useState<string>();
   const [rendered, setRendered] = useState(preview);
-  const [photoResult, setPhotoResult] = useState<{ recipe: MediaRecipe; src: string } | undefined>(
-    !video && preview ? { recipe: recipe ?? unedited, src: preview } : undefined);
-  const [photoFrame, setPhotoFrame] = useState<{ src: string; width: number; height: number }>();
+  const [openingPhotoSize, setOpeningPhotoSize] = useState<{ width: number; height: number }>();
   const [rendering, setRendering] = useState(false);
   const [inspectResult, setInspectResult] = useState(false);
   const [framing, setFraming] = useState(false);
+  const [guides, setGuides] = useState<MediaView>({});
   const [sourceSize, setSourceSize] = useState<{ width: number; height: number }>();
   const [resultSize, setResultSize] = useState<typeof sourceSize>();
   const [playing, setPlaying] = useState(false);
@@ -108,18 +141,6 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
   }, [asset.versionId, projectId, sourceId, video]);
 
   useEffect(() => {
-    if (!photoResult) return;
-    const { src } = photoResult;
-    const image = new Image();
-    let active = true;
-    image.src = src;
-    void image.decode().then(() => {
-      if (active) setPhotoFrame({ src, width: image.naturalWidth, height: image.naturalHeight });
-    }).catch(() => {});
-    return () => { active = false; };
-  }, [photoResult]);
-
-  useEffect(() => {
     if (!video || !source || sourceAudio === false) return;
     const players = [new Audio(source), new Audio(source)];
     for (const element of players) element.preload = 'none';
@@ -165,12 +186,7 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
       updateHistory({ undo: [...historyRef.current.undo.slice(-99), previous], redo: [] });
     }
     sent.current = next;
-    publication.current = publish({ kind: 'media', recipe: next }).then(result => {
-      if (!video && next === sent.current && result) {
-        setPhotoResult(result.preview ? { recipe: next, src: result.preview } : undefined);
-      }
-      return result;
-    });
+    publication.current = publish({ kind: 'media', recipe: next });
     return publication.current;
   }
 
@@ -181,30 +197,39 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
     if (publishNow) commit(recordHistory);
   }
 
-  function adjust([key, name, min, max]: Slider) {
-    const initial = key === 'volume' ? 1 : 0;
+  function adjust([key, name, min, max, options]: Slider) {
+    const initial = options?.initial ?? (key === 'volume' ? 1 : 0);
     const value = adjustments[key] ?? initial;
+    const scale = key === 'grainSize' ? 1 : 100;
+    const write = (next: number) => {
+      if (next !== value) updateAdjustments({ ...currentAdjustments(), [key]: next });
+    };
+    const reset = () => {
+      sliderDrag.current = undefined;
+      write(initial);
+    };
     const finish = () => {
       if (sliderDrag.current !== key) return;
       sliderDrag.current = undefined;
       commit();
     };
-    return <label key={key}>{name}
-      <input type="range" className="comparison-slider" aria-label={name} value={value} min={min} max={max} step={.01}
-        {...resetEditorControl(() => {
-          sliderDrag.current = undefined;
-          updateAdjustments({ ...currentAdjustments(), [key]: initial });
-        })}
+    return <div className="live-media-adjustment" key={key}><span>{name}</span>
+      <input type="range" className="comparison-slider" aria-label={name} value={value} min={min} max={max}
+        step={options?.step ?? .01} data-help={options?.help}
+        {...resetEditorControl(reset)}
         onPointerDown={event => { if (event.button === 0) sliderDrag.current = key; }}
         onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish} onBlur={finish}
         onChange={event => updateAdjustments({ ...currentAdjustments(), [key]: event.currentTarget.valueAsNumber }, sliderDrag.current !== key)} />
-      <output>{Math.round(value * 100)}%</output>
-    </label>;
+      <AdjustmentValue key={video ? adjustmentIndex : undefined} name={name} value={Math.round(value * scale)}
+        min={min * scale} max={max * scale} unit={scale === 1 ? '×' : '%'} reset={reset} onChange={next => write(next / scale)} />
+    </div>;
   }
 
   const showingRender = Boolean(video && rendered && inspectResult);
-  const appliedPhoto = !framing && photoResult?.recipe === draft && photoResult?.src === photoFrame?.src ? photoFrame : undefined;
-  const src = showingRender ? rendered : appliedPhoto?.src ?? source;
+  // A saved thumbnail can fill the workbench while its source is opening.
+  // Publishing edits on Files must never replace the working frame.
+  const openingPhoto = !video && !sourceSize && preview;
+  const src = showingRender ? rendered : source;
   const clips = useMemo(() => sourceClips(draft, duration), [draft, duration]);
   const output = useMemo(() => sourceClips(unedited, renderedDuration), [renderedDuration]);
   const displayClips = showingRender ? output : clips;
@@ -217,10 +242,12 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
   const adjustments = video ? { ...adjustmentClip?.adjustments, ...(volume === undefined ? {} : { volume }) } : draft;
   const previewClip = framing ? clips[adjustmentIndex] : scrubbedClip === undefined ? playhead?.clip : clips[scrubbedClip];
   const gap = Boolean(video && playhead && !previewClip);
-  const previewAdjustments = showingRender || appliedPhoto ? unedited : video ? previewClip?.adjustments ?? unedited : draft;
+  const previewAdjustments = showingRender || openingPhoto ? unedited : video ? previewClip?.adjustments ?? unedited : draft;
   const effects = useEditorEffects(previewAdjustments);
-  const canAdjust = !video || (!showingRender && adjustmentIndex >= 0 && !adjustmentClip?.videoHidden);
+  const canAdjust = video ? !showingRender && adjustmentIndex >= 0 && !adjustmentClip?.videoHidden : Boolean(sourceSize);
   const canAdjustVolume = !showingRender && adjustmentIndex >= 0 && volume !== undefined;
+  const cropActive = framing && canAdjust;
+  const visibleGuides = { ...guides, thirds: guides.thirds ?? cropActive };
 
   useEffect(() => {
     if (player.current) {
@@ -229,9 +256,10 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
     }
   }, [previewAdjustments.volume, showingRender]);
 
+  const playbackLayout = useEffectEvent(() => layout);
   useEffect(() => {
     const element = player.current;
-    if (!element || !playing || !layout.duration) return;
+    if (!element || !playing || !playbackLayout().duration) return;
     let frame: number;
     let stopped = false;
     let point: ReturnType<typeof sourcePosition>;
@@ -239,7 +267,7 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
     let startTime: number;
     const voices = showingRender ? [] : audioPlayers.current;
     const last = voices.map(() => -1);
-    function syncAudio(seconds: number) {
+    function syncAudio(seconds: number, layout: ReturnType<typeof timelineLayout>) {
       voices.forEach((voice, track) => {
         const section = layout.sound[track].find(segment => seconds < segment.end - clipEpsilon);
         const index = section?.index;
@@ -258,11 +286,11 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
         if (voice.paused && !voice.ended) void voice.play().catch(() => {});
       });
     }
-    function startSegment(seconds: number) {
+    function startSegment(seconds: number, layout: ReturnType<typeof timelineLayout>) {
       point = sourcePosition(layout, seconds);
       startTime = seconds;
       startedAt = performance.now();
-      syncAudio(seconds);
+      syncAudio(seconds, layout);
       if (!element || !point) return;
       if (point.source === undefined) { element.pause(); return; }
       element.muted = !showingRender;
@@ -274,6 +302,7 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
     }
     function update() {
       if (!element || !point) return;
+      const layout = playbackLayout();
       const seconds = point.source === undefined ? startTime + (performance.now() - startedAt) / 1000
         : element.ended ? point.segment.end
         : element.seeking ? cursor.current : startTime + element.currentTime - point.source;
@@ -285,15 +314,15 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
           setPlaying(false);
           return;
         }
-        startSegment(point.segment.end);
+        startSegment(point.segment.end, layout);
       } else {
         const time = Math.max(startTime, seconds);
         setPosition(time);
-        syncAudio(time);
+        syncAudio(time, layout);
       }
       frame = requestAnimationFrame(update);
     }
-    startSegment(cursor.current);
+    startSegment(cursor.current, playbackLayout());
     frame = requestAnimationFrame(update);
     return () => {
       stopped = true;
@@ -301,7 +330,7 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
       element.pause();
       for (const voice of voices) voice.pause();
     };
-  }, [playing, layout, showingRender]);
+  }, [playing, src, showingRender, sourceAudio]);
 
   function setPosition(second: number) {
     cursor.current = second;
@@ -364,7 +393,7 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
       !['z', 'y'].includes(key) || !(target instanceof Element)) return;
     const boundary = workbench.current?.closest('.plain-workbench');
     if (!boundary || (target !== document.body && !boundary.contains(target)) ||
-      target.closest('input:not([type="range"]):not([type="color"]), textarea, select, [contenteditable], [role="menu"], [role="dialog"]')) return;
+      target.closest('input:not([type="range"]):not([type="color"]):not([type="checkbox"]), textarea, select, [contenteditable], [role="menu"], [role="dialog"]')) return;
     event.preventDefault();
     event.stopPropagation();
     recall(key === 'y' || event.shiftKey);
@@ -384,9 +413,11 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
 
   function showAdjustmentClip() {
     if (!video) return;
-    pause();
     const clip = layout.items[adjustmentIndex];
-    if (clip && !clip.videoHidden && (scrubbedClip ?? playhead?.segment.index) !== adjustmentIndex) scrubSource(adjustmentIndex, clip.start);
+    if (clip && !clip.videoHidden && (scrubbedClip ?? playhead?.segment.index) !== adjustmentIndex) {
+      pause();
+      scrubSource(adjustmentIndex, clip.start);
+    }
   }
 
   function updateAdjustments(next: MediaAdjustments, publishNow = true) {
@@ -428,10 +459,10 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
   return <div ref={workbench} className={'live-media' + (video ? ' has-timeline' : '')}>
     <div className="live-media-workspace">
       {effects.definition}
-      <EditorMediaFrame source={showingRender ? resultSize : appliedPhoto ?? sourceSize} draft={previewAdjustments}
-        framing={framing && canAdjust} onDraft={updateAdjustments} onCommit={commit}
+      <EditorMediaFrame source={showingRender ? resultSize : openingPhoto ? openingPhotoSize : sourceSize} draft={previewAdjustments}
+        framing={cropActive} guides={visibleGuides} onDraft={updateAdjustments} onCommit={commit}
         onApply={() => { commit(); setFraming(false); }}>
-        {src && (video ? <video ref={player} src={src} preload="metadata" playsInline
+        {video ? src && <video ref={player} src={src} preload="metadata" playsInline
           style={{ filter: effects.filter, visibility: gap ? 'hidden' : undefined }}
           onLoadedMetadata={event => {
             const element = event.currentTarget;
@@ -441,15 +472,19 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
             element.volume = Math.min(1, previewAdjustments.volume ?? 1);
             setPosition(0);
           }}
-          onError={() => report('This video preview could not be played.')} />
-          : <img src={src} alt={asset.name} draggable={false} style={{ filter: effects.filter }}
-            onLoad={event => {
-              if (!appliedPhoto) setSourceSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight });
-            }}
-            onError={() => report('This image preview could not be opened.')} />)}
+          onError={() => report('This video preview could not be played.')} /> : <>
+          {source && <img src={source} alt={asset.name} draggable={false} hidden={!sourceSize}
+            style={{ filter: effects.filter }}
+            onLoad={({ currentTarget: image }) => setSourceSize({ width: image.naturalWidth, height: image.naturalHeight })}
+            onError={() => report('This image preview could not be opened.')} />}
+          {openingPhoto && <img src={openingPhoto} alt={asset.name} draggable={false}
+            onLoad={({ currentTarget: image }) => setOpeningPhotoSize({
+              width: image.naturalWidth, height: image.naturalHeight,
+            })} />}
+        </>}
         {gap && <div className="live-media-gap" aria-hidden="true" />}
       </EditorMediaFrame>
-      {!src && <p className="live-media-loading" role="status">Preparing preview…</p>}
+      {!src && !openingPhoto && <p className="live-media-loading" role="status">Preparing preview…</p>}
     </div>
     <aside className="live-media-controls" aria-label="Adjustments">
       {video && canAdjust && <output className="live-media-clip-label" aria-label="Clip receiving adjustments">
@@ -457,13 +492,26 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
       </output>}
       <div className="live-media-actions">
         <button type="button" disabled={!sourceSize || !canAdjust} aria-pressed={framing && canAdjust}
-          onClick={() => { showAdjustmentClip(); setFraming(!framing); }}>
+          onClick={() => { pause(); showAdjustmentClip(); setFraming(!framing); }}>
           <Crop size={14} /> Crop &amp; rotate
         </button>
         <button type="button" disabled={!canAdjust || !Object.keys(adjustments).length} onClick={() => {
           updateAdjustments(unedited);
         }}><RotateCcw size={14} /> Reset edits</button>
       </div>
+      <MediaViewControls value={{ ...visibleGuides, flipX: adjustments.flipX, flipY: adjustments.flipY }}
+        disableFlip={!canAdjust || !sourceSize} onChange={key => {
+          if (key !== 'flipX' && key !== 'flipY') {
+            setGuides({ ...visibleGuides, [key]: !visibleGuides[key] });
+            return;
+          }
+          const next = { ...currentAdjustments() };
+          if (next[key]) delete next[key];
+          else next[key] = true;
+          const [near, far] = key === 'flipX' ? ['left', 'right'] as const : ['top', 'bottom'] as const;
+          if (next[near] !== undefined || next[far] !== undefined) [next[near], next[far]] = [next[far], next[near]];
+          updateAdjustments(next);
+        }} />
       <fieldset disabled={!canAdjust}><legend>Tone</legend>{tone.map(adjust)}
         {adjust(['highlights', 'Highlights', -1, 1])}
         <ToneColor label="Highlights color" value={adjustments.highlightColor ?? '#808080'}
@@ -472,7 +520,13 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
         <ToneColor label="Shadows color" value={adjustments.shadowColor ?? '#808080'}
           preview={shadowColor => updateAdjustments({ ...currentAdjustments(), shadowColor }, false)} commit={() => commit()} />
       </fieldset>
-      <fieldset disabled={!canAdjust}><legend>Detail</legend>{texture.map(adjust)}</fieldset>
+      <fieldset disabled={!canAdjust}><legend>Detail</legend>{texture.map(adjust)}
+        <label className="live-media-grain-color">Colored grain
+          <input type="checkbox" checked={adjustments.grainColored ?? false}
+            data-help="Add independent color noise. Clear the checkbox for monochrome grain."
+            onChange={event => updateAdjustments({ ...currentAdjustments(), grainColored: event.currentTarget.checked })} />
+        </label>
+      </fieldset>
       {video && sourceAudio !== false && <fieldset disabled={!canAdjustVolume}><legend>Audio</legend>{adjust(['volume', 'Volume', 0, 2])}</fieldset>}
     </aside>
     {video && <EditorTimeline clips={displayClips} layout={layout} time={time} rate={rate}

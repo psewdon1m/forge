@@ -121,7 +121,7 @@ export class Intelligent {
       return error('MODEL_REVIEW_REQUIRED', 'Review this request and its exact sources again.');
     }
     if (plan.review.requiresSiteApproval && input.approveSite !== true) {
-      return error('MODEL_SITE_APPROVAL', 'Explicitly allow sending the Site quotes in this review.');
+      return error('MODEL_SITE_APPROVAL', 'Explicitly allow sending the Web quotes in this review.');
     }
     if (this.#job) return error('MODEL_BUSY', 'Wait for the current model request or cancel it.');
     this.#plans.delete(input.planId);

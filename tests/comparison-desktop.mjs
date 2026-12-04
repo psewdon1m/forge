@@ -96,6 +96,15 @@ try {
     target: { nodeId: targetId, portId: 'sources' } });
   assert.equal(rejected.error.code, 'LINK_INCOMPATIBLE');
 
+  await open(node('A.png'));
+  const photoDialog = page.getByRole('dialog', { name: 'A.png', exact: true });
+  await button(photoDialog, 'Rule of thirds').click();
+  await button(photoDialog, 'Flip horizontally').click();
+  await expect(photoDialog.locator('[data-guide=thirds]')).toBeAttached();
+  await expect(photoDialog.getByRole('img', { name: 'A.png', exact: true })).toHaveCSS('transform', 'matrix(-1, 0, 0, 1, 0, 0)');
+  await page.keyboard.press('Escape');
+  await expect(photoDialog).toHaveCount(0);
+
   await connect(node('A.png'), 'file', 'A.png · files');
   await open(targetId);
   const mediaHint = 'Connect at least two media sources, such as a file and an Editor output.';
@@ -134,6 +143,23 @@ try {
   await expect(stage.getByRole('img', { name: 'A · A.png' })).toBeVisible();
   await expect(stage.getByRole('img', { name: 'B · B.png' })).toBeVisible();
   await expect(stage).toHaveAttribute('data-mode', 'sideBySide');
+  const toolsA = plane().getByRole('group', { name: 'File A view tools' });
+  const toolsB = plane().getByRole('group', { name: 'File B view tools' });
+  const firstLayer = stage.locator('.comparison-layer-a');
+  const secondLayer = stage.locator('.comparison-layer-b');
+  const guideNames = ['Rule of thirds', 'Center axes', 'Diagonals'];
+  for (const name of guideNames) await button(toolsA, name).click();
+  await expect(firstLayer.locator('[data-guide]')).toHaveCount(3);
+  await expect(secondLayer.locator('[data-guide]')).toHaveCount(0);
+  await button(toolsB, 'Diagonals').click();
+  await button(toolsA, 'Flip horizontally').click();
+  await button(toolsB, 'Flip vertically').click();
+  await expect(secondLayer.locator('[data-guide]')).toHaveAttribute('data-guide', 'diagonals');
+  await expect(firstLayer.locator('img')).toHaveCSS('transform', 'matrix(-1, 0, 0, 1, 0, 0)');
+  await expect(secondLayer.locator('img')).toHaveCSS('transform', 'matrix(1, 0, 0, -1, 0, 0)');
+  await button(toolsA, 'Flip horizontally').click();
+  await button(toolsB, 'Flip vertically').click();
+  await button(toolsB, 'Diagonals').click();
   await expect(stage).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(mode('Side by side')).toHaveCSS('text-decoration-line', 'underline');
   await expect(mode('Side by side')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
@@ -153,6 +179,16 @@ try {
     return a.scale > 2 && a.scale === b.scale && a.x > 0 && Math.abs(a.x - b.x) < 1;
   }).toBe(true);
   const [beforeDrag] = await layerTransforms(stage);
+  const guideAlignment = await firstLayer.evaluate(layer => {
+    const guide = layer.querySelector('.media-guides');
+    const image = layer.querySelector('img');
+    const zoom = new DOMMatrixReadOnly(getComputedStyle(image).transform);
+    const rect = guide.getBoundingClientRect();
+    return { sameTransform: getComputedStyle(guide).transform === getComputedStyle(image).transform,
+      ratio: rect.width / rect.height, scale: zoom.a };
+  });
+  assert(guideAlignment.sameTransform && guideAlignment.scale > 2);
+  assert(Math.abs(guideAlignment.ratio - 90 / 54) < .005);
   await page.mouse.down();
   const zoomedStage = await stage.boundingBox();
   await page.mouse.move(zoomedStage.x + zoomedStage.width * .24, zoomedStage.y + zoomedStage.height * .45);
@@ -160,11 +196,17 @@ try {
   await expect.poll(async () => (await layerTransforms(stage))[0].x).toBeGreaterThan(beforeDrag.x + 5);
   await resetWithSpace();
   await expect.poll(async () => (await layerTransforms(stage)).every(item => item.scale === 1 && !item.x && !item.y)).toBe(true);
+  for (const name of guideNames) await button(toolsA, name).click();
+  await expect(stage.locator('[data-guide]')).toHaveCount(0);
   await button(files, 'One.mp4').click();
   const videoA = stage.locator('.comparison-layer-a video');
   const stillB = stage.getByRole('img', { name: 'B · B.png' });
   await expect(videoA).toBeVisible();
   await expect(stillB).toBeVisible();
+  await button(toolsA, 'Flip vertically').click();
+  await expect(videoA).toHaveCSS('transform', 'matrix(1, 0, 0, -1, 0, 0)');
+  await expect(stillB).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 0, 0)');
+  await button(toolsA, 'Flip vertically').click();
   await expect(timeline).toBeEnabled();
   const stillSource = await stillB.getAttribute('src');
   await timeline.press('End');

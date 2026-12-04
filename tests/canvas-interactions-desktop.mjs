@@ -137,6 +137,18 @@ try {
     } finally { await page.keyboard.up('Space'); }
     await expect(canvas).not.toHaveAttribute('data-space-pan', 'true');
     await expect.poll(async () => (await camera(id))?.x).toBeGreaterThan(90);
+    const afterDrag = await camera(id);
+    await canvas.focus();
+    await page.keyboard.down('Space');
+    try {
+      await expect(canvas).toHaveAttribute('data-space-pan', 'true');
+      await page.mouse.wheel(-24, -39);
+      await expect.poll(async () => (await camera(id))?.x).toBeCloseTo(afterDrag.x + 24);
+      const afterWheel = await camera(id);
+      assert.equal(afterWheel.zoom, afterDrag.zoom, 'Space and two-axis scroll should pan without zooming');
+      assert(Math.abs(afterWheel.y - afterDrag.y - 39) < 0.1);
+    } finally { await page.keyboard.up('Space'); }
+    await expect(canvas).not.toHaveAttribute('data-space-pan', 'true');
     assert.equal((await view()).revision, revision, 'Panning does not create a graph revision');
     return camera(id);
   }

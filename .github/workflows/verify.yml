@@ -143,6 +143,14 @@ jobs:
         timeout-minutes: 8
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-editor' }}
         run: node tests/live-editor-desktop.mjs --render-workflow
+      - name: Verify typed Editor controls, Saver destinations and grain
+        timeout-minutes: 8
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-editor' }}
+        run: |
+          node tests/live-editor-desktop.mjs --manual-controls
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/live-editor-grain-windows.mjs
+          exit $LASTEXITCODE
       - name: Verify live imports and file replacement
         timeout-minutes: 8
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-editor' }}

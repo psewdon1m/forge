@@ -271,6 +271,10 @@ export function SpaceScope({ id, projectId, kind, source, buffer, active = true,
     <div className="space-scope-info">
       <span className="space-scope-status" title={sourceStatus}>{sourceStatus}</span>
       {count && <span className="scope-pixel-count">{count}</span>}
+      {frame?.sceneRange && <output title="Linear RGB before conversion to the SDR display. Counts are for the sampled frame."
+        aria-label="Scene-linear range">
+        Linear peak {frame.sceneRange.peak.toFixed(3)} · Over white {frame.sceneRange.aboveWhite.toLocaleString()} · Below black {frame.sceneRange.belowBlack.toLocaleString()}
+      </output>}
       {expanded && failure && failure === frame && <span role="alert">The source could not be analyzed.</span>}
       {expanded && !failure && frame && !analysis && <span role="status">Analyzing source…</span>}
       {expanded && (pointer || selectedLevels) &&

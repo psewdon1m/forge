@@ -14,44 +14,84 @@ pub enum ColorChannel {
     Y,
     Cb,
     Cr,
+    U,
+    V,
     A,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChromaRepresentation {
+    #[default]
+    ConstantLuma,
+    Complementary,
+}
+
+pub(super) const BT709: [f32; 3] = [0.2126, 0.7152, 0.0722];
+pub(super) const BT601: [f32; 3] = [0.299, 0.587, 0.114];
+pub(super) const YCBCR_RED_SCALE: f32 = 1.5748;
+pub(super) const YCBCR_BLUE_SCALE: f32 = 1.8556;
+pub(super) const YUV_RED_SCALE: f32 = 1.402;
+pub(super) const YUV_BLUE_SCALE: f32 = 1.772;
+
+fn luma([r, g, b]: [f32; 3], [kr, kg, kb]: [f32; 3]) -> f32 {
+    kr * r + kg * g + kb * b
+}
+
+pub(super) fn rgb_to_yuv([r, g, b]: [f32; 3]) -> [f32; 3] {
+    // Full-range BT.601 coefficients on encoded RGB, with neutral chroma at 0.5.
+    let y = luma([r, g, b], BT601);
+    [
+        y,
+        0.5 + (b - y) / YUV_BLUE_SCALE,
+        0.5 + (r - y) / YUV_RED_SCALE,
+    ]
+}
+
 impl ColorChannel {
-    pub(crate) fn component(self) -> Option<usize> {
-        match self {
-            Self::R => Some(0),
-            Self::G => Some(1),
-            Self::B => Some(2),
-            Self::A => Some(3),
-            _ => None,
-        }
+    pub(crate) fn is_chroma(self) -> bool {
+        matches!(self, Self::Cb | Self::Cr | Self::U | Self::V)
     }
 
-    pub(crate) fn is_rgb(self) -> bool {
-        matches!(self, Self::R | Self::G | Self::B)
-    }
-
-    pub(crate) fn render(self, mut image: Rgba32FImage) -> Rgba32FImage {
-        if let Some(index) = self.component() {
-            for pixel in image.pixels_mut() {
-                let value = pixel[index];
-                pixel.0 = [value, value, value, 1.];
-            }
-            return image;
-        }
+    pub(crate) fn render_encoded(
+        self,
+        mut image: Rgba32FImage,
+        representation: ChromaRepresentation,
+    ) -> Rgba32FImage {
         for pixel in image.pixels_mut() {
-            let [r, g, b, _] = pixel.0;
-            // BT.709 coefficients on encoded RGB, with chroma stored around 0.5 at full range.
-            let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            let value = match self {
-                Self::Cb => 0.5 + (b - y) / 1.8556,
-                Self::Cr => 0.5 + (r - y) / 1.5748,
-                _ => y,
+            let [r, g, b, a] = pixel.0;
+            let rgb = [r, g, b];
+            let [red, green, blue] = match self {
+                Self::R => [r, 0., 0.],
+                Self::G => [0., g, 0.],
+                Self::B => [0., 0., b],
+                Self::Y => [luma(rgb, BT709); 3],
+                Self::A => [a; 3],
+                Self::Cb => representation.blue((b - luma(rgb, BT709)) / YCBCR_BLUE_SCALE, BT709),
+                Self::Cr => representation.red((r - luma(rgb, BT709)) / YCBCR_RED_SCALE, BT709),
+                // Normalizing classical U/V to ±0.5 cancels their individual scale factors.
+                Self::U => representation.blue((b - luma(rgb, BT601)) / YUV_BLUE_SCALE, BT601),
+                Self::V => representation.red((r - luma(rgb, BT601)) / YUV_RED_SCALE, BT601),
             };
-            pixel.0 = [value, value, value, 1.];
+            pixel.0 = [red, green, blue, 1.];
         }
         image
+    }
+}
+
+impl ChromaRepresentation {
+    fn blue(self, difference: f32, [_, kg, kb]: [f32; 3]) -> [f32; 3] {
+        match self {
+            Self::ConstantLuma => [0.5, 0.5 - (kb / kg) * difference, 0.5 + difference],
+            Self::Complementary => [0.5 - difference, 0.5 - difference, 0.5 + difference],
+        }
+    }
+
+    fn red(self, difference: f32, [kr, kg, _]: [f32; 3]) -> [f32; 3] {
+        match self {
+            Self::ConstantLuma => [0.5 + difference, 0.5 - (kr / kg) * difference, 0.5],
+            Self::Complementary => [0.5 + difference, 0.5 - difference, 0.5 - difference],
+        }
     }
 }
 
@@ -108,6 +148,66 @@ impl Channels {
 mod tests {
     use super::*;
     use image::Rgba;
+
+    #[test]
+    fn component_images_keep_straight_rgb_and_put_coverage_in_an_opaque_gray_mask() {
+        let input = Rgba32FImage::from_pixel(3, 2, Rgba([0.8, 0.6, 0.4, 0.02]));
+        for (channel, expected) in [
+            (ColorChannel::R, [0.8, 0., 0., 1.]),
+            (ColorChannel::G, [0., 0.6, 0., 1.]),
+            (ColorChannel::B, [0., 0., 0.4, 1.]),
+            (ColorChannel::Y, [0.62808, 0.62808, 0.62808, 1.]),
+            (ColorChannel::A, [0.02, 0.02, 0.02, 1.]),
+        ] {
+            let output = channel.render_encoded(input.clone(), ChromaRepresentation::default());
+            assert_eq!(output.dimensions(), input.dimensions());
+            assert!(output.pixels().all(|pixel| {
+                pixel
+                    .0
+                    .into_iter()
+                    .zip(expected)
+                    .all(|(actual, wanted)| (actual - wanted).abs() < 1e-6)
+            }));
+        }
+    }
+
+    #[test]
+    fn chroma_preserves_the_sign_and_neutral_point_in_both_representations() {
+        let input = Rgba32FImage::from_raw(
+            4,
+            1,
+            vec![
+                1., 0., 0., 0., 0., 0., 1., 0.4, 0.3, 0.3, 0.3, 1., 2., 0., 0., 1.,
+            ],
+        )
+        .unwrap();
+        for (channel, coefficients, axis, primary) in [
+            (ColorChannel::Cr, BT709, 0, 0),
+            (ColorChannel::Cb, BT709, 2, 1),
+            (ColorChannel::V, BT601, 0, 0),
+            (ColorChannel::U, BT601, 2, 1),
+        ] {
+            let constant =
+                channel.render_encoded(input.clone(), ChromaRepresentation::ConstantLuma);
+            let complementary =
+                channel.render_encoded(input.clone(), ChromaRepresentation::Complementary);
+            assert_eq!(constant.get_pixel(primary, 0)[axis], 1.);
+            assert!(constant.get_pixel(1 - primary, 0)[axis] < 0.5);
+            for (strict, bright) in constant.pixels().zip(complementary.pixels()) {
+                assert!((luma([strict[0], strict[1], strict[2]], coefficients) - 0.5).abs() < 1e-6);
+                assert_eq!(strict[axis], bright[axis]);
+                assert_eq!(strict[3], 1.);
+                assert_eq!(bright[3], 1.);
+                assert!((bright[(axis + 1) % 3] - (1. - bright[axis])).abs() < 1e-6);
+            }
+            for pixel in [constant.get_pixel(2, 0), complementary.get_pixel(2, 0)] {
+                assert!(pixel.0[..3].iter().all(|value| (value - 0.5).abs() < 1e-6));
+            }
+            if axis == 0 {
+                assert!(constant.get_pixel(3, 0)[axis] > 1.);
+            }
+        }
+    }
 
     #[test]
     fn channel_selection_keeps_components_and_alpha_mask_coverage() {

@@ -110,7 +110,7 @@ export function SourcesPlain({ projectId, nodeId, items, saved, visible, busy, o
       }
     }}>
     <button type="button" className="plain-back source-back" onClick={close}><ArrowLeft size={15} /> Back to links</button>
-    <Suspense fallback={<p role="status">Opening Site…</p>}>
+    <Suspense fallback={<p role="status">Opening Web…</p>}>
       <SitePlain key={opened.nodeId + opened.url} projectId={projectId} nodeId={opened.nodeId}
         savedUrl={opened.url} sourceUrl={opened.url} visible={visible} busy={busy} onEscape={close} onWheelBack={close} />
     </Suspense>
@@ -140,6 +140,6 @@ export function SourcesPlain({ projectId, nodeId, items, saved, visible, busy, o
       {item.saved && item.nodeId === nodeId && <button type="button" className="source-remove" disabled={busy}
         title="Remove saved link" aria-label={'Remove ' + (item.title || item.url)}
         onClick={() => void onSave(saved.filter(link => link.url !== item.url))}><Trash2 size={15} /></button>}
-    </li>)}</ul> : <p role="status">Add a link or connect a Site or Sources node.</p>}
+    </li>)}</ul> : <p role="status">Add a link or connect a Web or Sources node.</p>}
   </section>;
 }

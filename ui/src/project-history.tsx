@@ -14,7 +14,7 @@ const reasons: Record<string, string> = {
   setDirectoryFolder: 'Changed Directory folder',
   setDirectoryExclusion: 'Changed Directory indexing',
   editScheme: 'Edited scheme',
-  editSite: 'Saved site reference',
+  editSite: 'Saved Web reference',
   deleteNode: 'Deleted object',
   deleteSelection: 'Deleted selection',
   archiveNode: 'Deleted object',

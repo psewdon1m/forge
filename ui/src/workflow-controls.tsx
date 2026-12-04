@@ -29,6 +29,7 @@ export const workflowCardOnly = (kind: string) => ['converter', 'compressor', 's
 
 function displayExportPath(folder: string) {
   if (folder === 'root' || folder === '.') return 'root';
+  if (/^(?:[a-z]:[\\/]|[\\/])/i.test(folder)) return folder;
   return 'root/' + folder.replaceAll('\\', '/').replace(/^\.\//, '');
 }
 
@@ -118,7 +119,7 @@ export function WorkflowControls({ kind, settings, status, disabled, onSave, onR
         <div className="workflow-export-path">
           <label>Export path
             <input value={pathDraft ?? displayExportPath(exportPath)} placeholder={displayExportPath(linkedExportPath?.folder ?? 'root')}
-              data-help="Saver writes files directly into this folder, creates missing folders in the path, and replaces files with the same final name."
+              data-help="Choose an existing folder or enter an absolute or project-relative path. Saver creates missing folders and replaces files with the same final name."
               onChange={event => { setPathDraft(event.currentTarget.value); setPathError(''); }} />
           </label>
           <button type="button" onClick={() => void chooseExportPath()} disabled={!projectId}>Choose</button>

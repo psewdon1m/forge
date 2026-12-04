@@ -13,7 +13,7 @@ import { probeCinemaPlayer } from './cinema-player.mjs';
 const blockedProxy = { mode: 'fixed_servers', proxyRules: 'socks5://127.0.0.1:1', proxyBypassRules: '<-loopback>' };
 
 const clearing = new Set();
-const externalError = 'Only HTTPS pages without embedded credentials can open in Site.';
+const externalError = 'Only HTTPS pages without embedded credentials can open in Web.';
 const siteInputPreload = fileURLToPath(new URL('./site-input-preload.cjs', import.meta.url));
 
 function sitePartition(projectId, plainId, anonymous) {
@@ -38,7 +38,7 @@ function openSiteSession(partition) {
 
 function navigationFailure(code, description) {
   if (code === -106 || code === -102 || code === -105 || code === -109 || code === -118) {
-    return 'Site is unreachable. Check the connection and reload.';
+    return 'Web is unreachable. Check the connection and reload.';
   }
   if (description.startsWith('ERR_CERT_')) return 'The site certificate could not be verified.';
   return 'The page could not load. Check the address or reload.';
@@ -94,7 +94,7 @@ export class SiteBrowser {
     this.#window = window;
     this.#cinema = cinema;
     this.#partition = sitePartition(projectId, plainId, anonymous);
-    if (clearing.has(this.#partition)) throw new Error('Site is clearing');
+    if (clearing.has(this.#partition)) throw new Error('Web is clearing');
     this.#profile = openSiteSession(this.#partition);
     denySitePermissions(this.#profile);
     configureTestCertificate?.(this.#profile);
@@ -125,7 +125,7 @@ export class SiteBrowser {
       }
     })().catch(() => {
       if (this.#local.proxyRequired) this.#proxy = 'error';
-      this.#report('error', 'The Site profile could not be fully restored.');
+      this.#report('error', 'The Web profile could not be fully restored.');
     });
     if (url) void this.navigate(url);
   }
@@ -308,19 +308,19 @@ export class SiteBrowser {
           this.#closePopup();
           this.#removeView();
           this.#proxy = 'error';
-          this.#report('error', 'Xray stopped. Site access is blocked. Reconnect VLESS or disconnect it explicitly.');
+          this.#report('error', 'Xray stopped. Web access is blocked. Reconnect VLESS or disconnect it explicitly.');
         });
         const { proxyRules, resolved } = this.#tunnel;
         await this.#profile.setProxy({ ...blockedProxy, proxyRules });
         if (await this.#profile.resolveProxy('https://127.0.0.1/') !== resolved) {
-          throw new Error('The browser did not apply the Site proxy.');
+          throw new Error('The browser did not apply the Web proxy.');
         }
       }
       operation.signal.throwIfAborted();
       if (save && !enabled) this.#local.save({ proxy: null });
       this.#route = this.#tunnel?.resolved;
       this.#proxy = enabled ? 'on' : 'off';
-      this.#report('ready', enabled ? 'This Site is restricted to its VLESS proxy.' : 'VLESS disconnected.');
+      this.#report('ready', enabled ? 'This Web is restricted to its VLESS proxy.' : 'VLESS disconnected.');
       if (save && this.#state.address) this.#load(this.#state.address);
       return true;
     } catch (error) {
@@ -334,7 +334,7 @@ export class SiteBrowser {
         this.#proxy = 'error';
         const reason = /^(?:Xray|The built-in Xray|The VLESS server|The browser did not|The operating system|Enter |This VLESS |This REALITY )/.test(error.message)
           ? error.message : 'The VLESS settings could not be applied.';
-        this.#report('error', reason + ' Site access is blocked.');
+        this.#report('error', reason + ' Web access is blocked.');
       }
       return false;
     }
@@ -365,7 +365,7 @@ export class SiteBrowser {
         this.#candidate = candidate;
         this.#report('ready', 'A sign-in or new page request is available.');
       } else {
-        this.#report('error', 'Site blocked a new window.');
+        this.#report('error', 'Web blocked a new window.');
       }
       return { action: 'deny' };
     });
@@ -443,7 +443,7 @@ export class SiteBrowser {
     contents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
       if (!active() || !isMainFrame || code === -3) return;
       this.#report('error', this.#proxy === 'on' && !description.startsWith('ERR_CERT_')
-        ? 'The VLESS route could not load this page. Site access remains restricted to the proxy.'
+        ? 'The VLESS route could not load this page. Web access remains restricted to the proxy.'
         : navigationFailure(code, description));
     });
     contents.on('did-stop-loading', () => {
@@ -498,7 +498,7 @@ export class SiteBrowser {
     const popup = new BrowserWindow({
       ...siteViewOptions(this.#profile),
       parent: this.#window, modal: true, autoHideMenuBar: true,
-      title: 'Forge Site sign-in', width: 780, height: 670,
+      title: 'Forge Web sign-in', width: 780, height: 670,
       show: this.#window.isVisible(),
     });
     this.#popup = popup;
@@ -508,7 +508,7 @@ export class SiteBrowser {
     this.#protect(popup.webContents, true);
     const setTitle = address => {
       const target = allowedSiteUrl(address);
-      if (target && !popup.isDestroyed()) popup.setTitle('Forge Site sign-in · ' + new URL(target).origin);
+      if (target && !popup.isDestroyed()) popup.setTitle('Forge Web sign-in · ' + new URL(target).origin);
     };
     popup.on('page-title-updated', event => event.preventDefault());
     popup.webContents.on('did-navigate', (_event, address, code) => {
@@ -560,10 +560,10 @@ export class SiteBrowser {
     try {
       await this.#local.clearJournal();
       await clearSiteSession(this.#profile);
-      this.#report('ready', 'Site data cleared. Open the address and sign in again.');
+      this.#report('ready', 'Web data cleared. Open the address and sign in again.');
       return true;
     } catch {
-      this.#report('error', 'Site data could not be fully cleared. Try Clear site data again.');
+      this.#report('error', 'Web data could not be fully cleared. Try Clear site data again.');
       return false;
     } finally {
       this.#clearing = false;

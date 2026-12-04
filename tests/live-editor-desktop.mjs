@@ -156,6 +156,244 @@ try {
     }, area);
   }
 
+  async function verifyManualControls() {
+    const field = (name, unit = '%') => editor.getByRole('textbox', { name: `${name} value (${unit})`, exact: true });
+    const slider = name => editor.getByRole('slider', { name, exact: true });
+    async function enter(name, text, expected, unit) {
+      const input = field(name, unit);
+      await input.fill(text);
+      await input.press('Enter');
+      await expect(slider(name)).toHaveValue(expected);
+    }
+
+    await open('sample.png');
+    const photo = editor.getByRole('img', { name: 'sample.png' });
+    await expect(photo).toBeVisible();
+    const initialSource = await photo.getAttribute('src');
+    await field('Exposure').hover({ timeout: 2500 });
+    await expect(page.getByRole('tooltip')).toContainText('Type a value and press Enter or leave the field to apply.', { timeout: 4000 });
+    await enter('Exposure', '-40%', '-0.4');
+    await ready();
+    await expect(photo).toHaveAttribute('src', initialSource);
+    await field('Exposure').fill('100');
+    await field('Exposure').press('Escape');
+    await field('Exposure').blur();
+    await expect(slider('Exposure')).toHaveValue('-0.4');
+    await expect(field('Exposure')).toHaveValue('-40');
+    await slider('Exposure').fill('.16');
+    await expect(field('Exposure')).toHaveValue('16');
+    await enter('Exposure', 'invalid', '0.16');
+    await field('Grain threshold').fill('34,6%');
+    await field('Grain threshold').press('Tab');
+    await expect(slider('Grain threshold')).toHaveValue('0.35');
+    await enter('Grain size', '25×', '12', '×');
+    await field('Grain size', '×').click({ modifiers: ['Control'] });
+    await expect(slider('Grain size')).toHaveValue('1');
+    await enter('Grain size', '4', '4', '×');
+    await enter('Grain', '45', '0.45');
+    await ready();
+    await leave();
+
+    const external = path.join(run, 'Выход Saver');
+    await mkdir(external);
+    await app.evaluate(({ dialog }, external) => {
+      const original = dialog.showOpenDialog;
+      dialog.showOpenDialog = async (window, options) => options.title === 'Choose export folder'
+        ? { canceled: false, filePaths: [external] } : original(window, options);
+    }, external);
+    const saver = card(saverId);
+    const exportPath = saver.getByRole('textbox', { name: 'Export path', exact: true });
+    const savedFolder = async () => JSON.parse((await coreView()).space.nodes.find(node => node.id === saverId).content.payload).config.folder;
+    await expect(async () => {
+      await exportPath.hover();
+      await button(saver, 'Choose').hover();
+      await expect(page.getByRole('tooltip')).toContainText('including a folder outside the project', { timeout: 1800 });
+    }).toPass({ timeout: 7500 });
+    await button(saver, 'Choose').click();
+    await expect.poll(savedFolder).toBe(external);
+    await expect(exportPath).toHaveValue(external);
+    await save();
+    const exported = await readFile(path.join(external, 'sample.png'));
+    assert.notEqual(sha(exported), sha(documents['sample.png']));
+    const nested = path.join(external, 'New', 'Nested');
+    await exportPath.fill(nested);
+    await exportPath.press('Enter');
+    await expect.poll(savedFolder).toBe(nested);
+    await save();
+    const output = path.join(nested, 'sample.png');
+    assert.deepEqual(await readFile(output), exported);
+    await writeFile(output, 'Previous file');
+    await save();
+    assert.deepEqual(await readFile(output), exported);
+    assert.deepEqual(await readFile(file('sample.png')), documents['sample.png']);
+    await apply({ kind: 'editWorkflow', id: saverId, config: { folder: path.join(output, 'Blocked') } });
+    const blocked = await value('runWorkflow', { projectId, nodeId: pulse });
+    assert.equal(blocked.failed, 1);
+    await expect.poll(async () => {
+      const logs = await value('logsPage', { before: null, query: blocked.pulse });
+      const event = logs.rows.find(row => row.details?.operation === 'forge.saver');
+      assert(!JSON.stringify(event ?? {}).includes(path.basename(external)));
+      return event?.error?.code;
+    }).toBe('SAVER_DESTINATION_UNAVAILABLE');
+    assert.deepEqual(await readFile(output), exported);
+
+    await open('clip.mp4');
+    const timeline = editor.getByRole('region', { name: 'Video timeline' });
+    const ruler = timeline.getByLabel('Timeline ruler', { exact: true });
+    await expect(slider('Volume')).toBeEnabled();
+    const bounds = await ruler.boundingBox();
+    await ruler.click({ position: { x: bounds.width / 2, y: bounds.height / 2 } });
+    await timeline.getByLabel('Timeline ruler and tracks').press('Control+b');
+    const clips = timeline.locator('.editor-timeline-clip[data-lane="video"]');
+    await expect(clips).toHaveCount(2);
+    await clips.last().click();
+    await enter('Tint', '25', '0.25');
+    await enter('Volume', '150%', '1.5');
+    const inspect = await value('liveEditorOpen', { projectId, nodeId: editorId, versionId: (await currentAsset('clip.mp4')).versionId });
+    assert.equal(inspect.recipe.clips[0].adjustments?.tint ?? 0, 0);
+    assert.equal(inspect.recipe.clips[1].adjustments.tint, .25);
+    await leave();
+    await apply({ kind: 'editWorkflow', id: saverId, config: { folder: 'root' } });
+    console.log('PASS: manual photo and clip controls, and Saver picker, nested paths and overwrite outside the project.');
+  }
+
+  async function verifyStableMediaEffects() {
+    const adjustments = [
+      ['Exposure', '.55'], ['Contrast', '.30'], ['Saturation', '.42'], ['Temperature', '-.47'], ['Tint', '.38'],
+      ['Highlights', '.30'], ['Shadows', '-.32'], ['Vignette', '.75'], ['Sharpen', '1.05'], ['Grain', '.61'],
+      ['Grain threshold', '.30'], ['Grain size', '4'],
+    ];
+    await open('sample.png');
+    const photo = editor.getByRole('img', { name: 'sample.png' });
+    const frame = editor.locator('.live-media-frame');
+    await expect(photo).toBeVisible();
+    const original = await photo.getAttribute('src');
+    await expect.poll(() => previewPixel(frame, .24)).toEqual([150, 166, 74, 255]);
+    for (const [name, setting] of adjustments) {
+      const slider = editor.getByRole('slider', { name, exact: true });
+      await slider.dispatchEvent('pointerdown', { button: 0 });
+      await slider.fill(setting);
+      await expect(photo).toHaveCSS('filter', /^url/);
+      // Wait for the compositor to paint the live effect while Files is still on the previous edit.
+      await photo.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const before = await previewPixel(frame, .24);
+      await slider.dispatchEvent('pointerup', { button: 0 });
+      await ready();
+      assert.equal(Number(await slider.inputValue()), Number(setting), name);
+      await expect(photo).toHaveAttribute('src', original);
+      await expect(photo).toHaveCSS('filter', /^url/);
+      const after = await previewPixel(frame, .24);
+      assert(Math.max(...before.map((channel, index) => Math.abs(channel - after[index]))) <= 2,
+        `${name} preview changed after Files was published: ${before} → ${after}`);
+    }
+    for (const [name, color] of [['Highlights color', '#aa4665'], ['Shadows color', '#3c6d93']]) {
+      const control = editor.getByLabel(name);
+      await control.fill(color);
+      await control.blur();
+      await ready();
+      await expect(control).toHaveValue(color);
+      await expect(photo).toHaveAttribute('src', original);
+      await expect(photo).toHaveCSS('filter', /^url/);
+    }
+    for (const name of ['Flip horizontally', 'Flip vertically']) {
+      const flip = button(editor, name);
+      await flip.click();
+      await ready();
+      await expect(flip).toHaveAttribute('aria-pressed', 'true');
+      await expect(photo).toHaveAttribute('src', original);
+    }
+    await button(editor, 'Crop & rotate').click();
+    const angle = editor.getByLabel('Rotation angle');
+    await angle.fill('17');
+    await angle.press('Enter');
+    const edge = button(editor, 'Crop left');
+    await edge.press('Shift+ArrowRight');
+    await editor.locator('.live-media-view').press('Enter');
+    await ready();
+    await expect(photo).toHaveAttribute('src', original);
+    await expect(editor.locator('.live-media-plane')).toHaveAttribute('style', /rotate\(17deg\)/);
+    const result = await value('liveEditorOpen', { projectId, nodeId: editorId, versionId: (await currentAsset('sample.png')).versionId });
+    assert(result.preview && result.preview !== original);
+    const dimensions = await page.evaluate(async src => {
+      const image = new Image();
+      image.src = src;
+      await image.decode();
+      return [image.naturalWidth, image.naturalHeight];
+    }, result.preview);
+    assert.notDeepEqual(dimensions, [160, 120], 'The published photo must include the crop and rotation');
+    assert.equal(result.recipe.grainThreshold, .3);
+    assert.equal(result.recipe.grainSize, 4);
+    const coloredGrain = editor.getByRole('checkbox', { name: 'Colored grain' });
+    await expect(coloredGrain).not.toBeChecked();
+    await coloredGrain.check();
+    await ready();
+    await expect(editor.locator('feTurbulence')).toHaveAttribute('baseFrequency', '0.205');
+    await expect(editor.locator('feColorMatrix[type="saturate"]')).toHaveAttribute('values', '1');
+    await coloredGrain.press('Control+z');
+    await expect(coloredGrain).not.toBeChecked();
+    await ready();
+    await leave();
+
+    await open('render-signal.mp4');
+    const video = editor.locator('video');
+    const play = editor.getByRole('button', { name: /^(Play|Pause) preview$/ });
+    await expect(play).toBeEnabled();
+    const videoSource = await video.getAttribute('src');
+    await play.click();
+    await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(0);
+    const observeTransport = () => video.evaluate(element => {
+      element.dataset.transportEvents = '';
+      for (const type of ['pause', 'seeking', 'emptied']) {
+        element.addEventListener(type, () => { element.dataset.transportEvents += type + ' '; });
+      }
+      return element.currentTime;
+    });
+    const started = await observeTransport();
+    for (const [name, setting] of adjustments) {
+      const slider = editor.getByRole('slider', { name, exact: true });
+      await slider.fill(setting);
+      assert.equal(Number(await slider.inputValue()), Number(setting), name);
+      await expect(play).toHaveAccessibleName('Pause preview');
+      await expect(video).toHaveAttribute('src', videoSource);
+    }
+    await coloredGrain.check();
+    await expect(editor.locator('feColorMatrix[type="saturate"]')).toHaveAttribute('values', '1');
+    for (const [name, color] of [['Highlights color', '#aa4665'], ['Shadows color', '#3c6d93']]) {
+      const control = editor.getByLabel(name);
+      await control.fill(color);
+      await control.blur();
+      await expect(control).toHaveValue(color);
+    }
+    await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(started);
+    await expect(video).toHaveCSS('filter', /^url/);
+    await expect(video).toHaveAttribute('data-transport-events', '');
+    await play.click();
+    await expect(play).toHaveAccessibleName('Play preview');
+    await expect(video).toHaveAttribute('src', videoSource);
+    await expect(button(editor, 'Last render')).toHaveCount(0);
+    const videoDraft = await value('liveEditorOpen', { projectId, nodeId: editorId,
+      versionId: (await currentAsset('render-signal.mp4')).versionId });
+    assert.equal(videoDraft.recipe.clips[0].adjustments.grainThreshold, .3);
+    assert.equal(videoDraft.recipe.clips[0].adjustments.grainSize, 4);
+    assert.equal(videoDraft.recipe.clips[0].adjustments.grainColored, true);
+    await leave();
+
+    await open('clip.mp4');
+    const volume = editor.getByRole('slider', { name: 'Volume', exact: true });
+    await expect(volume).toBeEnabled();
+    await play.click();
+    await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(.15);
+    const audioStart = await observeTransport();
+    await volume.fill('.60');
+    await expect(volume).toHaveValue('0.6');
+    await expect(play).toHaveAccessibleName('Pause preview');
+    await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(audioStart);
+    await expect(video).toHaveAttribute('data-transport-events', '');
+    await play.click();
+    await leave();
+    console.log('PASS: photo preview stays stable through publishing and video effects preserve playback.');
+  }
+
   async function verifyEditingTools() {
     await open('notes.txt');
     assert.equal(await editor.getByRole('button', { name: 'Render output' }).count(), 0);
@@ -201,6 +439,11 @@ try {
     await open('sample.png');
     await expect(editor.locator('.live-editor-header')).toHaveCount(0);
     const picture = editor.getByRole('img', { name: 'sample.png' });
+    const guides = editor.locator('.media-guides');
+    for (const name of ['Rule of thirds', 'Center axes', 'Diagonals']) await button(editor, name).click();
+    await expect(guides.locator('[data-guide]')).toHaveCount(3);
+    for (const name of ['Rule of thirds', 'Center axes', 'Diagonals']) await button(editor, name).click();
+    await expect(guides).toHaveCount(0);
     const source = await picture.getAttribute('src');
     const framing = button(editor, 'Crop & rotate');
     const frame = editor.locator('.live-media-frame');
@@ -246,10 +489,12 @@ try {
     await expect(framing).toHaveAttribute('aria-pressed', 'false');
     await ready();
     await page.mouse.up();
+    const shownAspectRatio = () => frame.evaluate(element => element.clientWidth / element.clientHeight);
     await page.keyboard.press('Control+z');
-    await expect.poll(() => picture.evaluate(image => image.naturalWidth)).toBe(160);
+    await expect.poll(shownAspectRatio).toBeCloseTo(160 / 120, 2);
     await page.keyboard.press('Control+Shift+z');
-    await expect.poll(() => picture.evaluate(image => image.naturalWidth)).toBe(136);
+    await expect.poll(shownAspectRatio).toBeCloseTo(136 / 120, 2);
+    await expect(picture).toHaveAttribute('src', source);
     await framing.click();
     await resetEdits.click();
     await button(editor, 'Crop top').press('Tab');
@@ -331,6 +576,45 @@ try {
     await vignette.fill('1');
     await expect.poll(async () => (await previewPixel(frame, .15))[0]).toBeLessThan(beforeVignette[0] - 12);
     await vignette.click({ modifiers: ['Control'] });
+    await ready();
+    await expect(picture).toHaveCSS('filter', 'none');
+    await expect.poll(async () => {
+      const pixel = await previewPixel(frame);
+      return Math.max(...[150, 166, 74, 255].map((channel, index) => Math.abs(channel - pixel[index])));
+    }).toBeLessThanOrEqual(2);
+    async function verifyWhiteBalance(label, position, changes) {
+      const before = await previewPixel(frame);
+      const control = editor.getByRole('slider', { name: label, exact: true });
+      const bounds = await control.boundingBox();
+      const y = bounds.y + bounds.height / 2;
+      await page.mouse.move(bounds.x + bounds.width * position, y);
+      await page.mouse.down();
+      let live, value;
+      try {
+        value = await control.inputValue();
+        assert(Math.abs(Number(value)) > .35, label + ' did not reach the intended slider position');
+        await expect(picture).toHaveAttribute('src', source);
+        await expect(picture).toHaveCSS('filter', /^url/);
+        await expect.poll(async () => {
+          live = await previewPixel(frame);
+          return changes.every((direction, channel) => direction
+            ? (live[channel] - before[channel]) * direction > 5 : Math.abs(live[channel] - before[channel]) <= 2);
+        }).toBe(true);
+      } finally { await page.mouse.up(); }
+      await ready();
+      await expect(control).toHaveValue(value);
+      await expect(picture).toHaveAttribute('src', source);
+      await expect(picture).toHaveCSS('filter', /^url/);
+      await expect.poll(async () => {
+        const rendered = await previewPixel(frame);
+        return Math.max(...live.map((channel, index) => Math.abs(channel - rendered[index])));
+      }, { message: label + ' differs between live preview and published photo' }).toBeLessThanOrEqual(2);
+    }
+    await verifyWhiteBalance('Temperature', .265, [-1, 0, 1]);
+    await verifyWhiteBalance('Tint', .72, [1, -1, 1]);
+    await editor.getByRole('slider', { name: 'Temperature', exact: true }).click({ modifiers: ['Control'] });
+    await editor.getByRole('slider', { name: 'Tint', exact: true }).click({ modifiers: ['Control'] });
+    await ready();
     await exposure.fill('.50');
     const shadowsColor = editor.getByLabel('Shadows color');
     await shadowsColor.fill('#5678aa');
@@ -343,13 +627,53 @@ try {
     await exposure.press('Control+Shift+z');
     await expect(shadowsColor).toHaveValue('#5678aa');
     await ready();
-    await expect(picture).not.toHaveAttribute('src', source);
-    await expect(picture).toHaveCSS('filter', 'none');
+    await expect(picture).toHaveAttribute('src', source);
+    await expect(picture).toHaveCSS('filter', /^url/);
+    const flip = button(editor, 'Flip horizontally');
+    await flip.click();
+    await expect(flip).toHaveAttribute('aria-pressed', 'true');
+    await ready();
+    await page.keyboard.press('Control+z');
+    await expect(flip).toHaveAttribute('aria-pressed', 'false');
+    await ready();
     assert.equal(sha(await readFile(file('sample.png'))), sha(documents['sample.png']));
     await leave();
     const cardPhoto = cardPreview.locator('img');
     await expect(cardPhoto).toBeVisible();
     await expect.poll(() => cardPhoto.evaluate(image => image.naturalWidth / image.naturalHeight)).toBeCloseTo(102 / 160, 2);
+    const editedPreview = await cardPhoto.getAttribute('src');
+    await app.evaluate(({ ipcMain }, sourceId) => {
+      const channel = 'forge:project:viewer-asset';
+      const original = ipcMain._invokeHandlers.get(channel);
+      const gate = Promise.withResolvers();
+      ipcMain.removeHandler(channel);
+      ipcMain.handle(channel, async (event, input) => {
+        if (input.nodeId === sourceId) await gate.promise;
+        return original(event, input);
+      });
+      globalThis.releaseEditorPhotoSource = () => {
+        ipcMain.removeHandler(channel);
+        ipcMain.handle(channel, original);
+        gate.resolve();
+      };
+    }, assets.get('sample.png'));
+    try {
+      await openSpaceNode(page, card(editorId));
+      await expect(picture).toBeVisible();
+      await expect(picture).toHaveAttribute('src', editedPreview);
+      await expect(framing).toBeDisabled();
+    } finally {
+      await app.evaluate(() => globalThis.releaseEditorPhotoSource());
+    }
+    await expect(framing).toBeEnabled();
+    await expect(flip).toBeEnabled();
+    await expect(button(editor, 'Flip vertically')).toBeEnabled();
+    await framing.click();
+    await expect(cropFrame).toBeVisible();
+    await expect(picture).not.toHaveAttribute('src', editedPreview);
+    await expect.poll(() => picture.evaluate(image => [image.naturalWidth, image.naturalHeight])).toEqual([160, 120]);
+    await framing.click();
+    await leave();
     await save();
     assert.notEqual(sha(await readFile(file('sample.png'))), sha(documents['sample.png']));
     const editedPng = await readFile(file('sample.png'));
@@ -908,6 +1232,9 @@ try {
     await ready();
     await button(editor, 'Edit clips').click();
     await editor.getByRole('slider', { name: 'Grain', exact: true }).fill('.50');
+    await editor.getByRole('slider', { name: 'Grain threshold', exact: true }).fill('.25');
+    await editor.getByRole('slider', { name: 'Grain size', exact: true }).fill('3');
+    await editor.getByRole('checkbox', { name: 'Colored grain' }).check();
     const prepared = await value('liveEditorOpen', renderSelector);
     await leave();
     await mustConnect(pulse, 'signal', editorId, 'trigger');
@@ -989,9 +1316,16 @@ try {
   }
 
   const renderOnly = process.argv.includes('--render-workflow');
-  if (!renderOnly) await verifyEditingTools();
-  await verifyRenderWorkflow();
-  console.log('PASS: Editor render workflow, signal ports, focus and diagnostics' + (renderOnly ? '' : ', and editing tools') + '. Evidence: ' + run);
+  const manualOnly = process.argv.includes('--manual-controls');
+  const effectsOnly = process.argv.includes('--media-effects');
+  if (!renderOnly && !effectsOnly) await verifyManualControls();
+  if (!renderOnly && !manualOnly) await verifyStableMediaEffects();
+  if (!effectsOnly && !manualOnly) {
+    if (!renderOnly) await verifyEditingTools();
+    await verifyRenderWorkflow();
+    console.log('PASS: Editor render workflow, signal ports, focus and diagnostics' + (renderOnly ? '' : ', and editing tools'));
+  }
+  console.log('Editor evidence: ' + run);
 } finally {
   const child = app.process();
   const closed = new Promise(resolve => child.once('exit', resolve));

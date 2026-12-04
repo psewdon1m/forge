@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { Film, Image as ImageIcon } from 'lucide-react';
 import { comparisonCamera, comparisonFit, comparisonModes as modes, ComparisonStage, type ComparisonCamera, type ComparisonMode, type ComparisonFile } from './comparison-stage';
 import { videoFormat } from './video-player';
+import type { MediaView } from './media-view-tools';
 import type { AnalysisTarget } from './project-api';
 
 type MediaInput = { linkId: string; source: string; editorId?: string };
@@ -10,14 +11,17 @@ export const ComparisonSources = createContext<ReadonlyMap<string, MediaInput[]>
 const fileBatch = 96;
 const viewUpdates = new EventTarget();
 
-type View = { a?: string; b?: string; mode: ComparisonMode; horizontal: number; vertical: number; opacity: number; camera: ComparisonCamera };
+type FileView = { id: string; tools: MediaView };
+type View = { a?: string; b?: string; viewA?: FileView; viewB?: FileView;
+  mode: ComparisonMode; horizontal: number; vertical: number; opacity: number; camera: ComparisonCamera };
 const defaultView: View = { mode: 'sideBySide', horizontal: 50, vertical: 50, opacity: 50, camera: comparisonFit };
 
 function readView(key: string): View {
   try {
     const value = JSON.parse(localStorage.getItem(key) ?? '{}') as Partial<View>;
     const percentage = (n: number | undefined) => typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 50;
-    return { a: value.a, b: value.b, mode: modes.find(([mode]) => mode === value.mode)?.[0] ?? defaultView.mode,
+    return { a: value.a, b: value.b, viewA: value.viewA, viewB: value.viewB,
+      mode: modes.find(([mode]) => mode === value.mode)?.[0] ?? defaultView.mode,
       horizontal: percentage(value.horizontal), vertical: percentage(value.vertical), opacity: percentage(value.opacity),
       camera: value.camera ? comparisonCamera(value.camera.scale, value.camera.x, value.camera.y) : comparisonFit };
   } catch {
@@ -199,7 +203,17 @@ function ComparisonView({ projectId, targetId, compact = false, shortcuts = true
   const amount = view.mode === 'sideBySide' ? 50 : view[view.mode];
   const setAmount = (value: number) => update({ ...view, [view.mode]: value });
   const stage = a && b ? <ComparisonStage key={pairKey} pair={[a, b]} mode={view.mode}
-    amount={amount} onAmount={setAmount} compact={compact} camera={view.camera} onCamera={updateCamera} />
+    amount={amount} onAmount={setAmount} compact={compact} camera={view.camera} onCamera={updateCamera}
+    views={[view.viewA?.id === a.id ? view.viewA.tools ?? {} : {}, view.viewB?.id === b.id ? view.viewB.tools ?? {} : {}]}
+    onTool={(index, key) => {
+      const field = index === 0 ? 'viewA' : 'viewB';
+      const id = index === 0 ? a.id : b.id;
+      update(previous => {
+        const match = previous[field];
+        const tools = match?.id === id ? match.tools ?? {} : {};
+        return { ...previous, [field]: { id, tools: { ...tools, [key]: !tools[key] } } };
+      });
+    }} />
     : <p className="comparison-empty" role={compact ? undefined : 'status'}>
       {connected && !current ? 'Loading media…' : current?.unavailable ? 'A connected source is unavailable.' :
         'Connect at least two media sources, such as a file and an Editor output.'}

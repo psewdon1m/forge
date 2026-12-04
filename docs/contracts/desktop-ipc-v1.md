@@ -1,6 +1,6 @@
 # Desktop IPC v1
 
-The primary Forge frame calls the application preload through `window.forge.project`. Main checks the sender and local document URL. The sandboxed Site page exposes no Forge bridge. A separate isolated preload forwards only the trusted navigation gesture from the active Site page. Core runs as an app-owned process over bounded line-delimited JSON on stdio. The renderer does not spawn processes or pass a folder path to a project picker command.
+The primary Forge frame calls the application preload through `window.forge.project`. Main checks the sender and local document URL. The sandboxed Web page exposes no Forge bridge. A separate isolated preload forwards only the trusted navigation gesture from the active Web page. Core runs as an app-owned process over bounded line-delimited JSON on stdio. The renderer does not spawn processes or pass a folder path to a project picker command.
 
 On Windows, right-click the tray icon to show Forge's menu with its running status. The menu has its own isolated preload with Open, Quit and Dismiss actions. Quit follows the main window's unsaved-changes flow. If the renderer fails to acknowledge the request, a native dialog can keep Forge open or quit it after warning about unsaved changes.
 
@@ -14,7 +14,7 @@ On Windows, right-click the tray icon to show Forge's menu with its running stat
 | `recent()` | Return up to twenty entries with project ID, title and last opened UTC time. Folder paths stay in main. |
 | `openRecent(id)` | Resolve the saved folder by ID and require the same ID in Core before switching the current project. A moved project can be located through Open project. |
 | `view()`, `close()` | Read the active canonical snapshot and viewport, or release the writer lock. |
-| `resources({projectId})` | Read the active project's resource sample on Windows. CPU is a sampled percentage of logical CPU capacity. RAM counts resident memory for the active workspace renderer, Core, Site and media processes where available. The disk scan reports allocated file bytes inside the project folder and skips reparse points. File allocations shared by hard links are counted once within the folder. A partial scan is marked as a lower bound. Sampling uses the current project ID and folder held by main. |
+| `resources({projectId})` | Read the active project's resource sample on Windows. CPU is a sampled percentage of logical CPU capacity. RAM counts resident memory for the active workspace renderer, Core, Web and media processes where available. The disk scan reports allocated file bytes inside the project folder and skips reparse points. File allocations shared by hard links are counted once within the folder. A partial scan is marked as a lower bound. Sampling uses the current project ID and folder held by main. |
 | `apply({projectId, operationId, baseRevision, change})` | Main matches the active project ID. Core checks the base revision and idempotency key and persists the structural change. Moving, pasting or deleting a selection uses a single revision. |
 | `saveViewport({projectId, viewport})` | Check the same project ID and store geometry of the view without adding a structural revision. |
 | `history(before?)` | List up to 100 revisions from newest to oldest, using an exclusive cursor. Restore is an explicit structural `restoreRevision` command. Separate `undo` and `redo` commands consult the persisted reversal targets and append a revision. `view` publishes their availability. |
@@ -63,7 +63,8 @@ On Windows, right-click the tray icon to show Forge's menu with its running stat
 | `exportBackup({projectId, baseRevision})` | Opens a native ZIP Save dialog for the active project. Returns the verified manifest summary after atomic publication, or `null` if canceled. |
 | `inspectBackup()` | Opens a native ZIP picker and streams the archive through Core validation. Returns a manifest summary and an opaque inspection token, or `null` if canceled. A new inspection invalidates the previous token. |
 | `restoreBackup(token)` | Chooses a parent directory in a native picker. Core verifies the inspected archive hash and publishes a new project with unique identity. Main records the copy in Recent Projects. Returns the new project ID and folder name or `null` if canceled. |
-| `logsPage(before)` | Returns up to 200 audit events in newest-first order, an optional older cursor and the diagnostics health flags. Pass `null` for the latest page. |
+| `chooseExportPath({projectId,folder})` | Opens the native Saver folder picker. Returns a project-relative path for a folder inside the project, an absolute path for an external folder, or `null` on cancel. The picker selects an existing folder. Saver can create missing directories from a typed path when the workflow runs. |
+| `logsPage({before,level?,query?,limit?})` | Returns up to 200 audit events in newest-first order, an optional older cursor and the diagnostics health flags. Use `before: null` for the latest page. Timer pulses and downstream events share a correlation ID. New timer triggers identify one-shot and repeating schedules. Saver events record a sanitized result or error code. |
 | `exportLogs()` | Opens a native Save dialog for the redacted diagnostics ZIP. Returns `true` after atomic publication or `null` on cancellation. |
 | `onLogsHealth(listener)` | Subscribes to diagnostics write-loss and low-storage state. Returns an unsubscribe function. |
 | `readSettings()` | Reads the portable application preferences and local settings revision from the current OS-user profile. |
@@ -77,12 +78,12 @@ On Windows, right-click the tray icon to show Forge's menu with its running stat
 | `schemeRead({projectId})` | Uses a native picker to validate a bounded Scheme JSON file for the active project and return its draft document and display name. |
 | `schemeGraph({projectId,nodeId,sourceRevision?})` | Reads the active project's saved Scheme elements and connections, with a content revision independent of the current view. A mismatched expected revision returns `SOURCE_CHANGED`. |
 | `schemeExport({projectId,nodeId,baseRevision})` | Uses a native Save dialog and publishes the saved Scheme JSON at the specified project revision. |
-| [`siteAttach({projectId,nodeId,lease})` and `siteDetach(lease)`](site-profile.md) | Bind a Site browser to a saved card in the active project. Detach hides the native view, silences the page and cancels pending interactions. |
+| [`siteAttach({projectId,nodeId,lease})` and `siteDetach(lease)`](site-profile.md) | Bind a Web browser to a saved card in the active project. Detach hides the native view, silences the page and cancels pending interactions. |
 | `siteBounds({lease,bounds})` and `onSiteState(listener)` | Pass clipped bounds from the trusted UI and receive state for the same lease. |
-| `onSiteEscape(listener)` | Reports a plain Escape key press from the visible, active Site page with its lease. The trusted UI uses the same Space navigation and draft checks as for Back. |
-| `onSiteWheelBack(listener)` | Reports left Alt and a downward wheel gesture from the active Site page with its lease. Forge returns through the shared Plain navigation handler. |
-| `siteCommand({lease,action,...})` | Perform a browser command for the matching active Site, apply mute or per-card VLESS settings with the bundled engine, show the trusted download picker, or clear the Site profile after confirmation in the Forge UI. |
-| `sitePreview({projectId,nodeId})` | Get a frame of the current page for a Site on Space. |
+| `onSiteEscape(listener)` | Reports a plain Escape key press from the visible, active Web page with its lease. The trusted UI uses the same Space navigation and draft checks as for Back. |
+| `onSiteWheelBack(listener)` | Reports left Alt and a downward wheel gesture from the active Web page with its lease. Forge returns through the shared Plain navigation handler. |
+| `siteCommand({lease,action,...})` | Perform a browser command for the matching active Web, apply mute or per-card VLESS settings with the bundled engine, show the trusted download picker, or clear the Web profile after confirmation in the Forge UI. |
+| `sitePreview({projectId,nodeId})` | Get a frame of the current page for a Web on Space. |
 | `saveSettings({baseRevision, preferences})` | Applies a partial profile preference update against the expected settings revision and returns the new state. The legacy `{baseRevision, snapToGrid}` request also works. |
 | `exportSettingsBackup()` | Uses a native ZIP Save dialog and returns the saved filename after verification, or `null` if canceled. |
 | `inspectSettingsBackup()` | Returns the sanitized settings summary and an opaque token after validating the selected ZIP, or `null` if canceled. |

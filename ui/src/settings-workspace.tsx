@@ -16,7 +16,7 @@ const sections = [
   { id: 'workspace', title: 'Workspace', icon: Grid2X2, description: 'Set up the canvases and choose when imported files update.',
     fields: ['Snap to grid', 'Grid spacing', 'Show minimap', 'Auto-refresh imported files', 'Source changes'] },
   { id: 'performance', title: 'Performance', icon: Gauge, description: 'Control graphics acceleration, preview quality and resource indicators.',
-    fields: ['Hardware acceleration', 'Pipeline preview quality', 'Show resource indicators', 'GPU', 'NVENC', 'CUDA', 'CPU', 'FPS', 'Editor render', 'View render logs'] },
+    fields: ['Hardware acceleration', 'Pipeline preview quality', 'Show resource indicators', 'GPU', 'NVENC', 'CUDA', 'CPU', 'FPS', 'Editor render', 'View render logs', 'RAW preview'] },
   { id: 'playback', title: 'Playback', icon: Play, description: 'Choose how Forge plays audio and video files.',
     fields: ['Default volume', 'Loop audio and video'] },
   { id: 'metadata', title: 'File analysis', icon: FileSearch, description: 'Check the extended local runtime for Metadata Inspection and Metadata Cleaner.',
@@ -24,7 +24,7 @@ const sections = [
   { id: 'keyboard', title: 'Keyboard', icon: Keyboard, description: 'Customize keyboard shortcuts and restore their defaults.',
     fields: ['Keyboard shortcuts', 'Reset shortcuts'] },
   { id: 'storage', title: 'Storage & backups', icon: HardDrive, description: 'Choose where projects start, manage backups, and control log storage.',
-    fields: ['Default project folder', 'First save', 'Documents', 'Export project', 'Inspect archive', 'Export settings', 'Inspect settings archive', 'Log storage', 'Retention'] },
+    fields: ['Default project folder', 'First save', 'Documents', 'Export project', 'Inspect archive', 'Export settings', 'Inspect settings archive', 'Log storage', 'Retention', 'Saver export path'] },
   { id: 'updates', title: 'Updates', icon: RefreshCw, description: 'Check your installed version, manage updates and uninstall Forge.',
     fields: ['Installed version', 'Release channel', 'Check for updates', 'Roll back', 'Uninstall Forge'] },
 ] as const;
@@ -154,7 +154,7 @@ function ProjectLocationSetting({ disabled }: { disabled: boolean }) {
   return <section className="settings-row settings-project-location" aria-label="Default project folder">
     <div className="settings-row-text">
       <span>Default project folder</span>
-      <small>Start here when saving a new project for the first time. This folder is specific to this device.</small>
+      <small>Start here when saving a new project for the first time on this device. Set file export folders on each Saver card.</small>
       {location && <output title={folder}>{folder}</output>}
       {location?.available === false && <small role="status">This folder is unavailable. The save dialog will open in Documents.</small>}
       {error && <small role="alert">{error}</small>}
@@ -284,7 +284,7 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
           <Toggle title="Show minimap" description="Show the overview in Space, Scheme and Pipeline."
             disabled={disabled} checked={desktop.minimap} change={minimap => change({ minimap })} />
           <Toggle title="Auto-refresh imported files" description="Update imported files and downstream results when the source changes on disk."
-            help="Update Space and Scheme file cards and connected nodes such as Metadata Inspection when the original changes. Directory reads its folder live."
+            help="Update Space and Scheme file cards when the source changes, including when Saver replaces it. Directory reads its folder live."
             disabled={disabled} checked={desktop.refreshImportedFiles !== false}
             change={refreshImportedFiles => change({ refreshImportedFiles })} />
         </div>}
@@ -296,7 +296,7 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
             disabled={busy || gpu.busy || !gpu.value} checked={gpu.enabled ?? false}
             change={enabled => { void gpu.update(enabled); }} />
           {gpu.error && <p className="settings-feedback" role="alert">{gpu.error}</p>}
-          <SettingRow title="Pipeline preview quality" description="Trade preview detail for faster updates while working on the canvas.">
+          <SettingRow title="Pipeline preview quality" description="Set the detail of Pipeline Viewer previews. The Export node controls the file format and keeps the graph’s output resolution.">
             <select aria-label="Pipeline preview quality" value={desktop.previewQuality} disabled={disabled} onChange={event => change({
               previewQuality: event.currentTarget.value as DesktopPreferences['previewQuality'],
             })}><option value="fast">Fast</option><option value="balanced">Balanced</option><option value="detail">Detail</option></select>

@@ -118,6 +118,41 @@ try {
   await expect.poll(position).not.toBe(initial);
   await page.getByRole('button', { name: 'Reset view', exact: true }).click();
   await expect(page.getByLabel('Zoom level')).toHaveText('100%');
+  await expect(canvas()).toBeFocused();
+  const pane = await canvas().locator('.react-flow__pane').boundingBox();
+  assert(pane);
+  const revisionBeforePan = (await view()).revision;
+  const beforeSpaceDrag = await position();
+  await page.mouse.move(pane.x + 90, pane.y + 210);
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.down('Space');
+  try {
+    await expect(canvas()).toHaveAttribute('data-space-pan', 'true');
+    await page.mouse.down();
+    await page.mouse.move(pane.x + 170, pane.y + 252, { steps: 5 });
+    await page.mouse.up();
+    await expect.poll(position).not.toBe(beforeSpaceDrag);
+    await expect(page.getByLabel('Zoom level')).toHaveText('100%');
+  } finally { await page.keyboard.up('Space'); }
+  await expect(canvas()).not.toHaveAttribute('data-space-pan', 'true');
+  const panned = await position();
+  await page.mouse.down();
+  await page.mouse.move(pane.x + 110, pane.y + 225, { steps: 5 });
+  await page.mouse.up();
+  assert.equal(await position(), panned);
+  assert.equal((await view()).revision, revisionBeforePan);
+
+  const hand = tools.getByRole('button', { name: 'Pan canvas', exact: true });
+  await hand.press('Space');
+  await expect(hand).toHaveAttribute('aria-pressed', 'true');
+  await page.mouse.move(pane.x + 180, pane.y + 150);
+  await page.mouse.wheel(47, 63);
+  await expect.poll(position).not.toBe(panned);
+  await expect(page.getByLabel('Zoom level')).toHaveText('100%');
+  await hand.press('Escape');
+  await expect(hand).toHaveAttribute('aria-pressed', 'false');
+  await expect(canvas()).not.toHaveAttribute('data-space-pan', 'true');
+  await tools.getByRole('button', { name: 'Reset view', exact: true }).click();
   const bounds = await canvas().locator('.react-flow__node').boundingBox();
   assert(bounds);
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);

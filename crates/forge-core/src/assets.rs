@@ -23,12 +23,14 @@ mod formats;
 pub(crate) use formats::{FBX_BINARY, is_fbx_header, usd_layer};
 mod rendered_images;
 mod storage;
+pub(crate) use rendered_images::encode_linear_exr;
 pub use rendered_images::{ExrCatalog, RawProfile};
 pub use storage::AssetCleanup;
 pub(crate) use storage::{AssetLocations, skipped_working_component, valid_storage_path};
 pub(crate) mod vector;
 
 pub const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_EXR_FILE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_BATCH_BYTES: u64 = 512 * 1024 * 1024;
 pub(crate) const MAX_SPACE_IMPORT_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 pub const MAX_FILES: usize = 50;
@@ -37,6 +39,25 @@ const MAX_IMAGE_ALLOC: u64 = 384 * 1024 * 1024;
 const TEXT_PREVIEW_BYTES: usize = 64 * 1024;
 pub const MAX_EDIT_TEXT_BYTES: usize = 256 * 1024;
 const IMAGE_PREVIEW_EDGE: u32 = 512;
+
+pub(crate) fn image_file_limit(format: AssetFormat) -> u64 {
+    if format == AssetFormat::Exr {
+        MAX_EXR_FILE_BYTES
+    } else {
+        MAX_FILE_BYTES
+    }
+}
+
+fn validate_image_file_size(format: AssetFormat, bytes: u64) -> Result<()> {
+    if bytes > image_file_limit(format) {
+        return Err(Error::Invalid(if format == AssetFormat::Exr {
+            "OpenEXR decoding supports files up to 512 MiB"
+        } else {
+            "Image decoding supports files up to 128 MiB"
+        }));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -770,11 +791,7 @@ impl AssetStore {
         asset: &AssetRef,
         checkpoint: impl FnMut() -> Result<()>,
     ) -> Result<Vec<u8>> {
-        if asset.bytes > MAX_FILE_BYTES {
-            return Err(Error::Invalid(
-                "Image decoding supports files up to 128 MiB",
-            ));
-        }
+        validate_image_file_size(asset.format, asset.bytes)?;
         let mut bytes = Vec::with_capacity(asset.bytes as usize);
         self.copy_verified_with_checkpoint(asset, &mut bytes, checkpoint)?;
         Ok(bytes)
@@ -1007,17 +1024,13 @@ impl AssetStore {
         db: &Connection,
         version: Uuid,
         name: &str,
+        format: AssetFormat,
         bytes: &[u8],
     ) -> Result<AssetRef> {
-        let mut remaining = MAX_FILE_BYTES;
-        self.stage_version(
-            db,
-            AssetFormat::Png,
-            name.into(),
-            version,
-            version,
-            |output| copy_and_hash(&mut Cursor::new(bytes), output, &mut remaining),
-        )
+        let mut remaining = image_file_limit(format);
+        self.stage_version(db, format, name.into(), version, version, |output| {
+            copy_and_hash(&mut Cursor::new(bytes), output, &mut remaining)
+        })
     }
 
     pub fn prepare(
@@ -1708,11 +1721,7 @@ fn validate_content(file: &mut File, format: AssetFormat) -> Result<()> {
             Ok(())
         }
         AssetFormat::Exr | AssetFormat::Raw => {
-            if file.metadata()?.len() > MAX_FILE_BYTES {
-                return Err(Error::Invalid(
-                    "RAW and OpenEXR decoding supports files up to 128 MiB",
-                ));
-            }
+            validate_image_file_size(format, file.metadata()?.len())?;
             let mut original = Vec::new();
             file.read_to_end(&mut original)?;
             decode_display_image(&original, format, None).map(|_| ())

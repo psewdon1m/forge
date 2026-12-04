@@ -5,6 +5,7 @@ import { isDeepStrictEqual, promisify } from 'node:util';
 import { ffmpeg, runWorkflowMedia as media } from './media-decoder.mjs';
 import { clipEpsilon, timelineLayout, timelineSegments } from './editor-timeline-placement.mjs';
 import { nvencExecutable } from './video-acceleration.mjs';
+import { whiteBalanceCoefficients } from './live-editor-white-balance.mjs';
 
 const encoders = {
   jpeg: ['-c:v', 'mjpeg', '-q:v', '2'], png: ['-c:v', 'png'], webp: ['-c:v', 'libwebp', '-lossless', '1'],
@@ -31,6 +32,36 @@ function color(recipe, key) {
   const value = recipe[key] ?? '#808080';
   if (typeof value !== 'string' || !/^#[a-f\d]{6}$/i.test(value)) throw new Error('Choose an RGB color.');
   return [1, 3, 5].map(offset => (parseInt(value.slice(offset, offset + 2), 16) - 128) / 512);
+}
+
+function grainFilter(graph, input, output, grain, id, animated) {
+  const label = suffix => '[' + id + suffix + ']';
+  const field = label('field');
+  const base = label('base');
+  const reference = grain.size > 1 ? label('reference') : '';
+  const tone = grain.threshold > 0 ? label('tone') : '';
+  const original = tone ? label('original') : '';
+  const branches = [base, field, reference, tone, original].filter(Boolean);
+  graph.push(input + 'format=gbrp,split=' + branches.length + branches.join(''));
+
+  const reduced = reference ? `scale=w=ceil(iw/${grain.size}):h=ceil(ih/${grain.size}):flags=neighbor,` : '';
+  const neutral = grain.colored ? 'lutrgb=r=128:g=128:b=128' : 'format=gray,lut=y=128';
+  const samples = label('samples');
+  // Keep the noise filter grayscale in monochrome mode before expanding the texture to RGB.
+  const colorSpace = grain.colored ? 'format=gbrp' : 'format=gray,format=gbrp';
+  const flags = animated ? 't+u' : 'u';
+  graph.push(field + reduced + neutral + ',noise=alls=' + grain.strength + ':allf=' + flags + ',' + colorSpace + samples);
+  const texture = reference ? label('texture') : samples;
+  if (reference) graph.push(samples + reference + 'scale=w=ref_w:h=ref_h:flags=bilinear' + texture);
+
+  const mixed = tone ? label('mixed') : output;
+  graph.push(base + texture + 'blend=all_mode=grainmerge' + mixed);
+  if (tone) {
+    const mask = label('mask');
+    // Use the same 10 percentage point fade-in above the threshold as the live preview.
+    graph.push(tone + `format=gray,lut=y='255*clip((val-${grain.threshold * 255})/25.5,0,1)',format=gbrp` + mask);
+    graph.push(original + mixed + mask + 'maskedmerge' + output);
+  }
 }
 
 function timelineClips(recipe, video) {
@@ -73,8 +104,8 @@ function timelineClips(recipe, video) {
     const tail = clip.offset + (clip.end - clip.start) - segment.end;
     const end = tail < clipEpsilon ? clip.end : clip.end - tail;
     const prior = cuts.at(-1);
-    const { geometry, rotation, insets, filters } = clip.edits;
-    const edits = { geometry, rotation, insets, filters };
+    const { geometry, rotation, insets, filters, grain } = clip.edits;
+    const edits = { geometry, rotation, insets, filters, grain };
     if (prior && Math.abs(prior.end - start) < clipEpsilon && isDeepStrictEqual(prior.edits, edits)) prior.end = end;
     else cuts.push({ start, end, edits });
   }
@@ -179,7 +210,7 @@ async function renderTimeline(input, output, format, { picture: clips, audio, du
     audio[0][0].start === 0 && audio[0][0].offset === 0 &&
     Math.abs(audio[0][0].end - duration) < .002 && audio[0][0].gain === 1;
   if (clips.length === 1 && first?.start === 0 && Math.abs(first.end - duration) < .002 &&
-      !first.edits.geometry.length && !first.edits.filters.length && (!streams.length || originalSound)) return false;
+      !first.edits.geometry.length && !first.edits.filters.length && !first.edits.grain && (!streams.length || originalSound)) return false;
   const gaps = clips.filter(clip => clip.gap);
   const normalizeGeometry = gaps.length > 0 || ranges.some(clip => !isDeepStrictEqual(clip.edits.geometry, first.edits.geometry));
   const videoStream = details.streams?.find(stream => stream.codec_type === 'video');
@@ -208,7 +239,17 @@ async function renderTimeline(input, output, format, { picture: clips, audio, du
     const interval = '=start=' + (gap ? 0 : start) + ':end=' + (gap || end);
     const frame = '[v' + index + ']';
     if (gap) graph.push('color=c=black:s=' + width + 'x' + height + ':r=' + frameRate + ':d=' + gap + frame);
-    else graph.push(picture[pictureIndex++] + ['trim' + interval, 'setpts=PTS-STARTPTS', ...edits.geometry, ...edits.filters, pad].join(',') + frame);
+    else {
+      const source = picture[pictureIndex++];
+      const filters = ['trim' + interval, 'setpts=PTS-STARTPTS', ...edits.geometry, ...edits.filters];
+      if (edits.grain) {
+        const input = '[grainIn' + index + ']';
+        const output = '[grainOut' + index + ']';
+        graph.push(source + filters.join(',') + input);
+        grainFilter(graph, input, output, edits.grain, 'grain' + index, true);
+        graph.push(output + pad + frame);
+      } else graph.push(source + [...filters, pad].join(',') + frame);
+    }
     const clock = '[clock' + index + ']';
     graph.push('anullsrc=r=48000:cl=mono:d=' + (gap || end - start) + clock);
     return frame + clock;
@@ -277,7 +318,13 @@ function mediaAdjustments(recipe, alpha) {
   const [rs, gs, bs] = color(recipe, 'shadowColor');
   const vignette = amount(recipe, 'vignette', 0, 1);
   const sharpen = amount(recipe, 'sharpen', 0, 1.5);
-  const grain = amount(recipe, 'grain', 0, 1);
+  const strength = Math.round(amount(recipe, 'grain', 0, 1) * 35);
+  const threshold = amount(recipe, 'grainThreshold', 0, 1);
+  const size = amount(recipe, 'grainSize', 1, 12, 1);
+  if (!Number.isInteger(size)) throw new Error('Invalid grain size adjustment.');
+  const colored = recipe.grainColored ?? false;
+  if (typeof colored !== 'boolean') throw new Error('Choose monochrome or colored grain.');
+  const grain = strength && threshold < 1 ? { strength, threshold, size, colored } : undefined;
   const volume = amount(recipe, 'volume', 0, 2, 1);
   const filters = [];
   const geometry = [];
@@ -288,9 +335,20 @@ function mediaAdjustments(recipe, alpha) {
     geometry.push('rotate=' + radians + ':ow=ceil(rotw(' + radians + ')-1e-7):oh=ceil(roth(' + radians +
       ')-1e-7):c=' + (alpha ? 'black@0' : 'black'));
   }
+  if ([recipe.flipX, recipe.flipY].some(value => value !== undefined && typeof value !== 'boolean')) {
+    throw new Error('Invalid flip adjustment.');
+  }
+  if (recipe.flipX) geometry.push('hflip');
+  if (recipe.flipY) geometry.push('vflip');
   if (top || right || bottom || left) {
     geometry.push('crop=w=max(1\\,trunc(iw*' + (1 - left - right) + '+1e-7)):h=max(1\\,trunc(ih*' + (1 - top - bottom) +
       '+1e-7)):x=trunc(iw*' + left + '+1e-7):y=trunc(ih*' + top + '+1e-7):exact=1');
+  }
+  if (temperature || tint) {
+    const coefficients = whiteBalanceCoefficients(temperature, tint);
+    const channels = ['r', 'g', 'b'].map((channel, index) =>
+      channel + "='val+(" + coefficients[index] + ")*val*(1-val/maxval)'");
+    filters.push('lutrgb=' + channels.join(':'));
   }
   if (exposure) filters.push('exposure=exposure=' + exposure);
   if (contrast || saturation) filters.push('eq=contrast=' + (1 + contrast) + ':saturation=' + (1 + saturation));
@@ -298,15 +356,13 @@ function mediaAdjustments(recipe, alpha) {
     filters.push("curves=master='0/" + (.14 * decay) + ' 0.25/' + (.25 + .10 * shadows + .06 * decay) +
       ' 0.75/' + (.75 + .16 * highlights) + " 1/1'");
   }
-  if ([temperature, tint, rh, gh, bh, rs, gs, bs].some(Boolean)) {
-    filters.push('colorbalance=rm=' + (temperature * .20 + tint * .10) + ':gm=' + (-tint * .18) +
-      ':bm=' + (-temperature * .20 + tint * .10) + ':rh=' + rh + ':gh=' + gh + ':bh=' + bh +
+  if ([rh, gh, bh, rs, gs, bs].some(Boolean)) {
+    filters.push('colorbalance=rh=' + rh + ':gh=' + gh + ':bh=' + bh +
       ':rs=' + rs + ':gs=' + gs + ':bs=' + bs + ':pl=1');
   }
   if (vignette) filters.push('vignette=angle=' + (Math.PI * vignette / 4));
   if (sharpen) filters.push('unsharp=5:5:' + sharpen);
-  if (grain) filters.push('noise=alls=' + Math.round(grain * 35) + ':allf=t+u');
-  return { filters, geometry, rotation, insets: [top, right, bottom, left], volume };
+  return { filters, geometry, rotation, insets: [top, right, bottom, left], volume, grain };
 }
 
 export async function renderEditorMedia(input, output, format, recipe, cwd, signal, acceleration = false, onProgress, onBackend) {
@@ -317,7 +373,7 @@ export async function renderEditorMedia(input, output, format, recipe, cwd, sign
   const clips = timelineClips(recipe, video);
   if (clips) return renderTimeline(input, output, format, clips, cwd, signal, acceleration, onProgress, onBackend);
   const alpha = !video && format !== 'jpeg';
-  const { filters, geometry, rotation, volume } = mediaAdjustments(recipe, alpha);
+  const { filters, geometry, rotation, volume, grain } = mediaAdjustments(recipe, alpha);
   const start = amount(recipe, 'start', 0, Number.MAX_SAFE_INTEGER);
   const end = recipe.end === undefined ? undefined : amount(recipe, 'end', start, Number.MAX_SAFE_INTEGER);
   if (end === start) throw new Error('The end of the clip must follow its start.');
@@ -337,26 +393,39 @@ export async function renderEditorMedia(input, output, format, recipe, cwd, sign
     audioFilters.push('aselect' + keep, 'asetpts=N/SR/TB');
   }
   if (volume !== 1) audioFilters.push('volume=' + volume);
-  if (!filters.length && !geometry.length && !start && end === undefined && volume === 1) return false;
-  const keepAlpha = alpha && filters.length > 0;
+  if (!filters.length && !geometry.length && !grain && !start && end === undefined && volume === 1) return false;
+  const keepAlpha = alpha && (filters.length > 0 || Boolean(grain));
   const alphaGeometry = ['format=rgba', ...geometry].join(',');
-  const colorGraph = keepAlpha ? ['-filter_complex_threads', '2', '-filter_complex',
-    '[0:v:0]' + alphaGeometry + ',split[img][opacity];[opacity]alphaextract[alpha];[img]' +
-    filters.join(',') + ',format=rgb24[pixels];[pixels][alpha]alphamerge[result]', '-map', '[result]'] : [];
-  if (!keepAlpha && geometry.length) filters.unshift(...(alpha && rotation ? [alphaGeometry] : geometry));
-  if (video) filters.push('pad=ceil(iw/2)*2:ceil(ih/2)*2');
+  const pad = 'pad=ceil(iw/2)*2:ceil(ih/2)*2';
+  let visual;
+  if (keepAlpha || grain) {
+    const graph = [];
+    if (keepAlpha) graph.push('[0:v:0]' + alphaGeometry + ',split[img][opacity]', '[opacity]alphaextract[alpha]');
+    const source = keepAlpha ? '[img]' : '[0:v:0]';
+    const effects = keepAlpha ? filters : [...geometry, ...filters];
+    const prepared = effects.length ? '[prepared]' : source;
+    if (effects.length) graph.push(source + effects.join(',') + prepared);
+    const graded = grain ? '[graded]' : prepared;
+    if (grain) grainFilter(graph, prepared, graded, grain, 'grain', video);
+    if (keepAlpha) graph.push(graded + 'format=rgb24[pixels]', '[pixels][alpha]alphamerge[result]');
+    else graph.push(graded + (video ? pad : 'null') + '[result]');
+    visual = ['-filter_complex_threads', '2', '-filter_complex', graph.join(';'), '-map', '[result]'];
+  } else {
+    if (geometry.length) filters.unshift(...(alpha && rotation ? [alphaGeometry] : geometry));
+    if (video) filters.push(pad);
+    visual = ['-map', '0:v:0', ...(filters.length ? ['-filter_threads', '2', '-vf', filters.join(',')] : [])];
+  }
   const duration = end === undefined ? undefined : end - start - (cutEnd - cutStart);
   if (video && !start) {
     await encodeVideo(input, output, format, [...(duration === undefined ? [] : ['-t', String(duration)]),
-      '-map', '0:v:0', '-map', '0:a?', ...(audioFilters.length ? ['-af', audioFilters.join(',')] : []),
-      ...(filters.length ? ['-filter_threads', '2', '-vf', filters.join(',')] : [])], cwd, signal, acceleration, onProgress, duration, onBackend);
+      ...visual, '-map', '0:a?', ...(audioFilters.length ? ['-af', audioFilters.join(',')] : [])], cwd, signal, acceleration, onProgress, duration, onBackend);
     return true;
   }
   if (video) onBackend?.('cpu', false);
   await media(['-protocol_whitelist', 'file', ...(start ? ['-ss', String(start)] : []), '-i', input,
-    ...(duration === undefined ? [] : ['-t', String(duration)]), ...(keepAlpha ? colorGraph : ['-map', '0:v:0']),
+    ...(duration === undefined ? [] : ['-t', String(duration)]), ...visual,
     ...(video ? ['-map', '0:a?', ...(audioFilters.length ? ['-af', audioFilters.join(',')] : [])] : ['-frames:v', '1', '-an']),
-    ...(!keepAlpha && filters.length ? ['-filter_threads', '2', '-vf', filters.join(',')] : []), ...encoders[format], output],
+    ...encoders[format], output],
   cwd, onProgress, undefined, signal, duration);
   return true;
 }

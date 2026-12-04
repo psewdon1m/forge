@@ -2,12 +2,14 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const noticeName = /^(?:licen[cs]es?|copying|notice|copyright|unlicense)(?:$|[._-])/i;
 const archiveComponent = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}$/;
 const allocatorLicenseSha256 = 'c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const upstreamRoot = new URL('../docs/licenses/cargo/', import.meta.url);
+const flashRawManifest = fileURLToPath(new URL('../vendor/flashraw/Cargo.toml', import.meta.url));
 
 function hasLicense(notices) {
   return notices.some(item => item.bytes.length > 0 && !/^notice(?:$|[._-])/i.test(item.name));
@@ -15,8 +17,13 @@ function hasLicense(notices) {
 
 export function resolvedExternalCrates(metadata) {
   const resolved = new Set(metadata.resolve.nodes.map(node => node.id));
-  return metadata.packages.filter(crate => crate.source && resolved.has(crate.id))
+  return metadata.packages.filter(crate => (crate.source || vendoredFlashRaw(crate)) && resolved.has(crate.id))
     .sort((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)));
+}
+
+function vendoredFlashRaw(crate) {
+  return !crate.source && crate.name === 'flashraw' &&
+    /[/\\]vendor[/\\]flashraw[/\\]Cargo\.toml$/.test(crate.manifest_path);
 }
 
 async function nativeNotices(crate) {
@@ -68,7 +75,10 @@ function dockerNotices(crates) {
 export async function writeCargoNotices(metadata, staging, { docker = false } = {}) {
   const crates = resolvedExternalCrates(metadata);
   if (crates.length === 0) throw new Error('Cargo metadata does not identify any resolved external crate');
-  const records = docker ? dockerNotices(crates) : await Promise.all(crates.map(nativeNotices));
+  const remote = docker ? dockerNotices(crates.filter(crate => !vendoredFlashRaw(crate))).values() : undefined;
+  const records = await Promise.all(crates.map(crate => vendoredFlashRaw(crate)
+    ? nativeNotices({ manifest_path: flashRawManifest })
+    : remote ? remote.next().value : nativeNotices(crate)));
   const upstream = JSON.parse(await readFile(new URL('upstream-notices.json', upstreamRoot), 'utf8'));
   const directories = new Map();
   const index = [];

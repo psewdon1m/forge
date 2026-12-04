@@ -14,8 +14,8 @@ export type TimelineClip = { start: number; end: number; at?: number; muted?: bo
   adjustments?: MediaAdjustments; audio?: AudioClip | false; videoHidden?: boolean };
 export type MediaAdjustments = Partial<Record<
   'top' | 'right' | 'bottom' | 'left' | 'rotation' | 'decay' | 'exposure' | 'contrast' | 'saturation' | 'temperature' |
-  'tint' | 'highlights' | 'shadows' | 'vignette' | 'sharpen' | 'grain' | 'volume', number> &
-  Record<'highlightColor' | 'shadowColor', string>>;
+  'tint' | 'highlights' | 'shadows' | 'vignette' | 'sharpen' | 'grain' | 'grainThreshold' | 'grainSize' | 'volume', number> &
+  Record<'highlightColor' | 'shadowColor', string> & Record<'flipX' | 'flipY' | 'grainColored', boolean>>;
 export type MediaRecipe = MediaAdjustments & Partial<Record<'start' | 'end' | 'cutStart' | 'cutEnd', number>> &
   { clips?: TimelineClip[] };
 export type EditorChange =

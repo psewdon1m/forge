@@ -55,6 +55,8 @@ pub enum ShapeKind {
     Blur,
     ShapeMask,
     Channels,
+    InverseMatrix,
+    Invert,
     TonalAdjustment,
     ChromaticAdjustment,
     StatisticalAdjustment,
@@ -155,6 +157,20 @@ pub struct Element {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channels: Option<crate::editor::Channels>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chroma: Option<crate::editor::ChromaRepresentation>,
+    #[serde(
+        default,
+        rename = "premultipliedAlpha",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub premultiplied_alpha: Option<bool>,
+    #[serde(
+        default,
+        rename = "inverseMatrix",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub inverse_matrix: Option<crate::editor::InverseMatrix>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grade: Option<crate::editor::Grade>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controls: Option<crate::editor::ProcessingControls>,
@@ -164,6 +180,8 @@ pub struct Element {
         skip_serializing_if = "Option::is_none"
     )]
     pub raw_develop: Option<crate::editor::RawDevelop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<crate::editor::PipelineDelivery>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -197,6 +215,10 @@ pub enum ImageInput {
     Mask,
     Controls,
     Audio,
+    Luma,
+    BlueDifference,
+    RedDifference,
+    Alpha,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -355,6 +377,8 @@ impl Document {
                         | ShapeKind::Blur
                         | ShapeKind::ShapeMask
                         | ShapeKind::Channels
+                        | ShapeKind::InverseMatrix
+                        | ShapeKind::Invert
                         | ShapeKind::TonalAdjustment
                         | ShapeKind::ChromaticAdjustment
                         | ShapeKind::StatisticalAdjustment
@@ -381,6 +405,9 @@ impl Document {
                 || (element.kind == ShapeKind::Blur) != element.blur.is_some()
                 || (element.kind == ShapeKind::ShapeMask) != element.shape_mask.is_some()
                 || (element.kind == ShapeKind::Channels) != element.channels.is_some()
+                || ((element.chroma.is_some() || element.premultiplied_alpha.is_some())
+                    && element.kind != ShapeKind::Channels)
+                || (element.kind == ShapeKind::InverseMatrix) != element.inverse_matrix.is_some()
                 || matches!(
                     element.kind,
                     ShapeKind::TonalAdjustment
@@ -389,6 +416,7 @@ impl Document {
                 ) != element.grade.is_some()
                 || (element.kind == ShapeKind::ProcessingControls) != element.controls.is_some()
                 || (element.kind == ShapeKind::RawDevelop) != element.raw_develop.is_some()
+                || (element.delivery.is_some() && element.kind != ShapeKind::Export)
             {
                 return Err(Error::Link(
                     "EDITOR_GRAPH",
@@ -577,6 +605,13 @@ impl Document {
                         input,
                         ImageInput::Background | ImageInput::Foreground | ImageInput::Mask
                     ),
+                    ShapeKind::InverseMatrix => matches!(
+                        input,
+                        ImageInput::Luma
+                            | ImageInput::BlueDifference
+                            | ImageInput::RedDifference
+                            | ImageInput::Alpha
+                    ),
                     kind if kind.is_audio_scope() => input == ImageInput::Audio,
                     ShapeKind::View => matches!(input, ImageInput::Image | ImageInput::Reference),
                     ShapeKind::Export
@@ -586,6 +621,7 @@ impl Document {
                     | ShapeKind::Contrast
                     | ShapeKind::Blur
                     | ShapeKind::Channels
+                    | ShapeKind::Invert
                     | ShapeKind::RawDevelop
                     | ShapeKind::ExrSlicer
                     | ShapeKind::Junction => input == ImageInput::Image,
@@ -636,6 +672,8 @@ impl Document {
                                     | ShapeKind::Blur
                                     | ShapeKind::ShapeMask
                                     | ShapeKind::Channels
+                                    | ShapeKind::InverseMatrix
+                                    | ShapeKind::Invert
                                     | ShapeKind::TonalAdjustment
                                     | ShapeKind::ChromaticAdjustment
                                     | ShapeKind::StatisticalAdjustment
@@ -1021,9 +1059,13 @@ mod tests {
                 blur: None,
                 shape_mask: None,
                 channels: None,
+                chroma: None,
+                premultiplied_alpha: None,
+                inverse_matrix: None,
                 grade: None,
                 controls: None,
                 raw_develop: None,
+                delivery: None,
             })
             .collect(),
             lines: vec![Connection {

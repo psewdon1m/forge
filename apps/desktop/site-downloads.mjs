@@ -84,13 +84,13 @@ export class SiteDownloads {
     if (!top || !origin || new URL(origin).origin !== new URL(top).origin ||
         !item.getURLChain().every(url => allowedSiteUrl(url))) {
       event.preventDefault();
-      this.#progress('error', 'Site blocked a download from an unverified origin.');
+      this.#progress('error', 'Web blocked a download from an unverified origin.');
       return;
     }
     const bytes = item.getTotalBytes();
     if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > maxBytes) {
       event.preventDefault();
-      this.#progress('error', 'Site downloads require a known length of 1 byte to 32 MiB.');
+      this.#progress('error', 'Web downloads require a known length of 1 byte to 32 MiB.');
       return;
     }
     let directory;
@@ -107,7 +107,7 @@ export class SiteDownloads {
     const record = { item, name, bytes, source, directory, ended: false, complete: false, canceled: false };
     this.#item = record;
     record.timer = setTimeout(() => {
-      if (this.#item === record) this.#end(record, 'canceled', 'Site download expired.');
+      if (this.#item === record) this.#end(record, 'canceled', 'Web download expired.');
     }, approvalTime);
     record.timer.unref();
     item.setSavePath(source);
@@ -115,7 +115,7 @@ export class SiteDownloads {
     item.on('updated', (_event, state) => {
       if (record.canceled) return;
       if (item.getReceivedBytes() > record.bytes || state === 'interrupted') {
-        this.#end(record, 'error', 'Site download exceeded its length or was interrupted.');
+        this.#end(record, 'error', 'Web download exceeded its length or was interrupted.');
       }
     });
     item.once('done', (_event, state) => {
@@ -125,7 +125,7 @@ export class SiteDownloads {
         return;
       }
       if (state !== 'completed' || item.getReceivedBytes() !== record.bytes) {
-        this.#end(record, 'error', 'Site download did not complete at the stated length.');
+        this.#end(record, 'error', 'Web download did not complete at the stated length.');
         return;
       }
       record.complete = true;
@@ -140,7 +140,7 @@ export class SiteDownloads {
     this.#progress('choosing', 'Choose a destination for the download.', record.name, record.bytes);
     let pick;
     try {
-      pick = await dialog.showSaveDialog(window, { title: 'Save Site download', defaultPath: record.name });
+      pick = await dialog.showSaveDialog(window, { title: 'Save Web download', defaultPath: record.name });
     } catch {
       if (this.#item === record) this.#end(record, 'error', 'The save dialog could not open.');
       return false;
@@ -156,7 +156,7 @@ export class SiteDownloads {
     }
     clearTimeout(record.timer);
     record.timer = setTimeout(() => {
-      if (this.#item === record) this.#end(record, 'error', 'Site download timed out.');
+      if (this.#item === record) this.#end(record, 'error', 'Web download timed out.');
     }, 10 * 60 * 1000);
     record.timer.unref();
     record.destination = pick.filePath;
@@ -169,7 +169,7 @@ export class SiteDownloads {
   async #publish(record) {
     const stage = path.join(path.dirname(record.destination), '.forge-site-' + randomUUID() + '.part');
     let phase = 'error';
-    let message = 'Site download could not be saved.';
+    let message = 'Web download could not be saved.';
     let staged = false;
     try {
       const input = await lstat(record.source);
@@ -187,7 +187,7 @@ export class SiteDownloads {
       if (!record.canceled) {
         await link(stage, record.destination);
         phase = 'saved';
-        message = 'Site download saved.';
+        message = 'Web download saved.';
       }
     } catch (error) {
       if (error.code === 'EEXIST') message = 'A file already exists at that destination.';
@@ -209,7 +209,7 @@ export class SiteDownloads {
   }
 
   cancel() {
-    if (this.#item) this.#end(this.#item, 'canceled', 'Site download canceled.');
+    if (this.#item) this.#end(this.#item, 'canceled', 'Web download canceled.');
   }
 
   dismiss() {

@@ -201,7 +201,7 @@ impl Project {
                                 .reference
                                 .ok_or(Error::Link(
                                     "MODEL_CONTEXT_EMPTY",
-                                    "Save an explicit Site quote first",
+                                    "Save an explicit quote in Web first",
                                 ))?;
                         let revision = saved::site_revision(&reference)?;
                         builder.charge_input(reference.quote.len())?;

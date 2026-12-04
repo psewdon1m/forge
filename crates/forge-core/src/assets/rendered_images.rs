@@ -20,6 +20,12 @@ const MAX_DIMENSION: usize = 16_384;
 const MAX_RAW_PIXELS: u64 = 105_000_000;
 const MAX_EXR_BLOCK_BYTES: usize = 64 * 1024 * 1024;
 const MAX_EXR_HEADER_BYTES: u64 = 4 * 1024 * 1024;
+const SRGB_CHROMATICITIES: Chromaticities = Chromaticities {
+    red: Vec2(0.64, 0.33),
+    green: Vec2(0.30, 0.60),
+    blue: Vec2(0.15, 0.06),
+    white: Vec2(0.3127, 0.3290),
+};
 
 struct ExrLayer {
     size: [u32; 2],
@@ -122,7 +128,10 @@ fn srgb(value: f32) -> u8 {
     (encoded * 255.0).round() as u8
 }
 
-fn display_matrix(chromaticities: Chromaticities) -> Result<Matrix3d> {
+fn display_matrix(chromaticities: Chromaticities) -> Result<Option<Matrix3d>> {
+    if chromaticities == SRGB_CHROMATICITIES {
+        return Ok(None);
+    }
     let point = |Vec2(x, y)| Chromaticity { x, y };
     let white = point(chromaticities.white);
     let primaries = ColorPrimaries {
@@ -144,7 +153,7 @@ fn display_matrix(chromaticities: Chromaticities) -> Result<Matrix3d> {
     {
         return Err(invalid_exr());
     }
-    Ok(matrix)
+    Ok(Some(matrix))
 }
 
 pub(super) fn decode_exr(bytes: &[u8]) -> Result<DynamicImage> {
@@ -153,7 +162,7 @@ pub(super) fn decode_exr(bytes: &[u8]) -> Result<DynamicImage> {
         chromaticities,
         ..
     } = exr_layer(bytes)?;
-    let matrix = chromaticities.map(display_matrix).transpose()?;
+    let matrix = chromaticities.map(display_matrix).transpose()?.flatten();
     let image = read()
         .no_deep_data()
         .largest_resolution_level()
@@ -389,6 +398,7 @@ pub(super) fn exr_pass(bytes: &[u8], id: &str) -> Result<(Rgba32FImage, bool)> {
             .chromaticities
             .map(display_matrix)
             .transpose()?
+            .flatten()
     } else {
         None
     };
@@ -419,6 +429,25 @@ pub(super) fn exr_pass(bytes: &[u8], id: &str) -> Result<(Rgba32FImage, bool)> {
         *pixel = Rgba([rgb[0], rgb[1], rgb[2], alpha]);
     }
     Ok((pixels, pass.color))
+}
+
+pub(crate) fn encode_linear_exr(pixels: &Rgba32FImage) -> Result<Vec<u8>> {
+    let channels = SpecificChannels::rgba(|at: Vec2<usize>| {
+        let [r, g, b, a] = pixels.get_pixel(at.0 as u32, at.1 as u32).0;
+        (r * a, g * a, b * a, a)
+    });
+    let mut image = Image::from_encoded_channels(
+        (pixels.width() as usize, pixels.height() as usize),
+        Encoding::SMALL_LOSSLESS,
+        channels,
+    );
+    image.attributes.chromaticities = Some(SRGB_CHROMATICITIES);
+    let mut output = Cursor::new(Vec::new());
+    image
+        .write()
+        .to_buffered(&mut output)
+        .map_err(|_| Error::Invalid("Could not encode the linear OpenEXR"))?;
+    Ok(output.into_inner())
 }
 
 #[derive(Serialize)]
@@ -467,13 +496,21 @@ pub(super) fn develop_raw(
     crate::editor::dimensions(f.crop.width, f.crop.height)?;
     let options = DecodeOptions {
         output: OutputFormat::LinearRgbF32,
-        camera_profile: raw.embedded_camera_profile(),
+        camera_profile: raw.embedded_camera_profile().map(|mut profile| {
+            // Keep the calibration matrices. DNG look tables and curves are bounded
+            // by display white and belong after scene-linear processing.
+            profile.hue_sat_map = None;
+            profile.look_table = None;
+            profile.tone_curve = None;
+            profile
+        }),
         white_balance: match balance {
             crate::editor::RawBalance::AsShot => flashraw::WhiteBalanceMode::AsShot,
             crate::editor::RawBalance::Auto => flashraw::WhiteBalanceMode::Auto,
             crate::editor::RawBalance::Daylight => flashraw::WhiteBalanceMode::Daylight,
         },
-        exposure,
+        highlights: flashraw::Highlights::Preserve,
+        tone: flashraw::Tone::Linear,
         threads: Some(2),
         limits: raw_limits(),
         corruption_policy: CorruptionPolicy::Strict,
@@ -492,7 +529,9 @@ pub(super) fn develop_raw(
     if let Some(orientation) = Orientation::from_exif(frame.orientation.exif() as u8) {
         result.apply_orientation(orientation);
     }
-    Ok(result.into_rgba32f())
+    let mut pixels = result.into_rgba32f();
+    crate::editor::expose_raw(&mut pixels, exposure);
+    Ok(pixels)
 }
 
 fn raw_limits() -> flashraw::Limits {
@@ -582,6 +621,67 @@ pub(super) fn raw_metadata(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linear_exr_round_trips_extended_rgb_with_alpha() {
+        let expected = Rgba([2.5, -0.25, 0.375, 0.5]);
+        let pixels = Rgba32FImage::from_pixel(8, 4, expected);
+        let encoded = encode_linear_exr(&pixels).unwrap();
+        let catalog = exr_catalog(encoded.as_slice()).unwrap();
+        let (decoded, color) = exr_pass(&encoded, &catalog.passes[0].id).unwrap();
+        assert!(color);
+        assert_eq!(decoded.get_pixel(0, 0), &expected);
+    }
+
+    #[test]
+    #[ignore = "requires camera originals via FORGE_RAW_TEST_FILES"]
+    fn real_raw_white_balance_preserves_highlight_headroom() {
+        let paths = std::env::var_os("FORGE_RAW_TEST_FILES").unwrap();
+        let mut recovered_highlights = 0;
+        for path in std::env::split_paths(&paths) {
+            let bytes = std::fs::read(&path).unwrap();
+            let source = open_raw(&bytes).unwrap();
+            let decode = |highlights| {
+                let frame = source
+                    .decode(DecodeOptions {
+                        output: OutputFormat::LinearRgbF32,
+                        white_balance: flashraw::WhiteBalanceMode::AsShot,
+                        highlights,
+                        tone: flashraw::Tone::Linear,
+                        threads: Some(2),
+                        limits: raw_limits(),
+                        corruption_policy: CorruptionPolicy::Strict,
+                        preview_fallback: false,
+                        ..DecodeOptions::default()
+                    })
+                    .unwrap();
+                let RawPixelData::F32(rgb) = frame.data else {
+                    panic!("expected Float32 RGB");
+                };
+                rgb
+            };
+            let clipped = decode(flashraw::Highlights::Clip);
+            let preserved = decode(flashraw::Highlights::Preserve);
+            assert_eq!(clipped.len(), preserved.len());
+            let peak = |samples: &[f32]| samples.iter().copied().fold(0.0, f32::max);
+            let count = clipped
+                .chunks_exact(3)
+                .zip(preserved.chunks_exact(3))
+                .filter(|(old, new)| peak(new) > 1.0 && peak(new) - peak(old) > 0.0001)
+                .count();
+            println!(
+                "{}: clipped peak {:.6}, preserved peak {:.6}, brighter pixels above white {count}",
+                path.file_name().unwrap().to_string_lossy(),
+                peak(&clipped),
+                peak(&preserved),
+            );
+            recovered_highlights += count;
+        }
+        assert!(
+            recovered_highlights > 0,
+            "fixtures must exercise early clipping"
+        );
+    }
 
     #[test]
     fn exr_display_selects_combined_pass_and_converts_rgb_and_alpha() {

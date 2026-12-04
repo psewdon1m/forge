@@ -178,7 +178,7 @@ export class DesktopDiagnostics {
       details: { nodeId: validId(nodeId), operation: name(type), trigger, revision: count(revision),
         completed: count(cleaning?.cleaned), failed: count(cleaning?.failed),
         cleaningMode: cleaning?.mode === 'balance' || cleaning?.mode === 'full' ? cleaning.mode : undefined,
-        durationMs: count(Math.round(duration)) },
+        durationMs: duration === undefined ? undefined : count(Math.round(duration)) },
     });
   }
 

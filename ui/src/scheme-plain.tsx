@@ -2,15 +2,15 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { createPortal } from 'react-dom';
 import { Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, SelectionMode, applyNodeChanges, getViewportForBounds,
   useReactFlow, useStore, useUpdateNodeInternals, type Connection, type Edge, type Node, type NodeChange, type NodeProps } from '@xyflow/react';
-import { Activity, AudioLines, ChartNoAxesColumn, ArrowDownToLine, ArrowRight, ArrowUpRight, Circle, CircleDot, ClipboardPaste, Contrast, Copy, Crop as CropIcon, Crosshair, Diamond, Droplets, FileText, Frame, Grid2X2, Image as ImageIcon, Save,
-  Layers2, ListChecks, Maximize, Move, Network, PaintBucket, Palette, Plus, RotateCcw, RotateCw, Scissors, SlidersHorizontal, Spline, Split, Square, Trash2, Type } from 'lucide-react';
+import { Activity, AudioLines, ChartNoAxesColumn, ArrowDownToLine, ArrowRight, ArrowUpRight, Circle, CircleDot, ClipboardPaste, Combine, Contrast, Copy, Crop as CropIcon, Crosshair, Diamond, Droplets, FileText, Frame, Grid2X2, Hand, Image as ImageIcon, Save,
+  Layers2, ListChecks, Maximize, Move, Network, PaintBucket, Palette, Plus, RotateCcw, RotateCw, Scissors, SlidersHorizontal, Spline, Split, Square, SunMoon, Trash2, Type } from 'lucide-react';
 import { CanvasStatusBar } from './canvas-status-bar';
 import { CanvasTextCard, InlineEditingContext, SpacePort } from './canvas-text-card';
 import { CanvasCopyPreview, useCanvasCopyDrag } from './canvas-copy-drag';
 import { resizeDimension, useCardResize } from './card-resize';
 import { CommandMenus, type Command } from './project-chrome';
 import { defaultGradeSettings, defaultProcessingControls, defaultRawDevelop, GradeInspector, ProcessingInspector, RawInspector, type GradeKind } from './pipeline-inspectors';
-import type { PipelineSourceInfo, AssetRef, AssetSelection, ChecklistItem, EditorCrop, EditorFrame, EditorInputPort, EditorMaskKind, EditorRgbaMask, EditorText,
+import type { PipelineInverseMatrix, PipelineSourceInfo, AssetRef, AssetSelection, ChecklistItem, EditorCrop, EditorFrame, EditorInputPort, EditorMaskKind, EditorRgbaMask, EditorText,
   ProjectGroup, ProjectGroupFrame, ProjectNodeSize, ProjectPosition, ProjectViewport, SchemeConnection, SchemeDocument, SchemeElement, SchemeGraph, SpaceColor } from './project-api';
 import { SpaceProjectResources } from './project-resources';
 import { useDesktopPreferences } from './use-settings';
@@ -54,8 +54,8 @@ import { imageFormat } from './data-links';
 
 type Figure = 'rectangle' | 'ellipse' | 'diamond';
 type SingletonImageKind = 'import' | 'export' | 'frame';
-type EditorImageKind = SingletonImageKind | ScopeKind | AudioScopeKind | 'view' | 'crop' | 'background' | 'transform' | 'merge' | 'editorText' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | GradeKind | 'processingControls' | 'rawDevelop' | 'exrSlicer' | 'junction';
-type InspectorSettings = Pick<SchemeElement, 'background' | 'frame' | 'transform' | 'crop' | 'merge' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | 'grade' | 'controls' | 'rawDevelop'> & { editorText?: Partial<EditorText> };
+type EditorImageKind = SingletonImageKind | ScopeKind | AudioScopeKind | 'view' | 'crop' | 'background' | 'transform' | 'merge' | 'editorText' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | 'inverseMatrix' | 'invert' | GradeKind | 'processingControls' | 'rawDevelop' | 'exrSlicer' | 'junction';
+type InspectorSettings = Pick<SchemeElement, 'background' | 'frame' | 'transform' | 'crop' | 'merge' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | 'chroma' | 'premultipliedAlpha' | 'inverseMatrix' | 'grade' | 'controls' | 'rawDevelop' | 'delivery'> & { editorText?: Partial<EditorText> };
 type ImageDisplay = { src?: string; error?: string };
 type CanvasArrow = ArrowDrawing & { from?: string; to?: string; pointer: ProjectPosition };
 type Drawing = { kind: Figure } | CanvasArrow;
@@ -91,25 +91,31 @@ const mediaPort = { id: 'audio', types: ['FileCollection' as const], label: 'Aud
 const defaultCrop: EditorCrop = { top: 0, right: 0, bottom: 0, left: 0, rotation: 0 };
 const editorPortLabels: Record<EditorInputPort, string> = {
   image: 'Image in', reference: 'Reference', background: 'Background', foreground: 'Foreground', mask: 'Mask', controls: 'Controls', audio: 'Audio',
+  luma: 'Y′ (BT.709)', blueDifference: 'Cb / U', redDifference: 'Cr / V', alpha: 'Alpha',
 };
+const defaultInverseMatrix: PipelineInverseMatrix = 'ycbcr709';
+const inverseMatrixOperations = {
+  ycbcr709: { label: 'YCbCr · BT.709', blue: 'Cb', red: 'Cr' },
+  yuv601: { label: 'YUV · BT.601', blue: 'U', red: 'V' },
+} satisfies Record<PipelineInverseMatrix, { label: string; blue: string; red: string }>;
 const singletonImageNode = (kind: SchemeElement['kind']): kind is SingletonImageKind =>
   kind === 'import' || kind === 'export' || kind === 'frame';
 const imageNode = (kind: SchemeElement['kind']): kind is EditorImageKind =>
-  singletonImageNode(kind) || kind === 'view' || kind === 'crop' || kind === 'junction' || scopeKind(kind) || audioScopeKind(kind) || inspectorNode(kind);
+  singletonImageNode(kind) || kind === 'view' || kind === 'crop' || kind === 'invert' || kind === 'junction' || scopeKind(kind) || audioScopeKind(kind) || inspectorNode(kind);
 const inspectorNode = (kind: SchemeElement['kind']) => kind === 'background' || kind === 'frame' || kind === 'transform' ||
   kind === 'merge' || kind === 'editorText' || kind === 'corrector' || kind === 'curves' || kind === 'contrast' || kind === 'blur' ||
-  kind === 'shapeMask' || kind === 'channels' || kind === 'processingControls' || kind === 'rawDevelop' || kind === 'exrSlicer' || gradeKind(kind);
+  kind === 'shapeMask' || kind === 'channels' || kind === 'inverseMatrix' || kind === 'processingControls' || kind === 'rawDevelop' || kind === 'exrSlicer' || gradeKind(kind);
 const gradeKind = (kind: SchemeElement['kind']): kind is GradeKind => kind === 'tonalAdjustment' || kind === 'chromaticAdjustment' || kind === 'statisticalAdjustment';
 const imageIcons = { import: ArrowDownToLine, export: ArrowRight, view: ImageIcon, crop: CropIcon,
   vectorscope: CircleDot, histogram: ChartNoAxesColumn, rgbParade: AudioLines, waveform: Activity, background: PaintBucket, frame: Frame,
   frequencySpectrum: ChartNoAxesColumn, spectrogram: Grid2X2, audioWaveform: AudioLines, oscilloscope: Activity,
   transform: Move, merge: Layers2, editorText: Type, corrector: SlidersHorizontal, curves: Spline, contrast: Contrast, blur: Droplets,
-  shapeMask: Square, channels: Split, tonalAdjustment: Contrast, chromaticAdjustment: Droplets, statisticalAdjustment: Spline,
+  shapeMask: Square, channels: Split, inverseMatrix: Combine, invert: SunMoon, tonalAdjustment: Contrast, chromaticAdjustment: Droplets, statisticalAdjustment: Spline,
   processingControls: SlidersHorizontal, rawDevelop: ImageIcon, exrSlicer: Layers2, junction: Network };
 const pipelineKinds = ['import', 'export', 'view', 'crop', 'vectorscope', 'histogram', 'rgbParade', 'waveform',
   'frequencySpectrum', 'spectrogram', 'audioWaveform', 'oscilloscope', 'background', 'frame',
   'transform', 'merge', 'editorText', 'tonalAdjustment', 'chromaticAdjustment', 'statisticalAdjustment', 'processingControls',
-  'rawDevelop', 'exrSlicer', 'curves', 'blur', 'channels'] as const;
+  'rawDevelop', 'exrSlicer', 'curves', 'blur', 'invert', 'channels', 'inverseMatrix'] as const;
 const figureKinds = [
   { kind: 'rectangle', icon: Square }, { kind: 'ellipse', icon: Circle }, { kind: 'diamond', icon: Diamond },
 ] as const;
@@ -121,10 +127,17 @@ const textBytes = (text: string) => new TextEncoder().encode(text).length;
 const clean = (text: string) => text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, '');
 const noteKind = (item: SchemeElement) => item.kind === 'note' || item.kind === 'text';
 const clampSize = (value: number) => Math.max(16, Math.min(2048, Math.round(value)));
+const channelGroups = [
+  { label: 'Color components', channels: ['r', 'g', 'b'] },
+  { label: 'Color difference', channels: ['cr', 'cb', 'v', 'u'] },
+  { label: 'Achromatic', channels: ['y', 'a'] },
+] as const;
 
 function imageMinimum(kind: SchemeElement['kind']) {
   if (kind === 'import') return editorImportSize;
-  if (kind === 'channels') return { ...editorInspectorMinimum, height: 268 };
+  if (kind === 'channels') return { ...editorInspectorMinimum, height: 420 };
+  if (kind === 'inverseMatrix') return { ...editorInspectorMinimum, height: 168 };
+  if (kind === 'invert') return { width: 176, height: 56 };
   return scopeKind(kind) || audioScopeKind(kind) ? { width: 352, height: 320 }
     : kind === 'crop' ? { width: 300, height: 236 } : kind === 'view' ? editorViewMinimum : inspectorNode(kind) ? editorInspectorMinimum : editorEndpointSize;
 }
@@ -444,10 +457,12 @@ function EditorPorts({ item, kind, connectable }: { item: SchemeElement; kind: E
   useLayoutEffect(() => { update(item.id); }, [item.id, layerIds, update]);
   const inputs = editorInputPorts(kind);
   const output = kind === 'shapeMask' ? 'Mask out' : 'Image out';
+  const matrix = inverseMatrixOperations[item.inverseMatrix ?? defaultInverseMatrix];
   return <div className="editor-ports">
     <div className="editor-port-inputs">
       {inputs.map(id => {
-        const label = kind === 'view' ? id === 'image' ? 'A' : 'B' : editorPortLabels[id];
+        const label = kind === 'view' ? id === 'image' ? 'A' : 'B'
+          : id === 'blueDifference' ? matrix.blue : id === 'redDifference' ? matrix.red : editorPortLabels[id];
         const name = kind === 'view' ? id === 'image' ? 'Image in' : 'Viewer B input' : label + (id === 'image' ? '' : ' input');
         return <span className="editor-port" data-port={id} key={id}>
           <SpacePort type="target" port={{ ...(id === 'audio' ? mediaPort : imagePort), id }} name={name} connectable={connectable} />
@@ -470,12 +485,16 @@ function EditorPorts({ item, kind, connectable }: { item: SchemeElement; kind: E
         Media {index === 0 ? 'A' : 'B'}<SpacePort type="source" port={{ ...mediaPort, id }}
           name={index === 0 ? 'Media A output' : 'Media B output'} connectable={connectable} />
       </span>)}
-      {kind === 'channels' && Object.entries(pipelineColorChannels).map(([channel, label]) => {
-        const id = 'channel:' + channel;
-        return <span className="editor-port editor-port-output" key={id}>{label}
-          <SpacePort type="source" port={{ ...imagePort, id }} name={label + ' output'} connectable={connectable} />
-        </span>;
-      })}
+      {kind === 'channels' && channelGroups.map(group => <div className="editor-channel-group" role="group" aria-label={group.label} key={group.label}>
+        <span className="editor-channel-group-label">{group.label}</span>
+        {group.channels.map(channel => {
+          const id = 'channel:' + channel;
+          const label = pipelineColorChannels[channel];
+          return <span className="editor-port editor-port-output" key={id}>{label}
+            <SpacePort type="source" port={{ ...imagePort, id }} name={label + ' output'} connectable={connectable} />
+          </span>;
+        })}
+      </div>)}
     </div>}
   </div>;
 }
@@ -489,7 +508,20 @@ function EditorImageCard({ item, kind, selected }: { item: SchemeElement; kind: 
   const endpoint = kind === 'import' || kind === 'export';
   return <article className={`card editor-image-node ${endpoint ? 'editor-endpoint' : 'editor-' + kind}${selected ? ' selected' : ''}`}>
     <div className="card-head"><Icon size={15} aria-hidden /><strong>{title}</strong></div>
-    {kind === 'view' ? <PipelineViewerCard item={item} />
+    {kind === 'export' ? <>
+      <fieldset disabled={editing.inspectorLocked} className="editor-inspector nodrag nopan nokey">
+        <label className="editor-inspector-row">Format
+          <select value={item.delivery ?? 'auto'}
+            data-help="Linear OpenEXR preserves values above white and below black. Connect RAW Develop or another scene-linear source."
+            onChange={event => editing.setInspector(item.id, { delivery: event.currentTarget.value as SchemeElement['delivery'] })}>
+            <option value="auto">Auto</option>
+            <option value="sdrPng">SDR PNG</option>
+            <option value="linearExr">Linear OpenEXR</option>
+          </select>
+        </label>
+      </fieldset>
+      {filename && <div className="card-body" title={filename}>{filename}</div>}
+    </> : kind === 'view' ? <PipelineViewerCard item={item} />
       : kind === 'crop' ? <PipelineCrop item={item} path={path} />
       : audioScopeKind(kind) ? <PipelineAudioScope id={item.id} kind={kind} />
       : scopeKind(kind) ? <EditorScope id={item.id} kind={kind} path={path} /> : kind === 'background' ?
@@ -517,8 +549,36 @@ function EditorImageCard({ item, kind, selected }: { item: SchemeElement; kind: 
         frame={editing.imageEditor?.input ? editing.inputFrame : editing.frame} image={editing.originalImage?.src}
         onChange={shapeMask => editing.setInspector(item.id, { shapeMask })} /> :
       kind === 'channels' ? <fieldset disabled={editing.inspectorLocked} className="editor-inspector nodrag nopan nokey nowheel">
+        <label className="editor-inspector-row">
+          Chroma
+          <select value={item.chroma ?? 'constantLuma'} onChange={event => {
+            const chroma = event.currentTarget.value === 'complementary' ? 'complementary' : 'constantLuma';
+            editing.setInspector(item.id, { chroma });
+          }}>
+            <option value="constantLuma">Constant Luma</option>
+            <option value="complementary">Complementary</option>
+          </select>
+        </label>
+        <label className="editor-inspector-row">
+          Input alpha
+          <select value={item.premultipliedAlpha ? 'premultiplied' : 'straight'} onChange={event =>
+            editing.setInspector(item.id, { premultipliedAlpha: event.currentTarget.value === 'premultiplied' })}>
+            <option value="straight">Straight</option>
+            <option value="premultiplied">Premultiplied</option>
+          </select>
+        </label>
         <EditorRgbaChannels label="Image out channels" caption="Image out" value={item.channels ?? fullChannels} initial={fullChannels}
           onChange={channels => editing.setInspector(item.id, { channels })} />
+      </fieldset> :
+      kind === 'inverseMatrix' ? <fieldset disabled={editing.inspectorLocked} className="editor-inspector nodrag nopan nokey nowheel">
+        <label className="editor-inspector-row">
+          Operation
+          <select value={item.inverseMatrix ?? defaultInverseMatrix}
+            data-help="Choose the matrix matching the connected Cb and Cr or U and V. Connect Y′ and both chroma outputs. Alpha is optional." onChange={event =>
+            editing.setInspector(item.id, { inverseMatrix: event.currentTarget.value as PipelineInverseMatrix })}>
+            {Object.entries(inverseMatrixOperations).map(([id, operation]) => <option key={id} value={id}>{operation.label}</option>)}
+          </select>
+        </label>
       </fieldset> :
       gradeKind(kind) ? <GradeInspector kind={kind} value={item.grade ?? defaultGradeSettings} locked={editing.inspectorLocked}
         onChange={grade => editing.setInspector(item.id, { grade })} /> :
@@ -751,7 +811,8 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
   const inputFrame = useInputFrame(projectId, needsDimensions ? imageEditor?.input : undefined);
   const selection = nodes.filter(node => node.selected);
   const ids = new Set(selection.map(item => item.id));
-  const spaceKey = useCanvasSpaceKey(!menu && !drawing && !drawingGroup && !editing && !editingGroup, fitAll);
+  const canPan = !menu && !drawing && !drawingGroup && !editing && !editingGroup && !viewer;
+  const spaceKey = useCanvasSpaceKey(canvas, canPan, fitAll);
   const closeMenu = useCallback((focus: boolean) => {
     setMenu(undefined);
     if (focus) canvas.current?.focus({ preventScroll: true });
@@ -1045,7 +1106,7 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
       : kind === 'shapeMask' ? { width: 352, height: 456 }
       : kind === 'tonalAdjustment' ? { width: 352, height: 440 }
       : kind === 'processingControls' ? { width: 320, height: 320 }
-      : kind === 'channels' ? imageMinimum(kind)
+      : kind === 'channels' || kind === 'inverseMatrix' ? imageMinimum(kind)
       : kind === 'transform' || kind === 'merge' ? { ...editorInspectorSize, height: 328 }
       : inspectorNode(kind) ? editorInspectorSize : imageMinimum(kind);
     const item: SchemeElement = { id: crypto.randomUUID(), kind, position: at(screen), ...size, text: '' };
@@ -1061,6 +1122,7 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     if (kind === 'blur') item.blur = defaultBlur;
     if (kind === 'shapeMask') item.shapeMask = defaultShapeMask(maskKind);
     if (kind === 'channels') item.channels = fullChannels;
+    if (kind === 'inverseMatrix') item.inverseMatrix = defaultInverseMatrix;
     if (gradeKind(kind)) item.grade = defaultGradeSettings;
     if (kind === 'processingControls') item.controls = defaultProcessingControls;
     if (kind === 'rawDevelop') item.rawDevelop = defaultRawDevelop;
@@ -1535,7 +1597,6 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
       return;
     }
     if (target.closest('input,textarea,select,[contenteditable=true],button,.space-minimap,.inline-checklist,.editor-inspector')) return;
-    if (spaceKey.keyDown(event)) return;
     const direction = !action && !event.ctrlKey && !event.metaKey && !event.altKey ? directions[event.key] : undefined;
     if (direction && selection.length) {
       event.preventDefault();
@@ -1732,18 +1793,16 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
       data-space-pan={spaceKey.panning || undefined}
       data-group-selected={selection.some(node => node.data.group) || undefined}
       onPointerDownCapture={pointerDown} onPointerMove={pointerMove}
+      onWheelCapture={spaceKey.cancelTaps}
       onPointerLeave={() => { pointer.current = undefined; }}
       onPointerUp={event => finishGesture(event)} onPointerCancel={event => finishGesture(event, true)}
       onLostPointerCapture={event => finishGesture(event, true)}
       onBlur={event => {
-        if (!(event.relatedTarget instanceof HTMLElement) || !event.currentTarget.contains(event.relatedTarget)) {
+        if (!(event.relatedTarget instanceof HTMLElement) || !event.currentTarget.contains(event.relatedTarget))
           setExtendSelection(false);
-          spaceKey.blur();
-        }
       }}
       onKeyDownCapture={event => { if (event.key === 'Shift') setExtendSelection(true); keyDown(event); }}
       onKeyUp={event => {
-        spaceKey.keyUp(event);
         if (event.key === 'Shift' && !event.shiftKey) setExtendSelection(false);
         if (event.key !== 'Shift' || event.shiftKey || locked || !drawing || !('points' in drawing) || !completeArrow(drawing.points, drawing.kind)) return;
         const to = latest.current.elements.find(item => item.id === drawing.to);
@@ -1827,6 +1886,7 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
           }}
           nodesConnectable={!locked && !drawing && !drawingGroup && !spaceKey.panning} nodesDraggable={!locked && !drawing && !drawingGroup && !spaceKey.panning}
           zoomOnDoubleClick={false} panActivationKeyCode={null} panOnDrag={spaceKey.panning ? [0, 1, 2] : [1, 2]}
+          panOnScroll={spaceKey.panning} panOnScrollSpeed={1}
           selectionOnDrag={!drawing && !drawingGroup && !spaceKey.panning}
           selectionMode={SelectionMode.Full} selectionKeyCode={null} multiSelectionKeyCode="Shift" deleteKeyCode={null}
           snapToGrid={snap} snapGrid={[grid, grid]} minZoom={.05} maxZoom={8} proOptions={{ hideAttribution: true }} />
@@ -1859,7 +1919,10 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
         hideScrollbar={isImageEditor}
         onClose={closeMenu}
         onSelect={command => { setMenu(undefined); canvas.current?.focus({ preventScroll: true }); command.run?.(); }} />}
-      <div className="tools" aria-label="Canvas controls">
+      <div className="tools" aria-label="Canvas controls"
+        onClick={event => { if (event.detail > 0) canvas.current?.focus({ preventScroll: true }); }}>
+        <button aria-label="Pan canvas" title="Pan canvas (Space)" aria-pressed={spaceKey.hand}
+          disabled={!canPan} onClick={spaceKey.toggleHand}><Hand size={15} /></button>
         <button aria-label="Snap to grid" title="Snap to grid" aria-pressed={snap} disabled={!toggleSnap} onClick={toggleSnap}><Grid2X2 size={15} /></button>
         <button aria-label="Fit all" title="Fit all (double Space)" onClick={fitAll}><Maximize size={15} /></button>
         <button aria-label="Reset view" title="Reset view" onClick={() => changeCamera(origin)}><Crosshair size={15} /></button>

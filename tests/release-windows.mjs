@@ -394,6 +394,7 @@ async function installPredecessor() {
   await mkdir(predecessorWorkspace);
   await Promise.all([
     cp(path.join(root, 'crates'), path.join(predecessorWorkspace, 'crates'), { recursive: true }),
+    cp(path.join(root, 'vendor', 'flashraw'), path.join(predecessorWorkspace, 'vendor', 'flashraw'), { recursive: true }),
     copyFile(path.join(root, 'rust-toolchain.toml'), path.join(predecessorWorkspace, 'rust-toolchain.toml')),
   ]);
   const workspaceManifest = await readFile(path.join(root, 'Cargo.toml'), 'utf8');

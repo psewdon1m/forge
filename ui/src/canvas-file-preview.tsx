@@ -5,6 +5,7 @@ import { imageFormat } from './data-links';
 import { fileThumbnail, type FileThumbnail } from './file-thumbnail';
 import { galleryReads } from './gallery-mosaic';
 import { MediaPlayerSlot } from './media-playback';
+import { MediaGuides, MediaViewControls, mediaFlip, type MediaView } from './media-view-tools';
 import { modelFormat } from './model-format';
 import type { AssetRef } from './project-api';
 import { VideoPlayer, videoFormat } from './video-player';
@@ -63,7 +64,21 @@ export function CanvasFilePreview({ projectId, nodeId, asset, active, player }: 
   if (player && audioFormats.includes(format)) return player.visible ? <MediaPlayerSlot id={playbackId}><AudioPlayer active={player.near}
     projectId={projectId} nodeId={nodeId} versionId={versionId} name={asset.name}
     cover={preview?.kind === 'image' ? preview.src : undefined} /></MediaPlayerSlot> : null;
+  if (player && preview?.kind === 'image' && (imageFormat(format) || vectorFormat(format))) {
+    return <CanvasPhoto src={preview.src} name={asset.name} />;
+  }
   return <CanvasThumbnail format={format} thumbnail={preview} />;
+}
+
+function CanvasPhoto({ src, name }: { src: string; name: string }) {
+  const [view, setView] = useState<MediaView>({});
+  return <div className="canvas-media-view">
+    <div>
+      <img className="asset-card-preview" src={src} alt={name} draggable={false} style={{ transform: mediaFlip(view) }} />
+      <MediaGuides value={view} />
+    </div>
+    <MediaViewControls value={view} onChange={key => setView(current => ({ ...current, [key]: !current[key] }))} />
+  </div>;
 }
 
 export function CanvasThumbnail({ format, thumbnail: preview }: { format: AssetRef['format']; thumbnail?: FileThumbnail | null }) {

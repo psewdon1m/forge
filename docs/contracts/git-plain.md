@@ -2,7 +2,7 @@
 
 **Add Git** creates a card in Space. **Choose repository** opens the native folder picker. Select an existing working tree with its own .git directory. Forge remembers permission for this card and folder on this device. **Change repository** replaces that permission after a successful inspection. **Disconnect** removes the permission and leaves the repository on disk.
 
-The card shows HEAD, the current branch, local branches, up to 40 recent commits and staged, unstaged and conflicting paths. Use **Refresh** after edits in another application. Select a staged or unstaged diff for a path, then use **Stage** or **Unstage**. Enter an author name, email and commit message to publish the current index as a local commit. The author and message are saved with the commit in the repository. Clean working trees can switch to another existing local branch. An unfinished merge or conflict blocks changes in Forge. Resolve it in your Git client and refresh. Open remote hosting with Site.
+The card shows HEAD, the current branch, local branches, up to 40 recent commits and staged, unstaged and conflicting paths. Use **Refresh** after edits in another application. Select a staged or unstaged diff for a path, then use **Stage** or **Unstage**. Enter an author name, email and commit message to publish the current index as a local commit. The author and message are saved with the commit in the repository. Clean working trees can switch to another existing local branch. An unfinished merge or conflict blocks changes in Forge. Resolve it in your Git client and refresh. Open remote hosting with Web.
 
 ## Storage and permissions
 

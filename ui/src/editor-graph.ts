@@ -47,6 +47,7 @@ type ImageNode = { id: string; data: { kind: string; asset?: AssetRef; editor?: 
 export function editorInputPorts(kind?: SchemeKind): readonly EditorInputPort[] {
   switch (kind) {
     case 'merge': return ['background', 'foreground', 'mask'];
+    case 'inverseMatrix': return ['luma', 'blueDifference', 'redDifference', 'alpha'];
     case 'corrector': return ['image', 'reference'];
     case 'statisticalAdjustment': return ['image', 'reference', 'controls'];
     case 'tonalAdjustment': case 'chromaticAdjustment': return ['image', 'controls'];
@@ -54,7 +55,7 @@ export function editorInputPorts(kind?: SchemeKind): readonly EditorInputPort[] 
     case 'view': return ['image', 'reference'];
     case 'frequencySpectrum': case 'spectrogram': case 'audioWaveform': case 'oscilloscope': return ['audio'];
     case 'vectorscope': case 'histogram': case 'rgbParade': case 'waveform':
-    case 'crop': case 'export': case 'transform': case 'curves': case 'contrast': case 'blur': case 'channels': return ['image'];
+    case 'crop': case 'export': case 'transform': case 'curves': case 'contrast': case 'blur': case 'channels': case 'invert': return ['image'];
     default: return [];
   }
 }
@@ -101,7 +102,8 @@ export function editorRenderRevisions(document: SchemeGraph, inputVersion?: stri
     const settings = [...reachable].sort().map(nodeId => {
       const node = elements.get(nodeId);
       return node && [node.id, node.kind, node.frame, node.background, node.transform, node.crop, node.merge, node.editorText,
-        node.corrector, node.curves, node.contrast, node.blur, node.shapeMask, node.channels, node.grade, node.controls, node.rawDevelop];
+        node.corrector, node.curves, node.contrast, node.blur, node.shapeMask, node.channels, node.chroma, node.premultipliedAlpha,
+        node.inverseMatrix, node.grade, node.controls, node.rawDevelop];
     });
     revisions.set(id, JSON.stringify([version, basis, settings, edges.sort(), measured?.sourcePort]));
   }
@@ -122,7 +124,7 @@ function junctionInputs(graph: SchemeGraph) {
 }
 
 export const pipelineMediaPorts = ['mediaA', 'mediaB'] as const;
-export const pipelineColorChannels = { r: 'R', g: 'G', b: 'B', y: 'Y', cb: 'Cb', cr: 'Cr', a: 'A' } satisfies Record<PipelineColorChannel, string>;
+export const pipelineColorChannels = { r: 'R', g: 'G', b: 'B', cr: 'Cr', cb: 'Cb', v: 'V', u: 'U', y: 'Y′', a: 'Alpha' } satisfies Record<PipelineColorChannel, string>;
 export const pipelineChannelHandles = (Object.keys(pipelineColorChannels) as PipelineColorChannel[]).map(channel => 'channel:' + channel);
 export function pipelineColorChannel(handle: string | null | undefined): PipelineColorChannel | undefined {
   return handle && pipelineChannelHandles.includes(handle) ? handle.slice(8) as PipelineColorChannel : undefined;
@@ -183,7 +185,7 @@ export function resolvedPipelineLinks(graph: SchemeGraph): SchemeGraph['lines'] 
 
 export const editorImageOutput = (kind?: SchemeKind) =>
   kind === 'import' || kind === 'view' || kind === 'frame' || kind === 'background' || kind === 'transform' || kind === 'merge' ||
-  kind === 'editorText' || kind === 'crop' || kind === 'corrector' || kind === 'curves' || kind === 'contrast' || kind === 'blur' || kind === 'shapeMask' || kind === 'channels' || kind === 'rawDevelop' || kind === 'tonalAdjustment' ||
+  kind === 'editorText' || kind === 'crop' || kind === 'corrector' || kind === 'curves' || kind === 'contrast' || kind === 'blur' || kind === 'shapeMask' || kind === 'channels' || kind === 'inverseMatrix' || kind === 'invert' || kind === 'rawDevelop' || kind === 'tonalAdjustment' ||
   kind === 'chromaticAdjustment' || kind === 'statisticalAdjustment';
 
 export function downstreamImageNodes(graph: SchemeGraph, source: string) {
@@ -205,16 +207,18 @@ export function downstreamImageNodes(graph: SchemeGraph, source: string) {
   return visited;
 }
 
-export type EditorCanvasPath = { source: SchemeElement; merged?: boolean; filtered?: 'crop' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'channels' | 'tonalAdjustment' | 'chromaticAdjustment' | 'statisticalAdjustment' | 'rawDevelop' | 'exrSlicer';
+export type EditorCanvasPath = { source: SchemeElement; merged?: boolean; filtered?: 'crop' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'channels' | 'inverseMatrix' | 'invert' | 'tonalAdjustment' | 'chromaticAdjustment' | 'statisticalAdjustment' | 'rawDevelop' | 'exrSlicer';
   transforms: Array<SchemeElement & { transform: NonNullable<SchemeElement['transform']> }> };
 
 export function editorCanvasSources(canvas: SchemeGraph) {
   const elements = new Map(canvas.elements.map(item => [item.id, item]));
   const resolvedLinks = resolvedPipelineLinks(canvas);
   const primaryViewerInputs = new Set(resolvedLinks.filter(line => (line.targetPort ?? 'image') === 'image').map(line => line.to));
-  const incoming = new Map(resolvedLinks.filter(line => (line.sourcePort === 'image' || typeof line.sourcePort === 'object') &&
-    (line.targetPort ?? 'image') === (elements.get(line.to)?.kind === 'merge' ? 'background' : 'image'))
-    .map(line => [line.to, line.from]));
+  const incoming = new Map(resolvedLinks.filter(line => {
+    const kind = elements.get(line.to)?.kind;
+    const primary = kind === 'merge' ? 'background' : kind === 'inverseMatrix' ? 'luma' : 'image';
+    return (line.sourcePort === 'image' || typeof line.sourcePort === 'object') && (line.targetPort ?? 'image') === primary;
+  }).map(line => [line.to, line.from]));
   for (const line of resolvedLinks) {
     if (line.targetPort === 'reference' && elements.get(line.to)?.kind === 'view' && !primaryViewerInputs.has(line.to) &&
       (line.sourcePort === 'image' || typeof line.sourcePort === 'object')) incoming.set(line.to, line.from);
@@ -232,7 +236,7 @@ export function editorCanvasSources(canvas: SchemeGraph) {
         for (const step of chain.reverse()) {
           if (step.kind === 'merge') root = { source: root.source, merged: true, transforms: [] };
           if (step.kind === 'crop' || step.kind === 'corrector' || step.kind === 'curves' || step.kind === 'contrast' || step.kind === 'blur' || step.kind === 'channels' ||
-            step.kind === 'rawDevelop' || step.kind === 'exrSlicer' || step.kind === 'tonalAdjustment' || step.kind === 'chromaticAdjustment' || step.kind === 'statisticalAdjustment')
+            step.kind === 'inverseMatrix' || step.kind === 'invert' || step.kind === 'rawDevelop' || step.kind === 'exrSlicer' || step.kind === 'tonalAdjustment' || step.kind === 'chromaticAdjustment' || step.kind === 'statisticalAdjustment')
             root = { ...root, filtered: step.kind };
           if (step.transform) root = { ...root, transforms: [...root.transforms, { ...step, transform: step.transform }] };
           roots.set(step.id, root);
@@ -261,7 +265,7 @@ export function editorImages(nodes: ImageNode[], links: DataLink[]) {
     const endpoint = canvas?.elements.find(item => item.kind === 'export');
     const path = canvas && endpoint ? editorCanvasSources(canvas).get(endpoint.id) : undefined;
     if (data.pipelineInput) outputs.set(id, data.editorOutput && { nodeId: id, asset: data.editorOutput });
-    else if (canvas?.elements.some(item => ['background', 'frame', 'transform', 'crop', 'merge', 'editorText', 'corrector', 'curves', 'contrast', 'blur', 'shapeMask', 'channels', 'rawDevelop', 'exrSlicer', 'tonalAdjustment', 'chromaticAdjustment', 'statisticalAdjustment'].includes(item.kind)))
+    else if (canvas?.elements.some(item => ['background', 'frame', 'transform', 'crop', 'merge', 'editorText', 'corrector', 'curves', 'contrast', 'blur', 'shapeMask', 'channels', 'inverseMatrix', 'invert', 'rawDevelop', 'exrSlicer', 'tonalAdjustment', 'chromaticAdjustment', 'statisticalAdjustment'].includes(item.kind)))
       outputs.set(id, data.editorOutput && { nodeId: id, asset: data.editorOutput });
     else if (path?.source.kind === 'import') passThrough.add(id);
     else outputs.set(id, undefined);

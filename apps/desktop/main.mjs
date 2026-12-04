@@ -19,7 +19,7 @@ import { compatibleAudio, mediaWaveform } from './media-waveform.mjs';
 import { bundledExifTool } from './bundled-metadata.mjs';
 import { DocumentEdits, chooseDocumentEditor, documentEditorFormat } from './document-edits.mjs';
 import { GitBindings } from './git-bindings.mjs';
-import { conversionTargets, relativeFolder, WorkflowRunner } from './workflow-runner.mjs';
+import { conversionTargets, relativeFolder, saverExportFolder, WorkflowRunner } from './workflow-runner.mjs';
 import { LiveEditors } from './live-editor.mjs';
 import { writeProjectHistory } from './project-history.mjs';
 import { ProjectResources } from './project-resources.mjs';
@@ -931,7 +931,7 @@ bridge('merge', async input => {
     if (!space.nodes.length && !space.groups?.length) return projectError('INVALID_INPUT', 'The selected project has no objects to merge.');
     if (space.nodes.some(({ content }) => content.kind !== 'note' &&
       (content.kind !== 'portal' || !mergeablePlains.has(content.typeId) || content.schemaVersion !== 1))) {
-      return projectError('MERGE_UNSUPPORTED', 'Merge supports projects containing notes, checklists, datasets, schemes and Site references. The selected project contains files or other objects that cannot be transferred safely.');
+      return projectError('MERGE_UNSUPPORTED', 'Merge supports projects containing notes, checklists, datasets, schemes and Web references. The selected project contains files or other objects that cannot be transferred safely.');
     }
     const anchorY = space => [...space.nodes.map(node => node.position.y),
       ...(space.groups ?? []).flatMap(group => group.frame ? [group.frame.position.y] : [])];
@@ -1189,7 +1189,17 @@ bridge('apply', async envelope => {
     try {
       const { folder } = request.change.config;
       if (typeof folder !== 'string') throw new Error('Use a valid folder name.');
-      if (path.isAbsolute(folder)) request.change.config.folder = projectExportFolder(openedDirectory, folder);
+      if (path.isAbsolute(folder)) {
+        const directory = openedDirectory;
+        const view = await coreRequestWhenAvailable(envelope, { kind: 'view', renderEditorOutputs: false }, { interactive: true });
+        if (!view.ok) return view;
+        if (directory !== openedDirectory || envelope.projectId !== openedProjectId) {
+          return projectError('PROJECT_CHANGED', 'The active project changed.');
+        }
+        const node = view.value.space.nodes.find(node => node.id === request.change.id);
+        request.change.config.folder = node?.content.typeId === 'forge.saver'
+          ? saverExportFolder(directory, folder).folder : projectExportFolder(directory, folder);
+      }
       else relativeFolder(folder, 'root');
     }
     catch (error) { return projectError('INVALID_INPUT', error.message); }
@@ -1224,7 +1234,7 @@ bridge('apply', async envelope => {
       const sites = before.value.space.nodes.filter(({ id, content }) =>
         content.kind === 'portal' && siteNodeType(content.typeId) && (deleted.includes(id) || (remaining && !remaining.has(id))));
       const purged = await Promise.allSettled(sites.map(({ id, content }) => discardSiteBrowser(envelope.projectId, id, content)));
-      if ((restored && !remaining) || purged.some(item => item.status === 'rejected')) result.warning = 'A deleted Site profile could not be fully cleared.';
+      if ((restored && !remaining) || purged.some(item => item.status === 'rejected')) result.warning = 'A deleted Web profile could not be fully cleared.';
     }
   }
   if (!result.ok || !directory) return result;
@@ -1884,10 +1894,9 @@ bridge('choose-export-path', async input => {
     const root = await realpath(openedDirectory);
     let defaultPath = root;
     try {
-      const value = typeof input.folder === 'string' ? input.folder : '';
-      const candidate = path.isAbsolute(value) ? value : path.join(root, ...relativeFolder(value, 'root'));
+      const destination = saverExportFolder(root, typeof input.folder === 'string' ? input.folder : 'root');
+      const candidate = destination.external ? destination.folder : path.join(root, ...destination.segments);
       const resolved = await realpath(candidate);
-      projectExportFolder(root, resolved);
       if ((await stat(resolved)).isDirectory()) defaultPath = resolved;
     } catch {}
     const choice = await dialog.showOpenDialog(window, {
@@ -1897,7 +1906,7 @@ bridge('choose-export-path', async input => {
     if (choice.canceled || !choice.filePaths[0]) return { ok: true, value: null };
     const directory = await realpath(choice.filePaths[0]);
     if (!(await stat(directory)).isDirectory()) throw new Error('Choose an existing export folder.');
-    return { ok: true, value: projectExportFolder(root, directory) };
+    return { ok: true, value: saverExportFolder(root, directory).folder };
   } catch (error) {
     return projectError('INVALID_INPUT', error.message);
   } finally { choosingDirectory = false; }
@@ -3204,17 +3213,17 @@ function browserForSite(projectId, nodeId, createEmpty = false) {
     const reply = await core.request({ kind: 'view' });
     if (!reply.ok) return reply;
     if (openedProjectId !== projectId || reply.value.space.projectId !== projectId || openingSites.get(nodeId) !== pending) {
-      return projectError('PROJECT_CHANGED', 'This Site no longer belongs to the open project.');
+      return projectError('PROJECT_CHANGED', 'This Web card no longer belongs to the open project.');
     }
     const content = reply.value.space.nodes.find(node => node.id === nodeId)?.content;
     if (content?.kind !== 'portal' || !siteNodeType(content.typeId) || content.schemaVersion !== 1) {
-      return projectError('INVALID_INPUT', 'Choose a Site card from Space.');
+      return projectError('INVALID_INPUT', 'Choose a Web card from Space.');
     }
     const { url, reference, anonymous } = JSON.parse(content.payload);
     if (!createEmpty && !(url || reference?.url)) return { ok: true, value: null };
     const profileDirectory = await projectWorkingDirectory(projectId, app.getPath('userData'));
     if (openedProjectId !== projectId || openingSites.get(nodeId) !== pending) {
-      return projectError('PROJECT_CHANGED', 'This Site no longer belongs to the open project.');
+      return projectError('PROJECT_CHANGED', 'This Web card no longer belongs to the open project.');
     }
     const browser = new SiteBrowser(window, {
       projectId, plainId: content.plainId, anonymous: anonymous === true || draftProjects.contains(openedDirectory),
@@ -3227,7 +3236,7 @@ function browserForSite(projectId, nodeId, createEmpty = false) {
     });
     siteBrowsers.set(nodeId, browser);
     return { ok: true, value: browser };
-  })().catch(() => projectError('SITE_UNAVAILABLE', 'The Site browser could not open. Return to Space and try again.'))
+  })().catch(() => projectError('SITE_UNAVAILABLE', 'The Web browser could not open. Return to Space and try again.'))
     .finally(() => { if (openingSites.get(nodeId) === pending) openingSites.delete(nodeId); });
   openingSites.set(nodeId, pending);
   return pending;
@@ -3235,11 +3244,11 @@ function browserForSite(projectId, nodeId, createEmpty = false) {
 
 bridge('site-attach', async input => {
   if (choosingDirectory || !openedProjectId || input?.projectId !== openedProjectId) {
-    return projectError('PROJECT_CHANGED', 'Open the project before browsing a Site.');
+    return projectError('PROJECT_CHANGED', 'Open the project before browsing in Web.');
   }
   if (typeof input.lease !== 'string' || !siteIdPattern.test(input.lease) ||
       typeof input.nodeId !== 'string' || !siteIdPattern.test(input.nodeId)) {
-    return projectError('INVALID_INPUT', 'Choose a Site card from Space.');
+    return projectError('INVALID_INPUT', 'Choose a Web card from Space.');
   }
   closeActiveSite();
   const binding = { lease: input.lease, nodeId: input.nodeId, projectId: openedProjectId,
@@ -3260,7 +3269,7 @@ bridge('site-attach', async input => {
       binding.browser = reply.value;
     }
     if (!binding.browser || activeSite !== binding || openedProjectId !== binding.projectId || choosingDirectory) {
-      return projectError('PROJECT_CHANGED', 'This Site is no longer open.');
+      return projectError('PROJECT_CHANGED', 'This Web card is no longer open.');
     }
     binding.browser.attach({
       update: state => {
@@ -3282,7 +3291,7 @@ bridge('site-attach', async input => {
     return { ok: true, value: true };
   } catch {
     if (activeSite === binding) closeActiveSite();
-    return projectError('SITE_UNAVAILABLE', 'The Site browser could not open. Return to Space and try again.');
+    return projectError('SITE_UNAVAILABLE', 'The Web browser could not open. Return to Space and try again.');
   } finally {
     if (activeSite === binding && !binding.browser) closeActiveSite();
   }
@@ -3298,7 +3307,7 @@ bridge('site-bounds', input => {
   const box = input.bounds;
   if (box !== null && (!box ||
       ![box.x, box.y, box.width, box.height].every(value => Number.isSafeInteger(value) && value >= 0 && value <= 16384))) {
-    return projectError('INVALID_INPUT', 'Invalid Site view bounds.');
+    return projectError('INVALID_INPUT', 'Invalid Web view bounds.');
   }
   const zoom = window.webContents.getZoomFactor();
   const inset = input.journalInset ?? 0;
@@ -3346,7 +3355,7 @@ bridge('source-preview', async input => {
 bridge('site-command', async input => {
   const browser = activeSite?.browser;
   if (!browser || input?.lease !== activeSite.lease || activeSite.projectId !== openedProjectId || choosingDirectory) {
-    return projectError('SITE_UNAVAILABLE', 'Open the active Site before browsing.');
+    return projectError('SITE_UNAVAILABLE', 'Open the active Web card before browsing.');
   }
   try {
     if (input.action === 'cinema-focus' && browser.cinema) browser.focusCinema(input.journal === true);
@@ -3364,12 +3373,12 @@ bridge('site-command', async input => {
     else if (input.action === 'cancel-download') browser.cancelDownload();
     else if (input.action === 'dismiss-download') browser.dismissDownload();
     else if (input.action === 'clear') return { ok: true, value: await browser.clear() };
-    else return projectError('INVALID_INPUT', 'Unknown Site command.');
+    else return projectError('INVALID_INPUT', 'Unknown Web command.');
     return { ok: true, value: true };
   } catch (error) {
     const message = error.message;
     return projectError('SITE_UNAVAILABLE', /^(?:Enter |Choose |This VLESS |This REALITY |The operating system )/.test(message)
-      ? message : 'The Site settings could not be updated.');
+      ? message : 'The Web settings could not be updated.');
   }
 }, { needsCore: false });
 

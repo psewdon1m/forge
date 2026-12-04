@@ -93,6 +93,7 @@ try {
   await expect(page.getByText('Project history', { exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Logs guide', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Read and manage Logs', exact: true })).toBeVisible();
+  await expect(page.getByText('Send Signal Timer pulse', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Open Logs', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Logs', exact: true })).toBeVisible();
   await chromeCommand(page, 'File', 'Settings');
@@ -121,6 +122,11 @@ try {
   await expect(search).toHaveValue('');
   await expect(conflict).toBeVisible();
   await chromeCommand(page, 'File', 'Settings');
+  const settingsSearch = page.getByRole('searchbox', { name: 'Search settings' });
+  await settingsSearch.fill('Saver export path');
+  await settingsSearch.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Storage & backups', exact: true })).toBeVisible();
+  await expect(page.getByText('Set file export folders on each Saver card.', { exact: false })).toBeVisible();
   await page.getByRole('button', { name: 'Storage & backups', exact: true }).click();
   await page.getByRole('button', { name: 'Section guide', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Storage & backups preferences', exact: true })).toBeVisible();

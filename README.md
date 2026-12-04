@@ -6,7 +6,7 @@ Forge is an autonomous Windows desktop workspace. A project owns a local directo
 
 ## Local development
 
-Prerequisites: Windows x64, Node.js 24.14.0, npm 11.9.0, Git for Windows and Rust 1.94.1 with a native Windows toolchain. The Site fixture uses the OpenSSL installed with Git for Windows. Set `FORGE_TEST_OPENSSL` if it lives at a different absolute path.
+Prerequisites: Windows x64, Node.js 24.14.0, npm 11.9.0, Git for Windows and Rust 1.94.1 with a native Windows toolchain. The Web fixture uses the OpenSSL installed with Git for Windows. Set `FORGE_TEST_OPENSSL` if it lives at a different absolute path.
 
 1. Run `./scripts/setup.ps1` in PowerShell.
 2. Build Core using `cargo build --locked --release -p forge-core` and copy `target/release/forge-core.exe` to `.local/bin/`. On a development machine with Docker Desktop and no native Rust compiler, run `./scripts/build-core-windows-dev.ps1` instead.
@@ -27,27 +27,29 @@ Use **Add Directory** in Space to browse the project tree. Right-click to create
 
 Use **Add Gallery** to import images and videos or select media already in Space. Video tiles show a poster and open a local player. Connect Gallery's Images port to **Palette** and choose an even color count from 2 to 20. Palette updates automatically and displays the color shares on Space. [Gallery playback](docs/contracts/file-lifecycle.md#gallery-and-file-video) · [Data Links contract](docs/contracts/data-links-v1.md)
 
-Connect File or Gallery to **Metadata** and select **Calculate** to inspect the files. Select a row to see its exact version, hash and available image fields. Images with EXIF coordinates offer **Show EXIF location** in a current result. Run `node tests/metadata-desktop.mjs` to verify the workflow. [Metadata contract](docs/contracts/data-links-v1.md#metadata)
+Connect File, Gallery, Directory, Pool or a compatible Editor output to **Metadata Inspection**. Open the node to inspect technical fields, tags, file structure and reports for the selected version. Connect Metadata to Dataset for tabular results. Use **Metadata Cleaner** with a Signal to create cleaned copies and a per-file report. [Metadata Inspection and Cleaner](docs/contracts/data-links-v1.md#metadata-inspection)
 
-Connect File, Gallery or Note to **Comparison**, select two different items and select **Calculate**. Compare lines from notes, TXT, Markdown, DOCX or PDF. Image pairs show both previews and a pixel difference for matching dimensions up to four million pixels. [Comparison contract](docs/contracts/data-links-v1.md#comparison)
+Connect visual sources to **Comparison** to review two photos, two videos, or a photo and a video. An Editor output can supply the edited version alongside the original. [Comparison contract](docs/contracts/data-links-v1.md#comparison)
 
-Connect the **Directory** files port to Metadata or Comparison to analyze the project tree. **Check source** checks for external edits. In Comparison it also refreshes the choices. Run `node tests/directory-source-desktop.mjs` to verify the workflow and access boundaries. [Directory source contract](docs/contracts/data-links-v1.md#directory)
+Connect the **Directory** Files output to Metadata Inspection to inspect files in the selected tree, or route its visual files through Pool to Comparison. [Directory source contract](docs/contracts/data-links-v1.md#directory)
 
 Use **Add Scheme** to draw a diagram, connect shapes and save it with the project. **Export Scheme JSON** and **Open Scheme JSON** exchange the editable diagram using the open v1 format. Connect its text port to Comparison to compare labels. [Scheme contract](docs/contracts/scheme-v1.md)
 
-Use **Add Editor** to link an image version and build a recipe from Crop, Resize, Exposure and Color adjustment nodes. Render a draft preview, save the recipe and confirm a PNG or JPEG export to make a new project file. [Editor contract](docs/contracts/editor-v1.md)
+Use **Add Editor** to edit one imported file. For photos and videos, move a slider or type its value. Video renders start from Render, an incoming Signal, or a Saver request. Use **Saver** to write Files to a writable folder inside or outside the project. It creates missing folders and replaces files with matching names.
 
-Use **Add Git** and choose the root of an existing working tree. Review the staged and unstaged changes, create a local commit, or switch branches from a clean working tree. Open remote hosting in Site. [Git Plain](docs/contracts/git-plain.md)
+Use **Add Pipeline** to build a processing graph with Viewer, Crop, Channel Separation, Inverse Matrix, Invert and RAW Develop. Export publishes the graph result, with SDR PNG or linear OpenEXR available as explicit formats. [Pipeline contract](docs/contracts/editor-v1.md)
 
-Use **Add Site** to browse an HTTPS source in an isolated profile. Its URL updates as you browse, and the card shows a live, silent preview. [Site profile](docs/contracts/site-profile.md)
+Use **Add Git** and choose the root of an existing working tree. Review the staged and unstaged changes, create a local commit, or switch branches from a clean working tree. Open remote hosting in Web. [Git Plain](docs/contracts/git-plain.md)
 
-Use **Add Research** and connect a TXT, Markdown or PDF file, a saved Site quote, text, or an image. Research captures selected material, preserves old versions and lets you cite a selection from a saved version. For PDFs with no readable text layer, **Enter PDF text** saves your excerpt with the exact attachment. Search covers titles and text in saved versions. Project backups include the research and its managed attachments. [Research source provenance](docs/contracts/source-provenance.md)
+Use **Add Web** to browse an HTTPS source in an isolated profile. Its URL updates as you browse, and the card shows a live, silent preview. [Web profile](docs/contracts/site-profile.md)
+
+Use **Add Research** and connect a TXT, Markdown or PDF file, a saved Web quote, text, or an image. Research captures selected material, preserves old versions and lets you cite a selection from a saved version. For PDFs with no readable text layer, **Enter PDF text** saves your excerpt with the exact attachment. Search covers titles and text in saved versions. Project backups include the research and its managed attachments. [Research source provenance](docs/contracts/source-provenance.md)
 
 Connect a PCM WAV file to Research to listen to the saved recording and add a versioned transcript. Enter start and end times in seconds. Select a time range to seek in the recording, or select text to cite the transcript. [Research audio and transcripts](docs/contracts/source-provenance.md#local-audio-and-transcripts)
 
 If whisper.cpp is running locally, choose **Transcribe automatically** to review the exact WAV and approve sending it to the local provider. Review the proposed segments before saving them as a new Research version. [Automatic transcription setup](docs/contracts/source-provenance.md#automatic-transcription)
 
-Use **Add Intelligent** to review material from linked Palette, Research, Dataset, saved Site quotes and text. Choose the local test provider or an installed Ollama model on this computer. Review exact inputs before sending and save responses explicitly to the project. [Model context and provider workflow](docs/contracts/model-context.md)
+Use **Add Intelligent** to review material from linked Palette, Research, Dataset, saved Web quotes and text. Choose the local test provider or an installed Ollama model on this computer. Review exact inputs before sending and save responses explicitly to the project. [Model context and provider workflow](docs/contracts/model-context.md)
 
 For a new Windows installation, download `Forge-Installer-<version>.exe` from a release that includes the wizard. Double-click it and choose a per-user folder and Start menu group. The desktop shortcut is optional. The installer works offline and keeps the application profile in the chosen Forge folder when you uninstall. [Release runbook](docs/runbooks/release.md)
 
