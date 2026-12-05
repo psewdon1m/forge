@@ -96,6 +96,51 @@ pub(crate) fn editor_format(format: crate::AssetFormat) -> bool {
     )
 }
 
+pub(crate) fn editor_media_kind(format: crate::AssetFormat) -> Option<&'static str> {
+    use crate::AssetFormat::*;
+    match format {
+        Jpeg | Png | Webp | Tiff => Some("photo"),
+        Mp4 | Mov | Mkv | Webm => Some("video"),
+        _ => None,
+    }
+}
+
+pub(crate) fn editor_preset(content: &Content, format: crate::AssetFormat) -> Option<Value> {
+    let Content::Portal {
+        type_id,
+        schema_version: 1,
+        payload,
+        ..
+    } = content
+    else {
+        return None;
+    };
+    if type_id != EDITOR {
+        return None;
+    }
+    let saved: Value = serde_json::from_str(payload).ok()?;
+    let preset = saved.get("config")?.get("mediaPreset")?;
+    let kind = editor_media_kind(format)?;
+    (preset["kind"].as_str() == Some(kind) && preset["recipe"].is_object())
+        .then(|| preset["recipe"].clone())
+}
+
+pub(crate) fn clear_other_editor_preset(content: &mut Content, format: crate::AssetFormat) {
+    if editor_preset(content, format).is_none()
+        && let Content::Portal {
+            type_id,
+            schema_version: 1,
+            payload,
+            ..
+        } = content
+        && type_id == EDITOR
+        && serde_json::from_str::<Value>(payload)
+            .is_ok_and(|value| value["config"].get("mediaPreset").is_some())
+    {
+        *payload = "{}".into();
+    }
+}
+
 pub(crate) fn known(kind: &str) -> bool {
     signal(kind)
         || matches!(

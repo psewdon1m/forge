@@ -125,7 +125,7 @@ const desktopUpdates = new DesktopUpdates({
 });
 protocol.registerSchemesAsPrivileged([imageScheme, audioScheme, videoScheme, pixelsScheme].map(scheme => ({
   scheme, privileges: { standard: true, secure: true, stream: true,
-    corsEnabled: scheme === videoScheme || scheme === pixelsScheme, supportFetchAPI: scheme === videoScheme || scheme === pixelsScheme },
+    corsEnabled: scheme !== audioScheme, supportFetchAPI: scheme === videoScheme || scheme === pixelsScheme },
 })));
 
 let window;
@@ -616,6 +616,7 @@ function watchProjectDirectory(directory, projectId) {
 }
 
 async function openDirectory({ kind, directory, title, expectedProjectId }) {
+  await liveEditors.flushDrafts();
   const result = kind === 'createIn' ? await core.request({ kind, parent: directory, title })
     : openedDirectory === directory ? await core.request({ kind: 'view' })
     : await core.request({ kind, directory, expectedProjectId: expectedProjectId ?? null });
@@ -854,6 +855,7 @@ bridge('save-as', async input => {
   }
   choosingDirectory = true;
   try {
+    await liveEditors.flushDrafts();
     const draft = openedDirectory;
     if (!draftProjects.contains(draft)) {
       const saved = await core.request({ kind: 'apply', request: {
@@ -992,6 +994,7 @@ bridge('gallery-image-fullscreen', active => {
 }, { needsCore: false });
 
 async function closeProject() {
+  await liveEditors.flushDrafts();
   const result = await core.request({ kind: 'close' });
   if (result.ok) {
     void modelPreview.clear();
@@ -1210,6 +1213,15 @@ bridge('apply', async envelope => {
   }
   const directory = openedDirectory;
   const kind = request.change?.kind;
+  if (kind === 'paste') {
+    const { captureEditorPresets, ...change } = request.change;
+    // A drag copy snapshots the live Editor now. Clipboard paste already carries
+    // the settings captured when the selection was copied.
+    if (captureEditorPresets === true && Array.isArray(change.nodes)) {
+      change.nodes = withEditorCopyPresets(envelope.projectId, change.nodes);
+    }
+    request.change = change;
+  }
   const deleted = ['deleteSelection', 'archiveSelection'].includes(kind) ? request.change.ids ?? [] :
     ['deleteNode', 'archiveNode'].includes(kind) ? [request.change.id] : [];
   const restored = ['restoreRevision', 'undo', 'redo'].includes(kind);
@@ -1352,6 +1364,15 @@ bridge('dataset-clipboard-write', input => {
   return writeClipboardText(input.text);
 }, { needsCore: false });
 
+function withEditorCopyPresets(projectId, nodes) {
+  return nodes.map(node => {
+    if (node?.content?.typeId !== 'forge.simple-editor') return node;
+    const preset = liveEditors.clipboardPreset(projectId, node.id);
+    if (!preset) return node;
+    return { ...node, content: { ...node.content, payload: JSON.stringify({ config: { mediaPreset: preset } }) } };
+  });
+}
+
 bridge('clipboard-write', async input => {
   if (choosingDirectory) return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
   if (!openedProjectId || input?.projectId !== openedProjectId) {
@@ -1371,15 +1392,20 @@ bridge('clipboard-write', async input => {
   if (!Array.isArray(payload?.nodes) || payload.nodes.length > 25_000) {
     return projectError('INVALID_INPUT', 'Invalid Forge clipboard objects.');
   }
+  payload.nodes = withEditorCopyPresets(input.projectId, payload.nodes);
+  const selection = clipboardHeader + JSON.stringify(payload);
+  if (Buffer.byteLength(selection) > clipboardGraphLimit) {
+    return projectError('INVALID_INPUT', 'The selected objects exceed the clipboard size limit.');
+  }
   choosingDirectory = true;
   try {
     const reply = await core.request({ kind: 'clipboardAssets', ids: payload.nodes.map(node => node.id) });
     if (!reply.ok) return reply;
     const assets = reply.value;
-    if (!assets.length) return await writeClipboardText(input.text);
+    if (!assets.length) return await writeClipboardText(selection);
     return await withClipboardDirectory(async makePath => {
       const files = [];
-      let length = Buffer.byteLength(input.text);
+      let length = Buffer.byteLength(selection);
       for (const [index, asset] of assets.entries()) {
         const encodedLength = Math.ceil(asset.bytes / 3) * 4 + Buffer.byteLength(JSON.stringify(asset)) + 64;
         if (length + encodedLength > clipboardLimit) continue;
@@ -1546,8 +1572,8 @@ bridge('cancel-import', async input => {
     throw error;
   }
 }, { needsCore: false });
-function currentAsset(input) {
-  if (choosingDirectory) return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
+function currentAsset(input, acceptedDraft = false) {
+  if (choosingDirectory && !acceptedDraft) return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
   if (!openedProjectId || input?.projectId !== openedProjectId) {
     return projectError('PROJECT_CHANGED', 'Open the project again before reading its files.');
   }
@@ -1558,7 +1584,7 @@ function coreRequestWhenAvailable(input, command, options) {
   const requester = core;
   const directory = openedDirectory;
   return requester.whenAvailable(() => {
-    const current = currentAsset(input);
+    const current = currentAsset(input, command.kind === 'saveLiveEditorDraft');
     if (!current.ok) return current;
     if (requester !== core || directory !== openedDirectory) {
       return projectError('PROJECT_CHANGED', 'Open the project again before reading its files.');
@@ -1728,7 +1754,7 @@ async function presentProjectVideo({ projectId, nodeId, format, compatibility, v
   if (!copy.ok) return copy;
   try {
     const tracks = timeline === true ? await videoTimelineInfo(ffmpeg(), { file: copy.value.file, format }, copy.value.directory) : undefined;
-    const media = compatibility ? await compatibleVideo(copy.value, format, compatibility, isCurrent, projectId, viewer === true) : copy.value;
+    const media = compatibility ? await compatibleVideo(copy.value, format, compatibility, isCurrent, projectId, viewer === true || timeline === true) : copy.value;
     if (!media || !isCurrent()) {
       await assetOpen.discard(copy.value.directory);
       return projectError('SOURCE_CHANGED', 'The video source changed. Choose it again.');
@@ -2840,7 +2866,7 @@ bridge('viewer-asset', async input => {
     const useCompatibleAudio = input.audioCompatibility === true && mime?.startsWith('audio/');
     const samples = useCompatibleAudio ? await compatibleAudio({ ...copy.value, mime }) : copy.value;
     const src = mime ? await assetOpen.presentViewerMedia(samples, useCompatibleAudio ? 'audio/flac' : mime, nodeId)
-      : await assetOpen.presentImage(copy.value, true);
+      : await assetOpen.presentImage({ ...copy.value, editorPixels: input.editorPixels === true }, true);
     return { ok: true, value: { src, media: Boolean(mime), bytes: details.value.bytes } };
   } catch (error) {
     await assetOpen.discard(copy.value.directory);
@@ -3552,7 +3578,7 @@ if (fixtureMode) {
     openSite: openQualificationSite,
     showForge,
     hasTray: () => Boolean(tray && !tray.isDestroyed()),
-    openTrayMenu: () => tray?.emit('right-click', {}, tray.getBounds()),
+    openTrayMenu: (button = 'right') => tray?.emit(button === 'left' ? 'click' : 'right-click', {}, tray.getBounds()),
     closeSite,
     async clearSite(siteId) {
       if (!/^[a-z0-9-]{1,48}$/.test(siteId)) throw new Error('Invalid qualification input');
@@ -3631,16 +3657,17 @@ app.whenReady().then(async () => {
   if (process.platform === 'win32') {
     tray = new Tray(fileURLToPath(new URL('./anvil.ico', import.meta.url)));
     tray.setToolTip('Forge');
-    tray.on('click', showForge);
     trayMenu = createTrayMenu({
       entryPath: path.join(rendererDirectory, 'tray-menu.html'),
       openForge: showForge,
       restoreTrayFocus: () => tray.focus(),
       quitForge: () => { void requestTrayQuit().catch(() => {}); },
     });
-    tray.on('right-click', (_event, bounds) => {
+    const showTrayMenu = (_event, bounds) => {
       if (!quitting && window && !window.isDestroyed()) void trayMenu.showAtTray(bounds);
-    });
+    };
+    tray.on('click', showTrayMenu);
+    tray.on('right-click', showTrayMenu);
   }
   const profile = session.defaultSession;
   profile.webRequest.onBeforeRequest({ urls: [imageScheme, audioScheme, videoScheme, pixelsScheme].map(scheme => scheme + '://*/*') }, (details, callback) => {
@@ -3688,12 +3715,12 @@ app.on('before-quit', event => {
   tray?.destroy();
   if (activeImport && !activeImport.committing) void core?.cancelImport(activeImport.operationId).catch(() => {});
   if (activeAnalysis) void core?.cancelAnalysis(activeAnalysis.operationId).catch(() => {});
-  core?.close();
   pipelinePreviewCore?.close();
   intelligent.clear();
   transcription.clear();
   closeProjectSites();
-  const previewsClosed = Promise.allSettled([assetOpen.clearPreviews(), clearAudioScopeCopies(), liveEditors.clear(), metadataIntelligence.clear()])
+  const draftsSaved = liveEditors.flushDrafts().then(() => core?.close());
+  const previewsClosed = draftsSaved.then(() => Promise.allSettled([assetOpen.clearPreviews(), clearAudioScopeCopies(), liveEditors.clear(), metadataIntelligence.clear()]))
     .then(() => draftProjects.close());
   void Promise.allSettled([previewsClosed, modelPreview.clear(), diagnostics.stop()]).then(() => {
     // A blocked renderer cannot run the normal close handlers.

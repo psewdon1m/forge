@@ -227,6 +227,11 @@ enum Command {
     LiveEditorInput {
         id: Uuid,
     },
+    SaveLiveEditorDraft {
+        id: Uuid,
+        version: Uuid,
+        recipe: Value,
+    },
     LiveEditorOutput {
         id: Uuid,
         version: Uuid,
@@ -1015,6 +1020,14 @@ fn execute(
                 }
                 Command::LiveEditorInput { id } => {
                     Ok(serde_json::to_value(project.live_editor_input(id)?)?)
+                }
+                Command::SaveLiveEditorDraft {
+                    id,
+                    version,
+                    recipe,
+                } => {
+                    project.save_live_editor_draft(id, version, &recipe)?;
+                    Ok(Value::Null)
                 }
                 Command::LiveEditorOutput { id, version, file } => Ok(serde_json::to_value(
                     project.set_live_editor_output(id, version, file)?,

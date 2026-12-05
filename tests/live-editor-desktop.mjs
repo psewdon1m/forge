@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import electron from 'electron';
 import { _electron, expect } from '@playwright/test';
 import { PDFDocument, PDFName } from 'pdf-lib';
-import { chromeCommand, expectNoticeDetail, openSpaceNode, zoomDocument } from './chrome-command.mjs';
+import { chromeCommand, expectNoticeDetail, isolateClipboard, openSpaceNode, zoomDocument } from './chrome-command.mjs';
 import { onePagePdf, oneParagraphDocx, oneWorksheetXlsx } from './document-fixtures.mjs';
 
 const workspace = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -18,10 +18,16 @@ const run = await mkdtemp(path.join(qualification, 'live-editor-'));
 const title = 'Live Editor';
 const folder = path.join(run, title);
 const outside = path.join(run, 'External.md');
+const softwarePreview = process.argv.includes('--software-preview');
+if (softwarePreview) {
+  await mkdir(path.join(run, 'Profile'), { recursive: true });
+  await writeFile(path.join(run, 'Profile', 'hardware-acceleration.json'), '{"enabled":false}');
+}
 const app = await _electron.launch({ executablePath: electron, args: [workspace], env: {
   ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile'),
 } });
 try {
+  await isolateClipboard(app);
   const page = await app.firstWindow();
   const window = await app.browserWindow(page);
   await window.evaluate(window => { window.showInactive(); window.webContents.setBackgroundThrottling(false); });
@@ -73,20 +79,29 @@ try {
   await page.getByLabel('Project name').fill(title);
   await button(page, 'Create project').click();
   await expect(button(page, 'Import files')).toBeEnabled();
-  const png = await page.evaluate(() => {
+  const [png, gradedPng] = await page.evaluate(() => {
     const canvas = document.createElement('canvas');
     canvas.width = 160;
     canvas.height = 120;
     const context = canvas.getContext('2d');
     context.fillStyle = '#96a64a';
     context.fillRect(0, 0, 160, 120);
-    return canvas.toDataURL().split(',')[1];
+    const flat = canvas.toDataURL().split(',')[1];
+    const gradient = context.createLinearGradient(0, 0, canvas.width, canvas.height);
+    gradient.addColorStop(0, '#183555');
+    gradient.addColorStop(.6, '#9caa59');
+    gradient.addColorStop(1, '#d17947');
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = '#d3e4b3';
+    context.fillRect(63, 37, 28, 31);
+    return [flat, canvas.toDataURL().split(',')[1]];
   });
   const documents = {
     'notes.txt': 'original text\n', 'notes.md': '# Original', 'data.json': '{"status":"original"}',
     'grid.csv': 'name,count\nFirst,3\n',
     'book.xlsx': oneWorksheetXlsx('First entry'),
-    'sample.png': Buffer.from(png, 'base64'), 'hidden.pdf': onePagePdf('PRIVATE CONTENT'),
+    'sample.png': Buffer.from(png, 'base64'), 'second.png': Buffer.from(gradedPng, 'base64'), 'hidden.pdf': onePagePdf('PRIVATE CONTENT'),
     'letter.docx': oneParagraphDocx('Original letter'),
     'no.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20"/></svg>',
   };
@@ -148,7 +163,8 @@ try {
   const ready = () => expect(editor.getByText('Files ready')).toBeVisible({ timeout: 40_000 });
   async function previewPixel(locator, position = .5) {
     const box = await locator.boundingBox();
-    const area = { x: Math.floor(box.x + box.width * position), y: Math.floor(box.y + box.height * position), width: 1, height: 1 };
+    const [x, y] = Array.isArray(position) ? position : [position, position];
+    const area = { x: Math.floor(box.x + box.width * x), y: Math.floor(box.y + box.height * y), width: 1, height: 1 };
     return app.evaluate(async ({ BrowserWindow }, rect) => {
       const image = await BrowserWindow.getAllWindows()[0].webContents.capturePage(rect, { stayHidden: true, stayAwake: true });
       const [blue, green, red, alpha] = image.toBitmap();
@@ -170,8 +186,7 @@ try {
     const photo = editor.getByRole('img', { name: 'sample.png' });
     await expect(photo).toBeVisible();
     const initialSource = await photo.getAttribute('src');
-    await field('Exposure').hover({ timeout: 2500 });
-    await expect(page.getByRole('tooltip')).toContainText('Type a value and press Enter or leave the field to apply.', { timeout: 4000 });
+    await expect(field('Exposure')).toHaveAttribute('data-help', /^Type a value and press Enter or leave the field to apply/);
     await enter('Exposure', '-40%', '-0.4');
     await ready();
     await expect(photo).toHaveAttribute('src', initialSource);
@@ -260,7 +275,7 @@ try {
   async function verifyStableMediaEffects() {
     const adjustments = [
       ['Exposure', '.55'], ['Contrast', '.30'], ['Saturation', '.42'], ['Temperature', '-.47'], ['Tint', '.38'],
-      ['Highlights', '.30'], ['Shadows', '-.32'], ['Vignette', '.75'], ['Sharpen', '1.05'], ['Grain', '.61'],
+      ['Highlights', '.30'], ['Shadows', '-.32'], ['Vignette darkness', '.75'], ['Sharpen', '1.05'], ['Grain', '.61'],
       ['Grain threshold', '.30'], ['Grain size', '4'],
     ];
     await open('sample.png');
@@ -273,7 +288,7 @@ try {
       const slider = editor.getByRole('slider', { name, exact: true });
       await slider.dispatchEvent('pointerdown', { button: 0 });
       await slider.fill(setting);
-      await expect(photo).toHaveCSS('filter', /^url/);
+      await expect(editor.locator('.live-media-processed:not([hidden])')).toHaveCount(1);
       // Wait for the compositor to paint the live effect while Files is still on the previous edit.
       await photo.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       const before = await previewPixel(frame, .24);
@@ -281,19 +296,19 @@ try {
       await ready();
       assert.equal(Number(await slider.inputValue()), Number(setting), name);
       await expect(photo).toHaveAttribute('src', original);
-      await expect(photo).toHaveCSS('filter', /^url/);
+      await expect(editor.locator('.live-media-processed:not([hidden])')).toHaveCount(1);
       const after = await previewPixel(frame, .24);
       assert(Math.max(...before.map((channel, index) => Math.abs(channel - after[index]))) <= 2,
         `${name} preview changed after Files was published: ${before} → ${after}`);
     }
     for (const [name, color] of [['Highlights color', '#aa4665'], ['Shadows color', '#3c6d93']]) {
-      const control = editor.getByLabel(name);
+      const control = editor.getByLabel(name, { exact: true });
       await control.fill(color);
       await control.blur();
       await ready();
       await expect(control).toHaveValue(color);
       await expect(photo).toHaveAttribute('src', original);
-      await expect(photo).toHaveCSS('filter', /^url/);
+      await expect(editor.locator('.live-media-processed:not([hidden])')).toHaveCount(1);
     }
     for (const name of ['Flip horizontally', 'Flip vertically']) {
       const flip = button(editor, name);
@@ -327,8 +342,7 @@ try {
     await expect(coloredGrain).not.toBeChecked();
     await coloredGrain.check();
     await ready();
-    await expect(editor.locator('feTurbulence')).toHaveAttribute('baseFrequency', '0.205');
-    await expect(editor.locator('feColorMatrix[type="saturate"]')).toHaveAttribute('values', '1');
+    assert.equal((await value('liveEditorOpen', { projectId, nodeId: editorId, versionId: (await currentAsset('sample.png')).versionId })).recipe.grainColored, true);
     await coloredGrain.press('Control+z');
     await expect(coloredGrain).not.toBeChecked();
     await ready();
@@ -357,15 +371,15 @@ try {
       await expect(video).toHaveAttribute('src', videoSource);
     }
     await coloredGrain.check();
-    await expect(editor.locator('feColorMatrix[type="saturate"]')).toHaveAttribute('values', '1');
+    await expect(editor.locator('canvas[data-preview]:not([hidden])')).toHaveCount(1);
     for (const [name, color] of [['Highlights color', '#aa4665'], ['Shadows color', '#3c6d93']]) {
-      const control = editor.getByLabel(name);
+      const control = editor.getByLabel(name, { exact: true });
       await control.fill(color);
       await control.blur();
       await expect(control).toHaveValue(color);
     }
     await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(started);
-    await expect(video).toHaveCSS('filter', /^url/);
+    await expect(editor.locator('canvas[data-preview]:not([hidden])')).toHaveCount(1);
     await expect(video).toHaveAttribute('data-transport-events', '');
     await play.click();
     await expect(play).toHaveAccessibleName('Play preview');
@@ -567,17 +581,17 @@ try {
     await page.mouse.down();
     await expect.poll(async () => (await previewPixel(frame))[0]).toBeGreaterThan(beforeExposure[0] + 20);
     await expect(picture).toHaveAttribute('src', source);
-    await expect(picture).toHaveCSS('filter', /^url/);
+    await expect(editor.locator('.live-media-processed:not([hidden])')).toHaveCount(1);
     await page.mouse.up();
     await exposure.click({ modifiers: ['Control'] });
     await expect(exposure).toHaveValue('0');
-    const vignette = editor.getByRole('slider', { name: 'Vignette', exact: true });
+    const vignette = editor.getByRole('slider', { name: 'Vignette darkness', exact: true });
     const beforeVignette = await previewPixel(frame, .15);
     await vignette.fill('1');
     await expect.poll(async () => (await previewPixel(frame, .15))[0]).toBeLessThan(beforeVignette[0] - 12);
     await vignette.click({ modifiers: ['Control'] });
     await ready();
-    await expect(picture).toHaveCSS('filter', 'none');
+    await expect(editor.locator('canvas[data-preview]:not([hidden])')).toHaveCount(0);
     await expect.poll(async () => {
       const pixel = await previewPixel(frame);
       return Math.max(...[150, 166, 74, 255].map((channel, index) => Math.abs(channel - pixel[index])));
@@ -594,7 +608,7 @@ try {
         value = await control.inputValue();
         assert(Math.abs(Number(value)) > .35, label + ' did not reach the intended slider position');
         await expect(picture).toHaveAttribute('src', source);
-        await expect(picture).toHaveCSS('filter', /^url/);
+        await expect(editor.locator('.live-media-processed:not([hidden])')).toHaveCount(1);
         await expect.poll(async () => {
           live = await previewPixel(frame);
           return changes.every((direction, channel) => direction
@@ -604,7 +618,7 @@ try {
       await ready();
       await expect(control).toHaveValue(value);
       await expect(picture).toHaveAttribute('src', source);
-      await expect(picture).toHaveCSS('filter', /^url/);
+      await expect(editor.locator('.live-media-processed:not([hidden])')).toHaveCount(1);
       await expect.poll(async () => {
         const rendered = await previewPixel(frame);
         return Math.max(...live.map((channel, index) => Math.abs(channel - rendered[index])));
@@ -616,7 +630,7 @@ try {
     await editor.getByRole('slider', { name: 'Tint', exact: true }).click({ modifiers: ['Control'] });
     await ready();
     await exposure.fill('.50');
-    const shadowsColor = editor.getByLabel('Shadows color');
+    const shadowsColor = editor.getByLabel('Shadows color', { exact: true });
     await shadowsColor.fill('#5678aa');
     await shadowsColor.press('Control+z');
     await expect(shadowsColor).toHaveValue('#808080');
@@ -628,7 +642,7 @@ try {
     await expect(shadowsColor).toHaveValue('#5678aa');
     await ready();
     await expect(picture).toHaveAttribute('src', source);
-    await expect(picture).toHaveCSS('filter', /^url/);
+    await expect(editor.locator('.live-media-processed:not([hidden])')).toHaveCount(1);
     const flip = button(editor, 'Flip horizontally');
     await flip.click();
     await expect(flip).toHaveAttribute('aria-pressed', 'true');
@@ -728,7 +742,7 @@ try {
     const video = editor.locator('video');
     const clipSource = await video.getAttribute('src');
     await editor.getByRole('slider', { name: 'Temperature', exact: true }).fill('.50');
-    await expect(video).toHaveCSS('filter', /^url/);
+    await expect(editor.locator('canvas[data-preview]:not([hidden])')).toHaveCount(1);
     await expect(video).toHaveAttribute('src', clipSource);
     const viewportSize = await tracks.evaluate(element => element.clientWidth);
     const tracksBox = await tracks.boundingBox();
@@ -1020,7 +1034,7 @@ try {
     await button(timeline, 'Play preview').click();
     await expect.poll(() => scopedVideo.evaluate(element => element.currentTime)).toBeGreaterThan(2);
     await expect.poll(() => scopedVideo.evaluate(element => element.volume)).toBeCloseTo(.7, 2);
-    await expect(editor.locator('.live-media-effects feFuncR[slope]').first()).toHaveAttribute('slope', String(2 ** .9));
+    await expect.poll(async () => (await previewPixel(frame))[0]).toBeGreaterThan(130);
     await button(timeline, 'Pause preview').click();
     await videoClips.nth(1).click();
     await expect(clipLabel).toHaveText('Clip 02');
@@ -1300,6 +1314,8 @@ try {
     assert.equal(savedOnDemand.failed, 0);
     await expect.poll(async () => (await videoRenderLogs()).rows.find(row => row.correlationId === savedOnDemand.pulse)?.details.operation)
       .toBe('editorRenderSaver');
+    const editorComponentLogs = await value('logsPage', { before: null, query: 'component:editor', limit: 50 });
+    assert(editorComponentLogs.rows.some(row => row.correlationId === savedOnDemand.pulse && row.details.operation === 'editorRenderSaver'));
 
     const renders = (await videoRenderLogs()).rows.length;
     await open('clip.mp4');
@@ -1315,13 +1331,206 @@ try {
     assert.equal((await videoRenderLogs()).rows.length, renders);
   }
 
+  async function verifyOpticsAndCopies() {
+    const frame = editor.locator('.live-media-frame');
+    const slider = name => editor.getByRole('slider', { name, exact: true });
+    const color = name => editor.getByLabel(name, { exact: true });
+    const photos = ['second.png', 'sample.png'];
+    const samples = [[.05, .04], [.4, .06], [.96, .54], [.3, .45], [.4, .94], [.85, .86]];
+    const pixels = async () => {
+      // A slider event submits the new frame before Chromium presents it.
+      await frame.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      return Promise.all(samples.map(sample => previewPixel(frame, sample)));
+    };
+    const differences = (left, right) => left.flatMap((pixel, index) =>
+      pixel.slice(0, 3).map((channel, c) => Math.abs(channel - right[index][c])));
+    const exportedPixels = (filename, width, height, second = 0) => {
+      const bytes = execFileSync(process.env.FORGE_MEDIA_FFMPEG, ['-v', 'error', '-ss', String(second),
+        '-i', filename, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1']);
+      assert.equal(bytes.length, width * height * 4);
+      return samples.map(([x, y]) => {
+        const offset = (Math.floor(y * height) * width + Math.floor(x * width)) * 4;
+        return [...bytes.subarray(offset, offset + 4)];
+      });
+    };
+    async function editCopy(id, gesture) {
+      const before = await coreView();
+      const canvas = page.getByLabel('Space canvas', { exact: true });
+      const head = card(id).locator('.card-head');
+      const target = await canvas.evaluate(element => {
+        const rect = element.getBoundingClientRect();
+        for (const y of [.45, .65, .28, .8]) for (const x of [.72, .58, .32, .86]) {
+          const point = { x: rect.left + rect.width * x, y: rect.top + rect.height * y };
+          if (document.elementFromPoint(point.x, point.y)?.classList.contains('react-flow__pane')) return point;
+        }
+      });
+      assert(target, 'Choose a free location for the copied Editor');
+      if (gesture) {
+        const bounds = await head.boundingBox();
+        assert(bounds);
+        await page.keyboard.down('Control');
+        try {
+          await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+          await page.mouse.down();
+          await page.mouse.move(target.x, target.y, { steps: 8 });
+          await expect(canvas.locator('.canvas-copy-preview')).toBeVisible();
+        } finally {
+          await page.mouse.up();
+          await page.keyboard.up('Control');
+        }
+      } else {
+        await head.click({ button: 'right' });
+        await page.getByRole('menu', { name: 'Object actions' }).getByRole('menuitem', { name: 'Copy', exact: true }).click();
+        await expectNoticeDetail(page, 'Copy', 'success', '1 object copied.');
+        await page.mouse.click(target.x, target.y, { button: 'right' });
+        await page.getByRole('menu', { name: 'Space actions' }).getByRole('menuitem', { name: 'Paste', exact: true }).click();
+      }
+      await expect.poll(async () => (await coreView()).space.nodes.length).toBe(before.space.nodes.length + 1);
+      const after = await coreView();
+      const newId = after.space.nodes.find(item => !before.space.nodes.some(prior => prior.id === item.id))?.id;
+      assert(newId);
+      assert(!after.space.links.some(link => link.target.nodeId === newId));
+      return newId;
+    }
+    const select = async (id, name) => {
+      await mustConnect(assets.get(name), 'file', id, 'files');
+      await refresh();
+      await openSpaceNode(page, card(id));
+      await expect(editor).toBeVisible();
+    };
+    const opticsExports = path.join(folder, 'optics-exports');
+    assert.equal((await apply({ kind: 'editWorkflow', id: saverId, config: { folder: 'optics-exports' } })).ok, true);
+    await open(photos[0]);
+    if (await button(editor, 'Reset edits').isEnabled()) await button(editor, 'Reset edits').click();
+    await expect(slider('Gaussian blur')).toBeEnabled();
+    await slider('Gaussian blur').fill('.025');
+    await slider('Vignette darkness').fill('.62');
+    await slider('Vignette coverage').fill('.87');
+    await slider('Distortion').fill('-.21');
+    await slider('Anamorphic squeeze').fill('1.16');
+    await slider('Curvature X').fill('.14');
+    await slider('Curvature Y').fill('-.09');
+    await slider('Letterbox size').fill('.15');
+    await color('Letterbox color').fill('#c04c30');
+    await editor.getByRole('checkbox', { name: 'Letterbox bottom' }).uncheck();
+    await slider('Pillarbox size').fill('.12');
+    await color('Pillarbox color').fill('#2856a2');
+    await editor.getByRole('checkbox', { name: 'Pillarbox left' }).uncheck();
+    const tone = slider('Temperature');
+    await tone.dispatchEvent('pointerdown', { button: 0 });
+    await tone.fill('-.32');
+    const surface = editor.locator('canvas[data-preview]:not([hidden])');
+    await expect(surface).toHaveAttribute('data-preview', softwarePreview ? 'cpu' : /^(gpu|cpu)$/);
+    console.log('Editor photo preview backend:', await surface.getAttribute('data-preview'));
+    const interactive = await pixels();
+    await tone.dispatchEvent('pointerup', { button: 0 });
+    await ready();
+    await expect(editor.locator('img[data-exact-result]')).toBeVisible();
+    const published = await pixels();
+    assert(Math.max(...differences(interactive, published)) <= 6, JSON.stringify({ interactive, published }));
+    assert.deepEqual(published[1].slice(0, 3), [192, 76, 48], 'Top letterbox must have its selected color');
+    assert.deepEqual(published[2].slice(0, 3), [40, 86, 162], 'Right pillarbox must have its selected color');
+    assert.notDeepEqual(published[4].slice(0, 3), [192, 76, 48], 'Disabled bottom bar must leave the picture visible');
+    assert.notDeepEqual(published[0].slice(0, 3), [40, 86, 162], 'Disabled left bar must leave the letterbox visible');
+    const photoSrc = await editor.locator('img[data-exact-result]').getAttribute('src');
+    await save();
+    const photoExport = path.join(opticsExports, photos[0]);
+    const photoState = await value('liveEditorOpen', { projectId, nodeId: editorId, versionId: (await currentAsset(photos[0])).versionId });
+    assert.equal(photoState.preview, photoSrc);
+    assert(Math.max(...differences(exportedPixels(photoExport, 160, 120), published)) <= 2);
+    await button(editor, 'Crop & rotate').click();
+    await button(editor, 'Crop left').press('Shift+ArrowRight');
+    await editor.locator('.live-media-view').press('Enter');
+    await ready();
+    await leave();
+    await expect(cardPreview.locator('img')).not.toHaveAttribute('src', photoSrc);
+    const copy = await editCopy(editorId, true);
+    await select(copy, photos[1]);
+    await expect(slider('Gaussian blur')).toHaveValue('0.025');
+    await expect(slider('Distortion')).toHaveValue('-0.21');
+    await expect(color('Pillarbox color')).toHaveValue('#2856a2');
+    const copyState = await value('liveEditorOpen', { projectId, nodeId: copy, versionId: (await currentAsset(photos[1])).versionId });
+    assert.equal(copyState.recipe.left, undefined);
+    await leave();
+    await select(copy, photos[0]);
+    await expect(slider('Gaussian blur')).toHaveValue('0.025');
+    await leave();
+    await select(copy, 'independent.mp4');
+    await expect(slider('Distortion')).toHaveValue('0');
+    await leave();
+    await select(copy, photos[1]);
+    await expect(slider('Gaussian blur')).toHaveValue('0');
+    await leave();
+
+    await open('independent.mp4');
+    const independent = { projectId, nodeId: editorId, versionId: (await currentAsset('independent.mp4')).versionId };
+    await value('liveEditorUpdate', { ...independent, change: { kind: 'media',
+      recipe: { clips: [{ start: 0, end: 2 }, { start: 2, end: 4 }] } } });
+    await leave();
+    await open('independent.mp4');
+    const clips = editor.locator('.editor-timeline-clip[data-lane="video"]');
+    await expect(clips).toHaveCount(2);
+    await clips.last().click();
+    await slider('Distortion').fill('-.32');
+    await slider('Anamorphic squeeze').fill('1.11');
+    await slider('Curvature X').fill('.18');
+    await slider('Curvature Y').fill('-.08');
+    await slider('Gaussian blur').fill('.02');
+    await slider('Vignette darkness').fill('.49');
+    await slider('Vignette coverage').fill('.9');
+    await slider('Letterbox size').fill('.14');
+    await slider('Pillarbox size').fill('.13');
+    await color('Letterbox color').fill('#d57d42');
+    await color('Pillarbox color').fill('#2e58a0');
+    await editor.getByRole('checkbox', { name: 'Letterbox bottom' }).uncheck();
+    await editor.getByRole('checkbox', { name: 'Pillarbox left' }).uncheck();
+    const video = editor.locator('.live-media-plane video');
+    await expect(surface).toHaveAttribute('data-preview', softwarePreview ? 'cpu' : /^(gpu|cpu)$/);
+    console.log('Editor video preview backend:', await surface.getAttribute('data-preview'));
+    const timelineState = await value('liveEditorOpen', { projectId, nodeId: editorId, versionId: (await currentAsset('independent.mp4')).versionId });
+    assert.equal(timelineState.recipe.clips[0].adjustments?.blur, undefined);
+    assert.equal(timelineState.recipe.clips[1].adjustments.blur, .02);
+    const liveVideo = await pixels();
+    await button(editor, 'Render').click();
+    await expect(button(editor, 'Edit clips')).toBeEnabled({ timeout: 30_000 });
+    await expect.poll(() => video.evaluate(element => element.readyState)).toBeGreaterThanOrEqual(2);
+    const rendered = await value('liveEditorOpen', { projectId, nodeId: editorId, versionId: (await currentAsset('independent.mp4')).versionId });
+    await expect(video).toHaveAttribute('src', rendered.preview);
+    await video.evaluate(element => { element.currentTime = 3; });
+    await expect.poll(() => video.evaluate(element => !element.seeking && Math.abs(element.currentTime - 3) < .1),
+      { timeout: 5000 }).toBe(true);
+    const renderedVideo = await pixels();
+    assert(Math.max(...differences(liveVideo, renderedVideo)) <= 10, JSON.stringify({ liveVideo, renderedVideo }));
+    await save();
+    const videoExport = path.join(opticsExports, 'independent.mp4');
+    const savedVideo = exportedPixels(videoExport, 96, 64, 3);
+    assert(Math.max(...differences(savedVideo, renderedVideo)) <= 5, JSON.stringify({ savedVideo, renderedVideo }));
+    await leave();
+    await expect(cardVideo).toHaveAttribute('src', rendered.preview);
+    const videoCopy = await editCopy(editorId);
+    await select(videoCopy, 'clip.mp4');
+    await expect(clips).toHaveCount(1);
+    await expect(slider('Distortion')).toHaveValue('-0.32');
+    await expect(slider('Gaussian blur')).toHaveValue('0.02');
+    await expect(color('Letterbox color')).toHaveValue('#d57d42');
+    await expect(editor.getByRole('checkbox', { name: 'Letterbox bottom' })).not.toBeChecked();
+    await leave();
+    assert.equal((await apply({ kind: 'editWorkflow', id: saverId, config: { folder: 'root' } })).ok, true);
+    console.log('PASS: new photo and video effects, live and rendered pixels, Saver output, and copy presets.');
+  }
+
   const renderOnly = process.argv.includes('--render-workflow');
   const manualOnly = process.argv.includes('--manual-controls');
   const effectsOnly = process.argv.includes('--media-effects');
-  if (!renderOnly && !effectsOnly) await verifyManualControls();
-  if (!renderOnly && !manualOnly) await verifyStableMediaEffects();
-  if (!effectsOnly && !manualOnly) {
-    if (!renderOnly) await verifyEditingTools();
+  const opticsOnly = process.argv.includes('--optics');
+  if (opticsOnly) await verifyOpticsAndCopies();
+  if (!opticsOnly && !renderOnly && !effectsOnly) await verifyManualControls();
+  if (!opticsOnly && !renderOnly && !manualOnly) await verifyStableMediaEffects();
+  if (!opticsOnly && !effectsOnly && !manualOnly) {
+    if (!renderOnly) {
+      await verifyEditingTools();
+      await verifyOpticsAndCopies();
+    }
     await verifyRenderWorkflow();
     console.log('PASS: Editor render workflow, signal ports, focus and diagnostics' + (renderOnly ? '' : ', and editing tools'));
   }

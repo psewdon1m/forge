@@ -44,8 +44,8 @@ try {
     return { visible: popup.isVisible(), inWorkArea: bounds.x >= area.x && bounds.y >= area.y &&
       bounds.x + bounds.width <= area.x + area.width && bounds.y + bounds.height <= area.y + area.height };
   });
-  async function openTrayMenu() {
-    await app.evaluate(() => { globalThis.forgeQualification.openTrayMenu(); });
+  async function openTrayMenu(button) {
+    await app.evaluate((_electron, mouseButton) => { globalThis.forgeQualification.openTrayMenu(mouseButton); }, button);
     await expect.poll(nativeTrayMenu).toMatchObject({ visible: true, inWorkArea: true });
     return app.windows().find(window => window.url().endsWith('/tray-menu.html'));
   }
@@ -268,14 +268,19 @@ try {
   assert.equal(await background(status.locator('.tray-status-dot')), 'rgb(54, 199, 107)');
   assert.equal(await popup.evaluate(() => typeof window.forge), 'undefined');
   await expect(openForge).toBeFocused();
+  await expect(popup.locator('#root')).toHaveCSS('border-width', '0px');
+  await expect(openForge).toHaveCSS('outline-style', 'none');
+  await expect(openForge).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await popup.screenshot({ path: path.join(run, 'tray-menu.png') });
   await popup.keyboard.press('ArrowDown');
   await expect(quitForge).toBeFocused();
   await popup.keyboard.press('Escape');
   await expect.poll(nativeTrayMenu).toMatchObject({ visible: false });
   await expect.poll(nativeWindow).toEqual({ ...shown, visible: false });
-  await openTrayMenu();
-  await openForge.press('Enter');
+  await openTrayMenu('left');
+  await expect.poll(nativeWindow).toEqual({ ...shown, visible: false });
+  await expect(openForge).toBeFocused();
+  await popup.keyboard.press('Enter');
   await expect.poll(nativeTrayMenu).toMatchObject({ visible: false });
   assert.deepEqual(await nativeWindow(), shown);
   await expect(page.getByText('Import.txt', { exact: true }).first()).toBeVisible();

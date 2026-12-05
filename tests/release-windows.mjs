@@ -36,7 +36,11 @@ const candidateDelayMs = 15_000;
 const previousDelayMs = 20_000;
 const fullBackupVolume = process.argv.find(value => value.startsWith('--full-backup-volume='))?.slice('--full-backup-volume='.length);
 const committed = process.env.GITHUB_ACTIONS === 'true' || process.argv.includes('--committed');
-const parent = path.join(root, '.local', 'qualification');
+const qualificationDirectory = process.env.FORGE_QUALIFICATION_DIRECTORY;
+if (qualificationDirectory !== undefined && !path.isAbsolute(qualificationDirectory)) {
+  throw new Error('FORGE_QUALIFICATION_DIRECTORY must be an absolute path');
+}
+const parent = qualificationDirectory ?? path.join(root, '.local', 'qualification');
 const binaries = path.join(root, '.local', 'bin');
 const workspaceVersion = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version;
 const candidate = process.env.FORGE_DELIVERY_OUTPUT;
@@ -387,11 +391,14 @@ async function copyFixtureRuntime(source, staging, version, commitSha = testComm
 async function installPredecessor() {
   const version = '0.0.0';
   if (workspaceVersion === version) throw new Error('Candidate qualification needs a newer release than the fixture');
-  const predecessorWorkspace = path.join(run, 'Predecessor source');
+  // Docker builds the native test predecessor from the checkout volume even when
+  // the larger Windows installation fixtures are stored on another drive.
+  const predecessorWorkspace = docker && qualificationDirectory
+    ? await mkdtemp(path.join(root, '.local', 'release-predecessor-')) : path.join(run, 'Predecessor source');
   const predecessorRuntime = path.join(run, 'Predecessor runtime');
   const packagePath = path.join(run, packageName(version));
   const commitSha = createHash('sha1').update(`Forge synthetic predecessor of ${testCommit}`).digest('hex');
-  await mkdir(predecessorWorkspace);
+  await mkdir(predecessorWorkspace, { recursive: true });
   await Promise.all([
     cp(path.join(root, 'crates'), path.join(predecessorWorkspace, 'crates'), { recursive: true }),
     cp(path.join(root, 'vendor', 'flashraw'), path.join(predecessorWorkspace, 'vendor', 'flashraw'), { recursive: true }),

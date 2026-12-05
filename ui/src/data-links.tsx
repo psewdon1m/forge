@@ -282,10 +282,12 @@ export function linkCompatibility(nodes: ReadonlyMap<string, PortObject>, links:
       provider = origin ? nodes.get(origin.nodeId) : undefined;
     }
     const providerPort = origin ? origin.portId : output;
+    const sourceTypes: readonly DataType[] = source.kind === 'junction' && source.routedType === 'ImageCollection' &&
+      provider?.kind === 'asset' && provider.format && videoFormat(provider.format) ? ['FileCollection'] : sourcePort.types;
     if (target.kind !== 'junction' && target.kind !== 'pool') {
-      return sourcePort.types.some(type => destinationAccepts(target, input, type, provider, providerPort));
+      return sourceTypes.some(type => destinationAccepts(target, input, type, provider, providerPort));
     }
-    if (target.kind === 'pool') return input === 'assets' && sourcePort.types.some(type => poolTypes.includes(type));
+    if (target.kind === 'pool') return input === 'assets' && sourceTypes.some(type => poolTypes.includes(type));
     if (input !== 'in') return false;
     const pending = targetId ? [targetId] : [];
     const visited = new Set<string>();
@@ -303,7 +305,7 @@ export function linkCompatibility(nodes: ReadonlyMap<string, PortObject>, links:
         else destinations.push([recipient, branch.portId]);
       }
     }
-    return sourcePort.types.some(type => destinations.every(([recipient, input]) =>
+    return sourceTypes.some(type => destinations.every(([recipient, input]) =>
       destinationAccepts(recipient, input, type, provider, providerPort)));
   };
 }

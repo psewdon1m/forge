@@ -538,6 +538,9 @@ impl Project {
         project
             .connection
             .execute_batch(include_str!("schema-analyses-v1.sql"))?;
+        project
+            .connection
+            .execute_batch(include_str!("schema-editor-drafts-v1.sql"))?;
         validate_asset_refs(&project.connection, &space)?;
         let unfinished: bool = project.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM asset_intents)",

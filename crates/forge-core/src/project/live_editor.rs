@@ -5,6 +5,10 @@ use super::*;
 pub struct EditorInput {
     pub node_id: Uuid,
     pub asset: AssetRef,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<serde_json::Value>,
 }
 
 pub(super) struct Output {
@@ -78,10 +82,54 @@ impl Project {
         let (space, _, _) = self.read_data_head()?;
         let (node_id, asset) =
             input(&space, id).ok_or(Error::Invalid("Connect one supported file to Editor"))?;
+        let recipe = if crate::workflow::editor_media_kind(asset.format).is_some() {
+            let recipe: Option<String> = self
+                .connection
+                .query_row(
+                    "SELECT recipe FROM editor_drafts WHERE node_id=?1 AND source_version=?2",
+                    params![id.to_string(), asset.version_id.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            recipe.as_deref().map(serde_json::from_str).transpose()?
+        } else {
+            None
+        };
         Ok(EditorInput {
             node_id,
             asset: asset.clone(),
+            preset: space
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .and_then(|node| crate::workflow::editor_preset(&node.content, asset.format)),
+            recipe,
         })
+    }
+
+    pub fn save_live_editor_draft(
+        &self,
+        id: Uuid,
+        version: Uuid,
+        recipe: &serde_json::Value,
+    ) -> Result<()> {
+        let (space, _, _) = self.read_data_head()?;
+        let (_, asset) = input(&space, id)
+            .filter(|(_, asset)| asset.version_id == version)
+            .ok_or(Error::Link("SOURCE_CHANGED", "The Editor input changed"))?;
+        if crate::workflow::editor_media_kind(asset.format).is_none() || !recipe.is_object() {
+            return Err(Error::Invalid("Choose a photo or video draft"));
+        }
+        let recipe = serde_json::to_string(recipe)?;
+        if recipe.len() > 128 * 1024 {
+            return Err(Error::Invalid("The Editor draft exceeds its size limit"));
+        }
+        self.connection.execute(
+            "INSERT INTO editor_drafts(node_id, source_version, recipe) VALUES (?1, ?2, ?3)
+             ON CONFLICT(node_id) DO UPDATE SET source_version=excluded.source_version, recipe=excluded.recipe",
+            params![id.to_string(), version.to_string(), recipe],
+        )?;
+        Ok(())
     }
 
     pub fn set_live_editor_output(

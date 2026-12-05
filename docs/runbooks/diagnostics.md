@@ -8,6 +8,12 @@ Select **Export ZIP** to save a copy of the currently retained diagnostics. The 
 
 New events can record the application version, duration, project and node UUIDs, revision, workflow trigger and result counts. A workflow pulse shares its reference across the run and its actions. Legacy events show the fields recorded at the time. Forge uses stable error codes and controlled descriptions. Project names, filenames, paths, URLs, user content and raw exception text are excluded.
 
+## Editor
+
+Choose **Editor** in Logs to find video renders and failed writes of photo or video adjustments. **Save Editor adjustments** records the project ID, node ID and `EDITOR_DRAFT_SAVE`. Repeated failures for the same node are throttled. Successful adjustment saves and preview frames generate no event. The adjustment values stay in the project database.
+
+**Render Editor video** records the initiating action, elapsed time and the final or last attempted encoding and decoding backend. The fallback field appears when the render switches processing paths. **Settings → Performance → View render logs** opens only those render events. Live effects can use a GPU or software path independently of encoding.
+
 ## File analysis
 
 Use **Metadata** in Logs or **View Metadata logs** in **Settings → File analysis** to filter those events. Metadata Inspection records the result and duration of extended scans and exports. Progress polls and preview reads are omitted. Metadata Cleaner records Balance or Full along with the completed and failed file counts. A partial batch is logged as a warning. Open the linked Dataset for per-file details, including PDFs withheld because page rendering failed, and the field groups removed from successful files.

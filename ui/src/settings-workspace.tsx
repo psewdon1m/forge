@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, BookOpen, FileSearch, Gauge, Grid2X2, HardDrive, Keyboard, Play, RefreshCw, Rocket, Search, X } from 'lucide-react';
 import { BackupSettings } from './backup-settings';
-import { LogStorageSettings, metadataLogQuery } from './diagnostics-logs';
+import { editorRenderLogQuery, LogStorageSettings, metadataLogQuery } from './diagnostics-logs';
 import { HotkeySettings, type useHotkeys } from './hotkeys';
 import type { Notify } from './notifications';
 import type { DesktopPreferences, MetadataRuntimeStatus, ProjectLocation } from './project-api';
@@ -12,11 +12,11 @@ import './settings-workspace.css';
 
 const sections = [
   { id: 'startup', title: 'Startup', icon: Rocket, description: 'Choose what Forge opens when it starts.',
-    fields: ['At startup', 'Home', 'Last project'] },
+    fields: ['At startup', 'Home', 'Last project', 'Windows tray', 'Open Forge', 'Quit Forge'] },
   { id: 'workspace', title: 'Workspace', icon: Grid2X2, description: 'Set up the canvases and choose when imported files update.',
     fields: ['Snap to grid', 'Grid spacing', 'Show minimap', 'Auto-refresh imported files', 'Source changes'] },
   { id: 'performance', title: 'Performance', icon: Gauge, description: 'Control graphics acceleration, preview quality and resource indicators.',
-    fields: ['Hardware acceleration', 'Pipeline preview quality', 'Show resource indicators', 'GPU', 'NVENC', 'CUDA', 'CPU', 'FPS', 'Editor render', 'View render logs', 'RAW preview'] },
+    fields: ['Hardware acceleration', 'Pipeline preview quality', 'Show resource indicators', 'GPU', 'NVENC', 'CUDA', 'CPU', 'FPS', 'Editor render', 'Editor preview effects', 'software fallback', 'View render logs', 'RAW preview'] },
   { id: 'playback', title: 'Playback', icon: Play, description: 'Choose how Forge plays audio and video files.',
     fields: ['Default volume', 'Loop audio and video'] },
   { id: 'metadata', title: 'File analysis', icon: FileSearch, description: 'Check the extended local runtime for Metadata Inspection and Metadata Cleaner.',
@@ -24,7 +24,7 @@ const sections = [
   { id: 'keyboard', title: 'Keyboard', icon: Keyboard, description: 'Customize keyboard shortcuts and restore their defaults.',
     fields: ['Keyboard shortcuts', 'Reset shortcuts'] },
   { id: 'storage', title: 'Storage & backups', icon: HardDrive, description: 'Choose where projects start, manage backups, and control log storage.',
-    fields: ['Default project folder', 'First save', 'Documents', 'Export project', 'Inspect archive', 'Export settings', 'Inspect settings archive', 'Log storage', 'Retention', 'Saver export path'] },
+    fields: ['Default project folder', 'First save', 'Documents', 'Export project', 'Inspect archive', 'Export settings', 'Inspect settings archive', 'Log storage', 'Retention', 'Saver export path', 'Editor draft', 'Editor adjustments', 'video timeline', 'crop settings'] },
   { id: 'updates', title: 'Updates', icon: RefreshCw, description: 'Check your installed version, manage updates and uninstall Forge.',
     fields: ['Installed version', 'Release channel', 'Check for updates', 'Roll back', 'Uninstall Forge'] },
 ] as const;
@@ -272,6 +272,7 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
               startup: event.currentTarget.value === 'lastProject' ? 'lastProject' : 'home',
             })}><option value="home">Home</option><option value="lastProject">Last project</option></select>
           </SettingRow>
+          <p className="settings-behavior">On Windows, either mouse button opens the Forge tray menu. Choose Open Forge to return to the window.</p>
         </div>}
         {section === 'workspace' && <div className="settings-rows">
           <Toggle title="Snap to grid" description="Align objects and groups to the grid when moving or resizing them."
@@ -290,9 +291,9 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
         </div>}
         {section === 'performance' && <div className="settings-rows">
           <Toggle title="Hardware acceleration" description={gpu.value?.restartRequired
-            ? 'New video renders use this setting now. Restart Forge to apply it fully to the interface.'
-            : 'Use the GPU for supported image operations and Editor video renders. Forge falls back to CPU when needed.'}
-            help="Controls GPU processing for new Editor renders. The completed render event in Logs shows the GPU or CPU path used."
+            ? 'New video renders use the saved preference. Restart Forge to finish applying it to the interface and live previews.'
+            : 'Use supported GPU paths for image processing, live Editor effects and video encoding. Forge uses software when acceleration is unavailable.'}
+            help="Live effects and video encoding use separate processing paths. View render logs shows how each video render was encoded and decoded."
             disabled={busy || gpu.busy || !gpu.value} checked={gpu.enabled ?? false}
             change={enabled => { void gpu.update(enabled); }} />
           {gpu.error && <p className="settings-feedback" role="alert">{gpu.error}</p>}
@@ -304,7 +305,7 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
           <Toggle title="Show resource indicators" description="Display CPU, RAM, disk and FPS in Space and Pipeline."
             disabled={disabled} checked={desktop.resourceIndicators} change={resourceIndicators => change({ resourceIndicators })} />
           <div className="backup-actions settings-render-actions">
-            <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs('Render Editor video')}>
+            <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(editorRenderLogQuery)}>
               View render logs
             </button>
           </div>

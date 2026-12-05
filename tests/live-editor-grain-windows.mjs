@@ -11,7 +11,7 @@ const run = await mkdtemp(path.join(evidence, 'editor-grain-'));
 const file = name => path.join(run, name);
 const ffmpegPath = ffmpeg();
 assert(ffmpegPath, 'Configure FORGE_MEDIA_FFMPEG');
-const media = (args, input) => execFileSync(ffmpegPath, ['-v', 'error', ...args], { cwd: run, input });
+const media = (args, input) => execFileSync(ffmpegPath, ['-v', 'error', ...args], { cwd: run, input, maxBuffer: 2 * 1024 * 1024 });
 const width = 96, height = 64;
 const original = Buffer.alloc(width * height * 4);
 function pixel(bytes, x, y) {
@@ -88,3 +88,27 @@ function channelSpread(frame) {
 assert(channelSpread(samples(edited, .7)) > channelSpread(samples(edited, .2)) + 1000,
   'The two clips must retain their own grain color settings');
 console.log('PASS: grain threshold, size, monochrome and color, alpha, and per-clip video output. Evidence:', run);
+
+const flatWidth = 680, flatHeight = 520;
+const flat = file('flat.png');
+media(['-f', 'lavfi', '-i', `color=c=0x808080:s=${flatWidth}x${flatHeight},format=rgb24`, '-frames:v', '1', flat]);
+const texture = file('texture.png');
+assert(await renderEditorMedia(flat, texture, 'png', { grain: 1, grainSize: 2 }, run));
+const field = samples(texture);
+function correlation(dx, dy) {
+  let cross = 0, first = 0, second = 0;
+  for (let y = Math.max(0, -dy); y < Math.min(flatHeight, flatHeight - dy); y++) {
+    for (let x = Math.max(0, -dx); x < Math.min(flatWidth, flatWidth - dx); x++) {
+      const a = field[(y * flatWidth + x) * 4] - 127.5;
+      const b = field[((y + dy) * flatWidth + x + dx) * 4] - 127.5;
+      cross += a * b;
+      first += a * a;
+      second += b * b;
+    }
+  }
+  return cross / Math.sqrt(first * second);
+}
+for (const [dx, dy] of [[0, 8], [8, 0], [10, 10], [502, 0], [0, 502], [262, -142]]) {
+  assert(Math.abs(correlation(dx, dy)) < .08, `Grain should have no repeating pattern at offset (${dx}, ${dy})`);
+}
+console.log('PASS: the grain has no short axis or diagonal repetition at 2×.');

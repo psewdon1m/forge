@@ -452,7 +452,7 @@ export type ProjectChange =
   | { kind: 'renameGroup'; id: string; label: string | null }
   | { kind: 'resizeGroup'; id: string; frame: ProjectGroupFrame; members: string[] }
   | { kind: 'ungroup'; id: string }
-  | { kind: 'paste'; nodes: ProjectNode[]; groups: ProjectGroup[]; links?: DataLink[]; clipboardFiles?: ClipboardFile[] }
+  | { kind: 'paste'; nodes: ProjectNode[]; groups: ProjectGroup[]; links?: DataLink[]; clipboardFiles?: ClipboardFile[]; captureEditorPresets?: true }
   | { kind: 'undo' }
   | { kind: 'redo' }
   | { kind: 'restoreRevision'; revision: number };
@@ -760,7 +760,7 @@ declare global {
         pipelineScopePixels(input: { projectId: string; targetId: string; scopeId: string; draft?: SchemeDocument }): Promise<Reply<{ src: string }>>;
         scopePixels(input: AssetSelection): Promise<Reply<{ src: string }>>;
         previewAsset(input: AssetSelection): Promise<Reply<AssetPreview>>;
-        viewerAsset(input: AssetSelection & { audioCompatibility?: boolean }): Promise<Reply<{ src: string; media: boolean; bytes: number; pdf?: boolean }>>;
+        viewerAsset(input: AssetSelection & { audioCompatibility?: boolean; editorPixels?: boolean }): Promise<Reply<{ src: string; media: boolean; bytes: number; pdf?: boolean }>>;
         liveEditorOpen(input: AssetSelection): Promise<Reply<import('./live-editor').EditorState>>;
         liveEditorUpdate(input: AssetSelection & { change: import('./live-editor').EditorChange }):
           Promise<Reply<import('./live-editor').EditorChangeResult>>;

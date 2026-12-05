@@ -33,7 +33,7 @@ const descriptions = new Map(Object.entries({
   'add note': 'Place a text note on this canvas.',
   'add checklist': 'Place a checklist on this canvas to track tasks.',
   'search objects': 'Filter the available objects by name.',
-  'add junction': 'Create a routing point for this connection. One input can feed several compatible destinations.',
+  'add junction': 'Route one input to several compatible destinations. A visual junction can temporarily pass a video and still accept a still image later.',
   'import files': 'Add one card per local file. If auto-refresh is enabled, the cards follow changes at their original paths.',
   'import media': 'Add supported images, videos or artwork to this Gallery.',
   'import canvas': 'Load the Scheme from a Forge canvas JSON file.',
@@ -48,7 +48,7 @@ const descriptions = new Map(Object.entries({
   'full screen': 'Expand Forge to fill the display or return to the previous window mode.',
   'minimize': 'Keep Forge running and minimize its window.',
   'maximize / restore': 'Maximize the Forge window or restore its previous size.',
-  'close window': 'Close the Forge window.',
+  'close window': 'On Windows, move Forge to the tray. Click its tray icon with either mouse button to reopen the window from the menu.',
   'select all': 'Select all applicable items in the current view.',
   'copy': 'Copy the current selection to the clipboard.',
   'save': 'Apply and store the current changes.',
@@ -68,7 +68,7 @@ const descriptions = new Map(Object.entries({
   'at startup': 'Choose whether Forge opens the project picker or the last available project.',
   'grid spacing': 'Set the distance between snap points on the canvases.',
   'show minimap': 'Display the navigable canvas overview.',
-  'hardware acceleration': 'Use the GPU for supported operations. A restart may be needed.',
+  'hardware acceleration': 'Use supported GPU paths for live effects and video encoding. New renders use the saved preference. Restart Forge to apply it fully to the interface.',
   'pipeline preview quality': 'Choose the image detail used in Pipeline Viewer previews while editing.',
   'viewer mode': 'Compare any pair of images or videos. Single shows the selected input.',
   'viewer input': 'Select A or B when the Viewer is in Single mode.',
@@ -149,14 +149,14 @@ const descriptions = new Map(Object.entries({
   'crop & rotate': 'Drag inside the crop frame to move it, or drag a handle to resize it. Hold Shift to keep the original aspect ratio and Alt to crop symmetrically. Hold Shift while rotating to snap the angle. Press Enter to apply. Scroll to zoom. Press Space twice to fit the view.',
   'rotate image': 'Drag to rotate. Hold Shift to snap to 15 degrees. Ctrl + click resets the angle.',
   'render': 'Render the current video edit. When Files is ready, Editor updates the card preview and sends Signal. Watch progress here or on Space.',
-  'last render': 'Open the last completed render for playback. Use Edit clips to return to the draft.',
+  'last render': 'Open the last completed render in this session. Use Edit clips to return to the timeline saved with the project.',
   'play preview': 'Play the timeline from the playhead. Space does the same when the timeline is focused.',
   'pause preview': 'Pause the timeline and keep the playhead in place.',
   'undo timeline edit': 'Undo the most recent edit to these tracks.',
   'redo timeline edit': 'Restore the most recently undone timeline edit.',
   'zoom out timeline': 'Show a wider time range. Zoom out past Fit to make room for clips after the current end.',
   'zoom in timeline': 'Magnify the timeline around the middle of the viewport. Ctrl + wheel zooms under the pointer.',
-  'view render logs': 'Open Logs filtered to actual Editor video renders. Select an event to see the GPU or CPU path used.',
+  'view render logs': 'Show Editor video encodes in Logs. Open an event to see its duration, encoding and decoding backend, and any fallback.',
   'sheet': 'Choose the worksheet to show in this file.',
   'edit clips': 'Return to the editable video and audio tracks.',
   'run batch': 'Apply the Pipeline graph to the connected images and publish the resulting files on Batch.',
@@ -272,6 +272,31 @@ const audioScopeHelp = new Map(Object.entries({
   'reset time view': 'Fit the entire track back into the graph.',
 }));
 
+const editorAdjustmentHelp = new Map(Object.entries({
+  'exposure': 'Adjust exposure for this photo or the selected video clip. Ctrl + click restores zero.',
+  'temperature': 'Shift white balance toward cooler or warmer colors. Ctrl + click restores zero.',
+  'tint': 'Shift white balance between green and magenta. Ctrl + click restores zero.',
+  'grain': 'Set the strength of grain. Set it to zero to disable grain.',
+  'vignette darkness': 'Set how strongly the vignette darkens the edges. Coverage sets how far the shading reaches.',
+  'vignette coverage': 'Increase coverage to extend shading from the edges toward the center.',
+  'distortion': 'Bend straight lines outward or inward around the center of the frame.',
+  'anamorphic squeeze': 'Scale the image horizontally. Use 1× for the original width.',
+  'curvature x': 'Adjust horizontal bending with distance from the horizontal center line.',
+  'curvature y': 'Adjust vertical bending with distance from the vertical center line.',
+  'letterbox size': 'Set the height of each active top or bottom bar as a percentage of the frame height.',
+  'pillarbox size': 'Set the width of each active left or right bar as a percentage of the frame width.',
+  'letterbox top': 'Show the top bar when Letterbox size is above zero.',
+  'letterbox bottom': 'Show the bottom bar when Letterbox size is above zero.',
+  'pillarbox left': 'Show the left bar when Pillarbox size is above zero.',
+  'pillarbox right': 'Show the right bar when Pillarbox size is above zero.',
+  'letterbox color': 'Choose a shared color for the top and bottom bars.',
+  'pillarbox color': 'Choose a shared color for the left and right bars.',
+  'highlights color': 'Choose the color cast for highlights. Neutral gray leaves the balance unchanged.',
+  'shadows color': 'Choose the color cast for shadows. Neutral gray leaves the balance unchanged.',
+  'reset edits': 'Restore the defaults for this photo or the selected video clip. Forge saves the reset with the project.',
+  'volume': 'Adjust the selected audio clip’s volume. Ctrl + click restores 100%.',
+}));
+
 export function describeControl(control: Element, label: string) {
   const normalized = label.toLowerCase().replace(/…|\.\.\.$/g, '').replace(/ slider$/, '').trim();
   const scope = control.closest('.audio-scope-expanded');
@@ -300,11 +325,8 @@ export function describeControl(control: Element, label: string) {
     return 'Toggle this component on the composite Image out port. The nine individual channel ports stay available.';
   }
   if (control.closest('.live-media-controls')) {
-    if (normalized === 'exposure') return 'Adjust exposure for this photo or the selected video clip. Ctrl + click restores zero.';
-    if (normalized === 'temperature') return 'Shift the white balance toward cooler or warmer colors. Ctrl + click restores zero.';
-    if (normalized === 'tint') return 'Shift the white balance between green and magenta. Ctrl + click restores zero.';
-    if (normalized === 'grain') return 'Adjust the strength of grain. Set it to zero to remove the effect.';
-    if (normalized === 'volume') return 'Adjust the selected audio clip’s volume. Ctrl + click restores 100%.';
+    const description = editorAdjustmentHelp.get(normalized);
+    if (description) return description;
     if (normalized === 'flip horizontally' || normalized === 'flip vertically') {
       const direction = normalized === 'flip horizontally' ? 'left to right' : 'top to bottom';
       return 'Mirror this photo or video clip from ' + direction + ' in the edited output.';

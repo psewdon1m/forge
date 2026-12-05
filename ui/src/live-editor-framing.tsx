@@ -4,6 +4,7 @@ import { RotateCw } from 'lucide-react';
 import { resetEditorControl } from './editor-reset';
 import { MediaGuides, mediaFlip, type MediaView } from './media-view-tools';
 import type { MediaAdjustments } from './live-editor';
+import type { EffectFrame } from './live-editor-gpu';
 
 type Size = { width: number; height: number };
 type Edges = Partial<Record<'top' | 'right' | 'bottom' | 'left', number>>;
@@ -98,11 +99,17 @@ function cropRect({ top = 0, right = 0, bottom = 0, left = 0 }: Edges, { width, 
   };
 }
 
-export function EditorMediaFrame({ source, draft, framing, onDraft, onCommit, onApply, children, embedded = false, guides }: {
+export function editedMediaSize(source: Size, adjustments: MediaAdjustments) {
+  return cropRect(adjustments, rotatedSize(source, adjustments.rotation ?? 0));
+}
+
+export function EditorMediaFrame({ source, draft, framing, onDraft, onCommit, onApply, children, embedded = false, guides, renderFrame, outputSize }: {
   source?: Size; draft: MediaAdjustments; framing: boolean;
   onDraft: (edit: MediaAdjustments, commit?: boolean) => void; onCommit: () => void; onApply: () => void; children: ReactNode;
   guides?: MediaView;
   embedded?: boolean;
+  renderFrame?: (frame: EffectFrame) => ReactNode;
+  outputSize?: Size;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
@@ -123,9 +130,11 @@ export function EditorMediaFrame({ source, draft, framing, onDraft, onCommit, on
   const crop = rotated && cropRect(draft, rotated);
   const movableCrop = Boolean(crop && rotated && (crop.width < rotated.width || crop.height < rotated.height));
   const shown = framing ? rotated : crop;
-  const scale = shown ? Math.max(0, Math.min(
-    (size.width - (framing ? embedded ? Math.min(100, size.width / 3) : 150 : 0)) / shown.width,
-    (size.height - (framing ? embedded ? 44 : 60 : 0)) / shown.height,
+  const padded = !framing && outputSize;
+  const visible = padded || shown;
+  const scale = visible ? Math.max(0, Math.min(
+    (size.width - (framing ? embedded ? Math.min(100, size.width / 3) : 150 : 0)) / visible.width,
+    (size.height - (framing ? embedded ? 44 : 60 : 0)) / visible.height,
   )) : 0;
   const updateCropModifiers = useEffectEvent((event: KeyboardEvent) => {
     const active = gesture.current;
@@ -259,6 +268,8 @@ export function EditorMediaFrame({ source, draft, framing, onDraft, onCommit, on
   const ready = Boolean(source && rotated && crop && shown && scale > 0);
   const x = framing ? 0 : crop?.x ?? 0;
   const y = framing ? 0 : crop?.y ?? 0;
+  const padX = padded && shown ? Math.floor((padded.width - shown.width) / 2) : 0;
+  const padY = padded && shown ? Math.floor((padded.height - shown.height) / 2) : 0;
   return <div ref={viewport} className="live-media-view" data-zoomed={view.scale !== 1} data-dragging={dragging}
     tabIndex={-1} onKeyDown={event => {
       if (!framing || event.key !== 'Enter' || event.ctrlKey || event.metaKey ||
@@ -276,13 +287,23 @@ export function EditorMediaFrame({ source, draft, framing, onDraft, onCommit, on
     }} onPointerMove={move} onPointerUp={finish}
     onPointerCancel={finish} onLostPointerCapture={finish}>
     <div ref={frame} className={'live-media-frame' + (ready ? ' is-ready' : '')}
-      style={ready && shown ? { width: shown.width * scale, height: shown.height * scale,
+      style={ready && visible ? { width: visible.width * scale, height: visible.height * scale, background: padded ? '#000' : undefined,
         transform: 'translate(' + view.x + 'px,' + view.y + 'px) scale(' + view.scale + ')' } : undefined}>
-      <div className="live-media-plane" hidden={!ready} style={source && rotated ? {
-        width: source.width * scale, height: source.height * scale,
-        left: (rotated.width / 2 - x) * scale, top: (rotated.height / 2 - y) * scale,
-        transform: 'translate(-50%, -50%) ' + (mirror ? mirror + ' ' : '') + 'rotate(' + angle + 'deg)',
-      } : undefined}>{children}</div>
+      <div className="live-media-content" hidden={!ready} style={shown ? {
+        left: padX * scale, top: padY * scale, width: shown.width * scale, height: shown.height * scale,
+      } : undefined}>
+        <div className="live-media-plane" style={source && rotated ? {
+          width: source.width * scale, height: source.height * scale,
+          left: (rotated.width / 2 - x) * scale, top: (rotated.height / 2 - y) * scale,
+          transform: 'translate(-50%, -50%) ' + (mirror ? mirror + ' ' : '') + 'rotate(' + angle + 'deg)',
+        } : undefined}>{children}</div>
+      </div>
+      {ready && source && rotated && shown && renderFrame && <div className="live-media-effect-region"
+        style={{ left: padX * scale, top: padY * scale, width: shown.width * scale, height: shown.height * scale }}>
+        {renderFrame({ x, y, width: shown.width, height: shown.height,
+          sourceWidth: source.width, sourceHeight: source.height, rotatedWidth: rotated.width, rotatedHeight: rotated.height,
+          rotation: angle, flipX: Boolean(draft.flipX), flipY: Boolean(draft.flipY) })}
+      </div>}
       {!framing && ready && guides && <MediaGuides value={guides} />}
       {framing && rotated && crop && ready && <svg className="live-framing-shade" viewBox={`0 0 ${rotated.width} ${rotated.height}`}
         preserveAspectRatio="none" aria-hidden="true">

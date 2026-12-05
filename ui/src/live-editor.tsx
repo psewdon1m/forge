@@ -14,17 +14,20 @@ export type TimelineClip = { start: number; end: number; at?: number; muted?: bo
   adjustments?: MediaAdjustments; audio?: AudioClip | false; videoHidden?: boolean };
 export type MediaAdjustments = Partial<Record<
   'top' | 'right' | 'bottom' | 'left' | 'rotation' | 'decay' | 'exposure' | 'contrast' | 'saturation' | 'temperature' |
-  'tint' | 'highlights' | 'shadows' | 'vignette' | 'sharpen' | 'grain' | 'grainThreshold' | 'grainSize' | 'volume', number> &
-  Record<'highlightColor' | 'shadowColor', string> & Record<'flipX' | 'flipY' | 'grainColored', boolean>>;
+  'tint' | 'highlights' | 'shadows' | 'vignette' | 'sharpen' | 'grain' | 'grainThreshold' | 'grainSize' | 'volume' | 'blur' | 'vignetteDarkness' | 'vignetteCoverage' | 'distortion' | 'squeeze' |
+  'curvatureX' | 'curvatureY' | 'letterbox' | 'pillarbox', number> &
+  Record<'highlightColor' | 'shadowColor' | 'letterboxColor' | 'pillarboxColor', string> &
+  Record<'flipX' | 'flipY' | 'grainColored' | 'letterboxTop' | 'letterboxBottom' | 'pillarboxLeft' | 'pillarboxRight', boolean>>;
 export type MediaRecipe = MediaAdjustments & Partial<Record<'start' | 'end' | 'cutStart' | 'cutEnd', number>> &
   { clips?: TimelineClip[] };
 export type EditorChange =
   | { kind: 'text'; text: string }
   | { kind: 'media'; recipe: MediaRecipe }
   | { kind: 'renderVideo' }
+  | { kind: 'selectClip'; index: number }
   | { kind: 'document'; bytes: Uint8Array }
   | { kind: 'table'; edit: DatasetWorkbookEdit };
-export type EditorState = { asset: AssetRef; sourceId: string; src?: string; text?: string; recipe?: MediaRecipe; preview?: string; workbook?: DatasetWorkbook };
+export type EditorState = { asset: AssetRef; sourceId: string; src?: string; text?: string; recipe?: MediaRecipe; preview?: string; photoRecipe?: MediaRecipe; workbook?: DatasetWorkbook };
 export type EditorChangeResult = { asset: AssetRef; workbook?: DatasetWorkbook; preview?: string };
 export type PublishEditor = (change: EditorChange) => Promise<EditorChangeResult | undefined>;
 export type DocumentUpdate =
@@ -87,7 +90,7 @@ function ConnectedEditor({ projectId, nodeId, versionId, renderStatus }: AssetSe
 
   const publish: PublishEditor = async change => {
     if (!alive.current) return;
-    if (change.kind === 'media' && state && ['mp4', 'mov', 'mkv', 'webm'].includes(state.asset.format)) {
+    if ((change.kind === 'media' || change.kind === 'selectClip') && state && ['mp4', 'mov', 'mkv', 'webm'].includes(state.asset.format)) {
       try {
         const reply = await window.forge?.project.liveEditorUpdate({ projectId, nodeId, versionId, change });
         if (reply?.ok) return reply.value;
@@ -155,6 +158,6 @@ function ConnectedEditor({ projectId, nodeId, versionId, renderStatus }: AssetSe
         {state.asset.format === 'pdf' ? <PdfEditor bytes={document} publish={publishDocument} report={report} />
           : <DocxEditor bytes={document} title={state.asset.name} publish={publishDocument} />}
       </Suspense> : <MediaEditor projectId={projectId} nodeId={nodeId} sourceId={state.sourceId} asset={state.asset} recipe={state.recipe}
-        preview={state.preview} publish={publish} report={report} />}
+        preview={state.preview} photoRecipe={state.photoRecipe} publish={publish} report={report} />}
   </section>;
 }

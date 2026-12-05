@@ -1,8 +1,10 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Crop, RotateCcw } from 'lucide-react';
+import { Crop, Pipette, RotateCcw } from 'lucide-react';
 import { resetEditorControl } from './editor-reset';
-import { useEditorEffects } from './live-editor-effects';
-import { EditorMediaFrame } from './live-editor-framing';
+import { LiveEffectsFrame } from './live-editor-effects';
+import { timelineSegments } from '../../apps/desktop/editor-timeline-placement.mjs';
+import { visualEffects } from '../../apps/desktop/live-editor-visuals.mjs';
+import { editedMediaSize, EditorMediaFrame } from './live-editor-framing';
 import { EditorTimeline, type TimelineSelection } from './editor-timeline';
 import { clampTime, clipEpsilon, sourceClips, sourcePosition, timelineLayout } from './editor-video-tracks';
 import { requestPlaybackSource } from './media-playback';
@@ -11,17 +13,31 @@ import { videoFormat } from './video-player';
 import type { AssetRef } from './project-api';
 import type { MediaAdjustments, MediaRecipe, PublishEditor, TimelineClip } from './live-editor';
 
-type NumericKey = Exclude<keyof MediaAdjustments, 'highlightColor' | 'shadowColor' | 'flipX' | 'flipY' | 'grainColored'>;
-type Slider = [NumericKey, string, number, number, { step?: number; initial?: number; help?: string }?];
+type AdjustmentKeys<T> = { [Key in keyof MediaAdjustments]-?: NonNullable<MediaAdjustments[Key]> extends T ? Key : never }[keyof MediaAdjustments];
+type NumericKey = AdjustmentKeys<number>;
+type ColorKey = AdjustmentKeys<string>;
+type Slider = [NumericKey, string, number, number, { step?: number; initial?: number; help?: string; unit?: '%' | '×' | ''; scale?: number }?];
 const tone: Slider[] = [
   ['exposure', 'Exposure', -2, 2], ['contrast', 'Contrast', -.8, 1],
   ['saturation', 'Saturation', -1, 2], ['temperature', 'Temperature', -1, 1], ['tint', 'Tint', -1, 1],
 ];
 const texture: Slider[] = [
-  ['vignette', 'Vignette', 0, 1], ['sharpen', 'Sharpen', 0, 1.5], ['grain', 'Grain', 0, 1],
+  ['blur', 'Gaussian blur', 0, .05, { step: .0005, help: 'Set the Gaussian blur scale as a percentage of the shorter frame edge. Zero disables blur.' }],
+  ['vignetteDarkness', 'Vignette darkness', 0, 1], ['vignetteCoverage', 'Vignette coverage', 0, 1, { initial: .65 }],
+  ['sharpen', 'Sharpen', 0, 1.5], ['grain', 'Grain', 0, 1],
   ['grainThreshold', 'Grain threshold', 0, 1, { help: 'Keep grain out of tones darker than this level.' }],
   ['grainSize', 'Grain size', 1, 12, { initial: 1, step: 1, help: 'Increase for coarser grain.' }],
 ];
+const lens: Slider[] = [
+  ['distortion', 'Distortion', -1, 1, { unit: '', scale: 1 }],
+  ['squeeze', 'Anamorphic squeeze', .5, 2, { unit: '×', scale: 1, initial: 1 }],
+  ['curvatureX', 'Curvature X', -1, 1, { unit: '', scale: 1 }],
+  ['curvatureY', 'Curvature Y', -1, 1, { unit: '', scale: 1 }],
+];
+const boxes = [
+  { key: 'letterbox', name: 'Letterbox', first: 'letterboxTop', firstLabel: 'Top', last: 'letterboxBottom', lastLabel: 'Bottom', color: 'letterboxColor' },
+  { key: 'pillarbox', name: 'Pillarbox', first: 'pillarboxLeft', firstLabel: 'Left', last: 'pillarboxRight', lastLabel: 'Right', color: 'pillarboxColor' },
+] as const;
 const unedited: MediaAdjustments = {};
 type EditHistory = { undo: MediaRecipe[]; redo: MediaRecipe[] };
 
@@ -36,12 +52,28 @@ function ToneColor({ label, value, preview, commit }: {
     element?.addEventListener('change', change);
     return () => element?.removeEventListener('change', change);
   }, []);
-  return <label>{label}<input ref={field} type="color" value={value}
-    onInput={event => preview(event.currentTarget.value)} onBlur={commit} /></label>;
+  type Sampler = new () => { open: () => Promise<{ sRGBHex: string }> };
+  const sampler = (window as Window & { EyeDropper?: Sampler }).EyeDropper;
+  async function sample() {
+    if (!sampler) { field.current?.showPicker(); return; }
+    try {
+      const { sRGBHex } = await new sampler().open();
+      preview(sRGBHex);
+      commit();
+    } catch (error) {
+      if (!(error instanceof DOMException) || error.name !== 'AbortError') field.current?.focus();
+    }
+  }
+  return <div className="live-media-color">
+    <label><span>{label}</span><input ref={field} type="color" value={value}
+      onInput={event => preview(event.currentTarget.value)} onBlur={commit} /></label>
+    <button type="button" aria-label={label + ' eyedropper'} data-help="Sample a color from the screen."
+      onClick={() => void sample()}><Pipette size={14} /></button>
+  </div>;
 }
 
-function AdjustmentValue({ name, value, min, max, unit, reset, onChange }: {
-  name: string; value: number; min: number; max: number; unit: '%' | '×'; reset: () => void;
+function AdjustmentValue({ name, value, min, max, unit, step, reset, onChange }: {
+  name: string; value: number; min: number; max: number; unit: '%' | '×' | ''; step: number; reset: () => void;
   onChange: (value: number) => void;
 }) {
   const [draft, setDraft] = useState<string>();
@@ -50,10 +82,10 @@ function AdjustmentValue({ name, value, min, max, unit, reset, onChange }: {
     const text = draft?.trim().replace(/\s*(?:%|×|x)$/i, '').replace(',', '.');
     if (!text || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(text)) return;
     const number = Number(text);
-    if (Number.isFinite(number)) onChange(Math.max(min, Math.min(max, Math.round(number))));
+    if (Number.isFinite(number)) onChange(Math.max(min, Math.min(max, +(Math.round(number / step) * step).toFixed(5))));
   }
   return <span className="live-media-value">
-    <input type="text" inputMode="decimal" aria-label={`${name} value (${unit})`} value={draft ?? value}
+    <input type="text" inputMode="decimal" aria-label={name + ' value' + (unit ? ' (' + unit + ')' : '')} value={draft ?? value}
       data-help="Type a value and press Enter or leave the field to apply. Escape cancels. Ctrl + click resets."
       {...resetEditorControl(() => { setDraft(undefined); reset(); })}
       onFocus={event => event.currentTarget.select()}
@@ -69,8 +101,8 @@ function AdjustmentValue({ name, value, min, max, unit, reset, onChange }: {
   </span>;
 }
 
-export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, preview, publish, report }: {
-  projectId: string; nodeId: string; sourceId: string; asset: AssetRef; recipe?: MediaRecipe; preview?: string;
+export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, preview, photoRecipe, publish, report }: {
+  projectId: string; nodeId: string; sourceId: string; asset: AssetRef; recipe?: MediaRecipe; preview?: string; photoRecipe?: MediaRecipe;
   publish: PublishEditor; report: (message: string) => void;
 }) {
   const video = videoFormat(asset.format) ? asset.format : undefined;
@@ -97,6 +129,10 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
   const workbench = useRef<HTMLDivElement>(null);
   const sourceLength = useRef<number>(undefined);
   const player = useRef<HTMLVideoElement>(null);
+  const mediaElement = useRef<HTMLVideoElement | HTMLImageElement | null>(null);
+  const [photoResult, setPhotoResult] = useState(preview && photoRecipe && recipe && JSON.stringify(photoRecipe) === JSON.stringify(recipe)
+    ? { src: preview, recipe } : undefined);
+  const [loadedResult, setLoadedResult] = useState<string>();
   const audioPlayers = useRef<HTMLAudioElement[]>([]);
   const cursor = useRef(0);
   const draftRef = useRef(draft);
@@ -125,7 +161,7 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
           setSourceAudio(tracks.hasAudio);
         }
         return reply.ok ? { ok: true as const, value: { src: reply.value.src, media: true } } : reply;
-      } : () => api.viewerAsset(input);
+      } : () => api.viewerAsset({ ...input, editorPixels: true });
     const close = (address: string) => media ? api.videoRelease(address) : api.releaseImage(address);
     void requestPlaybackSource(request, stop.signal).then(reply => {
       if (!reply) return;
@@ -157,12 +193,18 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
 
   useEffect(() => {
     const api = window.forge?.project;
-    if (!video || !api) return;
+    if (!api) return;
     let active = true;
     const unsubscribe = api.onLiveEditorChanged?.((project, node) => {
       if (project !== projectId || node !== nodeId) return;
       void api.liveEditorOpen({ projectId, nodeId, versionId: asset.versionId }).then(reply => {
-        if (active && reply.ok) setRendered(reply.value.preview ?? source);
+        if (!active || !reply.ok) return;
+        if (video) { setRendered(reply.value.preview ?? source); return; }
+        const { preview, photoRecipe } = reply.value;
+        const recipe = draftRef.current;
+        if (preview && photoRecipe && JSON.stringify(photoRecipe) === JSON.stringify(recipe)) {
+          setPhotoResult({ src: preview, recipe });
+        }
       }).catch(() => {});
     });
     return () => { active = false; unsubscribe?.(); };
@@ -187,6 +229,9 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
     }
     sent.current = next;
     publication.current = publish({ kind: 'media', recipe: next });
+    if (!video) void publication.current.then(result => {
+      if (result?.preview && draftRef.current === next) setPhotoResult({ src: result.preview, recipe: next });
+    });
     return publication.current;
   }
 
@@ -199,8 +244,10 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
 
   function adjust([key, name, min, max, options]: Slider) {
     const initial = options?.initial ?? (key === 'volume' ? 1 : 0);
-    const value = adjustments[key] ?? initial;
-    const scale = key === 'grainSize' ? 1 : 100;
+    const value = adjustments[key] ?? (key === 'vignetteDarkness' ? adjustments.vignette : undefined) ?? initial;
+    const scale = options?.scale ?? (key === 'grainSize' ? 1 : 100);
+    const unit = options?.unit ?? (scale === 1 ? '×' : '%');
+    const step = options?.step ?? .01;
     const write = (next: number) => {
       if (next !== value) updateAdjustments({ ...currentAdjustments(), [key]: next });
     };
@@ -215,19 +262,19 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
     };
     return <div className="live-media-adjustment" key={key}><span>{name}</span>
       <input type="range" className="comparison-slider" aria-label={name} value={value} min={min} max={max}
-        step={options?.step ?? .01} data-help={options?.help}
+        step={step} data-help={options?.help}
         {...resetEditorControl(reset)}
         onPointerDown={event => { if (event.button === 0) sliderDrag.current = key; }}
         onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish} onBlur={finish}
         onChange={event => updateAdjustments({ ...currentAdjustments(), [key]: event.currentTarget.valueAsNumber }, sliderDrag.current !== key)} />
-      <AdjustmentValue key={video ? adjustmentIndex : undefined} name={name} value={Math.round(value * scale)}
-        min={min * scale} max={max * scale} unit={scale === 1 ? '×' : '%'} reset={reset} onChange={next => write(next / scale)} />
+      <AdjustmentValue key={video ? adjustmentIndex : undefined} name={name} value={+(value * scale).toFixed(5)}
+        min={min * scale} max={max * scale} unit={unit} step={step * scale} reset={reset} onChange={next => write(next / scale)} />
     </div>;
   }
 
   const showingRender = Boolean(video && rendered && inspectResult);
   // A saved thumbnail can fill the workbench while its source is opening.
-  // Publishing edits on Files must never replace the working frame.
+  // Switch to the decoded result only when it is the same draft the user sees.
   const openingPhoto = !video && !sourceSize && preview;
   const src = showingRender ? rendered : source;
   const clips = useMemo(() => sourceClips(draft, duration), [draft, duration]);
@@ -235,6 +282,14 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
   const displayClips = showingRender ? output : clips;
   const layout = useMemo(() => timelineLayout(sourceAudio === false
     ? displayClips.map(clip => ({ ...clip, audio: false })) : displayClips), [displayClips, sourceAudio]);
+  const outputSize = useMemo(() => {
+    if (!video || !sourceSize || showingRender) return;
+    const frames = timelineSegments(layout).flatMap(segment => segment.index === undefined ? [] :
+      [editedMediaSize(sourceSize, layout.items[segment.index].adjustments ?? unedited)]);
+    if (!frames.length) return;
+    const even = (value: number) => Math.ceil(value / 2) * 2;
+    return { width: even(Math.max(...frames.map(frame => frame.width))), height: even(Math.max(...frames.map(frame => frame.height))) };
+  }, [video, sourceSize, showingRender, layout]);
   const playhead = sourcePosition(layout, time);
   const adjustmentIndex = selection && clips[selection.index] ? selection.index : playhead?.segment.index ?? -1;
   const adjustmentClip = clips[adjustmentIndex];
@@ -243,7 +298,12 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
   const previewClip = framing ? clips[adjustmentIndex] : scrubbedClip === undefined ? playhead?.clip : clips[scrubbedClip];
   const gap = Boolean(video && playhead && !previewClip);
   const previewAdjustments = showingRender || openingPhoto ? unedited : video ? previewClip?.adjustments ?? unedited : draft;
-  const effects = useEditorEffects(previewAdjustments);
+  const effects = useMemo(() => visualEffects(previewAdjustments), [previewAdjustments]);
+  const exactPhoto = !video && !framing && photoResult?.recipe === draft ? photoResult?.src : undefined;
+  useEffect(() => {
+    if (!video || showingRender || adjustmentIndex < 0) return;
+    void publish({ kind: 'selectClip', index: adjustmentIndex });
+  }, [video, showingRender, adjustmentIndex]);
   const canAdjust = video ? !showingRender && adjustmentIndex >= 0 && !adjustmentClip?.videoHidden : Boolean(sourceSize);
   const canAdjustVolume = !showingRender && adjustmentIndex >= 0 && volume !== undefined;
   const cropActive = framing && canAdjust;
@@ -456,14 +516,25 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
     } finally { if (id === renderRequest.current) setRendering(false); }
   }
 
+  const colorControl = (key: ColorKey, label: string, fallback: string) => <ToneColor label={label}
+    value={adjustments[key] ?? fallback} preview={value => updateAdjustments({ ...currentAdjustments(), [key]: value }, false)}
+    commit={commit} />;
+
   return <div ref={workbench} className={'live-media' + (video ? ' has-timeline' : '')}>
     <div className="live-media-workspace">
-      {effects.definition}
       <EditorMediaFrame source={showingRender ? resultSize : openingPhoto ? openingPhotoSize : sourceSize} draft={previewAdjustments}
-        framing={cropActive} guides={visibleGuides} onDraft={updateAdjustments} onCommit={commit}
-        onApply={() => { commit(); setFraming(false); }}>
-        {video ? src && <video ref={player} src={src} preload="metadata" playsInline
-          style={{ filter: effects.filter, visibility: gap ? 'hidden' : undefined }}
+        framing={cropActive} outputSize={outputSize} guides={visibleGuides} onDraft={updateAdjustments} onCommit={commit}
+        onApply={() => { commit(); setFraming(false); }} renderFrame={frame => !gap && (
+          <>
+            {effects.active && (!exactPhoto || loadedResult !== exactPhoto) ?
+              <LiveEffectsFrame source={mediaElement} frame={frame} effects={effects} opaque={Boolean(video) || asset.format === 'jpeg'} /> : null}
+            {exactPhoto && <img className="live-media-processed" src={exactPhoto} alt=""
+              data-exact-result={loadedResult === exactPhoto || undefined} hidden={loadedResult !== exactPhoto}
+              onLoad={() => setLoadedResult(exactPhoto)} />}
+          </>
+        )}>
+        {video ? src && <video ref={element => { player.current = element; mediaElement.current = element; }} src={src} crossOrigin="anonymous" preload="metadata" playsInline
+          style={{ visibility: gap ? 'hidden' : undefined }}
           onLoadedMetadata={event => {
             const element = event.currentTarget;
             if (showingRender) setRenderedDuration(Number.isFinite(element.duration) ? element.duration : 0);
@@ -473,8 +544,7 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
             setPosition(0);
           }}
           onError={() => report('This video preview could not be played.')} /> : <>
-          {source && <img src={source} alt={asset.name} draggable={false} hidden={!sourceSize}
-            style={{ filter: effects.filter }}
+          {source && <img ref={element => { mediaElement.current = element; }} src={source} crossOrigin="anonymous" alt={asset.name} draggable={false} hidden={!sourceSize}
             onLoad={({ currentTarget: image }) => setSourceSize({ width: image.naturalWidth, height: image.naturalHeight })}
             onError={() => report('This image preview could not be opened.')} />}
           {openingPhoto && <img src={openingPhoto} alt={asset.name} draggable={false}
@@ -514,11 +584,9 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
         }} />
       <fieldset disabled={!canAdjust}><legend>Tone</legend>{tone.map(adjust)}
         {adjust(['highlights', 'Highlights', -1, 1])}
-        <ToneColor label="Highlights color" value={adjustments.highlightColor ?? '#808080'}
-          preview={highlightColor => updateAdjustments({ ...currentAdjustments(), highlightColor }, false)} commit={() => commit()} />
+        {colorControl('highlightColor', 'Highlights color', '#808080')}
         {adjust(['shadows', 'Shadows', -1, 1])}
-        <ToneColor label="Shadows color" value={adjustments.shadowColor ?? '#808080'}
-          preview={shadowColor => updateAdjustments({ ...currentAdjustments(), shadowColor }, false)} commit={() => commit()} />
+        {colorControl('shadowColor', 'Shadows color', '#808080')}
       </fieldset>
       <fieldset disabled={!canAdjust}><legend>Detail</legend>{texture.map(adjust)}
         <label className="live-media-grain-color">Colored grain
@@ -527,6 +595,15 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
             onChange={event => updateAdjustments({ ...currentAdjustments(), grainColored: event.currentTarget.checked })} />
         </label>
       </fieldset>
+      <fieldset disabled={!canAdjust}><legend>Lens</legend>{lens.map(adjust)}</fieldset>
+      {boxes.map(({ key, name, first, last, firstLabel, lastLabel, color }) => <fieldset key={key} disabled={!canAdjust}>
+        <legend>{name}</legend>
+        {adjust([key, name + ' size', 0, .5])}
+        <div className="live-media-box-sides">{([[first, firstLabel], [last, lastLabel]] as const).map(([side, label]) =>
+          <label key={side}><input type="checkbox" aria-label={name + ' ' + label.toLowerCase()} checked={adjustments[side] !== false}
+            onChange={event => updateAdjustments({ ...currentAdjustments(), [side]: event.currentTarget.checked })} />{label}</label>)}</div>
+        {colorControl(color, name + ' color', '#000000')}
+      </fieldset>)}
       {video && sourceAudio !== false && <fieldset disabled={!canAdjustVolume}><legend>Audio</legend>{adjust(['volume', 'Volume', 0, 2])}</fieldset>}
     </aside>
     {video && <EditorTimeline clips={displayClips} layout={layout} time={time} rate={rate}

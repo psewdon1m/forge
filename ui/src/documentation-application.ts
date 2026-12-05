@@ -99,6 +99,9 @@ export const applicationChapters: DocChapter[] = [
         sections: [{ title: 'At startup', terms: [
           ['Home', 'The default. Show the project picker.'],
           ['Last project', 'Open the most recent available project. If there is no available recent project, Forge opens Home.'],
+        ] }, { title: 'Windows tray', terms: [
+          ['Open Forge', 'Click the tray icon with either mouse button to open its menu. Choose Open Forge to bring back the window.'],
+          ['Quit Forge', 'Close the app and stop background work. Closing the main window sends Forge to the tray.'],
         ] }],
         related: ['project-lifecycle'],
       },
@@ -119,7 +122,7 @@ export const applicationChapters: DocChapter[] = [
         summary: 'Control GPU acceleration, the detail used in Pipeline previews, and the resource overlay.',
         keywords: 'gpu fps cpu ram hardware preview fast balanced detail editor render nvenc cuda',
         sections: [{ title: 'Graphics and diagnostics', terms: [
-          ['Hardware acceleration', 'Use the GPU for supported graphics and media work. New Editor renders use this setting as soon as it is saved. Restart Forge to apply the change fully to its interface.'],
+          ['Hardware acceleration', 'Use the GPU for supported graphics and media work. Live Editor effects can fall back to software. New video renders use the saved encoding preference immediately. Restart Forge to apply the setting fully to the interface and live previews.'],
           ['Editor video render', 'With acceleration enabled, Forge tries NVIDIA NVENC for supported encodes and CUDA decoding where available. It can use CPU encoding, CPU decoding, or both as required. Video filters may still run on the CPU.'],
           ['View render logs', 'Open Logs filtered to Editor video renders to check the request, processing path, fallback and duration.'],
           ['Pipeline preview quality', 'Fast uses smaller working previews. Balanced is the default. Detail uses larger previews where possible. The graph determines the output resolution and Export controls the file format.'],
@@ -180,6 +183,7 @@ export const applicationChapters: DocChapter[] = [
           ['Default project folder', 'Choose where the first-save dialog starts on this device. Forge falls back to Documents if the chosen folder is unavailable. Reset also returns to Documents. Choose file export destinations on each Saver card.'],
           ['Project archives', 'Export the open project, or inspect a backup and restore it as a copy.'],
           ['Application settings', 'Export or restore the profile’s startup, workspace, preview and playback preferences. The default project folder is stored on this device separately from the settings ZIP. Inspect a ZIP before confirming a restore.'],
+          ['Editor adjustments', 'Photo settings and video timelines are saved in the project database. Use File → Archive to include the database in a full project ZIP.'],
           ['Older settings backups', 'Restoring a settings ZIP from before the auto-refresh preference was added uses the default, with imported file auto-refresh enabled.'],
           ['Diagnostics', 'Open Logs or manage retention and cleanup. Forge defaults to 30 days and offers 7 or 14 days as shorter retention periods.'],
         ] }],
@@ -243,7 +247,7 @@ export const applicationChapters: DocChapter[] = [
       {
         id: 'diagnostic-logs', title: 'Read and manage Logs', action: 'logs',
         summary: 'Use File → Logs to find warnings, errors and details about what Forge was doing.',
-        keywords: 'debug error warning info diagnostics logs retention cleanup export audio analysis oscilloscope waveform trigger settings calendar timer repeat saver destination source refresh editor video render nvenc gpu cpu fallback',
+        keywords: 'debug error warning info diagnostics logs retention cleanup export audio analysis oscilloscope waveform trigger settings calendar timer repeat saver destination source refresh editor draft save video render nvenc gpu cpu fallback',
         sections: [
           { title: 'Investigate an event', steps: [
             'Open Logs and filter by level or search by text. Debug and Info help reconstruct what happened. Warning and Error draw attention to failures or recoverable problems.',
@@ -251,9 +255,11 @@ export const applicationChapters: DocChapter[] = [
             'While you inspect an event or scroll away from the top, Forge keeps your place. Use Refresh latest to load new events.',
             'Use Copy reference for a specific event or export the log archive when you need to share diagnostic evidence.',
           ] },
-          { title: 'Editor video and hardware acceleration', terms: [
-            ['Render Editor video', 'One entry per render attempt, with the initiating action, duration and result. Successful reuse of an existing file creates no encoding entry.'],
-            ['Video processing and Fallback', 'The details show the final or last attempted encoding and decoding path. Fallback appears when Forge switches from the preferred path. A successful fallback remains an Info event.'],
+          { title: 'Editor saves and video rendering', terms: [
+            ['Editor shortcut', 'Show failed writes of photo or video adjustments alongside completed video render attempts.'],
+            ['Save Editor adjustments', 'Forge could not save the draft to the project database. The event includes the project and node IDs and its reference. Successful saves create no event.'],
+            ['Render Editor video', 'One entry per render attempt, with the initiating action, duration and result. Reusing an existing render creates no encoding entry.'],
+            ['Video processing and Fallback', 'The details show the final or last attempted encoding and decoding path. A successful fallback remains an Info event. Live preview effects use a separate GPU or software path.'],
             ['Enable or disable hardware acceleration', 'A profile setting change. Use Settings → Performance → View render logs to inspect individual renders.'],
           ] },
           { title: 'Audio and settings events', terms: [

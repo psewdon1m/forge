@@ -100,6 +100,10 @@ try {
   await page.getByRole('button', { name: 'Performance', exact: true }).click();
   await page.getByRole('button', { name: 'View render logs', exact: true }).click();
   await expect(page.getByRole('searchbox', { name: 'Search events' })).toHaveValue('Render Editor video');
+  const editorFilter = page.getByRole('button', { name: 'Editor', exact: true });
+  await editorFilter.click();
+  await expect(page.getByRole('searchbox', { name: 'Search events' })).toHaveValue('component:editor');
+  await expect(editorFilter).toHaveAttribute('aria-pressed', 'true');
   await chromeCommand(page, 'File', 'Settings');
   await page.getByRole('button', { name: 'File analysis', exact: true }).click();
   const runtime = page.getByRole('region', { name: 'Metadata runtime', exact: true });

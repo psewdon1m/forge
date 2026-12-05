@@ -225,7 +225,7 @@ pub(crate) fn resolved_links<'a>(nodes: &[Node], links: &'a [DataLink]) -> Cow<'
         return Cow::Borrowed(links);
     }
     let mut branches = HashMap::<Uuid, Vec<Uuid>>::new();
-    let mut origins = HashMap::<Uuid, &LinkPort>::new();
+    let mut origins = HashMap::<Uuid, &DataLink>::new();
     let mut queue = VecDeque::new();
     for link in links
         .iter()
@@ -238,7 +238,7 @@ pub(crate) fn resolved_links<'a>(nodes: &[Node], links: &'a [DataLink]) -> Cow<'
                 .or_default()
                 .push(target);
         } else {
-            origins.insert(target, &link.source);
+            origins.insert(target, link);
             queue.push_back(target);
         }
     }
@@ -260,7 +260,9 @@ pub(crate) fn resolved_links<'a>(nodes: &[Node], links: &'a [DataLink]) -> Cow<'
                 }
                 let mut link = link.clone();
                 if junctions.contains(&link.source.node_id) {
-                    link.source = (*origins.get(&link.source.node_id)?).clone();
+                    let origin = origins.get(&link.source.node_id)?;
+                    link.source = origin.source.clone();
+                    link.data_type = origin.data_type;
                 }
                 if link.data_type == DataType::Signal
                     && (inactive_editors.contains(&link.source.node_id)
@@ -754,12 +756,17 @@ pub(crate) fn validate_links(nodes: &[Node], links: &[DataLink]) -> Result<()> {
         let count = counts.entry(&link.target).or_insert(0);
         *count += 1;
         if !opaque(target) {
+            let visual_junction = link.target.port_id == "in"
+                && junction_type(target) == Some(DataType::ImageCollection)
+                && link.data_type == DataType::FileCollection
+                && matches!(source, Content::Asset { asset } if crate::video::is_video(asset.format));
             // An older snapshot may still contain an image wire to Compressor.
             let legacy_compressor_wire = portal_type(target) == Some(crate::workflow::COMPRESSOR)
                 && link.target.port_id == "files"
                 && link.data_type == DataType::ImageCollection;
             let limit = input(target, &link.target.port_id, link.data_type)
                 .or(legacy_compressor_wire.then_some(64))
+                .or(visual_junction.then_some(1))
                 .ok_or(Error::Link(
                     "LINK_INCOMPATIBLE",
                     "The target port does not accept this data type",
@@ -804,7 +811,7 @@ pub(crate) fn validate_links(nodes: &[Node], links: &[DataLink]) -> Result<()> {
     }
     if let Cow::Owned(resolved) = resolved_links(nodes, links) {
         let mut resolved_pairs = HashSet::new();
-        let raw_sources: HashMap<_, _> = links.iter().map(|link| (link.id, &link.source)).collect();
+        let raw_links: HashMap<_, _> = links.iter().map(|link| (link.id, link)).collect();
         for link in &resolved {
             if !resolved_pairs.insert((&link.source, &link.target)) {
                 return Err(Error::Link(
@@ -812,7 +819,16 @@ pub(crate) fn validate_links(nodes: &[Node], links: &[DataLink]) -> Result<()> {
                     "This source already feeds that input",
                 ));
             }
-            if raw_sources[&link.id] != &link.source {
+            let raw = raw_links[&link.id];
+            if raw.source != link.source {
+                let target = known[&link.target.node_id];
+                if !opaque(target) && input(target, &link.target.port_id, link.data_type).is_none()
+                {
+                    return Err(Error::Link(
+                        "LINK_INCOMPATIBLE",
+                        "The routed file is incompatible with this destination",
+                    ));
+                }
                 check_endpoints(
                     known[&link.source.node_id],
                     &link.source.port_id,
@@ -960,9 +976,24 @@ pub(crate) fn connect(
     let pool_source = is_pool_output(provider, &source.port_id);
     let previous_urls =
         (junction_input || pool_input || pool_source).then(|| documentary_urls(nodes, links));
+    // An ImageCollection junction can temporarily carry a video. Keep the
+    // advertised visual route but deliver the video's actual file type.
+    let visual_junction = junction_type(recipient) == Some(DataType::ImageCollection)
+        && data_type == DataType::FileCollection
+        && matches!(provider, Content::Asset { asset } if crate::video::is_video(asset.format));
     let retype =
-        (junction_input && junction_type(recipient) != Some(data_type)).then_some(data_type);
+        (junction_input && !visual_junction && junction_type(recipient) != Some(data_type))
+            .then_some(data_type);
     let junction_id = target.node_id;
+    let editor_format = match provider {
+        Content::Asset { asset }
+            if target.port_id == "files"
+                && portal_type(recipient) == Some(crate::workflow::EDITOR) =>
+        {
+            Some(asset.format)
+        }
+        _ => None,
+    };
     let capacity = if junction_input {
         1
     } else {
@@ -1006,6 +1037,11 @@ pub(crate) fn connect(
             "LINK_INCOMPATIBLE",
             "Documentary Assets does not accept URLs",
         ));
+    }
+    if let Some(format) = editor_format
+        && let Some(editor) = nodes.iter_mut().find(|node| node.id == junction_id)
+    {
+        crate::workflow::clear_other_editor_preset(&mut editor.content, format);
     }
     Ok(())
 }

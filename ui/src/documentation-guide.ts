@@ -33,6 +33,9 @@ export const guide: DocChapter[] = [
             'New project starts a draft. Use Save Project or Save Project As to select a permanent folder. Forge can offer recovery for drafts with edits after an interrupted session. Closing a draft with unsaved work gives you a choice to save or discard it.',
             'A saved project opens as a tab. Switch between tabs to work on different projects. The Welcome screen and Open Recent list projects whose saved folders are still available. If you moved a project, choose Open project and browse to its current folder.',
           ] },
+          { title: 'Return from the Windows tray', paragraphs: [
+            'Closing the window sends Forge to the tray. Left-click or right-click the tray icon and choose Open Forge to return, or Quit Forge to close the app.',
+          ] },
           { title: 'Remove or delete', terms: [
             ['Remove from recent projects', 'Use the context menu on a recent-project card and confirm. The folder stays on disk and can be reopened manually.'],
             ['Delete project', 'Use the separate delete action and review the confirmation. This removes the project folder from disk as well as the recent entry. Keep an archive if you may need it again.'],
@@ -320,6 +323,7 @@ export const guide: DocChapter[] = [
             ['No output files', 'Check the input collection and run the producer. Stateful workflow nodes publish a result after a successful run.'],
             ['Converter shows Skip or Unavailable', 'Choose a supported target for each source format you want to convert. The list is based on the connected files and available conversion routes.'],
             ['Editor did not send Signal', 'Check that a supported video is connected and that the render finished. The editing preview can be ahead of Files while the render is pending. Inspect Render Editor video in Logs and retry from Editor.'],
+            ['Editor adjustments did not return', 'Check that you reopened the same Editor and that the linked file is still the same version. In Logs, choose Editor and look for Save Editor adjustments errors.'],
             ['Saver did not run', 'Connect a successful upstream Signal and a Files output. Check Export path, folder permissions and whether the drive or network share is available. In Logs, search Save workflow files and open the failed event.'],
             ['Stored file failed its integrity check', 'Check whether the original was moved or changed outside Forge. Restore a verified copy or import the intended version again.'],
             ['No video frame or metadata', 'Try the file viewer. Check whether the format, stream and dependencies are available. FFprobe provides stream information and ExifTool reads embedded tags.'],

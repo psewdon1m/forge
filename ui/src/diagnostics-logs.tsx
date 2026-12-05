@@ -7,6 +7,8 @@ import type { LogLevel, LogStorage, LogsCursor, LogsHealth, LogsMaintenance, Log
 import { ProjectDialog } from './project-chrome';
 
 export const metadataLogQuery = 'component:metadata';
+const editorLogQuery = 'component:editor';
+export const editorRenderLogQuery = 'Render Editor video';
 
 const clock = new Intl.DateTimeFormat(undefined, {
   hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3, hourCycle: 'h23',
@@ -298,6 +300,7 @@ export function DiagnosticsLogs({ initialQuery, health, busy, onOpenGuide, notif
   </nav>;
 
   const metadataSelected = query.trim().toLowerCase() === metadataLogQuery;
+  const editorSelected = query.trim().toLowerCase() === editorLogQuery;
   return <section ref={section} className="diagnostics-log" aria-label="Application logs">
     <div className="logs-toolbar">
       <div className="logs-filters" role="group" aria-label="Severity">
@@ -306,10 +309,13 @@ export function DiagnosticsLogs({ initialQuery, health, busy, onOpenGuide, notif
       </div>
       <label className="logs-search">
         <input type="search" placeholder="Search events" aria-label="Search events" value={query} maxLength={96}
-          data-help="Search for Metadata, an event name, an error code, a render backend such as NVENC, or a copied reference."
+          data-help="Search by component, event name, error code, render backend such as NVENC, or a copied reference."
           onChange={event => { setQuery(event.currentTarget.value); navigate([null]); }} />
       </label>
       <div className="logs-actions">
+        <button type="button" aria-pressed={editorSelected}
+          data-help="Show Editor video renders and problems saving photo or video adjustments."
+          onClick={() => { setQuery(editorSelected ? '' : editorLogQuery); navigate([null]); }}>Editor</button>
         <button type="button" aria-pressed={metadataSelected}
           data-help="Filter by Metadata Inspection, Cleaner and runtime events."
           onClick={() => { setQuery(metadataSelected ? '' : metadataLogQuery); navigate([null]); }}>Metadata</button>

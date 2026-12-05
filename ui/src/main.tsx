@@ -2008,7 +2008,8 @@ function Workspace() {
       const graph = selectedGraph(reply.value, ids);
       if (graph.nodes.length + graph.groups.length !== ids.size) return;
       const existing = new Set([...reply.value.space.nodes, ...(reply.value.space.groups ?? [])].map(node => node.id));
-      await commit({ kind: 'paste', ...graph, groups: graph.groups.map(group => offsetGroup(group, offset)), nodes: graph.nodes.map(node => ({ ...node,
+      await commit({ kind: 'paste', ...graph, captureEditorPresets: true,
+        groups: graph.groups.map(group => offsetGroup(group, offset)), nodes: graph.nodes.map(node => ({ ...node,
         position: { x: node.position.x + offset.x, y: node.position.y + offset.y },
       })) }, async () => {
         const updated = await api.view();

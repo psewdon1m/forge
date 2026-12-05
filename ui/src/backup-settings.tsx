@@ -56,7 +56,7 @@ export function BackupSettings({ project, disabled, onSettingsRestored, notify }
     </div>
     <div className="backup-inspection">
       <h3>Application settings</h3>
-      <p>Save or restore startup, canvas, preview and playback preferences.</p>
+      <p>Save or restore startup, canvas, preview and playback preferences. Editor adjustments and video timelines are stored with their projects.</p>
       <div className="backup-actions">
         <button disabled={locked} onClick={() => {
           if (api) void run('Export settings', api.exportSettingsBackup, value => {

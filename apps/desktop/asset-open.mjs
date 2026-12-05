@@ -31,7 +31,7 @@ async function removeCopy(directory) {
   if (!info.isDirectory() || info.isSymbolicLink()) return;
   for (const name of await readdir(directory)) {
     const document = name.startsWith('document.') && supportedAssetFormats.includes(name.slice('document.'.length));
-    const generated = ['document.rgba', 'playback.webm', 'playback.flac', 'alembic.json', 'step-mesh.json'].includes(name)
+    const generated = /^editor-[a-f0-9-]{36}\.(?:cube|pgm|ppm)$/.test(name) || ['document.rgba', 'playback.webm', 'playback.flac', 'alembic.json', 'step-mesh.json'].includes(name)
       || /^frame-(0|[1-9]\d{0,2})\.glb$/.test(name);
     if (!document && !generated && !ownedExport.test(name)) continue;
     const file = path.join(directory, name);
@@ -113,7 +113,8 @@ export class AssetOpen {
       return new Response(Readable.toWeb(stream), {
         headers: {
           'content-type': image.mime,
-          ...(request.url.startsWith(pixelsScheme + ':') ? { 'access-control-allow-origin': '*' } : {}),
+          ...(request.url.startsWith(pixelsScheme + ':') ? { 'access-control-allow-origin': '*' } :
+            image.editorPixels ? { 'access-control-allow-origin': 'null' } : {}),
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
         },

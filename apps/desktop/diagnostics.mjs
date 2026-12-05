@@ -130,7 +130,8 @@ export class DesktopDiagnostics {
       : audioOperations.get(command);
     if (command === 'run-metadata' && !reply.ok && transientCodes.has(reply.error.code)) return reply;
     if (!actions.has(action)) {
-      action = backgroundActions.get(command);
+      action = command === 'live-editor-update' && reply.error?.code === 'EDITOR_DRAFT_SAVE'
+        ? 'editor-draft-save' : backgroundActions.get(command);
       if (!action || reply.ok || transientCodes.has(reply.error.code)) return reply;
       const key = JSON.stringify([command, validId(input?.projectId ?? previousProjectId), validId(input?.nodeId), codeName(reply.error.code)]);
       const previous = this.#recentFailures.get(key);

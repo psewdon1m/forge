@@ -463,7 +463,7 @@ try {
   await open(editorId);
   const editorPhoto = page.getByRole('region', { name: 'Editor workbench' }).getByRole('img', { name: 'A.png', exact: true });
   await expect(editorPhoto).not.toHaveAttribute('src', photoOutput.preview);
-  await expect(editorPhoto).toHaveCSS('filter', /^url\(/);
+  await expect(page.locator('.live-media-effect-region img[data-exact-result]')).toHaveAttribute('src', photoOutput.preview);
   await expect.poll(() => editorPhoto.evaluate(image => image.naturalWidth)).toBe(90);
   await back();
   await connect(videoId, 'file', 'One.mp4 · files', editorInput);

@@ -827,6 +827,24 @@ fn junction_retypes_all_compatible_branches_and_rejects_incompatible_replacement
             .all(|link| link.source == port(video_id, "files")
                 && link.data_type == forge_core::DataType::FileCollection)
     );
+    for node in current
+        .space
+        .nodes
+        .iter()
+        .filter(|node| [root, branch].contains(&node.id))
+    {
+        assert!(
+            matches!(&node.content, Content::Portal { payload, .. } if payload == "\"ImageCollection\"")
+        );
+    }
+    assert!(
+        current
+            .space
+            .links
+            .iter()
+            .skip(1)
+            .all(|link| link.data_type == forge_core::DataType::ImageCollection)
+    );
     assert_eq!(
         current
             .space
@@ -859,8 +877,26 @@ fn junction_retypes_all_compatible_branches_and_rejects_incompatible_replacement
     );
     assert_eq!(project.view().unwrap().space.links, current.space.links);
     assert_eq!(project.view().unwrap().revision, replaced);
-    project.apply(edit(replaced, Change::Undo)).unwrap();
-    assert_eq!(project.view().unwrap().space.links, previous.space.links);
+    let reconnected = project
+        .apply(edit(
+            replaced,
+            Change::Connect {
+                id: Uuid::new_v4(),
+                source: port(image_id, "file"),
+                target: port(root, "in"),
+            },
+        ))
+        .unwrap();
+    let back = project.view().unwrap();
+    assert!(
+        back.resolved_links
+            .unwrap()
+            .iter()
+            .all(|link| link.source == port(image_id, "images")
+                && link.data_type == forge_core::DataType::ImageCollection)
+    );
+    project.apply(edit(reconnected, Change::Undo)).unwrap();
+    assert_eq!(project.view().unwrap().space.links, current.space.links);
 }
 
 #[test]

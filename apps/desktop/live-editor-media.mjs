@@ -5,7 +5,8 @@ import { isDeepStrictEqual, promisify } from 'node:util';
 import { ffmpeg, runWorkflowMedia as media } from './media-decoder.mjs';
 import { clipEpsilon, timelineLayout, timelineSegments } from './editor-timeline-placement.mjs';
 import { nvencExecutable } from './video-acceleration.mjs';
-import { whiteBalanceCoefficients } from './live-editor-white-balance.mjs';
+import { visualEffects } from './live-editor-visuals.mjs';
+import { grainPhotoFilters, visualFilters, videoVisualFilters, withVisualResources } from './live-editor-visual-filters.mjs';
 
 const encoders = {
   jpeg: ['-c:v', 'mjpeg', '-q:v', '2'], png: ['-c:v', 'png'], webp: ['-c:v', 'libwebp', '-lossless', '1'],
@@ -16,6 +17,9 @@ const encoders = {
   webm: ['-c:v', 'libvpx-vp9', '-crf', '23', '-b:v', '0', '-cpu-used', '4', '-c:a', 'libopus'],
 };
 const videoFormats = new Set(['mp4', 'mov', 'mkv', 'webm']);
+const videoColor = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv'];
+const videoPixels = 'scale=out_color_matrix=bt709:out_range=limited,format=yuv420p,' +
+  'setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709';
 const probe = promisify(execFile);
 
 export function editorMedia(format) {
@@ -26,42 +30,6 @@ function amount(recipe, key, min, max, fallback = 0) {
   const value = recipe[key] ?? fallback;
   if (!Number.isFinite(value) || value < min || value > max) throw new Error('Invalid ' + key + ' adjustment.');
   return value;
-}
-
-function color(recipe, key) {
-  const value = recipe[key] ?? '#808080';
-  if (typeof value !== 'string' || !/^#[a-f\d]{6}$/i.test(value)) throw new Error('Choose an RGB color.');
-  return [1, 3, 5].map(offset => (parseInt(value.slice(offset, offset + 2), 16) - 128) / 512);
-}
-
-function grainFilter(graph, input, output, grain, id, animated) {
-  const label = suffix => '[' + id + suffix + ']';
-  const field = label('field');
-  const base = label('base');
-  const reference = grain.size > 1 ? label('reference') : '';
-  const tone = grain.threshold > 0 ? label('tone') : '';
-  const original = tone ? label('original') : '';
-  const branches = [base, field, reference, tone, original].filter(Boolean);
-  graph.push(input + 'format=gbrp,split=' + branches.length + branches.join(''));
-
-  const reduced = reference ? `scale=w=ceil(iw/${grain.size}):h=ceil(ih/${grain.size}):flags=neighbor,` : '';
-  const neutral = grain.colored ? 'lutrgb=r=128:g=128:b=128' : 'format=gray,lut=y=128';
-  const samples = label('samples');
-  // Keep the noise filter grayscale in monochrome mode before expanding the texture to RGB.
-  const colorSpace = grain.colored ? 'format=gbrp' : 'format=gray,format=gbrp';
-  const flags = animated ? 't+u' : 'u';
-  graph.push(field + reduced + neutral + ',noise=alls=' + grain.strength + ':allf=' + flags + ',' + colorSpace + samples);
-  const texture = reference ? label('texture') : samples;
-  if (reference) graph.push(samples + reference + 'scale=w=ref_w:h=ref_h:flags=bilinear' + texture);
-
-  const mixed = tone ? label('mixed') : output;
-  graph.push(base + texture + 'blend=all_mode=grainmerge' + mixed);
-  if (tone) {
-    const mask = label('mask');
-    // Use the same 10 percentage point fade-in above the threshold as the live preview.
-    graph.push(tone + `format=gray,lut=y='255*clip((val-${grain.threshold * 255})/25.5,0,1)',format=gbrp` + mask);
-    graph.push(original + mixed + mask + 'maskedmerge' + output);
-  }
 }
 
 function timelineClips(recipe, video) {
@@ -104,8 +72,8 @@ function timelineClips(recipe, video) {
     const tail = clip.offset + (clip.end - clip.start) - segment.end;
     const end = tail < clipEpsilon ? clip.end : clip.end - tail;
     const prior = cuts.at(-1);
-    const { geometry, rotation, insets, filters, grain } = clip.edits;
-    const edits = { geometry, rotation, insets, filters, grain };
+    const { geometry, rotation, insets, effects } = clip.edits;
+    const edits = { geometry, rotation, insets, effects };
     if (prior && Math.abs(prior.end - start) < clipEpsilon && isDeepStrictEqual(prior.edits, edits)) prior.end = end;
     else cuts.push({ start, end, edits });
   }
@@ -175,7 +143,7 @@ async function encodeVideo(input, output, format, options, cwd, signal, accelera
     try {
       onBackend?.(backend, attempts[0][0] !== backend);
       onProgress?.(0);
-      await media(['-protocol_whitelist', 'file', ...decoding, '-i', input, ...options, ...encoding, output],
+      await media(['-protocol_whitelist', 'file', ...decoding, '-i', input, ...options, ...encoding, ...videoColor, output],
         cwd, onProgress, hardware, signal, outputDuration);
       return;
     } catch {
@@ -185,11 +153,11 @@ async function encodeVideo(input, output, format, options, cwd, signal, accelera
   }
   onBackend?.('cpu', acceleration);
   onProgress?.(0);
-  await media(['-protocol_whitelist', 'file', '-i', input, ...options, ...outputOptions, output],
+  await media(['-protocol_whitelist', 'file', '-i', input, ...options, ...outputOptions, ...videoColor, output],
     cwd, onProgress, software, signal, outputDuration);
 }
 
-async function renderTimeline(input, output, format, { picture: clips, audio, duration: outputDuration }, cwd, signal, acceleration, onProgress, onBackend) {
+async function mediaDetails(input, cwd, signal) {
   const executable = ffmpeg();
   if (!executable) throw new Error('FFmpeg is required for this media format.');
   const ffprobe = process.env.FORGE_METADATA_FFPROBE ?? path.join(path.dirname(executable),
@@ -199,7 +167,11 @@ async function renderTimeline(input, output, format, { picture: clips, audio, du
     '-show_entries', 'stream=codec_type,width,height,sample_aspect_ratio,avg_frame_rate,r_frame_rate,sample_rate,channels,channel_layout:stream_side_data=rotation:format=duration',
     '-of', 'json', input],
   { cwd, windowsHide: true, signal, timeout: 5000, maxBuffer: 128 * 1024, env: { SystemRoot, WINDIR } });
-  const details = JSON.parse(stdout);
+  return JSON.parse(stdout);
+}
+
+async function renderTimeline(input, output, format, { picture: clips, audio, duration: outputDuration }, cwd, signal, acceleration, onProgress, onBackend, resources) {
+  const details = await mediaDetails(input, cwd, signal);
   const duration = Number(details.format?.duration);
   const ranges = clips.filter(clip => !clip.gap);
   const sourceEnd = Math.max(0, ...ranges.map(clip => clip.end), ...audio.flat().map(clip => clip.end));
@@ -210,7 +182,7 @@ async function renderTimeline(input, output, format, { picture: clips, audio, du
     audio[0][0].start === 0 && audio[0][0].offset === 0 &&
     Math.abs(audio[0][0].end - duration) < .002 && audio[0][0].gain === 1;
   if (clips.length === 1 && first?.start === 0 && Math.abs(first.end - duration) < .002 &&
-      !first.edits.geometry.length && !first.edits.filters.length && !first.edits.grain && (!streams.length || originalSound)) return false;
+      !first.edits.geometry.length && !first.edits.effects.active && (!streams.length || originalSound)) return false;
   const gaps = clips.filter(clip => clip.gap);
   const normalizeGeometry = gaps.length > 0 || ranges.some(clip => !isDeepStrictEqual(clip.edits.geometry, first.edits.geometry));
   const videoStream = details.streams?.find(stream => stream.codec_type === 'video');
@@ -235,26 +207,26 @@ async function renderTimeline(input, output, format, { picture: clips, audio, du
   };
   const picture = split('[0:v:0]', 'partv', sourceSize.squarePixels ? 'scale=' + sourceSize.width + ':ih,setsar=1,' : '', ranges.length);
   let pictureIndex = 0;
-  const frames = clips.map(({ start, end, edits, gap }, index) => {
+  const frames = [];
+  for (const [index, { start, end, edits, gap }] of clips.entries()) {
     const interval = '=start=' + (gap ? 0 : start) + ':end=' + (gap || end);
     const frame = '[v' + index + ']';
-    if (gap) graph.push('color=c=black:s=' + width + 'x' + height + ':r=' + frameRate + ':d=' + gap + frame);
+    if (gap) graph.push('color=c=black:s=' + width + 'x' + height + ':r=' + frameRate + ':d=' + gap + ',format=gbrp' + frame);
     else {
       const source = picture[pictureIndex++];
-      const filters = ['trim' + interval, 'setpts=PTS-STARTPTS', ...edits.geometry, ...edits.filters];
-      if (edits.grain) {
-        const input = '[grainIn' + index + ']';
-        const output = '[grainOut' + index + ']';
-        graph.push(source + filters.join(',') + input);
-        grainFilter(graph, input, output, edits.grain, 'grain' + index, true);
-        graph.push(output + pad + frame);
-      } else graph.push(source + [...filters, pad].join(',') + frame);
+      const filters = ['trim' + interval, 'setpts=PTS-STARTPTS', ...edits.geometry];
+      if (edits.effects.active) {
+        const adjusted = '[visualInput' + index + ']';
+        graph.push(source + filters.join(',') + adjusted);
+        await videoVisualFilters(graph, adjusted, frame, edits.effects, timelineClipSize(sourceSize, edits),
+          'visual' + index, resources, pad);
+      } else graph.push(source + [...filters, 'format=gbrp', pad].join(',') + frame);
     }
     const clock = '[clock' + index + ']';
     graph.push('anullsrc=r=48000:cl=mono:d=' + (gap || end - start) + clock);
-    return frame + clock;
-  });
-  graph.push(frames.join('') + 'concat=n=' + clips.length + ':v=1:a=1[picture][clock];[clock]anullsink');
+    frames.push(frame + clock);
+  }
+  graph.push(frames.join('') + 'concat=n=' + clips.length + ':v=1:a=1[timelinePicture][clock];[clock]anullsink;[timelinePicture]' + videoPixels + '[picture]');
   const audioMaps = !audio.length ? [] : streams.map((stream, channel) => {
     const source = split('[0:a:' + channel + ']', 'parta' + channel + '_',
       'aresample=async=1:first_pts=0,apad=whole_dur=' + sourceEnd + ',', audio.flat().length, 'asplit');
@@ -306,27 +278,8 @@ function mediaAdjustments(recipe, alpha) {
   const [top, right, bottom, left] = ['top', 'right', 'bottom', 'left'].map(key => amount(recipe, key, 0, .95));
   if (top + bottom > .951 || left + right > .951) throw new Error('Leave at least five percent of each side.');
   const rotation = amount(recipe, 'rotation', -180, 180);
-  const decay = amount(recipe, 'decay', 0, 1);
-  const exposure = amount(recipe, 'exposure', -2, 2);
-  const contrast = amount(recipe, 'contrast', -.8, 1);
-  const saturation = amount(recipe, 'saturation', -1, 2);
-  const temperature = amount(recipe, 'temperature', -1, 1);
-  const tint = amount(recipe, 'tint', -1, 1);
-  const highlights = amount(recipe, 'highlights', -1, 1);
-  const shadows = amount(recipe, 'shadows', -1, 1);
-  const [rh, gh, bh] = color(recipe, 'highlightColor');
-  const [rs, gs, bs] = color(recipe, 'shadowColor');
-  const vignette = amount(recipe, 'vignette', 0, 1);
-  const sharpen = amount(recipe, 'sharpen', 0, 1.5);
-  const strength = Math.round(amount(recipe, 'grain', 0, 1) * 35);
-  const threshold = amount(recipe, 'grainThreshold', 0, 1);
-  const size = amount(recipe, 'grainSize', 1, 12, 1);
-  if (!Number.isInteger(size)) throw new Error('Invalid grain size adjustment.');
-  const colored = recipe.grainColored ?? false;
-  if (typeof colored !== 'boolean') throw new Error('Choose monochrome or colored grain.');
-  const grain = strength && threshold < 1 ? { strength, threshold, size, colored } : undefined;
+  const effects = visualEffects(recipe);
   const volume = amount(recipe, 'volume', 0, 2, 1);
-  const filters = [];
   const geometry = [];
   if (rotation === 90 || rotation === -90) geometry.push('transpose=' + (rotation === 90 ? 'clock' : 'cclock'));
   else if (Math.abs(rotation) === 180) geometry.push('hflip', 'vflip');
@@ -344,36 +297,24 @@ function mediaAdjustments(recipe, alpha) {
     geometry.push('crop=w=max(1\\,trunc(iw*' + (1 - left - right) + '+1e-7)):h=max(1\\,trunc(ih*' + (1 - top - bottom) +
       '+1e-7)):x=trunc(iw*' + left + '+1e-7):y=trunc(ih*' + top + '+1e-7):exact=1');
   }
-  if (temperature || tint) {
-    const coefficients = whiteBalanceCoefficients(temperature, tint);
-    const channels = ['r', 'g', 'b'].map((channel, index) =>
-      channel + "='val+(" + coefficients[index] + ")*val*(1-val/maxval)'");
-    filters.push('lutrgb=' + channels.join(':'));
-  }
-  if (exposure) filters.push('exposure=exposure=' + exposure);
-  if (contrast || saturation) filters.push('eq=contrast=' + (1 + contrast) + ':saturation=' + (1 + saturation));
-  if (decay || shadows || highlights) {
-    filters.push("curves=master='0/" + (.14 * decay) + ' 0.25/' + (.25 + .10 * shadows + .06 * decay) +
-      ' 0.75/' + (.75 + .16 * highlights) + " 1/1'");
-  }
-  if ([rh, gh, bh, rs, gs, bs].some(Boolean)) {
-    filters.push('colorbalance=rh=' + rh + ':gh=' + gh + ':bh=' + bh +
-      ':rs=' + rs + ':gs=' + gs + ':bs=' + bs + ':pl=1');
-  }
-  if (vignette) filters.push('vignette=angle=' + (Math.PI * vignette / 4));
-  if (sharpen) filters.push('unsharp=5:5:' + sharpen);
-  return { filters, geometry, rotation, insets: [top, right, bottom, left], volume, grain };
+  return { effects, geometry, rotation, insets: [top, right, bottom, left], volume };
 }
 
 export async function renderEditorMedia(input, output, format, recipe, cwd, signal, acceleration = false, onProgress, onBackend) {
   if (!editorMedia(format) || !recipe || typeof recipe !== 'object' || Array.isArray(recipe)) {
     throw new Error('Choose a supported photo or video.');
   }
+  return withVisualResources(cwd, resources => renderMedia(input, output, format, recipe, cwd, signal, acceleration, onProgress, onBackend, resources));
+}
+
+async function renderMedia(input, output, format, recipe, cwd, signal, acceleration, onProgress, onBackend, resources) {
   const video = videoFormats.has(format);
   const clips = timelineClips(recipe, video);
-  if (clips) return renderTimeline(input, output, format, clips, cwd, signal, acceleration, onProgress, onBackend);
+  if (clips) return renderTimeline(input, output, format, clips, cwd, signal, acceleration, onProgress, onBackend, resources);
   const alpha = !video && format !== 'jpeg';
-  const { filters, geometry, rotation, volume, grain } = mediaAdjustments(recipe, alpha);
+  const edits = mediaAdjustments(recipe, alpha);
+  const { effects, geometry, volume } = edits;
+  const filters = [];
   const start = amount(recipe, 'start', 0, Number.MAX_SAFE_INTEGER);
   const end = recipe.end === undefined ? undefined : amount(recipe, 'end', start, Number.MAX_SAFE_INTEGER);
   if (end === start) throw new Error('The end of the clip must follow its start.');
@@ -393,26 +334,26 @@ export async function renderEditorMedia(input, output, format, recipe, cwd, sign
     audioFilters.push('aselect' + keep, 'asetpts=N/SR/TB');
   }
   if (volume !== 1) audioFilters.push('volume=' + volume);
-  if (!filters.length && !geometry.length && !grain && !start && end === undefined && volume === 1) return false;
-  const keepAlpha = alpha && (filters.length > 0 || Boolean(grain));
-  const alphaGeometry = ['format=rgba', ...geometry].join(',');
+  if (!filters.length && !geometry.length && !effects.active && !start && end === undefined && volume === 1) return false;
+  const videoStream = (effects.blur || effects.noise || video && effects.active) && (await mediaDetails(input, cwd, signal)).streams?.find(stream => stream.codec_type === 'video');
+  const size = videoStream ? timelineClipSize(timelineFrameSize(videoStream, false), edits) : {};
+  if (alpha && geometry.length) filters.push('format=rgba');
+  filters.push(...geometry);
   const pad = 'pad=ceil(iw/2)*2:ceil(ih/2)*2';
   let visual;
-  if (keepAlpha || grain) {
+  if (video && effects.active) {
     const graph = [];
-    if (keepAlpha) graph.push('[0:v:0]' + alphaGeometry + ',split[img][opacity]', '[opacity]alphaextract[alpha]');
-    const source = keepAlpha ? '[img]' : '[0:v:0]';
-    const effects = keepAlpha ? filters : [...geometry, ...filters];
-    const prepared = effects.length ? '[prepared]' : source;
-    if (effects.length) graph.push(source + effects.join(',') + prepared);
-    const graded = grain ? '[graded]' : prepared;
-    if (grain) grainFilter(graph, prepared, graded, grain, 'grain', video);
-    if (keepAlpha) graph.push(graded + 'format=rgb24[pixels]', '[pixels][alpha]alphamerge[result]');
-    else graph.push(graded + (video ? pad : 'null') + '[result]');
-    visual = ['-filter_complex_threads', '2', '-filter_complex', graph.join(';'), '-map', '[result]'];
+    const source = filters.length ? '[visualInput]' : '[0:v:0]';
+    if (filters.length) graph.push('[0:v:0]' + filters.join(',') + source);
+    await videoVisualFilters(graph, source, '[picture]', effects, size, 'visual', resources, pad + ',' + videoPixels);
+    visual = ['-filter_complex_threads', '2', '-filter_complex', graph.join(';'), '-map', '[picture]'];
+  } else if (!video && effects.noise) {
+    const graph = [];
+    await grainPhotoFilters(graph, filters, effects, size, alpha, resources);
+    visual = ['-filter_complex_threads', '2', '-filter_complex', graph.join(';'), '-map', '[picture]'];
   } else {
-    if (geometry.length) filters.unshift(...(alpha && rotation ? [alphaGeometry] : geometry));
-    if (video) filters.push(pad);
+    filters.push(...visualFilters(effects, size, alpha, await resources.lut(effects)));
+    if (video) filters.push('format=gbrp', pad, videoPixels);
     visual = ['-map', '0:v:0', ...(filters.length ? ['-filter_threads', '2', '-vf', filters.join(',')] : [])];
   }
   const duration = end === undefined ? undefined : end - start - (cutEnd - cutStart);
@@ -425,7 +366,7 @@ export async function renderEditorMedia(input, output, format, recipe, cwd, sign
   await media(['-protocol_whitelist', 'file', ...(start ? ['-ss', String(start)] : []), '-i', input,
     ...(duration === undefined ? [] : ['-t', String(duration)]), ...visual,
     ...(video ? ['-map', '0:a?', ...(audioFilters.length ? ['-af', audioFilters.join(',')] : [])] : ['-frames:v', '1', '-an']),
-    ...encoders[format], output],
+    ...encoders[format], ...(video ? videoColor : []), output],
   cwd, onProgress, undefined, signal, duration);
   return true;
 }

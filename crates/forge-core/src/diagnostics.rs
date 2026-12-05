@@ -75,6 +75,7 @@ pub enum Action {
     PipelineBatch,
     WorkflowRun,
     WorkflowStep,
+    EditorDraftSave,
     PipelinePreview,
     MediaPlayback,
     AudioAnalysis,
@@ -101,6 +102,7 @@ impl Action {
             Self::Apply | Self::SchemeRead | Self::SchemeExport => "Canvas",
             Self::PipelinePreview | Self::PipelineBatch => "Pipeline",
             Self::WorkflowRun | Self::WorkflowStep => "Workflow",
+            Self::EditorDraftSave => "Editor",
             Self::RunMetadata => "Metadata",
             Self::RunPalette | Self::RunComparison | Self::AudioAnalysis => "Analysis",
             Self::MediaPlayback | Self::ModelPreview => "Viewer",
@@ -294,6 +296,7 @@ impl Action {
             Self::PipelineBatch => "Run Pipeline batch",
             Self::WorkflowRun => "Run workflow",
             Self::WorkflowStep => "Run workflow action",
+            Self::EditorDraftSave => "Save Editor adjustments",
             Self::PipelinePreview => "Render Pipeline preview",
             Self::MediaPlayback => "Open media playback",
             Self::AudioAnalysis => "Analyze audio",
@@ -551,6 +554,13 @@ fn stable_version(value: &str) -> bool {
     }) && parts.next().is_none()
 }
 
+fn is_editor_render(operation: Option<&str>) -> bool {
+    matches!(
+        operation,
+        Some("editorRenderManual" | "editorRenderSignal" | "editorRenderSaver")
+    )
+}
+
 impl Observation {
     fn sanitize(&mut self) {
         if let Some(details) = self.details.as_mut() {
@@ -559,10 +569,7 @@ impl Observation {
                 .as_deref()
                 .and_then(|operation| self.action.operation(operation))
                 .map(|(key, _)| key.to_owned());
-            if !matches!(
-                details.operation.as_deref(),
-                Some("editorRenderManual" | "editorRenderSignal" | "editorRenderSaver")
-            ) {
+            if !is_editor_render(details.operation.as_deref()) {
                 details.render_backend = None;
                 details.render_fallback = None;
             }
@@ -622,6 +629,7 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "EDIT_COPY_IO_ERROR",
         "EDIT_COPY_STALE",
         "EDIT_COPY_UNAVAILABLE",
+        "EDITOR_DRAFT_SAVE",
         "EDITOR_RENDER",
         "EDITOR_VIDEO_RENDER",
         "EDITOR_UNAVAILABLE",
@@ -731,6 +739,9 @@ fn error_message(code: &str) -> Option<&'static str> {
             "The source changed while the operation was running."
         }
         "EDITOR_RENDER" => "The Pipeline graph could not render the requested image.",
+        "EDITOR_DRAFT_SAVE" => {
+            "Forge could not write the adjustments to the project database. Check available space and write access, then reapply the edit."
+        }
         "EDITOR_VIDEO_RENDER" => {
             "Editor could not render or publish the video. Open Editor to inspect the failure and retry."
         }
@@ -863,12 +874,12 @@ impl StoredEvent {
             id: self.id,
             occurred_at: self.occurred_at,
             severity,
-            component: if matches!(row.action, Action::WorkflowStep)
-                && operation == Some("forge.metadata-cleaner")
-            {
-                "Metadata"
-            } else {
-                row.action.component()
+            component: match row.action {
+                Action::WorkflowStep if is_editor_render(operation) => "Editor",
+                Action::WorkflowStep if operation == Some(crate::workflow::METADATA_CLEANER) => {
+                    "Metadata"
+                }
+                _ => row.action.component(),
             },
             app_version: self
                 .app_version

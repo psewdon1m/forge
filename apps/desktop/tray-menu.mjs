@@ -2,8 +2,8 @@ import { BrowserWindow, screen } from 'electron';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const preload = fileURLToPath(new URL('./tray-menu-preload.cjs', import.meta.url));
-const width = 236;
-const height = 116;
+const width = 272;
+const height = 112;
 const gap = 5;
 
 function menuBounds(anchor) {
@@ -33,6 +33,7 @@ export function createTrayMenu({ entryPath, openForge, quitForge, restoreTrayFoc
   function makePopup() {
     const menu = new BrowserWindow({
       width, height, title: 'Forge tray menu', frame: false, show: false, alwaysOnTop: true, skipTaskbar: true,
+      roundedCorners: false, hasShadow: false,
       resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false,
       backgroundColor: '#151514',
       webPreferences: { preload, sandbox: true, contextIsolation: true, nodeIntegration: false },
@@ -82,6 +83,7 @@ export function createTrayMenu({ entryPath, openForge, quitForge, restoreTrayFoc
     if (requested !== request || menu.isDestroyed()) return;
     menu.setBounds(menuBounds(request.anchor));
     menu.show();
+    menu.webContents.send('forge:tray-menu:shown');
   }
 
   return { showAtTray, hide, destroy: () => popup?.destroy() };
