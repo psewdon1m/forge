@@ -1,11 +1,16 @@
 import { createHash, createPublicKey, sign } from 'node:crypto';
 import { createReadStream, readFileSync } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
+import path from 'node:path';
 
 export const releaseBase = 'https://github.com/psewdon1m/forge/releases/download';
 export const stableVersion = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 export const commitFormat = /^[0-9a-f]{40}$/;
 export const manifestDomain = 'forge.release.v1\0';
+export const schemeManifestDomain = 'forge.scheme-web.v1\0';
+export const schemeManifestName = 'forge-scheme-web.json';
+export const schemeAssetName = schemeManifestName + '.gz';
+export const schemeSignatureName = 'forge-scheme-web.sig';
 export const metadataRuntimeDomain = 'forge.metadata-runtime.v1\0';
 export const rotationDomain = 'forge.release-key-transition.v1\0';
 export const helperVersion = readFileSync(new URL('../crates/forge-update-helper/helper-version.txt', import.meta.url), 'utf8').trim();
@@ -28,14 +33,34 @@ export function hasWindowsInstaller(version) {
   return major > 0 || minor > 0 || patch >= 5;
 }
 
+export function schemeRequired(version) {
+  const [major, minor, patch] = version.split('.').map(Number);
+  return major > 0 || minor > 0 || patch >= 19;
+}
+
+export async function verifySchemeManifest(directory, tag, revision) {
+  const bytes = await readFile(path.join(directory, schemeManifestName));
+  const manifest = JSON.parse(bytes.toString('utf8'));
+  const asset = path.join(directory, schemeAssetName);
+  if (bytes.length > 8192 || manifest.format !== 'forge-scheme-web-v1' || !stableVersion.test(manifest.version) ||
+      manifest.releaseTag !== tag || manifest.sourceRevision !== revision || manifest.protocol !== 1 ||
+      !Array.isArray(manifest.documentSchemas) || !manifest.documentSchemas.includes(1) ||
+      manifest.artifact?.name !== schemeAssetName || manifest.artifact.size < 1 || manifest.artifact.size > 2 * 1024 * 1024 ||
+      manifest.artifact.size !== (await stat(asset)).size || manifest.artifact.sha256 !== await fileDigest(asset)) {
+    throw new Error('Scheme manifest does not describe the exact release artifact');
+  }
+  return bytes;
+}
+
 export function candidateDeliveryFiles(version, metadata = false) {
   return [packageName(version), bootstrapName(version), ...(metadata ? [metadataRuntimeName(version), metadataRuntimeDescriptor] : []),
-    'forge-sbom.cdx.json', 'release-notes.md', 'forge-build-provenance.json'];
+    'forge-sbom.cdx.json', 'release-notes.md', ...(schemeRequired(version) ? [schemeAssetName, schemeManifestName] : []), 'forge-build-provenance.json'];
 }
 
 export function signedDeliveryFiles(version, metadata = false) {
   return [...candidateDeliveryFiles(version, metadata), 'forge-package-smoke.json', 'known-problems-report.json',
     'forge-release.json', 'forge-release.sig', ...(metadata ? [metadataRuntimeSignature] : []),
+    ...(schemeRequired(version) ? [schemeSignatureName] : []),
     ...(hasWindowsInstaller(version) ? [installerName(version)] : []), 'SHA256SUMS'];
 }
 

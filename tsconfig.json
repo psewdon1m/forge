@@ -20,6 +20,7 @@
   },
   "include": [
     "ui/src",
-    "vite.config.mjs"
+    "vite.config.mjs",
+    "packages/scheme-editor"
   ]
 }

@@ -1,0 +1,7 @@
+:root, body, #scheme-root, .browser-scheme { height: 100%; }
+.browser-scheme { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.browser-scheme-toolbar, .browser-scheme-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.browser-scheme-toolbar { padding: 6px; border-bottom: 1px solid var(--line); }
+.browser-scheme-toolbar button { padding: 5px 8px; }
+.browser-scheme-surface { position: relative; min-height: 0; }
+.browser-scheme-surface .scheme-panel { position: absolute; inset: 0; }

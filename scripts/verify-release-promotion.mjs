@@ -5,7 +5,7 @@ import path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { bootstrapName, canonical, commitFormat, fileDigest, hasWindowsInstaller, installerName, metadataRuntimeName, metadataRuntimeSignature,
-  packageName, releaseBase, signedDeliveryFiles, stableVersion } from './release-format.mjs';
+  packageName, releaseBase, schemeRequired, schemeSignatureName, signedDeliveryFiles, stableVersion } from './release-format.mjs';
 import { gate, isPublicEvidenceUrl, loadCatalog, validatePublicPart12Report, verifyFirstReleaseApplicability } from './release-policy.mjs';
 
 const repository = 'psewdon1m/forge';
@@ -43,7 +43,7 @@ export function validateVerification(verification, qualified, runId) {
   if (!checkedFiles || !fileSizes || Object.keys(checkedFiles).length !== inventory.length || Object.keys(fileSizes).length !== inventory.length ||
       inventory.some(name => !sha256.test(checkedFiles[name] ?? '') || !Number.isSafeInteger(fileSizes[name]) || fileSizes[name] < 1) ||
       checkedFiles[zip] !== verification.packageSha256 || checkedFiles[setup] !== verification.setupSha256 ||
-      (installer && checkedFiles[installer] !== verification.installerSha256) || fileSizes['forge-release.sig'] !== 64 ||
+      (installer && checkedFiles[installer] !== verification.installerSha256) || fileSizes['forge-release.sig'] !== 64 || (schemeRequired(version) && fileSizes[schemeSignatureName] !== 64) ||
       (hasRuntime && (checkedFiles[metadataRuntimeName(version)] !== verification.metadataRuntimeSha256 ||
         fileSizes[metadataRuntimeSignature] !== 64))) {
     throw new Error('Signed verification has an invalid asset inventory');

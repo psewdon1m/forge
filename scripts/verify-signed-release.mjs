@@ -4,6 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { bootstrapName, candidateDeliveryFiles, canonical, commitFormat, fileDigest, hasWindowsInstaller, installerName, manifestDomain, manifestFor,
   metadataRuntimeDescriptor, metadataRuntimeDomain, metadataRuntimeName, metadataRuntimeSignature, packageName, stableVersion } from './release-format.mjs';
+import { schemeManifestDomain, schemeRequired, schemeSignatureName, verifySchemeManifest } from './release-format.mjs';
 import { gate, loadCatalog, validatePublicPart12Report, verifyFirstReleaseApplicability } from './release-policy.mjs';
 
 const hexDigest = /^[0-9a-f]{64}$/;
@@ -56,6 +57,14 @@ export async function verifySignedRelease(directory, approval, anchor, installer
       throw new Error('The detached metadata runtime signature or its identity is invalid');
     }
     expected.set(metadataRuntimeSignature, createHash('sha256').update(detached).digest('hex'));
+  }
+  if (schemeRequired(approval.version)) {
+    const descriptor = await verifySchemeManifest(directory, approval.tag, approval.commitSha);
+    const detached = await readFile(local(schemeSignatureName));
+    if (detached.length !== 64 || !verify(null, Buffer.concat([Buffer.from(schemeManifestDomain, 'ascii'), descriptor]), key, detached)) {
+      throw new Error('The detached Scheme signature is invalid');
+    }
+    expected.set(schemeSignatureName, createHash('sha256').update(detached).digest('hex'));
   }
   const installer = installerName(approval.version);
   if (installerReceipt) {

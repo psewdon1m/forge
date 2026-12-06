@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { bootstrapName, candidateDeliveryFiles, canonical, fileDigest, manifestFor, metadataRuntimeDescriptor, metadataRuntimeName,
-  metadataRuntimeRequired, packageName } from './release-format.mjs';
+  metadataRuntimeRequired, packageName, schemeRequired, verifySchemeManifest } from './release-format.mjs';
 import { gate, loadCatalog, validatePublicPart12Report, verifyFirstReleaseApplicability } from './release-policy.mjs';
 
 const [delivery, reportFile, approvalDir, version, commitSha, runId] = process.argv.slice(2);
@@ -42,6 +42,7 @@ if (metadataRuntimeRequired(version)) {
     throw new Error('Metadata runtime differs from the exact installed candidate');
   }
 }
+if (schemeRequired(version)) await verifySchemeManifest(delivery, manifest.tag, commitSha);
 const files = candidateDeliveryFiles(version, Boolean(metadataRuntime));
 const checksums = new Map(await Promise.all(files.map(async name => [name, await digest(name)])));
 const expected = files.map(name => checksums.get(name) + '  ' + name + '\n').join('');

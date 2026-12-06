@@ -8,7 +8,7 @@ import { stageReleaseMetadata } from './stage-metadata-tools.mjs';
 import { packageMetadataRuntime } from './stage-metadata-runtime.mjs';
 import { stageXray } from './stage-xray.mjs';
 import { xrayRelease, xraySource } from '../apps/desktop/xray-release.mjs';
-import { bootstrapName, candidateDeliveryFiles, canonical, commitFormat, fileDigest, packageName, stableVersion } from './release-format.mjs';
+import { bootstrapName, candidateDeliveryFiles, canonical, commitFormat, fileDigest, packageName, schemeRequired, stableVersion, verifySchemeManifest } from './release-format.mjs';
 import { applyWindowsMetadata, electronRuntimeFiles } from './windows-metadata.mjs';
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
@@ -211,6 +211,10 @@ try {
       properties: [{ name: 'forge:metadata-runtime-sbom', value: metadataRuntime.name + '#metadata-sbom.cdx.json' }],
     }] : [])],
   });
+  if (schemeRequired(version)) {
+    execFileSync(process.execPath, [path.join(root, 'scripts/build-scheme.mjs'), output, 'forge-v' + version, commitSha], { stdio: 'inherit' });
+    await verifySchemeManifest(output, 'forge-v' + version, commitSha);
+  }
   const files = candidateDeliveryFiles(version, Boolean(metadataRuntime)).slice(0, -1);
   const subjects = await Promise.all(files.map(async name => ({ name, digest: { sha256: await fileDigest(path.join(output, name)) } })));
   await writeJson(path.join(output, 'forge-build-provenance.json'), {

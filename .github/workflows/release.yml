@@ -179,7 +179,9 @@ jobs:
           const files = [
             'forge-' + version + '-windows-x64.zip', 'Forge-Setup-' + version + '.exe',
             ...(review.metadataRuntime ? [runtimeName, 'forge-metadata-runtime.json'] : []),
-            'forge-sbom.cdx.json', 'release-notes.md', 'forge-build-provenance.json',
+            'forge-sbom.cdx.json', 'release-notes.md',
+            ...['forge-scheme-web.json.gz', 'forge-scheme-web.json'].filter(name => Object.hasOwn(review.checksums, name)),
+            'forge-build-provenance.json',
           ];
           for (const file of files) {
             if (await digest('candidate/' + file) !== review.checksums[file]) throw new Error('Approved release file changed: ' + file);
@@ -223,6 +225,14 @@ jobs:
             if (detached.length !== 64 || !verify(null, domain, publicKey, detached)) throw new Error('Metadata runtime signature verification failed');
             await writeFile('signed/forge-metadata-runtime.sig', detached, { flag: 'wx' });
             finalFiles.push('forge-metadata-runtime.sig');
+          }
+          if (files.includes('forge-scheme-web.json')) {
+            const scheme = await readFile('candidate/forge-scheme-web.json');
+            const schemeBody = Buffer.concat([Buffer.from('forge.scheme-web.v1\0', 'ascii'), scheme]);
+            const detached = sign(null, schemeBody, key);
+            if (detached.length !== 64 || !verify(null, schemeBody, publicKey, detached)) throw new Error('Scheme signature verification failed');
+            await writeFile('signed/forge-scheme-web.sig', detached, { flag: 'wx' });
+            finalFiles.push('forge-scheme-web.sig');
           }
           const sums = await Promise.all(finalFiles.map(async file => (await digest('signed/' + file)) + '  ' + file + '\n'));
           await writeFile('signed/SHA256SUMS', sums.join(''), { flag: 'wx' });
