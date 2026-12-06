@@ -11,7 +11,12 @@ const run = await mkdtemp(path.join(evidence, 'editor-grain-'));
 const file = name => path.join(run, name);
 const ffmpegPath = ffmpeg();
 assert(ffmpegPath, 'Configure FORGE_MEDIA_FFMPEG');
-const media = (args, input) => execFileSync(ffmpegPath, ['-v', 'error', ...args], { cwd: run, input, maxBuffer: 2 * 1024 * 1024 });
+const media = (args, input) => execFileSync(ffmpegPath, [
+  '-v', 'error', '-nostdin', '-filter_threads', '1', '-threads', '1',
+  ...args.slice(0, -1), '-threads', '1', args.at(-1),
+], { cwd: run, input, windowsHide: true, timeout: 60_000, maxBuffer: 2 * 1024 * 1024 });
+const render = (input, output, format, recipe) =>
+  renderEditorMedia(input, output, format, recipe, run, AbortSignal.timeout(60_000));
 const width = 96, height = 64;
 const original = Buffer.alloc(width * height * 4);
 function pixel(bytes, x, y) {
@@ -31,7 +36,7 @@ const grain = { grain: 1, grainThreshold: .45, grainSize: 4 };
 
 async function renderPhoto(name, recipe) {
   const output = file(name + '.png');
-  assert(await renderEditorMedia(photo, output, 'png', recipe, run));
+  assert(await render(photo, output, 'png', recipe));
   return samples(output);
 }
 
@@ -65,8 +70,8 @@ assert(coloredPixels > 500);
 assert(coarseVariations > 0 && fineVariations > 2 * coarseVariations, 'Larger grain must have coarser spatial variation');
 const legacy = await renderPhoto('amount-only', { grain: 1 });
 assert(legacy.equals(await renderPhoto('default-settings', { grain: 1, grainThreshold: 0, grainSize: 1, grainColored: false })));
-assert.equal(await renderEditorMedia(photo, file('cutoff.png'), 'png', { ...grain, grainThreshold: 1 }, run), false);
-assert(await renderEditorMedia(photo, file('opaque.jpg'), 'jpeg', grain, run));
+assert.equal(await render(photo, file('cutoff.png'), 'png', { ...grain, grainThreshold: 1 }), false);
+assert(await render(photo, file('opaque.jpg'), 'jpeg', grain));
 
 const video = file('source.mp4');
 media(['-loop', '1', '-i', photo, '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', video]);
@@ -74,7 +79,7 @@ const edited = file('timeline.mp4');
 const clip = { start: 0, end: .5, adjustments: grain };
 const next = { start: .5, end: 1, adjustments: { ...grain, grainColored: true } };
 assert.equal(sameTimelineRender({ clips: [clip] }, { clips: [{ ...clip, adjustments: { ...grain, grainSize: 2 } }] }), false);
-assert(await renderEditorMedia(video, edited, 'mp4', { clips: [clip, next] }, run));
+assert(await render(video, edited, 'mp4', { clips: [clip, next] }));
 function channelSpread(frame) {
   let spread = 0;
   for (let y = 8; y < height - 8; y++) {
@@ -93,7 +98,7 @@ const flatWidth = 680, flatHeight = 520;
 const flat = file('flat.png');
 media(['-f', 'lavfi', '-i', `color=c=0x808080:s=${flatWidth}x${flatHeight},format=rgb24`, '-frames:v', '1', flat]);
 const texture = file('texture.png');
-assert(await renderEditorMedia(flat, texture, 'png', { grain: 1, grainSize: 2 }, run));
+assert(await render(flat, texture, 'png', { grain: 1, grainSize: 2 }));
 const field = samples(texture);
 function correlation(dx, dy) {
   let cross = 0, first = 0, second = 0;

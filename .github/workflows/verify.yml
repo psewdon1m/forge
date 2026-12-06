@@ -147,14 +147,14 @@ jobs:
         timeout-minutes: 4
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-editor' }}
         run: node tests/live-editor-persistence-desktop.mjs
-      - name: Verify typed Editor controls, Saver destinations and grain
+      - name: Verify typed Editor controls and Saver destinations
         timeout-minutes: 8
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-editor' }}
-        run: |
-          node tests/live-editor-desktop.mjs --manual-controls
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node tests/live-editor-grain-windows.mjs
-          exit $LASTEXITCODE
+        run: node tests/live-editor-desktop.mjs --manual-controls
+      - name: Verify grain for photos and video clips
+        timeout-minutes: 4
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-editor' }}
+        run: node tests/live-editor-grain-windows.mjs
       - name: Verify live imports and file replacement
         timeout-minutes: 8
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-editor' }}

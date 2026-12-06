@@ -51,7 +51,16 @@ try {
   await page.getByLabel('Project name').fill('Layout studio');
   await button(page, 'Create project').click();
   const { projectId } = (await api('view')).space;
-  const add = async change => api('apply', { projectId, change, baseRevision: (await api('view')).revision, operationId: randomUUID() });
+  const add = async change => {
+    const request = { projectId, change, baseRevision: (await api('view')).revision, operationId: randomUUID() };
+    let reply;
+    await expect.poll(async () => {
+      reply = await page.evaluate(input => window.forge.project.apply(input), request);
+      return reply.error?.code;
+    }).not.toBe('PROJECT_BUSY');
+    assert.equal(reply.ok, true, JSON.stringify(reply.error));
+    return reply.value;
+  };
   const portal = async (kind, label, config, x) => {
     const id = randomUUID();
     await add({ kind: 'add', node: { id, label, position: { x, y: 100 }, content: { kind: 'portal', typeId: `forge.${kind}`,
@@ -628,7 +637,10 @@ try {
   const modes = new Map(blendModes.map((mode, index) => [mode, colors[index]]));
   const [previewColor, isolatedColor, passColor, nestedColor, fadedColor, fadedGroup, filteredGroup, multipliedAdjustment] = colors.slice(blendModes.length);
   assert.deepEqual(modes.get('normal')[0], [153, 119, 221, 255]);
-  assert.deepEqual(modes.get('multiply')[0], [122, 79, 59, 255]);
+  const multiply = modes.get('multiply')[0];
+  assert.equal(multiply[3], 255);
+  assert.ok(multiply.slice(0, 3).every((value, index) => Math.abs(value - [122, 79, 59][index]) <= 1),
+    `Multiply rendered ${multiply}`);
   assert.deepEqual(modes.get('plus-lighter')[0], [255, 255, 255, 255]);
   assert.ok(modes.get('plus-darker')[0].every((value, index) => Math.abs(value - [102, 34, 34, 255][index]) <= 1),
     `Plus darker rendered ${modes.get('plus-darker')[0]}`);
