@@ -6,6 +6,10 @@ import { ffmpeg, runWorkflowMedia as media } from './media-decoder.mjs';
 import { inspectVideo, nvencExecutable, videoDemuxer } from './video-acceleration.mjs';
 import { writeWorkflowDocx } from './workflow-docx.mjs';
 import { renderLayout } from './workflow-layout.mjs';
+import { layoutImage, layoutLinkedKey, layoutLocalKey, layoutMediaFormats } from './layout-media.mjs';
+import { displayImageFormats } from './asset-formats.mjs';
+import { layoutExportPlan } from './layout-export-config.mjs';
+import { layoutArtifactNames, layoutFrames, writeLayoutJob } from './layout-export.mjs';
 import { convertWorkflowMarkdown, convertWorkflowPdf, flattenWorkflowPdf, printWorkflowPdf, schemePage, textPage } from './workflow-pdf.mjs';
 import { writeExternalArchive } from './workflow-archive.mjs';
 import { writeProjectHistory } from './project-history.mjs';
@@ -27,8 +31,14 @@ const defaultDocumentaryFolder = '.docs/archive';
 const workflowLabel = node => node.content.typeId === documentsType && node.label === 'Documents' ? 'Documentary' : node.label;
 const historyEvents = new Map([
   [documentsType, 'documentary'], [converterType, 'converter'], [compressorType, 'compressor'], ['forge.saver', 'saver'],
-  [cleanerType, 'metadata-cleaner'], [indicatorType, 'indicator'],
+  [cleanerType, 'metadata-cleaner'], [indicatorType, 'indicator'], ['forge.layout', 'layout-export'],
 ]);
+const layoutOperations = {
+  layoutRenderFrames: 'Render frames',
+  layoutQuickExport: 'Export frames',
+  layoutExportJob: 'Run job',
+  layoutExportActive: 'Run active jobs',
+};
 const revisionSuffix = /_revision_\d{2}-\d{2}-\d{4}_\d{2}-\d{2}(?:_\d+)?\.zip$/i;
 const encoders = {
   jpg: ['-c:v', 'mjpeg'], jpeg: ['-c:v', 'mjpeg'], png: ['-c:v', 'png'], webp: ['-c:v', 'libwebp'],
@@ -427,7 +437,7 @@ export class WorkflowRunner {
     }, Math.max(5, Math.min(2147483647, next - Date.now())));
   }
 
-  async run(projectId, nodeId, cause = 'Manual', scheduledAt, editorVersion) {
+  async run(projectId, nodeId, cause = 'Manual', scheduledAt, editorVersion, layoutExport) {
     const root = this.#resolve(projectId);
     if (!root || this.#active || this.#paused) return { ok: false, error: { code: 'PROJECT_BUSY', message: 'Wait for the active workflow or project operation.' } };
     clearTimeout(this.#timer);
@@ -446,6 +456,7 @@ export class WorkflowRunner {
       const initial = await request({ kind: 'view', renderEditorOutputs: false });
       const start = initial.space.nodes.find(node => node.id === nodeId && runnable.has(node.content.typeId));
       if (!start) throw new Error('Choose a workflow object in the open project.');
+      if (layoutExport && start.content.typeId !== 'forge.layout') throw new Error('Choose a Layout node.');
       const links = initial.resolvedLinks ?? initial.space.links ?? [];
       let calendarCompletion;
       if (cause === 'Scheduled date') {
@@ -472,7 +483,7 @@ export class WorkflowRunner {
       const trigger = cause === 'Scheduled date' ? 'scheduled-date' : timer ? (repeating ? 'timer-repeat' : 'timer-once')
         : mode === 'manual' ? 'signal-button' : 'manual';
       const nodes = new Map(initial.space.nodes.map(node => [node.id, node]));
-      const { order, dependencies, signals } = workflowPlan(nodeId, links, nodes);
+      const { order, dependencies, signals } = workflowPlan(nodeId, layoutExport?.mode === 'quick' ? [] : links, nodes);
       const arrivals = new Map();
       const runAction = limitWork(8);
       const recordIndicators = limitWork(8);
@@ -524,8 +535,19 @@ export class WorkflowRunner {
         });
         const started = performance.now();
         let cleaning;
+        const layoutRequest = id === start.id ? layoutExport : undefined;
+        let layoutRun;
+        if (node.content.typeId === 'forge.layout') {
+          const mode = layoutRequest?.mode ?? (settings(node).layoutJobs === undefined ? 'svg' : 'jobs');
+          const operation = mode === 'svg' ? 'layoutRenderFrames' : mode === 'quick' ? 'layoutQuickExport'
+            : layoutRequest?.jobId ? 'layoutExportJob' : 'layoutExportActive';
+          layoutRun = { request: layoutRequest, operation };
+        }
+        const historyReason = layoutRun ? reason + ' · ' + layoutOperations[layoutRun.operation] : reason;
         const diagnose = errorCode => this.#diagnose({ projectId, nodeId: node.id, type: node.content.typeId, pulse, trigger,
-          duration: performance.now() - started, errorCode, cleaning });
+          duration: performance.now() - started, errorCode, cleaning, layoutRun: layoutRun && {
+            operation: layoutRun.operation, completed: layoutRun.completed, failed: layoutRun.failed,
+          } });
         const editor = node.content.typeId === editorType;
         const startEditor = editor && id === start.id;
         const renderContext = { pulse, trigger, signalAt, requestedBy: startEditor ? 'manual' : 'signal' };
@@ -544,10 +566,15 @@ export class WorkflowRunner {
           } else {
             detail = editor
               ? await this.#editorWork(() => this.#renderEditor(projectId, id, startEditor ? editorVersion : undefined, renderContext))
-              : await this.#perform(root, initial, node, request, updateProgress, renderContext);
+              : await this.#perform(root, initial, node, request, updateProgress, renderContext, undefined, layoutRun);
+          }
+          if (detail?.skipped) {
+            report('done', detail.message);
+            diagnose();
+            return false;
           }
           if (startEditor) editorRender = detail;
-          await this.#history(root, reason, node, 'Success', pulse);
+          await this.#history(root, historyReason, node, 'Success', pulse);
           success++;
           if (!editor) report('done', detail);
           diagnose();
@@ -555,7 +582,7 @@ export class WorkflowRunner {
         } catch (error) {
           failed++;
           let detail = error.message;
-          try { await this.#history(root, reason, node, 'Failed · ' + error.message, pulse); }
+          try { await this.#history(root, historyReason, node, 'Failed · ' + error.message, pulse); }
           catch (failure) { detail += ' · ' + failure.message; }
           if (startEditor) editorRenderError = detail;
           if (!editor) report('error', detail);
@@ -626,16 +653,37 @@ export class WorkflowRunner {
     if (event) await writeProjectHistory(root, { event, reason, label: workflowLabel(node), result: status, pulse, occurredAt });
   }
 
-  async #perform(root, initial, node, request, updateProgress, renderContext, cleanerProgress) {
+  async #perform(root, initial, node, request, updateProgress, renderContext, cleanerProgress, layoutRun) {
     const type = node.content.typeId;
     const config = settings(node);
     const own = link => link.target.nodeId === node.id;
     const incoming = (initial.resolvedLinks ?? initial.space.links ?? []).filter(own);
     const compressor = type === compressorType;
     const cleaner = type === cleanerType;
-    const sourceLinks = incoming.filter(link => link.target.portId === 'files' &&
-      (compressor ? link.dataType === 'FileCollection' : files.has(link.dataType)));
+    const layout = type === 'forge.layout';
+    const layoutJobs = layout ? layoutExportPlan(config, layoutRun.request) : undefined;
+    if (layoutJobs?.length === 0) {
+      layoutRun.operation = 'layoutExportSkipped';
+      return { skipped: true, message: 'No active export jobs.' };
+    }
+    const needsFiles = !layoutJobs || layoutJobs.some(job => job.kind !== 'layout-data');
+    const layoutSources = new Set();
+    if (layout && needsFiles) {
+      const frames = JSON.parse(String(config.canvas ?? '[]'));
+      const visit = items => {
+        for (const item of items) {
+          if (typeof item.source === 'string') layoutSources.add(item.source);
+          if (item.children) visit(item.children);
+        }
+      };
+      visit(JSON.parse(String(config.canvasLayers ?? '[]')));
+      for (const frame of frames) visit(frame.items);
+    }
     const sources = new Map(initial.space.nodes.map(source => [source.id, source]));
+    const layoutOwners = new Set([...layoutSources].filter(id => !id.startsWith(layoutLocalKey(''))).map(id => id.split(':')[0]));
+    const sourceLinks = needsFiles ? incoming.filter(link => link.target.portId === 'files' &&
+      (compressor ? link.dataType === 'FileCollection' : files.has(link.dataType)) &&
+      (!layout || layoutOwners.has(link.source.nodeId))) : [];
     const pendingSources = new Set(sourceLinks.map(link => link.source.nodeId));
     for (const id of pendingSources) {
       if (sources.get(id)?.content.typeId === editorType) {
@@ -674,14 +722,17 @@ export class WorkflowRunner {
       const stagedFiles = [];
       const unique = new Set();
       for (const link of sourceLinks) {
+        const source = sources.get(link.source.nodeId);
+        const layoutKey = file => layoutLinkedKey(link.source.nodeId, file.assetId, source?.content.kind === 'asset');
         let offset = 0, sourceRevision;
         const staged = [];
         do {
           const page = await request({ kind: 'linkedAssets', targetId: node.id, linkId: link.id, sourceRevision, offset, limit: 100 });
           sourceRevision = page.sourceRevision;
-          if (page.unavailableCount && !cleaner) throw new Error('The linked Directory has unavailable files.');
-          if (type !== documentsType && page.total + stagedFiles.length > itemLimit) throw new Error('The source exceeds 5000 files.');
+          if (page.unavailableCount && !cleaner && !layout) throw new Error('The linked Directory has unavailable files.');
+          if (!layout && type !== documentsType && page.total + stagedFiles.length > itemLimit) throw new Error('The source exceeds 5000 files.');
           for (const file of page.items) {
+            if (layout && (!layoutMediaFormats.includes(file.format) || !layoutSources.has(layoutKey(file)))) continue;
             if (cleaner && (file.format !== 'pdf' || file.bytes > 128 * 1024 * 1024)) continue;
             if (rules) {
               const extension = filenameExt(file.name);
@@ -694,14 +745,16 @@ export class WorkflowRunner {
           if (type === documentsType && staged.length + stagedFiles.length > itemLimit) throw new Error('The source exceeds 5000 files.');
           offset = page.nextOffset;
         } while (offset !== null);
-        const source = sources.get(link.source.nodeId);
         const folder = source?.content.typeId === 'forge.directory' ? JSON.parse(source.content.payload).folder ?? [] : [];
         for (const file of staged) {
-          if (unique.has(file.versionId)) continue;
-          unique.add(file.versionId);
+          const key = layout ? `${link.source.nodeId}:${file.versionId}` : file.versionId;
+          if (unique.has(key)) continue;
+          unique.add(key);
           const relativePath = file.relativePath?.slice(folder.length) ?? [file.name];
           const name = safePart(relativePath.at(-1));
-          stagedFiles.push({ link, sourceRevision, versionId: file.versionId, name, relativePath });
+          stagedFiles.push({ link, sourceRevision, versionId: file.versionId, name, relativePath,
+            layoutSource: layout ? layoutKey(file) : undefined,
+            format: layout ? file.format : undefined });
         }
       }
       if (cleaner) {
@@ -763,11 +816,25 @@ export class WorkflowRunner {
         if (revisionProgress) revisionProgress('preparing', archivingFrom * count / resourceCount);
         if (compressionProgress) compressionProgress('preparing', 0.15 * count / resourceCount);
       };
-      for (const { link, sourceRevision, versionId, name, relativePath } of stagedFiles) {
-        const destination = path.join(await folderIn(scratch, ['input', String(input.length)]), name);
-        await request({ kind: 'exportLinkedWorkflowFile', targetId: node.id, linkId: link.id, sourceRevision, versionId, destination });
-        input.push({ file: destination, sourceId: link.source.nodeId, name, relativePath, format: filenameExt(name) });
+      for (const { link, sourceRevision, versionId, name, relativePath, layoutSource, format } of stagedFiles) {
+        const displayImage = layout && displayImageFormats.includes(format);
+        const destination = path.join(await folderIn(scratch, ['input', String(input.length)]), displayImage ? 'display.png' : name);
+        await request({ kind: 'exportLinkedWorkflowFile', targetId: node.id, linkId: link.id, sourceRevision, versionId, destination,
+          ...(displayImage && { displayImage: true }) });
+        input.push({ file: destination, sourceId: layoutSource ?? link.source.nodeId, name, relativePath,
+          format: displayImage ? 'png' : format ?? filenameExt(name) });
         prepared(input.length);
+      }
+      if (layout && needsFiles) {
+        for (const item of JSON.parse(node.content.payload).layoutImports ?? []) {
+          const sourceId = layoutLocalKey(item.assetId);
+          if (!layoutSources.has(sourceId)) continue;
+          const asset = await request({ kind: 'assetDetails', nodeId: node.id, versionId: item.versionId });
+          const displayImage = displayImageFormats.includes(asset.format);
+          const file = path.join(await folderIn(scratch, ['input', String(input.length)]), displayImage ? 'display.png' : safePart(asset.name));
+          await request({ kind: displayImage ? 'exportViewerAsset' : 'exportAsset', nodeId: node.id, versionId: item.versionId, destination: file });
+          input.push({ file, sourceId, name: asset.name, format: displayImage ? 'png' : asset.format });
+        }
       }
       if (type === documentsType) {
         for (const link of textLinks) {
@@ -781,13 +848,14 @@ export class WorkflowRunner {
           prepared(input.length);
         }
       }
-      if (!input.length && !rules && ![documentsType, 'forge.layout'].includes(type)) {
+      if (!input.length && !rules && !documentary && !layout) {
         throw workflowError('WORKFLOW_INPUT_MISSING', 'Connect a file or Directory first.');
       }
       const resultFile = async (name, index) => path.join(await folderIn(scratch, ['output', String(index)]), safePart(name));
       let outputs = [];
       let archivePath;
       let unreadablePages = 0;
+      let exportResult;
       if (type === documentsType) {
         outputs = input;
         for (const scheme of schemes) {
@@ -807,19 +875,54 @@ export class WorkflowRunner {
           onProgress: ({ bytes, total }) => revisionProgress('archiving', archivingFrom + (savingFrom - archivingFrom) * bytes / total),
         });
         revisionProgress('saving', savingFrom);
-      } else if (type === 'forge.layout') {
-        const frames = await renderLayout(config, input, async item => {
-          const destination = path.join(await folderIn(scratch, ['rasters']), randomUUID() + '.png');
-          const scale = "scale=w='min(iw,2048)':h='min(ih,2048)':force_original_aspect_ratio=decrease";
-          await media(['-protocol_whitelist', 'file', '-max_pixels', '50000000', '-i', item.file,
-            '-frames:v', '1', '-vf', scale, '-an', '-c:v', 'png', destination], scratch);
-          return destination;
-        });
-        for (const frame of frames) {
-          const file = await resultFile(frame.name, outputs.length);
-          if (Buffer.byteLength(frame.svg) > 16 * 1024 * 1024) throw new Error('One Layout frame exceeds 16 MiB of SVG.');
-          await writeFile(file, frame.svg, { flag: 'wx' });
-          outputs.push({ file });
+      } else if (layout) {
+        const decoded = new Map();
+        const loadImage = async (item, fullResolution) => {
+          if (decoded.has(item.file)) return decoded.get(item.file);
+          const folder = await folderIn(scratch, ['rasters', randomUUID()]);
+          const image = await layoutImage(item, folder, this.#rendererDirectory, fullResolution);
+          decoded.set(item.file, image);
+          return image;
+        };
+        if (layoutJobs) {
+          let outputIndex = 0;
+          const failures = [];
+          const written = new Set();
+          for (const job of layoutJobs) {
+            try {
+              if (!job.folder) throw new Error('Choose an export folder.');
+              const destination = saverExportFolder(root, job.folder);
+              const jobFrames = layoutFrames(config, job.frameIds);
+              const names = layoutArtifactNames(job, jobFrames).map(safePart);
+              const folder = await openSaverFolder(root, destination);
+              const keys = names.map(name => {
+                const target = path.join(folder, name);
+                return process.platform === 'win32' ? target.toLowerCase() : target;
+              });
+              if (new Set(keys).size !== keys.length || keys.some(key => written.has(key))) {
+                throw new Error('Several exports target the same file. Choose different folders or filenames.');
+              }
+              const files = await writeLayoutJob(job, config, jobFrames, names, input, loadImage,
+                name => resultFile(name, outputIndex++), scratch, media);
+              await this.#saveFiles(() => this.#save(root, destination, files, '', ''));
+              keys.forEach(key => written.add(key));
+              outputs.push(...files);
+            } catch (error) { failures.push(`${job.name.trim() || 'Export job'} · ${error.message}`); }
+          }
+          const detail = `${outputs.length} ${outputs.length === 1 ? 'file' : 'files'} exported`;
+          exportResult = { detail, failures };
+          layoutRun.completed = outputs.length;
+          if (layoutRun.request?.mode !== 'quick') layoutRun.failed = failures.length;
+          if (!outputs.length) throw workflowError('LAYOUT_EXPORT_FAILED', failures.join(' / ') || 'Nothing to export.');
+          if (layoutRun.request?.mode === 'quick') return detail;
+        } else {
+          const frames = await renderLayout(config, input, loadImage);
+          for (const frame of frames) {
+            const file = await resultFile(frame.name, outputs.length);
+            if (Buffer.byteLength(frame.svg) > 16 * 1024 * 1024) throw new Error('One Layout frame exceeds 16 MiB of SVG.');
+            await writeFile(file, frame.svg, { flag: 'wx' });
+            outputs.push({ file });
+          }
         }
       } else if (type === 'forge.saver') {
         await this.#saveFiles(() => this.#save(root, saverDestination, input, String(config.prefix ?? ''), String(config.suffix ?? '')));
@@ -925,6 +1028,9 @@ export class WorkflowRunner {
           onProgress: ({ bytes, total }) => savingProgress('saving', savingFrom + (committingAt - savingFrom) * bytes / total),
         } : undefined);
       });
+      if (exportResult?.failures.length) throw workflowError('LAYOUT_EXPORT_PARTIAL', `${exportResult.detail} · ${exportResult.failures.join(' / ')}`);
+      if (exportResult) return exportResult.detail;
+      if (layoutRun) layoutRun.completed = outputs.length;
       if (unreadablePages) return 'Done · ' + unreadablePages + (unreadablePages === 1 ? ' page' : ' pages') + ' without readable text';
     } finally {
       const resolved = await realpath(scratch).catch(() => null);

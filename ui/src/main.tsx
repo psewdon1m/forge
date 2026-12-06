@@ -29,7 +29,10 @@ import { audioScopeFormat, type AudioScopeSource } from './audio-scope-media';
 import { MediaPlayback } from './media-playback';
 import { updateScopeVideoSources, type ScopeSource } from './scope-media';
 import { videoFormat } from './video-player';
-import { LayoutPlain } from './layout-plain';
+import { LayoutPlain, type LayoutSaveHandle } from './layout-plain';
+import { LayoutCardPreview, LayoutPreviewInputs } from './layout-card-preview';
+import type { LayoutInput } from './layout-import-panel';
+import type { LayoutExportRequest } from '../../apps/desktop/layout-export-config.mjs';
 import { DocumentaryPlain } from './documentary-plain';
 import { Welcome } from './welcome';
 import { WebSearch } from './web-search';
@@ -90,7 +93,7 @@ const appVersion = window.forge?.build.version;
 const appChannel = window.forge?.build.channel ?? 'Development';
 
 type CardKind = ScopeKind | AudioScopeKind | WorkflowKind | FileFilterKind | 'indicator' | 'calendar' | 'sources' | 'notes' | 'asset' | 'checklist' | 'directory' | 'gallery' | 'dataset' | 'scheme' | 'site' | 'cinemaViewer' | 'research' | 'intelligent' | 'editor' | 'git' | 'collection' | 'analysis' | AnalysisKind | 'arrow' | 'group' | 'junction' | 'pool' | 'unresolved';
-type CardData = { kind: CardKind; title: string; description: string; color?: SpaceColor; routedType?: DataType; poolOutputs?: Port[]; calendar?: CalendarEntry[]; sources?: SourceBookmark[]; workflow?: { config: WorkflowConfig; count: number; outputVersion?: string }; provisional?: boolean; size?: ProjectNodeSize; previewLines?: string[]; arrow?: ArrowDrawing; checklist?: ChecklistData; directoryScope?: DirectoryScope; dataset?: DatasetWorkbook; datasetSheetSources?: Record<number, string>; scheme?: SchemeDocument; site?: SiteData; cinema?: CinemaJournal; research?: ResearchDocument; results?: ModelResult[]; editor?: EditorDocument; editorInput?: EditorInput; editorOutput?: AssetRef; pipelineInput?: [string, AssetRef]; images?: GalleryItem[]; paletteColors?: PaletteColors; asset?: AssetRef; groupId?: string };
+type CardData = { kind: CardKind; title: string; description: string; color?: SpaceColor; routedType?: DataType; poolOutputs?: Port[]; calendar?: CalendarEntry[]; sources?: SourceBookmark[]; workflow?: { config: WorkflowConfig; count: number; outputVersion?: string; layoutImports?: GalleryItem[] }; provisional?: boolean; size?: ProjectNodeSize; previewLines?: string[]; arrow?: ArrowDrawing; checklist?: ChecklistData; directoryScope?: DirectoryScope; dataset?: DatasetWorkbook; datasetSheetSources?: Record<number, string>; scheme?: SchemeDocument; site?: SiteData; cinema?: CinemaJournal; research?: ResearchDocument; results?: ModelResult[]; editor?: EditorDocument; editorInput?: EditorInput; editorOutput?: AssetRef; pipelineInput?: [string, AssetRef]; images?: GalleryItem[]; paletteColors?: PaletteColors; asset?: AssetRef; groupId?: string };
 type AddKind = ScopeKind | AudioScopeKind | WorkflowKind | FileFilterKind | 'indicator' | 'calendar' | 'sources' | 'note' | 'checklist' | 'directory' | 'gallery' | 'dataset' | 'scheme' | 'site' | 'cinemaViewer' | 'research' | 'intelligent' | 'editor' | 'git' | 'pool' | AnalysisKind;
 type CardNode = Node<CardData, 'card' | 'groupFrame'>;
 type Destination = 'Welcome' | 'Projects' | 'Space' | 'Settings' | 'Logs' | 'Documentation';
@@ -207,7 +210,7 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
   const isAudioScope = audioScopeKind(data.kind);
   const preview = useSpacePreviewVisibility(Boolean(data.asset || data.editor || data.editorInput || data.images || data.dataset || isScope || isAudioScope || isNote ||
     data.kind === 'directory' || data.kind === 'metadata' || data.kind === 'comparison' || data.kind === 'converter' ||
-    data.kind === 'metadataCleaner' || data.kind === 'pool'));
+    data.kind === 'metadataCleaner' || data.kind === 'pool' || data.kind === 'layout'));
   const resizing = useCardResize(data.kind === 'junction' ? 24 : data.arrow ? 40 : isChecklist ? 224 : 152, getZoom,
     next => sizing?.resize(id, next) ?? Promise.resolve(false), isNote, sizing?.grid, positionAbsoluteX, positionAbsoluteY);
   const dimensions = resizing.preview ?? data.size;
@@ -259,6 +262,7 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
   const showOutputRows = outputs.length > 0;
   return <article ref={resizing.card} className={'card'
     + (hasGalleryMedia ? ' gallery-card' : '') + (data.calendar ? ' calendar-card' : '')
+    + (data.kind === 'layout' ? ' layout-card' : '')
     + (filter ? ' file-filter-card' : '')
     + (showOutputRows ? ' card-with-output-list' : '') + (selected ? ' selected' : '')}
     data-space-color={data.color} style={dimensions && { width: dimensions.width, minHeight: dimensions.height }}
@@ -311,6 +315,9 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
               sourceVersion={data.editorInput.asset.versionId} />}
           </>
           : <span>Connect a file</span>
+        : data.kind === 'layout' && data.workflow && sizing?.projectId ? <LayoutCardPreview key={`${sizing.projectId}:${id}`}
+          projectId={sizing.projectId} nodeId={id} config={data.workflow.config} importRevision={JSON.stringify(data.workflow.layoutImports ?? [])}
+          ready={preview.visited} active={preview.near && sizing.visible && !data.provisional} />
         : data.workflow ? <div className="card-preview">
           {revisionStatus && <RevisionStatus status={revisionStatus} />}
           {(!revisionStatus || revisionStatus.state === 'done') &&
@@ -527,12 +534,12 @@ function projectCardContent(node: ProjectNode, groupId?: string): CardNode {
     if (audioScope) return { ...base, data: { title: node.label, kind: audioScope, description: '', groupId } };
     const workflowKind = (Object.keys(workflowTypes) as WorkflowKind[]).find(kind => workflowTypes[kind] === content.typeId);
     if (workflowKind || content.typeId === 'forge.signal') {
-      const document = JSON.parse(content.payload) as { config?: WorkflowConfig; output?: GalleryItem[] };
+      const document = JSON.parse(content.payload) as { config?: WorkflowConfig; output?: GalleryItem[]; layoutImports?: GalleryItem[] };
       const kind = workflowKind ?? legacySignalKind(document.config ?? {});
       const title = (!workflowKind && node.label === 'Signal') || (kind === 'documents' && node.label === 'Documents') ? kindLabel[kind] : node.label;
       return { ...base, data: { title, kind,
         workflow: { config: document.config ?? {}, count: document.output?.length ?? 0,
-          outputVersion: document.output?.[0]?.versionId }, groupId, description: '' } };
+          outputVersion: document.output?.[0]?.versionId, layoutImports: document.layoutImports }, groupId, description: '' } };
     }
   }
   if (content.kind === 'portal' && content.typeId === plainTypes.calendar && content.schemaVersion === 1) {
@@ -657,6 +664,7 @@ function Workspace() {
   const activeImport = useRef<{ projectId: string; operationId: string } | undefined>(undefined);
   const [dirtyPlains, setDirtyPlains] = useState<ReadonlySet<string>>(new Set());
   const dirtyPlainsRef = useRef(dirtyPlains);
+  const layoutSave = useRef<LayoutSaveHandle>(null);
   const [inlineCard, setInlineCard] = useState<string>();
   const inlineCardRef = useRef<string | undefined>(undefined);
   const provisionalNotes = useRef(new Map<string, ProjectNode>());
@@ -878,7 +886,7 @@ function Workspace() {
     return () => { valid = false; };
   }, [destination, recentRefresh]);
 
-  const commit = useCallback((change: ProjectChange, applyToUi: () => void | Promise<void>, onFailure?: () => void, label?: string) => {
+  const commit = useCallback((change: ProjectChange, applyToUi: () => void | Promise<void>, onFailure?: () => void, label?: string, quiet = false) => {
     if (workingProject.current) return Promise.resolve(false);
     if (!realProject || !window.forge) return Promise.resolve(applyToUi()).then(() => true);
     const api = window.forge.project;
@@ -904,7 +912,7 @@ function Workspace() {
       if (change.kind !== 'undo' && change.kind !== 'redo') setHistoryActions({ canUndo: true, canRedo: false });
       await applyToUi();
       lastSaveFailed.current = false;
-      notify(action, reply.warning ? 'warning' : 'success', reply.warning);
+      if (!quiet || reply.warning) notify(action, reply.warning ? 'warning' : 'success', reply.warning);
       return true;
     }).catch(() => {
       lastSaveFailed.current = true;
@@ -1065,20 +1073,20 @@ function Workspace() {
     setEdges(dataLinkEdges(wires, restored));
   }
 
-  function importFiles(screen: ProjectPosition, dropToken?: string, galleryId?: string, clipboardImageToken?: string, datasetCell?: DatasetCellAddress, schemeId?: string) {
+  function importFiles(screen: ProjectPosition, dropToken?: string, galleryId?: string, clipboardImageToken?: string, datasetCell?: DatasetCellAddress, schemeId?: string, layoutId?: string) {
     const api = window.forge?.project;
-    const target = schemeId ?? galleryId ?? datasetCell?.nodeId;
-    if (!api || !realProject || pendingWrites > 0 || working || activeImport.current ||
-      (target ? openedNode?.id !== target || openedNode.data.kind !== (schemeId ? 'scheme' : galleryId ? 'gallery' : 'dataset') : opened)) return;
+    const target = layoutId ?? schemeId ?? galleryId ?? datasetCell?.nodeId;
+    if (!api || !realProject || (!layoutId && pendingWrites > 0) || working || activeImport.current ||
+      (target ? openedNode?.id !== target || openedNode.data.kind !== (layoutId ? 'layout' : schemeId ? 'scheme' : galleryId ? 'gallery' : 'dataset') : opened)) return;
     const importingProject = projectId.current;
     const operation = { projectId: importingProject, operationId: crypto.randomUUID() };
     activeImport.current = operation;
-    const position = datasetCell ? { x: 0, y: 0 } : schemeId ? screen : screenToFlowPosition(screen, { snapToGrid: snap });
+    const position = datasetCell || layoutId ? { x: 0, y: 0 } : schemeId ? screen : screenToFlowPosition(screen, { snapToGrid: snap });
     setPendingWrites(count => count + 1);
     setLinkPanel(false);
     notify('Import', 'running');
-    writeQueue.current = writeQueue.current.then(async () => {
-      const reply = await api.importAssets({ ...operation, baseRevision: revision.current, position, dropToken, galleryId, datasetCell, clipboardImageToken, schemeId });
+    const result = writeQueue.current.then(async () => {
+      const reply = await api.importAssets({ ...operation, baseRevision: revision.current, position, dropToken, galleryId, datasetCell, clipboardImageToken, schemeId, layoutId });
       if (!reply.ok) {
         if (reply.error.code === 'IMPORT_CANCELED') notify('Cancel import', 'success');
         else notify('Import', 'failed', reply.error.message);
@@ -1100,6 +1108,7 @@ function Workspace() {
       }
       notify('Import', imported === items.length ? 'success' : imported ? 'partial' : 'failed',
         ['Imported ' + imported + ' of ' + items.length + ' files.', ...results].join('\n'));
+      return items.flatMap(item => item.asset ? [item.asset] : []);
     }).catch(() => notify('Import', 'failed', 'Could not confirm the import. Reopen the project to check its current revision.'))
       .finally(() => {
         activeImport.current = undefined;
@@ -1107,6 +1116,8 @@ function Workspace() {
         setCancelingImport(false);
         setPendingWrites(count => count - 1);
       });
+    writeQueue.current = result.then(() => {});
+    return result;
   }
 
   useEffect(() => window.forge?.project.onImportProgress(progress => {
@@ -1132,10 +1143,12 @@ function Workspace() {
     }
   }
 
-  const receiveFileDrop = useEffectEvent(({ clientX, clientY, reply, galleryId, schemeId, datasetCell }: FileDrop) => {
+  const receiveFileDrop = useEffectEvent(({ clientX, clientY, reply, galleryId, schemeId, layoutId, datasetCell }: FileDrop) => {
     if (destination !== 'Space' || projectDialog || closeIntent) return;
     if (!reply.ok) notify('Import', 'failed', reply.error.message);
-    else if (schemeId) {
+    else if (layoutId && layoutId === openedNode?.id) {
+      void layoutSave.current?.drop(reply.value, { x: clientX, y: clientY });
+    } else if (schemeId) {
       const canvas = document.querySelector('.scheme-canvas[data-forge-scheme-drop]');
       const viewport = canvas?.querySelector('.react-flow__viewport');
       if (!canvas || !viewport) return;
@@ -1282,12 +1295,12 @@ function Workspace() {
     if (id && id !== projectId.current) {
       if (tabs.some(item => item.id === id && item.temporary)) {
         void chooseProject({ tabId: id }).then(() => {
-          if (projectId.current === id) requestClose({ kind: 'project', id });
+          if (projectId.current === id) void requestClose({ kind: 'project', id });
         });
       } else setTabs(current => current.filter(item => item.id !== id));
       return;
     }
-    requestClose({ kind: 'project', id });
+    void requestClose({ kind: 'project', id });
   }
 
   function hasUnsavedEdits() {
@@ -1303,7 +1316,7 @@ function Workspace() {
     return isBulkClose(intent) && tabs.find(tab => tab.temporary && tab.id !== projectId.current);
   }
 
-  function requestClose(intent: CloseIntent) {
+  async function requestClose(intent: CloseIntent) {
     if (projectDialog || closeIntent || savingToClose || preparingProject.current) return;
     if (intent.kind === 'window' && activeImport.current) {
       void performWindowAction('close');
@@ -1312,6 +1325,11 @@ function Workspace() {
     if (intent.kind !== 'window' && (workingProject.current || activeImport.current)) {
       notify('Close', 'warning', 'Finish or cancel the current operation before closing.');
       return;
+    }
+    if (layoutSave.current && opened && dirtyPlainsRef.current.has(opened)) {
+      preparingProject.current = true;
+      try { await layoutSave.current.flush(); }
+      finally { preparingProject.current = false; }
     }
     if (hasUnsavedEdits() || otherDraftToClose(intent) || temporaryProject.current && (revision.current > 0 || pendingWrites > 0)) {
       setProjectMessage('');
@@ -1508,6 +1526,7 @@ function Workspace() {
   async function saveProject(leaving = false, report = true) {
     if (!realProject || workingProject.current || activeImport.current) return false;
     flushViewport();
+    if (layoutSave.current && !await layoutSave.current.flush()) return false;
     await writeQueue.current;
     if (!await saveProjectName()) return false;
     for (const id of noteDraftsRef.current.keys()) {
@@ -2138,7 +2157,7 @@ function Workspace() {
   }
 
   function windowCommand(action: Parameters<NonNullable<Window['forge']>['windowAction']>[0]) {
-    if (action === 'close' || action === 'quit') requestClose({ kind: action === 'close' ? 'window' : 'quit' });
+    if (action === 'close' || action === 'quit') void requestClose({ kind: action === 'close' ? 'window' : 'quit' });
     else void performWindowAction(action);
   }
 
@@ -2157,14 +2176,25 @@ function Workspace() {
       notify('Leave Space', 'warning', 'Finish or cancel the file import before leaving Space.');
       return;
     }
-    if (!leaveCard()) return;
-    if (page !== 'Space') dismissInlineEditor();
-    if (destination === 'Space' && page !== 'Space') restoredViewport.current = getViewport();
-    if (page === 'Logs') setInitialLogsQuery(logsQuery);
-    setDestination(page);
+    const finish = () => {
+      if (page !== 'Space') dismissInlineEditor();
+      if (destination === 'Space' && page !== 'Space') restoredViewport.current = getViewport();
+      if (page === 'Logs') setInitialLogsQuery(logsQuery);
+      setDestination(page);
+    };
+    if (leaveCard(false, finish)) finish();
   }
 
-  function leaveCard(queueSave = false) {
+  function leaveCard(queueSave = false, afterLayoutSave?: () => void) {
+    const layout = layoutSave.current;
+    if (layout && openedNode && (pendingWrites > 0 || dirtyPlainsRef.current.has(openedNode.id))) {
+      void layout.flush().then(saved => {
+        if (!saved || layoutSave.current !== layout) return;
+        resetPlains();
+        afterLayoutSave?.();
+      });
+      return false;
+    }
     const writingBefore = writeQueue.current;
     if (nodeCanvasOpened && document.activeElement instanceof HTMLTextAreaElement &&
       document.activeElement.closest('.scheme-canvas')) document.activeElement.blur();
@@ -2183,13 +2213,13 @@ function Workspace() {
 
   function leaveCardFromWheel() {
     if (!openedNode || openMenuCount || projectDialog || closeIntent ||
-      document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
+      document.querySelector('dialog[open], [role="dialog"][aria-modal="true"], .plain-workbench [popover]:popover-open')) return;
     if (leaveCard(true)) plainWheelUntil.current = performance.now() + plainWheelPause;
   }
 
   function leavePlainOnEscape() {
     if (!openedNode || openMenuCount || projectDialog || closeIntent ||
-      document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return false;
+      document.querySelector('dialog[open], [role="dialog"][aria-modal="true"], .plain-workbench [popover]:popover-open')) return false;
     leaveCard(true);
     return true;
   }
@@ -2235,23 +2265,29 @@ function Workspace() {
     finally { setPendingWrites(count => count - 1); }
   }
 
-  async function saveWorkflow(id: string, config: WorkflowConfig) {
+  async function saveWorkflow(id: string, config: WorkflowConfig, autosaveLayout = false) {
     const api = window.forge?.project;
-    if (!api || pendingWrites > 0) return false;
+    if (!api || (!autosaveLayout && pendingWrites > 0)) return false;
     return commit({ kind: 'editWorkflow', id, config }, async () => {
-      const reply = await api.view();
-      if (!reply.ok) throw new Error(reply.error.message);
-      syncSpace(reply.value, new Set([id]));
+      if (autosaveLayout) {
+        setNodes(current => current.map(node => node.id === id && node.data.workflow
+          ? { ...node, data: { ...node.data, workflow: { ...node.data.workflow, config } } }
+          : node));
+      } else {
+        const reply = await api.view();
+        if (!reply.ok) throw new Error(reply.error.message);
+        syncSpace(reply.value, new Set([id]));
+      }
       setWorkflowStatus(current => {
         if (current.get(id)?.state !== 'error') return current;
         const updated = new Map(current);
         updated.delete(id);
         return updated;
       });
-    });
+    }, undefined, autosaveLayout ? 'Save Layout' : undefined, autosaveLayout);
   }
 
-  async function runWorkflow(id: string, afterWrites = false) {
+  async function runWorkflow(id: string, afterWrites = false, layoutExport?: LayoutExportRequest) {
     const api = window.forge?.project;
     const project = projectId.current;
     if (!api || workflowBusy || (!afterWrites && pendingWrites > 0)) return;
@@ -2266,7 +2302,7 @@ function Workspace() {
           return;
         }
       }
-      const reply = await api.runWorkflow({ projectId: project, nodeId: id });
+      const reply = await api.runWorkflow({ projectId: project, nodeId: id, layoutExport });
       if (projectId.current !== project) return;
       const status: WorkflowStatus = !reply.ok ? { state: 'error', detail: reply.error.message }
         : reply.value.failed ? { state: 'error', pulse: reply.value.pulse, detail: 'One or more workflow actions failed.' }
@@ -2510,12 +2546,13 @@ function Workspace() {
         source={scopeSources.get(node.id)} active={visible} expanded />
         : audioScopeKind(node.data.kind) ? <SpaceAudioScope kind={node.data.kind}
           source={audioScopeSources.get(node.id)} active={visible} expanded />
-        : node.data.workflow && node.data.kind === 'layout' ? <LayoutPlain key={node.id} projectId={projectId.current}
-          config={node.data.workflow.config} busy={workflowBusy || pendingWrites > 0} status={workflowStatus.get(node.id)}
-          sources={nodes.flatMap(source => source.data.asset && imageFormat(source.data.asset.format) &&
-            links.some(link => link.source.nodeId === source.id && link.target.nodeId === node.id && link.target.portId === 'files')
-            ? [{ id: source.id, asset: source.data.asset }] : [])}
-          onDirty={setPaneDirty} onSave={config => saveWorkflow(node.id, config)} onRun={() => void runWorkflow(node.id)} />
+        : node.data.workflow && node.data.kind === 'layout' ? <LayoutPlain key={node.id} projectId={projectId.current} nodeId={node.id}
+          config={node.data.workflow.config} visible={visible} busy={workflowBusy || working} status={workflowStatus.get(node.id)}
+          inputs={layoutInputs.byNode.get(node.id)?.inputs ?? []}
+          importRevision={JSON.stringify(node.data.workflow.layoutImports ?? [])} inputRevision={links} directoryEpoch={directoryEpoch}
+          onImport={token => importFiles({ x: 0, y: 0 }, token, undefined, undefined, undefined, undefined, node.id)}
+          saveRef={layoutSave} onDirty={setPaneDirty} onSave={config => saveWorkflow(node.id, config, true)}
+          onRun={request => runWorkflow(node.id, true, request)} />
         : node.data.workflow && node.data.kind === 'documents' ? <DocumentaryPlain key={node.id}
           projectId={projectId.current} targetId={node.id} outputVersion={node.data.workflow.outputVersion}
           settings={node.data.workflow.config} status={workflowStatus.get(node.id)} disabled={workflowBusy || pendingWrites > 0}
@@ -2694,6 +2731,22 @@ function Workspace() {
     }
     return new Map(nodes.map(node => [node.id, node.data.kind === 'pool' ? poolVersion(node.id) : sourceVersion(node.id, node.data)]));
   }, [nodes, links, directoryEpoch, workflowStatus, fileFilterPorts]);
+  const layoutInputs = useMemo(() => {
+    const cards = new Map(nodes.map(node => [node.id, node.data]));
+    const inputGroups = new Map<string, LayoutInput[]>();
+    for (const link of links) {
+      const id = link.target.nodeId;
+      if (link.target.portId !== 'files' || cards.get(id)?.kind !== 'layout') continue;
+      const source = cards.get(link.source.nodeId);
+      const inputs = inputGroups.get(id) ?? [];
+      inputs.push({ link, label: source?.title ?? 'File input', asset: source?.asset });
+      inputGroups.set(id, inputs);
+    }
+    const byNode = new Map([...inputGroups].map(([id, inputs]) => [id, {
+      inputs, revision: JSON.stringify(inputs.map(({ link }) => sourceVersions.get(link.source.nodeId))),
+    }]));
+    return { byNode, directoryEpoch };
+  }, [nodes, links, sourceVersions, directoryEpoch]);
   const comparisonInputs = useMemo(() => {
     const cards = new Map(nodes.map(node => [node.id, node.data]));
     const inputs = new Map<string, { linkId: string; source: string; editorId?: string }[]>();
@@ -3068,7 +3121,7 @@ function Workspace() {
       <p>{otherDraftToClose(closeIntent) ? 'Review each unsaved project before closing, or discard all unsaved projects.'
         : 'Save your changes before closing, or discard them.'}</p>
       {projectMessage && <p role="alert">{projectMessage}</p>}
-      <div className="dialog-actions">
+      <div className="dialog-actions unsaved-changes-actions">
         <button autoFocus disabled={savingToClose} onClick={() => { setCloseIntent(undefined); setProjectMessage(''); }}>Cancel</button>
         <button disabled={savingToClose || pendingWrites > 0} onClick={() => { void completeClose(false); }}>
           Close without saving
@@ -3162,6 +3215,7 @@ function Workspace() {
           <MetadataPreviewContext.Provider value={metadataResults}>
           <FileFilterPortsContext.Provider value={fileFilterPorts}>
           <EditorImagesContext.Provider value={editorSources}>
+          <LayoutPreviewInputs.Provider value={layoutInputs}>
           <ScopeSourceContext.Provider value={scopeSources}>
           <AudioScopeSourceContext.Provider value={audioScopeSources}>
           <WebSourcesContext.Provider value={webCollections}>
@@ -3258,6 +3312,7 @@ function Workspace() {
           </WebSourcesContext.Provider>
           </AudioScopeSourceContext.Provider>
           </ScopeSourceContext.Provider>
+          </LayoutPreviewInputs.Provider>
           </EditorImagesContext.Provider>
           </FileFilterPortsContext.Provider>
           </MetadataPreviewContext.Provider>

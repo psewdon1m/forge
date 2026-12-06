@@ -10,14 +10,16 @@ Prerequisites: Windows x64, Node.js 24.14.0, npm 11.9.0, Git for Windows and Rus
 
 1. Run `./scripts/setup.ps1` in PowerShell.
 2. Build Core using `cargo build --locked --release -p forge-core` and copy `target/release/forge-core.exe` to `.local/bin/`. On a development machine with Docker Desktop and no native Rust compiler, run `./scripts/build-core-windows-dev.ps1` instead.
-3. Run `./scripts/dev.ps1`. Go to **Projects**, enter a name, and choose an empty local directory. Add a note or a Checklist from **Space**. Use **Recent projects** to reopen it or **Open project** to find it after moving the folder. Open **Logs** to inspect revisions or restore one as a new revision.
+3. Run `./scripts/dev.ps1`. Go to **Projects**, enter a name, and choose an empty local directory. Add a note or a Checklist from **Space**. Use **Recent projects** to reopen it or **Open project** to find it after moving the folder. Open **File → Logs** to inspect application events and workflow results.
 4. Run `./scripts/verify.ps1 -Suite All` and `node tests/project-desktop.mjs` for verification of the current scope. The performance harness runs separately via `node tests/space-benchmark.mjs` after building the UI. Evidence stays under `.local/qualification/`.
 
 The development runtime starts from local packaged UI files. Use **Load sample** in the blank workspace to view the synthetic Space. The installed launcher provides the update workflow.
 
 Shift-click to select multiple Space objects, then use **Group** to keep their positions together. The arrow keys move a selection when a card or its actions have focus. **Copy** and **Paste** duplicate a selection inside Forge. **Undo** and **Redo** append revisions, and **Archive** in the object actions removes a selection from Space while keeping its snapshots in history.
 
-Open a card to see its working panel. Press **Esc**, choose **Back**, or hold **left Alt** and scroll down to return to Space with **Fit all**.
+Open a card to see its working panel. Press **Esc**, choose **Back**, or hold **left Alt** and scroll down to return to Space. Use **Fit all** to fit the Space canvas.
+
+Use **Add Layout** to compose on a free canvas with frames, layers and linked media. Use **Export frames** to save files to a folder or **Export Manager** to configure reusable jobs and publish results on **Files**. The **Layout** article in **File → Documentation** covers shortcuts, workspace settings, import and export.
 
 Use **Import files** or drop files onto an open Space to add PNG, JPEG, WebP, WebM, MP4, TXT, Markdown, PDF, DOCX or PCM WAV. Check the per-file report and open a committed card to inspect its type, size and SHA-256. Run `node tests/asset-desktop.mjs` after building the desktop and Core to verify the picker and drop workflow. [File lifecycle](docs/contracts/file-lifecycle.md)
 
@@ -57,4 +59,4 @@ Open **Settings → Updates** from the installed launcher to check the signed St
 
 A completed update with a verified previous slot offers **Roll back to** in Settings. Select the original ZIP that Forge saved for that update. The launcher verifies the previous version and restores the archived settings. [Recovery guide](docs/runbooks/recovery.md#roll-back-from-settings)
 
-Open **Settings → Backup** to export a project, inspect a ZIP and restore a copy. **Logs → Local diagnostics** shows retained operations and can export a sanitized diagnostics ZIP. [Recovery guide](docs/runbooks/recovery.md) · [Diagnostics guide](docs/runbooks/diagnostics.md)
+Open **Settings → Storage & backups** to export a project, inspect a ZIP and restore a copy. **File → Logs** shows retained operations and can export a sanitized diagnostics ZIP. [Recovery guide](docs/runbooks/recovery.md) · [Diagnostics guide](docs/runbooks/diagnostics.md)

@@ -108,14 +108,16 @@ export const applicationChapters: DocChapter[] = [
       {
         id: 'settings-workspace', title: 'Workspace preferences', action: 'workspace',
         summary: 'Set up canvas navigation and choose when imported file cards update.',
-        keywords: 'auto refresh source changes external files live import settings',
+        keywords: 'auto refresh source changes external files live import settings Layout rulers guides accent panel border',
         sections: [{ title: 'Canvas and file options', terms: [
           ['Snap to grid', 'Off allows free placement. On aligns supported moves and sizes to the grid. You can also toggle it from the canvas.'],
-          ['Grid spacing', 'Choose 8, 16, 24, 32, 48 or 64 px. The default is 16 px. A larger step makes the snapping less fine.'],
-          ['Show minimap', 'Show the navigable overview on canvas. It is on by default.'],
+          ['Grid spacing', 'Set the grid in Space and Scheme. Choose 8, 16, 24, 32, 48 or 64 px. The default is 16 px.'],
+          ['Show minimap', 'Show the navigable overview in Space, Scheme and Pipeline. It is on by default.'],
           ['Auto-refresh imported files', 'On by default. Space and Scheme files follow changes at the original path, including replacements written by Saver, and publish updated versions to connected nodes. Turning this off pauses that refresh. Directory continues to read its selected folder live.'],
+          ['Layout workspace settings', 'Open Layout → Properties → Workspace settings to change colors, rulers and snapping for that canvas. Panels dock to the sides or move and scale with the artwork. Forge stores these choices with the project.'],
+          ['View Layout logs', 'See imports, automatic workspace saves and the results of exports from Layout.'],
         ] }],
-        related: ['space-navigation', 'live-file-sources'],
+        related: ['space-navigation', 'live-file-sources', 'node-layout', 'diagnostic-logs'],
       },
       {
         id: 'settings-performance', title: 'Performance preferences', action: 'performance',
@@ -180,14 +182,15 @@ export const applicationChapters: DocChapter[] = [
         id: 'settings-storage', title: 'Storage & backups preferences', action: 'storage',
         summary: 'Choose the default project folder, manage archives and control log storage.',
         sections: [{ title: 'Available tools', terms: [
-          ['Default project folder', 'Choose where the first-save dialog starts on this device. Forge falls back to Documents if the chosen folder is unavailable. Reset also returns to Documents. Choose file export destinations on each Saver card.'],
+          ['Default project folder', 'Choose where the first-save dialog starts on this device. Forge falls back to Documents if the chosen folder is unavailable. Reset also returns to Documents. Saver cards and Layout exports have their own destinations.'],
           ['Project archives', 'Export the open project, or inspect a backup and restore it as a copy.'],
           ['Application settings', 'Export or restore the profile’s startup, workspace, preview and playback preferences. The default project folder is stored on this device separately from the settings ZIP. Inspect a ZIP before confirming a restore.'],
           ['Editor adjustments', 'Photo settings and video timelines are saved in the project database. Use File → Archive to include the database in a full project ZIP.'],
+          ['Layout workspace and jobs', 'Canvas artwork, imported project assets, guides, panels and job settings belong to the project. Use a project archive to back them up. To reuse saved jobs after a move or restore, check whether their destination folders are still available.'],
           ['Older settings backups', 'Restoring a settings ZIP from before the auto-refresh preference was added uses the default, with imported file auto-refresh enabled.'],
           ['Diagnostics', 'Open Logs or manage retention and cleanup. Forge defaults to 30 days and offers 7 or 14 days as shorter retention periods.'],
         ] }],
-        related: ['backup-restore', 'diagnostic-logs', 'node-saver'],
+        related: ['backup-restore', 'diagnostic-logs', 'node-saver', 'node-layout'],
       },
       {
         id: 'interface-help', title: 'Use control help',
@@ -247,7 +250,7 @@ export const applicationChapters: DocChapter[] = [
       {
         id: 'diagnostic-logs', title: 'Read and manage Logs', action: 'logs',
         summary: 'Use File → Logs to find warnings, errors and details about what Forge was doing.',
-        keywords: 'debug error warning info diagnostics logs retention cleanup export audio analysis oscilloscope waveform trigger settings calendar timer repeat saver destination source refresh editor draft save video render nvenc gpu cpu fallback',
+        keywords: 'debug error warning info diagnostics logs retention cleanup export audio analysis oscilloscope waveform trigger settings calendar timer repeat saver destination source refresh editor draft save video render nvenc gpu cpu fallback layout import frames job files svg',
         sections: [
           { title: 'Investigate an event', steps: [
             'Open Logs and filter by level or search by text. Debug and Info help reconstruct what happened. Warning and Error draw attention to failures or recoverable problems.',
@@ -261,6 +264,11 @@ export const applicationChapters: DocChapter[] = [
             ['Render Editor video', 'One entry per render attempt, with the initiating action, duration and result. Reusing an existing render creates no encoding entry.'],
             ['Video processing and Fallback', 'The details show the final or last attempted encoding and decoding path. A successful fallback remains an Info event. Live preview effects use a separate GPU or software path.'],
             ['Enable or disable hardware acceleration', 'A profile setting change. Use Settings → Performance → View render logs to inspect individual renders.'],
+          ] },
+          { title: 'Layout imports and exports', terms: [
+            ['Layout shortcut', 'Filter to Layout image imports, workspace saves and exports. Successful automatic saves are Debug events.'],
+            ['Export results', 'Quick export, Render frames, individual jobs and active jobs have distinct events. Details include the trigger, duration and file or job counts where available. A batch that writes some files and fails other jobs is a warning. Export Manager shows the failing jobs.'],
+            ['Project history', 'Actual Layout export runs are also recorded in the project’s .history. Match a history entry’s run UUID to its Logs reference.'],
           ] },
           { title: 'Audio and settings events', terms: [
             ['Analyze audio overview', 'An issue while preparing Spectrum, Spectrogram or Audio Waveform. A connected file missing an audio track is reported as a warning.'],
@@ -286,7 +294,7 @@ export const applicationChapters: DocChapter[] = [
             'Forge applies retention and rotates diagnostics at its storage limits. Cleanup applies to this profile’s diagnostics. Project workflow records are available as individual files in the project’s .history folder.',
           ] },
         ],
-        related: ['workflow-history', 'workflow-troubleshooting', 'node-editor', 'node-saver', 'node-signal-timer', 'settings-performance', 'settings-metadata', 'live-file-sources', 'settings-storage'],
+        related: ['workflow-history', 'workflow-troubleshooting', 'node-editor', 'node-layout', 'node-saver', 'node-signal-timer', 'settings-performance', 'settings-metadata', 'live-file-sources', 'settings-storage'],
       },
     ],
   },

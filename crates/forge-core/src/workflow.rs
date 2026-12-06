@@ -165,6 +165,8 @@ pub(crate) fn produces_files(kind: &str) -> bool {
 pub(crate) struct Document {
     pub config: Value,
     pub output: Vec<GalleryItem>,
+    #[serde(rename = "layoutImports", skip_serializing_if = "Vec::is_empty")]
+    pub layout_imports: Vec<GalleryItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archive: Option<GalleryItem>,
     #[serde(rename = "archiveName", skip_serializing_if = "Option::is_none")]
@@ -178,6 +180,7 @@ impl Document {
         if (!document.config.is_object() && !document.config.is_null())
             || serde_json::to_vec(&document.config)?.len() > 384 * 1024
             || document.output.len() > 5000
+            || document.layout_imports.len() > 5000
         {
             return Err(Error::Invalid(
                 "Workflow settings or output exceed the supported size",

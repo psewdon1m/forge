@@ -373,6 +373,7 @@ pub(crate) struct AssetStore {
 pub(crate) struct ImportBatch<'a> {
     pub project_path: &'a Path,
     pub items: &'a [ImportItem],
+    pub preserve_names: bool,
 }
 
 struct FileIdentity<'a> {
@@ -1238,10 +1239,9 @@ impl AssetStore {
                     |bytes| progress(bytes, file_bytes),
                 )?;
                 check_source_version(&input, &initial, bytes)?;
-                for candidate in candidates
-                    .into_iter()
-                    .filter(|asset| asset.sha256 == digest)
-                {
+                for candidate in candidates.into_iter().filter(|asset| {
+                    asset.sha256 == digest && (!batch.preserve_names || asset.name == name)
+                }) {
                     match self.copy_verified_with_checkpoint(&candidate, &mut io::sink(), || {
                         progress(bytes, file_bytes)
                     }) {

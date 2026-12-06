@@ -155,6 +155,7 @@ impl Action {
                 ("editSources", "Edit Sources"),
                 ("editSite", "Edit Web card"),
                 ("editWorkflow", "Edit workflow settings"),
+                ("layoutSave", "Save Layout workspace"),
                 ("setSpaceColors", "Set object colors"),
                 ("setSpaceColor", "Set object color"),
                 ("renameProject", "Rename project"),
@@ -181,7 +182,13 @@ impl Action {
                 ("editorRenderSignal", "Render Editor video · Signal"),
                 ("editorRenderSaver", "Render Editor video · Saver request"),
                 ("forge.layout", "Render layout"),
+                ("layoutRenderFrames", "Publish Layout SVG frames"),
+                ("layoutQuickExport", "Quick export Layout frames"),
+                ("layoutExportJob", "Run Layout export job"),
+                ("layoutExportActive", "Run active Layout export jobs"),
+                ("layoutExportSkipped", "Skip Layout export · no active jobs"),
             ],
+            Self::ImportAssets => &[("layoutImport", "Import Layout images")],
             Self::RunMetadata => &[
                 ("metadataRuntime", "Prepare signed Metadata runtime"),
                 ("metadataDeep", "Metadata Inspection · Deep scan"),
@@ -664,6 +671,8 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "PROJECT_UNAVAILABLE",
         "RENDERER_EXIT",
         "GPU_EXIT",
+        "LAYOUT_EXPORT_FAILED",
+        "LAYOUT_EXPORT_PARTIAL",
         "REVISION_CONFLICT",
         "SAVER_DESTINATION_UNAVAILABLE",
         "SAVER_PATH_INVALID",
@@ -765,6 +774,12 @@ fn error_message(code: &str) -> Option<&'static str> {
             "The Indicator received the pulse, but Forge could not write its project history entry."
         }
         "REVISION_CONFLICT" => "The project changed after the operation was prepared.",
+        "LAYOUT_EXPORT_FAILED" => {
+            "Layout could not export any files. Check Export Manager for the reason."
+        }
+        "LAYOUT_EXPORT_PARTIAL" => {
+            "Layout exported some files. Check Export Manager for the jobs that failed."
+        }
         "SAVER_DESTINATION_UNAVAILABLE" => {
             "Forge could not open or create the destination folder. Check the drive, network share and folder permissions."
         }
@@ -850,7 +865,7 @@ impl StoredEvent {
             Outcome::Success
                 if matches!(
                     operation,
-                    Some("move" | "moveSelection" | "resizeNode" | "resizeGroup")
+                    Some("move" | "moveSelection" | "resizeNode" | "resizeGroup" | "layoutSave")
                 ) =>
             {
                 Level::Debug
@@ -875,6 +890,11 @@ impl StoredEvent {
             occurred_at: self.occurred_at,
             severity,
             component: match row.action {
+                _ if operation
+                    .is_some_and(|key| key.starts_with("layout") || key == "forge.layout") =>
+                {
+                    "Layout"
+                }
                 Action::WorkflowStep if is_editor_render(operation) => "Editor",
                 Action::WorkflowStep if operation == Some(crate::workflow::METADATA_CLEANER) => {
                     "Metadata"

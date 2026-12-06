@@ -196,6 +196,7 @@ fn clipboard_references(node: &Node) -> Result<Vec<Uuid>> {
                 .output
                 .into_iter()
                 .chain(document.archive)
+                .chain(document.layout_imports)
                 .map(|asset| asset.version_id)
                 .collect()
         }

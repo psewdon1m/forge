@@ -14,6 +14,12 @@ Choose **Editor** in Logs to find video renders and failed writes of photo or vi
 
 **Render Editor video** records the initiating action, elapsed time and the final or last attempted encoding and decoding backend. The fallback field appears when the render switches processing paths. **Settings → Performance → View render logs** opens only those render events. Live effects can use a GPU or software path independently of encoding.
 
+## Layout
+
+Choose **Layout** in Logs or **View Layout logs** in **Settings → Workspace**. Layout imports include the node and file counts. Successful workspace autosaves are Debug events. Failed saves retain their error code and reference.
+
+Use the event name to distinguish **Export frames**, **Render frames**, an individual export job and active jobs. Events include the trigger, duration and applicable counts. A partial job batch has a warning, and Export Manager names the failing jobs. The app logs a skipped export when there are no active jobs. Completed or failed export attempts also produce a project `.history` entry. Match its run UUID to the reference in Logs.
+
 ## File analysis
 
 Use **Metadata** in Logs or **View Metadata logs** in **Settings → File analysis** to filter those events. Metadata Inspection records the result and duration of extended scans and exports. Progress polls and preview reads are omitted. Metadata Cleaner records Balance or Full along with the completed and failed file counts. A partial batch is logged as a warning. Open the linked Dataset for per-file details, including PDFs withheld because page rendering failed, and the field groups removed from successful files.

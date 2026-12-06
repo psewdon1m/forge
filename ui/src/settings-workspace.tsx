@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, BookOpen, FileSearch, Gauge, Grid2X2, HardDrive, Keyboard, Play, RefreshCw, Rocket, Search, X } from 'lucide-react';
 import { BackupSettings } from './backup-settings';
-import { editorRenderLogQuery, LogStorageSettings, metadataLogQuery } from './diagnostics-logs';
+import { editorRenderLogQuery, layoutLogQuery, LogStorageSettings, metadataLogQuery } from './diagnostics-logs';
 import { HotkeySettings, type useHotkeys } from './hotkeys';
 import type { Notify } from './notifications';
 import type { DesktopPreferences, MetadataRuntimeStatus, ProjectLocation } from './project-api';
@@ -14,7 +14,8 @@ const sections = [
   { id: 'startup', title: 'Startup', icon: Rocket, description: 'Choose what Forge opens when it starts.',
     fields: ['At startup', 'Home', 'Last project', 'Windows tray', 'Open Forge', 'Quit Forge'] },
   { id: 'workspace', title: 'Workspace', icon: Grid2X2, description: 'Set up the canvases and choose when imported files update.',
-    fields: ['Snap to grid', 'Grid spacing', 'Show minimap', 'Auto-refresh imported files', 'Source changes'] },
+    fields: ['Snap to grid', 'Grid spacing', 'Show minimap', 'Auto-refresh imported files', 'Source changes',
+      'Layout workspace settings', 'Rulers and guides', 'Snap to objects and guides', 'Canvas, panel, accent and panel border colors', 'View Layout logs'] },
   { id: 'performance', title: 'Performance', icon: Gauge, description: 'Control graphics acceleration, preview quality and resource indicators.',
     fields: ['Hardware acceleration', 'Pipeline preview quality', 'Show resource indicators', 'GPU', 'NVENC', 'CUDA', 'CPU', 'FPS', 'Editor render', 'Editor preview effects', 'software fallback', 'View render logs', 'RAW preview'] },
   { id: 'playback', title: 'Playback', icon: Play, description: 'Choose how Forge plays audio and video files.',
@@ -24,7 +25,7 @@ const sections = [
   { id: 'keyboard', title: 'Keyboard', icon: Keyboard, description: 'Customize keyboard shortcuts and restore their defaults.',
     fields: ['Keyboard shortcuts', 'Reset shortcuts'] },
   { id: 'storage', title: 'Storage & backups', icon: HardDrive, description: 'Choose where projects start, manage backups, and control log storage.',
-    fields: ['Default project folder', 'First save', 'Documents', 'Export project', 'Inspect archive', 'Export settings', 'Inspect settings archive', 'Log storage', 'Retention', 'Saver export path', 'Editor draft', 'Editor adjustments', 'video timeline', 'crop settings'] },
+    fields: ['Default project folder', 'First save', 'Documents', 'Export project', 'Inspect archive', 'Export settings', 'Inspect settings archive', 'Log storage', 'Retention', 'Saver export path', 'Layout export folders', 'Editor draft', 'Editor adjustments', 'video timeline', 'crop settings'] },
   { id: 'updates', title: 'Updates', icon: RefreshCw, description: 'Check your installed version, manage updates and uninstall Forge.',
     fields: ['Installed version', 'Release channel', 'Check for updates', 'Roll back', 'Uninstall Forge'] },
 ] as const;
@@ -154,7 +155,7 @@ function ProjectLocationSetting({ disabled }: { disabled: boolean }) {
   return <section className="settings-row settings-project-location" aria-label="Default project folder">
     <div className="settings-row-text">
       <span>Default project folder</span>
-      <small>Start here when saving a new project for the first time on this device. Set file export folders on each Saver card.</small>
+      <small>Start here when saving a new project for the first time on this device. Set file export folders on each Saver card. Choose Layout destinations in Export frames or Export Manager.</small>
       {location && <output title={folder}>{folder}</output>}
       {location?.available === false && <small role="status">This folder is unavailable. The save dialog will open in Documents.</small>}
       {error && <small role="alert">{error}</small>}
@@ -275,9 +276,9 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
           <p className="settings-behavior">On Windows, either mouse button opens the Forge tray menu. Choose Open Forge to return to the window.</p>
         </div>}
         {section === 'workspace' && <div className="settings-rows">
-          <Toggle title="Snap to grid" description="Align objects and groups to the grid when moving or resizing them."
+          <Toggle title="Snap to grid" description="Align objects and groups to the grid when moving or resizing them in Space and Scheme."
             disabled={disabled} checked={snapToGrid} change={value => { void settings.update({ snapToGrid: value }); }} />
-          <SettingRow title="Grid spacing" description="Set the distance between snap points on each canvas.">
+          <SettingRow title="Grid spacing" description="Set the distance between grid snap points in Space and Scheme.">
             <select aria-label="Grid spacing" value={desktop.gridStep} disabled={disabled} onChange={event => change({
               gridStep: Number(event.currentTarget.value),
             })}>{[8, 16, 24, 32, 48, 64].map(step => <option value={step} key={step}>{step} px</option>)}</select>
@@ -288,6 +289,11 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
             help="Update Space and Scheme file cards when the source changes, including when Saver replaces it. Directory reads its folder live."
             disabled={disabled} checked={desktop.refreshImportedFiles !== false}
             change={refreshImportedFiles => change({ refreshImportedFiles })} />
+          <p className="settings-behavior">For each Layout, open Properties → Workspace settings to set snapping, rulers, guides and canvas, panel, border and accent colors. Forge saves these choices with that Layout in the project.</p>
+          <div className="backup-actions">
+            <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(layoutLogQuery)}
+              data-help="Filter Logs to Layout imports, workspace saves and exports.">View Layout logs</button>
+          </div>
         </div>}
         {section === 'performance' && <div className="settings-rows">
           <Toggle title="Hardware acceleration" description={gpu.value?.restartRequired

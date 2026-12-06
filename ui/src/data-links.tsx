@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { layoutMediaFormats } from '../../apps/desktop/layout-media-source.mjs';
 import { formatBytes } from './byte-size';
 import type { AssetFormat, LinkedFilePage, DataLink, DataType, LinkPort, ResearchDocument } from './project-api';
 import { videoFormat } from './video-player';
@@ -139,10 +140,20 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
         ...(renderable ? [{ ...signalPort, description: 'Video only. Sends a pulse after Render or an incoming Signal makes Files ready. A render failure stops the pulse.' }] : [])],
     };
   }
-  if (['converter', 'compressor', 'saver', 'layout'].includes(kind)) {
+  if (kind === 'layout') return {
+    inputs: [
+      { id: 'files', types: fileCollections, label: 'Files', description: 'Supported raster and vector artwork, video or file collections for Import Manager.' },
+      { ...signalInput, description: 'Run active export jobs. Before a job list is saved, publish the marked SVG frames.' },
+    ],
+    outputs: [
+      { id: 'files', types: ['FileCollection'], label: 'Files', description: 'Results from Export Manager jobs or Render frames.' },
+      { ...signalPort, description: 'Send a pulse after the workflow publishes its files successfully.' },
+    ],
+  };
+  if (['converter', 'compressor', 'saver'].includes(kind)) {
     const inputs: Port[] = [
-      { id: 'files', types: kind === 'compressor' ? ['FileCollection'] : fileCollections, label: 'Files', required: kind !== 'layout' },
-      { ...signalInput, required: kind !== 'layout' },
+      { id: 'files', types: kind === 'compressor' ? ['FileCollection'] : fileCollections, label: 'Files', required: true },
+      { ...signalInput, required: true },
     ];
     if (kind === 'saver') inputs.push(exportPathPort);
     const outputs: Port[] = kind === 'saver' ? [signalPort] : [
@@ -253,7 +264,9 @@ export function linkCompatibility(nodes: ReadonlyMap<string, PortObject>, links:
     if (!dataPorts(target.kind, target.format, target.routedType).inputs.some(port => port.id === input && port.types.includes(type))) return false;
     if (!source) return true;
     if (target.kind === 'dataset' && type === 'FileCollection' && source.kind !== 'pool' && !isFileFilterKind(source.kind)) return false;
-    if (target.kind === 'layout' && input === 'files' && (!source.format || !imageFormat(source.format))) return false;
+    if (target.kind === 'layout' && input === 'files' && source.kind === 'asset') {
+      return !!source.format && layoutMediaFormats.includes(source.format);
+    }
     if (target.kind === 'simpleEditor' && input === 'files') return source.kind === 'asset' && Boolean(source.format &&
       ['txt', 'md', 'json', 'pdf', 'docx', 'xlsx', 'csv', 'tsv', 'jpeg', 'png', 'webp', 'tiff', 'mp4', 'mov', 'mkv', 'webm'].includes(source.format));
     const assetPort = type === 'ImageCollection' ? 'images' : type === 'TextContent' ? 'text' : type === 'TableSource' ? 'data' : 'files';

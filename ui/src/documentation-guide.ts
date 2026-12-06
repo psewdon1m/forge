@@ -304,7 +304,7 @@ export const guide: DocChapter[] = [
         summary: 'Find one text file per supported event in the project’s .history folder. Use Logs for detailed application diagnostics.',
         sections: [
           { title: 'Which events are recorded', paragraphs: [
-            'History includes Documentary, Converter, Compressor, Metadata Cleaner and Saver results along with each Indicator activation. Creating or restoring a full project archive and removing a project from Forge also have entries where the project folder is available.',
+            'History includes Documentary, Converter, Compressor, Metadata Cleaner, Layout export and Saver results along with each Indicator activation. Creating or restoring a full project archive and removing a project from Forge also have entries where the project folder is available.',
             'Each line records the event time, cause, action or node, result, run UUID and Forge version. Search Logs by that UUID to trace the same pulse. Indicator entries use the shared arrival timestamp for their branch.',
           ] },
           { title: 'Identify the trigger', terms: [

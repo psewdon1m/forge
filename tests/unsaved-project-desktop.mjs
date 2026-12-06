@@ -117,6 +117,11 @@ try {
 
   await chromeCommand(page, 'File', 'Close Project');
   await expect(dirtyDialog()).toBeVisible();
+  const [cancel, discard, save] = await dirtyDialog().getByRole('button').evaluateAll(buttons =>
+    buttons.map(button => ({ left: button.offsetLeft, top: button.offsetTop })));
+  assert.equal(cancel.top, discard.top);
+  assert.equal(discard.top, save.top);
+  assert.ok(cancel.left < discard.left && discard.left < save.left);
   await dirtyDialog().getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(editor()).toHaveValue('Draft with spaces');
 

@@ -52,7 +52,7 @@ export const logsUnavailable = { ok: false, error: { code: 'LOGS_UNAVAILABLE', m
 function detailsFor(action, input, reply, started) {
   const result = reply.value;
   const change = action === 'apply' ? input?.change : undefined;
-  const nodeId = change?.target?.nodeId ?? change?.node?.id ?? change?.id ?? input?.targetId ?? input?.nodeId;
+  const nodeId = change?.target?.nodeId ?? change?.node?.id ?? change?.id ?? input?.targetId ?? input?.nodeId ?? input?.layoutId;
   const imported = action === 'import-assets' && Array.isArray(result?.items)
     ? result.items.filter(item => item?.asset).length : undefined;
   return {
@@ -122,11 +122,14 @@ export class DesktopDiagnostics {
     const metadata = intelligence || metadataOperations.has(command);
     let action = metadata ? 'run-metadata' : command === 'remove-recent' ? 'remove-project' : location || hardware ? 'settings-save' : command;
     const autoRefresh = command === 'settings-save' ? input?.preferences?.desktop?.refreshImportedFiles : undefined;
+    const layoutSave = command === 'apply' && input?.change?.kind === 'editWorkflow' && typeof input.change.config?.canvas === 'string';
     const operation = intelligence ? (input?.fullVideo === true ? 'metadataFullVideo' : 'metadataIntelligence')
       : metadata ? metadataOperations.get(command)
       : location ? (input === true ? 'resetProjectFolder' : 'chooseProjectFolder')
       : hardware && typeof input === 'boolean' ? (input ? 'enableHardwareAcceleration' : 'disableHardwareAcceleration')
       : typeof autoRefresh === 'boolean' ? (autoRefresh ? 'enableImportedFileRefresh' : 'disableImportedFileRefresh')
+      : layoutSave ? 'layoutSave'
+      : command === 'import-assets' && validId(input?.layoutId) ? 'layoutImport'
       : audioOperations.get(command);
     if (command === 'run-metadata' && !reply.ok && transientCodes.has(reply.error.code)) return reply;
     if (!actions.has(action)) {
@@ -172,12 +175,13 @@ export class DesktopDiagnostics {
     });
   }
 
-  workflowStep({ projectId, nodeId, type, pulse, trigger, duration, errorCode, revision, cleaning }) {
-    const outcome = errorCode === 'CLEAN_PARTIAL' && cleaning?.cleaned > 0 ? 'warning' : errorCode ? 'error' : 'success';
+  workflowStep({ projectId, nodeId, type, pulse, trigger, duration, errorCode, revision, cleaning, layoutRun }) {
+    const partial = (errorCode === 'CLEAN_PARTIAL' && cleaning?.cleaned > 0) || errorCode === 'LAYOUT_EXPORT_PARTIAL';
+    const outcome = partial ? 'warning' : errorCode ? 'error' : 'success';
     return this.#record('workflow-step', outcome, {
       projectId, correlationId: pulse, errorCode,
-      details: { nodeId: validId(nodeId), operation: name(type), trigger, revision: count(revision),
-        completed: count(cleaning?.cleaned), failed: count(cleaning?.failed),
+      details: { nodeId: validId(nodeId), operation: name(layoutRun?.operation ?? type), trigger, revision: count(revision),
+        completed: count(cleaning?.cleaned ?? layoutRun?.completed), failed: count(cleaning?.failed ?? layoutRun?.failed),
         cleaningMode: cleaning?.mode === 'balance' || cleaning?.mode === 'full' ? cleaning.mode : undefined,
         durationMs: duration === undefined ? undefined : count(Math.round(duration)) },
     });

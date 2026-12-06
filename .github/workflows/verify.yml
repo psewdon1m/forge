@@ -235,6 +235,15 @@ jobs:
       - name: Verify Documentary revisions, progress, and Saver
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
         run: node tests/documentary-desktop.mjs
+      - name: Verify Layout canvas, artwork and workspace persistence
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
+        run: node tests/layout-desktop.mjs
+      - name: Verify Layout media connections, import and floating panels
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
+        run: node tests/layout-import-desktop.mjs
+      - name: Verify Layout exports, Signal, Files and diagnostics
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
+        run: node tests/layout-export-desktop.mjs
       - name: Verify file import parity and mixed Pool outputs
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
         run: node tests/file-pool-desktop.mjs

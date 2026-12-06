@@ -965,12 +965,16 @@ impl Project {
                 .find(|asset| asset.version_id == version_id)
                 .ok_or(Error::AssetUnavailable)?,
             Some(content @ Content::Portal { type_id, .. })
-                if type_id == crate::workflow::DOCUMENTS =>
+                if matches!(
+                    type_id.as_str(),
+                    crate::workflow::DOCUMENTS | crate::workflow::LAYOUT
+                ) =>
             {
                 let document = crate::workflow::Document::from_content(content)?;
                 let item = document
                     .output
                     .iter()
+                    .chain(&document.layout_imports)
                     .find(|item| item.version_id == version_id)
                     .ok_or(Error::AssetUnavailable)?;
                 managed_item(&mut self.connection.prepare(ASSET_METADATA_QUERY)?, item)?
@@ -1364,25 +1368,28 @@ impl Project {
                 .ok_or(Error::Invalid("That Dataset is no longer in Space"))?;
             dataset::Workbook::check_attachment_target(&node.content, cell)?;
         }
+        let mut layout_target = false;
         let mut collection = gallery_id
             .map(|id| {
-                space
+                let node = space
                     .nodes
                     .iter()
                     .find(|node| node.id == id)
-                    .ok_or(Error::Invalid("Gallery is not in this project"))
-                    .and_then(gallery)
+                    .ok_or(Error::Invalid("The media destination is not in this project"))?;
+                layout_target = matches!(&node.content, Content::Portal { type_id, .. } if type_id == crate::workflow::LAYOUT);
+                media_collection(node)
             })
             .transpose()?;
         let mut scheme = scheme_id.map(|id| load_scheme(&space, id)).transpose()?;
         let store = AssetStore::open(&self.root, &self.connection, true)?;
         store.recover(&self.connection)?;
         let finish = (|| {
-            let (file_limit, mut remaining) = if gallery_id.is_none() && cell.is_none() {
-                (MAX_SPACE_IMPORT_BYTES, MAX_SPACE_IMPORT_BYTES)
-            } else {
-                (MAX_FILE_BYTES, MAX_BATCH_BYTES)
-            };
+            let (file_limit, mut remaining) =
+                if layout_target || (gallery_id.is_none() && cell.is_none()) {
+                    (MAX_SPACE_IMPORT_BYTES, MAX_SPACE_IMPORT_BYTES)
+                } else {
+                    (MAX_FILE_BYTES, MAX_BATCH_BYTES)
+                };
             let mut items = Vec::new();
             let mut changed = false;
             let total_files = request.paths.len();
@@ -1400,7 +1407,12 @@ impl Project {
                 let result = (|| {
                     if collection.is_some() {
                         let format = AssetFormat::from_path(&source)?;
-                        if !data_links::is_gallery_media(format) {
+                        if layout_target && !(data_links::is_image(format) || format.is_vector()) {
+                            return Err(Error::Invalid(
+                                "Choose a raster or vector image for Layout",
+                            ));
+                        }
+                        if !layout_target && !data_links::is_gallery_media(format) {
                             return Err(Error::Invalid(
                                 "Choose an image or video format supported by Gallery",
                             ));
@@ -1416,6 +1428,7 @@ impl Project {
                         ImportBatch {
                             project_path: &self.canonical_root,
                             items: &items,
+                            preserve_names: layout_target,
                         },
                         |bytes, file_bytes| {
                             observe(ImportProgress::Copying {
@@ -1497,7 +1510,17 @@ impl Project {
                     .iter_mut()
                     .find(|node| node.id == id)
                     .ok_or(Error::Invalid("Gallery is not in this project"))?;
-                set_gallery(node, gallery)?;
+                if layout_target {
+                    gallery.validate()?;
+                    let mut document = crate::workflow::Document::from_content(&node.content)?;
+                    document.layout_imports = gallery.items.clone();
+                    let Content::Portal { payload, .. } = &mut node.content else {
+                        unreachable!()
+                    };
+                    *payload = serde_json::to_string(&document)?;
+                } else {
+                    set_gallery(node, gallery)?;
+                }
             }
             if let (Some(id), Some(document)) = (scheme_id, scheme) {
                 document.store(&mut space.node_mut(id)?.content)?;
@@ -1542,7 +1565,9 @@ impl Project {
                     &space,
                     &operation_id,
                     &fingerprint,
-                    if gallery_id.is_some() {
+                    if layout_target {
+                        "importLayout"
+                    } else if gallery_id.is_some() {
                         "importGallery"
                     } else if cell.is_some() {
                         "attachDataset"
@@ -1582,7 +1607,7 @@ impl Project {
             .iter()
             .find(|node| node.id == node_id)
             .ok_or(Error::Invalid("Gallery is not in this project"))?;
-        let collection = gallery(node)?;
+        let collection = media_collection(node)?;
         asset_page(&self.connection, &collection, revision, offset, limit)
     }
 
@@ -2080,6 +2105,22 @@ fn validate_asset_refs(db: &Connection, space: &Space) -> Result<()> {
             for item in document.output {
                 managed_item(&mut statement, &item)?;
             }
+            if !document.layout_imports.is_empty() {
+                if !matches!(&node.content, Content::Portal { type_id, .. } if type_id == crate::workflow::LAYOUT)
+                {
+                    return Err(Error::Invalid("Only Layout can own imported artwork"));
+                }
+                let collection = Gallery {
+                    items: document.layout_imports,
+                };
+                collection.validate()?;
+                for item in collection.items {
+                    let asset = managed_item(&mut statement, &item)?;
+                    if !(data_links::is_image(asset.format) || asset.format.is_vector()) {
+                        return Err(Error::Invalid("Layout references an unsupported image"));
+                    }
+                }
+            }
             if let Some(archive) = document.archive {
                 let asset = managed_item(&mut statement, &archive)?;
                 if asset.format != AssetFormat::Zip
@@ -2126,6 +2167,16 @@ fn validate_asset_refs(db: &Connection, space: &Space) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn media_collection(node: &Node) -> Result<Gallery> {
+    if matches!(&node.content, Content::Portal { type_id, .. } if type_id == crate::workflow::LAYOUT)
+    {
+        return Ok(Gallery {
+            items: crate::workflow::Document::from_content(&node.content)?.layout_imports,
+        });
+    }
+    gallery(node)
 }
 
 fn gallery_asset(statement: &mut rusqlite::Statement<'_>, item: &GalleryItem) -> Result<AssetRef> {

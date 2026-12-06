@@ -165,14 +165,24 @@ impl Project {
         source_revision: &str,
         version_id: Uuid,
         destination: &Path,
+        display_image: bool,
     ) -> Result<()> {
         let (space, _, _) = self.read_data_head()?;
         let (source, link) = linked_source(&space, target_id, link_id)?;
         let collection = LinkedCollection::from_link(self, &space, source, link)?;
         check_source_revision(&collection.revision(), Some(source_revision))?;
-        let mut file = collection
+        let file = collection
             .version(&self.connection, version_id)?
             .ok_or(Error::AssetUnavailable)?;
+        if display_image {
+            if !file.format().is_some_and(AssetFormat::needs_display_image)
+                || AssetFormat::from_path(destination)? != AssetFormat::Png
+            {
+                return Err(Error::Invalid("Choose a display image in PNG format"));
+            }
+            return self.export_source_for_viewing(file, destination);
+        }
+        let mut file = file;
         crate::assets::publish_export(destination, |output| {
             file.verify(self, output, MAX_SPACE_IMPORT_BYTES, || Ok(()))
         })

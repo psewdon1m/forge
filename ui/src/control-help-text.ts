@@ -19,6 +19,8 @@ const descriptions = new Map(Object.entries({
   'delete project': 'Remove this project from the list and delete its folder after confirmation.',
   'close project': 'Close this project tab. Forge prompts if there are unsaved changes.',
   'close all projects': 'Close all open project tabs. Forge prompts if there are unsaved changes.',
+  'close without saving': 'Discard changes that have not been saved and continue closing.',
+  'save and close': 'Save the current changes before closing.',
   'project settings': 'Open the project management screen.',
   'project info': 'Show the current project’s location, revision and details.',
   'project name': 'Enter the name displayed on the project tab and in Recent projects.',
@@ -297,8 +299,40 @@ const editorAdjustmentHelp = new Map(Object.entries({
   'volume': 'Adjust the selected audio clip’s volume. Ctrl + click restores 100%.',
 }));
 
+const layoutHelp = new Map(Object.entries({
+  'workspace settings': 'Set the colors, rulers and snapping for this Layout. Forge saves these settings with the project.',
+  'canvas color': 'Set the background of the Layout workspace. Each exported frame uses its own background.',
+  'match panels to canvas': 'Use the canvas paint on both side panels. Clear this option to choose a separate panel paint.',
+  'panel color': 'Set the background of the docked and floating panels.',
+  'panel border color': 'Set the outline color shared by the Layout panels.',
+  'accent color': 'Set the color of selections, guides, snap indicators and active tools.',
+  'show rulers and guides': 'Show both rulers and the saved guides. Drag from the top ruler for a horizontal guide, or the left ruler for a vertical guide.',
+  'horizontal ruler': 'Drag from this ruler onto the canvas to add a horizontal guide.',
+  'vertical ruler': 'Drag from this ruler onto the canvas to add a vertical guide.',
+  'snap to objects and guides': 'Align edges and centers to nearby artwork or guides on both axes and match equal gaps.',
+  'fit all': 'Fit all frames and free canvas artwork into the visible workspace. You can also tap Space twice.',
+  'select': 'Click to select, Shift-click to add or Ctrl-click to toggle. Ctrl-drag duplicates the selection.',
+  'select area': 'Drag a rectangle over artwork to select it. Shift adds to the current selection.',
+  'draw frame': 'Drag to create a frame and define an export area. Hold Shift for a square.',
+  'drawing': 'Choose Pen for a path with placed points or Pencil for a freehand path.',
+  'pen': 'Click to place points. Press Enter to finish or click the first point to close the path. Escape cancels.',
+  'pencil': 'Drag to draw a freehand path and release to finish.',
+  'primitives': 'Choose a shape and drag on the canvas. Hold Shift when drawing to constrain the proportions or angle.',
+  'linked media': 'Choose a file from the inputs or the Layout library. Click or drag on the canvas to place it.',
+  'add adjustment layer': 'Apply effects to the composite of the visible layers below this adjustment in its group or frame.',
+  'combine selected layers': 'Choose a Boolean operation for two layers in the same frame or group. The original layers stay editable inside the result.',
+  'delete selection': 'Remove the selected frames or layers. Delete and Backspace do the same when you are working on the canvas or Layers list.',
+  'blend mode': 'Choose how this layer blends with the artwork below it. Pass through allows a group’s children to blend outside the group.',
+  'use as mask': 'Clip the layers above this shape in the same frame or group, up to the next mask.',
+  'include in svg render': 'Include this frame in Render frames and in quick export when you choose All exportable frames.',
+}));
+
 export function describeControl(control: Element, label: string) {
   const normalized = label.toLowerCase().replace(/…|\.\.\.$/g, '').replace(/ slider$/, '').trim();
+  if (control.closest('.layout-plain')) {
+    const description = layoutHelp.get(normalized);
+    if (description) return description;
+  }
   const scope = control.closest('.audio-scope-expanded');
   if (scope) {
     if (normalized === 'channel') {

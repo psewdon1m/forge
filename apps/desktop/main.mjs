@@ -12,7 +12,7 @@ import { officeRenderer, renderOfficePdf } from './office-preview.mjs';
 import { docxPreviewLimit, docxThumbnail } from './docx-thumbnail.mjs';
 import { assetExtensions, displayImageFormats, imageFormats, modelFormats, supportedAssetFormats, vectorFormats, videoFormats } from './asset-formats.mjs';
 import { captureModelCompanions, ModelPreview } from './model-preview.mjs';
-import { compatibleVideo, ffmpeg, mediaDecoderPid } from './media-decoder.mjs';
+import { compatibleVideo, ffmpeg, mediaDecoderPid, runWorkflowMedia } from './media-decoder.mjs';
 import { videoFrameInfo, videoTimelineInfo } from './video-acceleration.mjs';
 import { openAudioScopeSource, supportsAudioScope } from './audio-scope-analysis.mjs';
 import { compatibleAudio, mediaWaveform } from './media-waveform.mjs';
@@ -20,6 +20,9 @@ import { bundledExifTool } from './bundled-metadata.mjs';
 import { DocumentEdits, chooseDocumentEditor, documentEditorFormat } from './document-edits.mjs';
 import { GitBindings } from './git-bindings.mjs';
 import { conversionTargets, relativeFolder, saverExportFolder, WorkflowRunner } from './workflow-runner.mjs';
+import { layoutRasterArguments } from './workflow-layout.mjs';
+import { layoutImage, layoutImageFormats, layoutMediaFormats } from './layout-media.mjs';
+import { validLayoutExport } from './layout-export-config.mjs';
 import { LiveEditors } from './live-editor.mjs';
 import { writeProjectHistory } from './project-history.mjs';
 import { ProjectResources } from './project-resources.mjs';
@@ -1508,9 +1511,9 @@ bridge('import-assets', async input => {
       paths = drop.paths;
     } else {
       const selected = await dialog.showOpenDialog(window, {
-        title: input.galleryId ? 'Import media into Gallery' : input.datasetCell ? 'Attach files to cell' : input.schemeId ? 'Import files into Scheme' : 'Import files into Space',
+        title: input.layoutId ? 'Import images into Layout' : input.galleryId ? 'Import media into Gallery' : input.datasetCell ? 'Attach files to cell' : input.schemeId ? 'Import files into Scheme' : 'Import files into Space',
         properties: input.datasetCell ? ['openFile'] : ['openFile', 'multiSelections'],
-        filters: [input.galleryId
+        filters: [input.layoutId ? { name: 'Raster and vector images', extensions: layoutImageFormats.flatMap(assetExtensions) } : input.galleryId
           ? { name: 'Gallery media', extensions: galleryExtensions }
           : { name: 'Supported files', extensions: supportedAssetFormats.flatMap(assetExtensions) }],
       });
@@ -1525,7 +1528,7 @@ bridge('import-assets', async input => {
     if (operation.cancelRequested) return projectError('IMPORT_CANCELED', 'Import canceled.');
     const imported = await core.request({
       kind: 'importAssets',
-      galleryId: input.galleryId,
+      galleryId: input.layoutId ?? input.galleryId,
       schemeId: input.schemeId,
       datasetCell: input.datasetCell,
       request: { operationId: input.operationId, baseRevision: input.baseRevision, paths, position: input.position },
@@ -1540,7 +1543,7 @@ bridge('import-assets', async input => {
     if (imported.ok && observations) {
       await importedFiles.record(paths, imported.value.items, input.schemeId, observations).catch(() => {});
     }
-    if (imported.ok && !input.galleryId && !input.datasetCell) {
+    if (imported.ok && !input.layoutId && !input.galleryId && !input.datasetCell) {
       for (const [index, { asset }] of imported.value.items.entries()) {
         if (asset && modelFormats.includes(asset.format)) {
           await captureModelCompanions(openedDirectory, paths[index], asset).catch(() => {});
@@ -1942,7 +1945,10 @@ bridge('workflow-run', input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
   if (typeof input.nodeId !== 'string' || !siteIdPattern.test(input.nodeId)) return projectError('INVALID_INPUT', 'Choose a workflow object.');
-  return workflow.run(input.projectId, input.nodeId);
+  if (input.layoutExport !== undefined && !validLayoutExport(input.layoutExport)) {
+    return projectError('INVALID_INPUT', 'Choose valid Layout export settings.');
+  }
+  return workflow.run(input.projectId, input.nodeId, 'Manual', undefined, undefined, input.layoutExport);
 });
 
 bridge('linked-assets', input => {
@@ -2804,9 +2810,50 @@ bridge('discard-edit-copy', async input => {
 }, { needsCore: false });
 
 bridge('preview-asset', async input => {
+  if (input?.videoFrame === true) {
+    const current = currentAsset(input);
+    if (!current.ok) return current;
+    const { projectId, nodeId, versionId } = input;
+    const details = await coreRequestWhenAvailable(input, { kind: 'assetDetails', nodeId, versionId });
+    if (!details.ok) return details;
+    const { format } = details.value;
+    if (!videoFormats.includes(format)) return projectError('INVALID_INPUT', 'Choose a video file for the first frame.');
+    const copy = await copyProjectAsset(projectId, format, destination =>
+      coreRequestWhenAvailable(input, { kind: 'exportAsset', nodeId, versionId, destination }));
+    if (!copy.ok) return copy;
+    try {
+      const destination = path.join(copy.value.directory, 'layout-frame.png');
+      await runWorkflowMedia(layoutRasterArguments(copy.value.file, destination, true), copy.value.directory);
+      if (projectId !== openedProjectId) return projectError('PROJECT_CHANGED', 'Open the file again.');
+      return assetPreviewForRenderer({ ok: true, value: { kind: 'image', png: await readFile(destination) } });
+    } catch {
+      return projectError('VIDEO_UNAVAILABLE', 'Forge could not prepare the first video frame.');
+    } finally {
+      await assetOpen.discard(copy.value.directory);
+    }
+  }
   const result = await coreRequestWhenAvailable(input, { kind: 'previewAsset', nodeId: input?.nodeId, versionId: input?.versionId });
   return assetPreviewForRenderer(result);
 });
+
+bridge('layout-input-preview', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { projectId, targetId, linkId, sourceRevision, versionId, format } = input;
+  if (!layoutMediaFormats.includes(format)) return projectError('INVALID_INPUT', 'Choose an image or video for Layout.');
+  const displayImage = displayImageFormats.includes(format);
+  const stagedFormat = displayImage ? 'png' : format;
+  const copy = await copyProjectAsset(projectId, stagedFormat, destination =>
+    coreRequestWhenAvailable(input, { kind: 'exportLinkedWorkflowFile', targetId, linkId, sourceRevision, versionId, destination, displayImage }));
+  if (!copy.ok) return copy;
+  try {
+    const image = await layoutImage({ file: copy.value.file, format: stagedFormat }, copy.value.directory, rendererDirectory);
+    if (projectId !== openedProjectId) return projectError('PROJECT_CHANGED', 'Open the file again.');
+    return { ok: true, value: { kind: 'image', src: image.src } };
+  } catch (error) {
+    return projectError('LAYOUT_PREVIEW_FAILED', error.message);
+  } finally { await assetOpen.discard(copy.value.directory); }
+}, { observe: false });
 
 bridge('pool-contents', input => coreRequestWhenAvailable(input, { kind: 'poolContents', nodeId: input?.nodeId }));
 bridge('file-filter-ports', input => coreRequestWhenAvailable(input, { kind: 'fileFilterPorts' }));

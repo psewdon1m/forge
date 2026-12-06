@@ -7,6 +7,7 @@ import type { LogLevel, LogStorage, LogsCursor, LogsHealth, LogsMaintenance, Log
 import { ProjectDialog } from './project-chrome';
 
 export const metadataLogQuery = 'component:metadata';
+export const layoutLogQuery = 'component:layout';
 const editorLogQuery = 'component:editor';
 export const editorRenderLogQuery = 'Render Editor video';
 
@@ -48,6 +49,8 @@ function Level({ value }: { value: LogLevel }) {
 function EventDetails({ row, onClose }: { row: LogsRow; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
   const info = row.details;
+  const layoutExport = row.component === 'Layout' && row.action === 'workflow-step';
+  const svgRender = info?.operation === 'layoutRenderFrames';
   const fields = [
     ['Local time', fullTime.format(row.occurredAt)],
     ['UTC', new Date(row.occurredAt).toISOString()],
@@ -61,8 +64,8 @@ function EventDetails({ row, onClose }: { row: LogsRow; onClose: () => void }) {
     ['Node UUID', info?.nodeId],
     ['Revision', info?.revision],
     ['Cleaning mode', info?.cleaningMode === 'full' ? 'Full' : info?.cleaningMode === 'balance' ? 'Balance' : undefined],
-    ['Completed', info?.completed],
-    ['Failed', info?.failed],
+    [layoutExport ? svgRender ? 'Files published' : 'Files exported' : 'Completed', info?.completed],
+    [layoutExport ? 'Jobs failed' : 'Failed', info?.failed],
     ['App version', row.appVersion],
     ['Actor', row.actor],
     ['Transport', row.transport],
@@ -301,6 +304,7 @@ export function DiagnosticsLogs({ initialQuery, health, busy, onOpenGuide, notif
 
   const metadataSelected = query.trim().toLowerCase() === metadataLogQuery;
   const editorSelected = query.trim().toLowerCase() === editorLogQuery;
+  const layoutSelected = query.trim().toLowerCase() === layoutLogQuery;
   return <section ref={section} className="diagnostics-log" aria-label="Application logs">
     <div className="logs-toolbar">
       <div className="logs-filters" role="group" aria-label="Severity">
@@ -316,6 +320,9 @@ export function DiagnosticsLogs({ initialQuery, health, busy, onOpenGuide, notif
         <button type="button" aria-pressed={editorSelected}
           data-help="Show Editor video renders and problems saving photo or video adjustments."
           onClick={() => { setQuery(editorSelected ? '' : editorLogQuery); navigate([null]); }}>Editor</button>
+        <button type="button" aria-pressed={layoutSelected}
+          data-help="Show Layout imports, workspace saves and frame exports."
+          onClick={() => { setQuery(layoutSelected ? '' : layoutLogQuery); navigate([null]); }}>Layout</button>
         <button type="button" aria-pressed={metadataSelected}
           data-help="Filter by Metadata Inspection, Cleaner and runtime events."
           onClick={() => { setQuery(metadataSelected ? '' : metadataLogQuery); navigate([null]); }}>Metadata</button>

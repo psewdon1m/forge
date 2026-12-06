@@ -17,7 +17,8 @@ function onFileDrop(listener) {
       row: Number(zone.getAttribute('data-forge-dataset-row')),
       column: Number(zone.getAttribute('data-forge-dataset-column')),
     } : undefined;
-    const target = zone.hasAttribute('data-forge-scheme-drop') ? { schemeId: targetId }
+    const target = zone.hasAttribute('data-forge-layout-drop') ? { layoutId: targetId }
+      : zone.hasAttribute('data-forge-scheme-drop') ? { schemeId: targetId }
       : cell ? { datasetCell: cell } : { galleryId: targetId };
     const { clientX, clientY } = event;
     const files = event.dataTransfer.files;
@@ -268,6 +269,7 @@ contextBridge.exposeInMainWorld('forge', {
     pipelineScopePixels: input => ipcRenderer.invoke('forge:project:pipeline-scope-pixels', input),
     scopePixels: input => ipcRenderer.invoke('forge:project:scope-pixels', input),
     previewAsset: input => ipcRenderer.invoke('forge:project:preview-asset', input),
+    previewLayoutInput: input => ipcRenderer.invoke('forge:project:layout-input-preview', input),
     viewerAsset: input => ipcRenderer.invoke('forge:project:viewer-asset', input),
     liveEditorOpen: input => ipcRenderer.invoke('forge:project:live-editor-open', input),
     liveEditorUpdate: input => ipcRenderer.invoke('forge:project:live-editor-update', input),

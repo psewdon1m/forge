@@ -1,3 +1,5 @@
+import type { LayoutExportRequest } from '../../apps/desktop/layout-export-config.mjs';
+
 export type ProjectPosition = { x: number; y: number };
 export type ProjectNodeSize = { width: number; height: number };
 export type ProjectViewport = ProjectPosition & { zoom: number };
@@ -461,7 +463,7 @@ export type ProjectRevision = { revision: number; actor: string; reason: string;
 export type RecentProject = { id: string; title: string; openedAt: string; createdAt?: string; revisedAt?: string;
   graph?: { nodes: { id: string; x: number; y: number; width: number; height: number }[]; links: [string, string][] }; };
 export type Reply<T> = { ok: true; value: T; warning?: string } | { ok: false; error: ProjectError };
-export type FileDrop = { clientX: number; clientY: number; galleryId?: string; schemeId?: string; datasetCell?: DatasetCellAddress; reply: Reply<string> };
+export type FileDrop = { clientX: number; clientY: number; galleryId?: string; schemeId?: string; layoutId?: string; datasetCell?: DatasetCellAddress; reply: Reply<string> };
 export type BackupInfo = {
   title: string; revision: number; createdAt: string; sourceVersion: string;
   archiveBytes: number; files: number; revisions: number; analyses: number;
@@ -639,7 +641,7 @@ declare global {
         exportLogs(): Promise<Reply<true | null>>;
         onLogsHealth(listener: (health: LogsHealth) => void): () => void;
         chooseExportPath(input: { projectId: string; folder: string }): Promise<Reply<string | null>>;
-        runWorkflow(input: { projectId: string; nodeId: string }): Promise<Reply<{ view: ProjectView; pulse: string; success: number; failed: number }>>;
+        runWorkflow(input: { projectId: string; nodeId: string; layoutExport?: LayoutExportRequest }): Promise<Reply<{ view: ProjectView; pulse: string; success: number; failed: number }>>;
         onWorkflow(listener: (event: import('./workflow-controls').WorkflowEvent) => void): () => void;
         apply(request: { projectId: string; operationId: string; baseRevision: number; change: ProjectChange }): Promise<Reply<{ revision: number }>>;
         clipboardRead(projectId: string): Promise<Reply<{ kind: 'text'; text: string } | { kind: 'image'; token: string } | { kind: 'files'; token: string } | null>>;
@@ -648,7 +650,7 @@ declare global {
         saveViewport(input: { projectId: string; viewport: ProjectViewport; nodeId?: string }): Promise<Reply<null>>;
         plainViewport(input: { projectId: string; nodeId: string }): Promise<Reply<ProjectViewport | null>>;
         history(before?: number): Promise<Reply<ProjectRevision[]>>;
-        importAssets(input: { projectId: string; operationId: string; baseRevision: number; position: ProjectPosition; dropToken?: string; galleryId?: string; schemeId?: string; datasetCell?: DatasetCellAddress; clipboardImageToken?: string }): Promise<Reply<ImportResult | null>>;
+        importAssets(input: { projectId: string; operationId: string; baseRevision: number; position: ProjectPosition; dropToken?: string; galleryId?: string; schemeId?: string; layoutId?: string; datasetCell?: DatasetCellAddress; clipboardImageToken?: string }): Promise<Reply<ImportResult | null>>;
         galleryPage(input: { projectId: string; nodeId: string; sourceRevision?: string; offset: number; limit: number; includeImageDimensions?: boolean }): Promise<Reply<AssetPage>>;
         galleryPreview(input: { projectId: string; nodeId: string; sourceRevision: string; versionId: string; thumbnailEdge?: number }): Promise<Reply<AssetPreview>>;
         galleryOpenImage(input: AssetSelection & { sourceRevision: string; format: AssetFormat }): Promise<Reply<{ src: string }>>;
@@ -759,7 +761,8 @@ declare global {
         changeDirectory(input: { projectId: string; nodeId: string; baseRevision: number; change: DirectoryChange }): Promise<Reply<boolean>>;
         pipelineScopePixels(input: { projectId: string; targetId: string; scopeId: string; draft?: SchemeDocument }): Promise<Reply<{ src: string }>>;
         scopePixels(input: AssetSelection): Promise<Reply<{ src: string }>>;
-        previewAsset(input: AssetSelection): Promise<Reply<AssetPreview>>;
+        previewAsset(input: AssetSelection & { videoFrame?: boolean }): Promise<Reply<AssetPreview>>;
+        previewLayoutInput(input: { projectId: string; targetId: string; linkId: string; sourceRevision: string; versionId: string; format: AssetFormat }): Promise<Reply<AssetPreview>>;
         viewerAsset(input: AssetSelection & { audioCompatibility?: boolean; editorPixels?: boolean }): Promise<Reply<{ src: string; media: boolean; bytes: number; pdf?: boolean }>>;
         liveEditorOpen(input: AssetSelection): Promise<Reply<import('./live-editor').EditorState>>;
         liveEditorUpdate(input: AssetSelection & { change: import('./live-editor').EditorChange }):

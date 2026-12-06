@@ -1,0 +1,17 @@
+export type PaintStop = { color: string; offset: number };
+export type SolidPaint = { kind: 'solid'; color: string; opacity: number };
+export type GradientPaint = { kind: 'gradient'; type: 'linear' | 'radial'; angle: number; stops: PaintStop[]; opacity: number };
+export type PatternPaint = { kind: 'pattern'; type: 'stripes' | 'checker' | 'dots' | 'grid'; first: string; second: string; size: number; opacity: number };
+export type LayoutPaint = string | SolidPaint | GradientPaint | PatternPaint;
+export function isHexColor(value: unknown): value is string;
+export function isLayoutPaint(value: unknown): value is LayoutPaint;
+export function readLayoutPaint(value: unknown, fallback: LayoutPaint): LayoutPaint;
+export function readLayoutPaint(value: unknown, fallback: undefined): LayoutPaint | undefined;
+export function saveLayoutPaint(value: LayoutPaint): string;
+export function paintColor(value: LayoutPaint): string;
+export function paintOpacity(value: LayoutPaint): number;
+export function solidPaint(color: string, opacity?: number): LayoutPaint;
+export function withPaintOpacity(value: LayoutPaint, opacity: number): LayoutPaint;
+export function paintDefinition(value: GradientPaint | PatternPaint, id: string, bounds?: { x: number; y: number; width: number; height: number }): string;
+export function paintImage(value: LayoutPaint, width?: number, height?: number): string;
+export function paintBackground(value: LayoutPaint): string;

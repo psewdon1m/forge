@@ -223,6 +223,8 @@ enum Command {
         source_revision: String,
         version_id: Uuid,
         destination: PathBuf,
+        #[serde(default)]
+        display_image: bool,
     },
     LiveEditorInput {
         id: Uuid,
@@ -1008,6 +1010,7 @@ fn execute(
                     source_revision,
                     version_id,
                     destination,
+                    display_image,
                 } => {
                     project.export_linked_workflow_file(
                         target_id,
@@ -1015,6 +1018,7 @@ fn execute(
                         &source_revision,
                         version_id,
                         &destination,
+                        display_image,
                     )?;
                     Ok(Value::Null)
                 }

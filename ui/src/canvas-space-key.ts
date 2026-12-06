@@ -4,7 +4,8 @@ const tapInterval = 320;
 const isSpace = (event: KeyboardEvent) => event.code === 'Space' || event.key === ' ';
 const interactive = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), button, a[href], [role="button"], [role="menu"], .space-minimap, .inline-checklist, .editor-inspector, .nowheel';
 
-export function useCanvasSpaceKey(canvas: RefObject<HTMLDivElement | null>, enabled: boolean, fit: () => void) {
+export function useCanvasSpaceKey(canvas: RefObject<HTMLDivElement | null>, enabled: boolean, fit: () => void,
+  additionalFocusTarget?: (target: Element) => boolean) {
   const [held, setHeld] = useState(false);
   const [hand, setHand] = useState(false);
   const start = useRef<number>(undefined);
@@ -16,7 +17,7 @@ export function useCanvasSpaceKey(canvas: RefObject<HTMLDivElement | null>, enab
     const target = event.target;
     if (!root || !(target instanceof Element)) return false;
     if (target === root.ownerDocument.body) return root.matches(':hover');
-    return root.contains(target) && !target.closest(interactive);
+    return (root.contains(target) || additionalFocusTarget?.(target)) && !target.closest(interactive);
   }
 
   const eligible = (event: KeyboardEvent) => onCanvas(event) && !event.shiftKey && !event.altKey &&
