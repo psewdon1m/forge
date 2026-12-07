@@ -32,6 +32,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.qualify.outputs.artifact }}
           path: candidate/
+          merge-multiple: true
       - name: Sign the qualified manifest without checking out repository code
         env:
           FORGE_RELEASE_SIGNING_KEY: ${{ secrets.FORGE_RELEASE_SIGNING_KEY }}
@@ -131,6 +132,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.sign.outputs.artifact }}
           path: signed/
+          merge-multiple: true
       - name: Publish the exact signed asset set outside the Forge desktop Latest channel
         env:
           GH_TOKEN: ${{ github.token }}

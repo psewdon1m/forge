@@ -123,6 +123,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.kernel-contract.outputs.artifact }}
           path: candidate/
+          merge-multiple: true
       - name: Evaluate the pinned Part 12 catalog for Scheme
         id: qualification
         env:
