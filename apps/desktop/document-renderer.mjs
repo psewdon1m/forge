@@ -5,11 +5,13 @@ import { fileURLToPath } from 'node:url';
 
 const offlineSessions = new WeakSet();
 
-export async function withDocumentRenderer(rendererDirectory, entry, source, run, { label, timeout = 60_000, viewport } = {}) {
+export async function withDocumentRenderer(rendererDirectory, entry, source, run, { label, timeout = 60_000, viewport, signal } = {}) {
+  signal?.throwIfAborted();
   const file = await open(source, 'r');
   let window;
   try {
     const { size } = await file.stat();
+    signal?.throwIfAborted();
     window = new BrowserWindow({ show: false, ...viewport, webPreferences: {
       sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
       partition: 'forge-' + path.basename(entry, '.html'),
@@ -37,18 +39,26 @@ export async function withDocumentRenderer(rendererDirectory, entry, source, run
       return bytes;
     });
     async function withDeadline(operation) {
-      let timer;
-      const timedOut = new Promise((_, reject) => {
+      signal?.throwIfAborted();
+      let timer, abort;
+      const interrupted = new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error(label + ' processing timed out.')), timeout);
+        if (signal) {
+          abort = () => reject(signal.reason);
+          signal.addEventListener('abort', abort, { once: true });
+        }
       });
-      try { return await Promise.race([operation, timedOut]); }
-      finally { clearTimeout(timer); }
+      try { return await Promise.race([operation(), interrupted]); }
+      finally {
+        clearTimeout(timer);
+        if (abort) signal.removeEventListener('abort', abort);
+      }
     }
-    await withDeadline(window.loadFile(path.join(rendererDirectory, entry)));
+    await withDeadline(() => window.loadFile(path.join(rendererDirectory, entry)));
     return await run({
       size,
-      evaluate: script => withDeadline(contents.executeJavaScript(script)),
-      capture: rect => withDeadline(contents.capturePage(rect, { stayHidden: true, stayAwake: true })),
+      evaluate: script => withDeadline(() => contents.executeJavaScript(script)),
+      capture: rect => withDeadline(() => contents.capturePage(rect, { stayHidden: true, stayAwake: true })),
     });
   } finally {
     if (window && !window.isDestroyed()) window.destroy();

@@ -38,6 +38,13 @@ async function writePdf(marker) {
 
 try {
   await request({ kind: 'createIn', parent: run, title });
+  const active = Array.from({ length: 8 }, () => request({ kind: 'view' }));
+  const waiting = new AbortController();
+  const canceled = core.whenAvailable(() => assert.fail('Canceled queued command was dispatched'), { signal: waiting.signal });
+  waiting.abort();
+  await assert.rejects(canceled, { name: 'AbortError' });
+  await Promise.all(active);
+  assert.equal(await core.whenAvailable(() => 'available'), 'available');
   await writePdf(canary);
   const start = await request({ kind: 'view' });
   const projectId = start.space.projectId;

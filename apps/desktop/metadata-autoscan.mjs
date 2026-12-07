@@ -210,7 +210,7 @@ export class MetadataAutoScan {
       if (!job.page.length && job.offset !== null) {
         let page;
         try {
-          page = await this.#services.files({ ...target, offset: job.offset, limit: 12 });
+          page = await this.#services.files({ ...target, offset: job.offset, limit: 12 }, signal);
         } catch (error) {
           if (error instanceof CoreBusyError) return;
           throw error;

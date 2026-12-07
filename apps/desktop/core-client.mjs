@@ -48,16 +48,30 @@ export class CoreClient {
     });
   }
 
-  async whenAvailable(send, { interactive = false } = {}) {
+  async whenAvailable(send, { interactive = false, signal } = {}) {
     const queue = interactive ? this.#interactive : this.#waiting;
     const limit = interactive ? maxPending : maxWaiting;
     while (!this.#closed && this.#pending.size >= maxPending) {
+      signal?.throwIfAborted();
       if (queue.length >= limit) throw new CoreBusyError();
-      await new Promise(resolve => queue.push(resolve));
+      await new Promise(resolve => {
+        const resume = () => {
+          signal?.removeEventListener('abort', abort);
+          resolve();
+        };
+        const abort = () => {
+          const index = queue.indexOf(resume);
+          if (index !== -1) queue.splice(index, 1);
+          resume();
+        };
+        queue.push(resume);
+        signal?.addEventListener('abort', abort, { once: true });
+      });
     }
-    if (this.#closed) throw new Error('Forge Core is unavailable');
     // Check the current project in the caller immediately before submitting the command.
     try {
+      signal?.throwIfAborted();
+      if (this.#closed) throw new Error('Forge Core is unavailable');
       return send();
     } finally {
       this.#releaseCapacity();

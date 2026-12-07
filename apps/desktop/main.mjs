@@ -211,7 +211,8 @@ const metadataIntelligence = new MetadataIntelligence({
   validate: input => metadataDetails(input, 'metadataImportAsset'),
 });
 const metadataAutoScan = new MetadataAutoScan({
-  files: ({ projectId, ...selection }) => coreRequestWhenAvailable({ projectId }, { kind: 'metadataFiles', ...selection }),
+  files: ({ projectId, ...selection }, signal) =>
+    coreRequestWhenAvailable({ projectId }, { kind: 'metadataFiles', ...selection }, { signal }),
   run: runAutomaticMetadata,
 });
 let choosingDirectory = false;
@@ -1598,7 +1599,6 @@ function coreRequestWhenAvailable(input, command, options) {
   const requester = core;
   const directory = openedDirectory;
   return requester.whenAvailable(() => {
-    if (options?.signal?.aborted) return projectError('CANCELLED', 'The local analysis was canceled.');
     const current = currentAsset(input, command.kind === 'saveLiveEditorDraft');
     if (!current.ok) return current;
     if (requester !== core || directory !== openedDirectory) {
@@ -2549,7 +2549,7 @@ async function metadataForensic(input, signal) {
         return projectError('SOURCE_CHANGED', 'The PDF changed during forensic analysis.');
       }
       const comparison = staged.value.kind === 'pdf' && staged.value.status === 'complete'
-        ? await inspectPdfLayers(rendererDirectory, source, directory, path.join(objectRuntime, 'ocr')) : undefined;
+        ? await inspectPdfLayers(rendererDirectory, source, directory, path.join(objectRuntime, 'ocr'), { signal }) : undefined;
       if (comparison) {
         value.pdfLayers = comparison.layers;
         value.pdfLayerImages = comparison.images;

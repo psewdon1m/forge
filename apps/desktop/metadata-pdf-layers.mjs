@@ -17,7 +17,7 @@ function matchedLine(lines, [left, top, right, bottom]) {
   return best;
 }
 
-export async function inspectPdfLayers(rendererDirectory, source, directory, ocrRuntime) {
+export async function inspectPdfLayers(rendererDirectory, source, directory, ocrRuntime, { signal } = {}) {
   return withDocumentRenderer(rendererDirectory, 'workflow-pdf.html', source, async ({ size, evaluate }) => {
     async function invoke(method, args) {
       const result = await evaluate(`window.workflowPdf.${method}(...${JSON.stringify(args)})`);
@@ -39,7 +39,8 @@ export async function inspectPdfLayers(rendererDirectory, source, directory, ocr
       if (!compared.crops.length) continue;
       const ocr = async png => {
         const output = await recognizePdfPage(() => Buffer.from(png.slice('data:image/png;base64,'.length), 'base64'), directory,
-          { structured: true, runtime: ocrRuntime }).catch(() => null);
+          { structured: true, runtime: ocrRuntime, signal }).catch(() => null);
+        signal?.throwIfAborted();
         return output?.ocrStatus === 'complete' ? output.lines : [];
       };
       const beforeLines = await ocr(compared.before);
@@ -56,5 +57,5 @@ export async function inspectPdfLayers(rendererDirectory, source, directory, ocr
       }
     }
     return { layers: result, images };
-  }, { label: 'PDF layer comparison', timeout: 15_000 });
+  }, { label: 'PDF layer comparison', timeout: 15_000, signal });
 }

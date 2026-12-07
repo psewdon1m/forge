@@ -42,7 +42,7 @@ export async function convertWorkflowPdf(rendererDirectory, source, format, page
       await writePage(page, pageCount, bytes, () => convert('page', page, 'png'));
     }
     return pageCount;
-  }, { label: 'PDF', timeout });
+  }, { label: 'PDF', timeout, signal });
 }
 
 export async function flattenWorkflowPdf(rendererDirectory, source, destination) {
