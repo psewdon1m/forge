@@ -6,6 +6,7 @@ const { BASE, GITHUB_EVENT_NAME, GITHUB_OUTPUT, KERNEL_COMPAT_REVISION, RUN_SCHE
 let schemeOnly = false;
 let schemeDeliveryChanged = false;
 const schemeDeliveryFiles = new Set([
+  '.gitattributes', 'ui/src/scope-gpu.wgsl',
   '.github/workflows/scheme-ci.yml', '.github/workflows/scheme-release.yml',
   'scripts/build-scheme.mjs', 'scripts/scheme-qualification.mjs', 'scripts/verify-desktop-scheme-pin.mjs',
 ]);
