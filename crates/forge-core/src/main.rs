@@ -29,6 +29,7 @@ use uuid::Uuid;
 #[cfg(windows)]
 mod open_with;
 mod pdf_worker;
+mod privacy_pdf_worker;
 mod privacy_png_worker;
 #[cfg(windows)]
 mod project_usage;
@@ -1890,8 +1891,12 @@ fn default_enabled() -> bool {
 
 fn main() -> io::Result<()> {
     let mut worker_args = std::env::args_os().skip(1);
-    if worker_args.next().as_deref() == Some(std::ffi::OsStr::new(privacy_png_worker::ARGUMENT)) {
+    let worker = worker_args.next();
+    if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_png_worker::ARGUMENT)) {
         return privacy_png_worker::run(worker_args);
+    }
+    if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_pdf_worker::ARGUMENT)) {
+        return privacy_pdf_worker::run(worker_args);
     }
     #[cfg(windows)]
     if let Some(result) = project_usage::command(std::env::args_os().skip(1)) {

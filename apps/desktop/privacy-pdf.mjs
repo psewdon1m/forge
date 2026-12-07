@@ -1,0 +1,64 @@
+const maxBytes = 128 * 1024 * 1024;
+const maxPagePixels = 20_000_000;
+const maxPageMpt = 14_400_000;
+
+function pdfPoints(milliPoints) {
+  const whole = Math.floor(milliPoints / 1000);
+  const fractional = String(milliPoints % 1000).padStart(3, '0').replace(/0+$/u, '');
+  return fractional ? `${whole}.${fractional}` : String(whole);
+}
+
+function checkedPage({ width, height, widthMpt, heightMpt, pixels }) {
+  if (![width, height, widthMpt, heightMpt].every(value => Number.isSafeInteger(value) && value > 0)
+    || width * height > maxPagePixels || widthMpt > maxPageMpt || heightMpt > maxPageMpt
+    || !(pixels instanceof Uint8Array) || pixels.byteLength !== width * height * 3) {
+    throw new RangeError('INVALID_RGB_PAGE');
+  }
+  return { width, height, points: [pdfPoints(widthMpt), pdfPoints(heightMpt)], pixels };
+}
+
+// The strict writer accepts approved RGB pixels and geometry. It never opens a
+// source file and does not accept document properties, format streams or names.
+export function encodePrivacyPdf(pages) {
+  if (!Array.isArray(pages) || pages.length < 1 || pages.length > 128) throw new RangeError('PAGE_BUDGET_EXCEEDED');
+  const rasters = pages.map(checkedPage);
+  const pieces = [Buffer.from('%PDF-1.4\n%\xe2\xe3\xcf\xd3\n', 'latin1')];
+  const offsets = [];
+  let size = pieces[0].length;
+  function append(value) {
+    const bytes = typeof value === 'string' ? Buffer.from(value, 'ascii') : value;
+    size += bytes.byteLength;
+    if (size > maxBytes) throw new RangeError('OUTPUT_BUDGET_EXCEEDED');
+    pieces.push(bytes);
+  }
+  function openObject() {
+    offsets.push(size);
+    append(`${offsets.length} 0 obj\n`);
+  }
+  function object(dictionary) {
+    openObject();
+    append(`<< ${dictionary} >>\nendobj\n`);
+  }
+  function stream(dictionary, bytes) {
+    openObject();
+    append(`<< ${dictionary}/Length ${bytes.length} >>\nstream\n`);
+    append(bytes);
+    append('\nendstream\nendobj\n');
+  }
+  object('/Type /Catalog /Pages 2 0 R');
+  const kids = rasters.map((_, index) => `${index * 3 + 3} 0 R`).join(' ');
+  object(`/Type /Pages /Count ${rasters.length} /Kids [${kids}]`);
+  for (const { width, height, points: [widthPt, heightPt], pixels } of rasters) {
+    const image = offsets.length + 2;
+    object(`/Type /Page /Parent 2 0 R /MediaBox [0 0 ${widthPt} ${heightPt}] `
+      + `/Resources << /XObject << /Im0 ${image} 0 R >> >> /Contents ${image + 1} 0 R`);
+    stream(`/Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceRGB /BitsPerComponent 8 `, pixels);
+    stream('', `q\n${widthPt} 0 0 ${heightPt} 0 0 cm\n/Im0 Do\nQ`);
+  }
+  const xref = size;
+  const count = offsets.length + 1;
+  append(`xref\n0 ${count}\n0000000000 65535 f \n`);
+  append(offsets.map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join(''));
+  append(`trailer\n<< /Size ${count} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return Buffer.concat(pieces, size);
+}
