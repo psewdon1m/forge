@@ -36,18 +36,15 @@ pub(super) fn copy_verified_media(
     output: &mut impl std::io::Write,
     mut checkpoint: impl FnMut() -> Result<()>,
 ) -> Result<String> {
-    let sha = |file: &SourceFile| match file {
-        SourceFile::Managed(asset) => Some(asset.sha256.clone()),
-        SourceFile::Directory(entry) => entry.sha256.clone(),
-    };
-    let expected = sha(file);
-    file.verify(project, output, MAX_SPACE_IMPORT_BYTES, &mut checkpoint)?;
-    let actual = sha(file).ok_or(Error::AssetIntegrity)?;
-    if expected.is_some_and(|value| value != actual) {
-        return Err(Error::AssetIntegrity);
-    }
+    let identity = SourceSnapshot::copy(
+        project,
+        file,
+        output,
+        MAX_SPACE_IMPORT_BYTES,
+        &mut checkpoint,
+    )?;
     checkpoint()?;
-    Ok(actual)
+    Ok(identity.sha256)
 }
 
 impl Project {

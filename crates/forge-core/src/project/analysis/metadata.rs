@@ -8,6 +8,9 @@ use image::ImageDecoder;
 
 use super::*;
 use crate::assets::{MAX_EDIT_TEXT_BYTES, MAX_FILE_BYTES, MAX_SPACE_IMPORT_BYTES, image_reader};
+use crate::project::privacy::{
+    budget::BatchReadBudget, capability_registry::CleanerAdapter, source_snapshot::SourceSnapshot,
+};
 
 mod deep;
 mod details;
@@ -203,7 +206,7 @@ impl Project {
             .map(|file| (file.asset.version_id(), file))
             .collect::<HashMap<_, _>>();
         let mut files = Vec::with_capacity(assets.len());
-        let mut budget = MAX_BATCH_BYTES;
+        let mut budget = BatchReadBudget::new(MAX_FILE_BYTES, MAX_BATCH_BYTES);
         let mut checkpoint = || observe(AnalysisPhase::Working);
         for asset in assets {
             checkpoint()?;
@@ -422,7 +425,7 @@ fn read_metadata(
     mut asset: SourceFile,
     cached: Option<&MetadataFile>,
     (tools, tool_stamp): (&Tools, &str),
-    budget: &mut u64,
+    budget: &mut BatchReadBudget,
     checkpoint: &mut impl FnMut() -> Result<()>,
 ) -> Result<MetadataFile> {
     let (path, file) = asset.open_for_inspection(project)?;
@@ -435,7 +438,7 @@ fn read_metadata(
     file.take(HEADER_LIMIT as u64).read_to_end(&mut prefix)?;
     let fingerprint = digest(
         format!(
-            "metadata-v2:{tool_stamp}:{rights:?}:{}:{}",
+            "metadata-v4:{tool_stamp}:{rights:?}:{}:{}",
             details::file_stamp(&filesystem),
             digest(&prefix)
         )
@@ -453,6 +456,16 @@ fn read_metadata(
     }
     let format = details::detect(&prefix, asset.name());
     let mut inspection = Inspection::new(format, fingerprint);
+    inspection
+        .coverage
+        .observe_source_bytes(asset.bytes(), prefix.len() as u64);
+    let adapter = asset.format().and_then(CleanerAdapter::for_format);
+    inspection.field(
+        "Capabilities",
+        Origin::Derived,
+        "Cleaner route for the input type",
+        adapter.map_or("No registered adapter", CleanerAdapter::description),
+    );
     details::filesystem(&mut inspection, path.as_deref(), &filesystem);
     if path.is_none() {
         let source = if matches!(&asset, SourceFile::Managed(file) if project.is_cleaner_asset(file))
@@ -482,7 +495,7 @@ fn read_metadata(
     let directory = matches!(asset, SourceFile::Directory(_));
     let issue = if asset.bytes() > MAX_FILE_BYTES {
         Some("File exceeds the full reading limit. Showing header and filesystem fields.")
-    } else if directory && asset.bytes() > *budget {
+    } else if directory && !budget.allows(asset.bytes()) {
         Some("Collection reached its full reading budget. Showing header and filesystem fields.")
     } else {
         None
@@ -512,11 +525,12 @@ fn read_metadata(
         });
     }
     if directory {
-        *budget -= asset.bytes();
+        budget.charge(asset.bytes())?;
     }
     let mut bytes = Vec::new();
     asset.verify(project, &mut bytes, MAX_FILE_BYTES, &mut *checkpoint)?;
     checkpoint()?;
+    inspection.coverage.verify_source_bytes(asset.bytes());
     details::builtin(&mut inspection, &bytes, true);
     let image = if let Some(format) = asset.format().filter(|format| is_image(*format)) {
         match image_header(&bytes, format, Some(&mut inspection)) {
@@ -573,11 +587,11 @@ fn read_video_metadata(
     mut asset: SourceFile,
     mut inspection: Inspection,
     tools: &Tools,
-    budget: &mut u64,
+    budget: &mut BatchReadBudget,
     checkpoint: &mut impl FnMut() -> Result<()>,
 ) -> Result<MetadataFile> {
     let keep_exif = asset.bytes() <= MAX_FILE_BYTES
-        && (matches!(asset, SourceFile::Managed(_)) || asset.bytes() <= *budget);
+        && (matches!(asset, SourceFile::Managed(_)) || budget.allows(asset.bytes()));
     let input = match &mut asset {
         SourceFile::Managed(file) => {
             match project.open_verified_generated_asset(file, checkpoint)? {
@@ -596,11 +610,14 @@ fn read_video_metadata(
                     &mut io::sink(),
                     &mut *checkpoint,
                 )?);
-                *budget -= file.bytes;
+                budget.charge(file.bytes)?;
             }
             input
         }
     };
+    if matches!(asset, SourceFile::Managed(_)) || keep_exif {
+        inspection.coverage.verify_source_bytes(asset.bytes());
+    }
     let issue = tools.inspect_video(&mut inspection, asset.name(), input, keep_exif, checkpoint)?
         .or_else(|| (matches!(asset, SourceFile::Directory(_)) && !keep_exif)
             .then(|| "Streams read from a read-only handle. Full-file SHA-256 exceeds the reading budget.".into()));

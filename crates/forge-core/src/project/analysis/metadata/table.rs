@@ -128,6 +128,26 @@ fn append_file(file: MetadataFile, mut add: impl FnMut(&str, &str, String, &'sta
     }
     if let Some(mut inspection) = inspection {
         add("General", "MIME type", inspection.mime, "Derived");
+        if let Some(coverage) = inspection.coverage.source_bytes {
+            add(
+                "Coverage",
+                "Source byte verification",
+                coverage.status.label().into(),
+                "Derived",
+            );
+            add(
+                "Coverage",
+                "Source bytes examined",
+                coverage.visited.to_string(),
+                "Derived",
+            );
+            add(
+                "Coverage",
+                "Source bytes verified",
+                coverage.verified.to_string(),
+                "Derived",
+            );
+        }
         inspection.fields.sort_by(|a, b| {
             let group = |field: &details::Field| field.group != "General";
             group(a).cmp(&group(b)).then_with(|| a.group.cmp(&b.group))

@@ -90,17 +90,9 @@ pub(super) fn verified_bytes(
     project: &Project,
     file: &mut SourceFile,
 ) -> Result<(Vec<u8>, String)> {
-    let expected = match file {
-        SourceFile::Directory(entry) => entry.sha256.clone(),
-        SourceFile::Managed(_) => None,
-    };
-    let mut bytes = Vec::new();
-    file.verify(project, &mut bytes, MAX_FILE_BYTES, || Ok(()))?;
-    let sha256 = digest(&bytes);
-    if expected.as_ref().is_some_and(|known| known != &sha256) {
-        return Err(Error::AssetIntegrity);
-    }
-    Ok((bytes, sha256))
+    let (bytes, identity) =
+        SourceSnapshot::read(project, file, MAX_FILE_BYTES, || Ok(()))?.into_parts();
+    Ok((bytes, identity.sha256))
 }
 
 fn filesystem(project: &Project, file: &SourceFile, structure: &mut Intelligence) {

@@ -43,6 +43,7 @@ mod intelligent;
 mod live_editor;
 mod metadata_cleaner;
 pub use metadata_cleaner::FlattenedCleanerPdf;
+mod privacy;
 mod research;
 mod sources;
 mod workflow;

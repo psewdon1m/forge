@@ -189,19 +189,6 @@ fn playable(stream: &Value) -> bool {
         != Some(1)
 }
 
-pub(super) fn requires_remux(kind: AssetFormat) -> bool {
-    matches!(
-        kind,
-        AssetFormat::Mp3
-            | AssetFormat::Aac
-            | AssetFormat::M4a
-            | AssetFormat::Mp4
-            | AssetFormat::Mov
-            | AssetFormat::Mkv
-            | AssetFormat::Webm
-    )
-}
-
 fn timecode_track(stream: &Value) -> bool {
     stream.get("codec_type").and_then(Value::as_str) == Some("data")
         && stream.get("codec_tag_string").and_then(Value::as_str) == Some("tmcd")

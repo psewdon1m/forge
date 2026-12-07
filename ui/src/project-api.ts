@@ -316,6 +316,7 @@ export type MetadataArchiveEntry = { name: string; bytes: number | null; packedB
 export type FileInspection = {
   format: string; mime: string; dimensions?: [number, number]; fields: MetadataField[]; location: boolean;
   embeddedImage?: string; archiveEntries?: MetadataArchiveEntry[];
+  coverage?: { sourceBytes?: { status: 'complete' | 'partial' | 'unknown'; totalKnown: number | null; visited: number; verified: number } };
 };
 export type ImageMetadata = {
   width: number; height: number; exif: 'absent' | 'available' | 'unreadable';

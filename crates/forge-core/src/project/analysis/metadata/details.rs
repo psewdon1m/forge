@@ -7,6 +7,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::project::privacy::coverage::CoverageLedger;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Inspection {
@@ -14,6 +16,8 @@ pub(super) struct Inspection {
     pub mime: String,
     pub fields: Vec<Field>,
     pub fingerprint: String,
+    #[serde(default, skip_serializing_if = "CoverageLedger::is_empty")]
+    pub coverage: CoverageLedger,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dimensions: Option<[u32; 2]>,
     #[serde(default)]
@@ -259,6 +263,7 @@ impl Inspection {
             mime: format.mime.into(),
             fields: Vec::new(),
             fingerprint,
+            coverage: CoverageLedger::default(),
             dimensions: None,
             location: false,
             embedded_image: None,

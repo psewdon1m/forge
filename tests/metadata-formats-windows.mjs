@@ -152,6 +152,11 @@ try {
     assert.equal(colors.has('Bit depth'), false, 'Container pixel depth must not substitute for video component depth');
   }
   assert.equal(row('payload.data').inspection.mime, 'application/json');
+  const jsonSource = row('payload.data');
+  assert.deepEqual(jsonSource.inspection.coverage.sourceBytes, {
+    status: 'complete', totalKnown: jsonSource.asset.bytes, visited: jsonSource.asset.bytes, verified: jsonSource.asset.bytes,
+  });
+  assert.equal(value('payload.data', 'Cleaner route for the input type'), 'No registered adapter');
   assert.equal(value('payload.data', 'JSON syntax'), 'Valid');
   assert.equal(value('rows.csv', 'Delimiter'), ';');
   assert.equal(value('rows.csv', 'Rows'), '3');
@@ -296,6 +301,9 @@ try {
     assert.deepEqual(inspected.inspection.dimensions, [160, 90]);
     assert.equal(inspected.issue, undefined);
     assert.equal(inspected.asset.sha256, managed.asset.sha256);
+    assert.deepEqual(inspected.inspection.coverage.sourceBytes, {
+      status: 'complete', totalKnown: length, visited: length, verified: length,
+    });
     const fields = Object.fromEntries(inspected.inspection.fields.map(field => [field.label, field.value]));
     assert.equal(fields['1 · Average FPS'], '24/1');
     assert.equal(fields['2 · Codec'], 'aac');

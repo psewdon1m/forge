@@ -1,0 +1,87 @@
+use crate::AssetFormat;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::project) enum CleanerAdapter {
+    Jpeg,
+    Png,
+    Webp,
+    Gif,
+    ExifToolImage,
+    PhotoshopComposite,
+    Wave,
+    Flac,
+    PdfRender,
+    ZipPackage,
+    Svg,
+    Scene,
+    Markdown,
+    Unchanged,
+    MediaRemux,
+}
+
+impl CleanerAdapter {
+    pub(in crate::project) fn for_format(format: AssetFormat) -> Option<Self> {
+        use AssetFormat::*;
+
+        Some(match format {
+            Jpeg => Self::Jpeg,
+            Png => Self::Png,
+            Webp => Self::Webp,
+            Gif => Self::Gif,
+            Tiff | Raw | Heic => Self::ExifToolImage,
+            Psd => Self::PhotoshopComposite,
+            Wav => Self::Wave,
+            Flac => Self::Flac,
+            Pdf => Self::PdfRender,
+            Zip | Docx | Xlsx | Pptx | Odt => Self::ZipPackage,
+            Svg | Svgz => Self::Svg,
+            Obj | Fbx | Gltf | Glb | Usd | Abc | Step => Self::Scene,
+            Md => Self::Markdown,
+            Txt | Csv | Tsv | Json => Self::Unchanged,
+            Mp3 | Aac | M4a | Mp4 | Mov | Mkv | Webm => Self::MediaRemux,
+            Exr | Ai | Eps | SevenZip | Rar | Exe | Dll | Ttf | Otf | Ttc | Woff | Woff2
+            | Opaque => {
+                return None;
+            }
+        })
+    }
+
+    pub(in crate::project) fn description(self) -> &'static str {
+        match self {
+            Self::ExifToolImage => "ExifTool rewrite for supported variants",
+            Self::PhotoshopComposite => "Photoshop merged image rewrite",
+            Self::PdfRender => "Visible page rendering and PDF rewrite",
+            Self::MediaRemux => "FFmpeg stream selection and remux",
+            Self::Unchanged => "Content copied without metadata removal",
+            _ => "Format-specific rewrite",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reading_a_format_does_not_register_a_cleaning_adapter() {
+        assert_eq!(CleanerAdapter::for_format(AssetFormat::Exr), None);
+        assert_eq!(CleanerAdapter::for_format(AssetFormat::Rar), None);
+        assert_eq!(CleanerAdapter::for_format(AssetFormat::Opaque), None);
+        assert_eq!(
+            CleanerAdapter::for_format(AssetFormat::Json),
+            Some(CleanerAdapter::Unchanged)
+        );
+    }
+
+    #[test]
+    fn media_and_pdf_use_distinct_preparation_paths() {
+        assert_eq!(
+            CleanerAdapter::for_format(AssetFormat::Pdf),
+            Some(CleanerAdapter::PdfRender)
+        );
+        assert_eq!(
+            CleanerAdapter::for_format(AssetFormat::Mp4),
+            Some(CleanerAdapter::MediaRemux)
+        );
+    }
+}

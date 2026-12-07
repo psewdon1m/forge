@@ -12,6 +12,10 @@ use std::{
     path::PathBuf,
 };
 
+use super::privacy::{
+    budget::BatchReadBudget, capability_registry::CleanerAdapter, coverage::CoverageStatus,
+    source_snapshot::SourceSnapshot,
+};
 use super::*;
 use crate::{
     assets::{MAX_BATCH_BYTES, MAX_FILE_BYTES, MAX_SPACE_IMPORT_BYTES},
@@ -52,9 +56,48 @@ struct CleanedFile {
 struct Entry {
     name: String,
     format: String,
-    state: &'static str,
+    state: CleanerEntryState,
+    reason_code: Option<&'static str>,
     detail: String,
     removed: BTreeMap<String, u32>,
+}
+
+#[derive(Clone, Copy)]
+enum CleanerEntryState {
+    Cleaned,
+    NoRemovableMetadata,
+    Unchanged,
+    Limit,
+    Unsupported,
+    Failed,
+    Unavailable,
+}
+
+impl CleanerEntryState {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Cleaned => "Cleaned",
+            Self::NoRemovableMetadata | Self::Unchanged => "No removable metadata",
+            Self::Limit => "Limit",
+            Self::Unsupported => "Unsupported",
+            Self::Failed => "Failed",
+            Self::Unavailable => "Unavailable",
+        }
+    }
+
+    fn execution(self) -> &'static str {
+        match self {
+            Self::Cleaned | Self::NoRemovableMetadata | Self::Unchanged => "Completed",
+            _ => "Failed",
+        }
+    }
+
+    fn coverage(self) -> CoverageStatus {
+        match self {
+            Self::Cleaned | Self::NoRemovableMetadata | Self::Limit => CoverageStatus::Partial,
+            _ => CoverageStatus::Unknown,
+        }
+    }
 }
 
 pub(super) struct Batch {
@@ -162,8 +205,8 @@ impl Project {
             },
         };
         let total_units = total as u64 * 100;
-        let mut budget = MAX_BATCH_BYTES;
-        let mut media_budget = MAX_SPACE_IMPORT_BYTES;
+        let mut budget = BatchReadBudget::new(MAX_FILE_BYTES, MAX_BATCH_BYTES);
+        let mut media_budget = BatchReadBudget::new(MAX_SPACE_IMPORT_BYTES, MAX_SPACE_IMPORT_BYTES);
         observe(0, total_units)?;
         for (index, source) in inputs.iter().enumerate() {
             let mut input = source.clone();
@@ -182,20 +225,18 @@ impl Project {
                     .format()
                     .map(|format| format.suffix().into())
                     .unwrap_or_default(),
-                state: "Cleaned",
+                state: CleanerEntryState::Failed,
+                reason_code: None,
                 detail: String::new(),
                 removed: BTreeMap::new(),
             };
             let result = (|| -> Result<CleanedFile> {
                 let format = input.format().ok_or_else(unsupported)?;
-                let expected = match &input {
-                    SourceFile::Directory(file) => file.sha256.clone(),
-                    _ => None,
-                };
+                let adapter = CleanerAdapter::for_format(format).ok_or_else(unsupported)?;
                 let mut handle = ephemeral()?;
-                let (bytes, sha256, removed) = if media::requires_remux(format) {
+                let (bytes, sha256, removed) = if adapter == CleanerAdapter::MediaRemux {
                     let length = input.bytes();
-                    if length > media_budget {
+                    if !media_budget.allows(length) {
                         return Err(Error::Link(
                             "CLEAN_SIZE_LIMIT",
                             "Media inputs exceed the Metadata Cleaner batch limit of 10 GiB",
@@ -203,41 +244,38 @@ impl Project {
                     }
                     let scratch = Scratch::empty(&filename)?;
                     let mut file = NativeFile::create(&scratch.file)?;
-                    input.verify(self, &mut file, media_budget, || {
-                        observe(start, total_units)
-                    })?;
+                    SourceSnapshot::copy(
+                        self,
+                        &mut input,
+                        &mut file,
+                        media_budget.next_limit(),
+                        || observe(start, total_units),
+                    )?;
                     drop(file);
-                    if let (Some(expected), SourceFile::Directory(file)) = (&expected, &input)
-                        && file.sha256.as_ref() != Some(expected)
-                    {
-                        return Err(Error::AssetIntegrity);
-                    }
-                    media_budget -= length;
+                    media_budget.charge(length)?;
                     observe(start + 25, total_units)?;
                     media::remux(format, &scratch, mode, &mut handle, &mut || {
                         observe(start + 25, total_units)
                     })?
                 } else {
-                    if input.bytes() > MAX_FILE_BYTES || input.bytes() > budget {
+                    if !budget.allows(input.bytes()) {
                         return Err(Error::Limit);
                     }
-                    let mut bytes = Vec::new();
-                    input.verify(self, &mut bytes, MAX_FILE_BYTES, || {
-                        observe(start, total_units)
-                    })?;
-                    if expected.is_some_and(|hash| digest(&bytes) != hash) {
-                        return Err(Error::AssetIntegrity);
-                    }
-                    budget -= bytes.len() as u64;
+                    let (bytes, identity) =
+                        SourceSnapshot::read(self, &mut input, budget.next_limit(), || {
+                            observe(start, total_units)
+                        })?
+                        .into_parts();
+                    budget.charge(bytes.len() as u64)?;
                     observe(start + 25, total_units)?;
-                    let (cleaned, removed) = if format == AssetFormat::Pdf {
+                    let (cleaned, removed) = if adapter == CleanerAdapter::PdfRender {
                         let pdf = flattened_pdfs
-                            .and_then(|pdfs| pdfs.get(&input.version_id()))
+                            .and_then(|pdfs| pdfs.get(&identity.version_id))
                             .ok_or(Error::Link(
                                 "CLEAN_PDF_RENDER_FAILED",
                                 "No complete visible-page render was available for this PDF.",
                             ))?;
-                        if pdf.sha256 != digest(&bytes) {
+                        if pdf.sha256 != identity.sha256 {
                             return Err(Error::AssetIntegrity);
                         }
                         let mut raster = Vec::new();
@@ -272,10 +310,12 @@ impl Project {
                     sha256,
                 };
                 handle.rewind()?;
-                entry.state = if removed.is_empty() {
-                    "No removable metadata"
+                entry.state = if adapter == CleanerAdapter::Unchanged {
+                    CleanerEntryState::Unchanged
+                } else if removed.is_empty() {
+                    CleanerEntryState::NoRemovableMetadata
                 } else {
-                    "Cleaned"
+                    CleanerEntryState::Cleaned
                 };
                 entry.removed = removed;
                 entry.detail = if mode.full() {
@@ -305,11 +345,21 @@ impl Project {
                 }
                 Err(error) => {
                     entry.state = match error {
-                        Error::Limit | Error::Link("CLEAN_SIZE_LIMIT", _) => "Limit",
-                        Error::Link("CLEAN_FORMAT_UNAVAILABLE", _) => "Unsupported",
-                        _ => "Failed",
+                        Error::Limit | Error::Link("CLEAN_SIZE_LIMIT", _) => {
+                            CleanerEntryState::Limit
+                        }
+                        Error::Link("CLEAN_FORMAT_UNAVAILABLE", _) => {
+                            CleanerEntryState::Unsupported
+                        }
+                        _ => CleanerEntryState::Failed,
                     };
-                    entry.detail = error.to_string();
+                    entry.reason_code = Some(error.code());
+                    entry.detail = match &error {
+                        Error::Io(_) | Error::Db(_) | Error::Json(_) | Error::DirectoryIo(_, _) => {
+                            "The file or its temporary output could not be processed.".into()
+                        }
+                        _ => error.to_string(),
+                    };
                     batch.summary.failed += 1;
                 }
             }
@@ -320,7 +370,8 @@ impl Project {
             batch.report.push(Entry {
                 name: String::new(),
                 format: String::new(),
-                state: "Unavailable",
+                state: CleanerEntryState::Unavailable,
+                reason_code: Some("ASSET_UNAVAILABLE"),
                 detail: format!("{unavailable} source files could not be read"),
                 removed: BTreeMap::new(),
             });
@@ -393,7 +444,14 @@ impl Project {
                 add("File", "Name", &item.name);
                 add("File", "Format", &item.format);
                 add("File", "Mode", batch.summary.mode.label());
-                add("File", "Status", item.state);
+                add("File", "Status", item.state.label());
+                add("Result", "Policy", "Legacy format adapter");
+                add("Result", "Execution", item.state.execution());
+                add("Result", "Coverage", item.state.coverage().label());
+                add("Result", "Independent verification", "Not run");
+                if let Some(reason_code) = item.reason_code {
+                    add("Result", "Reason code", reason_code);
+                }
                 if !item.detail.is_empty() {
                     add("File", "Detail", &item.detail);
                 }
@@ -427,26 +485,28 @@ fn ephemeral() -> Result<NativeFile> {
 }
 
 fn clean(format: AssetFormat, name: &str, bytes: Vec<u8>, mode: CleanerMode) -> Result<Cleaned> {
-    use AssetFormat::*;
-    if matches!(format, Jpeg | Png | Webp)
+    use CleanerAdapter::*;
+
+    let adapter = CleanerAdapter::for_format(format).ok_or_else(unsupported)?;
+    if matches!(adapter, Jpeg | Png | Webp)
         && let Some(cropped) = photo_crop::apply(format, name, &bytes, mode)?
     {
         return Ok(cropped);
     }
-    match format {
+    match adapter {
         Jpeg => images::jpeg(&bytes, mode),
         Png => images::png(&bytes, mode),
         Webp => images::webp(&bytes, mode),
         Gif => images::gif(&bytes, mode),
-        Tiff | Raw | Heic => camera::clean(format, name, bytes, mode),
-        Psd => camera::psd(&bytes, mode),
-        Wav => media::wav(&bytes, mode),
+        ExifToolImage => camera::clean(format, name, bytes, mode),
+        PhotoshopComposite => camera::psd(&bytes, mode),
+        Wave => media::wav(&bytes, mode),
         Flac => media::flac(&bytes, mode),
-        Zip | Docx | Xlsx | Pptx | Odt => containers::zip(format, &bytes, mode),
-        Svg | Svgz => containers::svg(format, &bytes, mode),
-        Obj | Fbx | Gltf | Glb | Usd | Abc | Step => models::clean(format, name, bytes, mode),
-        Md => markdown(bytes, mode),
-        Txt | Csv | Tsv | Json => {
+        ZipPackage => containers::zip(format, &bytes, mode),
+        Svg => containers::svg(format, &bytes, mode),
+        Scene => models::clean(format, name, bytes, mode),
+        Markdown => markdown(bytes, mode),
+        Unchanged => {
             if bytes.contains(&0)
                 && !(bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]))
             {
@@ -454,7 +514,7 @@ fn clean(format: AssetFormat, name: &str, bytes: Vec<u8>, mode: CleanerMode) -> 
             }
             Ok((bytes, Removed::new()))
         }
-        _ => Err(unsupported()),
+        PdfRender | MediaRemux => Err(unsupported()),
     }
 }
 
