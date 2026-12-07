@@ -25,6 +25,16 @@ const PROFILE_PNG: &str = "forge.privacy.rgb8-png.v1";
 const PROFILE_PDF: &str = "forge.privacy.rgb8-image-pdf.v1";
 pub(in crate::project) const MAX_PDF_PLAN_BYTES: u64 = 32 * 1024;
 
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(in crate::project) struct PagePixels {
+    pub width: u32,
+    pub height: u32,
+    pub width_mpt: u32,
+    pub height_mpt: u32,
+    pub pixel_sha256: String,
+}
+
 fn unavailable() -> Error {
     Error::Link(
         "PRIVACY_VERIFIER_UNAVAILABLE",

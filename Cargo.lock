@@ -906,6 +906,7 @@ dependencies = [
  "png",
  "pollster",
  "quick-xml",
+ "roxmltree",
  "rusqlite",
  "rust_xlsxwriter",
  "serde",

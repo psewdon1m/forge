@@ -8,6 +8,7 @@ import { encodeRasterPng, maskRasterState, readRasterSequence } from './privacy-
 import { literalDocumentMarkup, maxLiteralBytes } from './privacy-literal.mjs';
 import { renderPrivacyWordPages } from './privacy-word.mjs';
 import { officeInput, officeRuntimeDigest, renderOfficeInContainer } from './privacy-office.mjs';
+import { renderStaticSvg } from './privacy-svg.mjs';
 import pdfLib from 'pdf-lib';
 
 const { PDFDocument } = pdfLib;
@@ -131,14 +132,22 @@ async function readStagedDocument(source, sha256, limit) {
   return bytes;
 }
 
-async function renderDocumentPages(rendererDirectory, source, { format, sha256, stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence }, render) {
+function renderRasterStates({ pages, animated, output }, render, signal) {
+  return render(pages.length, async (number, use, regions) => {
+    const page = maskRasterState(pages[number - 1], regions);
+    return use === 'review' ? { ...page, preview: encodeRasterPng(page) } : page;
+  }, signal, { rasterOutput: output, animated });
+}
+
+async function renderDocumentPages(rendererDirectory, source, { format, sha256, stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence, svgViewport }, render) {
+  if (svgViewport) {
+    const signal = AbortSignal.timeout(30_000);
+    const page = await renderStaticSvg(rendererDirectory, source, stagedSha256, svgViewport, signal);
+    return renderRasterStates({ pages: [page], animated: false, output: 'png' }, render, signal);
+  }
   if (rasterSequence) {
     const bytes = await readStagedDocument(source, stagedSha256, 128 * 1024 * 1024);
-    const { pages, animated, output } = readRasterSequence(bytes);
-    return render(pages.length, async (number, use, regions) => {
-      const page = maskRasterState(pages[number - 1], regions);
-      return use === 'review' ? { ...page, preview: encodeRasterPng(page) } : page;
-    }, AbortSignal.timeout(60_000), { rasterOutput: output, animated });
+    return renderRasterStates(readRasterSequence(bytes), render, AbortSignal.timeout(60_000));
   }
   if (format === 'pdf') return renderPrivacyPages(rendererDirectory, source, sha256, render);
   if (format === 'docx') return renderPrivacyWordPages(rendererDirectory, source, sha256, render);
@@ -173,8 +182,8 @@ export async function reviewRedactionDocumentPage(rendererDirectory, source, sna
   });
 }
 
-export async function rebuildPrivacyPdf(rendererDirectory, source, destination, planFile, limit, { approvedRegions, sourceSha256, format = 'pdf', stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence } = {}) {
-  const snapshot = { format, sha256: sourceSha256, stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence };
+export async function rebuildPrivacyRaster(rendererDirectory, source, destination, planFile, limit, { approvedRegions, sourceSha256, format = 'pdf', stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence, svgViewport } = {}) {
+  const snapshot = { format, sha256: sourceSha256, stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence, svgViewport };
   return renderDocumentPages(rendererDirectory, source, snapshot, async (count, raster, signal, presentation) => {
     if (approvedRegions && approvedRegions.length !== count) throw pdfError('RENDER_MISMATCH', 'The PDF page count differs from the approved preview.');
     const plan = [];

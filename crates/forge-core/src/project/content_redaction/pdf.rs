@@ -11,7 +11,13 @@ use super::{
 };
 use crate::{
     assets::publish_export,
-    project::{metadata_cleaner::read_bounded, privacy::receipts},
+    project::{
+        metadata_cleaner::read_bounded,
+        privacy::{
+            receipts::{self, PagePixels},
+            svg,
+        },
+    },
 };
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -32,18 +38,9 @@ pub(super) fn document_renderer(format: AssetFormat) -> Option<&'static str> {
         AssetFormat::Xlsx => Some("libreoffice-7.4/visible-calc-pages-v1/pdfjs-6.5.438"),
         AssetFormat::Pptx => Some("libreoffice-7.4/visible-slides-v1/pdfjs-6.5.438"),
         AssetFormat::Odt => Some("libreoffice-7.4/visible-writer-pages-v1/pdfjs-6.5.438"),
+        AssetFormat::Svg | AssetFormat::Svgz => Some(svg::RENDERER),
         _ => None,
     }
-}
-
-#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PagePixels {
-    width: u32,
-    height: u32,
-    width_mpt: u32,
-    height_mpt: u32,
-    pixel_sha256: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -100,6 +97,8 @@ pub struct StagedRedactionDocument {
     expected_sheets: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     raster_sequence: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    svg_viewport: Option<svg::Viewport>,
 }
 
 fn render_mismatch() -> Error {
@@ -146,6 +145,18 @@ impl Project {
         destination: &Path,
     ) -> Result<StagedRedactionDocument> {
         let (mut file, format, renderer) = self.redaction_document(target, source)?;
+        if svg::supported(format) {
+            let source = svg::stage(self, &mut file, format, destination)?;
+            return Ok(StagedRedactionDocument {
+                format,
+                sha256: source.sha256,
+                staged_sha256: Some(source.staged_sha256),
+                expected_pages: Some(1),
+                expected_sheets: None,
+                raster_sequence: None,
+                svg_viewport: Some(source.viewport),
+            });
+        }
         if sequence::renderer(format) == Some(renderer) {
             let (bytes, identity) =
                 SourceSnapshot::read(self, &mut file, sequence::MAX_SOURCE_BYTES, || Ok(()))?
@@ -159,6 +170,7 @@ impl Project {
                 expected_pages: None,
                 expected_sheets: None,
                 raster_sequence: Some(true),
+                svg_viewport: None,
             });
         }
         if format == AssetFormat::Docx {
@@ -174,6 +186,7 @@ impl Project {
                 expected_pages: None,
                 expected_sheets: None,
                 raster_sequence: None,
+                svg_viewport: None,
             });
         }
         if office::supported(format) {
@@ -190,6 +203,7 @@ impl Project {
                 expected_pages: document.pages,
                 expected_sheets: document.sheets,
                 raster_sequence: None,
+                svg_viewport: None,
             });
         }
         let limit = if format == AssetFormat::Pdf {
@@ -209,6 +223,7 @@ impl Project {
             expected_pages: None,
             expected_sheets: None,
             raster_sequence: None,
+            svg_viewport: None,
         })
     }
 
@@ -221,7 +236,9 @@ impl Project {
         token: Option<&str>,
     ) -> Result<PdfRedactionReview> {
         let (mut file, format, renderer) = self.redaction_document(target, source)?;
-        let valid_output = if sequence::renderer(format) == Some(renderer) {
+        let valid_output = if svg::supported(format) {
+            render.raster_output == Some(AssetFormat::Png) && render.page_count == 1
+        } else if sequence::renderer(format) == Some(renderer) {
             render.raster_output == Some(AssetFormat::Pdf)
                 || render.raster_output == Some(AssetFormat::Png)
                     && render.page_count == 1

@@ -18,10 +18,10 @@ use forge_core::settings::{Preferences, ProfileSettings};
 use forge_core::{
     AnalysisPhase, ClipboardAttachment, ComparisonMediaSelection, ComparisonRequest,
     ComparisonSide, DirectoryChange, DirectorySelection, EditRequest, EditTextAssetRequest,
-    EditorExportRequest, EditorPreviewRequest, Error, FlattenedCleanerPdf, ImportProgress,
-    ImportRequest, MetadataRequest, PaletteRequest, PdfRedactionRender, PreparedRedactionPdf,
-    Project, RedactionRegion, ReplaceAssetRequest, Result, Viewport, create_settings_backup,
-    inspect_settings_backup, read_settings_backup,
+    EditorExportRequest, EditorPreviewRequest, Error, ImportProgress, ImportRequest,
+    MetadataRequest, PaletteRequest, PdfRedactionRender, PreparedCleanerRaster,
+    PreparedRedactionPdf, Project, RedactionRegion, ReplaceAssetRequest, Result, Viewport,
+    create_settings_backup, inspect_settings_backup, read_settings_backup,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -485,6 +485,11 @@ enum Command {
     MetadataCleanerStatus {
         target_id: Uuid,
     },
+    StageCleanerSvg {
+        target_id: Uuid,
+        source_version: Uuid,
+        destination: PathBuf,
+    },
     RedactionInputs {
         target_id: Uuid,
     },
@@ -532,8 +537,8 @@ enum Command {
     RunMetadataCleaner {
         target_id: Uuid,
         operation_id: Uuid,
-        #[serde(default)]
-        flattened_pdfs: Option<BTreeMap<Uuid, FlattenedCleanerPdf>>,
+        #[serde(default, alias = "flattenedPdfs")]
+        prepared_rasters: Option<BTreeMap<Uuid, PreparedCleanerRaster>>,
     },
     MetadataStatus {
         target_id: Uuid,
@@ -1539,14 +1544,19 @@ fn execute(
                     observe(CommandProgress::Workflow { bytes, total })
                 })?}),
                 ),
+                Command::StageCleanerSvg {
+                    target_id,
+                    source_version,
+                    destination,
+                } => project.stage_cleaner_svg(target_id, source_version, &destination),
                 Command::RunMetadataCleaner {
                     target_id,
                     operation_id,
-                    flattened_pdfs,
+                    prepared_rasters,
                 } => Ok(serde_json::to_value(project.run_metadata_cleaner(
                     target_id,
                     operation_id,
-                    flattened_pdfs.as_ref(),
+                    prepared_rasters.as_ref(),
                     |bytes, total| {
                         observe_analysis(AnalysisPhase::Working)?;
                         observe(CommandProgress::Workflow { bytes, total })

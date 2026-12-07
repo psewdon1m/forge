@@ -10,8 +10,9 @@ import { layoutImage, layoutLinkedKey, layoutLocalKey, layoutMediaFormats } from
 import { displayImageFormats } from './asset-formats.mjs';
 import { layoutExportPlan } from './layout-export-config.mjs';
 import { layoutArtifactNames, layoutFrames, writeLayoutJob } from './layout-export.mjs';
-import { convertWorkflowMarkdown, convertWorkflowPdf, flattenWorkflowPdf, printWorkflowPdf, rebuildPrivacyPdf, schemePage, textPage, withRedactionDocumentSource } from './workflow-pdf.mjs';
+import { convertWorkflowMarkdown, convertWorkflowPdf, flattenWorkflowPdf, printWorkflowPdf, rebuildPrivacyRaster, schemePage, textPage, withRedactionDocumentSource } from './workflow-pdf.mjs';
 import { officeInput, officeRuntimeDigest } from './privacy-office.mjs';
+import { staticSvgFormats } from './privacy-svg.mjs';
 import { writeExternalArchive } from './workflow-archive.mjs';
 import { writeProjectHistory } from './project-history.mjs';
 
@@ -730,10 +731,10 @@ export class WorkflowRunner {
             const plan = path.join(scratch, `plan-${index}.json`);
             artifacts.push(destination, plan);
             pdfs[file.sourceVersion] = await withRedactionDocumentSource(path.join(scratch, `source-${index}.snapshot`),
-              sourceFile => request({ kind: 'stageRedactionDocument', ...binding, destination: sourceFile }), async (sourceFile, { format, sha256, stagedSha256, expectedPages, expectedSheets, rasterSequence }) => {
+              sourceFile => request({ kind: 'stageRedactionDocument', ...binding, destination: sourceFile }), async (sourceFile, { format, sha256, stagedSha256, expectedPages, expectedSheets, rasterSequence, svgViewport }) => {
                 const runtimeSha256 = officeInput(format) ? officeRuntimeDigest() : undefined;
-                remaining -= await rebuildPrivacyPdf(this.#rendererDirectory, sourceFile, destination, plan,
-                  Math.min(128 * 1024 * 1024, remaining), { approvedRegions: regions, sourceSha256: sha256, format, stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence });
+                remaining -= await rebuildPrivacyRaster(this.#rendererDirectory, sourceFile, destination, plan,
+                  Math.min(128 * 1024 * 1024, remaining), { approvedRegions: regions, sourceSha256: sha256, format, stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence, svgViewport });
                 return { sha256, destination, plan, runtimeSha256 };
               });
             updateProgress({ phase: 'redacting', fraction: (index + 1) / (2 * documents.length), total: files.length });
@@ -792,7 +793,10 @@ export class WorkflowRunner {
           if (!layout && type !== documentsType && page.total + stagedFiles.length > itemLimit) throw new Error('The source exceeds 5000 files.');
           for (const file of page.items) {
             if (layout && (!layoutMediaFormats.includes(file.format) || !layoutSources.has(layoutKey(file)))) continue;
-            if (cleaner && (file.format !== 'pdf' || file.bytes > 128 * 1024 * 1024)) continue;
+            if (cleaner) {
+              const svg = config.cleanerOptionsSchemaVersion === 2 && staticSvgFormats.includes(file.format);
+              if (svg ? file.bytes > 8 * 1024 * 1024 : file.format !== 'pdf' || file.bytes > 128 * 1024 * 1024) continue;
+            }
             if (rules) {
               const extension = filenameExt(file.name);
               if (!rules.has(extension) || rules.get(extension) === extension) continue;
@@ -813,26 +817,36 @@ export class WorkflowRunner {
           const name = safePart(relativePath.at(-1));
           stagedFiles.push({ link, sourceRevision, versionId: file.versionId, name, relativePath,
             layoutSource: layout ? layoutKey(file) : undefined,
-            format: layout ? file.format : undefined });
+            format: layout || cleaner ? file.format : undefined });
         }
       }
       if (cleaner) {
         const verified = config.cleanerOptionsSchemaVersion === 2;
-        const flattenedPdfs = {};
+        const preparedRasters = {};
         let remaining = 512 * 1024 * 1024;
         if (verified && !stagedFiles.length) {
           return await request({ kind: 'runMetadataCleaner', targetId: node.id, operationId: randomUUID() }, cleanerProgress);
         }
-        for (const [index, { link, sourceRevision, versionId }] of stagedFiles.entries()) {
-          const source = path.join(scratch, `source-${index}.pdf`);
-          const destination = path.join(scratch, `flattened-${index}.pdf`);
+        for (const [index, { link, sourceRevision, versionId, format }] of stagedFiles.entries()) {
+          const source = path.join(scratch, `source-${index}.snapshot`);
+          const destination = path.join(scratch, `rendered-${index}.${format === 'pdf' ? 'pdf' : 'png'}`);
+          const plan = verified ? path.join(scratch, `plan-${index}.json`) : undefined;
           try {
+            if (staticSvgFormats.includes(format)) {
+              await withRedactionDocumentSource(source,
+                destination => request({ kind: 'stageCleanerSvg', targetId: node.id, sourceVersion: versionId, destination }),
+                async (sourceFile, { sha256, stagedSha256, viewport }) => {
+                  remaining -= await rebuildPrivacyRaster(this.#rendererDirectory, sourceFile, destination, plan,
+                    Math.min(128 * 1024 * 1024, remaining), { format, sourceSha256: sha256, stagedSha256, svgViewport: viewport });
+                  preparedRasters[versionId] = { sha256, destination, plan };
+                });
+              continue;
+            }
             await request({ kind: 'exportLinkedWorkflowFile', targetId: node.id, linkId: link.id, sourceRevision, versionId, destination: source });
             if ((await stat(source)).size > remaining) continue;
             const sha256 = await fileDigest(createReadStream(source));
-            const plan = verified ? path.join(scratch, `plan-${index}.json`) : undefined;
             if (plan) {
-              await rebuildPrivacyPdf(this.#rendererDirectory, source, destination, plan, Math.min(128 * 1024 * 1024, remaining));
+              await rebuildPrivacyRaster(this.#rendererDirectory, source, destination, plan, Math.min(128 * 1024 * 1024, remaining));
               if (await fileDigest(createReadStream(source)) !== sha256) {
                 throw workflowError('SOURCE_CHANGED', 'The PDF source changed during rendering. Run Cleaner again.');
               }
@@ -840,13 +854,13 @@ export class WorkflowRunner {
             const bytes = (await stat(destination)).size;
             if (bytes > remaining) { await unlink(destination); continue; }
             remaining -= bytes;
-            flattenedPdfs[versionId] = { sha256, destination, ...(plan && { plan }) };
+            preparedRasters[versionId] = { sha256, destination, ...(plan && { plan }) };
           } catch (error) {
             if (error.code === 'SOURCE_CHANGED') throw error;
-            // Core records any PDF without a completed render as failed.
+            // Core records each input without a complete render as failed.
           } finally { await unlink(source).catch(() => {}); }
         }
-        return await request({ kind: 'runMetadataCleaner', targetId: node.id, operationId: randomUUID(), flattenedPdfs },
+        return await request({ kind: 'runMetadataCleaner', targetId: node.id, operationId: randomUUID(), preparedRasters },
           { ...cleanerProgress, needsLegacyMetadataRuntime: !verified });
       }
       const textLinks = documentary ? incoming.filter(link => link.target.portId === 'files' &&

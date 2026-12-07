@@ -47,7 +47,7 @@ pub(super) fn render(source: &[u8], format: AssetFormat) -> Result<(u32, u32, Ve
     Ok((rgb.width(), rgb.height(), rgb.into_raw()))
 }
 
-fn single_jpeg(mut input: &[u8]) -> bool {
+pub(in crate::project) fn single_jpeg(mut input: &[u8]) -> bool {
     let Some(rest) = input.strip_prefix(&[0xff, 0xd8]) else {
         return false;
     };

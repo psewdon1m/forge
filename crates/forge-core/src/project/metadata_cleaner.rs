@@ -10,15 +10,16 @@ use std::{
     collections::{BTreeMap, HashSet},
     fs::{File as NativeFile, OpenOptions},
     io::{Read, Seek},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use super::privacy::{
     budget::BatchReadBudget,
     capability_registry::CleanerAdapter,
     coverage::CoverageStatus,
-    receipts::{self, Receipt},
+    receipts::{self, PagePixels, Receipt},
     source_snapshot::SourceSnapshot,
+    svg,
 };
 use super::*;
 use crate::{
@@ -47,11 +48,13 @@ pub struct CleanerStatus {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct FlattenedCleanerPdf {
+pub struct PreparedCleanerRaster {
     sha256: String,
     destination: PathBuf,
     plan: Option<PathBuf>,
 }
+
+pub type FlattenedCleanerPdf = PreparedCleanerRaster;
 
 struct CleanedFile {
     asset: AssetRef,
@@ -143,6 +146,42 @@ fn unsupported() -> Error {
     )
 }
 
+fn verified_svg_render(
+    prepared: Option<&PreparedCleanerRaster>,
+    source_sha256: &str,
+    viewport: svg::Viewport,
+) -> Result<(Vec<u8>, RasterPlan)> {
+    let incomplete = || {
+        Error::Link(
+            "CLEAN_SVG_RENDER_FAILED",
+            "The complete verified SVG raster was unavailable",
+        )
+    };
+    let prepared = prepared.ok_or_else(incomplete)?;
+    if prepared.sha256 != source_sha256 {
+        return Err(Error::AssetIntegrity);
+    }
+    let plan = read_bounded(
+        prepared.plan.as_deref().ok_or_else(incomplete)?,
+        receipts::MAX_PDF_PLAN_BYTES,
+    )?;
+    let [page]: [PagePixels; 1] = serde_json::from_slice(&plan).map_err(|_| incomplete())?;
+    if (page.width, page.height) != (viewport.width, viewport.height)
+        || (page.width_mpt, page.height_mpt) != (viewport.width * 750, viewport.height * 750)
+    {
+        return Err(incomplete());
+    }
+    let bytes = read_bounded(&prepared.destination, receipts::MAX_RASTER_BYTES)?;
+    Ok((
+        bytes,
+        RasterPlan::Png {
+            width: page.width,
+            height: page.height,
+            pixel_sha256: page.pixel_sha256,
+        },
+    ))
+}
+
 impl Project {
     pub(super) fn cleaner_input(
         &self,
@@ -200,11 +239,41 @@ impl Project {
         })
     }
 
+    pub fn stage_cleaner_svg(
+        &self,
+        target: Uuid,
+        version: Uuid,
+        destination: &Path,
+    ) -> Result<serde_json::Value> {
+        let (space, _, _) = self.read_data_head()?;
+        let (files, _, mode) = self.cleaner_input(&space, target)?;
+        if !mode.versioned() {
+            return Err(unsupported());
+        }
+        let mut source = files
+            .into_iter()
+            .find(|file| file.version_id() == version)
+            .ok_or(Error::Link(
+                "SOURCE_CHANGED",
+                "The connected SVG source changed",
+            ))?;
+        let format = source
+            .format()
+            .filter(|&format| svg::supported(format))
+            .ok_or_else(unsupported)?;
+        Ok(serde_json::to_value(svg::stage(
+            self,
+            &mut source,
+            format,
+            destination,
+        )?)?)
+    }
+
     pub fn run_metadata_cleaner(
         &mut self,
         target: Uuid,
         run: Uuid,
-        flattened_pdfs: Option<&BTreeMap<Uuid, FlattenedCleanerPdf>>,
+        prepared_rasters: Option<&BTreeMap<Uuid, PreparedCleanerRaster>>,
         mut observe: impl FnMut(u64, u64) -> Result<()>,
     ) -> Result<CleanerSummary> {
         let (space, _, _) = self.read_data_head()?;
@@ -270,19 +339,25 @@ impl Project {
                     ));
                 }
                 if mode.versioned() {
-                    if !matches!(format, AssetFormat::Png | AssetFormat::Pdf) {
+                    if !matches!(format, AssetFormat::Png | AssetFormat::Pdf)
+                        && !svg::supported(format)
+                    {
                         return Err(unsupported());
                     }
-                    let (source, identity) =
-                        SourceSnapshot::read(self, &mut input, raster_budget.next_limit(), || {
-                            observe(start, total_units)
-                        })?
-                        .into_parts();
+                    let limit = raster_budget.next_limit().min(if svg::supported(format) {
+                        svg::MAX_BYTES
+                    } else {
+                        receipts::MAX_RASTER_BYTES
+                    });
+                    let (source, identity) = SourceSnapshot::read(self, &mut input, limit, || {
+                        observe(start, total_units)
+                    })?
+                    .into_parts();
                     raster_budget.charge(source.len() as u64)?;
                     observe(start + 25, total_units)?;
-                    let (bytes, plan) = if format == AssetFormat::Pdf {
+                    let (output_format, bytes, plan) = if format == AssetFormat::Pdf {
                         drop(source);
-                        let (pdf, plan_file) = flattened_pdfs
+                        let (pdf, plan_file) = prepared_rasters
                             .and_then(|pdfs| pdfs.get(&identity.version_id))
                             .and_then(|pdf| pdf.plan.as_deref().map(|plan| (pdf, plan)))
                             .ok_or(Error::Link(
@@ -294,7 +369,14 @@ impl Project {
                         }
                         let bytes = read_bounded(&pdf.destination, receipts::MAX_RASTER_BYTES)?;
                         let plan = read_bounded(plan_file, receipts::MAX_PDF_PLAN_BYTES)?;
-                        (bytes, RasterPlan::Pdf(plan))
+                        (AssetFormat::Pdf, bytes, RasterPlan::Pdf(plan))
+                    } else if svg::supported(format) {
+                        let svg = svg::prepare(format, &source)?;
+                        let rendered =
+                            prepared_rasters.and_then(|rasters| rasters.get(&identity.version_id));
+                        let (bytes, plan) =
+                            verified_svg_render(rendered, &identity.sha256, svg.viewport)?;
+                        (AssetFormat::Png, bytes, plan)
                     } else {
                         let raster::PngRebuild {
                             bytes,
@@ -303,6 +385,7 @@ impl Project {
                             pixel_sha256,
                         } = raster::png(&source)?;
                         (
+                            AssetFormat::Png,
                             bytes,
                             RasterPlan::Png {
                                 width,
@@ -317,8 +400,8 @@ impl Project {
                     let asset = AssetRef {
                         asset_id: Uuid::new_v4(),
                         version_id: Uuid::new_v4(),
-                        name: format!("file-{:04}.{}", index + 1, format.suffix()),
-                        format,
+                        name: format!("file-{:04}.{}", index + 1, output_format.suffix()),
+                        format: output_format,
                         bytes: bytes.len() as u64,
                         sha256: digest(&bytes),
                     };
@@ -388,7 +471,7 @@ impl Project {
                     budget.charge(bytes.len() as u64)?;
                     observe(start + 25, total_units)?;
                     let (cleaned, removed) = if adapter == CleanerAdapter::PdfRender {
-                        let pdf = flattened_pdfs
+                        let pdf = prepared_rasters
                             .and_then(|pdfs| pdfs.get(&identity.version_id))
                             .ok_or(Error::Link(
                                 "CLEAN_PDF_RENDER_FAILED",
@@ -470,7 +553,7 @@ impl Project {
                         Error::Limit | Error::Link("CLEAN_SIZE_LIMIT", _) => {
                             CleanerEntryState::Limit
                         }
-                        Error::Link("CLEAN_FORMAT_UNAVAILABLE", _) => {
+                        Error::Link("CLEAN_FORMAT_UNAVAILABLE" | "SVG_RENDER_UNSUPPORTED", _) => {
                             CleanerEntryState::Unsupported
                         }
                         _ => CleanerEntryState::Failed,
