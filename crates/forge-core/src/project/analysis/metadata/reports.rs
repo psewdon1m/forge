@@ -3,6 +3,7 @@ use std::{fs::File, path::Path};
 use serde_json::Value;
 
 use super::*;
+use crate::project::privacy::evidence::exclude_host_observations;
 
 const REPORT_LIMIT: u64 = 8 * 1024 * 1024;
 
@@ -80,7 +81,10 @@ impl Project {
                 "forensic" => "Forensic",
                 _ => "Intelligence",
             };
-            let report: Value = serde_json::from_slice(&row.get::<_, Vec<u8>>(1)?)?;
+            let mut report: Value = serde_json::from_slice(&row.get::<_, Vec<u8>>(1)?)?;
+            if kind == "deep" {
+                exclude_host_observations(&mut report);
+            }
             if let Some(fields) = report.as_object() {
                 for (key, value) in fields {
                     if kind == "forensic" && key == "pdfLayerImages" {

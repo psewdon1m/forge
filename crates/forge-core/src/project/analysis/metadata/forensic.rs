@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value as Json, json};
 
 use super::*;
-use crate::local_tool::Scratch;
+use crate::{local_tool::Scratch, project::privacy::evidence::EvidenceCertainty as Confidence};
 use boundaries::{Kind, Layout};
 
 const ALGORITHM: &str = "forge.metadata.forensic.v1";
@@ -32,16 +32,6 @@ struct Finding {
     confidence: Confidence,
     source: &'static str,
     evidence: Json,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-enum Confidence {
-    Observed,
-    Computed,
-    Recorded,
-    Verified,
-    Hypothesis,
 }
 
 #[derive(Serialize)]

@@ -247,7 +247,11 @@ export type MetadataStructure = {
   version: number;
   observations: {
     file: string; group: string; property: string; value: unknown; dataType: string;
-    evidence: { analyzer: string; key: string; acquisition: string };
+    evidence: {
+      analyzer: string; key: string; acquisition: string;
+      sourceClass?: 'source_bytes' | 'source_derived' | 'host_observation';
+      certainty?: 'observed' | 'computed' | 'recorded' | 'verified' | 'hypothesis';
+    };
   }[];
   blocks: { file: string; kind: string; offset: number; bytes: number }[];
   artifacts: { id: string; name: string; bytes: number | null; sha256: string | null; status: MetadataStructureStatus }[];

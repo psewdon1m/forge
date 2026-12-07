@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{MetadataFile, details, tools::Tools};
-use crate::{Error, Result};
+use crate::{
+    Error, Result,
+    project::privacy::evidence::{EvidenceCertainty, EvidenceSourceClass},
+};
 
 const MAX_BLOCKS: usize = 128;
 const MAX_OBSERVATIONS: usize = 512;
@@ -62,6 +65,10 @@ pub(super) struct Evidence {
     pub analyzer: String,
     pub key: String,
     acquisition: Acquisition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_class: Option<EvidenceSourceClass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    certainty: Option<EvidenceCertainty>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -212,6 +219,25 @@ impl Intelligence {
                 analyzer: analyzer.into(),
                 key: property.into(),
                 acquisition: Acquisition::Parsed,
+                source_class: Some(EvidenceSourceClass::SourceBytes),
+                certainty: Some(EvidenceCertainty::Observed),
+            },
+        );
+    }
+
+    #[cfg(windows)]
+    pub(super) fn host_fact(&mut self, file: &str, analyzer: &str, property: &str, value: Value) {
+        self.observe(
+            file,
+            analyzer,
+            property,
+            value,
+            Evidence {
+                analyzer: analyzer.into(),
+                key: property.into(),
+                acquisition: Acquisition::Parsed,
+                source_class: Some(EvidenceSourceClass::HostObservation),
+                certainty: Some(EvidenceCertainty::Observed),
             },
         );
     }
@@ -226,6 +252,8 @@ impl Intelligence {
                 analyzer: analyzer.into(),
                 key: property.into(),
                 acquisition: Acquisition::Computed,
+                source_class: Some(EvidenceSourceClass::SourceDerived),
+                certainty: Some(EvidenceCertainty::Computed),
             },
         );
     }
@@ -249,21 +277,30 @@ impl Intelligence {
                 if field.origin == details::Origin::Filesystem {
                     continue;
                 }
-                let evidence = match &field.source_tag {
-                    Some(tag) => Evidence {
-                        analyzer: "ExifTool".into(),
-                        key: tag.clone(),
-                        acquisition: Acquisition::Extracted,
-                    },
-                    None => Evidence {
-                        analyzer: "Metadata Inspector".into(),
-                        key: field.label.clone(),
-                        acquisition: if field.origin == details::Origin::Derived {
-                            Acquisition::Computed
-                        } else {
-                            Acquisition::Parsed
-                        },
-                    },
+                let (source_class, certainty, acquisition) =
+                    if field.origin == details::Origin::Derived {
+                        (
+                            EvidenceSourceClass::SourceDerived,
+                            EvidenceCertainty::Computed,
+                            Acquisition::Computed,
+                        )
+                    } else {
+                        (
+                            EvidenceSourceClass::SourceBytes,
+                            EvidenceCertainty::Observed,
+                            Acquisition::Parsed,
+                        )
+                    };
+                let (analyzer, key, acquisition) = field.source_tag.as_deref().map_or(
+                    ("Metadata Inspector", field.label.as_str(), acquisition),
+                    |tag| ("ExifTool", tag, Acquisition::Extracted),
+                );
+                let evidence = Evidence {
+                    analyzer: analyzer.into(),
+                    key: key.into(),
+                    acquisition,
+                    source_class: Some(source_class),
+                    certainty: Some(certainty),
                 };
                 self.observe(
                     "root",
@@ -283,7 +320,7 @@ impl Intelligence {
         let Some(tags) = tags.as_object() else { return };
         for (key, value) in tags {
             if analyzer == "FFprobe" {
-                self.fact(
+                self.metric(
                     "root",
                     analyzer,
                     key,
@@ -312,6 +349,14 @@ impl Intelligence {
                     analyzer: analyzer.into(),
                     key: key.clone(),
                     acquisition: Acquisition::Extracted,
+                    source_class: Some(
+                        if matches!(key.split(':').next(), Some("Composite" | "File")) {
+                            EvidenceSourceClass::SourceDerived
+                        } else {
+                            EvidenceSourceClass::SourceBytes
+                        },
+                    ),
+                    certainty: Some(EvidenceCertainty::Observed),
                 },
             );
         }
@@ -644,6 +689,12 @@ impl Walk<'_> {
                     .clone()
                     .unwrap_or_else(|| field.label.clone()),
                 acquisition: Acquisition::Extracted,
+                source_class: Some(if field.origin == details::Origin::Derived {
+                    EvidenceSourceClass::SourceDerived
+                } else {
+                    EvidenceSourceClass::SourceBytes
+                }),
+                certainty: Some(EvidenceCertainty::Observed),
             };
             self.report
                 .observe(id, &field.group, &field.label, json!(field.value), evidence);

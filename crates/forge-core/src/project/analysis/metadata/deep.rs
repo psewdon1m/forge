@@ -7,7 +7,7 @@ use super::intelligence::{self, Intelligence};
 use super::{semantic::copy_verified_media, *};
 use crate::local_tool::{Scratch, ToolOutput, run_bounded};
 
-const ALGORITHM: &str = "forge.metadata.deep.v3";
+const ALGORITHM: &str = "forge.metadata.deep.v4";
 const TOOL_LIMIT: u64 = 2 * 1024 * 1024;
 const TOOL_DEADLINE: Duration = Duration::from_secs(12);
 const MAX_CACHED_BYTES: usize = 4_195_328;
@@ -104,7 +104,7 @@ fn filesystem(project: &Project, file: &SourceFile, structure: &mut Intelligence
             .and_then(|(_, handle)| windows::file_facts(&handle));
         let status = if let Some(facts) = facts {
             for (property, value) in facts {
-                structure.fact("root", "Windows filesystem", property, value);
+                structure.host_fact("root", "Windows filesystem", property, value);
             }
             intelligence::Status::Complete
         } else {
