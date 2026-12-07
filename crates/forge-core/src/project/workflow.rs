@@ -174,7 +174,7 @@ impl Project {
         let file = collection
             .version(&self.connection, version_id)?
             .ok_or(Error::AssetUnavailable)?;
-        if self.is_verified_cleaner_version(version_id) {
+        if self.is_verified_privacy_version(version_id) {
             return Err(crate::project::privacy::receipts::rejected(
                 "Privacy outputs require Verified Export",
             ));
@@ -220,7 +220,7 @@ impl Project {
             return Err(Error::Invalid("Choose a workflow that produces files"));
         };
         if !crate::workflow::produces_files(type_id)
-            || type_id == crate::workflow::METADATA_CLEANER
+            || crate::workflow::privacy_producer(type_id)
             || paths.is_empty()
             || paths.len() > 5000
         {

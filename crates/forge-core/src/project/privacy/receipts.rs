@@ -163,6 +163,8 @@ pub(in crate::project) struct Receipt {
     format: AssetFormat,
     profile: String,
     approved_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) plan_digest: Option<String>,
     execution: String,
     coverage: String,
     verification: String,
@@ -171,6 +173,10 @@ pub(in crate::project) struct Receipt {
 impl Receipt {
     pub(super) fn version_id(&self) -> Uuid {
         self.version_id
+    }
+
+    pub(in crate::project) fn source_digest(&self) -> &str {
+        &self.source_digest
     }
 
     pub(in crate::project) fn verified(
@@ -194,10 +200,16 @@ impl Receipt {
             format: asset.format,
             profile: proof.profile.into(),
             approved_digest: proof.approved_digest,
+            plan_digest: None,
             execution: "Completed".into(),
             coverage: "Complete".into(),
             verification: "Passed".into(),
         }
+    }
+
+    pub(in crate::project) fn bind_redaction_plan(mut self, plan_digest: String) -> Self {
+        self.plan_digest = Some(plan_digest);
+        self
     }
 
     fn matches(&self, asset: &AssetRef) -> bool {

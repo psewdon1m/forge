@@ -64,7 +64,7 @@ pub(super) fn render_source(
     if (is_image(format) || format.is_vector())
         && let SourceFile::Managed(asset) = &source
         && !project.editor_outputs.contains_key(&asset.asset_id)
-        && !project.is_cleaner_asset(asset)
+        && !project.is_privacy_asset(asset)
     {
         return Ok(visual(
             AssetStore::open(&project.root, &project.connection, false)?

@@ -8,6 +8,11 @@ pub(crate) const DOCUMENTS: &str = "forge.documents";
 pub(crate) const CONVERTER: &str = "forge.converter";
 pub(crate) const COMPRESSOR: &str = "forge.compressor";
 pub(crate) const METADATA_CLEANER: &str = "forge.metadata-cleaner";
+pub(crate) const CONTENT_REDACTION: &str = "forge.content-redaction";
+
+pub(crate) fn privacy_producer(kind: &str) -> bool {
+    matches!(kind, METADATA_CLEANER | CONTENT_REDACTION)
+}
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -153,7 +158,14 @@ pub(crate) fn known(kind: &str) -> bool {
     signal(kind)
         || matches!(
             kind,
-            DOCUMENTS | CONVERTER | COMPRESSOR | METADATA_CLEANER | SAVER | EDITOR | LAYOUT
+            DOCUMENTS
+                | CONVERTER
+                | COMPRESSOR
+                | METADATA_CLEANER
+                | CONTENT_REDACTION
+                | SAVER
+                | EDITOR
+                | LAYOUT
         )
 }
 
@@ -164,7 +176,7 @@ pub(crate) fn accepts_signal(kind: &str) -> bool {
 pub(crate) fn produces_files(kind: &str) -> bool {
     matches!(
         kind,
-        DOCUMENTS | CONVERTER | COMPRESSOR | METADATA_CLEANER | EDITOR | LAYOUT
+        DOCUMENTS | CONVERTER | COMPRESSOR | METADATA_CLEANER | CONTENT_REDACTION | EDITOR | LAYOUT
     )
 }
 

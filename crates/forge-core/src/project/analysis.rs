@@ -252,7 +252,7 @@ impl Project {
             LinkedCollection::Managed(collection) => collection.skipped_videos(),
             LinkedCollection::Editor(_)
             | LinkedCollection::Directory(..)
-            | LinkedCollection::Cleaner(_)
+            | LinkedCollection::Privacy(_)
             | LinkedCollection::Live { .. } => 0,
         };
         let mut combined = Histogram::default();

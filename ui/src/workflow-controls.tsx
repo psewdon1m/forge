@@ -9,7 +9,7 @@ import { galleryReads } from './gallery-mosaic';
 export const defaultDocumentaryFolder = '.docs/archive';
 export const workflowTypes = {
   documents: 'forge.documents', converter: 'forge.converter', compressor: 'forge.compressor',
-  metadataCleaner: 'forge.metadata-cleaner',
+  metadataCleaner: 'forge.metadata-cleaner', contentRedaction: 'forge.content-redaction',
   layout: 'forge.layout', saver: 'forge.saver', ...signalTypes, simpleEditor: 'forge.simple-editor',
 } as const;
 
@@ -22,11 +22,11 @@ const strictPublicationPolicy = {
 export type LinkedExportPath = { folder: string; key: string };
 export type ConverterFormat = { source: string; targets: string[] };
 type Progress = {
-  phase: 'preparing' | 'converting' | 'compressing' | 'finishing' | 'archiving' | 'saving' | 'rendering' | 'cleaning';
+  phase: 'preparing' | 'converting' | 'compressing' | 'finishing' | 'archiving' | 'saving' | 'rendering' | 'cleaning' | 'redacting';
   startedAt: number; finishedAt?: number; fraction?: number; remainingMs?: number; total?: number;
 };
 export type WorkflowStatus = { state: 'done' | 'error' | 'running'; pulse?: string; signalAt?: number; detail?: string; sourceVersion?: string;
-  conversion?: Progress; compression?: Progress; revision?: Progress; render?: Progress; cleaning?: Progress };
+  conversion?: Progress; compression?: Progress; revision?: Progress; render?: Progress; cleaning?: Progress; redaction?: Progress };
 export type WorkflowEvent = {
   projectId: string; nodeId?: string; status?: WorkflowStatus; view?: ProjectView; signalSchedules?: Record<string, number>;
   signalDelivery?: { sourceId: string; pulse: string; signalAt: number; targets: { nodeId: string; portId: string; indicator: boolean }[] };

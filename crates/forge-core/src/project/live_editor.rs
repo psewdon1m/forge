@@ -231,7 +231,10 @@ impl Project {
         if editor.is_some() {
             return Ok(editor);
         }
-        self.open_cleaner_asset(asset)
+        match self.open_cleaner_asset(asset)? {
+            Some(file) => Ok(Some(file)),
+            None => self.open_redaction_asset(asset),
+        }
     }
 
     pub(super) fn open_verified_generated_asset(

@@ -24,6 +24,7 @@ const documentsType = 'forge.documents';
 const converterType = 'forge.converter';
 const compressorType = 'forge.compressor';
 const cleanerType = 'forge.metadata-cleaner';
+const redactionType = 'forge.content-redaction';
 const indicatorType = 'forge.indicator';
 const editorType = 'forge.simple-editor';
 const compressible = new Set(['jpg', 'jpeg', 'png', 'webp', ...video]);
@@ -31,7 +32,7 @@ const defaultDocumentaryFolder = '.docs/archive';
 const workflowLabel = node => node.content.typeId === documentsType && node.label === 'Documents' ? 'Documentary' : node.label;
 const historyEvents = new Map([
   [documentsType, 'documentary'], [converterType, 'converter'], [compressorType, 'compressor'], ['forge.saver', 'saver'],
-  [cleanerType, 'metadata-cleaner'], [indicatorType, 'indicator'], ['forge.layout', 'layout-export'],
+  [cleanerType, 'metadata-cleaner'], [redactionType, 'content-redaction'], [indicatorType, 'indicator'], ['forge.layout', 'layout-export'],
 ]);
 const layoutOperations = {
   layoutRenderFrames: 'Render frames',
@@ -72,7 +73,7 @@ const signalModes = new Map([
 ]);
 const legacySignal = 'forge.signal';
 const isSignal = type => type === legacySignal || signalModes.has(type);
-const runnable = new Set([documentsType, converterType, compressorType, cleanerType, 'forge.saver',
+const runnable = new Set([documentsType, converterType, compressorType, cleanerType, redactionType, 'forge.saver',
   'forge.layout', editorType, legacySignal, ...signalModes.keys()]);
 const filenameExt = value => path.extname(value).slice(1).toLowerCase();
 const nameOf = value => path.basename(value, path.extname(value));
@@ -518,7 +519,8 @@ export class WorkflowRunner {
         const progressKind = node.content.typeId === converterType ? 'conversion'
           : node.content.typeId === documentsType ? 'revision'
           : node.content.typeId === compressorType ? 'compression'
-          : node.content.typeId === cleanerType ? 'cleaning' : undefined;
+          : node.content.typeId === cleanerType ? 'cleaning'
+          : node.content.typeId === redactionType ? 'redaction' : undefined;
         let progress = progressKind && { phase: 'preparing', startedAt: Date.now() };
         let lastProgress = performance.now();
         const report = (state, detail) => this.#report(projectId, node.id, { state, pulse, signalAt, detail,
@@ -696,6 +698,14 @@ export class WorkflowRunner {
           if (link.target.nodeId === id && link.target.portId === relayInput) pendingSources.add(link.source.nodeId);
         }
       }
+    }
+    if (type === redactionType) {
+      const started = performance.now();
+      const { count } = await request({ kind: 'runRedaction', targetId: node.id, operationId: randomUUID() }, {
+        onProgress: ({ bytes, total }) => updateProgress({ phase: 'redacting', fraction: bytes / total, total,
+          remainingMs: bytes ? (performance.now() - started) * (total - bytes) / bytes : undefined }),
+      });
+      return count === 1 ? '1 file redacted and verified' : `${count} files redacted and verified`;
     }
     const rules = type === converterType ? conversionRules(config.rules) : undefined;
     if (rules && !sourceLinks.length) throw workflowError('WORKFLOW_INPUT_MISSING', 'Connect a file or Directory first.');

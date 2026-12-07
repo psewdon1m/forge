@@ -6,7 +6,7 @@ use super::{Error, Result, digest};
 
 const MAX_PIXELS: u64 = 20_000_000;
 
-pub(super) struct PngRebuild {
+pub(in crate::project) struct PngRebuild {
     pub bytes: Vec<u8>,
     pub width: u32,
     pub height: u32,
@@ -28,6 +28,14 @@ fn invalid() -> Error {
 }
 
 pub(super) fn png(source: &[u8]) -> Result<PngRebuild> {
+    let (width, height, rgb) = decode_png(source, false)?;
+    encode_rgb(width, height, &rgb)
+}
+
+pub(in crate::project) fn decode_png(
+    source: &[u8],
+    flatten_alpha: bool,
+) -> Result<(u32, u32, Vec<u8>)> {
     let mut decoder = Decoder::new(Cursor::new(source));
     decoder.set_transformations(Transformations::EXPAND);
     let mut reader = decoder.read_info().map_err(|_| invalid())?;
@@ -48,10 +56,14 @@ pub(super) fn png(source: &[u8]) -> Result<PngRebuild> {
         ColorType::Rgb => rgb.extend_from_slice(raw),
         ColorType::Rgba => {
             for sample in raw.chunks_exact(4) {
-                if sample[3] != 255 {
+                if !flatten_alpha && sample[3] != 255 {
                     return Err(unsupported());
                 }
-                rgb.extend_from_slice(&sample[..3]);
+                rgb.extend(
+                    sample[..3]
+                        .iter()
+                        .map(|&color| over_white(color, sample[3])),
+                );
             }
         }
         ColorType::Grayscale => {
@@ -61,22 +73,31 @@ pub(super) fn png(source: &[u8]) -> Result<PngRebuild> {
         }
         ColorType::GrayscaleAlpha => {
             for sample in raw.chunks_exact(2) {
-                if sample[1] != 255 {
+                if !flatten_alpha && sample[1] != 255 {
                     return Err(unsupported());
                 }
-                rgb.extend_from_slice(&[sample[0]; 3]);
+                rgb.extend_from_slice(&[over_white(sample[0], sample[1]); 3]);
             }
         }
         ColorType::Indexed => return Err(invalid()),
     }
-    let pixel_sha256 = digest(&rgb);
+    Ok((width, height, rgb))
+}
+
+fn over_white(color: u8, alpha: u8) -> u8 {
+    let alpha = u16::from(alpha);
+    ((u16::from(color) * alpha + 255 * (255 - alpha) + 127) / 255) as u8
+}
+
+pub(in crate::project) fn encode_rgb(width: u32, height: u32, rgb: &[u8]) -> Result<PngRebuild> {
+    let pixel_sha256 = digest(rgb);
     let mut bytes = Vec::new();
     let mut encoder = Encoder::new(&mut bytes, width, height);
     encoder.set_color(ColorType::Rgb);
     encoder.set_depth(BitDepth::Eight);
     encoder
         .write_header()
-        .and_then(|mut writer| writer.write_image_data(&rgb))
+        .and_then(|mut writer| writer.write_image_data(rgb))
         .map_err(|_| invalid())?;
     Ok(PngRebuild {
         bytes,

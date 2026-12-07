@@ -434,7 +434,9 @@ fn output(content: &Content, port: &str) -> Option<DataType> {
             }
             (Some(PALETTE), "palette") => Some(DataType::ColorPalette),
             (Some(METADATA), "metadata") => Some(DataType::MetadataCollection),
-            (Some(crate::workflow::METADATA_CLEANER), "data") => Some(DataType::MetadataCollection),
+            (Some(kind), "data") if crate::workflow::privacy_producer(kind) => {
+                Some(DataType::MetadataCollection)
+            }
             (Some(COMPARISON), "comparison") => Some(DataType::ComparisonResult),
             (Some(crate::checklist::CHECKLIST_TYPE), "text") => Some(DataType::TextContent),
             (Some(crate::checklist::CHECKLIST_TYPE), "completions") => {

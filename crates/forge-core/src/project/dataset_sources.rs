@@ -125,6 +125,12 @@ impl Project {
                         if matches!(&source.content, Content::Portal { type_id, .. } if type_id == crate::workflow::METADATA_CLEANER)
                         {
                             workbook.append_metadata(&source.label, self.cleaner_table(source.id));
+                        } else if matches!(&source.content, Content::Portal { type_id, .. } if type_id == crate::workflow::CONTENT_REDACTION)
+                        {
+                            workbook.append_metadata(
+                                "Content Redaction results",
+                                self.redaction_table(source.id),
+                            );
                         } else {
                             workbook.append_metadata(
                                 "Inspection results",

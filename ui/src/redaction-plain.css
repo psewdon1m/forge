@@ -1,0 +1,56 @@
+.redaction-plain {
+  display: grid;
+  grid-template-columns: minmax(9rem, 13rem) minmax(0, 1fr) minmax(9rem, 13rem);
+  gap: 0.8rem;
+  width: 100%;
+  min-height: min(70vh, 58rem);
+}
+
+.redaction-sources, .redaction-masks, .redaction-center {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  min-width: 0;
+}
+
+.redaction-plain button {
+  padding: 0.35rem 0.6rem;
+  border: 1px solid currentColor;
+  border-radius: 0.35rem;
+  background: transparent;
+  color: inherit;
+}
+
+.redaction-plain button[aria-pressed='true'] { background: color-mix(in srgb, currentColor 15%, transparent); }
+.redaction-plain button:disabled { opacity: 0.48; }
+.redaction-sources button[aria-pressed] { display: grid; text-align: left; }
+.redaction-sources button[aria-pressed] span { font-size: 0.82rem; }
+.redaction-tools { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.redaction-masks h3, .redaction-masks p, .redaction-sources p, .redaction-center p { margin: 0; }
+.redaction-masks ol { margin: 0; padding-left: 1.4rem; }
+.redaction-masks li button { margin-left: 0.22rem; }
+
+.redaction-viewport {
+  flex: 1;
+  min-height: 16rem;
+  max-height: 70vh;
+  overflow: auto;
+  background: #16191d;
+  overscroll-behavior: contain;
+}
+
+.redaction-stage { position: relative; margin-inline: auto; }
+.redaction-image { position: absolute; inset: 0 auto auto 0; transform-origin: 0 0; isolation: isolate; }
+.redaction-image.editable { cursor: crosshair; touch-action: none; }
+.redaction-image img, .redaction-grid { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.redaction-image img { object-fit: fill; user-select: none; }
+.redaction-difference { mix-blend-mode: difference; }
+.redaction-region { position: absolute; background: #0009; outline: 1px solid #f4ad56; pointer-events: none; }
+.redaction-grid {
+  background-image: repeating-linear-gradient(90deg, #fff7 0 1px, transparent 1px 12.5%), repeating-linear-gradient(0deg, #fff7 0 1px, transparent 1px 12.5%);
+}
+
+@media (max-width: 850px) {
+  .redaction-plain { grid-template-columns: minmax(8rem, 12rem) minmax(0, 1fr); }
+  .redaction-masks { grid-column: 2; }
+}

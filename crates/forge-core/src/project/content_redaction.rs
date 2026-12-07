@@ -1,0 +1,444 @@
+mod raster;
+
+use std::{
+    fs::File,
+    io::{self, Seek, Write},
+};
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use rusqlite::{OptionalExtension, params};
+
+use super::{
+    AssetFormat, AssetRef, Content, Error, Project, Result, SourceFile, Space, Uuid, digest,
+};
+use super::{
+    metadata_cleaner::{
+        ephemeral,
+        raster::{PngRebuild, encode_rgb},
+    },
+    privacy::{
+        receipts::{self, Receipt},
+        source_snapshot::{SourceIdentity, SourceSnapshot},
+    },
+};
+use crate::workflow::CONTENT_REDACTION;
+use serde::{Deserialize, Serialize};
+
+pub use raster::RedactionRegion;
+
+const RENDER_PROFILE: &str = "forge.redaction.static-rgb8-white.v1";
+const RENDERER_VERSION: &str = "forge-raster-v1/image-0.25.10/png-0.18.1";
+const MAX_FILES: usize = 256;
+const MAX_PREVIEW_BYTES: usize = 24 * 1024 * 1024;
+
+fn unsupported() -> Error {
+    Error::Link(
+        "REDACTION_RENDER_UNSUPPORTED",
+        "This source has no complete renderer in the static PNG and JPEG profile",
+    )
+}
+
+fn review_required() -> Error {
+    Error::Link(
+        "REDACTION_REVIEW_REQUIRED",
+        "Review and approve the final preview for every connected file",
+    )
+}
+
+fn outdated() -> Error {
+    Error::Link(
+        "REDACTION_PLAN_OUTDATED",
+        "The source or final preview changed. Review and approve it again",
+    )
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Plan {
+    schema_version: u8,
+    renderer_version: String,
+    render_profile: String,
+    source_version: Uuid,
+    source_sha256: String,
+    width: u32,
+    height: u32,
+    preview_sha256: String,
+    preview_pixel_sha256: String,
+    regions: Vec<RedactionRegion>,
+}
+
+impl Plan {
+    fn current_renderer(&self) -> bool {
+        self.schema_version == 1
+            && self.renderer_version == RENDERER_VERSION
+            && self.render_profile == RENDER_PROFILE
+    }
+}
+
+struct Output {
+    asset: AssetRef,
+    handle: File,
+}
+
+pub(super) struct Batch {
+    id: Uuid,
+    outputs: Vec<Output>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedactionInputs {
+    files: Vec<ReviewInput>,
+    unavailable: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewInput {
+    source_version: Uuid,
+    format: Option<AssetFormat>,
+    supported: bool,
+    regions: Option<Vec<RedactionRegion>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedactionPreview {
+    png: String,
+    width: u32,
+    height: u32,
+    approval_token: String,
+    approval_outdated: bool,
+}
+
+impl Project {
+    pub(super) fn redaction_input(
+        &self,
+        space: &Space,
+        target: Uuid,
+    ) -> Result<(Vec<SourceFile>, usize)> {
+        if !space.nodes.iter().any(|node| node.id == target &&
+            matches!(&node.content, Content::Portal { type_id, schema_version: 1, .. } if type_id == CONTENT_REDACTION)) {
+            return Err(Error::Invalid("Choose a Content Redaction object"));
+        }
+        let (files, unavailable) = self.privacy_linked_inputs(space, target)?;
+        if files.len() + unavailable > MAX_FILES {
+            return Err(Error::Limit);
+        }
+        Ok((files, unavailable))
+    }
+
+    pub fn redaction_inputs(&self, target: Uuid) -> Result<RedactionInputs> {
+        let (space, _, _) = self.read_data_head()?;
+        let (files, unavailable) = self.redaction_input(&space, target)?;
+        let files = files
+            .iter()
+            .map(|file| {
+                let source_version = file.version_id();
+                let format = file.format();
+                let regions = self
+                    .redaction_plan(target, source_version)?
+                    .and_then(|bytes| serde_json::from_slice::<Plan>(&bytes).ok())
+                    .filter(|plan| plan.current_renderer() && plan.source_version == source_version)
+                    .map(|plan| plan.regions);
+                Ok(ReviewInput {
+                    source_version,
+                    format,
+                    supported: matches!(format, Some(AssetFormat::Jpeg | AssetFormat::Png)),
+                    regions,
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(RedactionInputs { files, unavailable })
+    }
+
+    fn redaction_source(&self, target: Uuid, source: Uuid) -> Result<SourceFile> {
+        let (space, _, _) = self.read_data_head()?;
+        let (files, _) = self.redaction_input(&space, target)?;
+        files
+            .into_iter()
+            .find(|file| file.version_id() == source)
+            .ok_or_else(outdated)
+    }
+
+    pub fn redaction_preview(
+        &self,
+        target: Uuid,
+        source: Uuid,
+        regions: Vec<RedactionRegion>,
+    ) -> Result<RedactionPreview> {
+        let mut file = self.redaction_source(target, source)?;
+        let (_, output, plan) = render(self, &mut file, regions, || Ok(()))?;
+        if output.bytes.len() > MAX_PREVIEW_BYTES {
+            return Err(Error::Limit);
+        }
+        let approval_outdated = self.redaction_plan(target, source)?.is_some_and(|saved| {
+            serde_json::from_slice::<Plan>(&saved).map_or(true, |approved| {
+                !approved.current_renderer()
+                    || approved.source_version != plan.source_version
+                    || approved.source_sha256 != plan.source_sha256
+                    || (approved.width, approved.height) != (plan.width, plan.height)
+            })
+        });
+        Ok(RedactionPreview {
+            png: STANDARD.encode(output.bytes),
+            width: output.width,
+            height: output.height,
+            approval_token: digest(&serde_json::to_vec(&plan)?),
+            approval_outdated,
+        })
+    }
+
+    pub fn approve_redaction(
+        &mut self,
+        target: Uuid,
+        source: Uuid,
+        regions: Vec<RedactionRegion>,
+        approval_token: &str,
+    ) -> Result<()> {
+        let mut file = self.redaction_source(target, source)?;
+        let (_, output, plan) = render(self, &mut file, regions, || Ok(()))?;
+        let bytes = serde_json::to_vec(&plan)?;
+        if digest(&bytes) != approval_token || output.bytes.len() > MAX_PREVIEW_BYTES {
+            return Err(outdated());
+        }
+        recheck_source(self, &mut file, &plan.source_sha256, || Ok(()))?;
+        if self.redaction_plan(target, source)?.as_deref() != Some(&bytes) {
+            self.connection.execute(
+                "INSERT INTO privacy_redaction_plans (target_id, source_version_id, plan) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(target_id, source_version_id) DO UPDATE SET plan = excluded.plan",
+                params![target.to_string(), source.to_string(), bytes],
+            )?;
+            self.redaction_outputs.remove(&target);
+        }
+        Ok(())
+    }
+
+    pub fn revoke_redaction(&mut self, target: Uuid, source: Uuid) -> Result<()> {
+        self.redaction_source(target, source)?;
+        let removed = self.connection.execute(
+            "DELETE FROM privacy_redaction_plans WHERE target_id = ?1 AND source_version_id = ?2",
+            params![target.to_string(), source.to_string()],
+        )?;
+        if removed != 0 {
+            self.redaction_outputs.remove(&target);
+        }
+        Ok(())
+    }
+
+    pub(super) fn redaction_plan(&self, target: Uuid, source: Uuid) -> Result<Option<Vec<u8>>> {
+        Ok(self.connection.query_row(
+            "SELECT plan FROM privacy_redaction_plans WHERE target_id = ?1 AND source_version_id = ?2",
+            params![target.to_string(), source.to_string()], |row| row.get(0),
+        ).optional()?)
+    }
+
+    pub fn run_redaction(
+        &mut self,
+        target: Uuid,
+        batch_id: Uuid,
+        mut observe: impl FnMut(u64, u64) -> Result<()>,
+    ) -> Result<usize> {
+        let (space, _, _) = self.read_data_head()?;
+        let (mut sources, unavailable) = self.redaction_input(&space, target)?;
+        if sources.is_empty() || unavailable != 0 {
+            return Err(review_required());
+        }
+        let mut outputs = Vec::new();
+        let mut receipts_out = Vec::new();
+        let total = sources.len() as u64;
+        let mut input_bytes = 0_u64;
+        let mut output_bytes = 0_u64;
+        for (index, source) in sources.iter_mut().enumerate() {
+            let mut checkpoint = || observe(index as u64, total);
+            checkpoint()?;
+            input_bytes = input_bytes
+                .checked_add(source.bytes())
+                .ok_or(Error::Limit)?;
+            if input_bytes > receipts::MAX_RELEASE_BYTES {
+                return Err(Error::Limit);
+            }
+            let saved = self
+                .redaction_plan(target, source.version_id())?
+                .ok_or_else(review_required)?;
+            let saved_plan: Plan = serde_json::from_slice(&saved).map_err(|_| outdated())?;
+            let (identity, rendered, plan) =
+                render(self, source, saved_plan.regions, &mut checkpoint)?;
+            if serde_json::to_vec(&plan)? != saved {
+                return Err(outdated());
+            }
+            output_bytes = output_bytes
+                .checked_add(rendered.bytes.len() as u64)
+                .ok_or(Error::Limit)?;
+            if output_bytes > receipts::MAX_RELEASE_BYTES {
+                return Err(Error::Limit);
+            }
+            let asset = AssetRef {
+                asset_id: Uuid::new_v4(),
+                version_id: Uuid::new_v4(),
+                name: format!("file-{:04}.png", index + 1),
+                format: AssetFormat::Png,
+                bytes: rendered.bytes.len() as u64,
+                sha256: digest(&rendered.bytes),
+            };
+            let mut handle = ephemeral()?;
+            handle.write_all(&rendered.bytes)?;
+            let proof = receipts::verify_png(
+                &mut handle,
+                &asset,
+                plan.width,
+                plan.height,
+                &plan.preview_pixel_sha256,
+                &mut checkpoint,
+            )?;
+            receipts_out.push(
+                Receipt::verified(target, batch_id, identity, &asset, proof)
+                    .bind_redaction_plan(digest(&saved)),
+            );
+            outputs.push(Output { asset, handle });
+        }
+        let (space, _, _) = self.read_data_head()?;
+        let (mut current, unavailable) = self.redaction_input(&space, target)?;
+        if unavailable != 0
+            || current.len() != sources.len()
+            || current
+                .iter()
+                .zip(&sources)
+                .any(|(a, b)| !a.same_version(b))
+        {
+            return Err(outdated());
+        }
+        for (source, receipt) in current.iter_mut().zip(&receipts_out) {
+            recheck_source(self, source, receipt.source_digest(), || {
+                observe(total - 1, total)
+            })?;
+        }
+        observe(total, total)?;
+        receipts::replace_batch(&self.connection, target, &receipts_out)?;
+        self.redaction_outputs.insert(
+            target,
+            Batch {
+                id: batch_id,
+                outputs,
+            },
+        );
+        Ok(total as usize)
+    }
+
+    pub(super) fn redaction_assets(&self, target: Uuid) -> Vec<AssetRef> {
+        self.redaction_outputs
+            .get(&target)
+            .map_or_else(Vec::new, |batch| {
+                batch
+                    .outputs
+                    .iter()
+                    .map(|file| file.asset.clone())
+                    .collect()
+            })
+    }
+
+    pub(super) fn redaction_batch(&self, target: Uuid, id: Uuid) -> Option<Vec<AssetRef>> {
+        (self.redaction_outputs.get(&target)?.id == id).then(|| self.redaction_assets(target))
+    }
+
+    pub(super) fn redaction_has_version(&self, version: Uuid) -> bool {
+        self.redaction_outputs
+            .values()
+            .flat_map(|batch| &batch.outputs)
+            .any(|output| output.asset.version_id == version)
+    }
+
+    pub(super) fn open_redaction_asset(&self, asset: &AssetRef) -> Result<Option<File>> {
+        self.redaction_outputs
+            .values()
+            .flat_map(|batch| &batch.outputs)
+            .find(|output| &output.asset == asset)
+            .map(|output| {
+                let mut handle = output.handle.try_clone()?;
+                handle.rewind()?;
+                Ok(handle)
+            })
+            .transpose()
+    }
+
+    pub(super) fn redaction_table(&self, target: Uuid) -> Vec<[String; 5]> {
+        self.redaction_assets(target)
+            .iter()
+            .enumerate()
+            .flat_map(|(index, asset)| {
+                [
+                    ("File", "Format", asset.format.suffix()),
+                    ("Result", "Policy", receipts::POLICY_ID),
+                    ("Result", "Execution", "Completed"),
+                    (
+                        "Result",
+                        "Coverage",
+                        "Complete for the approved static raster",
+                    ),
+                    ("Result", "Independent verification", "Passed"),
+                ]
+                .map(|(group, field, value)| {
+                    [
+                        (index + 1).to_string(),
+                        group.into(),
+                        field.into(),
+                        value.into(),
+                        "Content Redaction".into(),
+                    ]
+                })
+            })
+            .collect()
+    }
+}
+
+fn render(
+    project: &Project,
+    source: &mut SourceFile,
+    regions: Vec<RedactionRegion>,
+    mut checkpoint: impl FnMut() -> Result<()>,
+) -> Result<(SourceIdentity, PngRebuild, Plan)> {
+    let format = source.format().ok_or_else(unsupported)?;
+    if !matches!(format, AssetFormat::Png | AssetFormat::Jpeg) {
+        return Err(unsupported());
+    }
+    let (bytes, identity) =
+        SourceSnapshot::read(project, source, receipts::MAX_RASTER_BYTES, &mut checkpoint)?
+            .into_parts();
+    let (width, height, mut rgb) = raster::render(&bytes, format)?;
+    checkpoint()?;
+    raster::mask(&mut rgb, width, height, &regions)?;
+    let output = encode_rgb(width, height, &rgb)?;
+    checkpoint()?;
+    let plan = Plan {
+        schema_version: 1,
+        renderer_version: RENDERER_VERSION.into(),
+        render_profile: RENDER_PROFILE.into(),
+        source_version: identity.version_id,
+        source_sha256: identity.sha256.clone(),
+        width,
+        height,
+        preview_sha256: digest(&output.bytes),
+        preview_pixel_sha256: output.pixel_sha256.clone(),
+        regions,
+    };
+    Ok((identity, output, plan))
+}
+
+fn recheck_source(
+    project: &Project,
+    source: &mut SourceFile,
+    expected: &str,
+    checkpoint: impl FnMut() -> Result<()>,
+) -> Result<()> {
+    let identity = SourceSnapshot::copy(
+        project,
+        source,
+        &mut io::sink(),
+        receipts::MAX_RASTER_BYTES,
+        checkpoint,
+    )?;
+    if identity.sha256 != expected {
+        return Err(outdated());
+    }
+    Ok(())
+}

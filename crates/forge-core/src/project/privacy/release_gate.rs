@@ -24,6 +24,13 @@ use crate::{AssetRef, Content, Error, Result, workflow};
 const PUBLICATION: &str = "publication";
 const MAX_RELEASE_FILES: usize = 256;
 
+#[derive(Default)]
+struct ApprovalWalk {
+    checked_bytes: u64,
+    visiting: HashSet<(Uuid, Uuid)>,
+    verified: HashSet<(Uuid, Uuid)>,
+}
+
 impl Project {
     pub fn publish_verified_export(
         &self,
@@ -215,64 +222,139 @@ impl Project {
         batches: &BTreeMap<(Uuid, Uuid), Vec<Receipt>>,
         checkpoint: &mut impl FnMut() -> Result<()>,
     ) -> Result<()> {
-        let changed =
-            || rejected("The approved source or output batch changed. Run the Cleaner again");
-        let mut checked_bytes = 0_u64;
-        for (&(producer, batch), receipts) in batches {
-            let (approved_mode, approved) = self
-                .complete_privacy_batch(producer, batch)
-                .ok_or_else(changed)?;
-            if approved.len() != receipts.len() {
-                return Err(rejected(
-                    "A verified publication must contain the complete approved batch",
-                ));
-            }
-            let (inputs, unavailable, mode) =
-                self.cleaner_input(space, producer).map_err(|_| changed())?;
-            if mode != approved_mode || unavailable != 0 || inputs.len() != receipts.len() {
-                return Err(changed());
-            }
-            let approved_versions: HashSet<_> =
-                approved.iter().map(|asset| asset.version_id).collect();
-            let bindings: BTreeMap<_, _> = receipts
-                .iter()
-                .map(|receipt| (receipt.source_version_id, receipt.source_digest.as_str()))
-                .collect();
-            for receipt in receipts {
-                if !approved_versions.contains(&receipt.version_id()) {
-                    return Err(changed());
-                }
-            }
-            for mut source in inputs {
-                let expected = bindings.get(&source.version_id()).ok_or_else(changed)?;
-                // Until release approvals include a dependency graph, an upstream
-                // privacy output cannot substitute for the original approved source.
-                if self.is_verified_cleaner_version(source.version_id()) {
-                    return Err(rejected(
-                        "A chained privacy result requires approval of its full lineage",
-                    ));
-                }
-                checked_bytes = checked_bytes
-                    .checked_add(source.bytes())
-                    .ok_or(Error::Limit)?;
-                if checked_bytes > MAX_RELEASE_BYTES {
-                    return Err(Error::Limit);
-                }
-                let actual = SourceSnapshot::copy(
-                    self,
-                    &mut source,
-                    &mut io::sink(),
-                    MAX_RASTER_BYTES,
-                    &mut *checkpoint,
-                )
-                .map_err(source_error)?;
-                if actual.sha256 != *expected {
-                    return Err(changed());
-                }
-            }
+        let mut walk = ApprovalWalk::default();
+        for (&key, receipts) in batches {
+            self.check_approved_batch(space, key, receipts, &mut walk, checkpoint)?;
         }
         Ok(())
     }
+
+    fn approved_outputs(
+        &self,
+        (producer, batch): (Uuid, Uuid),
+    ) -> Result<(Option<workflow::CleanerMode>, Vec<AssetRef>)> {
+        let (mode, outputs) = self
+            .redaction_batch(producer, batch)
+            .map(|outputs| (None, outputs))
+            .or_else(|| {
+                self.complete_cleaner_batch(producer, batch)
+                    .map(|(mode, outputs)| (Some(mode), outputs))
+            })
+            .ok_or_else(approval_changed)?;
+        if outputs.len() > MAX_RELEASE_FILES {
+            return Err(Error::Limit);
+        }
+        Ok((mode, outputs))
+    }
+
+    fn check_approved_batch(
+        &self,
+        space: &Space,
+        key: (Uuid, Uuid),
+        receipts: &[Receipt],
+        walk: &mut ApprovalWalk,
+        checkpoint: &mut impl FnMut() -> Result<()>,
+    ) -> Result<()> {
+        let (producer, _) = key;
+        let (cleaner_mode, outputs) = self.approved_outputs(key)?;
+        if outputs.len() != receipts.len() {
+            return Err(rejected(
+                "A verified publication must contain the complete approved batch",
+            ));
+        }
+        let versions: HashSet<_> = outputs.iter().map(|asset| asset.version_id).collect();
+        if receipts.iter().any(|receipt| {
+            (receipt.target_id, receipt.batch_id) != key
+                || !versions.contains(&receipt.version_id())
+        }) {
+            return Err(approval_changed());
+        }
+        if walk.verified.contains(&key) {
+            return Ok(());
+        }
+        if walk.visiting.len() >= 32 || !walk.visiting.insert(key) {
+            return Err(rejected(
+                "The verification lineage is cyclic or exceeds its depth limit",
+            ));
+        }
+        let (inputs, unavailable) = if let Some(approved_mode) = cleaner_mode {
+            let (inputs, unavailable, current_mode) = self
+                .cleaner_input(space, producer)
+                .map_err(|_| approval_changed())?;
+            if approved_mode != current_mode {
+                return Err(approval_changed());
+            }
+            (inputs, unavailable)
+        } else {
+            self.redaction_input(space, producer)
+                .map_err(|_| approval_changed())?
+        };
+        let bindings: BTreeMap<_, _> = receipts
+            .iter()
+            .map(|receipt| (receipt.source_version_id, receipt))
+            .collect();
+        if unavailable != 0 || inputs.len() != receipts.len() || bindings.len() != inputs.len() {
+            return Err(approval_changed());
+        }
+        for mut source in inputs {
+            let expected = bindings
+                .get(&source.version_id())
+                .ok_or_else(approval_changed)?;
+            let active_plan = if cleaner_mode.is_none() {
+                Some(
+                    self.redaction_plan(producer, source.version_id())?
+                        .ok_or_else(approval_changed)?,
+                )
+            } else {
+                None
+            };
+            if active_plan.as_deref().map(super::super::digest) != expected.plan_digest {
+                return Err(approval_changed());
+            }
+            walk.checked_bytes = walk
+                .checked_bytes
+                .checked_add(source.bytes())
+                .ok_or(Error::Limit)?;
+            if walk.checked_bytes > MAX_RELEASE_BYTES {
+                return Err(Error::Limit);
+            }
+            let actual = SourceSnapshot::copy(
+                self,
+                &mut source,
+                &mut io::sink(),
+                MAX_RASTER_BYTES,
+                &mut *checkpoint,
+            )
+            .map_err(source_error)?;
+            if actual.sha256 != expected.source_digest {
+                return Err(approval_changed());
+            }
+            if let SourceFile::Managed(asset) = source
+                && self.is_verified_privacy_version(asset.version_id)
+            {
+                let receipt = receipts::for_asset(&self.connection, &asset)?;
+                let parent = (receipt.target_id, receipt.batch_id);
+                if !walk.verified.contains(&parent) {
+                    let upstream = self
+                        .approved_outputs(parent)?
+                        .1
+                        .iter()
+                        .map(|asset| receipts::for_asset(&self.connection, asset))
+                        .collect::<Result<Vec<_>>>()?;
+                    self.check_approved_batch(space, parent, &upstream, walk, checkpoint)?;
+                }
+            }
+        }
+        walk.visiting.remove(&key);
+        walk.verified.insert(key);
+        Ok(())
+    }
+}
+
+fn approval_changed() -> Error {
+    rejected(
+        "An approved source, plan or output batch changed. Review the inputs and run the privacy workflow again",
+    )
 }
 
 fn source_error(error: Error) -> Error {

@@ -164,7 +164,7 @@ impl Project {
         match self.current_metadata_file(target, result, version)?.asset {
             SourceFile::Managed(asset)
                 if !self.editor_outputs.contains_key(&asset.asset_id)
-                    && !self.is_cleaner_asset(&asset) =>
+                    && !self.is_privacy_asset(&asset) =>
             {
                 Ok(Some(asset))
             }
@@ -469,7 +469,7 @@ fn read_metadata(
     );
     details::filesystem(&mut inspection, path.as_deref(), &filesystem);
     if path.is_none() {
-        let source = if matches!(&asset, SourceFile::Managed(file) if project.is_cleaner_asset(file))
+        let source = if matches!(&asset, SourceFile::Managed(file) if project.is_privacy_asset(file))
         {
             "Metadata Cleaner output"
         } else {

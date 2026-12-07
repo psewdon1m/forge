@@ -2450,6 +2450,20 @@ bridge('metadata-cleaner-status', input => {
   return current.ok ? core.request({ kind: 'metadataCleanerStatus', targetId: input.targetId }) : current;
 }, { observe: false });
 
+bridge('redaction-inputs', input => coreRequestWhenAvailable(input, {
+  kind: 'redactionInputs', targetId: input.targetId,
+}), { observe: false });
+bridge('redaction-preview', input => coreRequestWhenAvailable(input, {
+  kind: 'redactionPreview', targetId: input.targetId, sourceVersion: input.sourceVersion, regions: input.regions,
+}), { observe: false });
+bridge('redaction-approve', input => coreRequestWhenAvailable(input, {
+  kind: 'approveRedaction', targetId: input.targetId, sourceVersion: input.sourceVersion,
+  regions: input.regions, approvalToken: input.approvalToken,
+}), { observe: false });
+bridge('redaction-revoke', input => coreRequestWhenAvailable(input, {
+  kind: 'revokeRedaction', targetId: input.targetId, sourceVersion: input.sourceVersion,
+}), { observe: false });
+
 bridge('metadata-intelligence', input => metadataAutoScan.foreground(async () => {
   const current = currentAsset(input);
   if (!current.ok) return current;

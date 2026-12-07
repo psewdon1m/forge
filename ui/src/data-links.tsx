@@ -222,6 +222,14 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
       { ...signalPort, description: 'Emitted when every input file has been cleaned' },
     ],
   };
+  if (kind === 'contentRedaction') return {
+    inputs: [{ id: 'files', label: 'Files', types: fileCollections, required: true }, signalInput],
+    outputs: [
+      { id: 'files', label: 'Files', types: ['FileCollection'], description: 'Rebuilt and independently verified raster files' },
+      { id: 'data', label: 'Data', types: ['MetadataCollection'], description: 'Coverage and verification status for Dataset' },
+      { ...signalPort, description: 'Emitted after every approved file passes verification' },
+    ],
+  };
   if (kind === 'comparison') return {
     inputs: [{ id: 'sources', types: fileCollections, label: 'Media', required: true }],
     outputs: [],

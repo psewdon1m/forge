@@ -34,6 +34,7 @@ mod analysis;
 mod backup;
 mod cinema;
 mod clipboard;
+mod content_redaction;
 mod dataset_sources;
 mod editor;
 mod file_filters;
@@ -42,6 +43,7 @@ mod imported_sources;
 mod intelligent;
 mod live_editor;
 mod metadata_cleaner;
+pub use content_redaction::RedactionRegion;
 pub use metadata_cleaner::FlattenedCleanerPdf;
 mod privacy;
 mod research;
@@ -182,6 +184,7 @@ pub struct Project {
     canonical_root: PathBuf,
     editor_outputs: std::collections::HashMap<Uuid, live_editor::Output>,
     cleaner_outputs: std::collections::HashMap<Uuid, metadata_cleaner::Batch>,
+    redaction_outputs: std::collections::HashMap<Uuid, content_redaction::Batch>,
     _lock: File,
 }
 
@@ -529,6 +532,7 @@ impl Project {
             canonical_root: fs::canonicalize(root)?,
             editor_outputs: std::collections::HashMap::new(),
             cleaner_outputs: std::collections::HashMap::new(),
+            redaction_outputs: std::collections::HashMap::new(),
             _lock: lock,
         };
         let (space, _, _) = project.read_head()?;
@@ -948,6 +952,8 @@ impl Project {
         tx.commit()?;
         self.cleaner_outputs
             .retain(|id, _| state.nodes.iter().any(|node| node.id == *id));
+        self.redaction_outputs
+            .retain(|id, _| state.nodes.iter().any(|node| node.id == *id));
         Ok(revision)
     }
 
@@ -1114,7 +1120,7 @@ impl Project {
         version_id: Uuid,
         destination: &Path,
     ) -> Result<()> {
-        if self.is_verified_cleaner_version(version_id) {
+        if self.is_verified_privacy_version(version_id) {
             return Err(privacy::receipts::rejected(
                 "Privacy outputs require Verified Export",
             ));

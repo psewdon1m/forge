@@ -187,6 +187,10 @@ export type DataLink = { id: string; source: LinkPort; target: LinkPort; dataTyp
 export type PaletteColors = 2 | 4 | 6 | 8 | 10 | 12 | 14 | 16 | 18 | 20;
 export type Swatch = { hex: string; basisPoints: number };
 export type AnalysisTarget = { projectId: string; targetId: string };
+export type RedactionRegion = { x0: number; y0: number; x1: number; y1: number };
+export type RedactionInput = { sourceVersion: string; format: AssetFormat | null; supported: boolean; regions: RedactionRegion[] | null };
+export type RedactionPreview = { png: string; width: number; height: number; approvalToken: string; approvalOutdated: boolean };
+type RedactionRequest = AnalysisTarget & { sourceVersion: string };
 export type AnalysisRun = AnalysisTarget & { operationId: string; baseRevision: number };
 export type EditorSelection = { linkId: string; sourceRevision: string; versionId: string };
 export type EditorOperation =
@@ -731,6 +735,10 @@ declare global {
         metadataRuntimeStatus(): Promise<Reply<MetadataRuntimeStatus>>;
         retryMetadataRuntime(): Promise<Reply<MetadataRuntimeStatus>>;
         metadataCleanerStatus(input: AnalysisTarget): Promise<Reply<{ total: number; last: { id: string; mode: 'balance' | 'full' | 'safe' | 'uncompromising'; total: number; cleaned: number; failed: number } | null }>>;
+        redactionInputs(input: AnalysisTarget): Promise<Reply<{ files: RedactionInput[]; unavailable: number }>>;
+        redactionPreview(input: RedactionRequest & { regions: RedactionRegion[] }): Promise<Reply<RedactionPreview>>;
+        redactionApprove(input: RedactionRequest & { regions: RedactionRegion[]; approvalToken: string }): Promise<Reply<object>>;
+        redactionRevoke(input: RedactionRequest): Promise<Reply<object>>;
         metadataHistory(input: AnalysisTarget & { before?: number }): Promise<Reply<AnalysisHistoryItem<MetadataSummary>[]>>;
         metadataFiles(input: AnalysisTarget & { resultId: string; offset: number; limit: number }): Promise<Reply<MetadataPage>>;
         metadataPreview(input: AnalysisTarget & { resultId: string; versionId: string; embedded?: boolean }): Promise<Reply<MetadataPreview | null>>;

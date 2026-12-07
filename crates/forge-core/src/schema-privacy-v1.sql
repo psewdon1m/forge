@@ -6,3 +6,10 @@ CREATE TABLE IF NOT EXISTS privacy_receipts (
   policy_digest TEXT NOT NULL CHECK (length(policy_digest) = 64),
   receipt BLOB NOT NULL CHECK (length(receipt) BETWEEN 1 AND 16384)
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS privacy_redaction_plans (
+  target_id TEXT NOT NULL,
+  source_version_id TEXT NOT NULL,
+  plan BLOB NOT NULL CHECK (length(plan) BETWEEN 1 AND 32768),
+  PRIMARY KEY (target_id, source_version_id)
+) STRICT;

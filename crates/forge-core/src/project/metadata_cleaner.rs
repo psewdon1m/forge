@@ -4,7 +4,7 @@ mod images;
 mod media;
 mod models;
 mod photo_crop;
-mod raster;
+pub(super) mod raster;
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -153,6 +153,15 @@ impl Project {
             matches!(&node.content, Content::Portal { type_id, schema_version: 1, .. } if type_id == METADATA_CLEANER))
             .ok_or(Error::Invalid("Choose a Metadata Cleaner object"))?;
         let mode = workflow::Document::from_content(&node.content)?.cleaner_mode()?;
+        let (files, unavailable) = self.privacy_linked_inputs(space, target)?;
+        Ok((files, unavailable, mode))
+    }
+
+    pub(super) fn privacy_linked_inputs(
+        &self,
+        space: &Space,
+        target: Uuid,
+    ) -> Result<(Vec<SourceFile>, usize)> {
         let mut known = HashSet::new();
         let mut result = Vec::new();
         let mut unavailable = 0;
@@ -176,7 +185,7 @@ impl Project {
                 }
             }
         }
-        Ok((result, unavailable, mode))
+        Ok((result, unavailable))
     }
 
     pub fn metadata_cleaner_status(&self, target: Uuid) -> Result<CleanerStatus> {
@@ -255,7 +264,7 @@ impl Project {
             };
             let result = (|| -> Result<CleanedFile> {
                 let format = input.format().ok_or_else(unsupported)?;
-                if !mode.versioned() && self.is_verified_cleaner_version(input.version_id()) {
+                if !mode.versioned() && self.is_verified_privacy_version(input.version_id()) {
                     return Err(receipts::rejected(
                         "A legacy cleaning adapter cannot republish a verified privacy output",
                     ));
@@ -522,23 +531,26 @@ impl Project {
             })
     }
 
-    pub(super) fn is_cleaner_asset(&self, asset: &AssetRef) -> bool {
-        self.cleaner_outputs
-            .values()
-            .any(|batch| batch.files.iter().any(|file| &file.asset == asset))
+    pub(super) fn is_privacy_asset(&self, asset: &AssetRef) -> bool {
+        self.redaction_has_version(asset.version_id)
+            || self
+                .cleaner_outputs
+                .values()
+                .any(|batch| batch.files.iter().any(|file| &file.asset == asset))
     }
 
-    pub(super) fn is_verified_cleaner_version(&self, version: Uuid) -> bool {
-        self.cleaner_outputs.values().any(|batch| {
-            batch.summary.mode.versioned()
-                && batch
-                    .files
-                    .iter()
-                    .any(|file| file.asset.version_id == version)
-        })
+    pub(super) fn is_verified_privacy_version(&self, version: Uuid) -> bool {
+        self.redaction_has_version(version)
+            || self.cleaner_outputs.values().any(|batch| {
+                batch.summary.mode.versioned()
+                    && batch
+                        .files
+                        .iter()
+                        .any(|file| file.asset.version_id == version)
+            })
     }
 
-    pub(super) fn complete_privacy_batch(
+    pub(super) fn complete_cleaner_batch(
         &self,
         target: Uuid,
         id: Uuid,
@@ -640,7 +652,7 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn ephemeral() -> Result<NativeFile> {
+pub(super) fn ephemeral() -> Result<NativeFile> {
     let path = std::env::temp_dir().join(format!("forge-cleaned-{}", Uuid::new_v4()));
     let mut options = OpenOptions::new();
     options.read(true).write(true).create_new(true);

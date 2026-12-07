@@ -1,0 +1,238 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { crc32, deflateSync } from 'node:zlib';
+import electron from 'electron';
+import { _electron, expect } from '@playwright/test';
+import { CoreClient } from '../apps/desktop/core-client.mjs';
+import { chromeCommand } from './chrome-command.mjs';
+
+const root = path.resolve(import.meta.dirname, '..');
+const qualification = path.join(root, '.local', 'qualification');
+await mkdir(qualification, { recursive: true });
+const runDirectory = await mkdtemp(path.join(qualification, 'privacy-redaction-'));
+const executable = process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local', 'bin', 'forge-core.exe');
+const core = new CoreClient(executable);
+const title = 'Content Redaction Qualification';
+const project = path.join(runDirectory, title);
+const sourcePath = path.join(project, 'sources', 'private-source-canary.png');
+const opaquePath = path.join(project, 'opaque', 'upstream-source.png');
+const strict = { cleanerOptionsSchemaVersion: 2, mode: 'uncompromising' };
+const saverConfig = folder => ({ folder, requireVerification: true, policyId: 'privacy.strict-raster.v1',
+  policyDigest: 'd822d4e39da38d33496eba08e05689ac77468743d819660a5239c12f24fbbcc6' });
+const dimensions = { width: 24, height: 16 };
+const reviewed = [{ x0: 4, y0: 3, x1: 12, y1: 11 }];
+let revision;
+let app;
+
+function chunk(kind, payload) {
+  const tagged = Buffer.concat([Buffer.from(kind), payload]);
+  const head = Buffer.alloc(4);
+  const tail = Buffer.alloc(4);
+  head.writeUInt32BE(payload.length);
+  tail.writeUInt32BE(crc32(tagged));
+  return Buffer.concat([head, tagged, tail]);
+}
+
+function png(secret, alpha = true) {
+  const { width, height } = dimensions;
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = alpha ? 6 : 2;
+  const channels = alpha ? 4 : 3;
+  const stride = 1 + width * channels;
+  const pixels = Buffer.alloc(height * stride);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * stride + 1 + x * channels;
+      pixels.set([x === 0 ? secret : 32, 93, 177], i);
+      if (alpha) pixels[i + 3] = x === 0 ? 0 : 255;
+    }
+  }
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header),
+    chunk('tEXt', Buffer.from('Comment\0PRIVATE_METADATA_CANARY')), chunk('IDAT', deflateSync(pixels)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+function verifyPixels(bytes, regions, alpha = true, secret = 29) {
+  const { width, height } = dimensions;
+  const expected = Buffer.alloc(width * height * 3);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const hidden = regions.some(region => x >= region.x0 && x < region.x1 && y >= region.y0 && y < region.y1);
+      expected.set(hidden ? [0, 0, 0] : x === 0 && alpha ? [255, 255, 255] : [x === 0 ? secret : 32, 93, 177], (y * width + x) * 3);
+    }
+  }
+  const worker = spawnSync(executable, ['--verify-privacy-png', String(width), String(height), createHash('sha256').update(expected).digest('hex')], {
+    input: bytes, encoding: 'utf8', timeout: 10_000,
+  });
+  assert.equal(worker.status, 0, worker.error?.message ?? worker.stderr);
+  assert.equal(JSON.parse(worker.stdout).bytes, bytes.length);
+}
+
+async function request(command) {
+  const reply = await core.request(command);
+  assert(reply.ok, JSON.stringify(reply.error));
+  return reply.value;
+}
+async function rejected(pending, code) {
+  const reply = await pending;
+  assert.equal(reply.ok, false, JSON.stringify(reply));
+  assert.equal(reply.error.code, code, JSON.stringify(reply.error));
+  assert(!JSON.stringify(reply).includes('CANARY'));
+}
+async function apply(change) {
+  revision = (await request({ kind: 'apply', request: { operationId: randomUUID(), baseRevision: revision, change } })).revision;
+}
+async function portal(kind, label, x, y, payload = {}) {
+  const id = randomUUID();
+  await apply({ kind: 'add', node: { id, label, position: { x, y }, content: {
+    kind: 'portal', typeId: `forge.${kind}`, schemaVersion: 1, plainId: randomUUID(), payload: JSON.stringify(payload),
+  } } });
+  return id;
+}
+async function connect(node, output, target, input) {
+  const id = randomUUID();
+  await apply({ kind: 'connect', id, source: { nodeId: node, portId: output }, target: { nodeId: target, portId: input } });
+  return id;
+}
+const publish = (saver, folder) => core.request({ kind: 'publishVerifiedExport', targetId: saver,
+  operationId: randomUUID(), baseRevision: revision, destination: path.join(project, folder) });
+const preview = (targetId, sourceVersion, regions) => request({ kind: 'redactionPreview', targetId, sourceVersion, regions });
+const approve = (targetId, sourceVersion, regions, approvalToken) => core.request({ kind: 'approveRedaction', targetId, sourceVersion, regions, approvalToken });
+const redact = targetId => core.request({ kind: 'runRedaction', targetId, operationId: randomUUID() });
+
+try {
+  await request({ kind: 'createIn', parent: runDirectory, title });
+  revision = (await request({ kind: 'view' })).revision;
+  for (const directory of ['sources', 'opaque', 'direct', 'chained', 'rejected']) await mkdir(path.join(project, directory));
+  const original = png(29);
+  await writeFile(sourcePath, original);
+  await writeFile(opaquePath, png(29, false));
+  const sources = await portal('directory', 'Alpha source', 0, 0, { folder: ['sources'] });
+  const opaque = await portal('directory', 'Opaque source', 0, 270, { folder: ['opaque'] });
+  const node = await portal('content-redaction', 'Content Redaction', 360, 0);
+  const cleaner = await portal('metadata-cleaner', 'Metadata Cleaner', 360, 270, { config: strict });
+  const chained = await portal('content-redaction', 'Chained Redaction', 670, 270);
+  const saver = await portal('saver', 'Verified Saver', 670, 0, { config: saverConfig('direct') });
+  const chainSaver = await portal('saver', 'Chained Saver', 980, 270, { config: saverConfig('chained') });
+  const report = await portal('dataset', 'Public Redaction Data', 360, -240);
+  const ordinary = await portal('saver', 'Ordinary Export', 980, 0, { config: { folder: 'rejected' } });
+  await connect(sources, 'files', node, 'files');
+  await connect(node, 'files', saver, 'files');
+  await connect(node, 'signal', saver, 'trigger');
+  const ordinaryLink = await connect(node, 'files', ordinary, 'files');
+  await connect(node, 'data', report, 'data');
+  await connect(opaque, 'files', cleaner, 'files');
+  await connect(cleaner, 'files', chained, 'files');
+  await connect(chained, 'files', chainSaver, 'files');
+  const { files: [input] } = await request({ kind: 'redactionInputs', targetId: node });
+  assert.equal(input.regions, null);
+  await rejected(redact(node), 'REDACTION_REVIEW_REQUIRED');
+  await rejected(core.request({ kind: 'redactionPreview', targetId: node, sourceVersion: input.sourceVersion,
+    regions: [{ x0: 0, y0: 0, x1: 99, y1: 1 }] }), 'REDACTION_MASK_INVALID');
+  const before = await preview(node, input.sourceVersion, []);
+  const after = await preview(node, input.sourceVersion, reviewed);
+  assert.notEqual(after.approvalToken, before.approvalToken);
+  await rejected(approve(node, input.sourceVersion, reviewed, before.approvalToken), 'REDACTION_PLAN_OUTDATED');
+  assert((await approve(node, input.sourceVersion, reviewed, after.approvalToken)).ok);
+  const running = redact(node);
+  const canceledOperation = randomUUID();
+  const canceledRun = core.request({ kind: 'runRedaction', targetId: node, operationId: canceledOperation });
+  await core.cancelAnalysis(canceledOperation);
+  assert.equal((await running).value.count, 1);
+  await rejected(canceledRun, 'CANCELLED');
+  const linked = await request({ kind: 'linkedAssets', targetId: ordinary, linkId: ordinaryLink, offset: 0, limit: 5 });
+  await rejected(core.request({ kind: 'exportLinkedWorkflowFile', targetId: ordinary, linkId: ordinaryLink,
+    sourceRevision: linked.sourceRevision, versionId: linked.items[0].versionId, destination: path.join(project, 'rejected', 'ordinary.png') }), 'RELEASE_GATE_REJECTED');
+  assert.deepEqual(await readdir(path.join(project, 'rejected')), []);
+  assert.equal((await publish(saver, 'direct')).value, 1);
+  const directBytes = await readFile(path.join(project, 'direct', 'publication', 'file-0001.png'));
+  assert.deepEqual(directBytes, Buffer.from(after.png, 'base64'));
+  verifyPixels(directBytes, reviewed);
+  assert.deepEqual(await readFile(sourcePath), original);
+  const table = JSON.stringify(await request({ kind: 'datasetWorkbook', nodeId: report }));
+  assert(table.includes('Independent verification') && table.includes('Passed'));
+  for (const privateValue of ['private-source-canary', after.approvalToken, input.sourceVersion, 'previewPixelSha256', 'x0']) {
+    assert(!table.includes(privateValue), privateValue);
+  }
+  console.log('Direct verified output matches preview and expected pixels. Private fields and ordinary export are excluded.');
+
+  assert.equal((await request({ kind: 'runMetadataCleaner', targetId: cleaner, operationId: randomUUID() })).cleaned, 1);
+  const { files: [derivative] } = await request({ kind: 'redactionInputs', targetId: chained });
+  const chainPreview = await preview(chained, derivative.sourceVersion, reviewed);
+  assert((await approve(chained, derivative.sourceVersion, reviewed, chainPreview.approvalToken)).ok);
+  assert.equal((await redact(chained)).value.count, 1);
+  assert.equal((await publish(chainSaver, 'chained')).value, 1);
+  verifyPixels(await readFile(path.join(project, 'chained', 'publication', 'file-0001.png')), reviewed, false);
+  await writeFile(opaquePath, png(69, false));
+  await rejected(publish(chainSaver, 'rejected'), 'RELEASE_GATE_REJECTED');
+  assert.deepEqual(await readdir(path.join(project, 'rejected')), []);
+  console.log('Verified Saver follows the Cleaner → Redaction lineage and blocks a changed root input.');
+
+  await mkdir(path.join(project, 'desktop'));
+  await apply({ kind: 'editWorkflow', id: saver, config: saverConfig('desktop') });
+  core.close();
+  app = await _electron.launch({ executablePath: electron, args: [root], env: { ...process.env,
+    FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(runDirectory, 'Profile') } });
+  const page = await app.firstWindow();
+  const window = await app.browserWindow(page);
+  await window.evaluate(win => { win.show(); win.webContents.setBackgroundThrottling(false); });
+  await window.dispose();
+  await app.evaluate(({ dialog }, folder) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
+  }, project);
+  await chromeCommand(page, 'File', 'Projects');
+  await page.getByRole('button', { name: 'Open project', exact: true }).click();
+  await page.getByRole('button', { name: 'Fit all', exact: true }).click();
+  await page.getByRole('article', { name: 'Content Redaction', exact: true }).dblclick();
+  const panel = page.getByRole('region', { name: 'Content Redaction review' });
+  await expect(panel.getByRole('button', { name: 'Reopen approval' })).toBeVisible();
+  await panel.getByRole('button', { name: 'Reopen approval' }).click();
+  await expect(panel.getByRole('button', { name: 'Run verified redaction' })).toBeDisabled();
+  await panel.getByRole('button', { name: 'Remove mask 1' }).click();
+  await panel.getByRole('button', { name: 'Rotate view' }).click();
+  await panel.getByRole('button', { name: 'Zoom in' }).click();
+  const canvas = panel.getByTestId('redaction-canvas');
+  await expect(canvas.getByRole('img', { name: 'Canonical source preview' })).toBeVisible();
+  const box = await canvas.boundingBox();
+  // Rotate the canonical (4.5, 3.5)→(11.5, 10.5) mask into the viewport; use reverse drag.
+  const at = (x, y) => [box.x + (1 - y / dimensions.height) * box.width, box.y + x / dimensions.width * box.height];
+  await page.mouse.move(...at(11.5, 10.5));
+  await page.mouse.down();
+  await page.mouse.move(...at(4.5, 3.5), { steps: 8 });
+  await page.mouse.up();
+  await expect(panel.getByRole('heading', { name: '1 mask' })).toBeVisible();
+  await panel.getByRole('button', { name: 'Preview final' }).click();
+  await panel.getByRole('button', { name: 'Approve final preview' }).click();
+  await expect(panel.getByRole('button', { name: 'Run verified redaction' })).toBeEnabled();
+  const displayed = await panel.getByRole('img', { name: 'Final redaction preview' }).getAttribute('src');
+  assert.equal(displayed, 'data:image/png;base64,' + directBytes.toString('base64'));
+  await panel.getByRole('button', { name: 'Run verified redaction' }).click();
+  await expect.poll(async () => {
+    const value = await page.evaluate(async nodeId => window.forge.project.datasetWorkbook({ projectId: (await window.forge.project.view()).value.space.projectId, nodeId }), report);
+    return JSON.stringify(value).includes('Passed');
+  }).toBe(true);
+  await expect(panel.getByRole('button', { name: 'Run verified redaction' })).toBeEnabled();
+  await expect(panel.getByRole('alert')).toHaveCount(0);
+  assert.deepEqual(await readFile(path.join(project, 'desktop', 'publication', 'file-0001.png')), directBytes);
+  console.log('Desktop approval persists across reopen. Reverse drag on the zoomed, rotated preview produced the same canonical mask and verified bytes.');
+  await writeFile(path.join(project, 'sources', 'unreviewed.txt'), 'An extra input without a complete renderer.');
+  const blocked = await page.evaluate(async nodeId => {
+    const api = window.forge.project;
+    const view = await api.view();
+    return api.runWorkflow({ projectId: view.value.space.projectId, nodeId });
+  }, node);
+  assert(blocked.ok, JSON.stringify(blocked.error));
+  assert.equal(blocked.value.failed, 1);
+  assert.equal(blocked.value.success, 0);
+  assert.deepEqual(await readFile(path.join(project, 'desktop', 'publication', 'file-0001.png')), directBytes);
+  console.log('A newly connected unsupported input blocks the full batch and its downstream signal.');
+  console.log(`Evidence directory: ${runDirectory}`);
+} finally {
+  core.close();
+  await app?.close();
+}

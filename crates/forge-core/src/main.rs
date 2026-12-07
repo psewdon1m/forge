@@ -19,8 +19,8 @@ use forge_core::{
     AnalysisPhase, ClipboardAttachment, ComparisonMediaSelection, ComparisonRequest,
     ComparisonSide, DirectoryChange, DirectorySelection, EditRequest, EditTextAssetRequest,
     EditorExportRequest, EditorPreviewRequest, Error, FlattenedCleanerPdf, ImportProgress,
-    ImportRequest, MetadataRequest, PaletteRequest, Project, ReplaceAssetRequest, Result, Viewport,
-    create_settings_backup, inspect_settings_backup, read_settings_backup,
+    ImportRequest, MetadataRequest, PaletteRequest, Project, RedactionRegion, ReplaceAssetRequest,
+    Result, Viewport, create_settings_backup, inspect_settings_backup, read_settings_backup,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -483,6 +483,28 @@ enum Command {
     },
     MetadataCleanerStatus {
         target_id: Uuid,
+    },
+    RedactionInputs {
+        target_id: Uuid,
+    },
+    RedactionPreview {
+        target_id: Uuid,
+        source_version: Uuid,
+        regions: Vec<RedactionRegion>,
+    },
+    ApproveRedaction {
+        target_id: Uuid,
+        source_version: Uuid,
+        regions: Vec<RedactionRegion>,
+        approval_token: String,
+    },
+    RevokeRedaction {
+        target_id: Uuid,
+        source_version: Uuid,
+    },
+    RunRedaction {
+        target_id: Uuid,
+        operation_id: Uuid,
     },
     RunMetadataCleaner {
         target_id: Uuid,
@@ -1415,6 +1437,48 @@ fn execute(
                 Command::MetadataCleanerStatus { target_id } => Ok(serde_json::to_value(
                     project.metadata_cleaner_status(target_id)?,
                 )?),
+                Command::RedactionInputs { target_id } => {
+                    Ok(serde_json::to_value(project.redaction_inputs(target_id)?)?)
+                }
+                Command::RedactionPreview {
+                    target_id,
+                    source_version,
+                    regions,
+                } => Ok(serde_json::to_value(project.redaction_preview(
+                    target_id,
+                    source_version,
+                    regions,
+                )?)?),
+                Command::ApproveRedaction {
+                    target_id,
+                    source_version,
+                    regions,
+                    approval_token,
+                } => {
+                    project.approve_redaction(
+                        target_id,
+                        source_version,
+                        regions,
+                        &approval_token,
+                    )?;
+                    Ok(json!({}))
+                }
+                Command::RevokeRedaction {
+                    target_id,
+                    source_version,
+                } => {
+                    project.revoke_redaction(target_id, source_version)?;
+                    Ok(json!({}))
+                }
+                Command::RunRedaction {
+                    target_id,
+                    operation_id,
+                } => Ok(
+                    json!({"count": project.run_redaction(target_id, operation_id, |bytes, total| {
+                    observe_analysis(if bytes == total { AnalysisPhase::Committing } else { AnalysisPhase::Working })?;
+                    observe(CommandProgress::Workflow { bytes, total })
+                })?}),
+                ),
                 Command::RunMetadataCleaner {
                     target_id,
                     operation_id,
@@ -1786,6 +1850,7 @@ fn read_input(sender: &SyncSender<io::Result<Option<Incoming>>>) -> io::Result<(
                     Command::RunPalette { request } => Some((true, request.operation_id)),
                     Command::RunMetadata { request } => Some((true, request.operation_id)),
                     Command::RunMetadataCleaner { operation_id, .. } => Some((true, *operation_id)),
+                    Command::RunRedaction { operation_id, .. } => Some((true, *operation_id)),
                     Command::PublishVerifiedExport { operation_id, .. } => {
                         Some((true, *operation_id))
                     }
