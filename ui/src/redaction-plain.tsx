@@ -9,7 +9,7 @@ type Rotation = 0 | 90 | 180 | 270;
 
 const pngSource = (preview: RedactionPreview) => `data:image/png;base64,${preview.png}`;
 const pageKey = (sourceVersion: string, page?: number) => `${sourceVersion}:${page ?? 0}`;
-const sourceComplete = (input: RedactionInput) => input.format === 'pdf'
+const sourceComplete = (input: RedactionInput) => input.paginated
   ? !!input.pageCount && input.reviewedPages?.length === input.pageCount : input.regions !== null;
 
 export function RedactionPlain({ projectId, targetId, inputRevision, status, disabled, onApprovalChanged, onRun }: {
@@ -43,7 +43,7 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
   if (!api || !inputs || inputs.revision !== inputRevision) return <p role="status">Reading connected files…</p>;
   const { files, unavailable } = inputs;
   const file = files.find(input => input.sourceVersion === picked) ?? files[0];
-  const page = file?.format === 'pdf' ? pickedPage : undefined;
+  const page = file?.paginated ? pickedPage : undefined;
   const sourceOutdated = (version: string) => outdated.some(id => id.startsWith(`${version}:`));
   const allApproved = files.length > 0 && !unavailable && files.every(input =>
     input.supported && sourceComplete(input) && !sourceOutdated(input.sourceVersion));
@@ -55,7 +55,7 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
         <span>{!input.supported ? 'Unsupported' : sourceOutdated(input.sourceVersion) ? 'Outdated'
           : sourceComplete(input) ? 'Approved' : input.pageCount ? `${input.reviewedPages?.length ?? 0} of ${input.pageCount} pages approved` : 'Needs review'}</span>
       </button>)}
-      {file && page !== undefined && file.pageCount && <nav aria-label="PDF pages" className="redaction-pages">
+      {file && page !== undefined && file.pageCount && <nav aria-label="Document pages" className="redaction-pages">
         {Array.from({ length: file.pageCount }, (_, index) => {
           const number = index + 1;
           return <button key={number} type="button" disabled={disabled} aria-pressed={number === page} onClick={() => setPickedPage(number)}>
@@ -66,7 +66,7 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
         })}
       </nav>}
       {unavailable > 0 && <p role="alert">{unavailable} connected files are unavailable.</p>}
-      {!files.length && <p>Connect a PDF, PNG or JPEG to review it.</p>}
+      {!files.length && <p>Connect a PDF, Word document, text file, PNG or JPEG to review it.</p>}
       <button type="button" disabled={disabled || !allApproved} onClick={onRun}>Run verified redaction</button>
       {status?.state === 'running' && <progress aria-label="Verifying redaction" max={1} value={status.redaction?.fraction} />}
       {status?.detail && <p role={status.state === 'error' ? 'alert' : 'status'}>{status.detail}</p>}
@@ -258,7 +258,9 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
     <aside className="redaction-masks" aria-label="Masks and approval">
       <h3>{regions.length} {regions.length === 1 ? 'mask' : 'masks'}</h3>
       {!approved && <p>Draw rectangles over the entire sensitive area. Review surrounding pixels, including blur, reflections and partially visible text or codes.</p>}
-      {page !== undefined && <p>Review the default layer view and visible annotation appearances. Each page requires approval.</p>}
+      {page !== undefined && (input.format === 'pdf' ? <p>Review the default layer view and visible annotation appearances. Each page requires approval.</p>
+        : input.format === 'docx' ? <p>Check every rendered Word page, including headers and footers.</p>
+        : <p>Text is shown literally. Review each page before approving.</p>)}
       {regions.length > 0 && <ol>{regions.map((region, index) => <li key={index}>
         <span>{region.x1 - region.x0} × {region.y1 - region.y0} px</span>
         {!approved && <button type="button" disabled={!canEdit} aria-label={`Remove mask ${index + 1}`}

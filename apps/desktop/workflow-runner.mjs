@@ -10,7 +10,7 @@ import { layoutImage, layoutLinkedKey, layoutLocalKey, layoutMediaFormats } from
 import { displayImageFormats } from './asset-formats.mjs';
 import { layoutExportPlan } from './layout-export-config.mjs';
 import { layoutArtifactNames, layoutFrames, writeLayoutJob } from './layout-export.mjs';
-import { convertWorkflowMarkdown, convertWorkflowPdf, flattenWorkflowPdf, printWorkflowPdf, rebuildPrivacyPdf, schemePage, textPage, withRedactionPdfSource } from './workflow-pdf.mjs';
+import { convertWorkflowMarkdown, convertWorkflowPdf, flattenWorkflowPdf, printWorkflowPdf, rebuildPrivacyPdf, schemePage, textPage, withRedactionDocumentSource } from './workflow-pdf.mjs';
 import { writeExternalArchive } from './workflow-archive.mjs';
 import { writeProjectHistory } from './project-history.mjs';
 
@@ -702,39 +702,39 @@ export class WorkflowRunner {
     if (type === redactionType) {
       const started = performance.now();
       const { files, unavailable } = await request({ kind: 'redactionInputs', targetId: node.id });
-      if (!files.length || unavailable || files.some(file => !file.supported || (file.format === 'pdf'
+      if (!files.length || unavailable || files.some(file => !file.supported || (file.paginated
         ? file.reviewedPages?.length !== file.pageCount || !file.pageCount : file.regions === null))) {
-        throw workflowError('REDACTION_REVIEW_REQUIRED', 'Review and approve the final preview for every connected file and PDF page.');
+        throw workflowError('REDACTION_REVIEW_REQUIRED', 'Review and approve the final preview for every connected file and page.');
       }
-      const pdfFiles = files.filter(file => file.format === 'pdf');
+      const documents = files.filter(file => file.paginated);
       const run = pdfs => request({ kind: 'runRedaction', targetId: node.id, operationId: randomUUID(), pdfs }, {
         onProgress: ({ bytes, total }) => {
-          const fraction = pdfFiles.length ? 0.5 + 0.5 * bytes / total : bytes / total;
+          const fraction = documents.length ? 0.5 + 0.5 * bytes / total : bytes / total;
           updateProgress({ phase: 'redacting', fraction, total,
             remainingMs: fraction ? (performance.now() - started) * (1 - fraction) / fraction : undefined });
         },
       });
       let count;
-      if (pdfFiles.length) {
+      if (documents.length) {
         const scratchBase = await folderIn(root, ['.forge', 'workflow-work']);
         const scratch = await mkdtemp(path.join(scratchBase, 'redaction-'));
         const artifacts = [];
         try {
           const pdfs = {};
           let remaining = 512 * 1024 * 1024;
-          for (const [index, file] of pdfFiles.entries()) {
+          for (const [index, file] of documents.entries()) {
             const binding = { targetId: node.id, sourceVersion: file.sourceVersion };
             const regions = await request({ kind: 'pdfRedactionWork', ...binding });
             const destination = path.join(scratch, `redacted-${index}.pdf`);
             const plan = path.join(scratch, `plan-${index}.json`);
             artifacts.push(destination, plan);
-            pdfs[file.sourceVersion] = await withRedactionPdfSource(path.join(scratch, `source-${index}.pdf`),
-              sourceFile => request({ kind: 'stageRedactionPdf', ...binding, destination: sourceFile }), async (sourceFile, sha256) => {
+            pdfs[file.sourceVersion] = await withRedactionDocumentSource(path.join(scratch, `source-${index}.snapshot`),
+              sourceFile => request({ kind: 'stageRedactionDocument', ...binding, destination: sourceFile }), async (sourceFile, { format, sha256 }) => {
                 remaining -= await rebuildPrivacyPdf(this.#rendererDirectory, sourceFile, destination, plan,
-                  Math.min(128 * 1024 * 1024, remaining), { approvedRegions: regions, sourceSha256: sha256 });
+                  Math.min(128 * 1024 * 1024, remaining), { approvedRegions: regions, sourceSha256: sha256, format });
                 return { sha256, destination, plan };
               });
-            updateProgress({ phase: 'redacting', fraction: (index + 1) / (2 * pdfFiles.length), total: files.length });
+            updateProgress({ phase: 'redacting', fraction: (index + 1) / (2 * documents.length), total: files.length });
           }
           ({ count } = await run(pdfs));
         } finally {

@@ -188,7 +188,7 @@ export type PaletteColors = 2 | 4 | 6 | 8 | 10 | 12 | 14 | 16 | 18 | 20;
 export type Swatch = { hex: string; basisPoints: number };
 export type AnalysisTarget = { projectId: string; targetId: string };
 export type RedactionRegion = { x0: number; y0: number; x1: number; y1: number };
-export type RedactionInput = { sourceVersion: string; format: AssetFormat | null; supported: boolean; regions: RedactionRegion[] | null;
+export type RedactionInput = { sourceVersion: string; format: AssetFormat | null; supported: boolean; paginated: boolean; regions: RedactionRegion[] | null;
   pageCount?: number; reviewedPages?: number[] };
 export type RedactionPreview = { png: string; width: number; height: number; approvalToken: string; approvalOutdated: boolean;
   pageCount?: number; approvedRegions?: RedactionRegion[] | null };

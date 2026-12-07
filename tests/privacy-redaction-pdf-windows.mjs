@@ -213,7 +213,8 @@ try {
   await writeFile(candidatePlan, JSON.stringify(expected));
   assert.equal((await redraw()).value?.count, 1);
   const staged = path.join(run, 'source-snapshot.pdf');
-  assert.equal(await request({ kind: 'stageRedactionPdf', targetId: node, sourceVersion, destination: staged }), sha(original));
+  assert.deepEqual(await request({ kind: 'stageRedactionDocument', targetId: node, sourceVersion, destination: staged }),
+    { format: 'pdf', sha256: sha(original) });
   await writeFile(source, await fixture(0));
   const changedReview = await core.request({ kind: 'reviewRedactionPdf', targetId: node, sourceVersion, regions: [],
     render: { page: 2, pageCount: 3, sourceSha256: sha(original), previewSha256: sha(original), pixels: expected[1] } });

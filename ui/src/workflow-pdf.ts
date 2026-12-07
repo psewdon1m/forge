@@ -2,6 +2,7 @@ import { AnnotationMode, getDocument, PDFDataRangeTransport, PDFWorker, type PDF
 import ConvertWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&inline';
 import { comparePdfLayers } from './pdf-layer-comparison';
 import type { RedactionRegion } from './project-api';
+import { canvasBytes, opaquePageRgb } from './privacy-page-raster';
 
 declare global {
   interface Window {
@@ -103,47 +104,10 @@ async function renderPage(page: Awaited<ReturnType<PDFDocumentProxy['getPage']>>
     await page.render({ canvas, viewport, annotationMode: AnnotationMode.ENABLE, background: '#fff' }).promise;
     const dimensions = { width: natural.width, height: natural.height, pixelWidth: canvas.width, pixelHeight: canvas.height };
     if (format === 'rgb' || format === 'review') {
-      const context = canvas.getContext('2d')!;
-      const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
-      const rgba = pixels.data;
-      if (regions) {
-        if (regions.length > 256 || regions.some(({ x0, y0, x1, y1 }) =>
-          ![x0, y0, x1, y1].every(Number.isSafeInteger) || x0 < 0 || y0 < 0 || x0 >= x1 || y0 >= y1 || x1 > canvas.width || y1 > canvas.height)) {
-          throw new Error('The mask is outside the canonical PDF page.');
-        }
-        const stride = canvas.width * 4;
-        const sorted = [...regions].sort((a, b) => a.x0 - b.x0);
-        for (let row = 0; row < canvas.height; row++) {
-          let written = 0;
-          for (const { x0, y0, x1, y1 } of sorted) {
-            if (row < y0 || row >= y1 || x1 <= written) continue;
-            for (let offset = row * stride + Math.max(x0, written) * 4; offset < row * stride + x1 * 4; offset += 4) {
-              rgba[offset] = rgba[offset + 1] = rgba[offset + 2] = 0;
-            }
-            written = x1;
-          }
-        }
-      }
-      const bytes = new Uint8Array(canvas.width * canvas.height * 3);
-      for (let source = 0, target = 0; source < rgba.length; source += 4, target += 3) {
-        if (rgba[source + 3] !== 255) throw new Error('The rendered page is not opaque.');
-        bytes[target] = rgba[source];
-        bytes[target + 1] = rgba[source + 1];
-        bytes[target + 2] = rgba[source + 2];
-      }
-      if (format === 'rgb') return { ...dimensions, bytes };
-      context.putImageData(pixels, 0, 0);
-      return { ...dimensions, bytes, preview: await canvasBytes(canvas, 'png') };
+      return { ...dimensions, ...await opaquePageRgb(canvas, regions, format === 'review') };
     }
     return { ...dimensions, bytes: await canvasBytes(canvas, format) };
   } finally { canvas.width = canvas.height = 0; }
-}
-
-async function canvasBytes(canvas: HTMLCanvasElement, format: 'png' | 'jpeg') {
-  const image = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Could not encode the PDF page.')), 'image/' + format, .95);
-  });
-  return new Uint8Array(await image.arrayBuffer());
 }
 
 function convertPage(number: number, format: 'txt' | 'png' | 'jpeg') {

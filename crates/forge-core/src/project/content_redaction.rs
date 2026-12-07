@@ -1,5 +1,6 @@
 mod pdf;
 mod raster;
+mod word;
 
 use std::{
     collections::BTreeMap,
@@ -118,6 +119,7 @@ struct ReviewInput {
     source_version: Uuid,
     format: Option<AssetFormat>,
     supported: bool,
+    paginated: bool,
     regions: Option<Vec<RedactionRegion>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     page_count: Option<u32>,
@@ -165,18 +167,18 @@ impl Project {
                     .and_then(|bytes| serde_json::from_slice::<Plan>(&bytes).ok())
                     .filter(|plan| plan.current_renderer() && plan.source_version == source_version)
                     .map(|plan| plan.regions);
-                let (page_count, reviewed_pages) = if format == Some(AssetFormat::Pdf) {
-                    self.pdf_page_status(target, source_version)?
+                let renderer = format.and_then(pdf::document_renderer);
+                let (page_count, reviewed_pages) = if let Some(renderer) = renderer {
+                    self.pdf_page_status(target, source_version, renderer)?
                 } else {
                     (None, Vec::new())
                 };
                 Ok(ReviewInput {
                     source_version,
                     format,
-                    supported: matches!(
-                        format,
-                        Some(AssetFormat::Jpeg | AssetFormat::Png | AssetFormat::Pdf)
-                    ),
+                    supported: renderer.is_some()
+                        || matches!(format, Some(AssetFormat::Jpeg | AssetFormat::Png)),
+                    paginated: renderer.is_some(),
                     regions,
                     page_count,
                     reviewed_pages,
@@ -272,9 +274,9 @@ impl Project {
         target: Uuid,
         source: &SourceFile,
     ) -> Result<Option<String>> {
-        if source.format() == Some(AssetFormat::Pdf) {
+        if let Some(renderer) = source.format().and_then(pdf::document_renderer) {
             return self
-                .pdf_redaction_digest(target, source.version_id())
+                .pdf_redaction_digest(target, source.version_id(), renderer)
                 .map(Some);
         }
         Ok(self
@@ -336,11 +338,12 @@ impl Project {
             if input_bytes > receipts::MAX_RELEASE_BYTES {
                 return Err(Error::Limit);
             }
-            let prepared = if source.format() == Some(AssetFormat::Pdf) {
+            let prepared = if let Some(renderer) = source.format().and_then(pdf::document_renderer)
+            {
                 let pdf = pdfs
                     .and_then(|inputs| inputs.get(&source.version_id()))
                     .ok_or_else(review_required)?;
-                self.prepare_redacted_pdf(target, source, pdf, &mut checkpoint)?
+                self.prepare_redacted_pdf(target, source, pdf, renderer, &mut checkpoint)?
             } else {
                 self.prepare_redacted_image(target, source, &mut checkpoint)?
             };

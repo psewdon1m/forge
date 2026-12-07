@@ -503,7 +503,7 @@ enum Command {
         target_id: Uuid,
         source_version: Uuid,
     },
-    StageRedactionPdf {
+    StageRedactionDocument {
         target_id: Uuid,
         source_version: Uuid,
         destination: PathBuf,
@@ -1493,11 +1493,11 @@ fn execute(
                     project.revoke_redaction(target_id, source_version)?;
                     Ok(json!({}))
                 }
-                Command::StageRedactionPdf {
+                Command::StageRedactionDocument {
                     target_id,
                     source_version,
                     destination,
-                } => Ok(json!(project.stage_redaction_pdf(
+                } => Ok(json!(project.stage_redaction_document(
                     target_id,
                     source_version,
                     &destination

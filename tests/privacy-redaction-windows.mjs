@@ -220,7 +220,7 @@ try {
   await expect(panel.getByRole('alert')).toHaveCount(0);
   assert.deepEqual(await readFile(path.join(project, 'desktop', 'publication', 'file-0001.png')), directBytes);
   console.log('Desktop approval persists across reopen. Reverse drag on the zoomed, rotated preview produced the same canonical mask and verified bytes.');
-  await writeFile(path.join(project, 'sources', 'unreviewed.txt'), 'An extra input without a complete renderer.');
+  await writeFile(path.join(project, 'sources', 'unreviewed.txt'), 'An extra connected file awaiting approval.');
   const blocked = await page.evaluate(async nodeId => {
     const api = window.forge.project;
     const view = await api.view();
@@ -230,7 +230,7 @@ try {
   assert.equal(blocked.value.failed, 1);
   assert.equal(blocked.value.success, 0);
   assert.deepEqual(await readFile(path.join(project, 'desktop', 'publication', 'file-0001.png')), directBytes);
-  console.log('A newly connected unsupported input blocks the full batch and its downstream signal.');
+  console.log('A newly connected unreviewed input blocks the full batch and its downstream signal.');
   console.log(`Evidence directory: ${runDirectory}`);
 } finally {
   core.close();

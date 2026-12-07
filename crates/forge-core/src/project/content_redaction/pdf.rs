@@ -1,12 +1,12 @@
 use std::{
     collections::BTreeMap,
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
 use super::{
     AssetFormat, Error, Prepared, Project, RedactionRegion, Result, SourceFile, SourceSnapshot,
-    Uuid, digest, outdated, raster, recheck_source, review_required,
+    Uuid, digest, outdated, raster, recheck_source, review_required, unsupported, word,
 };
 use crate::{
     assets::publish_export,
@@ -15,8 +15,22 @@ use crate::{
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-const RENDERER: &str = "pdfjs-6.5.438/privacy-display-rgb200-v1";
 const MAX_PAGES: u32 = 128;
+
+pub(super) fn document_renderer(format: AssetFormat) -> Option<&'static str> {
+    match format {
+        AssetFormat::Pdf => Some("pdfjs-6.5.438/privacy-display-rgb200-v1"),
+        AssetFormat::Txt
+        | AssetFormat::Md
+        | AssetFormat::Csv
+        | AssetFormat::Tsv
+        | AssetFormat::Json => {
+            Some("literal-text-v1/electron-45.4.1/pdfjs-6.5.438/privacy-display-rgb200-v1")
+        }
+        AssetFormat::Docx => Some("docx-editor-2.42.0/private-pages-v1"),
+        _ => None,
+    }
+}
 
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -64,6 +78,13 @@ pub struct PdfRedactionReview {
     approved_regions: Option<Vec<RedactionRegion>>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagedRedactionDocument {
+    format: AssetFormat,
+    sha256: String,
+}
+
 fn render_mismatch() -> Error {
     Error::Link(
         "RENDER_MISMATCH",
@@ -79,40 +100,61 @@ fn is_digest(value: &str) -> bool {
 }
 
 impl PagePlan {
-    fn current(&self, source: Uuid, page: u32) -> bool {
+    fn current(&self, source: Uuid, page: u32, renderer: &str) -> bool {
         self.schema_version == 1
-            && self.renderer == RENDERER
+            && self.renderer == renderer
             && self.source_version == source
             && self.render.page == page
     }
 }
 
 impl Project {
-    fn redaction_pdf_source(&self, target: Uuid, source: Uuid) -> Result<SourceFile> {
+    fn redaction_document(
+        &self,
+        target: Uuid,
+        source: Uuid,
+    ) -> Result<(SourceFile, AssetFormat, &'static str)> {
         let file = self.redaction_source(target, source)?;
-        if file.format() != Some(AssetFormat::Pdf) {
-            return Err(render_mismatch());
-        }
-        Ok(file)
+        let format = file.format().ok_or_else(unsupported)?;
+        Ok((
+            file,
+            format,
+            document_renderer(format).ok_or_else(unsupported)?,
+        ))
     }
 
-    pub fn stage_redaction_pdf(
+    pub fn stage_redaction_document(
         &self,
         target: Uuid,
         source: Uuid,
         destination: &Path,
-    ) -> Result<String> {
-        let mut file = self.redaction_pdf_source(target, source)?;
+    ) -> Result<StagedRedactionDocument> {
+        let (mut file, format, _) = self.redaction_document(target, source)?;
+        if format == AssetFormat::Docx {
+            let (bytes, identity) =
+                SourceSnapshot::read(self, &mut file, word::MAX_DOCX_BYTES, || Ok(()))?
+                    .into_parts();
+            word::verify_package(&bytes)?;
+            publish_export(destination, |output| Ok(output.write_all(&bytes)?))?;
+            return Ok(StagedRedactionDocument {
+                format,
+                sha256: identity.sha256,
+            });
+        }
+        let limit = if format == AssetFormat::Pdf {
+            receipts::MAX_RASTER_BYTES
+        } else {
+            2 * 1024 * 1024
+        };
         let mut digest = String::new();
         publish_export(destination, |output| {
-            digest =
-                SourceSnapshot::copy(self, &mut file, output, receipts::MAX_RASTER_BYTES, || {
-                    Ok(())
-                })?
-                .sha256;
+            digest = SourceSnapshot::copy(self, &mut file, output, limit, || Ok(()))?.sha256;
             Ok(())
         })?;
-        Ok(digest)
+        Ok(StagedRedactionDocument {
+            format,
+            sha256: digest,
+        })
     }
 
     pub fn review_redaction_pdf(
@@ -123,7 +165,7 @@ impl Project {
         render: PdfRedactionRender,
         token: Option<&str>,
     ) -> Result<PdfRedactionReview> {
-        let mut file = self.redaction_pdf_source(target, source)?;
+        let (mut file, _, renderer) = self.redaction_document(target, source)?;
         if !(1..=MAX_PAGES).contains(&render.page_count)
             || !(1..=render.page_count).contains(&render.page)
             || !(1..=14_400_000).contains(&render.pixels.width_mpt)
@@ -145,7 +187,7 @@ impl Project {
         let page = render.page;
         let plan = PagePlan {
             schema_version: 1,
-            renderer: RENDERER.into(),
+            renderer: renderer.into(),
             source_version: source,
             render,
             regions,
@@ -163,7 +205,7 @@ impl Project {
             && approved.as_ref().is_none_or(|previous| {
                 let before = &previous.render;
                 let after = &plan.render;
-                !previous.current(source, page)
+                !previous.current(source, page, renderer)
                     || before.source_sha256 != after.source_sha256
                     || before.page_count != after.page_count
                     || (
@@ -202,11 +244,12 @@ impl Project {
         &self,
         target: Uuid,
         source: Uuid,
+        renderer: &str,
     ) -> Result<(Option<u32>, Vec<u32>)> {
         let mut count = None;
         let mut reviewed = Vec::new();
         for (page, plan) in self.pdf_plans(target, source)? {
-            if plan.current(source, page) {
+            if plan.current(source, page, renderer) {
                 count = Some(plan.render.page_count);
                 reviewed.push(page);
             }
@@ -220,7 +263,7 @@ impl Project {
         source: Uuid,
         page: u32,
     ) -> Result<()> {
-        self.redaction_pdf_source(target, source)?;
+        self.redaction_document(target, source)?;
         let removed = self.connection.execute(
             "DELETE FROM privacy_redaction_pdf_pages WHERE target_id = ?1 AND source_version_id = ?2 AND page = ?3",
             params![target.to_string(), source.to_string(), page],
@@ -249,7 +292,12 @@ impl Project {
         Ok(plans)
     }
 
-    fn complete_pdf_plan(&self, target: Uuid, source: Uuid) -> Result<Vec<PagePlan>> {
+    fn complete_pdf_plan(
+        &self,
+        target: Uuid,
+        source: Uuid,
+        renderer: &str,
+    ) -> Result<Vec<PagePlan>> {
         let plans = self.pdf_plans(target, source)?;
         let first = plans.get(&1).ok_or_else(review_required)?;
         let count = first.render.page_count;
@@ -258,7 +306,7 @@ impl Project {
         }
         if plans.iter().enumerate().any(|(index, (&page, plan))| {
             page as usize != index + 1
-                || !plan.current(source, page)
+                || !plan.current(source, page, renderer)
                 || plan.render.page_count != count
                 || plan.render.source_sha256 != first.render.source_sha256
         }) {
@@ -272,17 +320,22 @@ impl Project {
         target: Uuid,
         source: Uuid,
     ) -> Result<Vec<Vec<RedactionRegion>>> {
-        self.redaction_pdf_source(target, source)?;
+        let (_, _, renderer) = self.redaction_document(target, source)?;
         Ok(self
-            .complete_pdf_plan(target, source)?
+            .complete_pdf_plan(target, source, renderer)?
             .into_iter()
             .map(|page| page.regions)
             .collect())
     }
 
-    pub(super) fn pdf_redaction_digest(&self, target: Uuid, source: Uuid) -> Result<String> {
+    pub(super) fn pdf_redaction_digest(
+        &self,
+        target: Uuid,
+        source: Uuid,
+        renderer: &str,
+    ) -> Result<String> {
         Ok(digest(&serde_json::to_vec(
-            &self.complete_pdf_plan(target, source)?,
+            &self.complete_pdf_plan(target, source, renderer)?,
         )?))
     }
 
@@ -291,9 +344,10 @@ impl Project {
         target: Uuid,
         source: &mut SourceFile,
         rendered: &PreparedRedactionPdf,
+        renderer: &str,
         checkpoint: &mut impl FnMut() -> Result<()>,
     ) -> Result<Prepared> {
-        let approved = self.complete_pdf_plan(target, source.version_id())?;
+        let approved = self.complete_pdf_plan(target, source.version_id(), renderer)?;
         let identity = SourceSnapshot::copy(
             self,
             source,

@@ -4,6 +4,8 @@ import { open, unlink, writeFile } from 'node:fs/promises';
 import { withDocumentRenderer } from './document-renderer.mjs';
 import { recognizePdfPage } from './workflow-ocr.mjs';
 import { writePrivacyPdf } from './privacy-pdf.mjs';
+import { literalDocumentMarkup, maxLiteralBytes } from './privacy-literal.mjs';
+import { renderPrivacyWordPages } from './privacy-word.mjs';
 import pdfLib from 'pdf-lib';
 
 const { PDFDocument } = pdfLib;
@@ -23,6 +25,7 @@ export async function printWorkflowPdf(content, destination) {
     await window.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(page));
     const bytes = await window.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true });
     await writeFile(destination, bytes, { flag: 'wx' });
+    return createHash('sha256').update(bytes).digest('hex');
   } finally {
     window.destroy();
   }
@@ -100,20 +103,45 @@ async function renderPrivacyPages(rendererDirectory, source, sourceSha256, rende
 
 const byteDigest = bytes => createHash('sha256').update(bytes).digest('hex');
 
-export async function reviewPrivacyPdfPage(rendererDirectory, source, sourceSha256, page, regions) {
-  return renderPrivacyPages(rendererDirectory, source, sourceSha256, async (pageCount, raster) => {
+async function renderDocumentPages(rendererDirectory, source, format, sha256, render) {
+  if (format === 'pdf') return renderPrivacyPages(rendererDirectory, source, sha256, render);
+  if (format === 'docx') return renderPrivacyWordPages(rendererDirectory, source, sha256, render);
+  if (!['txt', 'md', 'csv', 'tsv', 'json'].includes(format)) throw pdfError('REDACTION_RENDER_UNSUPPORTED', 'A complete rendering profile is unavailable.');
+  const file = await open(source, 'r');
+  let bytes;
+  try {
+    const { size } = await file.stat();
+    if (size > maxLiteralBytes) throw pdfError('LIMIT', 'The text source exceeds the rendering limit.');
+    bytes = Buffer.alloc(size);
+    for (let offset = 0; offset < size;) {
+      const { bytesRead } = await file.read(bytes, offset, size - offset, offset);
+      if (!bytesRead) throw pdfError('SOURCE_CHANGED', 'The staged text differs from the verified source.');
+      offset += bytesRead;
+    }
+  } finally { await file.close(); }
+  if (byteDigest(bytes) !== sha256) throw pdfError('SOURCE_CHANGED', 'The staged text differs from the verified source.');
+  await unlink(source);
+  const intermediate = source + '.pdf';
+  try {
+    const pdfSha256 = await printWorkflowPdf(literalDocumentMarkup(bytes), intermediate);
+    return await renderPrivacyPages(rendererDirectory, intermediate, pdfSha256, render);
+  } finally { await unlink(intermediate).catch(() => {}); }
+}
+
+export async function reviewRedactionDocumentPage(rendererDirectory, source, { format, sha256 }, page, regions) {
+  return renderDocumentPages(rendererDirectory, source, format, sha256, async (pageCount, raster) => {
     if (!Number.isSafeInteger(page) || page < 1 || page > pageCount) throw pdfError('RENDER_MISMATCH', 'The selected PDF page is unavailable.');
     const { preview, pixels, ...geometry } = await raster(page, 'review', regions);
     if (preview.byteLength > 24 * 1024 * 1024) throw pdfError('LIMIT', 'The PDF preview exceeds the size limit.');
     return {
       png: Buffer.from(preview).toString('base64'),
-      render: { page, pageCount, sourceSha256, previewSha256: byteDigest(preview), pixels: { ...geometry, pixelSha256: byteDigest(pixels) } },
+      render: { page, pageCount, sourceSha256: sha256, previewSha256: byteDigest(preview), pixels: { ...geometry, pixelSha256: byteDigest(pixels) } },
     };
   });
 }
 
-export async function rebuildPrivacyPdf(rendererDirectory, source, destination, planFile, limit, { approvedRegions, sourceSha256 } = {}) {
-  return renderPrivacyPages(rendererDirectory, source, sourceSha256, async (count, raster, signal) => {
+export async function rebuildPrivacyPdf(rendererDirectory, source, destination, planFile, limit, { approvedRegions, sourceSha256, format = 'pdf' } = {}) {
+  return renderDocumentPages(rendererDirectory, source, format, sourceSha256, async (count, raster, signal) => {
     if (approvedRegions && approvedRegions.length !== count) throw pdfError('RENDER_MISMATCH', 'The PDF page count differs from the approved preview.');
     const plan = [];
     const pages = (async function* () {
@@ -130,10 +158,10 @@ export async function rebuildPrivacyPdf(rendererDirectory, source, destination, 
   });
 }
 
-export async function withRedactionPdfSource(destination, stage, use) {
+export async function withRedactionDocumentSource(destination, stage, use) {
   try {
-    const sha256 = await stage(destination);
-    return await use(destination, sha256);
+    const snapshot = await stage(destination);
+    return await use(destination, snapshot);
   } finally { await unlink(destination).catch(() => {}); }
 }
 

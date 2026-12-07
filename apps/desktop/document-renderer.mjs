@@ -15,7 +15,7 @@ export async function withDocumentRenderer(rendererDirectory, entry, source, run
     signal?.throwIfAborted();
     let snapshot;
     if (temporarySourceSha256) {
-      if (size < 1 || size > 128 * 1024 * 1024) throw Object.assign(new Error('The PDF source exceeds the size limit.'), { code: 'LIMIT' });
+      if (size < 1 || size > 128 * 1024 * 1024) throw Object.assign(new Error('The document source exceeds the size limit.'), { code: 'LIMIT' });
       snapshot = Buffer.allocUnsafe(size);
       for (let offset = 0; offset < size;) {
         signal?.throwIfAborted();
@@ -84,5 +84,5 @@ export async function withDocumentRenderer(rendererDirectory, entry, source, run
 }
 
 function changedSource() {
-  return Object.assign(new Error('The staged PDF differs from the verified source.'), { code: 'SOURCE_CHANGED' });
+  return Object.assign(new Error('The staged document differs from the verified source.'), { code: 'SOURCE_CHANGED' });
 }
