@@ -1,0 +1,8 @@
+CREATE TABLE IF NOT EXISTS privacy_receipts (
+  version_id TEXT PRIMARY KEY NOT NULL,
+  target_id TEXT NOT NULL,
+  batch_id TEXT NOT NULL,
+  output_digest TEXT NOT NULL CHECK (length(output_digest) = 64),
+  policy_digest TEXT NOT NULL CHECK (length(policy_digest) = 64),
+  receipt BLOB NOT NULL CHECK (length(receipt) BETWEEN 1 AND 16384)
+) STRICT;

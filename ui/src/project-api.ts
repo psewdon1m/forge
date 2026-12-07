@@ -730,7 +730,7 @@ declare global {
         metadataAutoStatus(input: MetadataSelection): Promise<Reply<MetadataAutoStatus | null>>;
         metadataRuntimeStatus(): Promise<Reply<MetadataRuntimeStatus>>;
         retryMetadataRuntime(): Promise<Reply<MetadataRuntimeStatus>>;
-        metadataCleanerStatus(input: AnalysisTarget): Promise<Reply<{ total: number; last: { id: string; mode: 'balance' | 'full'; total: number; cleaned: number; failed: number } | null }>>;
+        metadataCleanerStatus(input: AnalysisTarget): Promise<Reply<{ total: number; last: { id: string; mode: 'balance' | 'full' | 'safe' | 'uncompromising'; total: number; cleaned: number; failed: number } | null }>>;
         metadataHistory(input: AnalysisTarget & { before?: number }): Promise<Reply<AnalysisHistoryItem<MetadataSummary>[]>>;
         metadataFiles(input: AnalysisTarget & { resultId: string; offset: number; limit: number }): Promise<Reply<MetadataPage>>;
         metadataPreview(input: AnalysisTarget & { resultId: string; versionId: string; embedded?: boolean }): Promise<Reply<MetadataPreview | null>>;

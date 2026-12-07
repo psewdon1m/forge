@@ -948,6 +948,7 @@ function Workspace() {
           : kind === 'intelligent' ? '{"results":[]}'
           : kind === 'editor' ? JSON.stringify({ recipe: null, exports: [], canvas: newEditorCanvas() } satisfies EditorDocument)
           : kind === 'palette' ? JSON.stringify({ colors: defaultPaletteColors })
+          : kind === 'metadataCleaner' ? '{"config":{"cleanerOptionsSchemaVersion":2,"mode":"safe"}}'
           : kind === 'checklist' || kind === 'gallery' ? '{"items":[]}' : '{}',
       },
     };

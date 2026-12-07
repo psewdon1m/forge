@@ -162,7 +162,7 @@ const liveEditors = new LiveEditors(coreRequestWhenAvailable, copyProjectAsset, 
 }, event => { void diagnostics.editorRender(event); });
 const workflow = new WorkflowRunner(async (command, options) => {
   const projectId = openedProjectId;
-  if (command.kind === 'runMetadataCleaner') await installedMetadata?.ensure().catch(() => {});
+  if (options?.needsLegacyMetadataRuntime) await installedMetadata?.ensure().catch(() => {});
   return coreRequestWhenAvailable({ projectId }, command, options);
 },
   projectId => projectId === openedProjectId ? openedDirectory : undefined,

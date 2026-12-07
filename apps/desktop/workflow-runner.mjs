@@ -714,6 +714,17 @@ export class WorkflowRunner {
       } catch (error) {
         throw workflowError('SAVER_PATH_INVALID', error.message);
       }
+      if (config.requireVerification === true) {
+        return this.#saveFiles(async () => {
+          const destination = await openSaverFolder(root, saverDestination);
+          const count = await request({ kind: 'publishVerifiedExport', targetId: node.id, baseRevision: initial.revision,
+            operationId: randomUUID(), destination });
+          return count === 1 ? '1 verified file published' : `${count} verified files published`;
+        });
+      }
+    }
+    if (cleaner && config.cleanerOptionsSchemaVersion === 2) {
+      return request({ kind: 'runMetadataCleaner', targetId: node.id, operationId: randomUUID() }, cleanerProgress);
     }
     const scratchBase = await folderIn(root, ['.forge', 'workflow-work']);
     const scratch = await mkdtemp(path.join(scratchBase, 'run-'));
@@ -777,7 +788,8 @@ export class WorkflowRunner {
             // Core records any PDF without a completed render as failed.
           } finally { await unlink(source).catch(() => {}); }
         }
-        return await request({ kind: 'runMetadataCleaner', targetId: node.id, operationId: randomUUID(), flattenedPdfs }, cleanerProgress);
+        return await request({ kind: 'runMetadataCleaner', targetId: node.id, operationId: randomUUID(), flattenedPdfs },
+          { ...cleanerProgress, needsLegacyMetadataRuntime: true });
       }
       const textLinks = documentary ? incoming.filter(link => link.target.portId === 'files' &&
         link.dataType === 'TextContent' && link.source.portId !== 'url') : [];

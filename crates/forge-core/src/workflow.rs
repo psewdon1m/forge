@@ -15,6 +15,8 @@ pub(crate) enum CleanerMode {
     #[default]
     Balance,
     Full,
+    Safe,
+    Uncompromising,
 }
 
 impl CleanerMode {
@@ -22,10 +24,16 @@ impl CleanerMode {
         self == Self::Full
     }
 
+    pub(crate) fn versioned(self) -> bool {
+        matches!(self, Self::Safe | Self::Uncompromising)
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Balance => "Balance",
             Self::Full => "Full",
+            Self::Safe => "Safe",
+            Self::Uncompromising => "Uncompromising",
         }
     }
 }
@@ -225,10 +233,31 @@ impl Document {
     }
 
     pub(crate) fn cleaner_mode(&self) -> Result<CleanerMode> {
-        match self.config.get("mode") {
-            None => Ok(CleanerMode::default()),
-            Some(mode) => serde_json::from_value(mode.clone())
-                .map_err(|_| Error::Invalid("Choose Balance or Full for Metadata Cleaner")),
+        let mode = self
+            .config
+            .get("mode")
+            .map(|mode| serde_json::from_value::<CleanerMode>(mode.clone()))
+            .transpose()
+            .map_err(|_| Error::Invalid("Choose a supported Metadata Cleaner profile"))?;
+        match (
+            self.config
+                .get("cleanerOptionsSchemaVersion")
+                .and_then(Value::as_u64),
+            mode,
+        ) {
+            (None, None) if self.config.get("cleanerOptionsSchemaVersion").is_none() => {
+                Ok(CleanerMode::Balance)
+            }
+            (None, Some(mode))
+                if self.config.get("cleanerOptionsSchemaVersion").is_none()
+                    && !mode.versioned() =>
+            {
+                Ok(mode)
+            }
+            (Some(2), Some(mode)) if mode.versioned() => Ok(mode),
+            _ => Err(Error::Invalid(
+                "Choose an explicit Metadata Cleaner profile for these settings",
+            )),
         }
     }
 

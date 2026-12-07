@@ -174,6 +174,11 @@ impl Project {
         let file = collection
             .version(&self.connection, version_id)?
             .ok_or(Error::AssetUnavailable)?;
+        if self.is_verified_cleaner_version(version_id) {
+            return Err(crate::project::privacy::receipts::rejected(
+                "Privacy outputs require Verified Export",
+            ));
+        }
         if display_image {
             if !file.format().is_some_and(AssetFormat::needs_display_image)
                 || AssetFormat::from_path(destination)? != AssetFormat::Png

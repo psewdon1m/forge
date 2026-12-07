@@ -4,6 +4,7 @@ mod images;
 mod media;
 mod models;
 mod photo_crop;
+mod raster;
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -13,7 +14,10 @@ use std::{
 };
 
 use super::privacy::{
-    budget::BatchReadBudget, capability_registry::CleanerAdapter, coverage::CoverageStatus,
+    budget::BatchReadBudget,
+    capability_registry::CleanerAdapter,
+    coverage::CoverageStatus,
+    receipts::{self, Receipt},
     source_snapshot::SourceSnapshot,
 };
 use super::*;
@@ -60,6 +64,7 @@ struct Entry {
     reason_code: Option<&'static str>,
     detail: String,
     removed: BTreeMap<String, u32>,
+    verified: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -129,7 +134,7 @@ fn unsupported() -> Error {
 }
 
 impl Project {
-    fn cleaner_input(
+    pub(super) fn cleaner_input(
         &self,
         space: &Space,
         target: Uuid,
@@ -207,6 +212,9 @@ impl Project {
         let total_units = total as u64 * 100;
         let mut budget = BatchReadBudget::new(MAX_FILE_BYTES, MAX_BATCH_BYTES);
         let mut media_budget = BatchReadBudget::new(MAX_SPACE_IMPORT_BYTES, MAX_SPACE_IMPORT_BYTES);
+        let mut raster_budget =
+            BatchReadBudget::new(receipts::MAX_RASTER_BYTES, receipts::MAX_RELEASE_BYTES);
+        let mut verified = Vec::new();
         observe(0, total_units)?;
         for (index, source) in inputs.iter().enumerate() {
             let mut input = source.clone();
@@ -220,7 +228,11 @@ impl Project {
             }
             .to_owned();
             let mut entry = Entry {
-                name: filename.clone(),
+                name: if mode.versioned() {
+                    format!("Source {}", index + 1)
+                } else {
+                    filename.clone()
+                },
                 format: input
                     .format()
                     .map(|format| format.suffix().into())
@@ -229,9 +241,54 @@ impl Project {
                 reason_code: None,
                 detail: String::new(),
                 removed: BTreeMap::new(),
+                verified: false,
             };
             let result = (|| -> Result<CleanedFile> {
                 let format = input.format().ok_or_else(unsupported)?;
+                if mode.versioned() {
+                    if format != AssetFormat::Png {
+                        return Err(unsupported());
+                    }
+                    let (source, identity) =
+                        SourceSnapshot::read(self, &mut input, raster_budget.next_limit(), || {
+                            observe(start, total_units)
+                        })?
+                        .into_parts();
+                    raster_budget.charge(source.len() as u64)?;
+                    observe(start + 25, total_units)?;
+                    let raster::PngRebuild {
+                        bytes,
+                        width,
+                        height,
+                        pixel_sha256,
+                    } = raster::png(&source)?;
+                    if bytes.len() as u64 > receipts::MAX_RASTER_BYTES {
+                        return Err(Error::Limit);
+                    }
+                    let asset = AssetRef {
+                        asset_id: Uuid::new_v4(),
+                        version_id: Uuid::new_v4(),
+                        name: format!("file-{:04}.png", index + 1),
+                        format: AssetFormat::Png,
+                        bytes: bytes.len() as u64,
+                        sha256: digest(&bytes),
+                    };
+                    let mut handle = ephemeral()?;
+                    handle.write_all(&bytes)?;
+                    let proof = receipts::verify_png(
+                        &mut handle,
+                        &asset,
+                        width,
+                        height,
+                        &pixel_sha256,
+                        &mut || observe(start + 80, total_units),
+                    )?;
+                    verified.push(Receipt::verified_png(target, run, identity, &asset, proof));
+                    entry.state = CleanerEntryState::Cleaned;
+                    entry.verified = true;
+                    entry.detail = "Rebuilt the visible image from opaque RGB pixels.".into();
+                    return Ok(CleanedFile { asset, handle });
+                }
                 let adapter = CleanerAdapter::for_format(format).ok_or_else(unsupported)?;
                 let mut handle = ephemeral()?;
                 let (bytes, sha256, removed) = if adapter == CleanerAdapter::MediaRemux {
@@ -344,6 +401,9 @@ impl Project {
                     batch.summary.cleaned += 1;
                 }
                 Err(error) => {
+                    if matches!(error, Error::AnalysisCanceled | Error::ImportCanceled) {
+                        return Err(error);
+                    }
                     entry.state = match error {
                         Error::Limit | Error::Link("CLEAN_SIZE_LIMIT", _) => {
                             CleanerEntryState::Limit
@@ -374,6 +434,7 @@ impl Project {
                 reason_code: Some("ASSET_UNAVAILABLE"),
                 detail: format!("{unavailable} source files could not be read"),
                 removed: BTreeMap::new(),
+                verified: false,
             });
             batch.summary.failed += unavailable;
         }
@@ -391,6 +452,7 @@ impl Project {
         }
         observe(total_units, total_units)?;
         let summary = batch.summary.clone();
+        receipts::replace_batch(&self.connection, target, &verified)?;
         self.cleaner_outputs.retain(|id, _| {
             current.nodes.iter().any(|node| node.id == *id &&
             matches!(&node.content, Content::Portal { type_id, .. } if type_id == METADATA_CLEANER))
@@ -411,6 +473,34 @@ impl Project {
         self.cleaner_outputs
             .values()
             .any(|batch| batch.files.iter().any(|file| &file.asset == asset))
+    }
+
+    pub(super) fn is_verified_cleaner_version(&self, version: Uuid) -> bool {
+        self.cleaner_outputs.values().any(|batch| {
+            batch.summary.mode.versioned()
+                && batch
+                    .files
+                    .iter()
+                    .any(|file| file.asset.version_id == version)
+        })
+    }
+
+    pub(super) fn complete_privacy_batch(
+        &self,
+        target: Uuid,
+        id: Uuid,
+    ) -> Option<(CleanerMode, Vec<AssetRef>)> {
+        let batch = self.cleaner_outputs.get(&target)?;
+        (batch.summary.id == id
+            && batch.summary.failed == 0
+            && batch.summary.mode.versioned()
+            && batch.summary.total == batch.files.len())
+        .then(|| {
+            (
+                batch.summary.mode,
+                batch.files.iter().map(|file| file.asset.clone()).collect(),
+            )
+        })
     }
 
     pub(super) fn open_cleaner_asset(&self, asset: &AssetRef) -> Result<Option<NativeFile>> {
@@ -445,10 +535,30 @@ impl Project {
                 add("File", "Format", &item.format);
                 add("File", "Mode", batch.summary.mode.label());
                 add("File", "Status", item.state.label());
-                add("Result", "Policy", "Legacy format adapter");
+                add(
+                    "Result",
+                    "Policy",
+                    if batch.summary.mode.versioned() {
+                        receipts::POLICY_ID
+                    } else {
+                        "Legacy format adapter"
+                    },
+                );
                 add("Result", "Execution", item.state.execution());
-                add("Result", "Coverage", item.state.coverage().label());
-                add("Result", "Independent verification", "Not run");
+                add(
+                    "Result",
+                    "Coverage",
+                    if item.verified {
+                        "Complete for the RGB8 profile"
+                    } else {
+                        item.state.coverage().label()
+                    },
+                );
+                add(
+                    "Result",
+                    "Independent verification",
+                    if item.verified { "Passed" } else { "Not run" },
+                );
                 if let Some(reason_code) = item.reason_code {
                     add("Result", "Reason code", reason_code);
                 }

@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Play, Save } from 'lucide-react';
 import type { AssetRef, ProjectView } from './project-api';
+import { ProjectDialog } from './project-chrome';
 import { isSignalKind, signalTypes } from './signal-controls';
 import { galleryReads } from './gallery-mosaic';
 
@@ -12,7 +14,11 @@ export const workflowTypes = {
 } as const;
 
 export type WorkflowKind = keyof typeof workflowTypes;
-export type WorkflowConfig = Record<string, string | number>;
+export type WorkflowConfig = Record<string, string | number | boolean>;
+const strictPublicationPolicy = {
+  policyId: 'privacy.strict-raster.v1',
+  policyDigest: 'd822d4e39da38d33496eba08e05689ac77468743d819660a5239c12f24fbbcc6',
+};
 export type LinkedExportPath = { folder: string; key: string };
 export type ConverterFormat = { source: string; targets: string[] };
 type Progress = {
@@ -100,7 +106,7 @@ export function WorkflowControls({ kind, settings, status, disabled, onSave, onR
     } finally { setChoosing(false); }
   };
   const field = (id: string, label: string, placeholder = '', type = 'text') => <label>{label}
-    <input type={type} value={draft[id] ?? ''} placeholder={placeholder}
+    <input type={type} value={String(draft[id] ?? '')} placeholder={placeholder}
       onChange={event => setDraft({ ...draft, [id]: event.currentTarget.value })} /></label>;
   return <form className="workflow-controls nodrag nopan nowheel nokey" data-kind={kind}
     onClick={event => event.stopPropagation()}
@@ -124,7 +130,16 @@ export function WorkflowControls({ kind, settings, status, disabled, onSave, onR
           </label>
           <button type="button" onClick={() => void chooseExportPath()} disabled={!projectId}>Choose</button>
         </div>
-        {field('prefix', 'Prefix')}{field('suffix', 'Suffix')}
+        <label className="workflow-option"><input type="checkbox" checked={config.requireVerification === true}
+          onChange={event => {
+            const requireVerification = event.currentTarget.checked;
+            const updated = { ...config, ...strictPublicationPolicy, requireVerification };
+            setDraft(updated);
+            saveDraft(updated);
+          }} /> Verified Export</label>
+        {config.requireVerification === true
+          ? <small>Publishes a complete verified batch into the publication folder with neutral file names.</small>
+          : <>{field('prefix', 'Prefix')}{field('suffix', 'Suffix')}</>}
       </>}
       {kind !== 'saver' && <div className="workflow-buttons">
         <button type="submit" aria-label="Save workflow settings" disabled={!changed}><Save size={13} /> Save</button>
@@ -172,7 +187,15 @@ export function MetadataCleanerPreview({ projectId, targetId, revision, active, 
   onSave: (settings: WorkflowConfig) => Promise<boolean>;
 }) {
   const [count, setCount] = useState<number>();
+  const [migration, setMigration] = useState<'safe' | 'uncompromising'>();
   const running = status?.state === 'running';
+  const legacy = settings.cleanerOptionsSchemaVersion !== 2;
+  const profile = settings.mode === 'uncompromising' ? 'uncompromising' : 'safe';
+  function changeProfile(mode: 'safe' | 'uncompromising') {
+    void onSave({ ...settings, cleanerOptionsSchemaVersion: 2, mode }).then(saved => {
+      if (saved) setMigration(undefined);
+    });
+  }
   useEffect(() => {
     if (!projectId || !active || running) return;
     const api = window.forge?.project;
@@ -195,13 +218,32 @@ export function MetadataCleanerPreview({ projectId, targetId, revision, active, 
   const total = (running ? status?.cleaning?.total : undefined) ?? count;
   return <div className="workflow-controls nodrag nopan nowheel nokey" role="region" aria-label="Metadata Cleaner"
     onClick={event => event.stopPropagation()}>
-    <label>Cleaning mode
-      <select aria-label="Cleaning mode" value={settings.mode === 'full' ? 'full' : 'balance'} disabled={disabled || running}
-        onChange={event => { void onSave({ ...settings, mode: event.currentTarget.value }); }}>
-        <option value="balance">Balance</option>
-        <option value="full">Full</option>
+    {legacy ? <>
+      <span>Legacy settings · {settings.mode === 'full' ? 'Full' : 'Balance'}</span>
+      {migration === undefined && <button type="button" disabled={disabled || running}
+        onClick={() => setMigration('safe')}>Review migration</button>}
+    </> : <label>Cleaning mode
+      <select aria-label="Cleaning mode" value={profile} disabled={disabled || running}
+        onChange={event => setMigration(event.currentTarget.value === 'uncompromising' ? 'uncompromising' : 'safe')}>
+        <option value="safe">Safe</option>
+        <option value="uncompromising">Uncompromising</option>
       </select>
-    </label>
+    </label>}
+    {migration !== undefined && createPortal(<ProjectDialog title={legacy ? 'Migrate Metadata Cleaner' : 'Change cleaning profile'}
+      description="This build rebuilds supported opaque PNG as RGB8 PNG with a neutral name. Other inputs are reported as unsupported. Publishing rebuilt files requires Verified Export in Saver."
+      onClose={() => setMigration(undefined)}>
+      <label>New cleaning profile
+        <select value={migration} disabled={disabled || running}
+          onChange={event => setMigration(event.currentTarget.value === 'uncompromising' ? 'uncompromising' : 'safe')}>
+          <option value="safe">Safe</option><option value="uncompromising">Uncompromising</option>
+        </select>
+      </label>
+      <div className="dialog-actions">
+        <button type="button" onClick={() => setMigration(undefined)}>Cancel</button>
+        <button type="button" className="primary" disabled={disabled || running}
+          onClick={() => changeProfile(migration)}>Apply profile</button>
+      </div>
+    </ProjectDialog>, document.body)}
     <span>{total === undefined ? 'Counting files…' : `${total.toLocaleString()} ${total === 1 ? 'file' : 'files'}`}</span>
     {running && status.cleaning && <WorkflowProgress state={status.state} progress={status.cleaning} label="Metadata cleaning progress" />}
     {!running && status?.detail && <span role={status.state === 'error' ? 'alert' : 'status'}>{status.detail}</span>}
@@ -242,14 +284,14 @@ export function CompressorControls({ settings, status, disabled, onSave }: {
     }}>
     <fieldset disabled={busy}>
       <label>Mode
-        <select value={mode} onChange={event => save({ compressionMode: event.currentTarget.value })}>
+        <select value={String(mode)} onChange={event => save({ compressionMode: event.currentTarget.value })}>
           <option value="files">Individual files</option>
           <option value="archive">Archive</option>
         </select>
       </label>
       {mode === 'archive' && <>
         <label>Container
-          <select value={settings.archiveFormat ?? 'zip'} onChange={event => save({ archiveFormat: event.currentTarget.value })}>
+          <select value={String(settings.archiveFormat ?? 'zip')} onChange={event => save({ archiveFormat: event.currentTarget.value })}>
             <option value="rar">RAR</option>
             <option value="zip">ZIP</option>
             <option value="7z">7z</option>
@@ -266,7 +308,7 @@ export function CompressorControls({ settings, status, disabled, onSave }: {
         </label>
       </>}
       <label>Compression
-        <select value={settings.profile ?? 'balanced'} onChange={event => save({ profile: event.currentTarget.value })}>
+        <select value={String(settings.profile ?? 'balanced')} onChange={event => save({ profile: event.currentTarget.value })}>
           <option value="quality">Quality priority</option>
           <option value="balanced">Balanced</option>
           <option value="size">Size priority</option>

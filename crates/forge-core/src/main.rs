@@ -228,6 +228,12 @@ enum Command {
         #[serde(default)]
         display_image: bool,
     },
+    PublishVerifiedExport {
+        target_id: Uuid,
+        base_revision: i64,
+        operation_id: Uuid,
+        destination: PathBuf,
+    },
     LiveEditorInput {
         id: Uuid,
     },
@@ -1024,6 +1030,17 @@ fn execute(
                     )?;
                     Ok(Value::Null)
                 }
+                Command::PublishVerifiedExport {
+                    target_id,
+                    base_revision,
+                    destination,
+                    ..
+                } => Ok(json!(project.publish_verified_export(
+                    target_id,
+                    base_revision,
+                    &destination,
+                    || observe_analysis(AnalysisPhase::Working)
+                )?)),
                 Command::LiveEditorInput { id } => {
                     Ok(serde_json::to_value(project.live_editor_input(id)?)?)
                 }
@@ -1757,6 +1774,9 @@ fn read_input(sender: &SyncSender<io::Result<Option<Incoming>>>) -> io::Result<(
                     Command::RunPalette { request } => Some((true, request.operation_id)),
                     Command::RunMetadata { request } => Some((true, request.operation_id)),
                     Command::RunMetadataCleaner { operation_id, .. } => Some((true, *operation_id)),
+                    Command::PublishVerifiedExport { operation_id, .. } => {
+                        Some((true, *operation_id))
+                    }
                     Command::MetadataVideoSource { operation_id, .. } => {
                         Some((true, *operation_id))
                     }

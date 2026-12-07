@@ -53,6 +53,9 @@ try {
   await expect(article('Metadata Cleaner')).toBeVisible();
   const graph = await value('view');
   const id = graph.space.nodes.find(node => node.content.typeId === 'forge.metadata-cleaner').id;
+  assert.equal(JSON.parse(graph.space.nodes.find(node => node.id === id).content.payload).config.mode, 'safe');
+  // Exercise the compatibility path as stored by projects created before v2.
+  await apply({ kind: 'editWorkflow', id, config: { mode: 'full' } });
   const inspector = graph.space.nodes.find(node => node.content.typeId === 'forge.metadata').id;
   const report = randomUUID(), directory = randomUUID(), trigger = randomUUID(), sink = randomUUID();
   for (const [nodeId, type, label, x, y, payload] of [
@@ -104,19 +107,9 @@ try {
   await chromeCommand(page, 'File', 'Revert to Saved Project…');
   await button(page, 'Fit all').click();
   const cleaner = article('Metadata Cleaner');
-  const cleaningMode = cleaner.getByLabel('Cleaning mode', { exact: true });
-  await expect(cleaningMode).toHaveValue('balance');
-  await cleaningMode.click();
-  await expect(cleaningMode).toBeFocused();
-  await page.keyboard.press('ArrowDown');
-  await page.keyboard.press('Enter');
-  await expect.poll(async () => {
-    const node = (await value('view')).space.nodes.find(node => node.id === id);
-    return JSON.parse(node.content.payload).config?.mode;
-  }).toBe('full');
   await chromeCommand(page, 'File', 'Revert to Saved Project…');
   await button(page, 'Fit all').click();
-  await expect(cleaningMode).toHaveValue('full');
+  await expect(cleaner.getByText('Legacy settings · Full', { exact: true })).toBeVisible();
   await expect(cleaner.locator('.lucide-eraser')).toHaveCount(1);
   await expect(cleaner.locator('.space-port.target')).toHaveCount(2);
   await expect(cleaner.locator('.space-port.source')).toHaveCount(3);
@@ -180,7 +173,7 @@ try {
   const completedSaves = () => page.evaluate(sink => window.cleanerTestEvents.filter(event =>
     event.nodeId === sink && event.status.state === 'done').length, sink);
   const beforeBalance = await completedSaves();
-  await cleaningMode.selectOption('balance');
+  await apply({ kind: 'editWorkflow', id, config: { mode: 'balance' } });
   await expect.poll(async () => JSON.parse((await value('view')).space.nodes.find(node => node.id === id).content.payload).config?.mode ?? 'balance')
     .toBe('balance');
   await button(article('Signal Button'), 'Send signal').click();

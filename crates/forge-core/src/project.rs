@@ -542,6 +542,9 @@ impl Project {
         project
             .connection
             .execute_batch(include_str!("schema-editor-drafts-v1.sql"))?;
+        project
+            .connection
+            .execute_batch(include_str!("schema-privacy-v1.sql"))?;
         validate_asset_refs(&project.connection, &space)?;
         let unfinished: bool = project.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM asset_intents)",
@@ -1111,6 +1114,11 @@ impl Project {
         version_id: Uuid,
         destination: &Path,
     ) -> Result<()> {
+        if self.is_verified_cleaner_version(version_id) {
+            return Err(privacy::receipts::rejected(
+                "Privacy outputs require Verified Export",
+            ));
+        }
         let source = self.viewer_selection(node_id, version_id)?;
         self.export_source_for_viewing(source, destination)
     }
