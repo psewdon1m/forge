@@ -2488,7 +2488,8 @@ async function reviewRedactionDocument(input, approving = false) {
     return { ok: true, value: { ...reply.value, png, width: render.pixels.width, height: render.pixels.height, pageCount: render.pageCount } };
   } catch (error) {
     if (error.reply) return error.reply;
-    const safeCode = ['RENDER_MISMATCH', 'SOURCE_CHANGED', 'LIMIT', 'REDACTION_TEXT_ENCODING'].includes(error.code);
+    const safeCode = ['RENDER_MISMATCH', 'SOURCE_CHANGED', 'LIMIT', 'REDACTION_TEXT_ENCODING', 'REDACTION_OFFICE_RUNTIME_UNAVAILABLE',
+      'REDACTION_OFFICE_CONVERSION'].includes(error.code);
     return projectError(safeCode ? error.code : 'REDACTION_RENDER_UNSUPPORTED',
       safeCode ? error.message : 'The document could not be rendered completely.');
   } finally { await rmdir(scratch).catch(() => {}); }

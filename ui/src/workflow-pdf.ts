@@ -7,7 +7,8 @@ import { canvasBytes, opaquePageRgb } from './privacy-page-raster';
 declare global {
   interface Window {
     workflowPdfSource: { read(start: number, end: number): Promise<Uint8Array> };
-    workflowPdf: { open: typeof open; page: typeof convertPage; layers: typeof compareLayers; raster: typeof rasterPage };
+    workflowPdf: { open: typeof open; page: typeof convertPage; layers: typeof compareLayers;
+      raster: typeof rasterPage; worksheetPages: typeof worksheetPages };
   }
 }
 
@@ -140,4 +141,18 @@ function rasterPage(number: number, format: 'png' | 'rgb' | 'review' = 'png', re
   });
 }
 
-window.workflowPdf = { open, page: convertPage, layers: compareLayers, raster: rasterPage };
+function worksheetPages() {
+  return reply(async () => {
+    const outline = await pdf.getOutline();
+    if (!outline || outline.length < 1 || outline.length > 128) throw new Error('Invalid worksheet inventory.');
+    return Promise.all(outline.map(async item => {
+      const destination = typeof item.dest === 'string' ? await pdf.getDestination(item.dest) : item.dest;
+      const target = destination?.[0];
+      if (target == null || item.items.length) throw new Error('Invalid worksheet destination.');
+      const index = typeof target === 'number' ? target : await pdf.getPageIndex(target);
+      return { name: item.title, page: index + 1 };
+    }));
+  });
+}
+
+window.workflowPdf = { open, page: convertPage, layers: compareLayers, raster: rasterPage, worksheetPages };

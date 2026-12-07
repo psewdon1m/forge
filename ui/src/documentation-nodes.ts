@@ -203,7 +203,7 @@ export const nodeChapters: DocChapter[] = [
         ['node-metadata', 'node-dataset', 'node-saver', 'signal-chain', 'settings-metadata'], 'clean strip remove privacy metadata'),
       node('content-redaction', 'Content Redaction', 'contentRedaction', 'Cover sensitive areas in documents and images and review the rebuilt file before release.',
         ['Connect the files, open the node and draw masks in the canonical image view. Zoom and rotation adjust the view. Inspect nearby blur, reflections and the full bounds of sensitive text or codes.',
-          'Approve every image or document page. PDF, supported DOCX files and literal TXT, Markdown, CSV, TSV and JSON publish as image-only PDFs. Static PNG and JPEG publish as RGB PNG. Review again after an input or mask changes.',
+          'Approve every image or document page. PDF, supported Word files and literal TXT, Markdown, CSV, TSV and JSON publish as image-only PDFs. The private Office renderer adds visible XLSX sheets, visible PPTX slides and ODT pages. Static PNG and JPEG publish as RGB PNG. Review again after an input or mask changes.',
           'Use Saver with Verified Export to write the files. Dataset receives coverage and verification status. Signal fires after the complete batch passes.'],
         ['node-metadata-cleaner', 'node-dataset', 'node-saver', 'signal-chain'], 'mask redaction privacy rebuild black jpeg png'),
       node('saver', 'Saver', 'saver', 'Write files to a destination folder.',

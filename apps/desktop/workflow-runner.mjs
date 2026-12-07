@@ -11,6 +11,7 @@ import { displayImageFormats } from './asset-formats.mjs';
 import { layoutExportPlan } from './layout-export-config.mjs';
 import { layoutArtifactNames, layoutFrames, writeLayoutJob } from './layout-export.mjs';
 import { convertWorkflowMarkdown, convertWorkflowPdf, flattenWorkflowPdf, printWorkflowPdf, rebuildPrivacyPdf, schemePage, textPage, withRedactionDocumentSource } from './workflow-pdf.mjs';
+import { officeInput, officeRuntimeDigest } from './privacy-office.mjs';
 import { writeExternalArchive } from './workflow-archive.mjs';
 import { writeProjectHistory } from './project-history.mjs';
 
@@ -729,10 +730,11 @@ export class WorkflowRunner {
             const plan = path.join(scratch, `plan-${index}.json`);
             artifacts.push(destination, plan);
             pdfs[file.sourceVersion] = await withRedactionDocumentSource(path.join(scratch, `source-${index}.snapshot`),
-              sourceFile => request({ kind: 'stageRedactionDocument', ...binding, destination: sourceFile }), async (sourceFile, { format, sha256 }) => {
+              sourceFile => request({ kind: 'stageRedactionDocument', ...binding, destination: sourceFile }), async (sourceFile, { format, sha256, stagedSha256, expectedPages, expectedSheets }) => {
+                const runtimeSha256 = officeInput(format) ? officeRuntimeDigest() : undefined;
                 remaining -= await rebuildPrivacyPdf(this.#rendererDirectory, sourceFile, destination, plan,
-                  Math.min(128 * 1024 * 1024, remaining), { approvedRegions: regions, sourceSha256: sha256, format });
-                return { sha256, destination, plan };
+                  Math.min(128 * 1024 * 1024, remaining), { approvedRegions: regions, sourceSha256: sha256, format, stagedSha256, expectedPages, expectedSheets, runtimeSha256 });
+                return { sha256, destination, plan, runtimeSha256 };
               });
             updateProgress({ phase: 'redacting', fraction: (index + 1) / (2 * documents.length), total: files.length });
           }

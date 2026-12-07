@@ -1,3 +1,4 @@
+mod office;
 mod pdf;
 mod raster;
 mod word;

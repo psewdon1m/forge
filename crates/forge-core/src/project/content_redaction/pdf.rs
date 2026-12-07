@@ -6,7 +6,7 @@ use std::{
 
 use super::{
     AssetFormat, Error, Prepared, Project, RedactionRegion, Result, SourceFile, SourceSnapshot,
-    Uuid, digest, outdated, raster, recheck_source, review_required, unsupported, word,
+    Uuid, digest, office, outdated, raster, recheck_source, review_required, unsupported, word,
 };
 use crate::{
     assets::publish_export,
@@ -28,6 +28,9 @@ pub(super) fn document_renderer(format: AssetFormat) -> Option<&'static str> {
             Some("literal-text-v1/electron-45.4.1/pdfjs-6.5.438/privacy-display-rgb200-v1")
         }
         AssetFormat::Docx => Some("docx-editor-2.42.0/private-pages-v1"),
+        AssetFormat::Xlsx => Some("libreoffice-7.4/visible-calc-pages-v1/pdfjs-6.5.438"),
+        AssetFormat::Pptx => Some("libreoffice-7.4/visible-slides-v1/pdfjs-6.5.438"),
+        AssetFormat::Odt => Some("libreoffice-7.4/visible-writer-pages-v1/pdfjs-6.5.438"),
         _ => None,
     }
 }
@@ -50,6 +53,8 @@ pub struct PdfRedactionRender {
     source_sha256: String,
     preview_sha256: String,
     pixels: PagePixels,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    runtime_sha256: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -68,6 +73,7 @@ pub struct PreparedRedactionPdf {
     sha256: String,
     destination: PathBuf,
     plan: PathBuf,
+    runtime_sha256: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -83,6 +89,12 @@ pub struct PdfRedactionReview {
 pub struct StagedRedactionDocument {
     format: AssetFormat,
     sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    staged_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_pages: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_sheets: Option<Vec<String>>,
 }
 
 fn render_mismatch() -> Error {
@@ -139,6 +151,24 @@ impl Project {
             return Ok(StagedRedactionDocument {
                 format,
                 sha256: identity.sha256,
+                staged_sha256: None,
+                expected_pages: None,
+                expected_sheets: None,
+            });
+        }
+        if office::supported(format) {
+            let (bytes, identity) =
+                SourceSnapshot::read(self, &mut file, office::MAX_OFFICE_BYTES, || Ok(()))?
+                    .into_parts();
+            let document = office::prepare(format, &bytes)?;
+            let input = document.bytes.as_deref().unwrap_or(&bytes);
+            publish_export(destination, |output| Ok(output.write_all(input)?))?;
+            return Ok(StagedRedactionDocument {
+                format,
+                sha256: identity.sha256,
+                staged_sha256: document.bytes.as_deref().map(digest),
+                expected_pages: document.pages,
+                expected_sheets: document.sheets,
             });
         }
         let limit = if format == AssetFormat::Pdf {
@@ -154,6 +184,9 @@ impl Project {
         Ok(StagedRedactionDocument {
             format,
             sha256: digest,
+            staged_sha256: None,
+            expected_pages: None,
+            expected_sheets: None,
         })
     }
 
@@ -165,7 +198,7 @@ impl Project {
         render: PdfRedactionRender,
         token: Option<&str>,
     ) -> Result<PdfRedactionReview> {
-        let (mut file, _, renderer) = self.redaction_document(target, source)?;
+        let (mut file, format, renderer) = self.redaction_document(target, source)?;
         if !(1..=MAX_PAGES).contains(&render.page_count)
             || !(1..=render.page_count).contains(&render.page)
             || !(1..=14_400_000).contains(&render.pixels.width_mpt)
@@ -179,6 +212,11 @@ impl Project {
             ]
             .iter()
             .all(|value| is_digest(value))
+            || (if office::supported(format) {
+                !render.runtime_sha256.as_deref().is_some_and(is_digest)
+            } else {
+                render.runtime_sha256.is_some()
+            })
         {
             return Err(render_mismatch());
         }
@@ -208,6 +246,7 @@ impl Project {
                 !previous.current(source, page, renderer)
                     || before.source_sha256 != after.source_sha256
                     || before.page_count != after.page_count
+                    || before.runtime_sha256 != after.runtime_sha256
                     || (
                         before.pixels.width,
                         before.pixels.height,
@@ -309,6 +348,7 @@ impl Project {
                 || !plan.current(source, page, renderer)
                 || plan.render.page_count != count
                 || plan.render.source_sha256 != first.render.source_sha256
+                || plan.render.runtime_sha256 != first.render.runtime_sha256
         }) {
             return Err(outdated());
         }
@@ -358,6 +398,9 @@ impl Project {
         if identity.sha256 != rendered.sha256 || identity.sha256 != approved[0].render.source_sha256
         {
             return Err(outdated());
+        }
+        if rendered.runtime_sha256 != approved[0].render.runtime_sha256 {
+            return Err(render_mismatch());
         }
         let expected: Vec<_> = approved
             .iter()

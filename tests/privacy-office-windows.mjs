@@ -1,0 +1,260 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import electron from 'electron';
+import { _electron, expect } from '@playwright/test';
+import { unzipSync, zipSync } from 'fflate';
+import { PDFDocument } from 'pdf-lib';
+import { CoreClient } from '../apps/desktop/core-client.mjs';
+import { officeRuntimeDigest, renderOfficeInContainer } from '../apps/desktop/privacy-office.mjs';
+import { chromeCommand } from './chrome-command.mjs';
+
+const root = path.resolve(import.meta.dirname, '..');
+const qualification = path.join(root, '.local', 'qualification');
+await mkdir(qualification, { recursive: true });
+const run = await mkdtemp(path.join(qualification, 'privacy-office-'));
+const executable = process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local', 'bin', 'forge-core.exe');
+const python = process.env.FORGE_TEST_PDF_PYTHON ?? 'python';
+const core = new CoreClient(executable);
+const title = 'Private Office qualification';
+const project = path.join(run, title);
+const sources = path.join(project, 'sources');
+const published = path.join(project, 'released', 'publication');
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const pkg = 'http://schemas.openxmlformats.org/package/2006';
+const r = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const sheet = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+const odtMime = 'application/vnd.oasis.opendocument.text';
+const names = ['01-sheets.xlsx', '02-slides.pptx', '03-pages.odt'];
+const expectedPages = { xlsx: 3, pptx: 2, odt: 2 };
+let revision;
+let app;
+
+function workbook(cached = true) {
+  const document = name => `<worksheet xmlns="${sheet}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${name}</t></is></c></row></sheetData></worksheet>`;
+  const entries = {
+    '[Content_Types].xml': `<Types xmlns="${pkg}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${[1, 2, 3, 4].map(i => `<Override PartName="/xl/worksheets/sheet${i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`,
+    '_rels/.rels': `<Relationships xmlns="${pkg}/relationships"><Relationship Id="rId1" Type="${r}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+    'xl/_rels/workbook.xml.rels': `<Relationships xmlns="${pkg}/relationships">${[1, 2, 3, 4].map(i => `<Relationship Id="rId${i}" Type="${r}/worksheet" Target="worksheets/sheet${i}.xml"/>`).join('')}</Relationships>`,
+    'xl/workbook.xml': `<workbook xmlns="${sheet}" xmlns:r="${r}"><sheets><sheet name="Public first" sheetId="1" r:id="rId1"/><sheet name="Hidden sheet" sheetId="2" state="hidden" r:id="rId2"/><sheet name="Public second" sheetId="3" r:id="rId3"/><sheet name="Very hidden" sheetId="4" state="veryHidden" r:id="rId4"/></sheets><definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">'Public first'!$A$1</definedName></definedNames></workbook>`,
+    'xl/worksheets/sheet1.xml': `<worksheet xmlns="${sheet}"><cols><col min="1" max="1" width="36" customWidth="1"/><col min="2" max="2" hidden="1"/></cols><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>VISIBLE SHEET ONE</t></is></c><c r="B1" t="inlineStr"><is><t>HIDDEN COLUMN CANARY</t></is></c></row><row r="2"><c r="A2"><f>100+200</f>${cached ? '<v>314159</v>' : ''}</c></row><row r="3"><c r="A3" t="str"><f>&quot;Recalculate me&quot;</f><v>STORED FORMULA TEXT</v></c></row><row r="4" hidden="1"><c r="A4" t="inlineStr"><is><t>HIDDEN ROW CANARY</t></is></c></row><row r="80"><c r="A80" t="inlineStr"><is><t>VISIBLE SHEET ONE CONTINUED</t></is></c></row></sheetData></worksheet>`,
+    'xl/worksheets/sheet2.xml': document('HIDDEN WORKSHEET CANARY'),
+    'xl/worksheets/sheet3.xml': document('VISIBLE TWO'),
+    'xl/worksheets/sheet4.xml': document('VERY HIDDEN SHEET CANARY'),
+  };
+  return zipSync(Object.fromEntries(Object.entries(entries).map(([name, content]) => [name, Buffer.from(content)])));
+}
+
+function odt({ external = false } = {}) {
+  const office = 'urn:oasis:names:tc:opendocument:xmlns:office:1.0';
+  const manifest = 'urn:oasis:names:tc:opendocument:xmlns:manifest:1.0';
+  const text = 'urn:oasis:names:tc:opendocument:xmlns:text:1.0';
+  const style = 'urn:oasis:names:tc:opendocument:xmlns:style:1.0';
+  const fo = 'urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0';
+  const extra = external ? '<text:a xlink:href="https://example.invalid/not-authorized">external</text:a>' : '';
+  return zipSync({
+    mimetype: [Buffer.from(odtMime), { level: 0 }],
+    'META-INF/manifest.xml': Buffer.from(`<manifest:manifest xmlns:manifest="${manifest}" manifest:version="1.2"><manifest:file-entry manifest:full-path="/" manifest:media-type="${odtMime}"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>`),
+    'content.xml': Buffer.from(`<office:document-content xmlns:office="${office}" xmlns:text="${text}" xmlns:style="${style}" xmlns:fo="${fo}" xmlns:xlink="http://www.w3.org/1999/xlink" office:version="1.2"><office:automatic-styles><style:style style:family="paragraph" style:name="Next"><style:paragraph-properties fo:break-before="page"/></style:style></office:automatic-styles><office:body><office:text><text:p>ODT PAGE ONE ${extra}</text:p><text:p text:style-name="Next">ODT PAGE TWO</text:p></office:text></office:body></office:document-content>`),
+  });
+}
+
+async function request(command) {
+  const response = await core.request(command);
+  assert(response.ok, JSON.stringify(response.error));
+  return response.value;
+}
+async function apply(change) {
+  revision = (await request({ kind: 'apply', request: { operationId: randomUUID(), baseRevision: revision, change } })).revision;
+}
+async function portal(kind, label, x, y, payload = {}) {
+  const id = randomUUID();
+  await apply({ kind: 'add', node: { id, label, position: { x, y }, content: {
+    kind: 'portal', typeId: `forge.${kind}`, schemaVersion: 1, plainId: randomUUID(), payload: JSON.stringify(payload),
+  } } });
+  return id;
+}
+async function connect(node, output, target, input) {
+  await apply({ kind: 'connect', id: randomUUID(), source: { nodeId: node, portId: output }, target: { nodeId: target, portId: input } });
+}
+function tool(binary, args, options = {}) {
+  const result = spawnSync(binary, args, { windowsHide: true, timeout: 30_000, ...options });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr?.toString());
+  return result.stdout;
+}
+function text(filename) {
+  return tool(python, ['-c', 'import pdfplumber,sys\nwith pdfplumber.open(sys.argv[1]) as doc:\n print("\\n".join(page.extract_text() or "" for page in doc.pages))', filename], { encoding: 'utf8' });
+}
+async function approvedPixels(image) {
+  const { width, height, rgb } = await image.evaluate(img => {
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const context = canvas.getContext('2d');
+    context.drawImage(img, 0, 0);
+    const rgba = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    const pixels = new Uint8Array(canvas.width * canvas.height * 3);
+    for (let offset = 0, result = 0; offset < rgba.length; offset += 4, result += 3) {
+      pixels[result] = rgba[offset]; pixels[result + 1] = rgba[offset + 1]; pixels[result + 2] = rgba[offset + 2];
+    }
+    return { width: canvas.width, height: canvas.height, rgb: pixels.toBase64() };
+  });
+  return { width, height, pixelSha256: digest(Buffer.from(rgb, 'base64')) };
+}
+
+try {
+  const runtime = officeRuntimeDigest();
+  const image = process.env.FORGE_PRIVACY_OFFICE_IMAGE_ID;
+  delete process.env.FORGE_PRIVACY_OFFICE_IMAGE_ID;
+  try { assert.throws(officeRuntimeDigest, { code: 'REDACTION_OFFICE_RUNTIME_UNAVAILABLE' }); }
+  finally { process.env.FORGE_PRIVACY_OFFICE_IMAGE_ID = image; }
+  await request({ kind: 'createIn', parent: run, title });
+  revision = (await request({ kind: 'view' })).revision;
+  for (const folder of [sources, path.join(project, 'unsafe'), path.join(project, 'released')]) await mkdir(folder);
+  await writeFile(path.join(sources, names[0]), workbook());
+  tool(python, ['-c', `from pptx import Presentation
+from pptx.util import Inches,Pt
+import sys
+doc=Presentation()
+for i,label in enumerate(['VISIBLE SLIDE ONE','HIDDEN SLIDE CANARY','VISIBLE SLIDE TWO']):
+ slide=doc.slides.add_slide(doc.slide_layouts[6])
+ text=slide.shapes.add_textbox(Inches(0.8),Inches(0.8),Inches(6),Inches(1)).text_frame.paragraphs[0].add_run()
+ text.text=label
+ text.font.name='Liberation Sans'
+ text.font.size=Pt(24)
+ if i==1: slide._element.set('show','0')
+ slide.notes_slide.notes_text_frame.text='SPEAKER NOTES CANARY'
+doc.save(sys.argv[1])`, path.join(sources, names[1])]);
+  await writeFile(path.join(sources, names[2]), odt());
+  await writeFile(path.join(project, 'unsafe', 'missing-cache.xlsx'), workbook(false));
+  await writeFile(path.join(project, 'unsafe', 'external-reference.odt'), odt({ external: true }));
+  const originals = await Promise.all(names.map(name => readFile(path.join(sources, name))));
+  const input = await portal('directory', 'Office files', 0, 30, { folder: ['sources'] });
+  const rejected = await portal('directory', 'Unreviewable Office files', 0, 340, { folder: ['unsafe'] });
+  const node = await portal('content-redaction', 'Content Redaction', 350, 30);
+  const negative = await portal('content-redaction', 'Blocked Office input', 350, 340);
+  const saver = await portal('saver', 'Verified Saver', 700, 30, { config: { folder: 'released', requireVerification: true,
+    policyId: 'privacy.strict-raster.v1', policyDigest: 'd822d4e39da38d33496eba08e05689ac77468743d819660a5239c12f24fbbcc6' } });
+  await connect(input, 'files', node, 'files');
+  await connect(rejected, 'files', negative, 'files');
+  await connect(node, 'files', saver, 'files');
+  await connect(node, 'signal', saver, 'trigger');
+  const { files: blocked } = await request({ kind: 'redactionInputs', targetId: negative });
+  for (const file of blocked) {
+    const reply = await core.request({ kind: 'stageRedactionDocument', targetId: negative, sourceVersion: file.sourceVersion,
+      destination: path.join(run, 'must-not-stage') });
+    assert.equal(reply.error?.code,
+      file.format === 'xlsx' ? 'REDACTION_FORMULA_REVIEW_REQUIRED' : 'REDACTION_OFFICE_UNSUPPORTED', JSON.stringify(reply));
+  }
+  assert(!(await readdir(run)).includes('must-not-stage'));
+  const { files: inputs } = await request({ kind: 'redactionInputs', targetId: node });
+  assert.deepEqual(inputs.map(input => input.format), ['xlsx', 'pptx', 'odt']);
+  for (const input of inputs) {
+    const temporary = path.join(run, `staged.${input.format}`);
+    const staged = await request({ kind: 'stageRedactionDocument', targetId: node, sourceVersion: input.sourceVersion, destination: temporary });
+    const bytes = await readFile(temporary);
+    assert.equal(digest(bytes), staged.stagedSha256 ?? staged.sha256);
+    if (input.format === 'xlsx') {
+      assert.deepEqual(staged.expectedSheets, ['Public first', 'Public second']);
+      const parts = unzipSync(bytes);
+      assert(!parts['xl/worksheets/sheet2.xml'] && !parts['xl/worksheets/sheet4.xml']);
+      const cells = Buffer.from(parts['xl/worksheets/sheet1.xml']).toString('utf8');
+      assert(!cells.includes('<f>') && cells.includes('314159') && cells.includes('STORED FORMULA TEXT'));
+    }
+    if (input.format === 'pptx') {
+      assert(!Object.keys(unzipSync(bytes)).some(name => /printerSettings|docProps\/thumbnail/.test(name)));
+    }
+    const preview = path.join(run, `renderer-${input.format}.pdf`);
+    await renderOfficeInContainer(input.format, bytes, preview, runtime);
+    const pages = (await PDFDocument.load(await readFile(preview), { updateMetadata: false })).getPageCount();
+    assert.equal(pages, expectedPages[input.format], input.format);
+    const visible = text(preview);
+    if (input.format === 'xlsx') {
+      for (const marker of ['VISIBLE SHEET ONE', 'VISIBLE SHEET ONE CONTINUED', 'VISIBLE TWO', '314159', 'STORED FORMULA TEXT']) assert(visible.includes(marker), visible);
+      assert(!visible.includes('HIDDEN') && !visible.includes('Recalculate me'));
+    }
+    if (input.format === 'pptx') {
+      assert(visible.includes('VISIBLE SLIDE ONE') && visible.includes('VISIBLE SLIDE TWO'), visible);
+      assert(!visible.includes('HIDDEN') && !visible.includes('SPEAKER NOTES'));
+    }
+    if (input.format === 'odt') assert(visible.includes('ODT PAGE ONE') && visible.includes('ODT PAGE TWO'), visible);
+  }
+  console.log('Native previews satisfy the sheet, slide and Writer page inventories.');
+  core.close();
+
+  app = await _electron.launch({ executablePath: electron, args: [root], env: { ...process.env,
+    FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile') } });
+  const page = await app.firstWindow();
+  const win = await app.browserWindow(page);
+  await win.evaluate(window => { window.show(); window.webContents.setBackgroundThrottling(false); });
+  await win.dispose();
+  await app.evaluate(({ dialog }, folder) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
+  }, project);
+  await chromeCommand(page, 'File', 'Projects');
+  await page.getByRole('button', { name: 'Open project', exact: true }).click();
+  await page.getByRole('button', { name: 'Fit all', exact: true }).click();
+  await page.getByRole('article', { name: 'Content Redaction', exact: true }).dblclick();
+  const editor = page.getByRole('region', { name: 'Content Redaction review' });
+  const canvas = editor.getByTestId('redaction-canvas');
+  const preview = editor.getByRole('button', { name: 'Preview final' });
+  const approve = editor.getByRole('button', { name: 'Approve final preview' });
+  const go = editor.getByRole('button', { name: 'Run verified redaction' });
+  const approved = [];
+  for (const { format } of inputs) {
+    await editor.getByRole('button', { name: new RegExp(`\\b${format.toUpperCase()}\\b`) }).click();
+    const pages = [];
+    for (let number = 1; number <= expectedPages[format]; number++) {
+      const button = editor.getByRole('button', { name: `Page ${number} Needs review` });
+      await expect(button).toBeVisible({ timeout: 30_000 });
+      if (number !== 1) await button.click();
+      await expect(preview).toBeEnabled({ timeout: 30_000 });
+      if (number === 1 && format === 'pptx') {
+        const box = await canvas.boundingBox();
+        assert(box);
+        await page.mouse.move(box.x + box.width * 0.04, box.y + box.height * 0.05);
+        await page.mouse.down();
+        await page.mouse.move(box.x + box.width * 0.66, box.y + box.height * 0.24, { steps: 6 });
+        await page.mouse.up();
+        await expect(editor.getByRole('heading', { name: '1 mask' })).toBeVisible();
+      }
+      await preview.click();
+      await expect(approve).toBeEnabled({ timeout: 30_000 });
+      pages.push(await approvedPixels(canvas.getByRole('img', { name: 'Final redaction preview' })));
+      await approve.click();
+      await expect(editor.getByRole('button', { name: `Page ${number} Approved` })).toBeVisible({ timeout: 30_000 });
+    }
+    approved.push(pages);
+  }
+  await expect(go).toBeEnabled();
+  await go.click();
+  const outputs = ['file-0001.pdf', 'file-0002.pdf', 'file-0003.pdf'];
+  await expect.poll(() => readdir(published).catch(() => []), { timeout: 60_000 }).toEqual(outputs);
+  for (const [index, name] of outputs.entries()) {
+    const output = path.join(published, name);
+    const bytes = await readFile(output);
+    assert.equal(text(output).trim(), '');
+    const doc = await PDFDocument.load(bytes, { updateMetadata: false });
+    assert.equal(doc.getPageCount(), expectedPages[inputs[index].format]);
+    assert(!bytes.includes('/Outlines') && !bytes.includes('Public first'));
+    const expected = doc.getPages().map((page, number) => ({ ...approved[index][number],
+      widthMpt: Math.round(page.getWidth() * 1000), heightMpt: Math.round(page.getHeight() * 1000) }));
+    const plan = Buffer.from(JSON.stringify(expected));
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(plan.length);
+    const verified = JSON.parse(tool(executable, ['--verify-privacy-pdf'], { encoding: 'utf8', input: Buffer.concat([length, plan, bytes]) }));
+    assert.equal(verified.sha256, digest(bytes));
+    assert.deepEqual(verified.pages, expected);
+    assert.deepEqual(await readFile(path.join(sources, names[index])), originals[index]);
+    tool(process.env.FORGE_TEST_PDFTOPPM ?? 'pdftoppm', ['-r', '96', '-png', output, path.join(run, `published-${inputs[index].format}`)]);
+  }
+  console.log(JSON.stringify({ outcome: 'PASS', run, officeRuntime: runtime, formats: inputs.map(item => item.format),
+    pages: inputs.map(item => expectedPages[item.format]), hiddenSheetsAndCells: 'excluded', cachedCellsOutsidePrintRange: 'preserved', hiddenSlidesAndNotes: 'excluded',
+    missingCacheAndExternalLinks: 'refused', originalFiles: 'untouched', exactApprovedPixels: true }));
+} finally {
+  core.close();
+  await app?.close();
+}

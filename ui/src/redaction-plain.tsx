@@ -259,7 +259,9 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
       <h3>{regions.length} {regions.length === 1 ? 'mask' : 'masks'}</h3>
       {!approved && <p>Draw rectangles over the entire sensitive area. Review surrounding pixels, including blur, reflections and partially visible text or codes.</p>}
       {page !== undefined && (input.format === 'pdf' ? <p>Review the default layer view and visible annotation appearances. Each page requires approval.</p>
-        : input.format === 'docx' ? <p>Check every rendered Word page, including headers and footers.</p>
+        : input.format === 'docx' || input.format === 'odt' ? <p>Check every rendered page, including headers and footers.</p>
+        : input.format === 'xlsx' ? <p>Review every page of every visible sheet. Formula cells show their stored results.</p>
+        : input.format === 'pptx' ? <p>Review each visible slide. Speaker notes are excluded.</p>
         : <p>Text is shown literally. Review each page before approving.</p>)}
       {regions.length > 0 && <ol>{regions.map((region, index) => <li key={index}>
         <span>{region.x1 - region.x0} × {region.y1 - region.y0} px</span>
