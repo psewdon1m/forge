@@ -1,17 +1,33 @@
 import { BrowserWindow } from 'electron';
-import { open } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { open, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const offlineSessions = new WeakSet();
 
-export async function withDocumentRenderer(rendererDirectory, entry, source, run, { label, timeout = 60_000, viewport, signal } = {}) {
+export async function withDocumentRenderer(rendererDirectory, entry, source, run, { label, timeout = 60_000, viewport, signal, temporarySourceSha256 } = {}) {
   signal?.throwIfAborted();
-  const file = await open(source, 'r');
+  let file = await open(source, 'r');
   let window;
   try {
     const { size } = await file.stat();
     signal?.throwIfAborted();
+    let snapshot;
+    if (temporarySourceSha256) {
+      if (size < 1 || size > 128 * 1024 * 1024) throw Object.assign(new Error('The PDF source exceeds the size limit.'), { code: 'LIMIT' });
+      snapshot = Buffer.allocUnsafe(size);
+      for (let offset = 0; offset < size;) {
+        signal?.throwIfAborted();
+        const { bytesRead } = await file.read(snapshot, offset, Math.min(size - offset, 1024 * 1024), offset);
+        if (!bytesRead) throw changedSource();
+        offset += bytesRead;
+      }
+      if (createHash('sha256').update(snapshot).digest('hex') !== temporarySourceSha256) throw changedSource();
+      await file.close();
+      file = undefined;
+      await unlink(source);
+    }
     window = new BrowserWindow({ show: false, ...viewport, webPreferences: {
       sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
       partition: 'forge-' + path.basename(entry, '.html'),
@@ -29,6 +45,7 @@ export async function withDocumentRenderer(rendererDirectory, entry, source, run
     contents.ipc.handle('forge:workflow-pdf:read', async (event, start, end) => {
       if (event.senderFrame !== contents.mainFrame || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
           start < 0 || end > size || end <= start || end - start > 1024 * 1024) throw new Error('Invalid ' + label + ' byte range.');
+      if (snapshot) return new Uint8Array(snapshot.subarray(start, end));
       const bytes = new Uint8Array(end - start);
       let offset = 0;
       while (offset < bytes.length) {
@@ -62,6 +79,10 @@ export async function withDocumentRenderer(rendererDirectory, entry, source, run
     });
   } finally {
     if (window && !window.isDestroyed()) window.destroy();
-    await file.close();
+    await file?.close();
   }
+}
+
+function changedSource() {
+  return Object.assign(new Error('The staged PDF differs from the verified source.'), { code: 'SOURCE_CHANGED' });
 }

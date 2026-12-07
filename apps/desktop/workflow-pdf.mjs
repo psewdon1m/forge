@@ -1,9 +1,9 @@
 import { BrowserWindow } from 'electron';
 import { createHash } from 'node:crypto';
-import { open, writeFile } from 'node:fs/promises';
+import { open, unlink, writeFile } from 'node:fs/promises';
 import { withDocumentRenderer } from './document-renderer.mjs';
 import { recognizePdfPage } from './workflow-ocr.mjs';
-import { encodePrivacyPdf } from './privacy-pdf.mjs';
+import { writePrivacyPdf } from './privacy-pdf.mjs';
 import pdfLib from 'pdf-lib';
 
 const { PDFDocument } = pdfLib;
@@ -76,33 +76,65 @@ export async function flattenWorkflowPdf(rendererDirectory, source, destination)
   }, { label: 'PDF flattening', timeout: 25_000 });
 }
 
-export async function rebuildPrivacyPdf(rendererDirectory, source, destination, planFile, limit) {
+function pdfError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+
+async function renderPrivacyPages(rendererDirectory, source, sourceSha256, render) {
   const signal = AbortSignal.timeout(60_000);
   return withDocumentRenderer(rendererDirectory, 'workflow-pdf.html', source, async ({ size, evaluate }) => {
     async function invoke(method, args) {
       const result = await evaluate('window.workflowPdf.' + method + '(...' + JSON.stringify(args) + ')');
-      if ('error' in result) throw new Error('The PDF could not be rendered completely.');
+      if ('error' in result) throw pdfError('REDACTION_RENDER_UNSUPPORTED', 'The PDF could not be rendered completely.');
       return result.value;
     }
-    const count = await invoke('open', [size]);
-    if (!Number.isSafeInteger(count) || count < 1 || count > 128) throw new Error('PDF page limit reached.');
-    const pages = [];
-    let bytes = 0;
-    for (let number = 1; number <= count; number++) {
-      const image = await invoke('raster', [number, 'rgb']);
-      bytes += image.bytes.byteLength;
-      if (bytes > limit) throw new Error('PDF raster limit reached.');
-      pages.push({ width: image.pixelWidth, height: image.pixelHeight,
-        widthMpt: Math.round(image.width * 1000), heightMpt: Math.round(image.height * 1000), pixels: image.bytes });
-    }
-    const output = encodePrivacyPdf(pages);
-    if (output.length > limit) throw new Error('PDF output limit reached.');
-    const plan = pages.map(({ pixels, ...geometry }) => ({ ...geometry, pixelSha256: createHash('sha256').update(pixels).digest('hex') }));
+    const count = await invoke('open', [size, Boolean(sourceSha256)]);
+    if (!Number.isSafeInteger(count) || count < 1 || count > 128) throw pdfError('LIMIT', 'PDF page limit reached.');
+    return render(count, async (number, format, regions) => {
+      const image = await invoke('raster', [number, format, ...(regions ? [regions] : [])]);
+      return { width: image.pixelWidth, height: image.pixelHeight, widthMpt: Math.round(image.width * 1000),
+        heightMpt: Math.round(image.height * 1000), pixels: image.bytes, preview: image.preview };
+    }, signal);
+  }, { label: 'Privacy PDF rendering', timeout: 25_000, signal, temporarySourceSha256: sourceSha256 });
+}
+
+const byteDigest = bytes => createHash('sha256').update(bytes).digest('hex');
+
+export async function reviewPrivacyPdfPage(rendererDirectory, source, sourceSha256, page, regions) {
+  return renderPrivacyPages(rendererDirectory, source, sourceSha256, async (pageCount, raster) => {
+    if (!Number.isSafeInteger(page) || page < 1 || page > pageCount) throw pdfError('RENDER_MISMATCH', 'The selected PDF page is unavailable.');
+    const { preview, pixels, ...geometry } = await raster(page, 'review', regions);
+    if (preview.byteLength > 24 * 1024 * 1024) throw pdfError('LIMIT', 'The PDF preview exceeds the size limit.');
+    return {
+      png: Buffer.from(preview).toString('base64'),
+      render: { page, pageCount, sourceSha256, previewSha256: byteDigest(preview), pixels: { ...geometry, pixelSha256: byteDigest(pixels) } },
+    };
+  });
+}
+
+export async function rebuildPrivacyPdf(rendererDirectory, source, destination, planFile, limit, { approvedRegions, sourceSha256 } = {}) {
+  return renderPrivacyPages(rendererDirectory, source, sourceSha256, async (count, raster, signal) => {
+    if (approvedRegions && approvedRegions.length !== count) throw pdfError('RENDER_MISMATCH', 'The PDF page count differs from the approved preview.');
+    const plan = [];
+    const pages = (async function* () {
+      for (let number = 1; number <= count; number++) {
+        const { pixels, preview: _preview, ...geometry } = await raster(number, 'rgb', approvedRegions?.[number - 1]);
+        plan.push({ ...geometry, pixelSha256: byteDigest(pixels) });
+        yield { ...geometry, pixels };
+      }
+    })();
+    const bytes = await writePrivacyPdf(destination, count, pages, limit, signal);
     signal.throwIfAborted();
-    await writeFile(planFile, JSON.stringify(plan), { flag: 'wx', mode: 0o600 });
-    await writeFile(destination, output, { flag: 'wx', mode: 0o600 });
-    return output.length;
-  }, { label: 'Privacy PDF rendering', timeout: 25_000, signal });
+    await writeFile(planFile, JSON.stringify(plan), { flag: 'wx', mode: 0o600, signal });
+    return bytes;
+  });
+}
+
+export async function withRedactionPdfSource(destination, stage, use) {
+  try {
+    const sha256 = await stage(destination);
+    return await use(destination, sha256);
+  } finally { await unlink(destination).catch(() => {}); }
 }
 
 export async function convertWorkflowMarkdown(rendererDirectory, source, destination, pageLimit, directory, onProgress) {

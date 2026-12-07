@@ -19,8 +19,9 @@ use forge_core::{
     AnalysisPhase, ClipboardAttachment, ComparisonMediaSelection, ComparisonRequest,
     ComparisonSide, DirectoryChange, DirectorySelection, EditRequest, EditTextAssetRequest,
     EditorExportRequest, EditorPreviewRequest, Error, FlattenedCleanerPdf, ImportProgress,
-    ImportRequest, MetadataRequest, PaletteRequest, Project, RedactionRegion, ReplaceAssetRequest,
-    Result, Viewport, create_settings_backup, inspect_settings_backup, read_settings_backup,
+    ImportRequest, MetadataRequest, PaletteRequest, PdfRedactionRender, PreparedRedactionPdf,
+    Project, RedactionRegion, ReplaceAssetRequest, Result, Viewport, create_settings_backup,
+    inspect_settings_backup, read_settings_backup,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -502,9 +503,31 @@ enum Command {
         target_id: Uuid,
         source_version: Uuid,
     },
+    StageRedactionPdf {
+        target_id: Uuid,
+        source_version: Uuid,
+        destination: PathBuf,
+    },
+    ReviewRedactionPdf {
+        target_id: Uuid,
+        source_version: Uuid,
+        regions: Vec<RedactionRegion>,
+        render: PdfRedactionRender,
+        approval_token: Option<String>,
+    },
+    RevokeRedactionPdfPage {
+        target_id: Uuid,
+        source_version: Uuid,
+        page: u32,
+    },
+    PdfRedactionWork {
+        target_id: Uuid,
+        source_version: Uuid,
+    },
     RunRedaction {
         target_id: Uuid,
         operation_id: Uuid,
+        pdfs: Option<BTreeMap<Uuid, PreparedRedactionPdf>>,
     },
     RunMetadataCleaner {
         target_id: Uuid,
@@ -1470,11 +1493,48 @@ fn execute(
                     project.revoke_redaction(target_id, source_version)?;
                     Ok(json!({}))
                 }
+                Command::StageRedactionPdf {
+                    target_id,
+                    source_version,
+                    destination,
+                } => Ok(json!(project.stage_redaction_pdf(
+                    target_id,
+                    source_version,
+                    &destination
+                )?)),
+                Command::ReviewRedactionPdf {
+                    target_id,
+                    source_version,
+                    regions,
+                    render,
+                    approval_token,
+                } => Ok(serde_json::to_value(project.review_redaction_pdf(
+                    target_id,
+                    source_version,
+                    regions,
+                    render,
+                    approval_token.as_deref(),
+                )?)?),
+                Command::RevokeRedactionPdfPage {
+                    target_id,
+                    source_version,
+                    page,
+                } => {
+                    project.revoke_redaction_pdf_page(target_id, source_version, page)?;
+                    Ok(json!({}))
+                }
+                Command::PdfRedactionWork {
+                    target_id,
+                    source_version,
+                } => Ok(json!(
+                    project.pdf_redaction_work(target_id, source_version)?
+                )),
                 Command::RunRedaction {
                     target_id,
                     operation_id,
+                    pdfs,
                 } => Ok(
-                    json!({"count": project.run_redaction(target_id, operation_id, |bytes, total| {
+                    json!({"count": project.run_redaction(target_id, operation_id, pdfs.as_ref(), |bytes, total| {
                     observe_analysis(if bytes == total { AnalysisPhase::Committing } else { AnalysisPhase::Working })?;
                     observe(CommandProgress::Workflow { bytes, total })
                 })?}),

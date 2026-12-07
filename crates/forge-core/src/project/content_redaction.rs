@@ -1,6 +1,8 @@
+mod pdf;
 mod raster;
 
 use std::{
+    collections::BTreeMap,
     fs::File,
     io::{self, Seek, Write},
 };
@@ -24,6 +26,7 @@ use super::{
 use crate::workflow::CONTENT_REDACTION;
 use serde::{Deserialize, Serialize};
 
+pub use pdf::{PdfRedactionRender, PreparedRedactionPdf};
 pub use raster::RedactionRegion;
 
 const RENDER_PROFILE: &str = "forge.redaction.static-rgb8-white.v1";
@@ -34,7 +37,7 @@ const MAX_PREVIEW_BYTES: usize = 24 * 1024 * 1024;
 fn unsupported() -> Error {
     Error::Link(
         "REDACTION_RENDER_UNSUPPORTED",
-        "This source has no complete renderer in the static PNG and JPEG profile",
+        "This source has no complete renderer in the current Content Redaction profiles",
     )
 }
 
@@ -80,6 +83,23 @@ struct Output {
     handle: File,
 }
 
+struct Prepared {
+    identity: SourceIdentity,
+    bytes: Vec<u8>,
+    format: AssetFormat,
+    approval_digest: String,
+    verification: Verification,
+}
+
+enum Verification {
+    Png {
+        width: u32,
+        height: u32,
+        pixel_sha256: String,
+    },
+    Pdf(Vec<u8>),
+}
+
 pub(super) struct Batch {
     id: Uuid,
     outputs: Vec<Output>,
@@ -99,6 +119,10 @@ struct ReviewInput {
     format: Option<AssetFormat>,
     supported: bool,
     regions: Option<Vec<RedactionRegion>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page_count: Option<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    reviewed_pages: Vec<u32>,
 }
 
 #[derive(Serialize)]
@@ -141,11 +165,21 @@ impl Project {
                     .and_then(|bytes| serde_json::from_slice::<Plan>(&bytes).ok())
                     .filter(|plan| plan.current_renderer() && plan.source_version == source_version)
                     .map(|plan| plan.regions);
+                let (page_count, reviewed_pages) = if format == Some(AssetFormat::Pdf) {
+                    self.pdf_page_status(target, source_version)?
+                } else {
+                    (None, Vec::new())
+                };
                 Ok(ReviewInput {
                     source_version,
                     format,
-                    supported: matches!(format, Some(AssetFormat::Jpeg | AssetFormat::Png)),
+                    supported: matches!(
+                        format,
+                        Some(AssetFormat::Jpeg | AssetFormat::Png | AssetFormat::Pdf)
+                    ),
                     regions,
+                    page_count,
+                    reviewed_pages,
                 })
             })
             .collect::<Result<_>>()?;
@@ -226,17 +260,61 @@ impl Project {
         Ok(())
     }
 
-    pub(super) fn redaction_plan(&self, target: Uuid, source: Uuid) -> Result<Option<Vec<u8>>> {
+    fn redaction_plan(&self, target: Uuid, source: Uuid) -> Result<Option<Vec<u8>>> {
         Ok(self.connection.query_row(
             "SELECT plan FROM privacy_redaction_plans WHERE target_id = ?1 AND source_version_id = ?2",
             params![target.to_string(), source.to_string()], |row| row.get(0),
         ).optional()?)
     }
 
+    pub(super) fn redaction_approval_digest(
+        &self,
+        target: Uuid,
+        source: &SourceFile,
+    ) -> Result<Option<String>> {
+        if source.format() == Some(AssetFormat::Pdf) {
+            return self
+                .pdf_redaction_digest(target, source.version_id())
+                .map(Some);
+        }
+        Ok(self
+            .redaction_plan(target, source.version_id())?
+            .as_deref()
+            .map(digest))
+    }
+
+    fn prepare_redacted_image(
+        &self,
+        target: Uuid,
+        source: &mut SourceFile,
+        checkpoint: &mut impl FnMut() -> Result<()>,
+    ) -> Result<Prepared> {
+        let saved = self
+            .redaction_plan(target, source.version_id())?
+            .ok_or_else(review_required)?;
+        let saved_plan: Plan = serde_json::from_slice(&saved).map_err(|_| outdated())?;
+        let (identity, image, plan) = render(self, source, saved_plan.regions, checkpoint)?;
+        if serde_json::to_vec(&plan)? != saved {
+            return Err(outdated());
+        }
+        Ok(Prepared {
+            identity,
+            bytes: image.bytes,
+            format: AssetFormat::Png,
+            approval_digest: digest(&saved),
+            verification: Verification::Png {
+                width: plan.width,
+                height: plan.height,
+                pixel_sha256: plan.preview_pixel_sha256,
+            },
+        })
+    }
+
     pub fn run_redaction(
         &mut self,
         target: Uuid,
         batch_id: Uuid,
+        pdfs: Option<&BTreeMap<Uuid, PreparedRedactionPdf>>,
         mut observe: impl FnMut(u64, u64) -> Result<()>,
     ) -> Result<usize> {
         let (space, _, _) = self.read_data_head()?;
@@ -258,17 +336,16 @@ impl Project {
             if input_bytes > receipts::MAX_RELEASE_BYTES {
                 return Err(Error::Limit);
             }
-            let saved = self
-                .redaction_plan(target, source.version_id())?
-                .ok_or_else(review_required)?;
-            let saved_plan: Plan = serde_json::from_slice(&saved).map_err(|_| outdated())?;
-            let (identity, rendered, plan) =
-                render(self, source, saved_plan.regions, &mut checkpoint)?;
-            if serde_json::to_vec(&plan)? != saved {
-                return Err(outdated());
-            }
+            let prepared = if source.format() == Some(AssetFormat::Pdf) {
+                let pdf = pdfs
+                    .and_then(|inputs| inputs.get(&source.version_id()))
+                    .ok_or_else(review_required)?;
+                self.prepare_redacted_pdf(target, source, pdf, &mut checkpoint)?
+            } else {
+                self.prepare_redacted_image(target, source, &mut checkpoint)?
+            };
             output_bytes = output_bytes
-                .checked_add(rendered.bytes.len() as u64)
+                .checked_add(prepared.bytes.len() as u64)
                 .ok_or(Error::Limit)?;
             if output_bytes > receipts::MAX_RELEASE_BYTES {
                 return Err(Error::Limit);
@@ -276,24 +353,33 @@ impl Project {
             let asset = AssetRef {
                 asset_id: Uuid::new_v4(),
                 version_id: Uuid::new_v4(),
-                name: format!("file-{:04}.png", index + 1),
-                format: AssetFormat::Png,
-                bytes: rendered.bytes.len() as u64,
-                sha256: digest(&rendered.bytes),
+                name: format!("file-{:04}.{}", index + 1, prepared.format.suffix()),
+                format: prepared.format,
+                bytes: prepared.bytes.len() as u64,
+                sha256: digest(&prepared.bytes),
             };
             let mut handle = ephemeral()?;
-            handle.write_all(&rendered.bytes)?;
-            let proof = receipts::verify_png(
-                &mut handle,
-                &asset,
-                plan.width,
-                plan.height,
-                &plan.preview_pixel_sha256,
-                &mut checkpoint,
-            )?;
+            handle.write_all(&prepared.bytes)?;
+            let proof = match prepared.verification {
+                Verification::Png {
+                    width,
+                    height,
+                    pixel_sha256,
+                } => receipts::verify_png(
+                    &mut handle,
+                    &asset,
+                    width,
+                    height,
+                    &pixel_sha256,
+                    &mut checkpoint,
+                )?,
+                Verification::Pdf(expected) => {
+                    receipts::verify_pdf(&prepared.bytes, &expected, &asset, &mut checkpoint)?
+                }
+            };
             receipts_out.push(
-                Receipt::verified(target, batch_id, identity, &asset, proof)
-                    .bind_redaction_plan(digest(&saved)),
+                Receipt::verified(target, batch_id, prepared.identity, &asset, proof)
+                    .bind_redaction_plan(prepared.approval_digest),
             );
             outputs.push(Output { asset, handle });
         }
@@ -373,7 +459,7 @@ impl Project {
                     (
                         "Result",
                         "Coverage",
-                        "Complete for the approved static raster",
+                        "Complete for the approved raster pages",
                     ),
                     ("Result", "Independent verification", "Passed"),
                 ]

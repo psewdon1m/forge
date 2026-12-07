@@ -107,16 +107,7 @@ pub(super) fn mask(
     height: u32,
     regions: &[RedactionRegion],
 ) -> Result<()> {
-    if regions.len() > 256
-        || regions
-            .iter()
-            .any(|r| r.x0 >= r.x1 || r.y0 >= r.y1 || r.x1 > width || r.y1 > height)
-    {
-        return Err(Error::Link(
-            "REDACTION_MASK_INVALID",
-            "Choose non-empty rectangles inside the rendered image",
-        ));
-    }
+    validate_masks(width, height, regions)?;
     let mut regions = regions.to_vec();
     regions.sort_unstable_by_key(|region| region.x0);
     for (y, row) in rgb.chunks_exact_mut(width as usize * 3).enumerate() {
@@ -131,6 +122,20 @@ pub(super) fn mask(
                 written = region.x1;
             }
         }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_masks(width: u32, height: u32, regions: &[RedactionRegion]) -> Result<()> {
+    if regions.len() > 256
+        || regions
+            .iter()
+            .any(|r| r.x0 >= r.x1 || r.y0 >= r.y1 || r.x1 > width || r.y1 > height)
+    {
+        return Err(Error::Link(
+            "REDACTION_MASK_INVALID",
+            "Choose non-empty rectangles inside the rendered image",
+        ));
     }
     Ok(())
 }

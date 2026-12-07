@@ -46,9 +46,9 @@ pub use project::{
     ComparisonMediaSelection, ComparisonRequest, ComparisonSide, DocumentaryPage, EditRequest,
     EditTextAssetRequest, EditorExportRequest, EditorPreviewRequest, FlattenedCleanerPdf,
     LinkedText, MetadataRequest, MetadataSummary, PaletteFrame, PaletteRequest, PaletteStatus,
-    PaletteSummary, Project, ProjectView, RedactionRegion, RefreshImportedAssets,
-    ReplaceAssetRequest, ResearchStatus, RevisionEntry, SettingsBackupInfo, create_settings_backup,
-    inspect_settings_backup, read_settings_backup,
+    PaletteSummary, PdfRedactionRender, PreparedRedactionPdf, Project, ProjectView,
+    RedactionRegion, RefreshImportedAssets, ReplaceAssetRequest, ResearchStatus, RevisionEntry,
+    SettingsBackupInfo, create_settings_backup, inspect_settings_backup, read_settings_backup,
 };
 pub use project::{
     PreparedUpdateBackup, RecoveredUpdateBackup, UpdateBackupInfo, UpdateBackupReceipt,

@@ -639,7 +639,7 @@ impl Project {
     }
 }
 
-fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
+pub(super) fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     let file = crate::assets::open_source(path)?;
     if file.metadata()?.len() > limit {

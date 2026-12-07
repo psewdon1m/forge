@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useEffectEvent, useRef, useState, type PointerEvent } from 'react';
 import type { RedactionInput, RedactionPreview, RedactionRegion } from './project-api';
 import type { WorkflowStatus } from './workflow-controls';
 import './redaction-plain.css';
@@ -8,6 +8,9 @@ type Mode = 'edit' | 'final' | 'difference';
 type Rotation = 0 | 90 | 180 | 270;
 
 const pngSource = (preview: RedactionPreview) => `data:image/png;base64,${preview.png}`;
+const pageKey = (sourceVersion: string, page?: number) => `${sourceVersion}:${page ?? 0}`;
+const sourceComplete = (input: RedactionInput) => input.format === 'pdf'
+  ? !!input.pageCount && input.reviewedPages?.length === input.pageCount : input.regions !== null;
 
 export function RedactionPlain({ projectId, targetId, inputRevision, status, disabled, onApprovalChanged, onRun }: {
   projectId: string;
@@ -20,6 +23,7 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
 }) {
   const [inputs, setInputs] = useState<{ revision: string; files: RedactionInput[]; unavailable: number }>();
   const [picked, setPicked] = useState<string>();
+  const [pickedPage, setPickedPage] = useState(1);
   const [failure, setFailure] = useState('');
   const [outdated, setOutdated] = useState<string[]>([]);
   const api = window.forge?.project;
@@ -39,44 +43,67 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
   if (!api || !inputs || inputs.revision !== inputRevision) return <p role="status">Reading connected files…</p>;
   const { files, unavailable } = inputs;
   const file = files.find(input => input.sourceVersion === picked) ?? files[0];
+  const page = file?.format === 'pdf' ? pickedPage : undefined;
+  const sourceOutdated = (version: string) => outdated.some(id => id.startsWith(`${version}:`));
   const allApproved = files.length > 0 && !unavailable && files.every(input =>
-    input.supported && input.regions !== null && !outdated.includes(input.sourceVersion));
+    input.supported && sourceComplete(input) && !sourceOutdated(input.sourceVersion));
   return <section className="redaction-plain" aria-label="Content Redaction review">
-    <aside className="redaction-sources" aria-label="Source images">
+    <aside className="redaction-sources" aria-label="Source files">
       {files.map((input, index) => <button key={input.sourceVersion} type="button" disabled={disabled}
-        aria-pressed={file?.sourceVersion === input.sourceVersion} onClick={() => setPicked(input.sourceVersion)}>
+        aria-pressed={file?.sourceVersion === input.sourceVersion} onClick={() => { setPicked(input.sourceVersion); setPickedPage(1); }}>
         <strong>Source {index + 1}{input.format ? ` · ${input.format.toUpperCase()}` : ''}</strong>
-        <span>{!input.supported ? 'Unsupported' : outdated.includes(input.sourceVersion) ? 'Outdated'
-          : input.regions === null ? 'Needs review' : 'Approved'}</span>
+        <span>{!input.supported ? 'Unsupported' : sourceOutdated(input.sourceVersion) ? 'Outdated'
+          : sourceComplete(input) ? 'Approved' : input.pageCount ? `${input.reviewedPages?.length ?? 0} of ${input.pageCount} pages approved` : 'Needs review'}</span>
       </button>)}
+      {file && page !== undefined && file.pageCount && <nav aria-label="PDF pages" className="redaction-pages">
+        {Array.from({ length: file.pageCount }, (_, index) => {
+          const number = index + 1;
+          return <button key={number} type="button" disabled={disabled} aria-pressed={number === page} onClick={() => setPickedPage(number)}>
+            <strong>Page {number}</strong>
+            <span>{outdated.includes(pageKey(file.sourceVersion, number)) ? 'Outdated'
+              : file.reviewedPages?.includes(number) ? 'Approved' : 'Needs review'}</span>
+          </button>;
+        })}
+      </nav>}
       {unavailable > 0 && <p role="alert">{unavailable} connected files are unavailable.</p>}
-      {!files.length && <p>Connect a static PNG or JPEG to review it.</p>}
+      {!files.length && <p>Connect a PDF, PNG or JPEG to review it.</p>}
       <button type="button" disabled={disabled || !allApproved} onClick={onRun}>Run verified redaction</button>
       {status?.state === 'running' && <progress aria-label="Verifying redaction" max={1} value={status.redaction?.fraction} />}
       {status?.detail && <p role={status.state === 'error' ? 'alert' : 'status'}>{status.detail}</p>}
     </aside>
-    {file && (file.supported ? <RedactionReview key={`${inputRevision}:${file.sourceVersion}`} input={file}
+    {file && (file.supported ? <RedactionReview key={`${inputRevision}:${pageKey(file.sourceVersion, page)}`} input={file} page={page}
       projectId={projectId} targetId={targetId} disabled={disabled}
+      onPageCount={count => setInputs(previous => previous && ({ ...previous, files: previous.files.map(value =>
+        value.sourceVersion === file.sourceVersion ? { ...value, pageCount: count } : value) }))}
       onOutdated={setOutdated} onApproval={regions => {
-        setOutdated(previous => previous.filter(version => version !== file.sourceVersion));
+        setOutdated(previous => previous.filter(key => key !== pageKey(file.sourceVersion, page)));
         setInputs(previous => previous && ({ ...previous,
-          files: previous.files.map(value => value.sourceVersion === file.sourceVersion ? { ...value, regions } : value),
+          files: previous.files.map(value => {
+            if (value.sourceVersion !== file.sourceVersion) return value;
+            if (page === undefined) return { ...value, regions };
+            const reviewedPages = (value.reviewedPages ?? []).filter(number => number !== page);
+            if (regions !== null) reviewedPages.push(page);
+            return { ...value, reviewedPages };
+          }),
         }));
         onApprovalChanged();
       }} /> : <p role="status">This format requires another rendering profile before it can be reviewed.</p>)}
   </section>;
 }
 
-function RedactionReview({ input, projectId, targetId, disabled, onOutdated, onApproval }: {
+function RedactionReview({ input, page, projectId, targetId, disabled, onPageCount, onOutdated, onApproval }: {
   input: RedactionInput;
+  page?: number;
   projectId: string;
   targetId: string;
   disabled: boolean;
+  onPageCount: (count: number) => void;
   onOutdated: (update: (versions: string[]) => string[]) => void;
   onApproval: (regions: RedactionRegion[] | null) => void;
 }) {
   const api = window.forge!.project;
   const { sourceVersion } = input;
+  const approved = page === undefined ? input.regions !== null : Boolean(input.reviewedPages?.includes(page));
   const [original, setOriginal] = useState<RedactionPreview>();
   const [final, setFinal] = useState<RedactionPreview>();
   const [loaded, setLoaded] = useState('');
@@ -94,20 +121,23 @@ function RedactionReview({ input, projectId, targetId, disabled, onOutdated, onA
   const viewport = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLDivElement>(null);
   const active = useRef(false);
+  const reportPageCount = useEffectEvent(onPageCount);
 
   useEffect(() => {
     active.current = true;
     let current = true;
-    api.redactionPreview({ projectId, targetId, sourceVersion, regions: [] }).then(reply => {
+    api.redactionPreview({ projectId, targetId, sourceVersion, page, regions: [] }).then(reply => {
       if (!current) return;
       if (reply.ok) {
         setOriginal(reply.value);
-        if (reply.value.approvalOutdated) onOutdated(current => [...new Set([...current, sourceVersion])]);
+        if (reply.value.pageCount) reportPageCount(reply.value.pageCount);
+        if (reply.value.approvedRegions) setRegions(reply.value.approvedRegions);
+        if (reply.value.approvalOutdated) onOutdated(current => [...new Set([...current, pageKey(sourceVersion, page)])]);
       }
       else setFailure(reply.error.message);
     }).catch(() => { if (current) setFailure('Could not render the source.'); });
     return () => { current = false; active.current = false; };
-  }, [api, projectId, targetId, sourceVersion, onOutdated]);
+  }, [api, projectId, targetId, sourceVersion, page, onOutdated]);
 
   useEffect(() => {
     if (!viewport.current || !original) return;
@@ -124,10 +154,10 @@ function RedactionReview({ input, projectId, targetId, disabled, onOutdated, onA
     setBusy(true);
     setFailure('');
     try {
-      const reply = await api.redactionPreview({ projectId, targetId, sourceVersion, regions });
+      const reply = await api.redactionPreview({ projectId, targetId, sourceVersion, page, regions });
       if (!active.current) return;
       if (!reply.ok) { setFailure(reply.error.message); return; }
-      if (reply.value.approvalOutdated) onOutdated(current => [...new Set([...current, sourceVersion])]);
+      if (reply.value.approvalOutdated) onOutdated(current => [...new Set([...current, pageKey(sourceVersion, page)])]);
       setLoaded('');
       setPreviewVersion(value => value + 1);
       setFinal(reply.value);
@@ -140,7 +170,7 @@ function RedactionReview({ input, projectId, targetId, disabled, onOutdated, onA
     if (approve && (!final || final.approvalToken !== loaded || mode !== 'final')) return;
     setBusy(true);
     setFailure('');
-    const request = { projectId, targetId, sourceVersion };
+    const request = { projectId, targetId, sourceVersion, page };
     try {
       const reply = approve && final ? await api.redactionApprove({ ...request, regions, approvalToken: final.approvalToken })
         : await api.redactionRevoke(request);
@@ -174,7 +204,7 @@ function RedactionReview({ input, projectId, targetId, disabled, onOutdated, onA
     if (region.x1 > region.x0 && region.y1 > region.y0) return region;
   }
 
-  const canEdit = mode === 'edit' && !busy && !disabled && input.regions === null;
+  const canEdit = mode === 'edit' && !busy && !disabled && !approved;
   const width = (original?.width ?? 0) * fit * zoom;
   const height = (original?.height ?? 0) * fit * zoom;
   const turned = rotation % 180 !== 0;
@@ -227,13 +257,14 @@ function RedactionReview({ input, projectId, targetId, disabled, onOutdated, onA
     </div>
     <aside className="redaction-masks" aria-label="Masks and approval">
       <h3>{regions.length} {regions.length === 1 ? 'mask' : 'masks'}</h3>
-      {input.regions === null && <p>Draw rectangles over the entire sensitive area. Review surrounding pixels, including blur, reflections and partially visible text or codes.</p>}
+      {!approved && <p>Draw rectangles over the entire sensitive area. Review surrounding pixels, including blur, reflections and partially visible text or codes.</p>}
+      {page !== undefined && <p>Review the default layer view and visible annotation appearances. Each page requires approval.</p>}
       {regions.length > 0 && <ol>{regions.map((region, index) => <li key={index}>
         <span>{region.x1 - region.x0} × {region.y1 - region.y0} px</span>
-        {input.regions === null && <button type="button" disabled={!canEdit} aria-label={`Remove mask ${index + 1}`}
+        {!approved && <button type="button" disabled={!canEdit} aria-label={`Remove mask ${index + 1}`}
           onClick={() => setRegions(items => items.filter((_, i) => i !== index))}>Remove</button>}
       </li>)}</ol>}
-      {input.regions === null ? <button type="button" onClick={() => void changeApproval(true)}
+      {!approved ? <button type="button" onClick={() => void changeApproval(true)}
         disabled={disabled || busy || mode !== 'final' || !final || loaded !== final.approvalToken}>Approve final preview</button>
         : <button type="button" disabled={disabled || busy} onClick={() => void changeApproval(false)}>Reopen approval</button>}
     </aside>

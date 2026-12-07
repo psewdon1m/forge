@@ -302,13 +302,14 @@ impl Project {
                 .ok_or_else(approval_changed)?;
             let active_plan = if cleaner_mode.is_none() {
                 Some(
-                    self.redaction_plan(producer, source.version_id())?
+                    self.redaction_approval_digest(producer, &source)
+                        .map_err(|_| approval_changed())?
                         .ok_or_else(approval_changed)?,
                 )
             } else {
                 None
             };
-            if active_plan.as_deref().map(super::super::digest) != expected.plan_digest {
+            if active_plan != expected.plan_digest {
                 return Err(approval_changed());
             }
             walk.checked_bytes = walk

@@ -43,7 +43,7 @@ mod imported_sources;
 mod intelligent;
 mod live_editor;
 mod metadata_cleaner;
-pub use content_redaction::RedactionRegion;
+pub use content_redaction::{PdfRedactionRender, PreparedRedactionPdf, RedactionRegion};
 pub use metadata_cleaner::FlattenedCleanerPdf;
 mod privacy;
 mod research;

@@ -1,0 +1,327 @@
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+};
+
+use super::{
+    AssetFormat, Error, Prepared, Project, RedactionRegion, Result, SourceFile, SourceSnapshot,
+    Uuid, digest, outdated, raster, recheck_source, review_required,
+};
+use crate::{
+    assets::publish_export,
+    project::{metadata_cleaner::read_bounded, privacy::receipts},
+};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+const RENDERER: &str = "pdfjs-6.5.438/privacy-display-rgb200-v1";
+const MAX_PAGES: u32 = 128;
+
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PagePixels {
+    width: u32,
+    height: u32,
+    width_mpt: u32,
+    height_mpt: u32,
+    pixel_sha256: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PdfRedactionRender {
+    page: u32,
+    page_count: u32,
+    source_sha256: String,
+    preview_sha256: String,
+    pixels: PagePixels,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PagePlan {
+    schema_version: u8,
+    renderer: String,
+    source_version: Uuid,
+    render: PdfRedactionRender,
+    regions: Vec<RedactionRegion>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreparedRedactionPdf {
+    sha256: String,
+    destination: PathBuf,
+    plan: PathBuf,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfRedactionReview {
+    approval_token: String,
+    approval_outdated: bool,
+    approved_regions: Option<Vec<RedactionRegion>>,
+}
+
+fn render_mismatch() -> Error {
+    Error::Link(
+        "RENDER_MISMATCH",
+        "The rendered PDF pages differ from the approved previews",
+    )
+}
+
+fn is_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+impl PagePlan {
+    fn current(&self, source: Uuid, page: u32) -> bool {
+        self.schema_version == 1
+            && self.renderer == RENDERER
+            && self.source_version == source
+            && self.render.page == page
+    }
+}
+
+impl Project {
+    fn redaction_pdf_source(&self, target: Uuid, source: Uuid) -> Result<SourceFile> {
+        let file = self.redaction_source(target, source)?;
+        if file.format() != Some(AssetFormat::Pdf) {
+            return Err(render_mismatch());
+        }
+        Ok(file)
+    }
+
+    pub fn stage_redaction_pdf(
+        &self,
+        target: Uuid,
+        source: Uuid,
+        destination: &Path,
+    ) -> Result<String> {
+        let mut file = self.redaction_pdf_source(target, source)?;
+        let mut digest = String::new();
+        publish_export(destination, |output| {
+            digest =
+                SourceSnapshot::copy(self, &mut file, output, receipts::MAX_RASTER_BYTES, || {
+                    Ok(())
+                })?
+                .sha256;
+            Ok(())
+        })?;
+        Ok(digest)
+    }
+
+    pub fn review_redaction_pdf(
+        &mut self,
+        target: Uuid,
+        source: Uuid,
+        regions: Vec<RedactionRegion>,
+        render: PdfRedactionRender,
+        token: Option<&str>,
+    ) -> Result<PdfRedactionReview> {
+        let mut file = self.redaction_pdf_source(target, source)?;
+        if !(1..=MAX_PAGES).contains(&render.page_count)
+            || !(1..=render.page_count).contains(&render.page)
+            || !(1..=14_400_000).contains(&render.pixels.width_mpt)
+            || !(1..=14_400_000).contains(&render.pixels.height_mpt)
+            || !(1..=20_000_000)
+                .contains(&(u64::from(render.pixels.width) * u64::from(render.pixels.height)))
+            || ![
+                &render.source_sha256,
+                &render.preview_sha256,
+                &render.pixels.pixel_sha256,
+            ]
+            .iter()
+            .all(|value| is_digest(value))
+        {
+            return Err(render_mismatch());
+        }
+        raster::validate_masks(render.pixels.width, render.pixels.height, &regions)?;
+        recheck_source(self, &mut file, &render.source_sha256, || Ok(()))?;
+        let page = render.page;
+        let plan = PagePlan {
+            schema_version: 1,
+            renderer: RENDERER.into(),
+            source_version: source,
+            render,
+            regions,
+        };
+        let bytes = serde_json::to_vec(&plan)?;
+        let approval_token = digest(&bytes);
+        let saved: Option<Vec<u8>> = self.connection.query_row(
+            "SELECT plan FROM privacy_redaction_pdf_pages WHERE target_id = ?1 AND source_version_id = ?2 AND page = ?3",
+            params![target.to_string(), source.to_string(), page], |row| row.get(0),
+        ).optional()?;
+        let approved = saved
+            .as_deref()
+            .and_then(|value| serde_json::from_slice::<PagePlan>(value).ok());
+        let approval_outdated = saved.is_some()
+            && approved.as_ref().is_none_or(|previous| {
+                let before = &previous.render;
+                let after = &plan.render;
+                !previous.current(source, page)
+                    || before.source_sha256 != after.source_sha256
+                    || before.page_count != after.page_count
+                    || (
+                        before.pixels.width,
+                        before.pixels.height,
+                        before.pixels.width_mpt,
+                        before.pixels.height_mpt,
+                    ) != (
+                        after.pixels.width,
+                        after.pixels.height,
+                        after.pixels.width_mpt,
+                        after.pixels.height_mpt,
+                    )
+            });
+        if let Some(token) = token {
+            if token != approval_token {
+                return Err(render_mismatch());
+            }
+            if saved.as_deref() != Some(&bytes) {
+                self.connection.execute(
+                    "INSERT INTO privacy_redaction_pdf_pages (target_id, source_version_id, page, plan) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(target_id, source_version_id, page) DO UPDATE SET plan = excluded.plan",
+                    params![target.to_string(), source.to_string(), page, bytes],
+                )?;
+                self.redaction_outputs.remove(&target);
+            }
+        }
+        Ok(PdfRedactionReview {
+            approval_token,
+            approval_outdated,
+            approved_regions: approved.map(|plan| plan.regions),
+        })
+    }
+
+    pub(super) fn pdf_page_status(
+        &self,
+        target: Uuid,
+        source: Uuid,
+    ) -> Result<(Option<u32>, Vec<u32>)> {
+        let mut count = None;
+        let mut reviewed = Vec::new();
+        for (page, plan) in self.pdf_plans(target, source)? {
+            if plan.current(source, page) {
+                count = Some(plan.render.page_count);
+                reviewed.push(page);
+            }
+        }
+        Ok((count, reviewed))
+    }
+
+    pub fn revoke_redaction_pdf_page(
+        &mut self,
+        target: Uuid,
+        source: Uuid,
+        page: u32,
+    ) -> Result<()> {
+        self.redaction_pdf_source(target, source)?;
+        let removed = self.connection.execute(
+            "DELETE FROM privacy_redaction_pdf_pages WHERE target_id = ?1 AND source_version_id = ?2 AND page = ?3",
+            params![target.to_string(), source.to_string(), page],
+        )?;
+        if removed != 0 {
+            self.redaction_outputs.remove(&target);
+        }
+        Ok(())
+    }
+
+    fn pdf_plans(&self, target: Uuid, source: Uuid) -> Result<BTreeMap<u32, PagePlan>> {
+        let mut query = self.connection.prepare(
+            "SELECT page, plan FROM privacy_redaction_pdf_pages WHERE target_id = ?1 AND source_version_id = ?2",
+        )?;
+        let stored = query.query_map(params![target.to_string(), source.to_string()], |row| {
+            Ok((row.get::<_, u32>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })?;
+        let mut plans = BTreeMap::new();
+        for row in stored {
+            let (page, bytes) = row?;
+            plans.insert(
+                page,
+                serde_json::from_slice(&bytes).map_err(|_| outdated())?,
+            );
+        }
+        Ok(plans)
+    }
+
+    fn complete_pdf_plan(&self, target: Uuid, source: Uuid) -> Result<Vec<PagePlan>> {
+        let plans = self.pdf_plans(target, source)?;
+        let first = plans.get(&1).ok_or_else(review_required)?;
+        let count = first.render.page_count;
+        if count as usize != plans.len() {
+            return Err(review_required());
+        }
+        if plans.iter().enumerate().any(|(index, (&page, plan))| {
+            page as usize != index + 1
+                || !plan.current(source, page)
+                || plan.render.page_count != count
+                || plan.render.source_sha256 != first.render.source_sha256
+        }) {
+            return Err(outdated());
+        }
+        Ok(plans.into_values().collect())
+    }
+
+    pub fn pdf_redaction_work(
+        &self,
+        target: Uuid,
+        source: Uuid,
+    ) -> Result<Vec<Vec<RedactionRegion>>> {
+        self.redaction_pdf_source(target, source)?;
+        Ok(self
+            .complete_pdf_plan(target, source)?
+            .into_iter()
+            .map(|page| page.regions)
+            .collect())
+    }
+
+    pub(super) fn pdf_redaction_digest(&self, target: Uuid, source: Uuid) -> Result<String> {
+        Ok(digest(&serde_json::to_vec(
+            &self.complete_pdf_plan(target, source)?,
+        )?))
+    }
+
+    pub(super) fn prepare_redacted_pdf(
+        &self,
+        target: Uuid,
+        source: &mut SourceFile,
+        rendered: &PreparedRedactionPdf,
+        checkpoint: &mut impl FnMut() -> Result<()>,
+    ) -> Result<Prepared> {
+        let approved = self.complete_pdf_plan(target, source.version_id())?;
+        let identity = SourceSnapshot::copy(
+            self,
+            source,
+            &mut io::sink(),
+            receipts::MAX_RASTER_BYTES,
+            &mut *checkpoint,
+        )?;
+        if identity.sha256 != rendered.sha256 || identity.sha256 != approved[0].render.source_sha256
+        {
+            return Err(outdated());
+        }
+        let expected: Vec<_> = approved
+            .iter()
+            .map(|page| page.render.pixels.clone())
+            .collect();
+        let measured = read_bounded(&rendered.plan, receipts::MAX_PDF_PLAN_BYTES)?;
+        if serde_json::from_slice::<Vec<PagePixels>>(&measured).map_err(|_| render_mismatch())?
+            != expected
+        {
+            return Err(render_mismatch());
+        }
+        let bytes = read_bounded(&rendered.destination, receipts::MAX_RASTER_BYTES)?;
+        Ok(Prepared {
+            identity,
+            bytes,
+            format: AssetFormat::Pdf,
+            approval_digest: digest(&serde_json::to_vec(&approved)?),
+            verification: super::Verification::Pdf(serde_json::to_vec(&expected)?),
+        })
+    }
+}

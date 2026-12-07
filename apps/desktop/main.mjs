@@ -20,6 +20,7 @@ import { bundledExifTool } from './bundled-metadata.mjs';
 import { DocumentEdits, chooseDocumentEditor, documentEditorFormat } from './document-edits.mjs';
 import { GitBindings } from './git-bindings.mjs';
 import { conversionTargets, relativeFolder, saverExportFolder, WorkflowRunner } from './workflow-runner.mjs';
+import { reviewPrivacyPdfPage, withRedactionPdfSource } from './workflow-pdf.mjs';
 import { layoutRasterArguments } from './workflow-layout.mjs';
 import { layoutImage, layoutImageFormats, layoutMediaFormats } from './layout-media.mjs';
 import { validLayoutExport } from './layout-export-config.mjs';
@@ -2453,16 +2454,45 @@ bridge('metadata-cleaner-status', input => {
 bridge('redaction-inputs', input => coreRequestWhenAvailable(input, {
   kind: 'redactionInputs', targetId: input.targetId,
 }), { observe: false });
-bridge('redaction-preview', input => coreRequestWhenAvailable(input, {
+bridge('redaction-preview', input => input.page !== undefined ? reviewRedactionPdf(input) : coreRequestWhenAvailable(input, {
   kind: 'redactionPreview', targetId: input.targetId, sourceVersion: input.sourceVersion, regions: input.regions,
 }), { observe: false });
-bridge('redaction-approve', input => coreRequestWhenAvailable(input, {
+bridge('redaction-approve', input => input.page !== undefined ? reviewRedactionPdf(input, true) : coreRequestWhenAvailable(input, {
   kind: 'approveRedaction', targetId: input.targetId, sourceVersion: input.sourceVersion,
   regions: input.regions, approvalToken: input.approvalToken,
 }), { observe: false });
 bridge('redaction-revoke', input => coreRequestWhenAvailable(input, {
-  kind: 'revokeRedaction', targetId: input.targetId, sourceVersion: input.sourceVersion,
+  kind: input.page === undefined ? 'revokeRedaction' : 'revokeRedactionPdfPage',
+  targetId: input.targetId, sourceVersion: input.sourceVersion, page: input.page,
 }), { observe: false });
+
+async function reviewRedactionPdf(input, approving = false) {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { targetId, sourceVersion, page, regions, approvalToken } = input;
+  if (!Number.isSafeInteger(page) || page < 1 || page > 128 || !Array.isArray(regions) || regions.length > 256 || regions.some(region =>
+    !region || Object.keys(region).length !== 4 || !['x0', 'y0', 'x1', 'y1'].every(key => Number.isSafeInteger(region[key]) && region[key] >= 0)) ||
+    approving && (typeof approvalToken !== 'string' || !/^[a-f0-9]{64}$/.test(approvalToken))) {
+    return projectError('REDACTION_MASK_INVALID', 'Choose a PDF page and valid mask rectangles.');
+  }
+  const scratch = await mkdtemp(path.join(tmpdir(), 'forge-redaction-pdf-'));
+  try {
+    const { png, render } = await withRedactionPdfSource(path.join(scratch, 'source.pdf'), async destination => {
+      const reply = await coreRequestWhenAvailable(input, { kind: 'stageRedactionPdf', targetId, sourceVersion, destination });
+      if (!reply.ok) throw Object.assign(new Error(reply.error.message), { reply });
+      return reply.value;
+    }, (source, sha256) => reviewPrivacyPdfPage(rendererDirectory, source, sha256, page, regions));
+    const reply = await coreRequestWhenAvailable(input, { kind: 'reviewRedactionPdf', targetId, sourceVersion, regions, render,
+      ...(approving && { approvalToken }) });
+    if (!reply.ok || approving) return reply;
+    return { ok: true, value: { ...reply.value, png, width: render.pixels.width, height: render.pixels.height, pageCount: render.pageCount } };
+  } catch (error) {
+    if (error.reply) return error.reply;
+    const safeCode = ['RENDER_MISMATCH', 'SOURCE_CHANGED', 'LIMIT'].includes(error.code);
+    return projectError(safeCode ? error.code : 'REDACTION_RENDER_UNSUPPORTED',
+      safeCode ? error.message : 'The PDF could not be rendered completely.');
+  } finally { await rmdir(scratch).catch(() => {}); }
+}
 
 bridge('metadata-intelligence', input => metadataAutoScan.foreground(async () => {
   const current = currentAsset(input);

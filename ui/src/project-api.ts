@@ -188,9 +188,11 @@ export type PaletteColors = 2 | 4 | 6 | 8 | 10 | 12 | 14 | 16 | 18 | 20;
 export type Swatch = { hex: string; basisPoints: number };
 export type AnalysisTarget = { projectId: string; targetId: string };
 export type RedactionRegion = { x0: number; y0: number; x1: number; y1: number };
-export type RedactionInput = { sourceVersion: string; format: AssetFormat | null; supported: boolean; regions: RedactionRegion[] | null };
-export type RedactionPreview = { png: string; width: number; height: number; approvalToken: string; approvalOutdated: boolean };
-type RedactionRequest = AnalysisTarget & { sourceVersion: string };
+export type RedactionInput = { sourceVersion: string; format: AssetFormat | null; supported: boolean; regions: RedactionRegion[] | null;
+  pageCount?: number; reviewedPages?: number[] };
+export type RedactionPreview = { png: string; width: number; height: number; approvalToken: string; approvalOutdated: boolean;
+  pageCount?: number; approvedRegions?: RedactionRegion[] | null };
+type RedactionRequest = AnalysisTarget & { sourceVersion: string; page?: number };
 export type AnalysisRun = AnalysisTarget & { operationId: string; baseRevision: number };
 export type EditorSelection = { linkId: string; sourceRevision: string; versionId: string };
 export type EditorOperation =
