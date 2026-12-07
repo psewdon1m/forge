@@ -197,7 +197,7 @@ export const nodeChapters: DocChapter[] = [
         ['node-saver', 'signal-chain', 'workflow-troubleshooting'], 'compress zip rar 7z space disk'),
       node('metadata-cleaner', 'Metadata Cleaner', 'metadataCleaner', 'Clear removable metadata from a file or collection and pass on temporary results.',
         ['Connect Files and trigger Cleaner through its Signal input. The Space card shows the number of files, progress, elapsed time and estimated time left. Each run is recorded in the project’s .history folder.',
-          'New nodes start in Safe and can switch to Uncompromising. In this build, both profiles rebuild supported opaque PNG images as RGB8 PNG and verify each output independently. Dataset reports unsupported inputs and individual results.',
+          'New nodes start in Safe and can switch to Uncompromising. Both profiles rebuild supported opaque PNG as RGB8 PNG and render supported PDF as image-only PDF. Each output is independently verified. Dataset reports unsupported inputs and individual results.',
           'Projects created with Balance or Full retain their legacy settings until you review and apply a migration. The migration preview describes the output changes. Existing legacy format adapters remain available to those projects.',
           'Cleaner passes temporary files to other nodes. Signal fires after the full batch succeeds. Use Saver with Verified Export to publish an approved batch of rebuilt files, using neutral names.'],
         ['node-metadata', 'node-dataset', 'node-saver', 'signal-chain', 'settings-metadata'], 'clean strip remove privacy metadata'),

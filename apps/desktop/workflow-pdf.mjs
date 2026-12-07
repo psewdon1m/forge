@@ -1,7 +1,9 @@
 import { BrowserWindow } from 'electron';
+import { createHash } from 'node:crypto';
 import { open, writeFile } from 'node:fs/promises';
 import { withDocumentRenderer } from './document-renderer.mjs';
 import { recognizePdfPage } from './workflow-ocr.mjs';
+import { encodePrivacyPdf } from './privacy-pdf.mjs';
 import pdfLib from 'pdf-lib';
 
 const { PDFDocument } = pdfLib;
@@ -72,6 +74,35 @@ export async function flattenWorkflowPdf(rendererDirectory, source, destination)
     if (flattened.length > limit) throw new Error('Flattened PDF exceeds the size limit.');
     await writeFile(destination, flattened, { flag: 'wx', mode: 0o600 });
   }, { label: 'PDF flattening', timeout: 25_000 });
+}
+
+export async function rebuildPrivacyPdf(rendererDirectory, source, destination, planFile, limit) {
+  const signal = AbortSignal.timeout(60_000);
+  return withDocumentRenderer(rendererDirectory, 'workflow-pdf.html', source, async ({ size, evaluate }) => {
+    async function invoke(method, args) {
+      const result = await evaluate('window.workflowPdf.' + method + '(...' + JSON.stringify(args) + ')');
+      if ('error' in result) throw new Error('The PDF could not be rendered completely.');
+      return result.value;
+    }
+    const count = await invoke('open', [size]);
+    if (!Number.isSafeInteger(count) || count < 1 || count > 128) throw new Error('PDF page limit reached.');
+    const pages = [];
+    let bytes = 0;
+    for (let number = 1; number <= count; number++) {
+      const image = await invoke('raster', [number, 'rgb']);
+      bytes += image.bytes.byteLength;
+      if (bytes > limit) throw new Error('PDF raster limit reached.');
+      pages.push({ width: image.pixelWidth, height: image.pixelHeight,
+        widthMpt: Math.round(image.width * 1000), heightMpt: Math.round(image.height * 1000), pixels: image.bytes });
+    }
+    const output = encodePrivacyPdf(pages);
+    if (output.length > limit) throw new Error('PDF output limit reached.');
+    const plan = pages.map(({ pixels, ...geometry }) => ({ ...geometry, pixelSha256: createHash('sha256').update(pixels).digest('hex') }));
+    signal.throwIfAborted();
+    await writeFile(planFile, JSON.stringify(plan), { flag: 'wx', mode: 0o600 });
+    await writeFile(destination, output, { flag: 'wx', mode: 0o600 });
+    return output.length;
+  }, { label: 'Privacy PDF rendering', timeout: 25_000, signal });
 }
 
 export async function convertWorkflowMarkdown(rendererDirectory, source, destination, pageLimit, directory, onProgress) {

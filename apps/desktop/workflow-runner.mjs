@@ -10,7 +10,7 @@ import { layoutImage, layoutLinkedKey, layoutLocalKey, layoutMediaFormats } from
 import { displayImageFormats } from './asset-formats.mjs';
 import { layoutExportPlan } from './layout-export-config.mjs';
 import { layoutArtifactNames, layoutFrames, writeLayoutJob } from './layout-export.mjs';
-import { convertWorkflowMarkdown, convertWorkflowPdf, flattenWorkflowPdf, printWorkflowPdf, schemePage, textPage } from './workflow-pdf.mjs';
+import { convertWorkflowMarkdown, convertWorkflowPdf, flattenWorkflowPdf, printWorkflowPdf, rebuildPrivacyPdf, schemePage, textPage } from './workflow-pdf.mjs';
 import { writeExternalArchive } from './workflow-archive.mjs';
 import { writeProjectHistory } from './project-history.mjs';
 
@@ -723,9 +723,6 @@ export class WorkflowRunner {
         });
       }
     }
-    if (cleaner && config.cleanerOptionsSchemaVersion === 2) {
-      return request({ kind: 'runMetadataCleaner', targetId: node.id, operationId: randomUUID() }, cleanerProgress);
-    }
     const scratchBase = await folderIn(root, ['.forge', 'workflow-work']);
     const scratch = await mkdtemp(path.join(scratchBase, 'run-'));
     try {
@@ -769,8 +766,12 @@ export class WorkflowRunner {
         }
       }
       if (cleaner) {
+        const verified = config.cleanerOptionsSchemaVersion === 2;
         const flattenedPdfs = {};
         let remaining = 512 * 1024 * 1024;
+        if (verified && !stagedFiles.length) {
+          return await request({ kind: 'runMetadataCleaner', targetId: node.id, operationId: randomUUID() }, cleanerProgress);
+        }
         for (const [index, { link, sourceRevision, versionId }] of stagedFiles.entries()) {
           const source = path.join(scratch, `source-${index}.pdf`);
           const destination = path.join(scratch, `flattened-${index}.pdf`);
@@ -778,18 +779,24 @@ export class WorkflowRunner {
             await request({ kind: 'exportLinkedWorkflowFile', targetId: node.id, linkId: link.id, sourceRevision, versionId, destination: source });
             if ((await stat(source)).size > remaining) continue;
             const sha256 = await fileDigest(createReadStream(source));
-            await flattenWorkflowPdf(this.#rendererDirectory, source, destination);
+            const plan = verified ? path.join(scratch, `plan-${index}.json`) : undefined;
+            if (plan) {
+              await rebuildPrivacyPdf(this.#rendererDirectory, source, destination, plan, Math.min(128 * 1024 * 1024, remaining));
+              if (await fileDigest(createReadStream(source)) !== sha256) {
+                throw workflowError('SOURCE_CHANGED', 'The PDF source changed during rendering. Run Cleaner again.');
+              }
+            } else await flattenWorkflowPdf(this.#rendererDirectory, source, destination);
             const bytes = (await stat(destination)).size;
             if (bytes > remaining) { await unlink(destination); continue; }
             remaining -= bytes;
-            flattenedPdfs[versionId] = { sha256, destination };
+            flattenedPdfs[versionId] = { sha256, destination, ...(plan && { plan }) };
           } catch (error) {
             if (error.code === 'SOURCE_CHANGED') throw error;
             // Core records any PDF without a completed render as failed.
           } finally { await unlink(source).catch(() => {}); }
         }
         return await request({ kind: 'runMetadataCleaner', targetId: node.id, operationId: randomUUID(), flattenedPdfs },
-          { ...cleanerProgress, needsLegacyMetadataRuntime: true });
+          { ...cleanerProgress, needsLegacyMetadataRuntime: !verified });
       }
       const textLinks = documentary ? incoming.filter(link => link.target.portId === 'files' &&
         link.dataType === 'TextContent' && link.source.portId !== 'url') : [];

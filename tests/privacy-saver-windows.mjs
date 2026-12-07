@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { crc32, deflateSync } from 'node:zlib';
 import electron from 'electron';
 import { _electron, expect } from '@playwright/test';
+import { PDFDocument, PDFName, rgb } from 'pdf-lib';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
 import { chromeCommand } from './chrome-command.mjs';
 
@@ -82,10 +83,12 @@ try {
   const report = await portal('dataset', 'Cleaner report', 20, 275);
   const saver = await portal('saver', 'Saver', 400, 20, { config: saverConfig });
   const ordinary = await portal('saver', 'Ordinary Saver', 400, 340, { config: { folder: 'alternative' } });
+  const legacyRelay = await portal('metadata-cleaner', 'Legacy relay', 400, 570, { config: legacy });
   await connect(folder, 'files', cleaner, 'files');
   await connect(button, 'signal', cleaner, 'trigger');
   await connect(cleaner, 'files', saver, 'files');
   const ordinaryLink = await connect(cleaner, 'files', ordinary, 'files');
+  await connect(cleaner, 'files', legacyRelay, 'files');
   await connect(cleaner, 'signal', saver, 'trigger');
   await connect(cleaner, 'data', report, 'data');
   await mkdir(sources);
@@ -121,6 +124,9 @@ try {
   await rejected(core.request({ kind: 'exportLinkedWorkflowFile', targetId: ordinary, linkId: ordinaryLink,
     sourceRevision: linked.sourceRevision, versionId: linked.items[0].versionId, destination: path.join(alternative, 'should-not-exist.png') }));
   assert.deepEqual(await readdir(alternative), []);
+  const relay = await request({ kind: 'runMetadataCleaner', targetId: legacyRelay, operationId: randomUUID() });
+  assert.equal(relay.cleaned, 0);
+  assert.equal(relay.failed, 2);
 
   await rejected(publish(directory, revision - 1));
   await configure(saver, { ...saverConfig, policyDigest: '0'.repeat(64) });
@@ -136,6 +142,16 @@ try {
     for (const record of saved) assert.equal(JSON.parse(Buffer.from(record.receipt)).verification, 'Passed');
   } finally { db.close(); }
 
+  const pendingRun = clean();
+  const canceledRun = randomUUID();
+  const canceledPublication = core.request({ kind: 'publishVerifiedExport', targetId: saver, operationId: canceledRun,
+    baseRevision: revision, destination: alternative });
+  await core.cancelAnalysis(canceledRun);
+  await pendingRun;
+  const canceled = await canceledPublication;
+  assert.equal(canceled.error?.code, 'CANCELLED', JSON.stringify(canceled));
+  assert.deepEqual(await readdir(alternative), []);
+
   const released = await publish();
   assert.equal(released.value, 2, JSON.stringify(released.error));
   assert.equal((await publish()).value, 2);
@@ -144,6 +160,15 @@ try {
   const first = await readFile(path.join(publication, 'file-0001.png'));
   assert(!first.includes(privateValue) && !first.includes('tEXt'));
   assert.deepEqual(await readFile(original), source);
+  const alias = path.join(alternative, 'qualification-link.png');
+  await link(path.join(publication, 'file-0001.png'), alias);
+  await rejected(publish());
+  await unlink(alias);
+  const wrongBytes = Buffer.from(first);
+  wrongBytes[25] ^= 1;
+  await writeFile(path.join(publication, 'file-0001.png'), wrongBytes);
+  await rejected(publish());
+  await writeFile(path.join(publication, 'file-0001.png'), first);
   await writeFile(path.join(publication, 'unexpected.json'), '{}');
   await rejected(publish());
 
@@ -192,12 +217,22 @@ try {
   const desktopOutput = path.join(project, 'desktop-release', 'publication');
   await assert.rejects(readdir(desktopOutput), { code: 'ENOENT' });
 
-  // A second Directory contains just the two approved inputs. The same graph
+  // A second Directory contains just the approved inputs. The same graph
   // now runs through Cleaner and the actual Saver signal path.
   const approved = path.join(project, 'approved');
   await mkdir(approved);
   await writeFile(path.join(approved, 'One.png'), source);
   await writeFile(path.join(approved, 'Two.png'), png(privateValue, 12));
+  const document = await PDFDocument.create();
+  document.setAuthor(privateValue);
+  await document.attach(Buffer.from(privateValue), 'unpublished.txt');
+  for (const [width, height] of [[88, 52], [64, 84]]) {
+    const sheet = document.addPage([width, height]);
+    sheet.drawRectangle({ x: 5, y: 5, width: 20, height: 25, color: rgb(0.2, 0.4, 0.6) });
+  }
+  const inputPdf = await document.save();
+  const approvedPdf = path.join(approved, 'Paper.pdf');
+  await writeFile(approvedPdf, inputPdf);
   const changed = await page.evaluate(async folder => {
     const api = window.forge.project;
     const { value: view } = await api.view();
@@ -205,14 +240,26 @@ try {
       operationId: window.crypto.randomUUID(), change: { kind: 'setDirectoryFolder', id: folder, folder: ['approved'] } });
   }, folder);
   assert(changed.ok, JSON.stringify(changed.error));
-  await expect(cleanerCard.getByText('2 files', { exact: true })).toBeVisible();
+  await expect(cleanerCard.getByText('3 files', { exact: true })).toBeVisible();
   await page.getByRole('article', { name: 'Signal Button', exact: true }).getByRole('button', { name: 'Send signal' }).click();
   await expect(saverCard.locator('[data-state="done"]')).toBeVisible({ timeout: 45_000 });
-  assert.deepEqual((await readdir(desktopOutput)).sort(), ['file-0001.png', 'file-0002.png']);
-  await writeFile(path.join(run, 'observed.json'), JSON.stringify({ verifiedFiles: 2, currentGraph: true, partialSignalBlocked: true,
+  const publishedNames = await readdir(desktopOutput);
+  assert.equal(publishedNames.length, 3);
+  assert.equal(publishedNames.filter(name => /^file-000\d\.png$/u.test(name)).length, 2);
+  const publishedPdf = publishedNames.find(name => /^file-000\d\.pdf$/u.test(name));
+  assert(publishedPdf);
+  const outputPdf = await readFile(path.join(desktopOutput, publishedPdf));
+  assert(!outputPdf.includes(privateValue));
+  const rebuilt = await PDFDocument.load(outputPdf, { updateMetadata: false });
+  assert.deepEqual(rebuilt.getPages().map(sheet => sheet.getSize()), [{ width: 88, height: 52 }, { width: 64, height: 84 }]);
+  assert.equal(rebuilt.getAuthor(), undefined);
+  assert.equal(rebuilt.catalog.has(PDFName.of('Names')), false);
+  assert.deepEqual(await readFile(approvedPdf), Buffer.from(inputPdf));
+  await writeFile(path.join(run, 'observed.json'), JSON.stringify({ verifiedFiles: 3, verifiedPdfPages: 2, currentGraph: true, partialSignalBlocked: true,
     staleSourceBlocked: true, wrongPolicyBlocked: true, ordinarySaverBlocked: true, sidecarCollisionBlocked: true,
+    changedBytesBlocked: true, queuedCancellationBlocked: true, legacyDowngradeBlocked: true, linkedFileBlocked: true,
     migrationExplicit: true, desktopPublication: desktopOutput }, null, 2));
-  console.log(JSON.stringify({ outcome: 'PASS', run, verifiedFiles: 2, explicitMigration: true, workflowSignal: true }));
+  console.log(JSON.stringify({ outcome: 'PASS', run, verifiedFiles: 3, verifiedPdfPages: 2, explicitMigration: true, workflowSignal: true }));
 } finally {
   core.close();
   if (app) await app.close();

@@ -1,9 +1,15 @@
-use std::{fs::File, io::Seek, process::Stdio, time::Duration};
+use std::{
+    fs::{File, OpenOptions},
+    io::{Seek, Write},
+    process::Stdio,
+    time::Duration,
+};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::super::digest;
 use super::source_snapshot::SourceIdentity;
 use crate::{
     AssetFormat, AssetRef, Error, Result,
@@ -16,6 +22,15 @@ pub(in crate::project) const POLICY_DIGEST: &str =
 pub(in crate::project) const MAX_RASTER_BYTES: u64 = 128 * 1024 * 1024;
 pub(in crate::project) const MAX_RELEASE_BYTES: u64 = 512 * 1024 * 1024;
 const PROFILE_PNG: &str = "forge.privacy.rgb8-png.v1";
+const PROFILE_PDF: &str = "forge.privacy.rgb8-image-pdf.v1";
+pub(in crate::project) const MAX_PDF_PLAN_BYTES: u64 = 32 * 1024;
+
+fn unavailable() -> Error {
+    Error::Link(
+        "PRIVACY_VERIFIER_UNAVAILABLE",
+        "The independent raster verification could not finish",
+    )
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -36,12 +51,6 @@ pub(in crate::project) fn verify_png(
     pixel_sha256: &str,
     checkpoint: &mut impl FnMut() -> Result<()>,
 ) -> Result<VerifiedRaster> {
-    let unavailable = || {
-        Error::Link(
-            "PRIVACY_VERIFIER_UNAVAILABLE",
-            "The independent raster verification could not finish",
-        )
-    };
     let executable = std::env::current_exe()?;
     let scratch = Scratch::empty("verification.bin")?;
     file.rewind()?;
@@ -73,11 +82,68 @@ pub(in crate::project) fn verify_png(
         ));
     }
     Ok(VerifiedRaster {
+        profile: PROFILE_PNG,
         approved_digest: pixel_sha256.to_owned(),
     })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PdfVerdict {
+    profile: String,
+    pages: serde_json::Value,
+    sha256: String,
+    bytes: u64,
+}
+
+pub(in crate::project) fn verify_pdf(
+    bytes: &[u8],
+    plan: &[u8],
+    asset: &AssetRef,
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<VerifiedRaster> {
+    if plan.len() as u64 > MAX_PDF_PLAN_BYTES || bytes.len() as u64 > MAX_RASTER_BYTES {
+        return Err(Error::Limit);
+    }
+    let expected: serde_json::Value = serde_json::from_slice(plan).map_err(|_| unavailable())?;
+    let executable = std::env::current_exe()?;
+    let scratch = Scratch::empty("verification.bin")?;
+    let mut input = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&scratch.file)?;
+    input.write_all(&(plan.len() as u32).to_be_bytes())?;
+    input.write_all(plan)?;
+    input.write_all(bytes)?;
+    input.rewind()?;
+    let payload = run_raw(
+        &executable,
+        &scratch.directory,
+        &["--verify-privacy-pdf"],
+        Stdio::from(input),
+        (Duration::from_secs(25), MAX_PDF_PLAN_BYTES + 1024),
+        checkpoint,
+    )?
+    .ok_or_else(unavailable)?;
+    let result: PdfVerdict = serde_json::from_slice(&payload).map_err(|_| unavailable())?;
+    if result.profile != PROFILE_PDF
+        || result.pages != expected
+        || result.sha256 != asset.sha256
+        || result.bytes != asset.bytes
+    {
+        return Err(rejected(
+            "The independent PDF verification did not match the output",
+        ));
+    }
+    Ok(VerifiedRaster {
+        profile: PROFILE_PDF,
+        approved_digest: digest(plan),
+    })
+}
+
 pub(in crate::project) struct VerifiedRaster {
+    profile: &'static str,
     approved_digest: String,
 }
 
@@ -107,7 +173,7 @@ impl Receipt {
         self.version_id
     }
 
-    pub(in crate::project) fn verified_png(
+    pub(in crate::project) fn verified(
         target_id: Uuid,
         batch_id: Uuid,
         source: SourceIdentity,
@@ -126,7 +192,7 @@ impl Receipt {
             output_digest: asset.sha256.clone(),
             output_bytes: asset.bytes,
             format: asset.format,
-            profile: PROFILE_PNG.into(),
+            profile: proof.profile.into(),
             approved_digest: proof.approved_digest,
             execution: "Completed".into(),
             coverage: "Complete".into(),
@@ -142,8 +208,10 @@ impl Receipt {
             && self.output_digest == asset.sha256
             && self.output_bytes == asset.bytes
             && asset.format == self.format
-            && self.format == AssetFormat::Png
-            && self.profile == PROFILE_PNG
+            && matches!(
+                (self.format, self.profile.as_str()),
+                (AssetFormat::Png, PROFILE_PNG) | (AssetFormat::Pdf, PROFILE_PDF)
+            )
             && self.execution == "Completed"
             && self.coverage == "Complete"
             && self.verification == "Passed"

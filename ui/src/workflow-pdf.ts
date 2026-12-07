@@ -85,7 +85,7 @@ function open(size: number) {
   });
 }
 
-async function renderPage(page: Awaited<ReturnType<PDFDocumentProxy['getPage']>>, format: 'png' | 'jpeg') {
+async function renderPage(page: Awaited<ReturnType<PDFDocumentProxy['getPage']>>, format: 'png' | 'jpeg' | 'rgb') {
   const natural = page.getViewport({ scale: 1 });
   const longest = Math.max(natural.width, natural.height);
   if (!(longest > 0 && Number.isFinite(longest))) throw new Error('The PDF page has invalid dimensions.');
@@ -95,10 +95,22 @@ async function renderPage(page: Awaited<ReturnType<PDFDocumentProxy['getPage']>>
   canvas.height = Math.max(1, Math.ceil(viewport.height));
   try {
     await page.render({ canvas, viewport, annotationMode: AnnotationMode.ENABLE, background: '#fff' }).promise;
+    const dimensions = { width: natural.width, height: natural.height, pixelWidth: canvas.width, pixelHeight: canvas.height };
+    if (format === 'rgb') {
+      const rgba = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
+      const bytes = new Uint8Array(canvas.width * canvas.height * 3);
+      for (let source = 0, target = 0; source < rgba.length; source += 4, target += 3) {
+        if (rgba[source + 3] !== 255) throw new Error('The rendered page is not opaque.');
+        bytes[target] = rgba[source];
+        bytes[target + 1] = rgba[source + 1];
+        bytes[target + 2] = rgba[source + 2];
+      }
+      return { ...dimensions, bytes };
+    }
     const image = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Could not encode the PDF page.')), 'image/' + format, .95);
     });
-    return { bytes: new Uint8Array(await image.arrayBuffer()), width: natural.width, height: natural.height };
+    return { ...dimensions, bytes: new Uint8Array(await image.arrayBuffer()) };
   } finally { canvas.width = canvas.height = 0; }
 }
 
@@ -124,10 +136,10 @@ function compareLayers(number: number, limit: number) {
   });
 }
 
-function rasterPage(number: number) {
+function rasterPage(number: number, format: 'png' | 'rgb' = 'png') {
   return reply(async () => {
     const page = await pdf.getPage(number);
-    try { return await renderPage(page, 'png'); }
+    try { return await renderPage(page, format); }
     finally { page.cleanup(); }
   });
 }

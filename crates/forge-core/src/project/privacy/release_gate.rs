@@ -4,7 +4,7 @@ use std::{
     path::Path,
 };
 
-use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::{
     ambient_authority,
     fs::{Dir, OpenOptions},
@@ -85,7 +85,9 @@ impl Project {
             .collect();
         match folder.open_dir_nofollow(PUBLICATION) {
             Ok(previous) => {
+                let identity = directory_identity(&previous)?;
                 check_files(&previous, &assets, &names, &mut checkpoint)?;
+                check_directory_identity(&folder, PUBLICATION, identity)?;
                 return Ok(assets.len());
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -96,10 +98,12 @@ impl Project {
         folder.create_dir(&temporary).map_err(|_| {
             rejected("Could not create a staging folder for the verified publication")
         })?;
+        let staged = folder.open_dir_nofollow(&temporary).map_err(|_| {
+            let _ = folder.remove_dir(&temporary);
+            rejected("Could not open the verified publication staging folder")
+        })?;
+        let identity = directory_identity(&staged)?;
         let prepared = (|| {
-            let staged = folder
-                .open_dir_nofollow(&temporary)
-                .map_err(|_| rejected("Could not open the verified publication staging folder"))?;
             let mut create = OpenOptions::new();
             create
                 .write(true)
@@ -137,21 +141,29 @@ impl Project {
             {
                 return Err(rejected("A publication already exists at this destination"));
             }
+            check_directory_identity(&folder, &temporary, identity)?;
             folder
                 .rename(&temporary, &folder, PUBLICATION)
                 .map_err(|_| rejected("Could not commit the verified publication folder"))?;
             let confirmed = folder
                 .open_dir_nofollow(PUBLICATION)
                 .map_err(Error::from)
-                .and_then(|published| check_files(&published, &assets, &names, &mut checkpoint));
+                .and_then(|published| {
+                    if directory_identity(&published)? != identity {
+                        return Err(rejected("The published folder changed during verification"));
+                    }
+                    check_files(&published, &assets, &names, &mut checkpoint)?;
+                    check_directory_identity(&folder, PUBLICATION, identity)
+                });
             if confirmed.is_err() {
-                folder.rename(PUBLICATION, &folder, &temporary)
+                check_directory_identity(&folder, PUBLICATION, identity)
+                    .and_then(|()| Ok(folder.rename(PUBLICATION, &folder, &temporary)?))
                     .map_err(|_| rejected("Verification failed after publication and the folder could not be withdrawn"))?;
             }
             confirmed
         })();
         if prepared.is_err() {
-            remove_staging(&folder, &temporary, &names);
+            remove_staging(&folder, &temporary, identity, &names);
         }
         prepared?;
         Ok(assets.len())
@@ -294,7 +306,8 @@ fn check_files(
     let mut buffer = vec![0; 128 * 1024];
     for (asset, name) in assets.iter().zip(names) {
         let mut file = folder.open_with(name, &options).map_err(|_| failure())?;
-        if file.metadata()?.len() != asset.bytes {
+        let initial = file.metadata()?;
+        if !initial.is_file() || initial.len() != asset.bytes || initial.nlink() != 1 {
             return Err(failure());
         }
         let mut read = file.by_ref().take(asset.bytes + 1);
@@ -310,12 +323,41 @@ fn check_files(
         if read.limit() != 1 || format!("{:x}", hash.finalize()) != asset.sha256 {
             return Err(failure());
         }
+        let current = folder
+            .open_with(name, &options)
+            .map_err(|_| failure())?
+            .metadata()?;
+        if !current.is_file()
+            || current.len() != initial.len()
+            || current.nlink() != 1
+            || (current.dev(), current.ino()) != (initial.dev(), initial.ino())
+            || current.modified()? != initial.modified()?
+        {
+            return Err(failure());
+        }
     }
     Ok(())
 }
 
-fn remove_staging(parent: &Dir, temporary: &str, names: &[String]) {
-    if let Ok(staged) = parent.open_dir_nofollow(temporary) {
+fn directory_identity(dir: &Dir) -> Result<(u64, u64)> {
+    let meta = dir.dir_metadata()?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+fn check_directory_identity(parent: &Dir, name: &str, expected: (u64, u64)) -> Result<()> {
+    let child = parent.open_dir_nofollow(name)?;
+    if directory_identity(&child)? != expected {
+        return Err(rejected(
+            "The publication folder changed during verification",
+        ));
+    }
+    Ok(())
+}
+
+fn remove_staging(parent: &Dir, temporary: &str, identity: (u64, u64), names: &[String]) {
+    if let Ok(staged) = parent.open_dir_nofollow(temporary)
+        && directory_identity(&staged).is_ok_and(|actual| actual == identity)
+    {
         for name in names {
             let _ = staged.remove_file(name);
         }

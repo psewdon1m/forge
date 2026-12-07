@@ -230,7 +230,7 @@ export function MetadataCleanerPreview({ projectId, targetId, revision, active, 
       </select>
     </label>}
     {migration !== undefined && createPortal(<ProjectDialog title={legacy ? 'Migrate Metadata Cleaner' : 'Change cleaning profile'}
-      description="This build rebuilds supported opaque PNG as RGB8 PNG with a neutral name. Other inputs are reported as unsupported. Publishing rebuilt files requires Verified Export in Saver."
+      description="Supported opaque PNG becomes RGB8 PNG. PDF becomes image-only PDF and loses selectable text, forms, and attachments. Outputs use neutral names. Other inputs are reported as unsupported. Publishing requires Verified Export in Saver."
       onClose={() => setMigration(undefined)}>
       <label>New cleaning profile
         <select value={migration} disabled={disabled || running}

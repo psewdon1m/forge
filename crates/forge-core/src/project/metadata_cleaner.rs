@@ -50,11 +50,21 @@ pub struct CleanerStatus {
 pub struct FlattenedCleanerPdf {
     sha256: String,
     destination: PathBuf,
+    plan: Option<PathBuf>,
 }
 
 struct CleanedFile {
     asset: AssetRef,
     handle: NativeFile,
+}
+
+enum RasterPlan {
+    Png {
+        width: u32,
+        height: u32,
+        pixel_sha256: String,
+    },
+    Pdf(Vec<u8>),
 }
 
 struct Entry {
@@ -245,8 +255,13 @@ impl Project {
             };
             let result = (|| -> Result<CleanedFile> {
                 let format = input.format().ok_or_else(unsupported)?;
+                if !mode.versioned() && self.is_verified_cleaner_version(input.version_id()) {
+                    return Err(receipts::rejected(
+                        "A legacy cleaning adapter cannot republish a verified privacy output",
+                    ));
+                }
                 if mode.versioned() {
-                    if format != AssetFormat::Png {
+                    if !matches!(format, AssetFormat::Png | AssetFormat::Pdf) {
                         return Err(unsupported());
                     }
                     let (source, identity) =
@@ -256,37 +271,75 @@ impl Project {
                         .into_parts();
                     raster_budget.charge(source.len() as u64)?;
                     observe(start + 25, total_units)?;
-                    let raster::PngRebuild {
-                        bytes,
-                        width,
-                        height,
-                        pixel_sha256,
-                    } = raster::png(&source)?;
+                    let (bytes, plan) = if format == AssetFormat::Pdf {
+                        drop(source);
+                        let (pdf, plan_file) = flattened_pdfs
+                            .and_then(|pdfs| pdfs.get(&identity.version_id))
+                            .and_then(|pdf| pdf.plan.as_deref().map(|plan| (pdf, plan)))
+                            .ok_or(Error::Link(
+                                "CLEAN_PDF_RENDER_FAILED",
+                                "No complete verified page plan was available for this PDF",
+                            ))?;
+                        if pdf.sha256 != identity.sha256 {
+                            return Err(Error::AssetIntegrity);
+                        }
+                        let bytes = read_bounded(&pdf.destination, receipts::MAX_RASTER_BYTES)?;
+                        let plan = read_bounded(plan_file, receipts::MAX_PDF_PLAN_BYTES)?;
+                        (bytes, RasterPlan::Pdf(plan))
+                    } else {
+                        let raster::PngRebuild {
+                            bytes,
+                            width,
+                            height,
+                            pixel_sha256,
+                        } = raster::png(&source)?;
+                        (
+                            bytes,
+                            RasterPlan::Png {
+                                width,
+                                height,
+                                pixel_sha256,
+                            },
+                        )
+                    };
                     if bytes.len() as u64 > receipts::MAX_RASTER_BYTES {
                         return Err(Error::Limit);
                     }
                     let asset = AssetRef {
                         asset_id: Uuid::new_v4(),
                         version_id: Uuid::new_v4(),
-                        name: format!("file-{:04}.png", index + 1),
-                        format: AssetFormat::Png,
+                        name: format!("file-{:04}.{}", index + 1, format.suffix()),
+                        format,
                         bytes: bytes.len() as u64,
                         sha256: digest(&bytes),
                     };
                     let mut handle = ephemeral()?;
                     handle.write_all(&bytes)?;
-                    let proof = receipts::verify_png(
-                        &mut handle,
-                        &asset,
-                        width,
-                        height,
-                        &pixel_sha256,
-                        &mut || observe(start + 80, total_units),
-                    )?;
-                    verified.push(Receipt::verified_png(target, run, identity, &asset, proof));
+                    let checkpoint = &mut || observe(start + 80, total_units);
+                    let proof = match plan {
+                        RasterPlan::Png {
+                            width,
+                            height,
+                            pixel_sha256,
+                        } => receipts::verify_png(
+                            &mut handle,
+                            &asset,
+                            width,
+                            height,
+                            &pixel_sha256,
+                            checkpoint,
+                        )?,
+                        RasterPlan::Pdf(plan) => {
+                            receipts::verify_pdf(&bytes, &plan, &asset, checkpoint)?
+                        }
+                    };
+                    handle.rewind()?;
+                    verified.push(Receipt::verified(target, run, identity, &asset, proof));
                     entry.state = CleanerEntryState::Cleaned;
                     entry.verified = true;
-                    entry.detail = "Rebuilt the visible image from opaque RGB pixels.".into();
+                    entry.detail = if format == AssetFormat::Pdf {
+                        "Rebuilt the visible pages as image-only PDF. The text layer, editable objects and attachments were excluded."
+                    } else { "Rebuilt the visible image from opaque RGB pixels." }.into();
                     return Ok(CleanedFile { asset, handle });
                 }
                 let adapter = CleanerAdapter::for_format(format).ok_or_else(unsupported)?;
@@ -549,7 +602,7 @@ impl Project {
                     "Result",
                     "Coverage",
                     if item.verified {
-                        "Complete for the RGB8 profile"
+                        "Complete for the verified raster profile"
                     } else {
                         item.state.coverage().label()
                     },
@@ -572,6 +625,19 @@ impl Project {
         }
         rows
     }
+}
+
+fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    let mut data = Vec::new();
+    let file = crate::assets::open_source(path)?;
+    if file.metadata()?.len() > limit {
+        return Err(Error::Limit);
+    }
+    file.take(limit + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > limit {
+        return Err(Error::Limit);
+    }
+    Ok(data)
 }
 
 fn ephemeral() -> Result<NativeFile> {
