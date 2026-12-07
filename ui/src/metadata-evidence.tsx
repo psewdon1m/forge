@@ -33,10 +33,6 @@ export function RawMetadata({ projectId, targetId, resultId, versionId, sourceTa
     }
   }, [projectId, targetId, resultId, versionId, setReport]);
 
-  useEffect(() => {
-    if (sourceTag) void scan();
-  }, [scan, sourceTag]);
-
   async function exportReport() {
     setBusy(true);
     setMessage('');

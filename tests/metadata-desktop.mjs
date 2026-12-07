@@ -235,7 +235,7 @@ try {
   }, { timeout: 12_000 }).toBe('https://example.test/updated.jpg');
   assert.equal((await view()).revision, first.projectRevision);
   await fields().getByRole('button', { name: 'Raw tags', exact: true }).click();
-  await fields().getByRole('button', { name: 'Run Deep scan' }).click();
+  await fields().getByRole('button', { name: /^(Run Deep scan|Read Deep result again)$/u }).click();
   await fields().getByRole('button', { name: 'Export raw JSON' }).click();
   await expect(fields().getByText('Raw metadata exported.', { exact: true })).toBeVisible();
   const exported = await readFile(path.join(run, 'metadata-raw.json'), 'utf8');
@@ -255,8 +255,7 @@ try {
   assert.deepEqual(await readFile(path.join(run, 'embedded.jpg')), images[1]);
   await fields().getByRole('button', { name: 'Forensic', exact: true }).click();
   const forensic = fields().getByRole('region', { name: 'Forensic analysis' });
-  await expect(forensic.getByRole('heading', { name: 'Findings' })).toHaveCount(0);
-  await forensic.getByRole('button', { name: 'Run forensic scan' }).click();
+  await forensic.getByRole('button', { name: /^(Run forensic scan|Run again)$/u }).click();
   await expect(forensic.locator('summary').filter({ hasText: 'Bytes after the logical file end' })).toContainText('Observed', { timeout: 15_000 });
   await expect(forensic.getByText(/^Zone\.Identifier present · changed/)).toBeVisible();
   const runAgain = await forensic.getByRole('button', { name: 'Run again' }).boundingBox();

@@ -31,6 +31,7 @@ import { DraftProjects } from './draft-projects.mjs';
 import { startUninstall } from './remove-installation.mjs';
 import { DesktopDiagnostics } from './diagnostics.mjs';
 import { Intelligent } from './intelligent.mjs';
+import { MetadataAutoScan } from './metadata-autoscan.mjs';
 import { MetadataIntelligence } from './metadata-intelligence.mjs';
 import { inspectPdfLayers } from './metadata-pdf-layers.mjs';
 import { Transcription, transcribeBundledWav, transcribeLocalWav } from './transcription.mjs';
@@ -198,7 +199,7 @@ const metadataIntelligence = new MetadataIntelligence({
   transcribe: (audio, duration, language, signal) => bundledSpeech
     ? transcribeBundledWav(objectRuntime, audio, duration, language, signal)
     : transcribeLocalWav(audio, duration, language, signal, speechPort),
-  prepare: (input, destination) => metadataDetails(input, 'metadataSemantic', { destination }),
+  prepare: (input, destination, signal) => metadataDetails(input, 'metadataSemantic', { destination }, { signal }),
   prepareFull: async (input, destination, signal) => {
     signal.throwIfAborted();
     const operationId = randomUUID();
@@ -208,6 +209,10 @@ const metadataIntelligence = new MetadataIntelligence({
     finally { signal.removeEventListener('abort', cancel); }
   },
   validate: input => metadataDetails(input, 'metadataImportAsset'),
+});
+const metadataAutoScan = new MetadataAutoScan({
+  files: ({ projectId, ...selection }) => coreRequestWhenAvailable({ projectId }, { kind: 'metadataFiles', ...selection }),
+  run: runAutomaticMetadata,
 });
 let choosingDirectory = false;
 let pendingDrop;
@@ -582,6 +587,10 @@ bridge('settings-backup-restore', async token => {
 });
 
 async function remember(space, directory, result) {
+  if (space.projectId === openedProjectId && directory === openedDirectory) {
+    const targets = new Set(space.nodes.filter(node => node.content.typeId === 'forge.metadata').map(node => node.id));
+    metadataAutoScan.prune(space.projectId, targets);
+  }
   if (draftProjects.contains(directory)) return result;
   try {
     await recentProjects.record(space, directory);
@@ -645,6 +654,7 @@ async function adoptDirectory(result, directory, expectedProjectId) {
   authorizedProjects.set(space.projectId, directory);
   intelligent.clear();
   transcription.clear();
+  metadataAutoScan.clear();
   metadataIntelligence.clear();
   pendingDrop = undefined;
   await assetOpen.clearPreviews();
@@ -1012,6 +1022,7 @@ async function closeProject() {
     workflow.observe(undefined, undefined);
     intelligent.clear();
     transcription.clear();
+    metadataAutoScan.clear();
     metadataIntelligence.clear();
     pendingDrop = undefined;
     await assetOpen.clearPreviews();
@@ -1587,6 +1598,7 @@ function coreRequestWhenAvailable(input, command, options) {
   const requester = core;
   const directory = openedDirectory;
   return requester.whenAvailable(() => {
+    if (options?.signal?.aborted) return projectError('CANCELLED', 'The local analysis was canceled.');
     const current = currentAsset(input, command.kind === 'saveLiveEditorDraft');
     if (!current.ok) return current;
     if (requester !== core || directory !== openedDirectory) {
@@ -2266,7 +2278,11 @@ bridge('run-palette', input => {
     frame: { versionId, timeUs, width, height, rgba: Buffer.from(rgba.buffer, rgba.byteOffset, rgba.byteLength).toString('base64') },
   });
 });
-bridge('run-metadata', input => runAnalysis(input, 'runMetadata'));
+bridge('run-metadata', async input => {
+  const result = await runAnalysis(input, 'runMetadata');
+  if (result.ok && input.projectId === openedProjectId) metadataAutoScan.observe(input, result.value);
+  return result;
+});
 bridge('run-comparison', input => runAnalysis(input, 'runComparison', { left: input?.left, right: input?.right }));
 
 bridge('editor-preview', async input => {
@@ -2337,11 +2353,20 @@ bridge('palette-files', input => {
   return core.request({ kind: 'paletteFiles', targetId, resultId, offset, limit });
 });
 
-bridge('metadata-status', input => {
+bridge('metadata-status', async input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
-  return core.request({ kind: 'metadataStatus', targetId: input.targetId });
+  const result = await core.request({ kind: 'metadataStatus', targetId: input.targetId });
+  if (result.ok && input.projectId === openedProjectId) {
+    metadataAutoScan.observe(input, result.value.state === 'current' ? result.value.latest : undefined);
+  }
+  return result;
 });
+
+bridge('metadata-auto-status', input => {
+  const current = currentAsset(input);
+  return current.ok ? { ok: true, value: metadataAutoScan.status(input) } : current;
+}, { observe: false });
 
 bridge('metadata-history', input => {
   const current = currentAsset(input);
@@ -2371,25 +2396,27 @@ bridge('metadata-location', input => {
   return core.request({ kind: 'metadataLocation', targetId, resultId, versionId });
 });
 
-function metadataDetails(input, kind, details = {}) {
+function metadataDetails(input, kind, details = {}, options) {
   const current = currentAsset(input);
   if (!current.ok) return current;
   const { targetId, resultId, versionId } = input;
-  return core.request({ kind, ...details, targetId, resultId, versionId });
+  return coreRequestWhenAvailable(input, { kind, ...details, targetId, resultId, versionId }, options);
 }
 
-function savedMetadataReport(input, reportKind, staged) {
+function savedMetadataReport(input, reportKind, staged, signal) {
   const { targetId, resultId, versionId } = input;
-  return coreRequestWhenAvailable(input, { kind: 'metadataReport', targetId, resultId, versionId, reportKind, staged });
+  return coreRequestWhenAvailable(input, { kind: 'metadataReport', targetId, resultId, versionId, reportKind, staged }, { signal });
 }
 
-async function publishMetadataReport(input, kind, reply) {
+async function publishMetadataReport(input, kind, reply, signal) {
   if (!reply.ok) return reply;
+  if (signal?.aborted) return projectError('CANCELLED', 'The local analysis was canceled.');
   const directory = await mkdtemp(path.join(app.getPath('userData'), 'forge-metadata-report-'));
   const staging = path.join(directory, 'report.json');
   try {
-    await writeFile(staging, JSON.stringify(reply.value), { flag: 'wx', mode: 0o600 });
-    const stored = await savedMetadataReport(input, kind, staging);
+    const payload = signal ? { ...reply.value, automaticProfile: 'bounded-v1' } : reply.value;
+    await writeFile(staging, JSON.stringify(payload), { flag: 'wx', mode: 0o600 });
+    const stored = await savedMetadataReport(input, kind, staging, signal);
     if (!stored.ok) return stored;
     if (input.projectId === openedProjectId && window && !window.isDestroyed()) {
       window.webContents.send('forge:project:metadata-report-ready', input.projectId);
@@ -2422,14 +2449,14 @@ bridge('metadata-cleaner-status', input => {
   return current.ok ? core.request({ kind: 'metadataCleanerStatus', targetId: input.targetId }) : current;
 }, { observe: false });
 
-bridge('metadata-intelligence', async input => {
+bridge('metadata-intelligence', input => metadataAutoScan.foreground(async () => {
   const current = currentAsset(input);
   if (!current.ok) return current;
   try { await installedMetadata?.ensure(); }
   catch { return projectError('METADATA_RUNTIME_UNAVAILABLE', 'Forge could not install the signed Metadata runtime. Retry with an internet connection or run the full Forge installer.'); }
   const active = currentAsset(input);
   return active.ok ? publishMetadataReport(input, 'intelligence', await metadataIntelligence.run(input)) : active;
-});
+}));
 bridge('metadata-intelligence-cancel', input => {
   const current = currentAsset(input);
   return current.ok ? metadataIntelligence.cancel(input) : current;
@@ -2468,7 +2495,8 @@ bridge('metadata-export-video-timeline', async input => {
   }
 });
 
-bridge('metadata-deep', async input => publishMetadataReport(input, 'deep', await metadataDetails(input, 'metadataDeep')));
+bridge('metadata-deep', input => metadataAutoScan.foreground(async () =>
+  publishMetadataReport(input, 'deep', await metadataDetails(input, 'metadataDeep'))));
 
 bridge('metadata-export-artifact', async input => {
   const current = currentAsset(input);
@@ -2493,13 +2521,13 @@ bridge('metadata-origin', async input => {
   return { ok: true, value: asset.value ? await importedFiles.evidence(input.projectId, asset.value) : [] };
 });
 
-async function metadataForensic(input) {
+async function metadataForensic(input, signal) {
   const current = currentAsset(input);
   if (!current.ok) return current;
-  await installedMetadata?.ensure().catch(() => {});
-  const report = await metadataDetails(input, 'metadataForensic');
+  if (!signal) await installedMetadata?.ensure().catch(() => {});
+  const report = await metadataDetails(input, 'metadataForensic', {}, { signal });
   if (!report.ok) return report;
-  const asset = await metadataDetails(input, 'metadataImportAsset');
+  const asset = await metadataDetails(input, 'metadataImportAsset', {}, { signal });
   if (!asset.ok) return asset;
   const origin = asset.value ? await importedFiles.evidence(input.projectId, asset.value) : [];
   const evidence = origin.map(({ first, last }) => ({
@@ -2515,7 +2543,7 @@ async function metadataForensic(input) {
     const directory = await mkdtemp(path.join(app.getPath('userData'), 'forge-pdf-layers-'));
     const source = path.join(directory, 'review.pdf');
     try {
-      const staged = await metadataDetails(input, 'metadataSemantic', { destination: source });
+      const staged = await metadataDetails(input, 'metadataSemantic', { destination: source }, { signal });
       if (!staged.ok) return staged;
       if (staged.value.sha256 && staged.value.sha256 !== value.fileSha256) {
         return projectError('SOURCE_CHANGED', 'The PDF changed during forensic analysis.');
@@ -2541,7 +2569,27 @@ async function metadataForensic(input) {
   return { ok: true, value };
 }
 
-bridge('metadata-forensic', async input => publishMetadataReport(input, 'forensic', await metadataForensic(input)));
+async function runAutomaticMetadata(pass, input, signal) {
+  if (pass === 'origin') {
+    const result = await metadataDetails(input, 'metadataImportAsset', {}, { signal });
+    if (!result.ok) return result;
+    const observations = result.value ? await importedFiles.evidence(input.projectId, result.value) : [];
+    const recorded = observations.length > 0;
+    return { ok: true, value: { recorded, status: {
+      status: recorded ? 'ready' : 'unsupported',
+      detail: recorded ? 'Import observations are available in the private Origin view.' : 'No import observations are available for this source.',
+    } } };
+  }
+  const saved = await savedMetadataReport(input, pass, undefined, signal);
+  if (!saved.ok || saved.value) return saved;
+  const reply = pass === 'deep' ? await metadataDetails(input, 'metadataDeep', {}, { signal })
+    : pass === 'forensic' ? await metadataForensic(input, signal)
+      : await metadataIntelligence.run({ ...input, language: 'auto', transcribe: true }, signal);
+  return publishMetadataReport(input, pass, reply, signal);
+}
+
+bridge('metadata-forensic', input => metadataAutoScan.foreground(async () =>
+  publishMetadataReport(input, 'forensic', await metadataForensic(input))));
 
 bridge('metadata-export-recovered', async input => {
   const current = currentAsset(input);
@@ -3767,6 +3815,7 @@ app.on('before-quit', event => {
   transcription.clear();
   closeProjectSites();
   const draftsSaved = liveEditors.flushDrafts().then(() => core?.close());
+  metadataAutoScan.clear();
   const previewsClosed = draftsSaved.then(() => Promise.allSettled([assetOpen.clearPreviews(), clearAudioScopeCopies(), liveEditors.clear(), metadataIntelligence.clear()]))
     .then(() => draftProjects.close());
   void Promise.allSettled([previewsClosed, modelPreview.clear(), diagnostics.stop()]).then(() => {

@@ -3,6 +3,8 @@ import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const offlineSessions = new WeakSet();
+
 export async function withDocumentRenderer(rendererDirectory, entry, source, run, { label, timeout = 60_000, viewport } = {}) {
   const file = await open(source, 'r');
   let window;
@@ -14,6 +16,12 @@ export async function withDocumentRenderer(rendererDirectory, entry, source, run
       preload: fileURLToPath(new URL('./workflow-pdf-preload.cjs', import.meta.url)),
     } });
     const contents = window.webContents;
+    const session = contents.session;
+    if (!offlineSessions.has(session)) {
+      session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
+        (_details, callback) => callback({ cancel: true }));
+      offlineSessions.add(session);
+    }
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
     contents.on('will-frame-navigate', event => event.preventDefault());
     contents.ipc.handle('forge:workflow-pdf:read', async (event, start, end) => {

@@ -82,6 +82,10 @@ impl Project {
                 _ => "Intelligence",
             };
             let mut report: Value = serde_json::from_slice(&row.get::<_, Vec<u8>>(1)?)?;
+            if report.get("automaticProfile").is_some() {
+                append_automatic_coverage(output, number, group, &report);
+                continue;
+            }
             if kind == "deep" {
                 exclude_host_observations(&mut report);
             }
@@ -95,6 +99,46 @@ impl Project {
             }
         }
         Ok(())
+    }
+}
+
+fn append_automatic_coverage(
+    rows: &mut Vec<[String; 5]>,
+    number: &str,
+    group: &str,
+    report: &Value,
+) {
+    let mut checked = 0;
+    let mut complete = 0;
+    for scope in ["checks", "extractors", "structure/coverage"] {
+        let pointer = format!("/{scope}");
+        let Some(readers) = report.pointer(&pointer).and_then(Value::as_array) else {
+            continue;
+        };
+        for reader in readers {
+            match reader.get("status").and_then(Value::as_str) {
+                Some("notApplicable") | None => {}
+                Some("complete" | "empty") => {
+                    checked += 1;
+                    complete += 1;
+                }
+                _ => checked += 1,
+            }
+        }
+    }
+    let status = if checked == 0 {
+        "Unavailable"
+    } else if complete == checked {
+        "Complete for the reported readers"
+    } else {
+        "Partial"
+    };
+    for (field, value) in [
+        ("Automatic coverage", status.to_owned()),
+        ("Readers reported", checked.to_string()),
+        ("Readers complete", complete.to_string()),
+    ] {
+        append_text(rows, number, group, field, &value);
     }
 }
 

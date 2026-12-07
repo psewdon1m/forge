@@ -204,6 +204,7 @@ contextBridge.exposeInMainWorld('forge', {
     paletteFiles: input => ipcRenderer.invoke('forge:project:palette-files', input),
     runMetadata: input => ipcRenderer.invoke('forge:project:run-metadata', input),
     metadataStatus: input => ipcRenderer.invoke('forge:project:metadata-status', input),
+    metadataAutoStatus: input => ipcRenderer.invoke('forge:project:metadata-auto-status', input),
     metadataRuntimeStatus: () => ipcRenderer.invoke('forge:project:metadata-runtime-status'),
     retryMetadataRuntime: () => ipcRenderer.invoke('forge:project:metadata-runtime-retry'),
     metadataCleanerStatus: input => ipcRenderer.invoke('forge:project:metadata-cleaner-status', input),

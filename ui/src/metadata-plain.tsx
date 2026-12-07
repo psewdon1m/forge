@@ -8,6 +8,7 @@ import { ImportedOrigin, RawMetadata } from './metadata-evidence';
 import { ForensicEvidence } from './metadata-forensic';
 import { IntelligenceEvidence } from './metadata-intelligence';
 import { StructureEvidence } from './metadata-structure';
+import { MetadataAutoCoverage } from './metadata-coverage';
 import type { AnalysisTarget, ExifLocation, MetadataArchiveEntry, MetadataCollection, MetadataDistribution, MetadataField, MetadataFile, MetadataSummary } from './project-api';
 
 type ResultSelection = AnalysisTarget & { resultId: string };
@@ -214,6 +215,7 @@ const metadataGroupHelp: Record<string, string> = {
   Structure: 'Inspect the format’s internal blocks, streams or parts.',
   'Embedded assets': 'Browse and export supported resources inside the selected file.',
   Coverage: 'Check which readers completed, reached a limit, or could not analyze this format.',
+  'Privacy Risks': 'Review observed risks and the steps available before sharing.',
   Forensic: 'Verify the selected version and inspect forensic findings, C2PA and recoverable resources.',
   Intelligence: 'Analyze text, objects and supported media tracks locally.',
 };
@@ -226,7 +228,7 @@ function FileFields({ file, selection, canReveal, collection, group, setGroup }:
   const [focusedTag, setFocusedTag] = useState<{ key: string; tag: string }>();
   const groups = [...new Set(fields.map(field => field.group))];
   if (collection) groups.push('Collection');
-  if (canReveal) groups.push('Raw tags', 'Structure', 'Embedded assets', 'Coverage', 'Origin', 'Forensic', 'Intelligence');
+  if (canReveal) groups.push('Raw tags', 'Structure', 'Embedded assets', 'Coverage', 'Origin', 'Forensic', 'Intelligence', 'Privacy Risks');
   const active = groups.includes(group) ? group : 'General';
   const captureDate = fields.find(field => field.label === 'Capture date');
   const generalOrder = ['Format', 'Dimensions', 'Aspect ratio', 'Size', 'Capture date'];
@@ -263,7 +265,12 @@ function FileFields({ file, selection, canReveal, collection, group, setGroup }:
       : active === 'Intelligence' ? <IntelligenceEvidence key={key} {...evidenceSelection}
         video={file.inspection?.mime?.startsWith('video/') === true}
         image={file.inspection?.mime?.startsWith('image/') === true} />
-      : active === 'Structure' || active === 'Embedded assets' || active === 'Coverage'
+      : active === 'Privacy Risks' ? <MetadataAutoCoverage key={key} risks {...evidenceSelection} />
+      : active === 'Coverage' ? <div key={key} className="metadata-report">
+        <MetadataAutoCoverage {...evidenceSelection} />
+        <StructureEvidence view={active} {...evidenceSelection} />
+      </div>
+      : active === 'Structure' || active === 'Embedded assets'
         ? <StructureEvidence key={key} view={active} {...evidenceSelection} />
       : active === 'Collection' && collection ? <CollectionOverview data={collection} /> : <dl className="metadata-properties">
       {displayed.map(field => <div key={field.label}>

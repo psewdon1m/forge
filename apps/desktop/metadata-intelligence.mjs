@@ -68,7 +68,7 @@ export class MetadataIntelligence {
     return current.ok ? { ok: true, value: item.timeline } : current;
   }
 
-  async run(input) {
+  async run(input, upstream) {
     if (this.#active) return fail('SEMANTIC_BUSY', 'Wait for the current Intelligence scan or cancel it.');
     if (!['auto', 'en', 'ru'].includes(input.language) || typeof input.transcribe !== 'boolean') {
       return fail('INVALID_INPUT', 'Choose an Intelligence scan and a transcription language.');
@@ -86,7 +86,10 @@ export class MetadataIntelligence {
     }
     const key = selectionKey(input);
     const controller = new AbortController();
-    const signal = fullVideo ? controller.signal : AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]);
+    const signals = [controller.signal];
+    if (upstream) signals.push(upstream);
+    if (!fullVideo) signals.push(AbortSignal.timeout(120_000));
+    const signal = AbortSignal.any(signals);
     const job = { key, controller, progress: { phase: 'verify' } };
     this.#active = job;
     let directory;
@@ -94,9 +97,10 @@ export class MetadataIntelligence {
     let timeline;
     let retained = false;
     try {
+      signal.throwIfAborted();
       directory = await mkdtemp(path.join(this.#services.profile, 'forge-intelligence-'));
       source = path.join(directory, 'source.bin');
-      const prepared = fullVideo ? await this.#services.prepareFull(input, source, signal) : await this.#services.prepare(input, source);
+      const prepared = fullVideo ? await this.#services.prepareFull(input, source, signal) : await this.#services.prepare(input, source, signal);
       if (!prepared.ok) return prepared;
       signal.throwIfAborted();
       const { units, signals, embeddedPreview, ...identity } = prepared.value;
@@ -109,7 +113,8 @@ export class MetadataIntelligence {
         report = await scanFullVideo(reviewed, source, directory, timeline, { ...input, visualMode }, signal, this.#services,
           value => { job.progress = value; });
       } else {
-        report = await analyzeContent(reviewed, units, signals, source, directory, { ...input, objectQueries, embeddedPreview }, signal, this.#services);
+        report = await analyzeContent(reviewed, units, signals, source, directory,
+          { ...input, objectQueries, embeddedPreview, automatic: upstream !== undefined }, signal, this.#services);
       }
       signal.throwIfAborted();
       const current = await this.#services.validate(input);
@@ -133,7 +138,7 @@ export class MetadataIntelligence {
         timeline: retained ? timeline : null });
       return { ok: true, value: report };
     } catch {
-      if (controller.signal.aborted) return fail('SEMANTIC_CANCELED', 'Intelligence scan canceled.');
+      if (controller.signal.aborted || upstream?.aborted) return fail('SEMANTIC_CANCELED', 'Intelligence scan canceled.');
       if (signal.aborted) return fail('SEMANTIC_TIMEOUT', 'The Intelligence scan reached its time limit.');
       return fail('SEMANTIC_FAILED', 'Could not finish the Intelligence scan.');
     } finally {
@@ -150,7 +155,7 @@ async function analyzeContent(identity, units, embedded, source, directory, inpu
   const checks = [];
   const signals = [...embedded, ...generationEvidence(embedded)];
   const add = items => { for (const item of items) report.add(item.text, item.method, item.location); };
-  const check = (name, status, detail) => checks.push({ name, status, detail });
+  const check = (name, status, detail, coverage) => checks.push({ name, status, detail, ...(coverage && { coverage }) });
   const runtime = services.objectRuntime && path.join(services.objectRuntime, 'ocr');
   check('Source', identity.status, identity.status === 'limit'
     ? 'The input exceeds the standard content scan limit for this format.'
@@ -165,27 +170,37 @@ async function analyzeContent(identity, units, embedded, source, directory, inpu
     }
     if (input.embeddedPreview) check('Embedded image', 'partial', 'OCR and object detection use the RAW file’s embedded preview.');
     if (identity.kind === 'pdf') {
-      let ocr = 0, unreadablePages = 0;
+      const pageLimit = input.automatic ? 128 : 8;
+      const ocrLimit = input.automatic ? 16 : 4;
+      const coverage = { totalKnown: null, visited: 0, textPages: 0, ocrAttempted: 0, ocrComplete: 0, unreadable: 0 };
+      const coverageDetail = () =>
+        'Examined ' + coverage.visited + (coverage.totalKnown === null ? '' : ' of ' + coverage.totalKnown) +
+        ' pages. ' + coverage.textPages + ' had selectable text. OCR completed on ' + coverage.ocrComplete +
+        ' of ' + coverage.ocrAttempted + ' attempts.';
       try {
-        const pages = await convertWorkflowPdf(services.rendererDirectory, source, 'txt', 8, async (page, _count, bytes, rasterize) => {
+        const pages = await convertWorkflowPdf(services.rendererDirectory, source, 'txt', pageLimit, async (page, count, bytes, rasterize) => {
+          coverage.totalKnown = count;
           signal.throwIfAborted();
+          coverage.visited++;
           const text = Buffer.from(bytes).toString('utf8').trim();
           if (text) {
+            coverage.textPages++;
             for (const [index, line] of text.split(/\r?\n/u).entries()) report.add(line, 'pdfText', { page, line: index + 1 });
-          } else if (ocr < 4) {
-            ocr++;
+          } else if (coverage.ocrAttempted < ocrLimit) {
+            coverage.ocrAttempted++;
             const detected = await recognizePdfPage(rasterize, directory, { structured: true, signal, runtime });
-            if (detected?.ocrStatus === 'complete') addOcr(report, detected, { page });
-            else unreadablePages++;
-          } else unreadablePages++;
+            if (detected?.ocrStatus === 'complete') {
+              coverage.ocrComplete++;
+              addOcr(report, detected, { page });
+            } else coverage.unreadable++;
+          } else coverage.unreadable++;
         }, { prefix: true, timeout: 12_000, signal });
-        check('PDF pages', pages > 8 || unreadablePages ? 'partial' : 'complete',
-          'Examines the first eight pages and runs OCR on up to four pages without text.');
+        check('PDF pages', pages > coverage.visited || coverage.unreadable ? 'partial' : 'complete', coverageDetail(), coverage);
       } catch (error) {
         signal.throwIfAborted();
         const protectedFile = error instanceof Error && /password-protected/u.test(error.message);
-        check('PDF pages', protectedFile ? 'encrypted' : 'unreadable',
-          protectedFile ? 'The PDF requires a password.' : 'The bounded PDF reader could not extract the pages.');
+        check('PDF pages', protectedFile ? 'encrypted' : coverage.visited ? 'partial' : 'unreadable',
+          protectedFile ? 'The PDF requires a password.' : 'The bounded PDF reader could not finish. ' + coverageDetail(), coverage);
       }
     }
     if (identity.kind === 'image') {

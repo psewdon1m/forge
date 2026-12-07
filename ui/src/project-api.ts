@@ -233,6 +233,15 @@ export type MetadataCollection = {
   duplicates: { sha256: string; count: number; names: string[] }[];
 };
 export type MetadataSummary = AnalysisProvenance & { itemCount: number; unavailableCount?: number; collection?: MetadataCollection };
+export type MetadataAutoPass = 'basic' | 'origin' | 'deep' | 'rawTags' | 'structure' | 'embeddedAssets' | 'forensic' | 'intelligence' | 'privacyRisk';
+export type MetadataAutoStatus = {
+  completed: number; total: number; finished: boolean;
+  stages: Record<MetadataAutoPass, {
+    status: 'queued' | 'running' | 'ready' | 'partial' | 'unavailable' | 'failed' | 'unsupported' | 'canceled';
+    detail?: string;
+  }>;
+  risks: { kind: string; observedBy: MetadataAutoPass; action: string }[];
+};
 export type MetadataOrigin = 'embedded' | 'filesystem' | 'derived';
 export type MetadataField = { group: string; origin: MetadataOrigin; label: string; value: string; sourceTag?: string };
 export type MetadataDeepStatus = 'complete' | 'notApplicable' | 'unavailable' | 'inputLimit' | 'outputLimit' | 'timedOut' | 'error';
@@ -286,7 +295,9 @@ export type MetadataIntelligence = {
   summary: number[];
   metrics: { textUnits: number; tokens: number };
   signals: { kind: string; method: string; [key: string]: unknown }[];
-  checks: { name: string; status: string; detail: string }[];
+  checks: { name: string; status: string; detail: string; coverage?: {
+    totalKnown: number | null; visited: number; textPages: number; ocrAttempted: number; ocrComplete: number; unreadable: number;
+  } }[];
   timeline?: {
     status: string; durationMs: number | null; visualMode: 'everyFrame' | 'sampled'; exportable: boolean;
     tracks: { index: number; kind: string; codec: string; status: string; frames: number; detectionFrames: number;
@@ -716,6 +727,7 @@ declare global {
         paletteFiles(input: AnalysisTarget & { resultId: string; offset: number; limit: number }): Promise<Reply<PalettePage>>;
         runMetadata(input: AnalysisRun): Promise<Reply<MetadataSummary>>;
         metadataStatus(input: AnalysisTarget): Promise<Reply<AnalysisStatus<MetadataSummary>>>;
+        metadataAutoStatus(input: MetadataSelection): Promise<Reply<MetadataAutoStatus | null>>;
         metadataRuntimeStatus(): Promise<Reply<MetadataRuntimeStatus>>;
         retryMetadataRuntime(): Promise<Reply<MetadataRuntimeStatus>>;
         metadataCleanerStatus(input: AnalysisTarget): Promise<Reply<{ total: number; last: { id: string; mode: 'balance' | 'full'; total: number; cleaned: number; failed: number } | null }>>;
