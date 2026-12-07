@@ -16,6 +16,18 @@ export type CommandGroup = { heading?: string; items: Command[] };
 type Menu = { label: string; groups: CommandGroup[] };
 export type ProjectTab = { id: string; title: string; folderName?: string; temporary?: boolean };
 
+export function HistoryCommands({ canUndo, canRedo, onUndo, onRedo, shortcuts }: {
+  canUndo: boolean; canRedo: boolean; onUndo: () => void; onRedo: () => void;
+  shortcuts?: { undo: string; redo: string };
+}) {
+  return <div className="quick-history" aria-label="History commands" role="group">
+    <button type="button" title={shortcuts ? 'Undo (' + shortcuts.undo + ')' : 'Undo'}
+      aria-label="Undo" disabled={!canUndo} onClick={onUndo}><Undo2 size={16} aria-hidden /></button>
+    <button type="button" title={shortcuts ? 'Redo (' + shortcuts.redo + ')' : 'Redo'}
+      aria-label="Redo" disabled={!canRedo} onClick={onRedo}><Redo2 size={16} aria-hidden /></button>
+  </div>;
+}
+
 export function ProjectChrome({ title, version, sample, tabs, active, locked, canUndo, canRedo, onUndo, onRedo,
   onSelect, onClose, onNew, menus, actions, onMenuOpen, shortcuts }: {
   title: string; version: string; sample: boolean; tabs: ProjectTab[]; active: string; locked: boolean;
@@ -63,10 +75,7 @@ export function ProjectChrome({ title, version, sample, tabs, active, locked, ca
     </div>
     <div className="command-row">
       <CommandMenus menus={menus} onOpenChange={onMenuOpen} />
-      <div className="quick-history" aria-label="History commands" role="group">
-        <button type="button" title={'Undo (' + shortcuts.undo + ')'} aria-label="Undo" disabled={!canUndo} onClick={onUndo}><Undo2 size={16} aria-hidden /></button>
-        <button type="button" title={'Redo (' + shortcuts.redo + ')'} aria-label="Redo" disabled={!canRedo} onClick={onRedo}><Redo2 size={16} aria-hidden /></button>
-      </div>
+      <HistoryCommands canUndo={canUndo} canRedo={canRedo} onUndo={onUndo} onRedo={onRedo} shortcuts={shortcuts} />
       {actions && <div className="command-actions">{actions}</div>}
     </div>
   </header>;

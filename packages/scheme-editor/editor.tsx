@@ -1614,7 +1614,9 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
       }])));
       return;
     }
-    const run = action === 'addObject' || (imageEditor && event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey)
+    const tabAddsObject = (imageEditor || (portable && canPan)) && event.key === 'Tab' &&
+      !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !event.nativeEvent.isComposing;
+    const run = action === 'addObject' || tabAddsObject
       ? () => setMenu({ screen: cursor(), mode: 'objects' }) :
       action === 'delete' ? () => {
         erase(ids, line);
@@ -1766,7 +1768,9 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     { label: 'Cut', icon: <Scissors size={15} />, disabled: locked, run: () => void copy(true, menuIds) },
     { label: 'Delete', icon: <Trash2 size={15} />, disabled: locked, run: () => erase(menuIds) },
     ...(imageEditor || selectedGroup ? [] : arrows(menu.id)),
-  ] : [...(!imageEditor || menu?.mode === 'objects' ? objects(screen) : []), ...(menu?.mode === 'objects' ? [] : [...(imageEditor ? [] : [...arrows(), ...figures]),
+  ] : [...(!imageEditor || menu?.mode === 'objects' ? objects(screen) : []),
+    ...(!imageEditor && (portable || menu?.mode !== 'objects') ? [...arrows(), ...figures] : []),
+    ...(menu?.mode === 'objects' ? [] : [
     { label: 'Add group', icon: <Square size={15} />, disabled: locked, run: () => { editItem(undefined); setDrawingGroup(true); } },
     { label: 'Paste', icon: <ClipboardPaste size={15} />, disabled: locked, run: () => void paste(screen) }])];
 
@@ -1790,15 +1794,11 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     <button disabled={locked} onClick={() => add('note', screenCenter())}><Plus size={15} /> Add note</button>
     <CommandMenus menus={[{ label: 'Add object', groups: [{ items: objects() }] }]} onOpenChange={onMenuOpen} />
     {!portable && <button type="button" disabled={locked} onClick={() => onImportFiles?.(at(screenCenter()))}><ArrowDownToLine size={15} /> Import files</button>}
-    {portable && <>
-      {figureKinds.map(({ kind }) => <button type="button" key={kind} disabled={locked}
-        onClick={() => setDrawing({ kind })}>Draw {schemeLabels[kind].toLowerCase()}</button>)}
-      <button type="button" disabled={locked} onClick={() => startArrow('straight', screenCenter())}>Draw arrow</button>
-    </>}
   </>;
   return <section className="scheme-panel" aria-label={imageEditor ? 'Pipeline' : 'Scheme editor'}>
     {actions && createPortal(toolbar, actions)}
     <div ref={canvas} className="canvas scheme-canvas" aria-label={canvasName + ' canvas'} tabIndex={0}
+      aria-keyshortcuts={portable ? 'Tab' : undefined}
       data-forge-file-drop={!imageEditor && !locked ? canvasId : undefined}
       data-forge-scheme-drop={!imageEditor && !locked || undefined}
       data-drawing-arrow={Boolean(drawing) || undefined} data-extend-selection={extendSelection || undefined}
