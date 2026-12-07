@@ -5,11 +5,20 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { build } from 'vite';
 import { schemeProtocol } from '../packages/scheme-editor/model.ts';
+import { commitFormat, schemeVersion } from './release-format.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const source = path.join(root, 'packages/scheme-editor');
 const output = path.resolve(process.argv[2] ?? '.local/scheme');
 const { version } = JSON.parse(await readFile(path.join(source, 'package.json'), 'utf8'));
+const [releaseTag, sourceRevision] = process.argv.slice(3);
+if (Boolean(releaseTag) !== Boolean(sourceRevision) || (releaseTag && !commitFormat.test(sourceRevision))) {
+  throw new Error('A release requires its exact tag and commit');
+}
+if (releaseTag?.startsWith('scheme-v') &&
+    (!schemeVersion.test(version) || version === '0.0.0' || releaseTag !== 'scheme-v' + version)) {
+  throw new Error('The Scheme release tag must match the module version');
+}
 const [result] = [await build({
   root,
   configFile: false,
@@ -43,11 +52,10 @@ const manifest = {
   version,
   protocol: schemeProtocol,
   documentSchemas: [1],
-  releaseTag: process.argv[3] ?? null,
-  sourceRevision: process.argv[4] ?? null,
+  releaseTag: releaseTag ?? null,
+  sourceRevision: sourceRevision ?? null,
   artifact: { name: asset, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') },
 };
-if (Boolean(manifest.releaseTag) !== Boolean(manifest.sourceRevision)) throw new Error('A release requires its exact tag and commit');
 await mkdir(output, { recursive: true });
 await writeFile(path.join(output, asset), bytes);
 await writeFile(path.join(output, 'forge-scheme-web.json'), JSON.stringify(manifest, null, 2) + '\n');

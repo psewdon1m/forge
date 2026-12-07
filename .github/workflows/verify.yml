@@ -6,11 +6,40 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      run_scheme:
+        description: Run the Scheme pipeline alongside full Forge qualification
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      scheme: ${{ steps.paths.outputs.scheme }}
+      scoped: ${{ steps.paths.outputs.scoped }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: paths
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          RUN_SCHEME: ${{ inputs.run_scheme }}
+          SCOPED_CI: ${{ vars.FORGE_SCHEME_SCOPED_CI }}
+          KERNEL_COMPAT_REVISION: ${{ vars.SCHEME_KERNEL_COMPAT_REVISION }}
+        run: node scripts/forge-ci-scope.mjs
+
+  scheme:
+    needs: scope
+    if: needs.scope.outputs.scheme == 'true'
+    uses: ./.github/workflows/scheme-ci.yml
+
   installer-release-0-0-6:
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Release Forge 0.0.6 with targeted installer checks' }}
     runs-on: windows-2025
@@ -44,7 +73,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   windows-rust:
-    if: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' || github.event.head_commit.message != 'Release Forge 0.0.6 with targeted installer checks' }}
+    needs: scope
+    if: ${{ needs.scope.outputs.scoped != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || github.event.head_commit.message != 'Release Forge 0.0.6 with targeted installer checks') }}
     runs-on: windows-2025
     timeout-minutes: 45
     defaults:
@@ -64,7 +94,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   windows-build:
-    if: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' || github.event.head_commit.message != 'Release Forge 0.0.6 with targeted installer checks' }}
+    needs: scope
+    if: ${{ needs.scope.outputs.scoped != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || github.event.head_commit.message != 'Release Forge 0.0.6 with targeted installer checks') }}
     runs-on: windows-2025
     timeout-minutes: 45
     defaults:
@@ -351,6 +382,8 @@ jobs:
           node tests/release-windows.mjs --updates --interrupted-startup
 
   windows-metadata-dependencies:
+    needs: scope
+    if: needs.scope.outputs.scoped != 'true'
     runs-on: windows-2025
     timeout-minutes: 20
     defaults:
@@ -457,3 +490,38 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tests/metadata-cleaner-expanded-windows.mjs --generated-fixtures --full
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  full-qualification:
+    name: Full Forge qualification
+    needs: [scope, windows-rust, windows-build, windows-tests, windows-metadata-dependencies, windows-metadata]
+    if: ${{ !cancelled() && needs.scope.outputs.scoped != 'true' && needs.windows-build.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      RESULTS: ${{ toJSON(needs.*.result) }}
+    steps:
+      - run: jq -e 'length == 6 and all(.[]; . == "success")' <<< "$RESULTS"
+
+  verification:
+    name: Forge verification
+    needs: [scope, installer-release-0-0-6, scheme, full-qualification]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      SCOPE: ${{ needs.scope.result }}
+      SCOPED: ${{ needs.scope.outputs.scoped }}
+      SCHEME_SELECTED: ${{ needs.scope.outputs.scheme }}
+      SCHEME: ${{ needs.scheme.result }}
+      FULL: ${{ needs.full-qualification.result }}
+      LEGACY: ${{ needs.installer-release-0-0-6.result }}
+    steps:
+      - run: |
+          set -euo pipefail
+          test "$SCOPE" = success
+          if [ "$SCHEME_SELECTED" = true ]; then test "$SCHEME" = success; fi
+          if [ "$SCOPED" = true ]; then
+            test "$SCHEME" = success
+          elif [ "$LEGACY" != success ]; then
+            test "$FULL" = success
+          fi
