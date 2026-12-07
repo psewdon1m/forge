@@ -212,7 +212,7 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
   if (kind === 'palette') return { inputs: [{ id: 'images', types: fileCollections, label: 'Media', description: 'Image, selected video frame, or Gallery', required: true }], outputs: [{ id: 'palette', types: ['ColorPalette'] }] };
   if (kind === 'metadata') return { inputs: [{ id: 'files', types: fileCollections, required: true,
     description: 'Read a File or a collection from Gallery, Directory, Pool or a compatible Editor output' }], outputs: [
-    { id: 'metadata', types: ['MetadataCollection'], description: 'Publish file properties and saved Deep, Forensic and Intelligence reports to Dataset' },
+    { id: 'metadata', types: ['MetadataCollection'], description: 'Publish selected file properties and analysis coverage to Dataset' },
   ] };
   if (kind === 'metadataCleaner') return {
     inputs: [{ id: 'files', label: 'Files', types: fileCollections, required: true }, signalInput],

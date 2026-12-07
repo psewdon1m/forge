@@ -532,6 +532,12 @@ enum Command {
         report_kind: String,
         staged: Option<PathBuf>,
     },
+    MetadataPublicReport {
+        target_id: Uuid,
+        result_id: Uuid,
+        version_id: Uuid,
+        report_kind: String,
+    },
     MetadataSemantic {
         target_id: Uuid,
         result_id: Uuid,
@@ -1478,6 +1484,12 @@ fn execute(
                     &report_kind,
                     staged.as_deref(),
                 )?)?),
+                Command::MetadataPublicReport {
+                    target_id,
+                    result_id,
+                    version_id,
+                    report_kind,
+                } => project.metadata_public_report(target_id, result_id, version_id, &report_kind),
                 Command::MetadataSemantic {
                     target_id,
                     result_id,

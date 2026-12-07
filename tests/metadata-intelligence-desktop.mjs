@@ -229,7 +229,7 @@ try {
   await app.evaluate(({ dialog }, paths) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [paths.project] });
     dialog.showSaveDialog = async (_window, input) => ({ canceled: false,
-      filePath: input.title === 'Export full video timeline' ? paths.timelineSave : paths.save });
+      filePath: input.title === 'Export video coverage timeline' ? paths.timelineSave : paths.save });
   }, { project, save, timelineSave });
   await chromeCommand(page, 'File', 'Projects');
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
@@ -250,7 +250,7 @@ try {
   const workbook = await page.evaluate(input => window.forge.project.datasetWorkbook(input), linkedTable);
   make(workbook);
   const before = workbook.value;
-  assert(before.workbook.sheets.some(sheet => sheet.name === 'Metadata Inspection'));
+  assert(before.workbook.sheets.some(sheet => sheet.name === 'Inspection results'));
   const selection = name => {
     const file = files.find(file => file.asset.name === name);
     assert(file, name);
@@ -341,10 +341,12 @@ try {
   await expect(panel.getByRole('heading', { name: 'Inferred topics' })).toBeVisible({ timeout: 20_000 });
   await panel.getByRole('button', { name: 'Show evidence 2' }).first().click();
   await expect(panel.getByRole('listitem').filter({ hasText: 'File text · Line 2' })).toContainText('finance@example.test');
-  await panel.getByRole('button', { name: 'Export Intelligence report' }).click();
-  await expect(panel.getByRole('status')).toHaveText('Intelligence report exported.');
+  await panel.getByRole('button', { name: 'Export content analysis summary' }).click();
+  await expect(panel.getByRole('status')).toHaveText('Content analysis summary exported.');
   const json = JSON.parse(await readFile(save, 'utf8'));
-  assert.equal(json.source.sha256, notes.source.sha256);
+  assert.equal(json.kind, 'intelligence');
+  assert(json.counts.some(([name, value]) => name === 'contentUnits' && value > 0));
+  assert(!JSON.stringify(json).includes(notes.source.sha256) && !JSON.stringify(json).includes('finance@example.test'));
   if (fullVideo) {
     await page.getByRole('button', { name: '16-full-video.mp4', exact: true }).click();
     if (!await panel.isVisible()) await inspector.getByRole('button', { name: 'Intelligence', exact: true }).click();
@@ -358,9 +360,21 @@ try {
     await page.getByRole('button', { name: '16-full-video.mp4', exact: true }).click();
     if (!await panel.isVisible()) await inspector.getByRole('button', { name: 'Intelligence', exact: true }).click();
     await expect(panel.getByRole('region', { name: 'Full video timeline' })).toBeVisible();
-    await panel.getByRole('button', { name: 'Export full video timeline', exact: true }).click();
-    await expect(panel.getByRole('status')).toHaveText('Video timeline exported.');
-    const records = (await readFile(timelineSave, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    await panel.getByRole('button', { name: 'Export video coverage timeline', exact: true }).click();
+    await expect(panel.getByRole('status')).toHaveText('Video coverage exported.');
+    const publicTimeline = await readFile(timelineSave, 'utf8');
+    const publicRecords = publicTimeline.trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(publicRecords[0].schemaVersion, 1);
+    assert.equal(publicRecords.filter(item => item.type === 'frame').length, 75);
+    assert(publicRecords.some(item => item.type === 'textObservation'));
+    assert(!publicRecords.some(item => item.text || item.objects || item.regions || item.responseSha256 || item.sha256 || item.versionId));
+    assert.doesNotMatch(publicTimeline, /what your country can do|finance@example\.test|\bperson\b/iu);
+    const candidates = (await readdir(profile)).filter(name => name.startsWith('forge-intelligence-'));
+    const privateTimelines = await Promise.all(candidates.map(name => readFile(path.join(profile, name, 'timeline.jsonl'), 'utf8')
+      .catch(error => { if (error.code !== 'ENOENT') throw error; })));
+    const privateTimeline = privateTimelines.find(text => text?.includes('what your country can do'));
+    assert(privateTimeline);
+    const records = privateTimeline.trim().split('\n').map(line => JSON.parse(line));
     const header = records[0], summary = records.at(-1);
     assert(header.bytes > 32 * 1024 * 1024 && header.durationMs >= 75_000 && header.visualMode === 'everyFrame');
     assert.equal(header.sha256, sourceDigest(await readFile(path.join(project, '16-full-video.mp4'))));
@@ -383,11 +397,12 @@ try {
   const actual = await page.evaluate(input => window.forge.project.datasetWorkbook(input), linkedTable);
   make(actual);
   assert.notEqual(actual.value.sourceRevision, before.sourceRevision);
-  const sheet = actual.value.workbook.sheets.find(item => item.name === 'Metadata Inspection');
-  assert(sheet.rows.some(({ cells }) => cells[1] === 'Deep' && cells[2] === 'fileSha256' && cells[3] === notes.source.sha256));
-  assert(sheet.rows.some(({ cells }) => cells[1] === 'Forensic' && cells[2] === 'fileSha256' && cells[3] === notes.source.sha256));
-  assert(sheet.rows.some(({ cells }) => cells[1] === 'Intelligence' && cells[2].startsWith('units ') && cells[3].includes('finance@example.test')));
-  if (fullVideo) assert(sheet.rows.some(({ cells }) => cells[1] === 'Intelligence' && cells[2].startsWith('timeline / tracks ') && cells[3].includes('transcriptWindows')));
+  const sheet = actual.value.workbook.sheets.find(item => item.name === 'Inspection results');
+  assert(sheet.rows.some(({ cells }) => cells[1] === 'Deep' && cells[2] === 'Readers reported'));
+  assert(sheet.rows.some(({ cells }) => cells[1] === 'Forensic' && cells[2] === 'Forensic findings'));
+  assert(sheet.rows.some(({ cells }) => cells[1] === 'Intelligence' && cells[2] === 'Content units'));
+  assert(!JSON.stringify(sheet).includes(notes.source.sha256) && !JSON.stringify(sheet).includes('finance@example.test'));
+  if (fullVideo) assert(sheet.rows.some(({ cells }) => cells[1] === 'Intelligence' && cells[2] === 'Timeline tracks'));
   await app.close();
   app = undefined;
   assert(!(await readdir(profile)).some(name => name.startsWith('forge-intelligence-')));

@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
 use calamine::{Data, DataRef, Reader, ReaderRef, Xlsx};
-use quick_xml::{Reader as XmlReader, events::Event};
+use quick_xml::{Reader as XmlReader, Writer as XmlWriter, events::Event};
 
 use super::{
     workbook::{MAX_GRID_ROWS, Worksheet},
@@ -236,7 +236,68 @@ impl Workbook {
         let bytes = book
             .save_to_buffer()
             .map_err(|_| Error::Invalid("Could not write the Excel workbook"))?;
-        output.write_all(&bytes)?;
-        Ok(())
+        write_xlsx_without_properties(&bytes, output)
     }
+}
+
+fn write_xlsx_without_properties(bytes: &[u8], output: &mut impl Write) -> Result<()> {
+    let failed = || Error::Invalid("Could not assemble the Excel workbook");
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| failed())?;
+    let mut writer = zip::ZipWriter::new_stream(output);
+    for index in 0..archive.len() {
+        let file = archive.by_index(index).map_err(|_| failed())?;
+        let name = file.name().map_err(|_| failed())?.into_owned();
+        let (element, attribute) = match name.as_str() {
+            "[Content_Types].xml" => ("Override", "PartName"),
+            "_rels/.rels" => ("Relationship", "Target"),
+            value if value.starts_with("docProps/") => continue,
+            _ => {
+                writer.raw_copy_file(file).map_err(|_| failed())?;
+                continue;
+            }
+        };
+        let mut manifest = Vec::new();
+        const MANIFEST_LIMIT: u64 = 1024 * 1024;
+        file.take(MANIFEST_LIMIT + 1).read_to_end(&mut manifest)?;
+        if manifest.len() as u64 > MANIFEST_LIMIT {
+            return Err(Error::Limit);
+        }
+        let mut reader = XmlReader::from_reader(manifest.as_slice());
+        let mut filtered = XmlWriter::new(Vec::new());
+        loop {
+            let event = reader.read_event().map_err(|_| failed())?;
+            if matches!(event, Event::Eof) {
+                break;
+            }
+            if let Event::Empty(node) = &event
+                && node.local_name().as_ref() == element
+            {
+                let value = node.try_get_attribute(attribute).map_err(|_| failed())?;
+                if value.is_some_and(|value| {
+                    value
+                        .value
+                        .strip_prefix('/')
+                        .unwrap_or(&value.value)
+                        .starts_with("docProps/")
+                }) {
+                    continue;
+                }
+            }
+            filtered.write_event(event)?;
+        }
+        let filtered = filtered.into_inner();
+        // A change in the writer's manifest syntax must fail before it can produce dangling links.
+        if filtered
+            .windows(b"docProps/".len())
+            .any(|bytes| bytes == b"docProps/")
+        {
+            return Err(failed());
+        }
+        let options =
+            zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default());
+        writer.start_file(name, options).map_err(|_| failed())?;
+        writer.write_all(&filtered)?;
+    }
+    writer.finish().map_err(|_| failed())?;
+    Ok(())
 }

@@ -2,8 +2,8 @@ use std::{fs::File, path::Path};
 
 use serde_json::Value;
 
+use super::public_projection::{PublicReport, ReportKind};
 use super::*;
-use crate::project::privacy::evidence::exclude_host_observations;
 
 const REPORT_LIMIT: u64 = 8 * 1024 * 1024;
 
@@ -76,142 +76,30 @@ impl Project {
         ])?;
         while let Some(row) = reports.next()? {
             let kind: String = row.get(0)?;
-            let group = match kind.as_str() {
-                "deep" => "Deep",
-                "forensic" => "Forensic",
-                _ => "Intelligence",
-            };
-            let mut report: Value = serde_json::from_slice(&row.get::<_, Vec<u8>>(1)?)?;
-            if report.get("automaticProfile").is_some() {
-                append_automatic_coverage(output, number, group, &report);
+            let Some(kind) = ReportKind::parse(&kind) else {
                 continue;
-            }
-            if kind == "deep" {
-                exclude_host_observations(&mut report);
-            }
-            if let Some(fields) = report.as_object() {
-                for (key, value) in fields {
-                    if kind == "forensic" && key == "pdfLayerImages" {
-                        continue;
-                    }
-                    append_field(output, number, group, key, value);
-                }
-            }
+            };
+            let report = serde_json::from_slice(&row.get::<_, Vec<u8>>(1)?)?;
+            PublicReport::from_private(kind, &report).append_rows(number, output);
         }
         Ok(())
     }
-}
-
-fn append_automatic_coverage(
-    rows: &mut Vec<[String; 5]>,
-    number: &str,
-    group: &str,
-    report: &Value,
-) {
-    let mut checked = 0;
-    let mut complete = 0;
-    for scope in ["checks", "extractors", "structure/coverage"] {
-        let pointer = format!("/{scope}");
-        let Some(readers) = report.pointer(&pointer).and_then(Value::as_array) else {
-            continue;
-        };
-        for reader in readers {
-            match reader.get("status").and_then(Value::as_str) {
-                Some("notApplicable") | None => {}
-                Some("complete" | "empty") => {
-                    checked += 1;
-                    complete += 1;
-                }
-                _ => checked += 1,
-            }
-        }
-    }
-    let status = if checked == 0 {
-        "Unavailable"
-    } else if complete == checked {
-        "Complete for the reported readers"
-    } else {
-        "Partial"
-    };
-    for (field, value) in [
-        ("Automatic coverage", status.to_owned()),
-        ("Readers reported", checked.to_string()),
-        ("Readers complete", complete.to_string()),
-    ] {
-        append_text(rows, number, group, field, &value);
-    }
-}
-
-fn append_field(
-    rows: &mut Vec<[String; 5]>,
-    number: &str,
-    group: &str,
-    field: &str,
-    value: &Value,
-) {
-    match value {
-        Value::Object(fields) if !fields.is_empty() => {
-            for (key, value) in fields {
-                append_field(rows, number, group, &format!("{field} / {key}"), value);
-            }
-        }
-        Value::Array(items) if !items.is_empty() => {
-            for (index, item) in items.iter().enumerate() {
-                let label = item
-                    .get("title")
-                    .or_else(|| item.get("name"))
-                    .or_else(|| item.get("tool"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let index = index + 1;
-                let field = if label.is_empty() {
-                    format!("{field} {index}")
-                } else {
-                    format!("{field} {index} · {label}")
-                };
-                // Keep records such as a finding or a transcript segment together in one value.
-                let text = item
-                    .as_str()
-                    .map_or_else(|| item.to_string(), str::to_owned);
-                append_text(rows, number, group, &field, &text);
-            }
-        }
-        _ => {
-            let text = value
-                .as_str()
-                .map_or_else(|| value.to_string(), str::to_owned);
-            append_text(rows, number, group, field, &text);
-        }
-    }
-}
-
-fn append_text(
-    rows: &mut Vec<[String; 5]>,
-    number: &str,
-    group: &str,
-    field: &str,
-    mut text: &str,
-) {
-    let mut part = 1;
-    loop {
-        let end = text.floor_char_boundary(4000);
-        let (value, remaining) = text.split_at(end);
-        let label = if part == 1 && remaining.is_empty() {
-            field.to_owned()
-        } else {
-            format!("{field} · part {part}")
-        };
-        rows.push([
-            number.into(),
-            group.into(),
-            label,
-            value.into(),
-            "Report".into(),
-        ]);
-        if remaining.is_empty() {
-            break;
-        }
-        text = remaining;
-        part += 1;
+    pub fn metadata_public_report(
+        &self,
+        target: Uuid,
+        result: Uuid,
+        version: Uuid,
+        kind: &str,
+    ) -> Result<Value> {
+        let report = self
+            .metadata_report(target, result, version, kind, None)?
+            .ok_or(Error::Link(
+                "METADATA_REPORT_REQUIRED",
+                "Read the current inspection report before exporting its summary",
+            ))?;
+        let kind = ReportKind::parse(kind).ok_or(Error::Invalid("Choose a Metadata report"))?;
+        Ok(serde_json::to_value(PublicReport::from_private(
+            kind, &report,
+        ))?)
     }
 }

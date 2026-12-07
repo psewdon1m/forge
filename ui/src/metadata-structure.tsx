@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { MetadataSelection, MetadataStructure, MetadataStructureStatus } from './project-api';
 import { useMetadataReport } from './metadata-report';
+import { PrivatePathValue } from './metadata-private-value';
 
 export type StructureView = 'Structure' | 'Embedded assets' | 'Coverage';
 
@@ -42,14 +43,19 @@ function AssetTree({ structure, selected, choose }: {
   return branch('root');
 }
 
+function sourceObservations(structure: MetadataStructure, selected: string) {
+  return structure.observations.filter(field => field.file === selected
+    && field.evidence.sourceClass !== 'host_observation' && field.evidence.analyzer !== 'Windows filesystem');
+}
+
 function Observations({ structure, selected }: { structure: MetadataStructure; selected: string }) {
-  const fields = structure.observations.filter(field => field.file === selected);
+  const fields = sourceObservations(structure, selected);
   if (!fields.length) return <p>No observations recorded for this item.</p>;
   return <table aria-label="Structure observations">
     <thead><tr><th scope="col">Property</th><th scope="col">Value</th><th scope="col">Evidence</th></tr></thead>
     <tbody>{fields.map((field, index) => <tr key={index}>
       <th scope="row">{field.property}</th>
-      <td>{typeof field.value === 'string' ? field.value :
+      <td>{typeof field.value === 'string' ? <PrivatePathValue value={field.value} /> :
         typeof field.value === 'object' && field.value !== null ? <details><summary>Show {field.dataType}</summary>
           <pre>{JSON.stringify(field.value, null, 2)}</pre></details> : String(field.value)}</td>
       <td className="metadata-source"><strong>{field.evidence.analyzer}</strong><code>{field.evidence.key}</code></td>
@@ -125,7 +131,7 @@ export function StructureEvidence({ view, ...selection }: MetadataSelection & { 
         </tr>)}</tbody>
       </table></section>}
       <section className="metadata-report-panel">
-        <h3>Structure observations <small>{report.observations.filter(field => field.file === selected).length}</small></h3>
+        <h3>Structure observations <small>{sourceObservations(report, selected).length}</small></h3>
         <Observations structure={report} selected={selected} />
       </section>
     </>)}

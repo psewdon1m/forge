@@ -38,10 +38,10 @@ export function RawMetadata({ projectId, targetId, resultId, versionId, sourceTa
     setMessage('');
     try {
       const result = await window.forge?.project.exportMetadataDeep({ projectId, targetId, resultId, versionId });
-      if (result?.ok && result.value) setMessage('Raw metadata exported.');
+      if (result?.ok && result.value) setMessage('Inspection summary exported.');
       else if (result && !result.ok) setMessage(result.error.message);
     } catch {
-      setMessage('Could not export the raw metadata.');
+      setMessage('Could not export the inspection summary.');
     } finally {
       setBusy(false);
     }
@@ -49,7 +49,7 @@ export function RawMetadata({ projectId, targetId, resultId, versionId, sourceTa
 
   return <section className="metadata-evidence" aria-label="Raw metadata" aria-busy={busy}>
     <button type="button" disabled={busy} onClick={() => void scan()}>{report ? 'Read Deep result again' : 'Run Deep scan'}</button>
-    {report && <button type="button" disabled={busy} onClick={() => void exportReport()}>Export raw JSON</button>}
+    {report && <button type="button" disabled={busy} onClick={() => void exportReport()}>Export inspection summary</button>}
     {busy && <p role="status">Reading metadata…</p>}
     {message && <p role="status">{message}</p>}
     {report?.extractors.map(({ tool, version, status, tags }) => {
@@ -61,7 +61,7 @@ export function RawMetadata({ projectId, targetId, resultId, versionId, sourceTa
         <h3>{tool}{version ? ' ' + version : ''}</h3>
         <p>{deepStatus[status]}</p>
         {match && <details open><summary>{match[0]}</summary><pre>{JSON.stringify(match[1], null, 2)}</pre></details>}
-        {tags && <details open={!match}><summary>All extracted tags</summary><pre>{JSON.stringify(tags, null, 2)}</pre></details>}
+        {tags && <details><summary>Show private extracted tags</summary><pre>{JSON.stringify(tags, null, 2)}</pre></details>}
       </section>;
     })}
   </section>;

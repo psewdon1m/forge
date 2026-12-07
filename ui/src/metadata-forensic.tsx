@@ -97,7 +97,7 @@ export function ForensicEvidence(selection: MetadataSelection) {
         ? await window.forge?.project.exportMetadataRecovered({ ...selection, resourceId: item.id, name: item.name })
         : await window.forge?.project.exportMetadataForensic(selection);
       if (!result?.ok) setMessage(result?.error.message ?? 'The export is unavailable.');
-      else if (result.value) setMessage(item ? 'Recovered resource exported.' : 'Forensic report exported.');
+      else if (result.value) setMessage(item ? 'Recovered resource exported.' : 'Evidence summary exported.');
     } catch {
       setMessage('Could not save the export.');
     } finally {
@@ -111,7 +111,7 @@ export function ForensicEvidence(selection: MetadataSelection) {
         onClick={() => void run()}>
         {busy && !report ? 'Analyzing…' : report ? 'Run again' : 'Run forensic scan'}
       </button>
-      {report && <button type="button" disabled={busy} onClick={() => void exportReport()}>Export forensic report</button>}
+      {report && <button type="button" disabled={busy} onClick={() => void exportReport()}>Export evidence summary</button>}
     </div>
     <p className="metadata-report-message" role="status">{message}</p>
     {report && <>

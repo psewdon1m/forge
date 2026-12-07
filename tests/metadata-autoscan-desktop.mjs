@@ -124,7 +124,7 @@ try {
   const data = await value('datasetWorkbook', { projectId, nodeId: dataset });
   assert(!JSON.stringify(data).includes(canary));
   assert(data.workbook.sheets.some(sheet => sheet.rows.some(row =>
-    row.cells[1] === 'Intelligence' && row.cells[2] === 'Automatic coverage')));
+    row.cells[1] === 'Intelligence' && row.cells[2] === 'Coverage')));
   await openSpaceNode(page, page.locator('.react-flow__node[data-id="' + targetId + '"]'));
   const panel = page.getByRole('region', { name: 'Metadata inspector' });
   await panel.getByRole('button', { name: 'Coverage', exact: true }).click();

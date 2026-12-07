@@ -68,7 +68,7 @@ export function IntelligenceEvidence({ video, image, ...selection }: MetadataSel
       const result = timeline ? await window.forge?.project.exportMetadataVideoTimeline(selection)
         : await window.forge?.project.exportMetadataIntelligence(selection);
       if (!result?.ok) setMessage(result?.error.message ?? 'The export is unavailable.');
-      else if (result.value) setMessage(timeline ? 'Video timeline exported.' : 'Intelligence report exported.');
+      else if (result.value) setMessage(timeline ? 'Video coverage exported.' : 'Content analysis summary exported.');
     } catch { setMessage('Could not export the report.'); }
     finally { setSaving(false); }
   }
@@ -92,7 +92,7 @@ export function IntelligenceEvidence({ video, image, ...selection }: MetadataSel
             {report ? 'Analyze again' : 'Analyze content'}
           </button>
           {analyzing && <button type="button" onClick={() => void window.forge?.project.cancelMetadataIntelligence(selection)}>Cancel analysis</button>}
-          {report && <button type="button" disabled={analyzing || saving} onClick={() => void save()}>Export Intelligence report</button>}
+          {report && <button type="button" disabled={analyzing || saving} onClick={() => void save()}>Export content analysis summary</button>}
         </div>
       </section>
       {(video || report?.source.kind === 'video') && <fieldset className="metadata-video-controls metadata-report-panel" disabled={analyzing || saving}>
@@ -131,7 +131,7 @@ export function IntelligenceEvidence({ video, image, ...selection }: MetadataSel
               : track.kind === 'audio' ? track.audioWindows + ' audio windows · ' + track.transcriptWindows + ' transcribed'
               : track.cues + ' cues'}</td><td>{track.status}</td>
           </tr>)}</tbody></table>
-        {report.timeline.exportable && <button type="button" disabled={analyzing || saving} onClick={() => void save(true)}>Export full video timeline</button>}
+        {report.timeline.exportable && <button type="button" disabled={analyzing || saving} onClick={() => void save(true)}>Export video coverage timeline</button>}
       </section> : ['audio', 'video'].includes(report.source.kind) && <section className="metadata-report-panel">
         <h3>Speech sample</h3>
         <label className="metadata-report-field">Speech language <select value={language} disabled={analyzing}

@@ -127,7 +127,7 @@ impl Project {
                             workbook.append_metadata(&source.label, self.cleaner_table(source.id));
                         } else {
                             workbook.append_metadata(
-                                &source.label,
+                                "Inspection results",
                                 self.metadata_table(space, source.id)?,
                             );
                         }

@@ -1,3 +1,4 @@
+use super::public_projection::{embedded_path, public_format};
 use super::*;
 
 impl Project {
@@ -16,6 +17,13 @@ impl Project {
         for (index, file) in files.into_iter().enumerate() {
             let number = (index + 1).to_string();
             let version = file.asset.version_id();
+            rows.push([
+                number.clone(),
+                "General".into(),
+                "Source".into(),
+                format!("Source {number}"),
+                "Derived".into(),
+            ]);
             append_file(file, |group, field, value, origin| {
                 rows.push([
                     number.clone(),
@@ -52,24 +60,6 @@ impl Project {
         if let Some(collection) = summary.collection {
             collection.table_fields(&mut add);
         }
-        let provenance = summary.provenance;
-        for (field, value) in [
-            ("Calculated at (UTC)", provenance.calculated_at),
-            ("Algorithm", provenance.algorithm),
-            ("Result SHA-256", provenance.result_digest),
-            ("Result ID", provenance.id.to_string()),
-            ("Project revision", provenance.project_revision.to_string()),
-            ("Source revision", provenance.source.revision),
-            ("Source link ID", provenance.source.link_id.to_string()),
-            ("Source node ID", provenance.source.node_id.to_string()),
-            ("Source port", provenance.source.port_id),
-            (
-                "Contract version",
-                provenance.source.contract_version.to_string(),
-            ),
-        ] {
-            add("Provenance", field, value);
-        }
         Ok(rows)
     }
 }
@@ -83,28 +73,20 @@ fn append_file(file: MetadataFile, mut add: impl FnMut(&str, &str, String, &'sta
     } = file;
     let format = inspection
         .as_ref()
-        .map(|item| item.format.clone())
+        .and_then(|item| public_format(&item.format))
         .or_else(|| {
             asset
                 .format()
-                .map(|format| format.suffix().to_ascii_uppercase())
+                .and_then(|format| public_format(format.suffix()))
         })
-        .unwrap_or_else(|| "Unknown".into());
-    add("General", "Name", asset.name().into(), "Filesystem");
-    add("General", "Format", format, "Derived");
+        .unwrap_or("Unknown");
+    add("General", "Format", format.into(), "Derived");
     add(
         "General",
         "Size (bytes)",
         asset.bytes().to_string(),
-        "Filesystem",
+        "Derived",
     );
-    let sha = match &asset {
-        SourceFile::Managed(file) => Some(&file.sha256),
-        SourceFile::Directory(file) => file.sha256.as_ref(),
-    };
-    if let Some(sha) = sha {
-        add("General", "File SHA-256", sha.clone(), "Derived");
-    }
     if let Some(image) = &image {
         let state = match image.exif {
             ExifStatus::Absent => "None found",
@@ -116,18 +98,24 @@ fn append_file(file: MetadataFile, mut add: impl FnMut(&str, &str, String, &'sta
     if inspection.as_ref().is_some_and(|data| data.location)
         || image.as_ref().is_some_and(|image| image.location_available)
     {
+        add("General", "Location metadata", "Present".into(), "Embedded");
+    }
+    if issue.is_some() {
+        add("General", "Inspection issue", "Present".into(), "Derived");
+    }
+    let dimensions = inspection
+        .as_ref()
+        .and_then(|item| item.dimensions)
+        .or_else(|| image.as_ref().map(|image| [image.width, image.height]));
+    if let Some([width, height]) = dimensions {
         add(
             "General",
-            "GPS location available",
-            "Yes".into(),
-            "Embedded",
+            "Dimensions",
+            format!("{width} × {height} px"),
+            "Derived",
         );
     }
-    if let Some(issue) = issue {
-        add("General", "Inspection issue", issue, "Derived");
-    }
-    if let Some(mut inspection) = inspection {
-        add("General", "MIME type", inspection.mime, "Derived");
+    if let Some(inspection) = inspection {
         if let Some(coverage) = inspection.coverage.source_bytes {
             add(
                 "Coverage",
@@ -148,32 +136,31 @@ fn append_file(file: MetadataFile, mut add: impl FnMut(&str, &str, String, &'sta
                 "Derived",
             );
         }
-        inspection.fields.sort_by(|a, b| {
-            let group = |field: &details::Field| field.group != "General";
-            group(a).cmp(&group(b)).then_with(|| a.group.cmp(&b.group))
-        });
-        for field in inspection.fields {
-            let origin = match field.origin {
-                Origin::Filesystem => "Filesystem",
-                Origin::Embedded => "Embedded",
-                Origin::Derived => "Derived",
-            };
-            let label = match field.label.as_str() {
-                "Filesystem created" => "Filesystem created (Unix ms)",
-                "Filesystem modified" => "Filesystem modified (Unix ms)",
-                label => label,
-            };
-            add(&field.group, label, field.value, origin);
+        for (group, label) in [
+            ("Document", "Page count"),
+            ("Archive", "Archive entries"),
+            ("Video", "Video streams"),
+            ("Audio", "Audio streams"),
+        ] {
+            let value = inspection
+                .fields
+                .iter()
+                .find(|field| {
+                    field.origin != Origin::Filesystem
+                        && field.group == group
+                        && field.label == label
+                })
+                .and_then(|field| field.value.parse::<u64>().ok());
+            if let Some(count) = value {
+                add(group, label, count.to_string(), "Derived");
+            }
         }
-    } else if let Some(image) = image {
-        add(
-            "General",
-            "Dimensions",
-            format!("{} × {} px", image.width, image.height),
-            "Embedded",
-        );
-        for field in image.fields {
-            add("Camera", &field.label, field.value, "Embedded");
+        if inspection
+            .fields
+            .iter()
+            .any(|field| field.origin == Origin::Embedded && embedded_path(&field.value))
+        {
+            add("General", "Embedded path", "Present".into(), "Embedded");
         }
     }
 }

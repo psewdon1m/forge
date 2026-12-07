@@ -94,7 +94,7 @@ export const nodeChapters: DocChapter[] = [
         sections: [
           { title: 'Tags and structure', terms: [
             ['Raw tags', 'Run Deep scan to see the original values grouped by extractor. Large files can report stream and container tags even when the binary parser reaches its limit. Use Raw tag on an individual field to find its extractor entry.'],
-            ['Reports and Dataset', 'Deep, Forensic and Intelligence results are saved for the selected version. Reopen any report from Metadata Inspection or read it in the linked Dataset. Full video frame and track events can be exported separately as JSONL.'],
+            ['Reports and Dataset', 'Deep, Forensic and Intelligence evidence is saved for the selected version and is available in the Inspector. The linked Dataset and JSON summaries contain coverage and counts. Video coverage events can be exported separately as JSONL.'],
             ['Structure and Embedded assets', 'Run Deep scan to inspect blocks, streams, parts or embedded resources where the format exposes them. Select a complete embedded asset to export it. Coverage shows which analyzers succeeded, reached a limit, or could not read the format.'],
             ['Origin', 'Read observed dates, sidecars and the Windows Zone.Identifier stream from the imported source. These are filesystem observations recorded at import or refresh. An absent observation can mean the source did not supply it.'],
           ] },
@@ -119,7 +119,7 @@ export const nodeChapters: DocChapter[] = [
           { title: 'Analyze full video', steps: [
             'Choose Every frame or Every two seconds for object detection. Frame sampling gives a quicker overview and can miss short events.',
             'Enable local Whisper if you need full audio transcription, then set the speech language or leave it on Auto. Start Analyze full video and watch the track and frame progress.',
-            'Review the per-track coverage and export the full timeline as JSONL. The timeline records timestamps and the SHA-256 of the selected file version. Export Intelligence report saves the summary and evidence as JSON.',
+            'Review per-track coverage and export its timeline as JSONL. It includes frame and track positions and coverage counts. Export content analysis summary saves the counts and coverage as JSON. Evidence text stays in the Inspector.',
           ] },
         ],
         related: ['node-metadata', 'metadata-evidence', 'settings-metadata'],

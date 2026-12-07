@@ -205,18 +205,21 @@ impl Action {
                     "metadataFullVideo",
                     "Metadata Inspection · Analyze full video",
                 ),
-                ("metadataRawExport", "Metadata Inspection · Export raw JSON"),
+                (
+                    "metadataRawExport",
+                    "Metadata Inspection · Export inspection summary",
+                ),
                 (
                     "metadataForensicExport",
-                    "Metadata Inspection · Export Forensic report",
+                    "Metadata Inspection · Export evidence summary",
                 ),
                 (
                     "metadataIntelligenceExport",
-                    "Metadata Inspection · Export Intelligence report",
+                    "Metadata Inspection · Export content analysis summary",
                 ),
                 (
                     "metadataTimelineExport",
-                    "Metadata Inspection · Export video timeline",
+                    "Metadata Inspection · Export video coverage timeline",
                 ),
                 (
                     "metadataEmbeddedExport",

@@ -2,7 +2,7 @@ import { app, BrowserWindow, Tray, WebContentsView, clipboard, dialog, ipcMain, 
 import { X509Certificate, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, watch } from 'node:fs';
 import { ImportedFiles } from './imported-files.mjs';
-import { copyFile, link, mkdtemp, readFile, realpath, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, readFile, realpath, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +33,7 @@ import { DesktopDiagnostics } from './diagnostics.mjs';
 import { Intelligent } from './intelligent.mjs';
 import { MetadataAutoScan } from './metadata-autoscan.mjs';
 import { MetadataIntelligence } from './metadata-intelligence.mjs';
+import { writePublicTimeline } from './metadata-public-timeline.mjs';
 import { inspectPdfLayers } from './metadata-pdf-layers.mjs';
 import { Transcription, transcribeBundledWav, transcribeLocalWav } from './transcription.mjs';
 import { metadataRuntime } from './metadata-runtime.mjs';
@@ -2466,15 +2467,12 @@ bridge('metadata-intelligence-progress', input => {
   return current.ok ? metadataIntelligence.progress(input) : current;
 }, { observe: false });
 bridge('metadata-export-intelligence', input =>
-  exportMetadataReport(input, async selection => {
-    const report = await loadIntelligenceReport(selection);
-    return report.ok && !report.value ? metadataIntelligence.result(selection) : report;
-  }, 'Export Intelligence report', 'metadata-intelligence.json'));
+  exportMetadataReport(input, 'intelligence', 'Export content analysis summary', 'content-summary.json'));
 bridge('metadata-export-video-timeline', async input => {
   const report = await metadataIntelligence.timeline(input);
   if (!report.ok) return report;
-  const choice = await dialog.showSaveDialog(window, { title: 'Export full video timeline',
-    defaultPath: 'metadata-video.jsonl', filters: [{ name: 'JSON Lines', extensions: ['jsonl'] }] });
+  const choice = await dialog.showSaveDialog(window, { title: 'Export video coverage timeline',
+    defaultPath: 'video-coverage.jsonl', filters: [{ name: 'JSON Lines', extensions: ['jsonl'] }] });
   if (choice.canceled || !choice.filePath) return { ok: true, value: false };
   const current = await metadataIntelligence.timeline(input);
   if (!current.ok) return current;
@@ -2483,7 +2481,10 @@ bridge('metadata-export-video-timeline', async input => {
   try {
     directory = await mkdtemp(path.join(path.dirname(choice.filePath), '.forge-export-'));
     staged = path.join(directory, 'video.jsonl');
-    await copyFile(report.value, staged);
+    await writePublicTimeline(report.value, staged);
+    const verified = await metadataIntelligence.timeline(input);
+    if (!verified.ok) return verified;
+    if (verified.value !== report.value) return projectError('SOURCE_CHANGED', 'The video report changed while the timeline was being exported.');
     await link(staged, choice.filePath);
     return { ok: true, value: true };
   } catch (error) {
@@ -2607,16 +2608,16 @@ bridge('metadata-export-recovered', async input => {
   return reply.ok ? { ok: true, value: true } : reply;
 });
 
-async function exportMetadataReport(input, load, title, filename) {
-  const result = await load(input);
-  if (!result.ok) return result;
+async function exportMetadataReport(input, kind, title, filename) {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
   const selected = await dialog.showSaveDialog(window, {
     title, defaultPath: filename,
     filters: [{ name: 'JSON', extensions: ['json'] }],
   });
   if (selected.canceled || !selected.filePath) return { ok: true, value: false };
-  const current = await metadataDetails(input, 'metadataImportAsset');
-  if (!current.ok) return current;
+  const result = await metadataDetails(input, 'metadataPublicReport', { reportKind: kind });
+  if (!result.ok) return result;
   let staging;
   let staged;
   try {
@@ -2635,15 +2636,9 @@ async function exportMetadataReport(input, load, title, filename) {
 }
 
 bridge('metadata-export-deep', input =>
-  exportMetadataReport(input, async selection => {
-    const saved = await savedMetadataReport(selection, 'deep');
-    return saved.ok && !saved.value ? metadataDetails(selection, 'metadataDeep') : saved;
-  }, 'Export raw metadata', 'metadata-raw.json'));
+  exportMetadataReport(input, 'deep', 'Export inspection summary', 'inspection-summary.json'));
 bridge('metadata-export-forensic', input =>
-  exportMetadataReport(input, async selection => {
-    const saved = await savedMetadataReport(selection, 'forensic');
-    return saved.ok && !saved.value ? metadataForensic(selection) : saved;
-  }, 'Export forensic report', 'metadata-forensic.json'));
+  exportMetadataReport(input, 'forensic', 'Export evidence summary', 'evidence-summary.json'));
 
 bridge('comparison-choices', input => {
   const current = currentAsset(input);

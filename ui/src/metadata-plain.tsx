@@ -9,6 +9,7 @@ import { ForensicEvidence } from './metadata-forensic';
 import { IntelligenceEvidence } from './metadata-intelligence';
 import { StructureEvidence } from './metadata-structure';
 import { MetadataAutoCoverage } from './metadata-coverage';
+import { PrivatePathValue } from './metadata-private-value';
 import type { AnalysisTarget, ExifLocation, MetadataArchiveEntry, MetadataCollection, MetadataDistribution, MetadataField, MetadataFile, MetadataSummary } from './project-api';
 
 type ResultSelection = AnalysisTarget & { resultId: string };
@@ -163,7 +164,7 @@ function generalFields(file: MetadataFile): MetadataField[] {
       ...image.fields.map(({ label, value }) => ({ group: 'Camera', origin: 'embedded' as const, label, value })),
     );
   }
-  return [...data, ...(inspection?.fields ?? []).map(field => field.label.endsWith(' bytes') && /^\d+$/.test(field.value)
+  return [...data, ...(inspection?.fields ?? []).filter(field => field.origin !== 'filesystem').map(field => field.label.endsWith(' bytes') && /^\d+$/.test(field.value)
     ? { ...field, label: field.label.replace(/ bytes$/, ' size'), value: formatBytes(BigInt(field.value)) }
     : field)];
 }
@@ -198,7 +199,7 @@ function ArchiveContents({ entries, total }: { entries: MetadataArchiveEntry[]; 
     <table>
       <thead><tr><th scope="col">Path</th><th scope="col">Size</th><th scope="col">Compressed size</th><th scope="col">Encrypted</th></tr></thead>
       <tbody>{entries.slice(0, limit).map((entry, index) => <tr key={index}>
-        <td>{entry.name}</td>
+        <td><PrivatePathValue value={entry.name} /></td>
         <td>{entry.bytes === null ? '—' : formatBytes(entry.bytes)}</td>
         <td>{entry.packedBytes === null ? '—' : formatBytes(entry.packedBytes)}</td>
         <td>{entry.encrypted ? 'Yes' : 'No'}</td>
@@ -275,8 +276,7 @@ function FileFields({ file, selection, canReveal, collection, group, setGroup }:
       : active === 'Collection' && collection ? <CollectionOverview data={collection} /> : <dl className="metadata-properties">
       {displayed.map(field => <div key={field.label}>
         <dt>{field.label}</dt>
-        <dd>{field.label === 'File SHA-256' ? <code>{field.value}</code> : field.label.startsWith('Filesystem ') &&
-          /^\d+$/.test(field.value) ? new Date(Number(field.value)).toLocaleString() : field.value}</dd>
+        <dd>{field.label === 'File SHA-256' ? <code>{field.value}</code> : <PrivatePathValue value={field.value} />}</dd>
         <dd className="metadata-origin" data-origin={field.origin}>{originLabels[field.origin]}
           {field.sourceTag && canReveal && <button type="button" title={field.sourceTag}
             data-help="Open this field’s original value in Raw tags." onClick={() => {

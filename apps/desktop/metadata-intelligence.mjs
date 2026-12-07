@@ -50,13 +50,6 @@ export class MetadataIntelligence {
     return { ok: true, value: null };
   }
 
-  async result(input) {
-    const last = this.#reports.get(selectionKey(input));
-    if (!last) return fail('SEMANTIC_RESULT_REQUIRED', 'Analyze this version before exporting.');
-    const current = await this.#services.validate(input);
-    return current.ok ? { ok: true, value: last.report } : current;
-  }
-
   progress(input) {
     return { ok: true, value: this.#active?.key === selectionKey(input) ? this.#active.progress : null };
   }
