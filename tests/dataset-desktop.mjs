@@ -8,6 +8,7 @@ import executablePath from 'electron';
 import { _electron, expect } from '@playwright/test';
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
+const coreExecutable = process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local', 'bin', 'forge-core.exe');
 const parent = path.join(root, '.local', 'qualification');
 await mkdir(parent, { recursive: true });
 const run = await mkdtemp(path.join(parent, 'dataset-ui-'));
@@ -530,7 +531,7 @@ try {
 
 const sha = async file => createHash('sha256').update(await readFile(file)).digest('hex');
 const evidence = { outcome: 'PASS', run, screenshot, csvSha256: await sha(csv), tsvSha256: await sha(tsv),
-  xlsxSha256: await sha(xlsx), coreSha256: await sha(path.join(root, '.local/bin/forge-core.exe')),
+  xlsxSha256: await sha(xlsx), coreSha256: await sha(coreExecutable),
   typedImport: true, keyboardAndPaste: true, hoverAndSelection: true, resized: true, attachmentReadback: true,
   menuAndAttachmentClipboard: true, dragAndDrop: true, singleAttachmentAndUndo: true, borderlessAndSilentExport: true,
   multiSheetRoundTrip: true, completeLinkOutput: true, reopened: true,
