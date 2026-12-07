@@ -8,7 +8,12 @@ function pdfPoints(milliPoints) {
   return fractional ? `${whole}.${fractional}` : String(whole);
 }
 
-function checkedPage({ width, height, widthMpt, heightMpt, pixels }) {
+function checkedPage(input) {
+  if (!input || typeof input !== 'object' || Object.keys(input).length !== 5
+    || !['width', 'height', 'widthMpt', 'heightMpt', 'pixels'].every(key => Object.hasOwn(input, key))) {
+    throw new RangeError('INVALID_RGB_PAGE');
+  }
+  const { width, height, widthMpt, heightMpt, pixels } = input;
   if (![width, height, widthMpt, heightMpt].every(value => Number.isSafeInteger(value) && value > 0)
     || width * height > maxPagePixels || widthMpt > maxPageMpt || heightMpt > maxPageMpt
     || !(pixels instanceof Uint8Array) || pixels.byteLength !== width * height * 3) {

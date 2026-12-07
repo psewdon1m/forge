@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { PDFDocument } from 'pdf-lib';
 import { encodePrivacyPdf } from '../apps/desktop/privacy-pdf.mjs';
 
@@ -47,7 +48,7 @@ assert.equal(passing.status, 0, passing.stderr);
 assert.deepEqual(JSON.parse(passing.stdout), {
   profile: 'forge.privacy.rgb8-image-pdf.v1', bytes: pdf.length, sha256: digest(pdf), pages: plan,
 });
-assert.deepEqual(encodePrivacyPdf(pages.map(input => ({ ...input, ignored: 'PRIVATE_SOURCE_NAME' }))), pdf);
+assert.throws(() => encodePrivacyPdf([{ ...pages[0], source: 'PRIVATE_SOURCE_NAME' }]), /INVALID_RGB_PAGE/u);
 
 const fractional = { ...pages[0], widthMpt: 17_005, heightMpt: 9_250 };
 const fractionalPdf = encodePrivacyPdf([fractional]);
@@ -86,6 +87,25 @@ for (const [name, bytes, expected, code] of mutations) {
 const parent = path.join(root, '.local', 'qualification');
 await mkdir(parent, { recursive: true });
 const output = await mkdtemp(path.join(parent, 'privacy-pdf-'));
+const moduleUrl = pathToFileURL(path.join(root, 'apps', 'desktop', 'privacy-pdf.mjs')).href;
+const render = `
+  import { readFileSync } from 'node:fs';
+  import { encodePrivacyPdf } from ${JSON.stringify(moduleUrl)};
+  const pages = JSON.parse(readFileSync(0, 'utf8'));
+  process.stdout.write(encodePrivacyPdf(pages.map(page => ({ ...page, pixels: Buffer.from(page.pixels, 'base64') }))));
+`;
+const rgb = JSON.stringify(pages.map(input => ({ ...input, pixels: input.pixels.toString('base64') })));
+for (const [host, timezone] of [['HOST_PROFILE_CANARY_A', 'UTC'], ['HOST_PROFILE_CANARY_B', 'Pacific/Auckland']]) {
+  const cwd = path.join(output, host);
+  await mkdir(cwd);
+  const encoded = spawnSync(process.execPath, ['--input-type=module', '-e', render], {
+    cwd, input: rgb, env: { TZ: timezone, USERNAME: host, USERPROFILE: cwd, COMPUTERNAME: host, TEMP: cwd },
+    windowsHide: true, timeout: 15_000,
+  });
+  if (encoded.error) throw encoded.error;
+  assert.equal(encoded.status, 0, encoded.stderr.toString());
+  assert.deepEqual(encoded.stdout, pdf);
+}
 const source = path.join(output, 'rebuilt.pdf');
 const raster = path.join(output, 'raster');
 await writeFile(source, pdf);
@@ -112,4 +132,5 @@ for (const [index, expected] of pages.entries()) {
   }
   assert.deepEqual(centers, expected.pixels, `rendered page ${index + 1}`);
 }
-console.log(JSON.stringify({ outcome: 'PASS', output, rejectedMutations: mutations.length, matchingRenderedPages: pages.length, pdfSha256: digest(pdf) }));
+console.log(JSON.stringify({ outcome: 'PASS', output, rejectedMutations: mutations.length, matchingRenderedPages: pages.length,
+  matchingHostProfiles: 2, pdfSha256: digest(pdf) }));
