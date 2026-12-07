@@ -2049,6 +2049,16 @@ fn default_enabled() -> bool {
 fn main() -> io::Result<()> {
     let mut worker_args = std::env::args_os().skip(1);
     let worker = worker_args.next();
+    if worker.as_deref() == Some(std::ffi::OsStr::new("--render-privacy-raster")) {
+        return forge_core::run_raster_redaction_worker(
+            worker_args
+                .next()
+                .as_deref()
+                .and_then(std::ffi::OsStr::to_str),
+            io::stdin().lock(),
+            io::BufWriter::new(io::stdout().lock()),
+        );
+    }
     if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_png_worker::ARGUMENT)) {
         return privacy_png_worker::run(worker_args);
     }

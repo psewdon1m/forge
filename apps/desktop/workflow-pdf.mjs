@@ -4,6 +4,7 @@ import { open, unlink, writeFile } from 'node:fs/promises';
 import { withDocumentRenderer } from './document-renderer.mjs';
 import { recognizePdfPage } from './workflow-ocr.mjs';
 import { writePrivacyPdf } from './privacy-pdf.mjs';
+import { encodeRasterPng, maskRasterState, readRasterSequence } from './privacy-raster-sequence.mjs';
 import { literalDocumentMarkup, maxLiteralBytes } from './privacy-literal.mjs';
 import { renderPrivacyWordPages } from './privacy-word.mjs';
 import { officeInput, officeRuntimeDigest, renderOfficeInContainer } from './privacy-office.mjs';
@@ -130,7 +131,15 @@ async function readStagedDocument(source, sha256, limit) {
   return bytes;
 }
 
-async function renderDocumentPages(rendererDirectory, source, { format, sha256, stagedSha256, expectedPages, expectedSheets, runtimeSha256 }, render) {
+async function renderDocumentPages(rendererDirectory, source, { format, sha256, stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence }, render) {
+  if (rasterSequence) {
+    const bytes = await readStagedDocument(source, stagedSha256, 128 * 1024 * 1024);
+    const { pages, animated, output } = readRasterSequence(bytes);
+    return render(pages.length, async (number, use, regions) => {
+      const page = maskRasterState(pages[number - 1], regions);
+      return use === 'review' ? { ...page, preview: encodeRasterPng(page) } : page;
+    }, AbortSignal.timeout(60_000), { rasterOutput: output, animated });
+  }
   if (format === 'pdf') return renderPrivacyPages(rendererDirectory, source, sha256, render);
   if (format === 'docx') return renderPrivacyWordPages(rendererDirectory, source, sha256, render);
   const office = officeInput(format);
@@ -151,23 +160,33 @@ async function renderDocumentPages(rendererDirectory, source, { format, sha256, 
 
 export async function reviewRedactionDocumentPage(rendererDirectory, source, snapshot, page, regions) {
   const runtimeSha256 = officeInput(snapshot.format) ? officeRuntimeDigest() : undefined;
-  return renderDocumentPages(rendererDirectory, source, { ...snapshot, runtimeSha256 }, async (pageCount, raster) => {
+  return renderDocumentPages(rendererDirectory, source, { ...snapshot, runtimeSha256 }, async (pageCount, raster, _signal, presentation) => {
     if (!Number.isSafeInteger(page) || page < 1 || page > pageCount) throw pdfError('RENDER_MISMATCH', 'The selected PDF page is unavailable.');
     const { preview, pixels, ...geometry } = await raster(page, 'review', regions);
     if (preview.byteLength > 24 * 1024 * 1024) throw pdfError('LIMIT', 'The PDF preview exceeds the size limit.');
     return {
       png: Buffer.from(preview).toString('base64'),
+      animated: presentation?.animated,
       render: { page, pageCount, sourceSha256: snapshot.sha256, previewSha256: byteDigest(preview),
-        pixels: { ...geometry, pixelSha256: byteDigest(pixels) }, runtimeSha256 },
+        pixels: { ...geometry, pixelSha256: byteDigest(pixels) }, runtimeSha256, rasterOutput: presentation?.rasterOutput },
     };
   });
 }
 
-export async function rebuildPrivacyPdf(rendererDirectory, source, destination, planFile, limit, { approvedRegions, sourceSha256, format = 'pdf', stagedSha256, expectedPages, expectedSheets, runtimeSha256 } = {}) {
-  const snapshot = { format, sha256: sourceSha256, stagedSha256, expectedPages, expectedSheets, runtimeSha256 };
-  return renderDocumentPages(rendererDirectory, source, snapshot, async (count, raster, signal) => {
+export async function rebuildPrivacyPdf(rendererDirectory, source, destination, planFile, limit, { approvedRegions, sourceSha256, format = 'pdf', stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence } = {}) {
+  const snapshot = { format, sha256: sourceSha256, stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence };
+  return renderDocumentPages(rendererDirectory, source, snapshot, async (count, raster, signal, presentation) => {
     if (approvedRegions && approvedRegions.length !== count) throw pdfError('RENDER_MISMATCH', 'The PDF page count differs from the approved preview.');
     const plan = [];
+    if (presentation?.rasterOutput === 'png') {
+      const page = await raster(1, 'rgb', approvedRegions?.[0]);
+      const { pixels, ...geometry } = page;
+      const png = encodeRasterPng(page);
+      if (png.byteLength > limit) throw pdfError('LIMIT', 'The PNG exceeds the output size limit.');
+      await writeFile(destination, png, { flag: 'wx', mode: 0o600, signal });
+      await writeFile(planFile, JSON.stringify([{ ...geometry, pixelSha256: byteDigest(pixels) }]), { flag: 'wx', mode: 0o600, signal });
+      return png.byteLength;
+    }
     const pages = (async function* () {
       for (let number = 1; number <= count; number++) {
         const { pixels, preview: _preview, ...geometry } = await raster(number, 'rgb', approvedRegions?.[number - 1]);

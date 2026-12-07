@@ -155,7 +155,7 @@ impl AssetFormat {
             .map(str::to_ascii_lowercase)
             .as_deref()
         {
-            Some("png") => Ok(Self::Png),
+            Some("png" | "apng") => Ok(Self::Png),
             Some("jpg" | "jpeg") => Ok(Self::Jpeg),
             Some("webp") => Ok(Self::Webp),
             Some("gif") => Ok(Self::Gif),

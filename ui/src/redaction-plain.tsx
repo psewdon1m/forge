@@ -53,28 +53,28 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
         aria-pressed={file?.sourceVersion === input.sourceVersion} onClick={() => { setPicked(input.sourceVersion); setPickedPage(1); }}>
         <strong>Source {index + 1}{input.format ? ` · ${input.format.toUpperCase()}` : ''}</strong>
         <span>{!input.supported ? 'Unsupported' : sourceOutdated(input.sourceVersion) ? 'Outdated'
-          : sourceComplete(input) ? 'Approved' : input.pageCount ? `${input.reviewedPages?.length ?? 0} of ${input.pageCount} pages approved` : 'Needs review'}</span>
+          : sourceComplete(input) ? 'Approved' : input.pageCount ? `${input.reviewedPages?.length ?? 0} of ${input.pageCount} ${input.animated ? 'states' : 'pages'} approved` : 'Needs review'}</span>
       </button>)}
-      {file && page !== undefined && file.pageCount && <nav aria-label="Document pages" className="redaction-pages">
+      {file && page !== undefined && file.pageCount && <nav aria-label={file.animated ? 'Animation states' : 'Document pages'} className="redaction-pages">
         {Array.from({ length: file.pageCount }, (_, index) => {
           const number = index + 1;
           return <button key={number} type="button" disabled={disabled} aria-pressed={number === page} onClick={() => setPickedPage(number)}>
-            <strong>Page {number}</strong>
+            <strong>{file.animated ? 'State' : 'Page'} {number}</strong>
             <span>{outdated.includes(pageKey(file.sourceVersion, number)) ? 'Outdated'
               : file.reviewedPages?.includes(number) ? 'Approved' : 'Needs review'}</span>
           </button>;
         })}
       </nav>}
       {unavailable > 0 && <p role="alert">{unavailable} connected files are unavailable.</p>}
-      {!files.length && <p>Connect a PDF, Word document, text file, PNG or JPEG to review it.</p>}
+      {!files.length && <p>Connect a supported image, PDF, office document or text file to review it.</p>}
       <button type="button" disabled={disabled || !allApproved} onClick={onRun}>Run verified redaction</button>
       {status?.state === 'running' && <progress aria-label="Verifying redaction" max={1} value={status.redaction?.fraction} />}
       {status?.detail && <p role={status.state === 'error' ? 'alert' : 'status'}>{status.detail}</p>}
     </aside>
     {file && (file.supported ? <RedactionReview key={`${inputRevision}:${pageKey(file.sourceVersion, page)}`} input={file} page={page}
       projectId={projectId} targetId={targetId} disabled={disabled}
-      onPageCount={count => setInputs(previous => previous && ({ ...previous, files: previous.files.map(value =>
-        value.sourceVersion === file.sourceVersion ? { ...value, pageCount: count } : value) }))}
+      onPageCount={(count, animated) => setInputs(previous => previous && ({ ...previous, files: previous.files.map(value =>
+        value.sourceVersion === file.sourceVersion ? { ...value, pageCount: count, animated } : value) }))}
       onOutdated={setOutdated} onApproval={regions => {
         setOutdated(previous => previous.filter(key => key !== pageKey(file.sourceVersion, page)));
         setInputs(previous => previous && ({ ...previous,
@@ -97,7 +97,7 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
   projectId: string;
   targetId: string;
   disabled: boolean;
-  onPageCount: (count: number) => void;
+  onPageCount: (count: number, animated?: boolean) => void;
   onOutdated: (update: (versions: string[]) => string[]) => void;
   onApproval: (regions: RedactionRegion[] | null) => void;
 }) {
@@ -130,7 +130,7 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
       if (!current) return;
       if (reply.ok) {
         setOriginal(reply.value);
-        if (reply.value.pageCount) reportPageCount(reply.value.pageCount);
+        if (reply.value.pageCount) reportPageCount(reply.value.pageCount, reply.value.animated);
         if (reply.value.approvedRegions) setRegions(reply.value.approvedRegions);
         if (reply.value.approvalOutdated) onOutdated(current => [...new Set([...current, pageKey(sourceVersion, page)])]);
       }
@@ -258,7 +258,10 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
     <aside className="redaction-masks" aria-label="Masks and approval">
       <h3>{regions.length} {regions.length === 1 ? 'mask' : 'masks'}</h3>
       {!approved && <p>Draw rectangles over the entire sensitive area. Review surrounding pixels, including blur, reflections and partially visible text or codes.</p>}
-      {page !== undefined && (input.format === 'pdf' ? <p>Review the default layer view and visible annotation appearances. Each page requires approval.</p>
+      {page !== undefined && (original?.animated ? <p>Review every displayed frame and any separate poster image. The PDF uses one page per state. Animation timing and looping are removed.</p>
+        : original?.rasterOutput === 'png' ? <p>The approved image will be published as a new PNG.</p>
+        : original?.rasterOutput === 'pdf' ? <p>Review every image page before publishing the PDF.</p>
+        : input.format === 'pdf' ? <p>Review the default layer view and visible annotation appearances. Each page requires approval.</p>
         : input.format === 'docx' || input.format === 'odt' ? <p>Check every rendered page, including headers and footers.</p>
         : input.format === 'xlsx' ? <p>Review every page of every visible sheet. Formula cells show their stored results.</p>
         : input.format === 'pptx' ? <p>Review each visible slide. Speaker notes are excluded.</p>

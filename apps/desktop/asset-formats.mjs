@@ -9,7 +9,7 @@ export const supportedAssetFormats = [
   ...imageFormats, ...videoFormats, ...vectorFormats, ...modelFormats, 'txt', 'md', 'docx', 'odt', 'pptx', 'csv', 'tsv', 'xlsx', 'json',
   'wav', 'mp3', 'flac', 'aac', 'm4a', 'zip', '7z', 'rar', 'exe', 'dll', 'ttf', 'otf', 'ttc', 'woff', 'woff2',
 ];
-const aliases = { jpeg: ['jpg'], raw: cameraRawExtensions, tiff: ['tif'], heic: ['heif'], mov: ['prores'], ttc: ['otc'], eps: ['epsf'],
+const aliases = { png: ['apng'], jpeg: ['jpg'], raw: cameraRawExtensions, tiff: ['tif'], heic: ['heif'], mov: ['prores'], ttc: ['otc'], eps: ['epsf'],
   usd: ['usda', 'usdc', 'usdz'], step: ['stp'] };
 
 export function assetExtensions(format) {

@@ -167,7 +167,7 @@ export function useDirectoryListing({ projectId, nodeId }: DirectoryCard, folder
 function mediaKind(entry: DirectoryEntry) {
   if (entry.kind !== 'file') return undefined;
   const extension = entry.name.split('.').pop()?.toLowerCase();
-  if (extension === 'png' || extension === 'jpg' || extension === 'jpeg' || extension === 'webp' || extension === 'gif') return 'image';
+  if (extension === 'png' || extension === 'apng' || extension === 'jpg' || extension === 'jpeg' || extension === 'webp' || extension === 'gif') return 'image';
   if (extension === 'webm' || extension === 'mp4' || extension === 'mov') return extension;
   if (extension === 'wav') return 'audio';
 }

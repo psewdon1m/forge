@@ -1,6 +1,7 @@
 mod office;
 mod pdf;
 mod raster;
+mod sequence;
 mod word;
 
 use std::{
@@ -30,6 +31,7 @@ use serde::{Deserialize, Serialize};
 
 pub use pdf::{PdfRedactionRender, PreparedRedactionPdf};
 pub use raster::RedactionRegion;
+pub use sequence::run_raster_redaction_worker;
 
 const RENDER_PROFILE: &str = "forge.redaction.static-rgb8-white.v1";
 const RENDERER_VERSION: &str = "forge-raster-v1/image-0.25.10/png-0.18.1";
@@ -168,7 +170,7 @@ impl Project {
                     .and_then(|bytes| serde_json::from_slice::<Plan>(&bytes).ok())
                     .filter(|plan| plan.current_renderer() && plan.source_version == source_version)
                     .map(|plan| plan.regions);
-                let renderer = format.and_then(pdf::document_renderer);
+                let renderer = self.redaction_page_renderer(file);
                 let (page_count, reviewed_pages) = if let Some(renderer) = renderer {
                     self.pdf_page_status(target, source_version, renderer)?
                 } else {
@@ -275,7 +277,7 @@ impl Project {
         target: Uuid,
         source: &SourceFile,
     ) -> Result<Option<String>> {
-        if let Some(renderer) = source.format().and_then(pdf::document_renderer) {
+        if let Some(renderer) = self.redaction_page_renderer(source) {
             return self
                 .pdf_redaction_digest(target, source.version_id(), renderer)
                 .map(Some);
@@ -339,8 +341,7 @@ impl Project {
             if input_bytes > receipts::MAX_RELEASE_BYTES {
                 return Err(Error::Limit);
             }
-            let prepared = if let Some(renderer) = source.format().and_then(pdf::document_renderer)
-            {
+            let prepared = if let Some(renderer) = self.redaction_page_renderer(source) {
                 let pdf = pdfs
                     .and_then(|inputs| inputs.get(&source.version_id()))
                     .ok_or_else(review_required)?;
@@ -413,6 +414,14 @@ impl Project {
             },
         );
         Ok(total as usize)
+    }
+
+    fn redaction_page_renderer(&self, file: &SourceFile) -> Option<&'static str> {
+        let format = file.format()?;
+        if sequence::source_supported(self, file, format) {
+            return sequence::renderer(format);
+        }
+        pdf::document_renderer(format)
     }
 
     pub(super) fn redaction_assets(&self, target: Uuid) -> Vec<AssetRef> {

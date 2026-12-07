@@ -2477,7 +2477,7 @@ async function reviewRedactionDocument(input, approving = false) {
   }
   const scratch = await mkdtemp(path.join(tmpdir(), 'forge-redaction-doc-'));
   try {
-    const { png, render } = await withRedactionDocumentSource(path.join(scratch, 'source.snapshot'), async destination => {
+    const { png, render, animated } = await withRedactionDocumentSource(path.join(scratch, 'source.snapshot'), async destination => {
       const reply = await coreRequestWhenAvailable(input, { kind: 'stageRedactionDocument', targetId, sourceVersion, destination });
       if (!reply.ok) throw Object.assign(new Error(reply.error.message), { reply });
       return reply.value;
@@ -2485,10 +2485,11 @@ async function reviewRedactionDocument(input, approving = false) {
     const reply = await coreRequestWhenAvailable(input, { kind: 'reviewRedactionPdf', targetId, sourceVersion, regions, render,
       ...(approving && { approvalToken }) });
     if (!reply.ok || approving) return reply;
-    return { ok: true, value: { ...reply.value, png, width: render.pixels.width, height: render.pixels.height, pageCount: render.pageCount } };
+    return { ok: true, value: { ...reply.value, png, width: render.pixels.width, height: render.pixels.height,
+      pageCount: render.pageCount, animated, rasterOutput: render.rasterOutput } };
   } catch (error) {
     if (error.reply) return error.reply;
-    const safeCode = ['RENDER_MISMATCH', 'SOURCE_CHANGED', 'LIMIT', 'REDACTION_TEXT_ENCODING', 'REDACTION_OFFICE_RUNTIME_UNAVAILABLE',
+    const safeCode = ['RENDER_MISMATCH', 'SOURCE_CHANGED', 'LIMIT', 'REDACTION_MASK_INVALID', 'REDACTION_TEXT_ENCODING', 'REDACTION_OFFICE_RUNTIME_UNAVAILABLE',
       'REDACTION_OFFICE_CONVERSION'].includes(error.code);
     return projectError(safeCode ? error.code : 'REDACTION_RENDER_UNSUPPORTED',
       safeCode ? error.message : 'The document could not be rendered completely.');

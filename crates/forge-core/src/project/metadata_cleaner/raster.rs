@@ -108,9 +108,14 @@ pub(in crate::project) fn encode_rgb(width: u32, height: u32, rgb: &[u8]) -> Res
 }
 
 fn check_presentation(info: &png::Info<'_>) -> Result<()> {
-    if info.animation_control.is_some()
-        || info.frame_control.is_some()
-        || info.bit_depth == BitDepth::Sixteen
+    if info.animation_control.is_some() || info.frame_control.is_some() {
+        return Err(unsupported());
+    }
+    check_color_and_orientation(info)
+}
+
+pub(in crate::project) fn check_color_and_orientation(info: &png::Info<'_>) -> Result<()> {
+    if info.bit_depth == BitDepth::Sixteen
         || info.icc_profile.is_some()
         || info.coding_independent_code_points.is_some()
         || info.mastering_display_color_volume.is_some()

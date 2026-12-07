@@ -40,6 +40,8 @@ pub use model::{
     Change, Content, Group, GroupFrame, Node, NodeSize, Placement, Position, Space, SpaceColor,
     Viewport,
 };
+#[doc(hidden)]
+pub use project::run_raster_redaction_worker;
 pub use project::workflow_zip;
 pub use project::{
     AnalysisPhase, AssetPage, BackupInfo, ChecklistRecordPage, ClipboardAttachment,

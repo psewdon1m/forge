@@ -6,7 +6,8 @@ use std::{
 
 use super::{
     AssetFormat, Error, Prepared, Project, RedactionRegion, Result, SourceFile, SourceSnapshot,
-    Uuid, digest, office, outdated, raster, recheck_source, review_required, unsupported, word,
+    Uuid, digest, office, outdated, raster, recheck_source, review_required, sequence, unsupported,
+    word,
 };
 use crate::{
     assets::publish_export,
@@ -55,6 +56,8 @@ pub struct PdfRedactionRender {
     pixels: PagePixels,
     #[serde(skip_serializing_if = "Option::is_none")]
     runtime_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    raster_output: Option<AssetFormat>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -95,6 +98,8 @@ pub struct StagedRedactionDocument {
     expected_pages: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     expected_sheets: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    raster_sequence: Option<bool>,
 }
 
 fn render_mismatch() -> Error {
@@ -128,11 +133,10 @@ impl Project {
     ) -> Result<(SourceFile, AssetFormat, &'static str)> {
         let file = self.redaction_source(target, source)?;
         let format = file.format().ok_or_else(unsupported)?;
-        Ok((
-            file,
-            format,
-            document_renderer(format).ok_or_else(unsupported)?,
-        ))
+        let renderer = self
+            .redaction_page_renderer(&file)
+            .ok_or_else(unsupported)?;
+        Ok((file, format, renderer))
     }
 
     pub fn stage_redaction_document(
@@ -141,7 +145,22 @@ impl Project {
         source: Uuid,
         destination: &Path,
     ) -> Result<StagedRedactionDocument> {
-        let (mut file, format, _) = self.redaction_document(target, source)?;
+        let (mut file, format, renderer) = self.redaction_document(target, source)?;
+        if sequence::renderer(format) == Some(renderer) {
+            let (bytes, identity) =
+                SourceSnapshot::read(self, &mut file, sequence::MAX_SOURCE_BYTES, || Ok(()))?
+                    .into_parts();
+            let packet = sequence::prepare(&bytes, format)?;
+            publish_export(destination, |output| Ok(output.write_all(&packet)?))?;
+            return Ok(StagedRedactionDocument {
+                format,
+                sha256: identity.sha256,
+                staged_sha256: Some(digest(&packet)),
+                expected_pages: None,
+                expected_sheets: None,
+                raster_sequence: Some(true),
+            });
+        }
         if format == AssetFormat::Docx {
             let (bytes, identity) =
                 SourceSnapshot::read(self, &mut file, word::MAX_DOCX_BYTES, || Ok(()))?
@@ -154,6 +173,7 @@ impl Project {
                 staged_sha256: None,
                 expected_pages: None,
                 expected_sheets: None,
+                raster_sequence: None,
             });
         }
         if office::supported(format) {
@@ -169,6 +189,7 @@ impl Project {
                 staged_sha256: document.bytes.as_deref().map(digest),
                 expected_pages: document.pages,
                 expected_sheets: document.sheets,
+                raster_sequence: None,
             });
         }
         let limit = if format == AssetFormat::Pdf {
@@ -187,6 +208,7 @@ impl Project {
             staged_sha256: None,
             expected_pages: None,
             expected_sheets: None,
+            raster_sequence: None,
         })
     }
 
@@ -199,7 +221,16 @@ impl Project {
         token: Option<&str>,
     ) -> Result<PdfRedactionReview> {
         let (mut file, format, renderer) = self.redaction_document(target, source)?;
+        let valid_output = if sequence::renderer(format) == Some(renderer) {
+            render.raster_output == Some(AssetFormat::Pdf)
+                || render.raster_output == Some(AssetFormat::Png)
+                    && render.page_count == 1
+                    && format != AssetFormat::Png
+        } else {
+            render.raster_output.is_none()
+        };
         if !(1..=MAX_PAGES).contains(&render.page_count)
+            || !valid_output
             || !(1..=render.page_count).contains(&render.page)
             || !(1..=14_400_000).contains(&render.pixels.width_mpt)
             || !(1..=14_400_000).contains(&render.pixels.height_mpt)
@@ -247,6 +278,7 @@ impl Project {
                     || before.source_sha256 != after.source_sha256
                     || before.page_count != after.page_count
                     || before.runtime_sha256 != after.runtime_sha256
+                    || before.raster_output != after.raster_output
                     || (
                         before.pixels.width,
                         before.pixels.height,
@@ -349,6 +381,7 @@ impl Project {
                 || plan.render.page_count != count
                 || plan.render.source_sha256 != first.render.source_sha256
                 || plan.render.runtime_sha256 != first.render.runtime_sha256
+                || plan.render.raster_output != first.render.raster_output
         }) {
             return Err(outdated());
         }
@@ -413,12 +446,23 @@ impl Project {
             return Err(render_mismatch());
         }
         let bytes = read_bounded(&rendered.destination, receipts::MAX_RASTER_BYTES)?;
+        let format = approved[0].render.raster_output.unwrap_or(AssetFormat::Pdf);
+        let verification = if format == AssetFormat::Png {
+            let pixels = expected.first().ok_or_else(render_mismatch)?;
+            super::Verification::Png {
+                width: pixels.width,
+                height: pixels.height,
+                pixel_sha256: pixels.pixel_sha256.clone(),
+            }
+        } else {
+            super::Verification::Pdf(serde_json::to_vec(&expected)?)
+        };
         Ok(Prepared {
             identity,
             bytes,
-            format: AssetFormat::Pdf,
+            format,
             approval_digest: digest(&serde_json::to_vec(&approved)?),
-            verification: super::Verification::Pdf(serde_json::to_vec(&expected)?),
+            verification,
         })
     }
 }

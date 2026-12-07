@@ -730,10 +730,10 @@ export class WorkflowRunner {
             const plan = path.join(scratch, `plan-${index}.json`);
             artifacts.push(destination, plan);
             pdfs[file.sourceVersion] = await withRedactionDocumentSource(path.join(scratch, `source-${index}.snapshot`),
-              sourceFile => request({ kind: 'stageRedactionDocument', ...binding, destination: sourceFile }), async (sourceFile, { format, sha256, stagedSha256, expectedPages, expectedSheets }) => {
+              sourceFile => request({ kind: 'stageRedactionDocument', ...binding, destination: sourceFile }), async (sourceFile, { format, sha256, stagedSha256, expectedPages, expectedSheets, rasterSequence }) => {
                 const runtimeSha256 = officeInput(format) ? officeRuntimeDigest() : undefined;
                 remaining -= await rebuildPrivacyPdf(this.#rendererDirectory, sourceFile, destination, plan,
-                  Math.min(128 * 1024 * 1024, remaining), { approvedRegions: regions, sourceSha256: sha256, format, stagedSha256, expectedPages, expectedSheets, runtimeSha256 });
+                  Math.min(128 * 1024 * 1024, remaining), { approvedRegions: regions, sourceSha256: sha256, format, stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence });
                 return { sha256, destination, plan, runtimeSha256 };
               });
             updateProgress({ phase: 'redacting', fraction: (index + 1) / (2 * documents.length), total: files.length });
