@@ -8,7 +8,8 @@ declare global {
   interface Window {
     workflowPdfSource: { read(start: number, end: number): Promise<Uint8Array> };
     workflowPdf: { open: typeof open; page: typeof convertPage; layers: typeof compareLayers;
-      raster: typeof rasterPage; worksheetPages: typeof worksheetPages; nativeTextDiffers: typeof nativeTextDiffers };
+      raster: typeof rasterPage; worksheetPages: typeof worksheetPages; nativeTextDiffers: typeof nativeTextDiffers;
+      semanticText: typeof semanticText };
   }
 }
 
@@ -156,6 +157,19 @@ function nativeTextDiffers(number: number, visible: string) {
   });
 }
 
+function semanticText() {
+  return reply(async () => {
+    const page = await pdf.getPage(1);
+    try {
+      const { items } = await page.getTextContent();
+      if (items.length > 128) throw new Error('The public report text inventory exceeds its limit.');
+      const text = items.flatMap(item => 'str' in item ? [item.str] : []).join(' ');
+      if (text.length > 4096) throw new Error('The public report text exceeds its limit.');
+      return text.replace(/\s+/gu, ' ').trim();
+    } finally { page.cleanup(); }
+  });
+}
+
 function rasterPage(number: number, format: 'png' | 'rgb' | 'review' = 'png', regions?: RedactionRegion[]) {
   return reply(async () => {
     const page = await pdf.getPage(number);
@@ -178,4 +192,4 @@ function worksheetPages() {
   });
 }
 
-window.workflowPdf = { open, page: convertPage, layers: compareLayers, raster: rasterPage, worksheetPages, nativeTextDiffers };
+window.workflowPdf = { open, page: convertPage, layers: compareLayers, raster: rasterPage, worksheetPages, nativeTextDiffers, semanticText };

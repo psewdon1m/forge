@@ -1,4 +1,9 @@
-import { printWorkflowPdf } from './workflow-pdf.mjs';
+import { createHash } from 'node:crypto';
+import { unlink, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { encodePrivacyPdf } from './privacy-pdf.mjs';
+import { encodeRasterPng } from './privacy-raster-sequence.mjs';
+import { inspectSemanticPdf, printWorkflowPdf } from './workflow-pdf.mjs';
 
 const templates = {
   ru: {
@@ -32,6 +37,36 @@ function markup(document) {
 
 // The static report takes a closed set of public facts. It never receives
 // source text, paths, filenames, excerpts, page positions or policy notes.
-export function printSemanticDocument(document, destination) {
-  return printWorkflowPdf(markup(document), destination);
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+
+export async function prepareSemanticReport(rendererDirectory, scratch, { document, counterfactualVariants }, destination) {
+  if (!Array.isArray(counterfactualVariants) || counterfactualVariants.length !== 2) {
+    throw Object.assign(new Error('The counterfactual render cases are incomplete.'), { code: 'COUNTERFACTUAL_LEAK' });
+  }
+  const reports = [{ id: 'baseline', document }, ...counterfactualVariants];
+  const proofs = [];
+  let png;
+  for (const [index, report] of reports.entries()) {
+    const staging = path.join(scratch, `render-${index}.pdf`);
+    try {
+      const sha256 = await printWorkflowPdf(markup(report.document), staging);
+      const { pageCount, text, page } = await inspectSemanticPdf(rendererDirectory, staging, sha256);
+      if (!page) {
+        proofs.push({ id: report.id, proof: { pageCount } });
+        continue;
+      }
+      const { pixels, ...geometry } = page;
+      const pdf = encodePrivacyPdf([page]);
+      const proof = { pageCount, text, pixels: { ...geometry, pixelSha256: digest(pixels) }, artifactSha256: digest(pdf) };
+      proofs.push({ id: report.id, proof });
+      if (index === 0) {
+        png = encodeRasterPng(page);
+        if (destination) await writeFile(destination, pdf, { flag: 'wx', mode: 0o600 });
+      }
+    } finally { await unlink(staging).catch(() => {}); }
+  }
+  return {
+    png: destination ? undefined : png?.toString('base64'),
+    render: { previewSha256: png && digest(png), baseline: proofs[0].proof, variants: proofs.slice(1) },
+  };
 }

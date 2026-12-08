@@ -133,6 +133,31 @@ async function visualFixtures() {
   };
 }
 
+async function changePrintedReport(mode, variant) {
+  await app.evaluate(({ BrowserWindow }, { mode, variant }) => {
+    const original = BrowserWindow.prototype.loadURL;
+    let report = 0;
+    BrowserWindow.prototype.loadURL = function (url, ...options) {
+      const prefix = 'data:text/html;charset=utf-8,';
+      if (typeof url === 'string' && url.startsWith(prefix)) {
+        let markup = decodeURIComponent(url.slice(prefix.length));
+        if (markup.includes('<h1>Публичная сводка</h1>') && report++ === variant) {
+          BrowserWindow.prototype.loadURL = original;
+          if (mode === 'claim') {
+            markup = markup.replace('Обработка документа завершена.', 'Обработка документа отклонена.');
+          } else if (mode === 'pagination') {
+            markup += '<p style="break-before:page">Контрольный лист</p>';
+          } else {
+            markup += '<style>main{padding-left:8mm}</style>';
+          }
+          url = prefix + encodeURIComponent(markup);
+        }
+      }
+      return original.call(this, url, ...options);
+    };
+  }, { mode, variant });
+}
+
 try {
   await request({ kind: 'createIn', parent: run, title });
   revision = (await request({ kind: 'view' })).revision;
@@ -154,6 +179,8 @@ try {
   await createFolder('ambiguous', { '01-text.txt': 'Did Alice confirm receipt? If processing is complete, proceed.\n«В примере.\nОбработка документа завершена.\nКонец цитаты».\n```\nProcessing is complete.\n```' });
   await createFolder('contradictory', { '01-text.txt': 'Обработка документа завершена. Обработка документа не завершена.' });
   await createFolder('english', { '01-text.txt': 'The recipient confirmed receipt. Document processing is complete.' });
+  await createFolder('pending-status', { '01-status.json': JSON.stringify({ processingStatus: 'pending' }) });
+  await createFolder('declined-status', { '01-status.json': JSON.stringify({ processingStatus: 'declined' }) });
   const inventory = {
     '01-action.txt': `Employee ID: ${canaries[7]}\nDocument processing is complete.`,
     '02-directory.json': JSON.stringify({ employeeId: canaries[7], jobTitle: canaries[8], department: canaries[9] }),
@@ -276,6 +303,8 @@ try {
   assert(generic.linkAudit.components.every(component => component.relatedFacts.length === 0));
   await replaceLinkedPolicy(firstReview.policy);
   await saver(linked, 'Linked release', 'public-linked', 2300);
+  const pendingStatus = await semanticSource('pending-status', 'Pending status fixture', 2830);
+  const declinedStatus = await semanticSource('declined-status', 'Declined status fixture', 3090);
   const firstSaver = await saver(first, 'First release', 'public-first', 15);
   await saver(second, 'Second release', 'public-second', 325);
   await saver(english, 'English release', 'public-english', 1740);
@@ -298,6 +327,45 @@ try {
   await page.getByRole('article', { name: 'Try unapproved release', exact: true }).getByRole('button', { name: 'Send signal' }).click();
   await expect(page.getByRole('article', { name: 'Semantic first', exact: true })).toContainText(/approve the new document/i);
   await assert.rejects(readdir(path.join(project, 'public-first', 'publication')), { code: 'ENOENT' });
+
+  async function firstReviewInDesktop(approvalToken) {
+    return page.evaluate(async ({ targetId, approvalToken }) => {
+      const api = window.forge.project;
+      const { space } = (await api.view()).value;
+      const input = { projectId: space.projectId, targetId };
+      return approvalToken ? api.semanticApprove({ ...input, approvalToken, riskAccepted: true }) : api.semanticReview(input);
+    }, { targetId: first, approvalToken });
+  }
+  for (const [mode, index, code] of [
+    ['claim', 0, 'UNSUPPORTED_CLAIM'],
+    ['pagination', 1, 'COUNTERFACTUAL_LEAK'],
+    ['geometry', 2, 'COUNTERFACTUAL_LEAK'],
+  ]) {
+    await changePrintedReport(mode, index);
+    const rejected = await firstReviewInDesktop();
+    assert(rejected.ok, JSON.stringify(rejected.error));
+    assert.equal(rejected.value.blocked, code);
+    assert.equal(rejected.value.png, undefined);
+    assert.equal(rejected.value.approvalToken, undefined);
+  }
+  const cleanReview = await firstReviewInDesktop();
+  assert(cleanReview.ok && cleanReview.value.approvalToken, JSON.stringify(cleanReview.error));
+  assert.match(cleanReview.value.counterfactual, /match the public text, layout, pixels and PDF bytes/);
+  await changePrintedReport('pagination', 2);
+  const denied = await firstReviewInDesktop(cleanReview.value.approvalToken);
+  assert.equal(denied.error?.code, 'COUNTERFACTUAL_LEAK');
+  assert.equal((await firstReviewInDesktop()).value.approved, false);
+  const templateReviews = await page.evaluate(async ids => {
+    const api = window.forge.project;
+    const { space } = (await api.view()).value;
+    const reviews = [];
+    for (const targetId of ids) reviews.push(await api.semanticReview({ projectId: space.projectId, targetId }));
+    return reviews;
+  }, [pendingStatus, declinedStatus, known]);
+  for (const candidate of templateReviews) {
+    assert(candidate.ok && candidate.value.png, JSON.stringify(candidate.error ?? candidate.value?.blocked));
+    assert.match(candidate.value.counterfactual, /match the public text, layout, pixels and PDF bytes/);
+  }
 
   const published = [];
   const cases = [['Semantic first', 'public-first'], ['Semantic second', 'public-second'], ['Semantic English', 'public-english']];
@@ -360,6 +428,16 @@ try {
     await editor.getByLabel('I reviewed the allowed facts and residual inference risk.').check();
     await editor.getByRole('button', { name: 'Approve public summary' }).click();
     await expect(go).toBeEnabled();
+    if (index === 0) {
+      await changePrintedReport('pagination', 1);
+      const failed = await page.evaluate(async id => {
+        const api = window.forge.project;
+        const { space } = (await api.view()).value;
+        return api.runWorkflow({ projectId: space.projectId, nodeId: id });
+      }, first);
+      assert(failed.ok && failed.value.failed === 1, JSON.stringify(failed));
+      await assert.rejects(readdir(path.join(project, folder, 'publication')), { code: 'ENOENT' });
+    }
     await go.click();
     const destination = path.join(project, folder, 'publication');
     await expect.poll(() => readdir(destination).catch(() => []), { timeout: 45_000 }).toEqual(['file-0001.pdf']);
@@ -401,8 +479,12 @@ try {
     assert(canaries.every(canary => !planData.includes(canary)));
     const plan = JSON.parse(planData);
     assert.equal(plan.auditor, 'semantic-linkability-v1');
-    plan.schemaVersion = 1;
-    delete plan.auditor;
+    assert.equal(plan.schemaVersion, 3);
+    assert.equal(plan.counterfactualProfile, 'semantic-counterfactual-render-v1');
+    assert.equal(plan.artifactSha256, digest(published.at(-1)));
+    plan.schemaVersion = 2;
+    delete plan.counterfactualProfile;
+    delete plan.artifactSha256;
     db.prepare('UPDATE privacy_semantic_approvals SET plan = ? WHERE target_id = ?')
       .run(Buffer.from(JSON.stringify(plan)), linked);
   } finally { db.close(); }
@@ -444,6 +526,8 @@ try {
   }, { id: second, policy: secondReview.policy });
   assert(changedPolicy.ok && changedPolicy.value.failed === 1, JSON.stringify(changedPolicy));
   console.log(JSON.stringify({ outcome: 'PASS', run, reports: published.length, reportLanguages: ['ru', 'en'], counterfactualByteEquality: true, unsupportedAndContradictoryClaimsBlocked: true,
+    changedRenderedClaimRejected: true, counterfactualPaginationAndGeometryRejected: true,
+    badVariantBlocksApprovalAndPublish: true, approvedPdfHashBound: true, additionalTemplatesVerified: true,
     knownLinkabilityBlocked: true, privateLinkIndicators: true, hiddenWordPartsExcluded: true, requiredApproval: true, exactApprovedPixels: true,
     markerPolicyTested: true, nonPrimarySourceMutationBlocked: true, policyRoundTripRequiresNewApproval: true,
     crossRecordLinks: true, separateRecordsDoNotBridge: true, linkedRiskBlocksUnderKnownContext: true,

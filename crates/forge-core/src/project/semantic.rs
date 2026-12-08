@@ -1,8 +1,10 @@
+mod counterfactual;
 mod facts;
 mod links;
 mod policy;
 pub(super) mod visual;
 
+pub use counterfactual::SemanticRender;
 pub(super) use policy::DisclosurePolicy;
 
 use std::{
@@ -42,16 +44,9 @@ pub(super) struct Batch {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SemanticRender {
-    pub preview_sha256: String,
-    pixels: PagePixels,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PreparedSemanticPdf {
     destination: PathBuf,
-    plan: PathBuf,
+    render: SemanticRender,
 }
 
 #[derive(Serialize)]
@@ -84,6 +79,8 @@ struct Draft {
     inference_risk: &'static str,
     link_audit: links::Audit,
     counterfactual: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    counterfactual_variants: Option<[counterfactual::Variant; 2]>,
     visual_review_required: Vec<VisualReviewPage>,
 }
 
@@ -110,6 +107,10 @@ struct Approval {
     visual_profile: Option<String>,
     #[serde(default)]
     auditor: String,
+    #[serde(default)]
+    counterfactual_profile: String,
+    #[serde(default)]
+    artifact_sha256: String,
 }
 
 fn review_required() -> Error {
@@ -138,19 +139,6 @@ fn valid_hash(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-fn verify_view(render: &SemanticRender) -> Result<()> {
-    let pixels = &render.pixels;
-    if !valid_hash(&render.preview_sha256)
-        || !valid_hash(&pixels.pixel_sha256)
-        || !(1..=14_400_000).contains(&pixels.width_mpt)
-        || !(1..=14_400_000).contains(&pixels.height_mpt)
-        || !(1..=20_000_000).contains(&(u64::from(pixels.width) * u64::from(pixels.height)))
-    {
-        return Err(outdated());
-    }
-    Ok(())
 }
 
 fn source_limit(format: AssetFormat) -> Result<u64> {
@@ -329,26 +317,22 @@ impl Project {
         } else {
             "Complete for the supported text profile"
         };
-        let (mut document, emitted) = if blocked.is_none() {
+        let (mut document, emitted, mut counterfactual_variants) = if blocked.is_none() {
             match neutral_document(&inventories, &policy) {
-                Ok((document, emitted)) => (Some(document), emitted),
+                Ok((document, emitted, variants)) => (Some(document), emitted, Some(variants)),
                 Err(error) => {
                     blocked = Some(error.code());
-                    (None, Default::default())
+                    (None, Default::default(), None)
                 }
             }
         } else {
-            (None, Default::default())
-        };
-        let counterfactual = if document.is_some() {
-            "Passed for the neutral template"
-        } else {
-            "Unavailable"
+            (None, Default::default(), None)
         };
         let link_audit = links::Audit::build(&inventories, &policy, &emitted);
         let inference_risk = if link_audit.block_reason.is_some() {
             blocked.get_or_insert("SEMANTIC_LINKABILITY");
             document = None;
+            counterfactual_variants = None;
             "Blocked by the supplied recipient context"
         } else if link_audit.link_count > 0
             || link_audit.unique_roles > 0
@@ -366,15 +350,24 @@ impl Project {
                 let bytes = serde_json::to_vec(&(
                     RENDERER,
                     links::PROFILE,
+                    counterfactual::PROFILE,
                     &policy,
                     &identities,
                     document,
                     &visual_hashes,
                     &link_audit,
+                    &counterfactual_variants,
                 ))?;
                 Ok(digest(&bytes))
             })
             .transpose()?;
+        let counterfactual = match &counterfactual_variants {
+            Some(_) => "Model checked. Render verification pending",
+            None if blocked == Some("COUNTERFACTUAL_LEAK") => {
+                "Protected attributes changed the neutral model"
+            }
+            None => "Unavailable",
+        };
         Ok((
             Draft {
                 policy,
@@ -388,6 +381,7 @@ impl Project {
                 inference_risk,
                 link_audit,
                 counterfactual,
+                counterfactual_variants,
                 visual_review_required,
             },
             identities,
@@ -406,7 +400,6 @@ impl Project {
         approval_token: Option<&str>,
         risk_accepted: bool,
     ) -> Result<serde_json::Value> {
-        verify_view(&render)?;
         let (draft, sources) = self.semantic_inventory(target)?;
         if draft.snapshot.as_deref() != Some(snapshot) {
             return Err(outdated());
@@ -418,13 +411,15 @@ impl Project {
                 "Open every source page that supports an allowed assertion before approval",
             ));
         }
+        let document = draft.document.ok_or_else(review_required)?;
+        let render = render.verify(document)?;
         let approval = Approval {
-            schema_version: 2,
+            schema_version: 3,
             renderer: RENDERER.into(),
             snapshot: snapshot.into(),
             policy_digest: digest(&serde_json::to_vec(&draft.policy)?),
             sources,
-            document: draft.document.ok_or_else(review_required)?,
+            document,
             preview_sha256: render.preview_sha256,
             pixels: render.pixels,
             visual_profile: draft
@@ -433,6 +428,8 @@ impl Project {
                 .any(|source| source.version.is_some())
                 .then(|| visual::PROFILE.into()),
             auditor: links::PROFILE.into(),
+            counterfactual_profile: counterfactual::PROFILE.into(),
+            artifact_sha256: render.artifact_sha256,
         };
         let serialized = serde_json::to_vec(&approval)?;
         let token = digest(&serialized);
@@ -453,9 +450,11 @@ impl Project {
                 self.semantic_outputs.remove(&target);
             }
         }
-        Ok(
-            serde_json::json!({"approvalToken": token, "approved": approval_token.is_some() || saved.as_deref() == Some(&serialized)}),
-        )
+        Ok(serde_json::json!({
+            "approvalToken": token,
+            "approved": approval_token.is_some() || saved.as_deref() == Some(&serialized),
+            "counterfactual": "Two variants match the public text, layout, pixels and PDF bytes"
+        }))
     }
 
     pub fn revoke_semantic_approval(&mut self, target: Uuid) -> Result<()> {
@@ -497,9 +496,11 @@ impl Project {
         if unavailable != 0
             || sources.is_empty()
             || sources.len() != approval.sources.len()
-            || approval.schema_version != 2
+            || approval.schema_version != 3
             || approval.renderer != RENDERER
             || approval.auditor != links::PROFILE
+            || approval.counterfactual_profile != counterfactual::PROFILE
+            || !valid_hash(&approval.artifact_sha256)
             || approval.visual_profile.as_deref() != has_visual.then_some(visual::PROFILE)
             || approval.policy_digest != digest(&serde_json::to_vec(&policy)?)
             || sources
@@ -516,7 +517,10 @@ impl Project {
         let (space, _, _) = self.read_data_head()?;
         let (approval, _, sources) = self.current_semantic_approval(&space, target)?;
         self.check_semantic_snapshots(sources, &approval.sources, &mut || Ok(()))?;
-        Ok(serde_json::to_value(approval.document)?)
+        Ok(serde_json::json!({
+            "document": approval.document,
+            "counterfactualVariants": approval.document.render_variants()
+        }))
     }
 
     fn check_semantic_snapshots(
@@ -545,11 +549,14 @@ impl Project {
     ) -> Result<()> {
         let (space, _, _) = self.read_data_head()?;
         let (approval, plan_digest, _) = self.current_semantic_approval(&space, target)?;
-        let rebuilt = read_bounded(&prepared.plan, receipts::MAX_PDF_PLAN_BYTES)?;
-        if serde_json::from_slice::<[PagePixels; 1]>(&rebuilt).map_err(|_| outdated())?
-            != [approval.pixels.clone()]
+        let proof = prepared.render.verify(approval.document)?;
+        if proof.pixels != approval.pixels
+            || proof.artifact_sha256 != approval.artifact_sha256
+            || proof.preview_sha256 != approval.preview_sha256
         {
-            return Err(outdated());
+            return Err(counterfactual::leak(
+                "The rebuilt public document differs from the approved layout or bytes",
+            ));
         }
         let pdf = read_bounded(&prepared.destination, receipts::MAX_RASTER_BYTES)?;
         let asset = AssetRef {
@@ -560,6 +567,11 @@ impl Project {
             bytes: pdf.len() as u64,
             sha256: digest(&pdf),
         };
+        if asset.sha256 != approval.artifact_sha256 {
+            return Err(counterfactual::leak(
+                "The published PDF differs from the approved PDF bytes",
+            ));
+        }
         let expected = serde_json::to_vec(&[approval.pixels])?;
         let proof = receipts::verify_pdf(&pdf, &expected, &asset, &mut checkpoint)?;
         let (space, _, _) = self.read_data_head()?;

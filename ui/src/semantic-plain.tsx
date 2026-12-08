@@ -36,6 +36,7 @@ const reason: Record<string, string> = {
   SEMANTIC_LINKABILITY: 'The supplied recipient context could link this report to the source. Change the disclosure policy before review.',
   UNSUPPORTED_LANGUAGE_FOR_VERIFIED_SEMANTIC_RELEASE: 'An input contains writing outside the supported Russian and English profile.',
   UNSUPPORTED_CLAIM: 'The connected sources do not establish a consistent allowed statement.',
+  COUNTERFACTUAL_LEAK: 'The public report changed during the protected-attribute comparison.',
   DOCX_UNREADABLE: 'The Word document needs a profile for its additional content or layout.',
 };
 const explain = (code: string) => reason[code] ?? code.replaceAll('_', ' ').toLowerCase();

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
+    counterfactual::{self, Variant},
     links::Observations,
     policy::{DisclosurePolicy, FactKind, Language, Marker},
 };
@@ -325,6 +326,57 @@ pub(super) struct NeutralDocument {
     removed_section: bool,
 }
 
+impl NeutralDocument {
+    pub(super) fn expected_text(self) -> String {
+        let (heading, processing, receipt, empty) = match self.language {
+            Language::Ru => (
+                "Публичная сводка",
+                [
+                    "Обработка документа завершена.",
+                    "Обработка документа продолжается.",
+                    "Обработка документа отклонена.",
+                ],
+                "Получение документа подтверждено.",
+                "Публичные сведения отсутствуют.",
+            ),
+            Language::En => (
+                "Public summary",
+                [
+                    "Document processing is complete.",
+                    "Document processing is in progress.",
+                    "Document processing was declined.",
+                ],
+                "Receipt of the document was confirmed.",
+                "No public details are available.",
+            ),
+        };
+        let mut lines = vec![heading];
+        if let Some(status) = self.processing {
+            lines.push(
+                processing[match status {
+                    ProcessingStatus::Complete => 0,
+                    ProcessingStatus::Pending => 1,
+                    ProcessingStatus::Declined => 2,
+                }],
+            );
+        }
+        if self.receipt_confirmed {
+            lines.push(receipt);
+        }
+        if self.removed_section {
+            lines.push("[DELETED]");
+        }
+        if lines.len() == 1 {
+            lines.push(empty);
+        }
+        lines.join(" ")
+    }
+
+    pub(super) fn render_variants(self) -> [Variant; 2] {
+        counterfactual::CASES.map(|id| Variant { id, document: self })
+    }
+}
+
 #[derive(Default)]
 struct AllowedFactGraph {
     processing: Option<ProcessingStatus>,
@@ -381,34 +433,49 @@ fn project<'a>(
 pub(super) fn neutral_document(
     inventories: &[(usize, Inventory)],
     policy: &DisclosurePolicy,
-) -> Result<(NeutralDocument, BTreeSet<Fact>)> {
+) -> Result<(NeutralDocument, BTreeSet<Fact>, [Variant; 2])> {
     let graph = project(inventories.iter().map(|(_, item)| item), policy)?;
     let emitted = graph
         .processing
         .map(Fact::Processing)
         .into_iter()
         .chain(graph.receipt_confirmed.then_some(Fact::Receipt(true)))
-        .collect();
+        .collect::<BTreeSet<_>>();
     let document = reconstruct(graph, policy);
-    let mut variants = inventories
-        .iter()
-        .map(|(_, item)| item.clone())
-        .collect::<Vec<_>>();
-    for (index, inventory) in variants.iter_mut().enumerate() {
-        inventory.links = Observations::default();
-        for evidence in &mut inventory.evidence {
-            evidence.excerpt = "Changed actor, gender, role, date, source wording and length"
-                .repeat(index % 7 + 1);
-            evidence.line += 17;
-            evidence.record += 23;
-            evidence.visual = None;
+    let mut variants = document.render_variants();
+    for (index, variant) in variants.iter_mut().enumerate() {
+        let protected = if index == 0 {
+            "ФИО: Ая\nДолжность: Инженер\nОтдел: А\nДата события: 2024-01-19\n\n".to_owned()
+        } else {
+            "ФИО: Петрова Александра Константиновна\nДолжность: Старший инженер отдела сложных задач\nОтдел: Архивные операции\nДата события: 2026-10-31\n\n"
+                .repeat(28)
+        };
+        let mut synthetic = protected;
+        for fact in &emitted {
+            synthetic.push_str(match fact {
+                Fact::Processing(ProcessingStatus::Complete) => "Обработка документа завершена.\n",
+                Fact::Processing(ProcessingStatus::Pending) => {
+                    "Обработка документа продолжается.\n"
+                }
+                Fact::Processing(ProcessingStatus::Declined) => "Обработка документа отклонена.\n",
+                Fact::Receipt(true) if index == 0 => "Получатель Ая подтвердил получение.\n",
+                Fact::Receipt(true) => "Получатель Петрова подтвердила получение.\n",
+                _ => {
+                    return Err(counterfactual::leak(
+                        "The approved facts have no counterfactual representation",
+                    ));
+                }
+            });
+        }
+        let failed = || {
+            counterfactual::leak("A protected-attribute variant changed the neutral document model")
+        };
+        let inventory = inventory(&synthetic).map_err(|_| failed())?;
+        variant.document =
+            reconstruct(project([&inventory], policy).map_err(|_| failed())?, policy);
+        if variant.document != document {
+            return Err(failed());
         }
     }
-    if reconstruct(project(&variants, policy)?, policy) != document {
-        return Err(Error::Link(
-            "COUNTERFACTUAL_LEAK",
-            "The public document depends on protected attributes",
-        ));
-    }
-    Ok((document, emitted))
+    Ok((document, emitted, variants))
 }

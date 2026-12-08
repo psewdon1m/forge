@@ -13,7 +13,7 @@ import { layoutArtifactNames, layoutFrames, writeLayoutJob } from './layout-expo
 import { convertWorkflowMarkdown, convertWorkflowPdf, flattenWorkflowPdf, printWorkflowPdf, rebuildPrivacyRaster, schemePage, textPage, withRedactionDocumentSource } from './workflow-pdf.mjs';
 import { officeInput, officeRuntimeDigest } from './privacy-office.mjs';
 import { staticSvgFormats } from './privacy-svg.mjs';
-import { printSemanticDocument } from './privacy-semantic.mjs';
+import { prepareSemanticReport } from './privacy-semantic.mjs';
 import { writeExternalArchive } from './workflow-archive.mjs';
 import { writeProjectHistory } from './project-history.mjs';
 
@@ -704,20 +704,16 @@ export class WorkflowRunner {
       }
     }
     if (type === semanticType) {
-      const document = await request({ kind: 'semanticReleaseWork', targetId: node.id });
+      const release = await request({ kind: 'semanticReleaseWork', targetId: node.id });
       const base = await folderIn(root, ['.forge', 'workflow-work']);
       const scratch = await mkdtemp(path.join(base, 'semantic-'));
-      const reading = path.join(scratch, 'preview.pdf');
       const destination = path.join(scratch, 'approved.pdf');
-      const plan = path.join(scratch, 'approved.json');
       try {
-        const sourceSha256 = await printSemanticDocument(document, reading);
-        await rebuildPrivacyRaster(this.#rendererDirectory, reading, destination, plan, 128 * 1024 * 1024,
-          { sourceSha256, approvedRegions: [[]] });
-        await request({ kind: 'runSemanticRelease', targetId: node.id, operationId: randomUUID(), prepared: { destination, plan } });
+        const { render } = await prepareSemanticReport(this.#rendererDirectory, scratch, release, destination);
+        await request({ kind: 'runSemanticRelease', targetId: node.id, operationId: randomUUID(), prepared: { destination, render } });
         return 'One verified public summary';
       } finally {
-        for (const file of [reading, destination, plan]) await unlink(file).catch(() => {});
+        await unlink(destination).catch(() => {});
         await rmdir(scratch).catch(() => {});
       }
     }

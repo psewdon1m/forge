@@ -107,8 +107,18 @@ async function renderPrivacyPages(rendererDirectory, source, sourceSha256, rende
       const image = await invoke('raster', [number, format, ...(regions ? [regions] : [])]);
       return { width: image.pixelWidth, height: image.pixelHeight, widthMpt: Math.round(image.width * 1000),
         heightMpt: Math.round(image.height * 1000), pixels: image.bytes, preview: image.preview };
-    }, signal, { nativeTextDiffers: (number, visible) => invoke('nativeTextDiffers', [number, visible]) });
+    }, signal, { nativeTextDiffers: (number, visible) => invoke('nativeTextDiffers', [number, visible]),
+      semanticText: () => invoke('semanticText', []) });
   }, { label: 'Privacy PDF rendering', timeout: 25_000, signal, temporarySourceSha256: sourceSha256 });
+}
+
+export function inspectSemanticPdf(rendererDirectory, source, sha256) {
+  return renderPrivacyPages(rendererDirectory, source, sha256, async (pageCount, raster, _signal, presentation) => {
+    if (pageCount !== 1) return { pageCount };
+    const text = await presentation.semanticText();
+    const { preview: _preview, ...page } = await raster(1, 'rgb');
+    return { pageCount, text, page };
+  });
 }
 
 const byteDigest = bytes => createHash('sha256').update(bytes).digest('hex');

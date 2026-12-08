@@ -21,7 +21,7 @@ import { DocumentEdits, chooseDocumentEditor, documentEditorFormat } from './doc
 import { GitBindings } from './git-bindings.mjs';
 import { conversionTargets, relativeFolder, saverExportFolder, WorkflowRunner } from './workflow-runner.mjs';
 import { reviewRedactionDocumentPage, reviewSemanticVisual, scanSemanticVisual, withRedactionDocumentSource } from './workflow-pdf.mjs';
-import { printSemanticDocument } from './privacy-semantic.mjs';
+import { prepareSemanticReport } from './privacy-semantic.mjs';
 import { layoutRasterArguments } from './workflow-layout.mjs';
 import { layoutImage, layoutImageFormats, layoutMediaFormats } from './layout-media.mjs';
 import { validLayoutExport } from './layout-export-config.mjs';
@@ -2562,19 +2562,20 @@ async function reviewSemanticDocument(input, approving = false) {
   if (!draft.value.document) return approving
     ? projectError('SEMANTIC_APPROVAL_OUTDATED', 'The new summary is no longer available for approval.') : draft;
   const scratch = await mkdtemp(path.join(tmpdir(), 'forge-semantic-'));
-  const source = path.join(scratch, 'preview.pdf');
+  const { document, counterfactualVariants, snapshot, ...review } = draft.value;
   try {
-    const sha256 = await printSemanticDocument(draft.value.document, source);
-    const { png, render } = await reviewRedactionDocumentPage(rendererDirectory, source, { format: 'pdf', sha256 }, 1, []);
-    if (render.pageCount !== 1) return projectError('COUNTERFACTUAL_LEAK', 'The neutral template no longer fits its fixed page.');
-    const checked = await coreRequestWhenAvailable(input, { kind: 'reviewSemanticRaster', targetId, snapshot: draft.value.snapshot,
-      render: { previewSha256: render.previewSha256, pixels: render.pixels }, ...(approving && { approvalToken, riskAccepted }) });
+    const { png, render } = await prepareSemanticReport(rendererDirectory, scratch, { document, counterfactualVariants });
+    const checked = await coreRequestWhenAvailable(input, { kind: 'reviewSemanticRaster', targetId, snapshot,
+      render, ...(approving && { approvalToken, riskAccepted }) });
+    if (!checked.ok && !approving && ['COUNTERFACTUAL_LEAK', 'UNSUPPORTED_CLAIM'].includes(checked.error.code)) {
+      return { ok: true, value: { ...review, blocked: checked.error.code, counterfactual: checked.error.message } };
+    }
     if (!checked.ok || approving) return checked;
-    return { ok: true, value: { ...draft.value, ...checked.value, png } };
-  } catch {
+    return { ok: true, value: { ...review, ...checked.value, png } };
+  } catch (error) {
+    if (error.code === 'COUNTERFACTUAL_LEAK') return projectError(error.code, error.message);
     return projectError('SEMANTIC_RENDER_UNAVAILABLE', 'The neutral summary could not be rendered completely.');
   } finally {
-    await unlink(source).catch(() => {});
     await rmdir(scratch).catch(() => {});
   }
 }
