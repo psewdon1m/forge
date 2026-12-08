@@ -45,7 +45,7 @@ if (metadataRuntimeRequired(version)) {
   }
   if (bytes < 1 || bytes > 512 * 1024 * 1024 || descriptor !== canonical(metadataRuntime) || embedded('metadata-runtime.json') !== descriptor ||
       smoke.metadataRuntimeSha256 !== metadataRuntime.sha256 || canonical(smoke.installedMetadataScenarios ?? []) !==
-        canonical(['inspection', 'yolox', 'owlvit', 'fullVideo', 'c2pa', 'whisper', 'binaryUsd', 'cleanerSignalSaver', 'offlineBilingualOcr'])) {
+        canonical(['inspection', 'yolox', 'owlvit', 'fullVideo', 'c2pa', 'whisper', 'binaryUsd', 'cleanerSignalSaver', 'offlineBilingualOcr', 'redactionQr'])) {
     throw new Error('Metadata runtime differs from the exact installed candidate');
   }
 }

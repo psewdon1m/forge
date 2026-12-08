@@ -9,6 +9,7 @@ type Rotation = 0 | 90 | 180 | 270;
 
 const pngSource = (preview: RedactionPreview) => `data:image/png;base64,${preview.png}`;
 const pageKey = (sourceVersion: string, page?: number) => `${sourceVersion}:${page ?? 0}`;
+const sameRegion = (a: RedactionRegion, b: RedactionRegion) => a.x0 === b.x0 && a.x1 === b.x1 && a.y0 === b.y0 && a.y1 === b.y1;
 const sourceComplete = (input: RedactionInput) => input.paginated
   ? !!input.pageCount && input.reviewedPages?.length === input.pageCount : input.regions !== null;
 
@@ -167,7 +168,7 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
   }
 
   async function changeApproval(approve: boolean) {
-    if (approve && (!final || final.approvalToken !== loaded || mode !== 'final')) return;
+    if (approve && (!final || final.qrReview.blocking || final.approvalToken !== loaded || mode !== 'final')) return;
     setBusy(true);
     setFailure('');
     const request = { projectId, targetId, sourceVersion, page };
@@ -205,6 +206,7 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
   }
 
   const canEdit = mode === 'edit' && !busy && !disabled && !approved;
+  const qrReview = final?.qrReview ?? original?.qrReview;
   const width = (original?.width ?? 0) * fit * zoom;
   const height = (original?.height ?? 0) * fit * zoom;
   const turned = rotation % 180 !== 0;
@@ -271,8 +273,19 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
         {!approved && <button type="button" disabled={!canEdit} aria-label={`Remove mask ${index + 1}`}
           onClick={() => setRegions(items => items.filter((_, i) => i !== index))}>Remove</button>}
       </li>)}</ol>}
+      {qrReview?.findings.length ? <section className="redaction-qr" aria-label="QR code suggestions">
+        <h4>QR codes</h4>
+        <ul>{qrReview.findings.map(({ mask, requiresFullMask }, index) => <li key={index}>
+          <button type="button" disabled={!canEdit || regions.length >= 256 || regions.some(region => sameRegion(region, mask))}
+            onClick={() => setRegions(items => [...items, mask])}>Mask full QR code {index + 1}</button>
+          {requiresFullMask && <span> Required</span>}
+        </li>)}</ul>
+      </section> : null}
+      {qrReview?.downsampled && <p>QR detection used a reduced image. Review the full raster for small codes.</p>}
+      {qrReview?.limited ? <p role="alert">This page exceeds the QR review limit.</p>
+        : mode !== 'edit' && qrReview?.blocking && <p role="alert">Cover each selected QR code and its quiet zone. Review matching codes on this page.</p>}
       {!approved ? <button type="button" onClick={() => void changeApproval(true)}
-        disabled={disabled || busy || mode !== 'final' || !final || loaded !== final.approvalToken}>Approve final preview</button>
+        disabled={disabled || busy || mode !== 'final' || !final || final.qrReview.blocking || loaded !== final.approvalToken}>Approve final preview</button>
         : <button type="button" disabled={disabled || busy} onClick={() => void changeApproval(false)}>Reopen approval</button>}
     </aside>
   </>;

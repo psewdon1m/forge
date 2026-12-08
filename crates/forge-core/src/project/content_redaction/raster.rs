@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::{Error, Result};
 use crate::{AssetFormat, assets::image_reader};
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RedactionRegion {
     pub x0: u32,

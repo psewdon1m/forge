@@ -6,8 +6,8 @@ use std::{
 
 use super::{
     AssetFormat, Error, Prepared, Project, RedactionRegion, Result, SourceFile, SourceSnapshot,
-    Uuid, digest, office, outdated, raster, recheck_source, review_required, sequence, unsupported,
-    word,
+    Uuid, digest, office, outdated, qr, raster, recheck_source, review_required, sequence,
+    unsupported, word,
 };
 use crate::{
     assets::publish_export,
@@ -65,6 +65,8 @@ struct PagePlan {
     source_version: Uuid,
     render: PdfRedactionRender,
     regions: Vec<RedactionRegion>,
+    #[serde(default)]
+    original_pixel_sha256: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -82,6 +84,7 @@ pub struct PdfRedactionReview {
     approval_token: String,
     approval_outdated: bool,
     approved_regions: Option<Vec<RedactionRegion>>,
+    qr_review: qr::QrReview,
 }
 
 #[derive(Serialize)]
@@ -117,10 +120,11 @@ fn is_digest(value: &str) -> bool {
 
 impl PagePlan {
     fn current(&self, source: Uuid, page: u32, renderer: &str) -> bool {
-        self.schema_version == 1
+        self.schema_version == 2
             && self.renderer == renderer
             && self.source_version == source
             && self.render.page == page
+            && self.original_pixel_sha256.as_deref().is_some_and(is_digest)
     }
 }
 
@@ -246,6 +250,7 @@ impl Project {
         source: Uuid,
         regions: Vec<RedactionRegion>,
         render: PdfRedactionRender,
+        original_raster: Option<&Path>,
         token: Option<&str>,
     ) -> Result<PdfRedactionReview> {
         let (mut file, format, renderer) = self.redaction_document(target, source)?;
@@ -283,13 +288,26 @@ impl Project {
         }
         raster::validate_masks(render.pixels.width, render.pixels.height, &regions)?;
         recheck_source(self, &mut file, &render.source_sha256, || Ok(()))?;
+        let (width, height) = (render.pixels.width, render.pixels.height);
+        let length = u64::from(width) * u64::from(height) * 3;
+        let mut rgb = read_bounded(original_raster.ok_or_else(render_mismatch)?, length)?;
+        if rgb.len() as u64 != length {
+            return Err(render_mismatch());
+        }
+        let original_pixel_sha256 = digest(&rgb);
+        let qr_review = qr::inspect(&rgb, width, height, &regions);
+        raster::mask(&mut rgb, width, height, &regions)?;
+        if digest(&rgb) != render.pixels.pixel_sha256 {
+            return Err(render_mismatch());
+        }
         let page = render.page;
         let plan = PagePlan {
-            schema_version: 1,
+            schema_version: 2,
             renderer: renderer.into(),
             source_version: source,
             render,
             regions,
+            original_pixel_sha256: Some(original_pixel_sha256),
         };
         let bytes = serde_json::to_vec(&plan)?;
         let approval_token = digest(&bytes);
@@ -300,31 +318,38 @@ impl Project {
         let approved = saved
             .as_deref()
             .and_then(|value| serde_json::from_slice::<PagePlan>(value).ok());
+        let draft = approved.filter(|previous| {
+            let before = &previous.render;
+            let after = &plan.render;
+            previous.source_version == source
+                && previous.renderer == renderer
+                && before.page == page
+                && before.source_sha256 == after.source_sha256
+                && before.page_count == after.page_count
+                && before.runtime_sha256 == after.runtime_sha256
+                && before.raster_output == after.raster_output
+                && (
+                    before.pixels.width,
+                    before.pixels.height,
+                    before.pixels.width_mpt,
+                    before.pixels.height_mpt,
+                ) == (
+                    after.pixels.width,
+                    after.pixels.height,
+                    after.pixels.width_mpt,
+                    after.pixels.height_mpt,
+                )
+        });
         let approval_outdated = saved.is_some()
-            && approved.as_ref().is_none_or(|previous| {
-                let before = &previous.render;
-                let after = &plan.render;
-                !previous.current(source, page, renderer)
-                    || before.source_sha256 != after.source_sha256
-                    || before.page_count != after.page_count
-                    || before.runtime_sha256 != after.runtime_sha256
-                    || before.raster_output != after.raster_output
-                    || (
-                        before.pixels.width,
-                        before.pixels.height,
-                        before.pixels.width_mpt,
-                        before.pixels.height_mpt,
-                    ) != (
-                        after.pixels.width,
-                        after.pixels.height,
-                        after.pixels.width_mpt,
-                        after.pixels.height_mpt,
-                    )
+            && !draft.as_ref().is_some_and(|previous| {
+                previous.current(source, page, renderer)
+                    && previous.original_pixel_sha256 == plan.original_pixel_sha256
             });
         if let Some(token) = token {
             if token != approval_token {
                 return Err(render_mismatch());
             }
+            qr_review.require_complete()?;
             if saved.as_deref() != Some(&bytes) {
                 self.connection.execute(
                     "INSERT INTO privacy_redaction_pdf_pages (target_id, source_version_id, page, plan) VALUES (?1, ?2, ?3, ?4)
@@ -337,7 +362,8 @@ impl Project {
         Ok(PdfRedactionReview {
             approval_token,
             approval_outdated,
-            approved_regions: approved.map(|plan| plan.regions),
+            approved_regions: draft.map(|plan| plan.regions),
+            qr_review,
         })
     }
 

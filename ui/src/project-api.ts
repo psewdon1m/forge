@@ -200,7 +200,8 @@ export type RedactionRegion = { x0: number; y0: number; x1: number; y1: number }
 export type RedactionInput = { sourceVersion: string; format: AssetFormat | null; supported: boolean; paginated: boolean; regions: RedactionRegion[] | null;
   pageCount?: number; reviewedPages?: number[]; animated?: boolean };
 export type RedactionPreview = { png: string; width: number; height: number; approvalToken: string; approvalOutdated: boolean;
-  pageCount?: number; approvedRegions?: RedactionRegion[] | null; animated?: boolean; rasterOutput?: 'png' | 'pdf' };
+  pageCount?: number; approvedRegions?: RedactionRegion[] | null; animated?: boolean; rasterOutput?: 'png' | 'pdf';
+  qrReview: { findings: { mask: RedactionRegion; requiresFullMask: boolean }[]; blocking: boolean; downsampled: boolean; limited: boolean } };
 type RedactionRequest = AnalysisTarget & { sourceVersion: string; page?: number };
 export type SemanticFactClass = 'document.processing_status' | 'document.receipt_confirmation';
 export type SemanticRecipient = 'private-team' | 'trusted-external' | 'public-unknown' | 'known-background-facts';

@@ -118,8 +118,10 @@ function components(cargoNotices, metadataTools) {
   for (const crate of rustMetadata.packages) {
     if (!resolved.has(crate.id)) continue;
     const purl = 'pkg:cargo/' + crate.name + '@' + crate.version;
+    // quircs 0.10.3 declares MIT in Cargo.toml, but its shipped LICENSE is ISC.
+    const license = crate.name === 'quircs' && crate.version === '0.10.3' ? 'ISC' : crate.license;
     track({ type: members.has(crate.id) ? 'application' : 'library', 'bom-ref': purl, name: crate.name,
-      version: crate.version, purl, ...(crate.license ? { licenses: [{ expression: crate.license }] } : {}),
+      version: crate.version, purl, ...(license ? { licenses: [{ expression: license }] } : {}),
       ...(cargoNotices.has(crate.id) ? { properties: [{ name: 'forge:bundled-notices', value: cargoNotices.get(crate.id) }] } : {}),
     });
   }

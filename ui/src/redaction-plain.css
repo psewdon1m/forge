@@ -30,6 +30,8 @@
 .redaction-masks h3, .redaction-masks p, .redaction-sources p, .redaction-center p { margin: 0; }
 .redaction-masks ol { margin: 0; padding-left: 1.4rem; }
 .redaction-masks li button { margin-left: 0.22rem; }
+.redaction-qr h4 { margin: 0 0 0.35rem; }
+.redaction-qr ul { display: grid; gap: 0.25rem; list-style: none; margin: 0; padding: 0; max-height: 12rem; overflow: auto; }
 
 .redaction-viewport {
   flex: 1;

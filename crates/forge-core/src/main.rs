@@ -543,6 +543,7 @@ enum Command {
         source_version: Uuid,
         regions: Vec<RedactionRegion>,
         render: PdfRedactionRender,
+        original_raster: Option<PathBuf>,
         approval_token: Option<String>,
     },
     RevokeRedactionPdfPage {
@@ -1589,12 +1590,14 @@ fn execute(
                     source_version,
                     regions,
                     render,
+                    original_raster,
                     approval_token,
                 } => Ok(serde_json::to_value(project.review_redaction_pdf(
                     target_id,
                     source_version,
                     regions,
                     render,
+                    original_raster.as_deref(),
                     approval_token.as_deref(),
                 )?)?),
                 Command::RevokeRedactionPdfPage {

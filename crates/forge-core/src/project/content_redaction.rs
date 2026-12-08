@@ -1,5 +1,6 @@
 pub(super) mod office;
 pub(super) mod pdf;
+mod qr;
 pub(super) mod raster;
 pub(super) mod sequence;
 pub(super) mod word;
@@ -76,7 +77,7 @@ struct Plan {
 
 impl Plan {
     fn current_renderer(&self) -> bool {
-        self.schema_version == 1
+        self.schema_version == 2
             && self.renderer_version == RENDERER_VERSION
             && self.render_profile == RENDER_PROFILE
     }
@@ -138,6 +139,8 @@ pub struct RedactionPreview {
     height: u32,
     approval_token: String,
     approval_outdated: bool,
+    approved_regions: Option<Vec<RedactionRegion>>,
+    qr_review: qr::QrReview,
 }
 
 impl Project {
@@ -207,24 +210,31 @@ impl Project {
         regions: Vec<RedactionRegion>,
     ) -> Result<RedactionPreview> {
         let mut file = self.redaction_source(target, source)?;
-        let (_, output, plan) = render(self, &mut file, regions, || Ok(()))?;
+        let (_, output, plan, qr_review) = render(self, &mut file, regions, || Ok(()))?;
         if output.bytes.len() > MAX_PREVIEW_BYTES {
             return Err(Error::Limit);
         }
-        let approval_outdated = self.redaction_plan(target, source)?.is_some_and(|saved| {
-            serde_json::from_slice::<Plan>(&saved).map_or(true, |approved| {
-                !approved.current_renderer()
-                    || approved.source_version != plan.source_version
-                    || approved.source_sha256 != plan.source_sha256
-                    || (approved.width, approved.height) != (plan.width, plan.height)
-            })
-        });
+        let saved = self.redaction_plan(target, source)?;
+        let draft = saved
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice::<Plan>(bytes).ok())
+            .filter(|approved| {
+                approved.source_version == plan.source_version
+                    && approved.source_sha256 == plan.source_sha256
+                    && approved.renderer_version == plan.renderer_version
+                    && approved.render_profile == plan.render_profile
+                    && (approved.width, approved.height) == (plan.width, plan.height)
+            });
+        let approval_outdated =
+            saved.is_some() && !draft.as_ref().is_some_and(Plan::current_renderer);
         Ok(RedactionPreview {
             png: STANDARD.encode(output.bytes),
             width: output.width,
             height: output.height,
             approval_token: digest(&serde_json::to_vec(&plan)?),
             approval_outdated,
+            approved_regions: draft.map(|plan| plan.regions),
+            qr_review,
         })
     }
 
@@ -236,11 +246,12 @@ impl Project {
         approval_token: &str,
     ) -> Result<()> {
         let mut file = self.redaction_source(target, source)?;
-        let (_, output, plan) = render(self, &mut file, regions, || Ok(()))?;
+        let (_, output, plan, qr_review) = render(self, &mut file, regions, || Ok(()))?;
         let bytes = serde_json::to_vec(&plan)?;
         if digest(&bytes) != approval_token || output.bytes.len() > MAX_PREVIEW_BYTES {
             return Err(outdated());
         }
+        qr_review.require_complete()?;
         recheck_source(self, &mut file, &plan.source_sha256, || Ok(()))?;
         if self.redaction_plan(target, source)?.as_deref() != Some(&bytes) {
             self.connection.execute(
@@ -298,10 +309,12 @@ impl Project {
             .redaction_plan(target, source.version_id())?
             .ok_or_else(review_required)?;
         let saved_plan: Plan = serde_json::from_slice(&saved).map_err(|_| outdated())?;
-        let (identity, image, plan) = render(self, source, saved_plan.regions, checkpoint)?;
+        let (identity, image, plan, qr_review) =
+            render(self, source, saved_plan.regions, checkpoint)?;
         if serde_json::to_vec(&plan)? != saved {
             return Err(outdated());
         }
+        qr_review.require_complete()?;
         Ok(Prepared {
             identity,
             bytes: image.bytes,
@@ -499,7 +512,7 @@ fn render(
     source: &mut SourceFile,
     regions: Vec<RedactionRegion>,
     mut checkpoint: impl FnMut() -> Result<()>,
-) -> Result<(SourceIdentity, PngRebuild, Plan)> {
+) -> Result<(SourceIdentity, PngRebuild, Plan, qr::QrReview)> {
     let format = source.format().ok_or_else(unsupported)?;
     if !matches!(format, AssetFormat::Png | AssetFormat::Jpeg) {
         return Err(unsupported());
@@ -509,11 +522,13 @@ fn render(
             .into_parts();
     let (width, height, mut rgb) = raster::render(&bytes, format)?;
     checkpoint()?;
+    raster::validate_masks(width, height, &regions)?;
+    let qr_review = qr::inspect(&rgb, width, height, &regions);
     raster::mask(&mut rgb, width, height, &regions)?;
     let output = encode_rgb(width, height, &rgb)?;
     checkpoint()?;
     let plan = Plan {
-        schema_version: 1,
+        schema_version: 2,
         renderer_version: RENDERER_VERSION.into(),
         render_profile: RENDER_PROFILE.into(),
         source_version: identity.version_id,
@@ -524,7 +539,7 @@ fn render(
         preview_pixel_sha256: output.pixel_sha256.clone(),
         regions,
     };
-    Ok((identity, output, plan))
+    Ok((identity, output, plan, qr_review))
 }
 
 fn recheck_source(

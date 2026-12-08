@@ -2628,13 +2628,14 @@ async function reviewRedactionDocument(input, approving = false) {
   }
   const work = await privacyWork.create();
   const scratch = work.directory;
+  const originalRaster = path.join(scratch, 'page.rgb');
   try {
     const { png, render, animated } = await withRedactionDocumentSource(path.join(scratch, 'source.snapshot'), async destination => {
       const reply = await coreRequestWhenAvailable(input, { kind: 'stageRedactionDocument', targetId, sourceVersion, destination });
       if (!reply.ok) throw Object.assign(new Error(reply.error.message), { reply });
       return reply.value;
-    }, (source, snapshot) => reviewRedactionDocumentPage(rendererDirectory, source, snapshot, page, regions));
-    const reply = await coreRequestWhenAvailable(input, { kind: 'reviewRedactionPdf', targetId, sourceVersion, regions, render,
+    }, (source, snapshot) => reviewRedactionDocumentPage(rendererDirectory, source, snapshot, page, regions, originalRaster));
+    const reply = await coreRequestWhenAvailable(input, { kind: 'reviewRedactionPdf', targetId, sourceVersion, regions, render, originalRaster,
       ...(approving && { approvalToken }) });
     if (!reply.ok || approving) return reply;
     return { ok: true, value: { ...reply.value, png, width: render.pixels.width, height: render.pixels.height,

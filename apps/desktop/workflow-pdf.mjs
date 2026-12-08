@@ -231,12 +231,14 @@ export async function reviewSemanticVisual(rendererDirectory, source, snapshot, 
   });
 }
 
-export async function reviewRedactionDocumentPage(rendererDirectory, source, snapshot, page, regions) {
+export async function reviewRedactionDocumentPage(rendererDirectory, source, snapshot, page, regions, originalRaster) {
   const runtimeSha256 = officeInput(snapshot.format) ? officeRuntimeDigest() : undefined;
   return renderDocumentPages(rendererDirectory, source, { ...snapshot, runtimeSha256 }, async (pageCount, raster, _signal, presentation) => {
     if (!Number.isSafeInteger(page) || page < 1 || page > pageCount) throw pdfError('RENDER_MISMATCH', 'The selected PDF page is unavailable.');
     const { preview, pixels, ...geometry } = await raster(page, 'review', regions);
     if (preview.byteLength > 24 * 1024 * 1024) throw pdfError('LIMIT', 'The PDF preview exceeds the size limit.');
+    const original = regions.length ? (await raster(page, 'rgb')).pixels : pixels;
+    await writeFile(originalRaster, original, { flag: 'wx', mode: 0o600 });
     return {
       png: Buffer.from(preview).toString('base64'),
       animated: presentation?.animated,
