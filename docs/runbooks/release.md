@@ -161,6 +161,8 @@ foreach ($executable in @("Forge-Installer-$version.exe", "Forge-Setup-$version.
 
 Run the verified installer wizard. Choose a local NTFS folder and verify the resulting Start menu and selected desktop shortcuts. Record the exact Windows build, runtime observations, and the configured DOCX and PDF editors with their open, edit and import results. Check that this installation starts and opens a project offline. Use **Check for updates** and record that the public Stable channel skips this prerelease.
 
+The Windows candidate smoke records installation from the local delivery. For isolated installer evidence, run `tests/windows-installer.ps1 -RequireOffline` with the exact installer, version and package SHA-256 in a disposable Windows profile on a VM with networking disabled. The script checks for active non-loopback adapters before installation and at installer and removal checkpoints, and records the installer and package digests. Record the subsequent offline app launch and project opening as a separate observation.
+
 On the same supported Windows host, use isolated standard-user profiles to qualify the F07 lifecycle on the exact checked-out revision with the isolated test-signed deliveries. Use the candidate-target scenario for a successful Settings update from the test predecessor to the target version using the same local package as first install, then restore the original project from its backup and check manual rollback. Test automatic rollback and interruption using the matching disposable successor fixtures. To use the cross-build toolchain, run `./scripts/build-core-windows-dev.ps1` in place of the native Core build and copy, and add `--docker` to the Node commands.
 
 ```powershell

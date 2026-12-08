@@ -24,7 +24,7 @@ const smoke = JSON.parse(await read('forge-package-smoke.json'));
 const setupSha256 = await digest(setup);
 if (Object.hasOwn(smoke, 'delivery') || smoke.outcome !== 'PASS' || smoke.candidateCommitIsFixture !== false || smoke.candidateCommit !== commitSha ||
     smoke.version !== version || smoke.packageSha256 !== manifest.artifact.sha256 || smoke.setupSha256 !== setupSha256 ||
-    smoke.offNetwork !== true || smoke.launchedExactSlotAndCreatedLocalProject !== true) {
+    smoke.installedFromLocalDelivery !== true || smoke.launchedExactSlotAndCreatedLocalProject !== true) {
   throw new Error('Candidate smoke evidence is missing or does not match this package');
 }
 let metadataRuntime;

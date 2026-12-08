@@ -2,10 +2,25 @@ param(
     [Parameter(Mandatory)][string]$Installer,
     [Parameter(Mandatory)][ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string]$Version,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$PackageSha256,
-    [string]$PreviousDelivery
+    [string]$PreviousDelivery,
+    [switch]$RequireOffline
 )
 
 $ErrorActionPreference = 'Stop'
+$networkChecks = [Collections.Generic.List[string]]::new()
+function Confirm-Offline([string]$Checkpoint) {
+    if (!$RequireOffline) { return }
+    $connected = @([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object {
+        $_.OperationalStatus -eq [System.Net.NetworkInformation.OperationalStatus]::Up -and
+        $_.NetworkInterfaceType -ne [System.Net.NetworkInformation.NetworkInterfaceType]::Loopback
+    })
+    if ($connected.Count) {
+        throw "Offline qualification requires a Windows environment with no active non-loopback adapters ($Checkpoint)."
+    }
+    $networkChecks.Add($Checkpoint)
+}
+
+Confirm-Offline 'preflight'
 $installerPath = (Resolve-Path -LiteralPath $Installer).ProviderPath
 $metadata = (Get-Item -LiteralPath $installerPath).VersionInfo
 $fileVersion = @($metadata.FileMajorPart, $metadata.FileMinorPart, $metadata.FileBuildPart, $metadata.FilePrivatePart) -join '.'
@@ -37,11 +52,13 @@ New-Item -ItemType Directory -Path $fixture | Out-Null
 $shell = New-Object -ComObject WScript.Shell
 
 function Invoke-Wizard([string]$Tasks) {
+    Confirm-Offline 'before-install'
     $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
         ('/GROUP="' + $group + '"'), ('/TASKS="' + $Tasks + '"'),
         ('/LOG="' + $log + '"'))
     if (!$PreviousDelivery) { $arguments += '/DIR="' + $destination + '"' }
     $result = Start-Process -FilePath $installerPath -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
+    Confirm-Offline 'after-install'
     if ($result.ExitCode -ne 0) {
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 30 }
         throw "Forge installer failed with exit code $($result.ExitCode)."
@@ -107,7 +124,9 @@ if (!(Test-Path -LiteralPath $uninstall)) { throw 'Forge is missing from install
 
 $uninstaller = @(Get-ChildItem -LiteralPath (Join-Path $destination 'Installer') -File -Filter 'unins*.exe')
 if ($uninstaller.Count -ne 1) { throw 'Expected one Forge uninstaller.' }
+Confirm-Offline 'before-uninstall'
 $result = Start-Process -FilePath $uninstaller[0].FullName -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru -WindowStyle Hidden
+Confirm-Offline 'after-uninstall'
 if ($result.ExitCode -ne 0 -or (Test-Path -LiteralPath $installation) -or
     (Test-Path -LiteralPath $desktop) -or (Test-Path -LiteralPath $menu) -or (Test-Path -LiteralPath $uninstall) -or
     [IO.File]::ReadAllText($sentinel) -ne 'Retained Forge profile') {
@@ -120,12 +139,14 @@ Copy-Item -LiteralPath (Join-Path $installation "slots/$($active.slot)/forge-upd
 $nestedProject = Join-Path $installation 'Nested project/.forge/workspace.sqlite'
 New-Item -ItemType Directory -Path (Split-Path -Parent $nestedProject) -Force | Out-Null
 [IO.File]::WriteAllText($nestedProject, 'Preserved project metadata')
+Confirm-Offline 'before-full-removal'
 & $worker remove-installation $installation
 if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $launcher) -or (Test-Path -LiteralPath $sentinel) -or
     (Test-Path -LiteralPath $desktop) -or (Test-Path -LiteralPath $menu) -or (Test-Path -LiteralPath $uninstall) -or
     [IO.File]::ReadAllText($nestedProject) -ne 'Preserved project metadata') {
     throw 'Full removal did not remove local application data and retain the nested project.'
 }
+Confirm-Offline 'after-full-removal'
 Remove-Item -LiteralPath $worker
 
 [ordered]@{
@@ -133,7 +154,11 @@ Remove-Item -LiteralPath $worker
     version = $Version
     fileVersion = $fileVersion
     productVersion = $productVersion
+    windowsBuild = [Environment]::OSVersion.Version.Build
     packageSha256 = $PackageSha256
+    installerSha256 = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    systemNetworkIsolation = $(if ($RequireOffline) { 'no-active-adapters-at-checkpoints' } else { 'not-assessed' })
+    networkIsolationCheckpoints = $networkChecks.ToArray()
     customDestination = !$PreviousDelivery
     upgradedInPlaceAndRetainedRollback = [bool]$PreviousDelivery
     startMenuShortcut = $true
