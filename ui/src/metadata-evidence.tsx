@@ -13,8 +13,8 @@ const deepStatus: Record<MetadataDeepStatus, string> = {
   error: 'Extractor failed or returned an invalid result',
 };
 
-function ProtectedTag({ selection, fileSha256, reader, tag }: {
-  selection: MetadataSelection; fileSha256: string; reader: string; tag: string;
+function ProtectedTag({ selection, fileSha256, reader, tag, kind }: {
+  selection: MetadataSelection; fileSha256: string; reader: string; tag: string; kind: 'path' | 'URL';
 }) {
   const [value, setValue] = useState<unknown>();
   const [pending, setPending] = useState(false);
@@ -41,8 +41,8 @@ function ProtectedTag({ selection, fileSha256, reader, tag }: {
   return <li>
     <code>{tag}</code>{' '}
     <button type="button" disabled={pending} aria-expanded={value !== undefined} aria-label={
-      (value === undefined ? 'Reveal private path for ' : 'Hide private path for ') + tag
-    } onClick={() => void toggle()}>{value === undefined ? 'Reveal private path' : 'Hide private path'}</button>
+      (value === undefined ? 'Reveal private ' : 'Hide private ') + kind + ' for ' + tag
+    } onClick={() => void toggle()}>{(value === undefined ? 'Reveal private ' : 'Hide private ') + kind}</button>
     {message && <p role="status">{message}</p>}
     {value !== undefined && <pre>{typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>}
   </li>;
@@ -100,11 +100,12 @@ export function RawMetadata({ projectId, targetId, resultId, versionId, sourceTa
         <p>{reason ? readerIssueText[reason] : deepStatus[status]}</p>
         {match && <details open><summary>{match[0]}</summary><pre>{JSON.stringify(match[1], null, 2)}</pre></details>}
         {tags && <details><summary>Show private extracted tags</summary><pre>{JSON.stringify(tags, null, 2)}</pre></details>}
-        {!!protectedPathTags?.length && fileSha256 && <section aria-label="Protected filesystem paths">
-          <p>Filesystem paths can identify a person or device. Reveal them only in a private view.</p>
+        {!!protectedPathTags?.length && fileSha256 && <section aria-label="Protected locations">
+          <p>Paths and URLs can contain identifying information or tokens. Reveal them only in a private view.</p>
           <ul>{protectedPathTags.map(tag => <ProtectedTag key={fileSha256 + ':' + tag}
             selection={{ projectId, targetId, resultId, versionId }} fileSha256={fileSha256}
-            reader={tool} tag={tag} />)}</ul>
+            reader={tool} tag={tag}
+            kind={JSON.stringify(tags?.[tag])?.includes('"Private URL present"') ? 'URL' : 'path'} />)}</ul>
         </section>}
       </section>;
     })}

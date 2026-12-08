@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { _electron, expect } from '@playwright/test';
 import electron from 'electron';
+import { bundledExifTool } from '../apps/desktop/bundled-metadata.mjs';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
 import { chromeCommand } from './chrome-command.mjs';
 
@@ -21,6 +22,7 @@ const project = path.join(run, title);
 const analyzer = 'HEIF item inventory';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const pathCanary = 'PRIVATE_HEIF_LOCATION';
+const privateUrl = 'https://localhost/' + pathCanary;
 const xmpCanary = 'PRIVATE_HEIF_XMP';
 const xmp = Buffer.from('<x:xmpmeta xmlns:x="adobe:ns:meta/">' + xmpCanary + '</x:xmpmeta>');
 const heifExif = Buffer.from('0000000049492a0008000000000000000000', 'hex');
@@ -96,7 +98,7 @@ function fixture({ absolute = false, wide = true, invalidRef = false, duplicate 
         aux('urn:mpeg:mpegB:cicp:systems:auxiliary:alpha'), aux('urn:mpeg:mpegB:cicp:systems:auxiliary:depth')),
       full('ipma', wide ? 1 : 0, wide ? 1 : 0, u32(associations.length), ...associations)),
       box('grpl', full('altr', 0, 0, u32(9000), u32(2), u32(wide ? primaryId : primaryId - 69999), u32(wide ? toneId : toneId - 69999))),
-      external ? box('dinf', full('dref', 0, 0, u32(1), full('url ', 0, 0, 'https://localhost/' + pathCanary, [0]))) : Buffer.alloc(0),
+      external ? box('dinf', full('dref', 0, 0, u32(1), full('url ', 0, 0, privateUrl, [0]))) : Buffer.alloc(0),
       absolute ? Buffer.alloc(0) : box('idat', imageBytes));
   };
   const meta = metadata(0);
@@ -127,7 +129,7 @@ for (const item of reference) {
 
 process.env.FORGE_METADATA_EXIFTOOL = path.join(run, 'reader-not-installed.exe');
 const core = new CoreClient(executable);
-let app;
+let app, readerCore;
 const byItem = (report, id) => report.structure.resources.find(node => node.kind === 'heifItem' &&
   report.structure.observations.some(row => row.file === node.id && row.property === 'Item ID' && row.value === id));
 const nodeId = (report, node) => report.structure.observations.find(row => row.file === node && row.property === 'Item ID')?.value;
@@ -171,7 +173,7 @@ try {
   const reports = {};
   for (const [name, bytes] of Object.entries(fixtures)) {
     const report = reports[name] = await request('metadataDeep', select(name));
-    assert.equal(report.algorithm, 'forge.metadata.deep.v17');
+    assert.equal(report.algorithm, 'forge.metadata.deep.v18');
     assert.equal(report.fileSha256, sha(bytes), name);
     assert(!JSON.stringify(report.structure).includes(pathCanary), name);
     for (const node of (report.structure.resources ?? []).filter(row => row.id.startsWith('root:'))) {
@@ -246,7 +248,37 @@ try {
   }
   for (const [name, bytes] of Object.entries(fixtures)) assert.deepEqual(await readFile(path.join(project, name)), bytes, name);
   await writeFile(path.join(run, 'core-observations.json'), JSON.stringify({ publicReport, reports }, null, 2));
-  core.close();
+  await core.close();
+
+  const exifTool = slot
+    ? await bundledExifTool(path.join(slot, 'resources'), path.join(run, 'Qualified reader'))
+    : process.env.FORGE_TEST_HEIF_EXIFTOOL;
+  if (slot) assert(exifTool, 'The installed Metadata Runtime must provide ExifTool');
+  if (exifTool) {
+    process.env.FORGE_METADATA_EXIFTOOL = exifTool;
+    readerCore = new CoreClient(executable);
+    const call = async (kind, args = {}) => {
+      const reply = await readerCore.request({ kind, ...args });
+      assert(reply.ok, JSON.stringify(reply.error));
+      return reply.value;
+    };
+    await call('open', { directory: project });
+    const deep = await call('metadataDeep', select(external));
+    const quickTime = deep.extractors.find(row => row.tool === 'ExifTool' && row.status === 'complete');
+    assert(quickTime?.protectedPathTags?.includes('QuickTime:URL'));
+    assert.equal(quickTime.tags['QuickTime:URL'], 'Private URL present');
+    assert(!JSON.stringify(deep).includes(pathCanary));
+    await writeFile(staged, JSON.stringify(deep));
+    await call('metadataReport', { ...stored, staged });
+    for (const output of [await call('metadataPublicReport', stored), await call('datasetWorkbook', { nodeId: dataset })]) {
+      assert(!JSON.stringify(output).includes(pathCanary));
+    }
+    const reveal = { ...select(external), reader: 'ExifTool', key: 'QuickTime:URL', fileSha256: deep.fileSha256 };
+    assert.equal(await call('metadataProtectedTag', reveal), privateUrl);
+    const stale = await readerCore.request({ kind: 'metadataProtectedTag', ...reveal, fileSha256: '0'.repeat(64) });
+    assert.equal(stale.error?.code, 'SOURCE_CHANGED');
+    await readerCore.close();
+  }
 
   app = await _electron.launch({
     executablePath: slot ? path.join(slot, 'Forge.exe') : electron, args: slot ? [] : [root],
@@ -279,9 +311,22 @@ try {
   await edges.getByRole('button', { name: 'Alpha channel (70006)' }).click();
   await expect(fields.getByRole('table', { name: 'Structure observations' })).toContainText('Declared auxiliary role');
   await expect(fields).not.toContainText(pathCanary);
+  if (exifTool) {
+    await page.getByRole('button', { name: external, exact: true }).click();
+    await fields.getByRole('button', { name: 'Raw tags', exact: true }).click();
+    const raw = fields.getByRole('region', { name: 'Raw metadata' });
+    const reveal = raw.getByRole('button', { name: 'Reveal private URL for QuickTime:URL', exact: true });
+    await expect(reveal).toBeVisible({ timeout: 65_000 });
+    await expect(raw).not.toContainText(privateUrl);
+    await reveal.click();
+    await expect(raw.getByText(privateUrl, { exact: true })).toBeVisible();
+    await raw.getByRole('button', { name: 'Hide private URL for QuickTime:URL', exact: true }).click();
+    await expect(raw).not.toContainText(privateUrl);
+  }
   const summary = { outcome: 'PASS', run, installed: Boolean(slot), coreSha256: sha(await readFile(executable)),
     synthetic: Object.keys(fixtures).length - reference.length, reference: reference.length, exactEmbeddedExtraction: true,
-    privateDataExcluded: true, sourcesPreserved: true, desktopRoleLinks: true };
+    privateDataExcluded: true, sourcesPreserved: true, desktopRoleLinks: true,
+    protectedExternalUrlCheckedWithExifTool: Boolean(exifTool) };
   await writeFile(path.join(run, 'observations.json'), JSON.stringify(summary, null, 2));
   console.log(JSON.stringify(summary));
 } catch (error) {
@@ -292,5 +337,6 @@ try {
   throw error;
 } finally {
   core.close();
+  readerCore?.close();
   await app?.close();
 }

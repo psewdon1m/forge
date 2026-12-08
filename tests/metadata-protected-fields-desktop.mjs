@@ -149,7 +149,7 @@ try {
   await expect(inspector.getByText('Embedded filesystem path', { exact: true })).toBeVisible();
   await inspector.getByRole('button', { name: 'Raw tags', exact: true }).click();
   const raw = inspector.getByRole('region', { name: 'Raw metadata' });
-  const protectedTags = raw.getByRole('region', { name: 'Protected filesystem paths' });
+  const protectedTags = raw.getByRole('region', { name: 'Protected locations' });
   await expect(protectedTags.getByText(/Reveal them only in a private view/)).toBeVisible();
   assert.doesNotMatch(await raw.textContent(), /ForgePathCanary/u);
   await protectedTags.getByRole('button', { name: 'Reveal private path for ' + pathTag, exact: true }).click();

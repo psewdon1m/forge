@@ -34,7 +34,7 @@ pub use preview::MetadataPreview;
 use stats::CollectionStats;
 use tools::Tools;
 
-const ALGORITHM: &str = "forge.metadata.file-inspector.v9";
+const ALGORITHM: &str = "forge.metadata.file-inspector.v10";
 const HEADER_LIMIT: usize = 64 * 1024;
 const MAX_EXIF_BYTES: usize = 256 * 1024;
 

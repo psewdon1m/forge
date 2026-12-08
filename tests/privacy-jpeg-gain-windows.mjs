@@ -299,7 +299,7 @@ try {
     const { asset } = files.find(({ asset }) => path.basename(asset.name) === name);
     const deep = await request({ kind: 'metadataDeep', targetId: inspect, resultId: basic.id, versionId: asset.versionId });
     const field = property => deep.structure.observations.find(item => item.group === 'JPEG' && item.property === property)?.value;
-    assert.equal(deep.algorithm, 'forge.metadata.deep.v17');
+    assert.equal(deep.algorithm, 'forge.metadata.deep.v18');
     assert.equal(field('HDR gain map'), i >= 1 && i <= 4 ? true : undefined);
     if (i >= 1 && i <= 4) {
       assert.equal(field('XMP gain map'), i !== 3);
