@@ -201,6 +201,13 @@ export type RedactionDraft = { binding: string; revision: string; regions: Redac
 export type RedactionDraftAction = { kind: 'replace'; regions: RedactionRegion[] } | { kind: 'undo' | 'redo' };
 export type RedactionCopyDestination = { kind: 'selected'; pages: number[] } | { kind: 'all' };
 export type RedactionCopyResult = { changedPages: number[]; unchangedPages: number[] };
+export type RedactionMaskSearch = { kind: 'text'; query: string } | { kind: 'faces' };
+export type RedactionSuggestions = {
+  kind: RedactionMaskSearch['kind'];
+  status: 'complete' | 'incomplete' | 'unavailable' | 'unsupported';
+  suggestions: { region: RedactionRegion; label?: string }[];
+  alternativeText?: 'different' | 'matches' | 'unchecked';
+};
 export type RedactionInput = { sourceVersion: string; format: AssetFormat | null; supported: boolean; paginated: boolean; regions: RedactionRegion[] | null;
   pageCount?: number; reviewedPages?: number[]; animated?: boolean };
 export type RedactionPreview = { png: string; width: number; height: number; approvalToken: string; approvalOutdated: boolean;
@@ -789,6 +796,8 @@ declare global {
         redactionCopyMask(input: AnalysisTarget & { sourceVersion: string; operationId: string;
           request: Pick<RedactionDraft, 'binding' | 'revision'> & { page: number; index: number; destination: RedactionCopyDestination } }): Promise<Reply<RedactionCopyResult>>;
         redactionCancelCopy(input: AnalysisTarget & { operationId: string }): Promise<Reply<boolean>>;
+        redactionFindMasks(input: RedactionRequest & RedactionMaskSearch & { operationId: string; binding: string }): Promise<Reply<RedactionSuggestions>>;
+        redactionCancelScan(input: AnalysisTarget & { operationId: string }): Promise<Reply<boolean>>;
         redactionDraftRetention(input: AnalysisTarget & { keep: boolean }): Promise<Reply<object>>;
         semanticReview(input: AnalysisTarget): Promise<Reply<SemanticReview>>;
         semanticSourcePage(input: AnalysisTarget & { sourceVersion: string; page: number }): Promise<Reply<{ png: string; width: number; height: number }>>;

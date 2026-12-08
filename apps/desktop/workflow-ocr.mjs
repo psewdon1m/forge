@@ -21,16 +21,19 @@ function Wait-Result($operation, [type]$resultType) {
   return $task.GetAwaiter().GetResult()
 }
 $structured = $env:FORGE_OCR_STRUCTURED -eq '1'
+$faceOnly = $env:FORGE_OCR_FACE_ONLY -eq '1'
 $engine = $null
-try {
-  $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
-  $null = [Windows.Media.Ocr.OcrResult, Windows.Foundation, ContentType=WindowsRuntime]
-  $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-  if ($null -eq $engine) {
-    $language = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | Select-Object -First 1
-    if ($null -ne $language) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($language) }
-  }
-} catch { if (-not $structured) { throw } }
+if (-not $faceOnly) {
+  try {
+    $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+    $null = [Windows.Media.Ocr.OcrResult, Windows.Foundation, ContentType=WindowsRuntime]
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+    if ($null -eq $engine) {
+      $language = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | Select-Object -First 1
+      if ($null -ne $language) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($language) }
+    }
+  } catch { if (-not $structured) { throw } }
+}
 if ($null -eq $engine -and -not $structured) { throw 'OCR has no available language.' }
 $file = [System.IO.File]::OpenRead($env:FORGE_OCR_IMAGE)
 try {
@@ -70,11 +73,12 @@ try {
               $faceList = [System.Collections.Generic.IList[object]].GetGenericTypeDefinition().MakeGenericType($faceType)
               $gray = [Windows.Graphics.Imaging.SoftwareBitmap]::Convert($bitmap, [Windows.Graphics.Imaging.BitmapPixelFormat]::Gray8)
               try {
-                $faces = @(Wait-Result ($detector.DetectFacesAsync($gray)) $faceList | Select-Object -First 32 | ForEach-Object {
+                $found = @(Wait-Result ($detector.DetectFacesAsync($gray)) $faceList | Select-Object -First 33)
+                $faces = @($found | Select-Object -First 32 | ForEach-Object {
                   $box = $_.FaceBox
                   @{ box = @($box.X, $box.Y, $box.Width, $box.Height) }
                 })
-                $faceStatus = 'complete'
+                $faceStatus = if ($found.Count -gt 32) { 'incomplete' } else { 'complete' }
               } finally { $gray.Dispose() }
             }
           } catch { $faceStatus = 'unavailable' }
@@ -129,7 +133,15 @@ export async function recognizePdfPage(rasterize, directory, { structured = fals
   return { ...portable, faces: native?.faces ?? [], faceStatus: native?.faceStatus ?? 'unavailable' };
 }
 
-async function windowsOcr(pixels, directory, { structured, faces, signal }) {
+export async function detectVisibleFaces(png, directory, signal) {
+  if (process.platform !== 'win32') return { status: 'unsupported', boxes: [] };
+  if (png.length > 16 * 1024 * 1024) return { status: 'incomplete', boxes: [] };
+  const result = await windowsOcr(png, directory, { structured: true, faces: true, faceOnly: true, signal });
+  signal?.throwIfAborted();
+  return { status: result?.faceStatus ?? 'unavailable', boxes: result?.faces ?? [] };
+}
+
+async function windowsOcr(pixels, directory, { structured, faces, faceOnly, signal }) {
   const { SystemRoot, WINDIR } = process.env;
   if (process.platform !== 'win32' || !SystemRoot || !path.isAbsolute(SystemRoot)) return null;
   const executable = path.join(SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -138,7 +150,7 @@ async function windowsOcr(pixels, directory, { structured, faces, signal }) {
   try {
     const { stdout } = await execute(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', command], {
       cwd: directory, env: { SystemRoot, WINDIR, TEMP: directory, TMP: directory, FORGE_OCR_IMAGE: image,
-        FORGE_OCR_STRUCTURED: structured ? '1' : '0', FORGE_OCR_FACE: faces ? '1' : '0' },
+        FORGE_OCR_STRUCTURED: structured ? '1' : '0', FORGE_OCR_FACE: faces ? '1' : '0', FORGE_OCR_FACE_ONLY: faceOnly ? '1' : '0' },
       encoding: 'utf8', windowsHide: true, timeout: 20_000, maxBuffer: 1024 * 1024, signal,
     });
     return structured ? { ...JSON.parse(stdout), method: 'windowsOcr' } : stdout.trim();

@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import type { RedactionCopyDestination, RedactionDraft, RedactionDraftAction, RedactionInput, RedactionPreview, RedactionRegion } from './project-api';
+import type { RedactionCopyDestination, RedactionDraft, RedactionDraftAction, RedactionInput, RedactionMaskSearch, RedactionPreview, RedactionRegion, RedactionSuggestions } from './project-api';
 import type { WorkflowStatus } from './workflow-controls';
 import './redaction-plain.css';
 
@@ -10,6 +10,8 @@ type Rotation = 0 | 90 | 180 | 270;
 const pngSource = (preview: RedactionPreview) => `data:image/png;base64,${preview.png}`;
 const pageKey = (sourceVersion: string, page?: number) => `${sourceVersion}:${page ?? 0}`;
 const sameRegion = (a: RedactionRegion, b: RedactionRegion) => a.x0 === b.x0 && a.x1 === b.x1 && a.y0 === b.y0 && a.y1 === b.y1;
+const intersects = (a: RedactionRegion, b: RedactionRegion) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+const contains = (a: RedactionRegion, b: RedactionRegion) => a.x0 <= b.x0 && a.x1 >= b.x1 && a.y0 <= b.y0 && a.y1 >= b.y1;
 const sourceComplete = (input: RedactionInput) => input.paginated
   ? !!input.pageCount && input.reviewedPages?.length === input.pageCount : input.regions !== null;
 
@@ -27,7 +29,7 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
   const [pickedPage, setPickedPage] = useState(1);
   const [failure, setFailure] = useState('');
   const [changingRetention, setChangingRetention] = useState(false);
-  const [copying, setCopying] = useState(false);
+  const [reviewJobBusy, setReviewJobBusy] = useState(false);
   const [retentionError, setRetentionError] = useState('');
   const [outdated, setOutdated] = useState<string[]>([]);
   const api = window.forge?.project;
@@ -64,7 +66,7 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
   }
   return <section className="redaction-plain" aria-label="Content Redaction review">
     <aside className="redaction-sources" aria-label="Source files">
-      {files.map((input, index) => <button key={input.sourceVersion} type="button" disabled={disabled || copying}
+      {files.map((input, index) => <button key={input.sourceVersion} type="button" disabled={disabled || reviewJobBusy}
         aria-pressed={file?.sourceVersion === input.sourceVersion} onClick={() => { setPicked(input.sourceVersion); setPickedPage(1); }}>
         <strong>Source {index + 1}{input.format ? ` · ${input.format.toUpperCase()}` : ''}</strong>
         <span>{!input.supported ? 'Unsupported' : sourceOutdated(input.sourceVersion) ? 'Outdated'
@@ -73,7 +75,7 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
       {file && page !== undefined && file.pageCount && <nav aria-label={file.animated ? 'Animation states' : 'Document pages'} className="redaction-pages">
         {Array.from({ length: file.pageCount }, (_, index) => {
           const number = index + 1;
-          return <button key={number} type="button" disabled={disabled || copying} aria-pressed={number === page} onClick={() => setPickedPage(number)}>
+          return <button key={number} type="button" disabled={disabled || reviewJobBusy} aria-pressed={number === page} onClick={() => setPickedPage(number)}>
             <strong>{file.animated ? 'State' : 'Page'} {number}</strong>
             <span>{outdated.includes(pageKey(file.sourceVersion, number)) ? 'Outdated'
               : file.reviewedPages?.includes(number) ? 'Approved' : 'Needs review'}</span>
@@ -82,10 +84,10 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
       </nav>}
       {unavailable > 0 && <p role="alert">{unavailable} connected files are unavailable.</p>}
       {!files.length && <p>Connect a supported image, PDF, office document or text file to review it.</p>}
-      <label><input type="checkbox" checked={inputs.keepDrafts} disabled={disabled || changingRetention || copying}
+      <label><input type="checkbox" checked={inputs.keepDrafts} disabled={disabled || changingRetention || reviewJobBusy}
         onChange={event => void setRetention(event.currentTarget.checked)} /> Keep mask drafts in this project</label>
       {retentionError && <p role="alert">{retentionError}</p>}
-      <button type="button" disabled={disabled || changingRetention || copying || !allApproved} onClick={onRun}>Run verified redaction</button>
+      <button type="button" disabled={disabled || changingRetention || reviewJobBusy || !allApproved} onClick={onRun}>Run verified redaction</button>
       {status?.state === 'running' && <progress aria-label="Verifying redaction" max={1} value={status.redaction?.fraction} />}
       {status?.detail && <p role={status.state === 'error' ? 'alert' : 'status'}>{status.detail}</p>}
     </aside>
@@ -93,7 +95,7 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
       projectId={projectId} targetId={targetId} disabled={disabled || changingRetention}
       onPageCount={(count, animated) => setInputs(previous => previous && ({ ...previous, files: previous.files.map(value =>
         value.sourceVersion === file.sourceVersion ? { ...value, pageCount: count, animated } : value) }))}
-      onOutdated={setOutdated} onCopyBusy={setCopying} onCopied={changedPages => {
+      onOutdated={setOutdated} onReviewBusy={setReviewJobBusy} onCopied={changedPages => {
         if (!changedPages.length) return;
         const keys = new Set(changedPages.map(number => pageKey(file.sourceVersion, number)));
         setOutdated(previous => previous.filter(key => !keys.has(key)));
@@ -118,7 +120,7 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
   </section>;
 }
 
-function RedactionReview({ input, page, projectId, targetId, disabled, onPageCount, onOutdated, onApproval, onCopyBusy, onCopied }: {
+function RedactionReview({ input, page, projectId, targetId, disabled, onPageCount, onOutdated, onApproval, onReviewBusy, onCopied }: {
   input: RedactionInput;
   page?: number;
   projectId: string;
@@ -127,7 +129,7 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
   onPageCount: (count: number, animated?: boolean) => void;
   onOutdated: (update: (versions: string[]) => string[]) => void;
   onApproval: (regions: RedactionRegion[] | null) => void;
-  onCopyBusy: (busy: boolean) => void;
+  onReviewBusy: (busy: boolean) => void;
   onCopied: (pages: number[]) => void;
 }) {
   const api = window.forge!.project;
@@ -148,6 +150,9 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
   const [copyScope, setCopyScope] = useState<'selected' | 'all'>('selected');
   const [copyPages, setCopyPages] = useState<number[]>([]);
   const [copyStatus, setCopyStatus] = useState('');
+  const [query, setQuery] = useState('');
+  const [suggestions, setSuggestions] = useState<RedactionSuggestions>();
+  const [suggestedRegion, setSuggestedRegion] = useState<RedactionRegion>();
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState<Rotation>(0);
   const [grid, setGrid] = useState(false);
@@ -158,12 +163,16 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
   const image = useRef<HTMLDivElement>(null);
   const active = useRef(false);
   const copyOperation = useRef<string | undefined>(undefined);
+  const scanOperation = useRef<string | undefined>(undefined);
   const copyScopeId = useId();
   const reportPageCount = useEffectEvent(onPageCount);
 
   useEffect(() => () => {
     if (copyOperation.current) {
       void api.redactionCancelCopy({ projectId, targetId, operationId: copyOperation.current }).catch(() => {});
+    }
+    if (scanOperation.current) {
+      void api.redactionCancelScan({ projectId, targetId, operationId: scanOperation.current }).catch(() => {});
     }
   }, [api, projectId, targetId]);
 
@@ -239,6 +248,8 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
     setFinal(undefined);
     setMode('edit');
     setCopyMask(undefined);
+    setSuggestions(undefined);
+    setSuggestedRegion(undefined);
     setReload(value => value + 1);
   }
 
@@ -271,7 +282,7 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
     const destination: RedactionCopyDestination = copyScope === 'all'
       ? { kind: 'all' } : { kind: 'selected', pages: copyPages };
     setBusy(true);
-    onCopyBusy(true);
+    onReviewBusy(true);
     setFailure('');
     setCopyStatus('');
     try {
@@ -293,7 +304,29 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
     } catch { if (active.current) setFailure('Could not copy the mask.'); }
     finally {
       copyOperation.current = undefined;
-      onCopyBusy(false);
+      onReviewBusy(false);
+      if (active.current) setBusy(false);
+    }
+  }
+
+  async function searchMasks(search: RedactionMaskSearch) {
+    if (!canEdit || !draft) return;
+    const operationId = crypto.randomUUID();
+    scanOperation.current = operationId;
+    setBusy(true);
+    onReviewBusy(true);
+    setFailure('');
+    setSuggestions(undefined);
+    setSuggestedRegion(undefined);
+    try {
+      const reply = await api.redactionFindMasks({ projectId, targetId, sourceVersion, page, binding: draft.binding, operationId, ...search });
+      if (!active.current) return;
+      if (reply.ok) setSuggestions(reply.value);
+      else if (reply.error.code !== 'CANCELLED') handleDraftError(reply.error);
+    } catch { if (active.current) setFailure('Could not search the current preview.'); }
+    finally {
+      scanOperation.current = undefined;
+      onReviewBusy(false);
       if (active.current) setBusy(false);
     }
   }
@@ -353,6 +386,8 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
   const destinationPages = Array.from({ length: original?.pageCount ?? 0 }, (_, index) => index + 1)
     .filter(number => number !== page);
   const destinationUnit = original?.animated ? 'states' : 'pages';
+  const textAtMaskEdge = suggestions?.kind === 'text' && suggestions.suggestions.some(({ region }) =>
+    !regions.some(mask => contains(mask, region)) && regions.some(mask => intersects(mask, region)));
   const qrReview = final?.qrReview ?? original?.qrReview;
   const width = (original?.width ?? 0) * fit * zoom;
   const height = (original?.height ?? 0) * fit * zoom;
@@ -398,11 +433,16 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
             {mode === 'edit' && [...regions, ...(dragRegion ? [dragRegion] : [])].map((region, index) => <div key={index} className="redaction-region"
               style={{ left: region.x0 / original.width * 100 + '%', top: region.y0 / original.height * 100 + '%',
                 width: (region.x1 - region.x0) / original.width * 100 + '%', height: (region.y1 - region.y0) / original.height * 100 + '%' }} />)}
+            {mode === 'edit' && suggestedRegion && <div className="redaction-region redaction-suggested"
+              style={{ left: suggestedRegion.x0 / original.width * 100 + '%', top: suggestedRegion.y0 / original.height * 100 + '%',
+                width: (suggestedRegion.x1 - suggestedRegion.x0) / original.width * 100 + '%',
+                height: (suggestedRegion.y1 - suggestedRegion.y0) / original.height * 100 + '%' }} />}
             {grid && mode === 'edit' && <div className="redaction-grid" />}
           </div>
         </div>}
       </div>
-      {busy && <p role="status">{copyOperation.current ? 'Checking destination previews…' : 'Updating review…'}</p>}
+      {busy && <p role="status">{copyOperation.current ? 'Checking destination previews…'
+        : scanOperation.current ? 'Searching the current preview…' : 'Updating review…'}</p>}
       {failure && <p role="alert">{failure}</p>}
     </div>
     <aside className="redaction-masks" aria-label="Masks and approval" onKeyDown={historyShortcut}>
@@ -467,6 +507,39 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
         </div>
       </fieldset>}
       {copyStatus && <p role="status">{copyStatus}</p>}
+      {!approved && <section className="redaction-suggestions" aria-label="Find mask suggestions">
+        <h4>Find mask suggestions</h4>
+        <label>Text or keyword
+          <input type="text" value={query} maxLength={128} disabled={!canEdit} onChange={event => setQuery(event.currentTarget.value)} />
+        </label>
+        <div className="redaction-mask-tools">
+          <button type="button" disabled={!canEdit} onClick={() => void searchMasks({ kind: 'text', query })}>Find text</button>
+          <button type="button" disabled={!canEdit} onClick={() => void searchMasks({ kind: 'faces' })}>Find faces</button>
+          {scanOperation.current && <button type="button" onClick={() => {
+            const operationId = scanOperation.current;
+            if (operationId) void api.redactionCancelScan({ projectId, targetId, operationId }).catch(() => {});
+          }}>Cancel search</button>}
+        </div>
+        {suggestions && <div>
+          {suggestions.status !== 'complete' && <p role="status">{suggestions.kind === 'text' ? 'OCR' : 'Face detection'} {suggestions.status === 'incomplete'
+            ? 'coverage is incomplete.' : 'is unavailable for this preview.'}</p>}
+          {suggestions.alternativeText === 'different' && <p role="alert">The document text layer differs from the visible OCR. Review the entire page.</p>}
+          {suggestions.alternativeText === 'unchecked' && <p role="status">The document text layer comparison is unavailable.</p>}
+          {!suggestions.suggestions.length && <p>No suggestions for this search.</p>}
+          {suggestions.suggestions.length > 0 && <ul>
+            {suggestions.suggestions.map(({ region, label }, index) => <li key={index}>
+              <button type="button" disabled={!canEdit || regions.length >= 256 || regions.some(mask => contains(mask, region))}
+                onMouseEnter={() => setSuggestedRegion(region)} onMouseLeave={() => setSuggestedRegion(undefined)}
+                onFocus={() => setSuggestedRegion(region)} onBlur={() => setSuggestedRegion(undefined)}
+                onClick={() => { setSuggestedRegion(undefined); void editDraft({ kind: 'replace', regions: [...regions, region] }); }}>
+                {label ? `Mask line ${index + 1} · ${label}` : `Mask face ${index + 1}`}
+              </button>
+            </li>)}
+          </ul>}
+          <p>Inspect the entire preview before approving. Detection can miss text and faces.</p>
+        </div>}
+        {textAtMaskEdge && <p role="alert">A mask edge crosses detected text. Review the entire line.</p>}
+      </section>}
       {qrReview?.findings.length ? <section className="redaction-qr" aria-label="QR code suggestions">
         <h4>QR codes</h4>
         <ul>{qrReview.findings.map(({ mask, requiresFullMask }, index) => <li key={index}>

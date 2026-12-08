@@ -231,7 +231,7 @@ export async function reviewSemanticVisual(rendererDirectory, source, snapshot, 
   });
 }
 
-export async function reviewRedactionDocumentPage(rendererDirectory, source, snapshot, page, regions, originalRaster) {
+export async function reviewRedactionDocumentPage(rendererDirectory, source, snapshot, page, regions, originalRaster, { signal, inspectPage } = {}) {
   const runtimeSha256 = officeInput(snapshot.format) ? officeRuntimeDigest() : undefined;
   return renderDocumentPages(rendererDirectory, source, { ...snapshot, runtimeSha256 }, async (pageCount, raster, _signal, presentation) => {
     if (!Number.isSafeInteger(page) || page < 1 || page > pageCount) throw pdfError('RENDER_MISMATCH', 'The selected PDF page is unavailable.');
@@ -239,13 +239,18 @@ export async function reviewRedactionDocumentPage(rendererDirectory, source, sna
     if (preview.byteLength > 24 * 1024 * 1024) throw pdfError('LIMIT', 'The PDF preview exceeds the size limit.');
     const original = regions.length ? (await raster(page, 'rgb')).pixels : pixels;
     await writeFile(originalRaster, original, { flag: 'wx', mode: 0o600 });
+    const inspection = inspectPage && await inspectPage({
+      png: Buffer.from(preview), width: geometry.width, height: geometry.height,
+      compareNativeText: presentation?.nativeTextDiffers && (text => presentation.nativeTextDiffers(page, text)),
+    });
     return {
       png: Buffer.from(preview).toString('base64'),
       animated: presentation?.animated,
+      inspection,
       render: { page, pageCount, sourceSha256: snapshot.sha256, previewSha256: byteDigest(preview),
         pixels: { ...geometry, pixelSha256: byteDigest(pixels) }, runtimeSha256, rasterOutput: presentation?.rasterOutput },
     };
-  });
+  }, signal);
 }
 
 export function renderRedactionDraftPages(rendererDirectory, source, snapshot, request, deadline) {
