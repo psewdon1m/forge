@@ -55,7 +55,13 @@ impl Issue {
 pub(in crate::project) enum Member {
     File {
         id: u32,
+        path: String,
         format: AssetFormat,
+        bytes: Vec<u8>,
+    },
+    MaterialLibrary {
+        id: u32,
+        path: String,
         bytes: Vec<u8>,
     },
     Archive(SourceArchive),
@@ -380,6 +386,21 @@ fn scan(
                 continue;
             }
             Member::Blocked(Issue::Corrupt)
+        } else if name.is_some_and(|name| {
+            name.rsplit_once('.')
+                .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("mtl"))
+        }) {
+            if record.size > 1024 * 1024 {
+                return Err(Error::Limit);
+            }
+            match extract(&record, local.data, budget, checkpoint)? {
+                Some(bytes) => Member::MaterialLibrary {
+                    id,
+                    path: name.ok_or_else(invalid)?.into(),
+                    bytes,
+                },
+                None => Member::Blocked(Issue::Corrupt),
+            }
         } else if let Some(format) = name
             .and_then(member_format)
             .filter(|&format| super::super::capability_registry::archive_member_profile(format))
@@ -394,7 +415,12 @@ fn scan(
                         Err(error) => return Err(error),
                     }
                 }
-                Some(bytes) => Member::File { id, format, bytes },
+                Some(bytes) => Member::File {
+                    id,
+                    path: name.ok_or_else(invalid)?.into(),
+                    format,
+                    bytes,
+                },
                 None => Member::Blocked(Issue::Corrupt),
             }
         } else {

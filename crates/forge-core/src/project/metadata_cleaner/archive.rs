@@ -1,11 +1,16 @@
-use std::{collections::BTreeMap, io::Write, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Write,
+    path::Path,
+};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    CleanerMode, CleanerOptions, PreparedCleanerRaster, documents, leaf_limit, output_asset,
-    rebuild_leaf, stage_sequence, verified_raster_sequence_profile, verify_artifact,
+    ArtifactPlan, CleanerMode, CleanerOptions, PreparedCleanerRaster, documents, leaf_limit,
+    output_asset, rebuild_leaf, scene, stage_sequence, verified_raster_sequence_profile,
+    verify_artifact,
 };
 use crate::{
     AssetFormat, Error, Result,
@@ -96,7 +101,9 @@ pub(super) fn stage(source: &[u8], sha256: &str, destination: &Path) -> Result<V
     ) -> Result<()> {
         for member in &tree.members {
             match member {
-                zip::Member::File { id, format, bytes } => {
+                zip::Member::File {
+                    id, format, bytes, ..
+                } => {
                     let source = destination.join(format!("{id}.snapshot"));
                     match stage_member(*format, bytes, &source, remaining) {
                         Ok(Some(mut staged)) => {
@@ -108,7 +115,7 @@ pub(super) fn stage(source: &[u8], sha256: &str, destination: &Path) -> Result<V
                     }
                 }
                 zip::Member::Archive(nested) => visit(nested, destination, files, remaining)?,
-                zip::Member::Blocked(_) => {}
+                zip::Member::Blocked(_) | zip::Member::MaterialLibrary { .. } => {}
             }
         }
         Ok(())
@@ -120,12 +127,15 @@ pub(super) fn stage(source: &[u8], sha256: &str, destination: &Path) -> Result<V
 pub(super) struct ArchiveResult {
     pub child: Option<zip::VerifiedChild>,
     pub skipped: BTreeMap<String, u32>,
+    pub folded_obj_resources: usize,
 }
 
 struct Rebuild<'a, F> {
     mode: CleanerMode,
     prepared: Option<&'a PreparedCleanerArchive>,
     remaining: u64,
+    texture_budget: u64,
+    folded_obj_resources: usize,
     skipped: BTreeMap<String, u32>,
     observe: F,
 }
@@ -160,6 +170,15 @@ impl<F: FnMut() -> Result<()>> Rebuild<'_, F> {
             },
             &mut self.observe,
         )?;
+        self.checked_child(format, bytes, plan)
+    }
+
+    fn checked_child(
+        &mut self,
+        format: AssetFormat,
+        bytes: Vec<u8>,
+        plan: ArtifactPlan,
+    ) -> Result<zip::VerifiedChild> {
         self.remaining = self
             .remaining
             .checked_sub(bytes.len() as u64)
@@ -174,11 +193,70 @@ impl<F: FnMut() -> Result<()>> Rebuild<'_, F> {
     }
 
     fn tree(&mut self, source: zip::SourceArchive) -> Result<Option<zip::VerifiedChild>> {
+        let resources = source
+            .members
+            .iter()
+            .filter_map(|item| match item {
+                zip::Member::File {
+                    id, path, bytes, ..
+                }
+                | zip::Member::MaterialLibrary { id, path, bytes } => {
+                    Some((path.as_str(), (*id, bytes.as_slice())))
+                }
+                _ => None,
+            })
+            .collect::<BTreeMap<_, _>>();
+        let lookup = |path: &str| resources.get(path).copied();
+        let mut consumed = BTreeSet::new();
+        let mut models = BTreeMap::new();
+        for member in &source.members {
+            let zip::Member::File {
+                id,
+                format: AssetFormat::Obj,
+                path,
+                bytes,
+            } = member
+            else {
+                continue;
+            };
+            (self.observe)()?;
+            let rebuilt = scene::rebuild_packaged_obj(
+                bytes,
+                path,
+                &lookup,
+                &mut self.texture_budget,
+                &mut self.observe,
+            )
+            .and_then(|(bytes, plan, used)| {
+                let child = self.checked_child(AssetFormat::Glb, bytes, ArtifactPlan::Glb(plan))?;
+                consumed.extend(used);
+                Ok(child)
+            });
+            if matches!(
+                rebuilt,
+                Err(Error::AnalysisCanceled | Error::ImportCanceled | Error::AssetIntegrity)
+            ) {
+                return rebuilt.map(Some);
+            }
+            models.insert(*id, rebuilt);
+        }
+        self.folded_obj_resources += consumed.len();
         let mut children = Vec::new();
         for member in source.members {
             (self.observe)()?;
             match member {
                 zip::Member::Blocked(issue) => self.skip(issue.reason(), issue.error())?,
+                zip::Member::File { id, .. } | zip::Member::MaterialLibrary { id, .. }
+                    if consumed.contains(&id) => {}
+                zip::Member::MaterialLibrary { .. } => {
+                    self.skip(
+                        "Unbound OBJ material library",
+                        Error::Link(
+                            "CLEAN_OBJ_MATERIAL_UNSUPPORTED",
+                            "A ZIP material library was not bound to a verified OBJ",
+                        ),
+                    )?;
+                }
                 zip::Member::Archive(archive) if archive.members.is_empty() => {
                     self.skip(
                         "Empty nested ZIP",
@@ -193,7 +271,12 @@ impl<F: FnMut() -> Result<()>> Rebuild<'_, F> {
                         children.push(child);
                     }
                 }
-                zip::Member::File { id, format, bytes } => match self.leaf(id, format, bytes) {
+                zip::Member::File {
+                    id, format, bytes, ..
+                } => match models
+                    .remove(&id)
+                    .unwrap_or_else(|| self.leaf(id, format, bytes))
+                {
                     Ok(child) => children.push(child),
                     Err(error) => self.skip(error.code(), error)?,
                 },
@@ -227,6 +310,8 @@ pub(super) fn rebuild(
         mode,
         observe,
         remaining: zip::MAX_OUTPUT,
+        texture_budget: 64_000_000,
+        folded_obj_resources: 0,
         skipped: BTreeMap::new(),
     };
     let child = result.tree(tree)?;
@@ -239,5 +324,6 @@ pub(super) fn rebuild(
     Ok(ArchiveResult {
         child,
         skipped: result.skipped,
+        folded_obj_resources: result.folded_obj_resources,
     })
 }

@@ -1321,7 +1321,7 @@ try {
     ...(candidate ? { metadataRuntimeSha256, officeRuntimeSha256, installedRendererAssetProtocol: true, installedMetadataScenarios: ['inspection', 'yolox', 'owlvit', 'fullVideo',
       'c2pa', 'whisper', 'binaryUsd', 'cleanerSignalSaver', 'offlineBilingualOcr', 'redactionQr', 'redactionDrafts', 'redactionSuggestions',
       'verifiedRasterProfiles', 'redactionAnimation', 'highBitTiff', 'avifGrid', 'heicGrid', 'heifPqToSdr', 'heifHlgToSdr', 'heifHlgLarge', 'jpegGainMap', 'semanticPolicyRelease',
-      'objStaticGeometry'] } : {}),
+      'objStaticGeometry', 'objArchiveMaterials'] } : {}),
     installedCargoNotices: { crates: rustNoticeIndex.length, files: rustNoticeIndex.reduce((total, crate) => total + crate.files.length, 0) },
     launchedExactSlotAndCreatedLocalProject: true, runtime: check.electron,
     installedFromLocalDelivery: true, systemNetworkIsolation: 'not-assessed',

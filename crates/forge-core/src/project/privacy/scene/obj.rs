@@ -1,12 +1,14 @@
+mod material;
 mod polygon;
 
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use super::{
     MAX_OUTPUT, MAX_SOURCE,
-    schema::{Accessor, Attribute, Primitive, Scene, Shape, View},
+    schema::{Accessor, Attribute, Primitive, Scene, SceneImage, Shape, View},
 };
 use crate::{Error, Result};
+use material::{AssetLookup, Palette};
 
 const MAX_ROWS: usize = 1_000_000;
 const MAX_INDEX_COUNT: usize = 1_500_000;
@@ -38,15 +40,17 @@ impl Corner {
 
 struct Section {
     channels: Channels,
+    material: usize,
     vertex_ids: BTreeMap<Corner, u32>,
     vertices: Vec<Corner>,
     indices: Vec<u32>,
 }
 
 impl Section {
-    fn new(channels: Channels) -> Self {
+    fn new(channels: Channels, material: usize) -> Self {
         Self {
             channels,
+            material,
             vertex_ids: BTreeMap::new(),
             vertices: Vec::new(),
             indices: Vec::new(),
@@ -74,6 +78,7 @@ struct Obj {
     sections: Vec<Section>,
     new_section: bool,
     smoothing: bool,
+    material: Option<String>,
     indices: usize,
     polygon_budget: polygon::Budget,
 }
@@ -82,6 +87,24 @@ pub(super) fn read(
     source: &[u8],
     checkpoint: &mut impl FnMut() -> Result<()>,
 ) -> Result<(Scene, Vec<u8>)> {
+    let (scene, geometry, _) = read_with(source, Palette::default(), checkpoint)?;
+    Ok((scene, geometry))
+}
+
+pub(super) fn read_packaged<'a>(
+    source: &[u8],
+    path: &'a str,
+    lookup: &'a AssetLookup<'a>,
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<(Scene, Vec<u8>, BTreeSet<u32>)> {
+    read_with(source, Palette::scoped(path, lookup), checkpoint)
+}
+
+fn read_with(
+    source: &[u8],
+    mut palette: Palette<'_>,
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<(Scene, Vec<u8>, BTreeSet<u32>)> {
     if source.len() as u64 > MAX_SOURCE {
         return Err(Error::Limit);
     }
@@ -98,13 +121,13 @@ pub(super) fn read(
         if line.len() > MAX_LINE {
             return Err(Error::Limit);
         }
-        model.record(line)?;
+        model.record(line, &mut palette)?;
     }
-    model.encode(checkpoint)
+    model.encode(palette, checkpoint)
 }
 
 impl Obj {
-    fn record(&mut self, line: &str) -> Result<()> {
+    fn record(&mut self, line: &str, palette: &mut Palette<'_>) -> Result<()> {
         let line = line.split_once('#').map_or(line, |(body, _)| body);
         if line
             .trim_end_matches(|ch: char| ch.is_ascii_whitespace())
@@ -169,7 +192,13 @@ impl Obj {
                 }
                 Ok(())
             }
-            "f" => self.face(fields),
+            "mtllib" => palette.add_libraries(line.trim_ascii_start().trim_start_matches("mtllib")),
+            "usemtl" => {
+                self.material =
+                    Some(palette.select(line.trim_ascii_start().trim_start_matches("usemtl"))?);
+                Ok(())
+            }
+            "f" => self.face(fields, palette),
             _ => Err(unsupported()),
         }
     }
@@ -197,7 +226,11 @@ impl Obj {
         })
     }
 
-    fn face<'a>(&mut self, fields: impl Iterator<Item = &'a str>) -> Result<()> {
+    fn face<'a>(
+        &mut self,
+        fields: impl Iterator<Item = &'a str>,
+        palette: &mut Palette<'_>,
+    ) -> Result<()> {
         let corners = fields
             .take(MAX_FACE_VERTICES + 1)
             .map(|field| self.corner(field))
@@ -221,16 +254,17 @@ impl Obj {
         }
         let positions = corners.iter().map(|corner| self.positions[corner.position]);
         let triangles = polygon::triangulate(positions, &mut self.polygon_budget)?;
+        let material = palette.bind(self.material.as_ref(), channels.0)?;
         if self.new_section
             || self
                 .sections
                 .last()
-                .is_none_or(|section| section.channels != channels)
+                .is_none_or(|section| section.channels != channels || section.material != material)
         {
             if self.sections.len() == MAX_MESHES {
                 return Err(Error::Limit);
             }
-            self.sections.push(Section::new(channels));
+            self.sections.push(Section::new(channels, material));
             self.new_section = false;
         }
         let section = self.sections.last_mut().ok_or_else(unsupported)?;
@@ -247,7 +281,11 @@ impl Obj {
         Ok(())
     }
 
-    fn encode(self, checkpoint: &mut impl FnMut() -> Result<()>) -> Result<(Scene, Vec<u8>)> {
+    fn encode(
+        self,
+        palette: Palette<'_>,
+        checkpoint: &mut impl FnMut() -> Result<()>,
+    ) -> Result<(Scene, Vec<u8>, BTreeSet<u32>)> {
         if self.sections.is_empty() {
             return Err(unsupported());
         }
@@ -285,15 +323,35 @@ impl Obj {
                 );
             }
             let indices = geometry.faces(&section.indices, checkpoint)?;
-            meshes.push(Primitive::triangles(attributes, indices));
+            meshes.push(Primitive::triangles(attributes, indices, section.material));
         }
-        let scene = Scene::from_static_meshes(
+        let mut images = Vec::new();
+        for image in palette.images {
+            checkpoint()?;
+            let start = geometry.bytes.len().next_multiple_of(4);
+            if start + image.bytes.len() > MAX_OUTPUT {
+                return Err(Error::Limit);
+            }
+            geometry.bytes.resize(start, 0);
+            geometry.bytes.extend(image.bytes);
+            let index = geometry.view(start, None);
+            images.push(SceneImage {
+                uri: None,
+                buffer_view: Some(index),
+                mime_type: Some(image.mime.into()),
+            });
+        }
+        let mut scene = Scene::from_static_meshes(
             meshes,
             geometry.accessors,
             geometry.views,
             geometry.bytes.len(),
+            palette.materials,
         );
-        Ok((scene, geometry.bytes))
+        scene.images = images;
+        scene.textures = palette.textures;
+        scene.samplers = palette.samplers;
+        Ok((scene, geometry.bytes, palette.consumed))
     }
 }
 
@@ -371,7 +429,7 @@ impl Geometry {
                 max[component] = max[component].max(f64::from(value));
             }
         }
-        let index = self.view(start, 34962);
+        let index = self.view(start, Some(34962));
         self.accessors.push(Accessor {
             buffer_view: index,
             byte_offset: 0,
@@ -400,7 +458,7 @@ impl Geometry {
                 self.bytes.extend(index.to_le_bytes());
             }
         }
-        let index = self.view(start, 34963);
+        let index = self.view(start, Some(34963));
         self.accessors.push(Accessor {
             buffer_view: index,
             byte_offset: 0,
@@ -414,14 +472,14 @@ impl Geometry {
         Ok(index)
     }
 
-    fn view(&mut self, start: usize, target: u32) -> usize {
+    fn view(&mut self, start: usize, target: Option<u32>) -> usize {
         let index = self.views.len();
         self.views.push(View {
             buffer: 0,
             byte_offset: start,
             byte_length: self.bytes.len() - start,
             byte_stride: None,
-            target: Some(target),
+            target,
         });
         index
     }

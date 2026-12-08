@@ -1,7 +1,7 @@
 mod obj;
 mod schema;
 
-use std::{io, ops::Range};
+use std::{collections::BTreeSet, io, ops::Range};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{DynamicImage, ImageDecoder, metadata::Orientation};
@@ -391,6 +391,7 @@ fn pack_images(
     scene: &Scene,
     buffers: &[Vec<u8>],
     output: &mut Vec<u8>,
+    texture_budget: &mut u64,
     checkpoint: &mut impl FnMut() -> Result<()>,
 ) -> Result<(Vec<View>, Vec<TextureProof>)> {
     let mut views = Vec::new();
@@ -445,10 +446,25 @@ fn pack_images(
             }
             _ => return Err(unsupported()),
         };
-        let (width, height, rgb) = image_pixels(mime, data)?;
-        pixels += u64::from(width) * u64::from(height);
+        let format = match mime {
+            "image/png" => AssetFormat::Png,
+            "image/jpeg" => AssetFormat::Jpeg,
+            _ => return Err(unsupported()),
+        };
+        let dimensions = image_reader(io::Cursor::new(data), format)?
+            .into_dimensions()
+            .map_err(|_| unsupported())?;
+        let image_pixels_count = u64::from(dimensions.0) * u64::from(dimensions.1);
+        pixels = pixels.checked_add(image_pixels_count).ok_or(Error::Limit)?;
         if pixels > MAX_TEXTURE_PIXELS {
             return Err(Error::Limit);
+        }
+        *texture_budget = texture_budget
+            .checked_sub(image_pixels_count)
+            .ok_or(Error::Limit)?;
+        let (width, height, rgb) = image_pixels(mime, data)?;
+        if (width, height) != dimensions {
+            return Err(unsupported());
         }
         let png = raster::encode_rgb(width, height, &rgb)?;
         let position = output.len().next_multiple_of(4);
@@ -478,7 +494,7 @@ pub(in crate::project) fn rebuild(
     source: &[u8],
     checkpoint: &mut impl FnMut() -> Result<()>,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
-    let (mut scene, buffers) = if format == AssetFormat::Obj {
+    let (scene, buffers) = if format == AssetFormat::Obj {
         let (scene, geometry) = obj::read(source, checkpoint)?;
         (scene, vec![geometry])
     } else {
@@ -494,12 +510,35 @@ pub(in crate::project) fn rebuild(
         let buffers = buffers(&scene, bin)?;
         (scene, buffers)
     };
+    let mut texture_budget = MAX_TEXTURE_PIXELS;
+    pack_scene(scene, &buffers, &mut texture_budget, checkpoint)
+}
+
+pub(in crate::project) fn rebuild_packaged_obj<'a>(
+    source: &[u8],
+    path: &'a str,
+    lookup: &'a (impl Fn(&str) -> Option<(u32, &'a [u8])> + 'a),
+    texture_budget: &mut u64,
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<(Vec<u8>, Vec<u8>, BTreeSet<u32>)> {
+    let (scene, geometry, used) = obj::read_packaged(source, path, lookup, checkpoint)?;
+    let (bytes, plan) = pack_scene(scene, &[geometry], texture_budget, checkpoint)?;
+    Ok((bytes, plan, used))
+}
+
+fn pack_scene(
+    mut scene: Scene,
+    buffers: &[Vec<u8>],
+    texture_budget: &mut u64,
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut packed = Vec::new();
     // The original accessors remain available for source texture overlap checks.
-    let (image_views, textures) = pack_images(&scene, &buffers, &mut packed, checkpoint)?;
+    let (image_views, textures) =
+        pack_images(&scene, buffers, &mut packed, texture_budget, checkpoint)?;
     let mut geometry = Vec::new();
     let (mut views, geometry_sha256) =
-        pack_geometry(&mut scene, &buffers, &mut geometry, checkpoint)?;
+        pack_geometry(&mut scene, buffers, &mut geometry, checkpoint)?;
     let image_start = geometry.len().next_multiple_of(4);
     if image_start + packed.len() > MAX_OUTPUT {
         return Err(Error::Limit);

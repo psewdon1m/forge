@@ -830,10 +830,13 @@ impl Project {
                     if zip_input {
                         let prepared =
                             prepared_archives.and_then(|files| files.get(&identity.version_id));
-                        let archive::ArchiveResult { child, skipped } =
-                            archive::rebuild(&source, &identity.sha256, mode, prepared, || {
-                                observe(start + 25, total_units)
-                            })?;
+                        let archive::ArchiveResult {
+                            child,
+                            skipped,
+                            folded_obj_resources,
+                        } = archive::rebuild(&source, &identity.sha256, mode, prepared, || {
+                            observe(start + 25, total_units)
+                        })?;
                         entry.skipped = skipped;
                         let partial = !entry.skipped.is_empty();
                         entry.state = if partial {
@@ -846,6 +849,9 @@ impl Project {
                         } else {
                             "Rebuilt every supported member and verified the new ZIP. It uses neutral names and excludes the original archive properties."
                         }.into();
+                        if folded_obj_resources > 0 {
+                            entry.detail.push_str(" Verified OBJ materials and diffuse textures were incorporated into GLB.");
+                        }
                         let Some(child) = child else {
                             return Ok(None);
                         };
@@ -1067,6 +1073,7 @@ impl Project {
                             "CLEAN_FORMAT_UNAVAILABLE"
                             | "CLEAN_SCENE_UNSUPPORTED"
                             | "CLEAN_OBJ_UNSUPPORTED"
+                            | "CLEAN_OBJ_MATERIAL_UNSUPPORTED"
                             | "CLEAN_AV_UNSUPPORTED"
                             | "CLEAN_ZIP_UNSUPPORTED_MEMBER"
                             | "REDACTION_OFFICE_UNSUPPORTED"

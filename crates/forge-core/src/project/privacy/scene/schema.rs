@@ -74,11 +74,15 @@ pub(super) struct Primitive {
 }
 
 impl Primitive {
-    pub(super) fn triangles(attributes: BTreeMap<Attribute, usize>, indices: usize) -> Self {
+    pub(super) fn triangles(
+        attributes: BTreeMap<Attribute, usize>,
+        indices: usize,
+        material: usize,
+    ) -> Self {
         Self {
             attributes,
             indices: Some(indices),
-            material: Some(0),
+            material: Some(material),
             mode: None,
         }
     }
@@ -117,6 +121,30 @@ pub(super) struct Material {
     alpha_cutoff: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     double_sided: Option<bool>,
+}
+
+impl Material {
+    pub(super) fn matte(diffuse: Option<[f32; 3]>, texture: Option<usize>) -> Self {
+        Self {
+            pbr_metallic_roughness: Some(Pbr {
+                base_color_factor: diffuse.map(|[r, g, b]| [r, g, b, 1.0]),
+                base_color_texture: texture.map(|index| TextureInfo {
+                    index,
+                    tex_coord: None,
+                }),
+                metallic_factor: Some(0.0),
+                roughness_factor: Some(1.0),
+                metallic_roughness_texture: None,
+            }),
+            normal_texture: None,
+            occlusion_texture: None,
+            emissive_texture: None,
+            emissive_factor: None,
+            alpha_mode: None,
+            alpha_cutoff: None,
+            double_sided: None,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -183,12 +211,29 @@ pub(super) struct Sampler {
     wrap_t: Option<u32>,
 }
 
+impl Sampler {
+    pub(super) fn clamped() -> Self {
+        Self {
+            mag_filter: None,
+            min_filter: None,
+            wrap_s: Some(33071),
+            wrap_t: Some(33071),
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Texture {
     #[serde(skip_serializing_if = "Option::is_none")]
     sampler: Option<usize>,
     source: usize,
+}
+
+impl Texture {
+    pub(super) fn with_image(source: usize, sampler: Option<usize>) -> Self {
+        Self { sampler, source }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -316,6 +361,7 @@ impl Scene {
         accessors: Vec<Accessor>,
         buffer_views: Vec<View>,
         byte_length: usize,
+        materials: Vec<Material>,
     ) -> Self {
         let mesh_count = meshes.len();
         Self {
@@ -342,22 +388,7 @@ impl Scene {
                     primitives: vec![primitive],
                 })
                 .collect(),
-            materials: vec![Material {
-                pbr_metallic_roughness: Some(Pbr {
-                    base_color_factor: None,
-                    base_color_texture: None,
-                    metallic_factor: Some(0.0),
-                    roughness_factor: Some(1.0),
-                    metallic_roughness_texture: None,
-                }),
-                normal_texture: None,
-                occlusion_texture: None,
-                emissive_texture: None,
-                emissive_factor: None,
-                alpha_mode: None,
-                alpha_cutoff: None,
-                double_sided: None,
-            }],
+            materials,
             samplers: Vec::new(),
             textures: Vec::new(),
             images: Vec::new(),
