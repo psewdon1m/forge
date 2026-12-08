@@ -93,6 +93,24 @@ function externalWorkbook() {
   return zipSync(parts);
 }
 
+function semanticOfficeFixtures(originals) {
+  const complete = 'Document processing is complete.';
+  const received = 'The recipient confirmed receipt.';
+  const hidden = 'Document processing was declined.';
+  const [xlsx, pptx, odf] = originals.map(bytes => unzipSync(bytes));
+  const edit = (parts, name, replace) => { parts[name] = Buffer.from(replace(Buffer.from(parts[name]).toString('utf8'))); };
+  edit(xlsx, 'xl/worksheets/sheet1.xml', text => text.replace('width="36"', 'width="46"').replace('VISIBLE SHEET ONE</t>', `${complete}</t>`));
+  edit(xlsx, 'xl/worksheets/sheet2.xml', text => text.replace('HIDDEN WORKSHEET CANARY', hidden));
+  edit(xlsx, 'xl/worksheets/sheet3.xml', text => text.replace('<sheetData>', '<cols><col min="1" max="1" width="46" customWidth="1"/></cols><sheetData>')
+    .replace('VISIBLE TWO', received));
+  edit(pptx, 'ppt/slides/slide1.xml', text => text.replace('VISIBLE SLIDE ONE', complete));
+  edit(pptx, 'ppt/slides/slide2.xml', text => text.replace('HIDDEN SLIDE CANARY', hidden));
+  edit(pptx, 'ppt/slides/slide3.xml', text => text.replace('VISIBLE SLIDE TWO', received));
+  edit(odf, 'content.xml', text => text.replace('ODT PAGE ONE ', complete).replace('ODT PAGE TWO', received));
+  return { '01-facts.xlsx': zipSync(xlsx), '02-facts.pptx': zipSync(pptx),
+    '03-facts.odt': zipSync({ ...odf, mimetype: [odf.mimetype, { level: 0 }] }) };
+}
+
 async function cleanerGraph(input, mode, folder, row) {
   await mkdir(path.join(project, folder));
   const cleaner = await portal('metadata-cleaner', `Cleaner ${folder}`, 350, row,
@@ -290,6 +308,34 @@ doc.save(sys.argv[1])`, path.join(sources, names[1])]);
       sourceVersion: await documentInput(limited, name), destination: path.join(run, 'cleaner-must-not-stage') });
     assert.equal(reply.error?.code, reason, JSON.stringify(reply));
   }
+  let semantic;
+  let semanticFixtures;
+  if (process.env.FORGE_TEST_OFFICE_SEMANTIC === '1') {
+    await mkdir(path.join(project, 'semantic-files'));
+    await mkdir(path.join(project, 'semantic-release'));
+    semanticFixtures = semanticOfficeFixtures(originals);
+    for (const [name, bytes] of Object.entries(semanticFixtures)) await writeFile(path.join(project, 'semantic-files', name), bytes);
+    const semanticInput = await portal('directory', 'Office facts', 0, 1210, { folder: ['semantic-files'] });
+    semantic = await portal('semantic-deidentification', 'Semantic Office files', 350, 1210);
+    const semanticSaver = await portal('saver', 'Semantic Office Saver', 700, 1210, { config: {
+      folder: 'semantic-release', requireVerification: true, policyId: 'privacy.strict-raster.v1',
+      policyDigest: 'd822d4e39da38d33496eba08e05689ac77468743d819660a5239c12f24fbbcc6',
+    } });
+    await connect(semanticInput, 'files', semantic, 'files');
+    await connect(semantic, 'files', semanticSaver, 'files');
+    await connect(semantic, 'signal', semanticSaver, 'trigger');
+    const missing = await request({ kind: 'semanticVisualInputs', targetId: semantic });
+    assert.equal(missing.length, 3);
+    const staged = await request({ kind: 'stageSemanticVisual', targetId: semantic, sourceVersion: missing[1],
+      destination: path.join(run, 'semantic-slides.snapshot') });
+    assert.equal(staged.expectedPages, 2);
+    const forged = await core.request({ kind: 'recordSemanticVisual', targetId: semantic, sourceVersion: missing[1], result: {
+      profile: 'visible-rgb-v1/tesseract-7.0.0/tessdata-fast-4.1.0/eng+rus', sha256: staged.sha256, pageCount: 1,
+      pages: [{ number: 1, width: 10, height: 10, pixelSha256: '2'.repeat(64), nativeTextDiffers: false, lines: [] }],
+      office: { stagedSha256: staged.stagedSha256 ?? staged.sha256, runtimeSha256: runtime },
+    } });
+    assert.equal(forged.error?.code, 'SEMANTIC_OCR_INCOMPLETE');
+  }
   core.close();
 
   app = await _electron.launch({ executablePath: slot ? path.join(slot, 'Forge.exe') : electron, args: slot ? [] : [root],
@@ -403,6 +449,45 @@ doc.save(sys.argv[1])`, path.join(sources, names[1])]);
   for (const [name, bytes] of Object.entries(fixtures)) {
     assert.equal(digest(await readFile(path.join(project, 'cleaner-input', name))), digest(bytes), name);
   }
+  if (semantic) {
+    const result = await page.evaluate(async targetId => {
+      const api = window.forge.project;
+      const { space } = (await api.view()).value;
+      const selection = { projectId: space.projectId, targetId };
+      const review = await api.semanticReview(selection);
+      if (!review.ok || review.value.blocked) return { review };
+      const approval = { ...selection, riskAccepted: true, approvalToken: review.value.approvalToken };
+      const unreviewed = await api.semanticApprove(approval);
+      const visible = [];
+      for (const source of review.value.sources) {
+        for (const page of new Set(source.evidence.map(evidence => evidence.visual?.page).filter(Boolean))) {
+          const proof = await api.semanticSourcePage({ ...selection, sourceVersion: source.version, page });
+          visible.push({ format: source.format, page, ok: proof.ok, error: proof.error?.code });
+        }
+      }
+      const approved = await api.semanticApprove(approval);
+      const released = approved.ok && await api.runWorkflow({ projectId: space.projectId, nodeId: targetId });
+      return { review, unreviewed, visible, approved, released };
+    }, semantic);
+    assert(result.review.ok && !result.review.value.blocked, JSON.stringify(result.review));
+    assert.deepEqual(result.review.value.sources.map(source => source.pages.length), [3, 2, 2]);
+    for (const source of result.review.value.sources) {
+      assert.deepEqual(source.evidence.map(evidence => evidence.fact), [
+        { kind: 'processing', value: 'complete' }, { kind: 'receipt', value: true },
+      ]);
+    }
+    assert.equal(result.unreviewed.error?.code, 'SEMANTIC_VISUAL_PAGE_NOT_REVIEWED');
+    assert.deepEqual([...new Set(result.visible.map(proof => proof.format))], ['xlsx', 'pptx', 'odt']);
+    assert(result.visible.every(proof => proof.ok), JSON.stringify(result.visible));
+    assert(result.approved.ok && result.released.ok && !result.released.value.failed, JSON.stringify(result.released ?? result.approved));
+    const semanticOutput = release('semantic-release', 'file-0001.pdf');
+    await expect.poll(() => readdir(path.dirname(semanticOutput)).catch(() => []), { timeout: 60_000 }).toEqual(['file-0001.pdf']);
+    assert.equal(text(semanticOutput).trim(), '');
+    for (const [name, bytes] of Object.entries(semanticFixtures)) {
+      assert.equal(digest(await readFile(path.join(project, 'semantic-files', name))), digest(bytes));
+    }
+    console.log('Office Semantic approved only re-rendered facts and published an image-only summary from all three formats.');
+  }
   if (released) assert(released.imageIds.some(imagePresent), 'The image used by the installed app is covered by the descriptor');
   console.log(JSON.stringify({ outcome: 'PASS', run, officeRuntime: runtime, formats: inputs.map(item => item.format),
     ...(released ? { packagedRuntime: true, ...(cold ? { coldOfflineImport: true } : {}) } : {}),
@@ -410,6 +495,13 @@ doc.save(sys.argv[1])`, path.join(sources, names[1])]);
     missingCacheAndExternalLinks: 'refused', originalFiles: 'untouched', exactApprovedPixels: true,
     cleanerModes: ['safe', 'uncompromising'], publishedCleanerPdfs: wanted.length * 2,
     cleanerRemovedReviewAndUnreferencedSpreadsheet: true, samePixelsAsFinalWord: true, cleanerPartialBlockedSignal: true }));
+} catch (error) {
+  if (app) {
+    const page = await app.firstWindow().catch(() => undefined);
+    if (page) await writeFile(path.join(run, 'workflow-failure.txt'), await page.locator('body').ariaSnapshot()).catch(() => {});
+  }
+  console.error('Private Office qualification evidence:', run);
+  throw error;
 } finally {
   core.close();
   await app?.close();

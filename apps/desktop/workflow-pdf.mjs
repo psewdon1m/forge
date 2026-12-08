@@ -181,8 +181,15 @@ async function renderDocumentPages(rendererDirectory, source, { format, sha256, 
 
 const semanticOcrProfile = 'visible-rgb-v1/tesseract-7.0.0/tessdata-fast-4.1.0/eng+rus';
 
+function semanticOfficeProof(snapshot) {
+  return officeInput(snapshot.format) ? {
+    stagedSha256: snapshot.stagedSha256 ?? snapshot.sha256, runtimeSha256: officeRuntimeDigest(),
+  } : undefined;
+}
+
 export async function scanSemanticVisual(rendererDirectory, source, snapshot, runtime, deadline) {
-  return renderDocumentPages(rendererDirectory, source, snapshot, async (pageCount, raster, signal, presentation) => {
+  const office = semanticOfficeProof(snapshot);
+  return renderDocumentPages(rendererDirectory, source, { ...snapshot, runtimeSha256: office?.runtimeSha256 }, async (pageCount, raster, signal, presentation) => {
     const pages = [];
     let pixels = 0;
     let textBytes = 0;
@@ -203,13 +210,17 @@ export async function scanSemanticVisual(rendererDirectory, source, snapshot, ru
         nativeTextDiffers, lines });
     }
     signal.throwIfAborted();
-    return { profile: semanticOcrProfile, sha256: snapshot.sha256, pageCount, pages };
+    return { profile: semanticOcrProfile, sha256: snapshot.sha256, pageCount, pages, ...(office && { office }) };
   }, deadline);
 }
 
 export async function reviewSemanticVisual(rendererDirectory, source, snapshot, number, proof) {
   if (snapshot.sha256 !== proof.sha256) throw pdfError('SOURCE_CHANGED', 'The visible source changed.');
-  return renderDocumentPages(rendererDirectory, source, snapshot, async (count, raster) => {
+  const office = semanticOfficeProof(snapshot);
+  if (office?.stagedSha256 !== proof.office?.stagedSha256 || office?.runtimeSha256 !== proof.office?.runtimeSha256) {
+    throw pdfError('SOURCE_CHANGED', 'The verified Office projection or renderer changed.');
+  }
+  return renderDocumentPages(rendererDirectory, source, { ...snapshot, runtimeSha256: office?.runtimeSha256 }, async (count, raster) => {
     if (count !== proof.pageCount) throw pdfError('SOURCE_CHANGED', 'The visible page count changed.');
     const page = await raster(number, 'rgb');
     const pixelSha256 = byteDigest(page.pixels);

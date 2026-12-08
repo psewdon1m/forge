@@ -11,7 +11,7 @@ use super::{
     facts::{self, Inventory},
     outdated, source_limit, unsupported, valid_hash,
 };
-use crate::project::content_redaction::pdf::StagedRedactionDocument;
+use crate::project::content_redaction::{office, pdf::StagedRedactionDocument};
 
 pub(super) const PROFILE: &str = "visible-rgb-v1/tesseract-7.0.0/tessdata-fast-4.1.0/eng+rus";
 const MAX_PIXELS: u64 = 128_000_000;
@@ -25,6 +25,7 @@ pub(in crate::project) struct Scan {
     pub(super) hash: String,
     pub(super) inventory: Inventory,
     pub(super) pages: Vec<PageCoverage>,
+    office: Option<OfficeProof>,
     viewed: BTreeSet<u32>,
 }
 
@@ -35,6 +36,15 @@ pub struct VisualResult {
     profile: String,
     page_count: usize,
     pages: Vec<Page>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    office: Option<OfficeProof>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OfficeProof {
+    staged_sha256: String,
+    runtime_sha256: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -91,6 +101,7 @@ pub(super) fn raster(format: AssetFormat) -> bool {
 
 pub(super) fn supported(format: AssetFormat) -> bool {
     raster(format)
+        || office::supported(format)
         || matches!(
             format,
             AssetFormat::Pdf | AssetFormat::Svg | AssetFormat::Svgz
@@ -152,7 +163,9 @@ impl VisualResult {
                 || !(1..=20_000_000).contains(&pixels)
                 || !valid_hash(&page.pixel_sha256)
                 || page.lines.len() > 256
-                || (format != AssetFormat::Pdf && page.native_text_differs)
+                || (format != AssetFormat::Pdf
+                    && !office::supported(format)
+                    && page.native_text_differs)
             {
                 return Err(incomplete());
             }
@@ -216,6 +229,7 @@ impl VisualResult {
             hash,
             inventory,
             pages: coverage,
+            office: self.office,
             viewed: BTreeSet::new(),
         })
     }
@@ -285,7 +299,34 @@ impl Project {
         result: VisualResult,
     ) -> Result<()> {
         let (mut file, format) = self.semantic_visual_file(target, version)?;
-        let scan = result.scan(identity(self, &mut file, format)?, format)?;
+        let identity = if office::supported(format) {
+            let (bytes, identity) =
+                SourceSnapshot::read(self, &mut file, office::MAX_OFFICE_BYTES, || Ok(()))?
+                    .into_parts();
+            if result.sha256 != identity.sha256 {
+                return Err(outdated());
+            }
+            let rendered = office::prepare(format, &bytes)?;
+            let staged_digest = rendered
+                .bytes
+                .as_deref()
+                .map_or_else(|| identity.sha256.clone(), digest);
+            if !result.office.as_ref().is_some_and(|proof| {
+                proof.staged_sha256 == staged_digest && valid_hash(&proof.runtime_sha256)
+            }) || rendered
+                .pages
+                .is_some_and(|pages| result.page_count != pages as usize)
+            {
+                return Err(incomplete());
+            }
+            identity
+        } else {
+            if result.office.is_some() {
+                return Err(incomplete());
+            }
+            identity(self, &mut file, format)?
+        };
+        let scan = result.scan(identity, format)?;
         if self.semantic_visual.len() >= 8 && !self.semantic_visual.contains_key(&target) {
             self.semantic_visual.pop_first();
         }
@@ -310,9 +351,11 @@ impl Project {
             .iter()
             .find(|proof| proof.number == page)
             .ok_or_else(outdated)?;
-        Ok(
-            serde_json::json!({ "sha256": current.sha256, "pageCount": scan.pages.len(), "pixelSha256": proof.pixel_sha256 }),
-        )
+        let mut result = serde_json::json!({ "sha256": current.sha256, "pageCount": scan.pages.len(), "pixelSha256": proof.pixel_sha256 });
+        if let Some(office) = &scan.office {
+            result["office"] = serde_json::to_value(office)?;
+        }
+        Ok(result)
     }
 
     pub fn mark_semantic_visual_viewed(
