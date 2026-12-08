@@ -21,6 +21,7 @@ use crate::{
             svg,
         },
     },
+    text_input,
 };
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -387,14 +388,35 @@ impl Project {
                 svg_viewport: None,
             });
         }
-        let limit = if format == AssetFormat::Pdf {
-            receipts::MAX_RASTER_BYTES
-        } else {
-            2 * 1024 * 1024
-        };
+        if format != AssetFormat::Pdf {
+            let (bytes, identity) =
+                SourceSnapshot::read(self, file, text_input::MAX_DOCUMENT_BYTES, || Ok(()))?
+                    .into_parts();
+            let normalized = text_input::stage_literal(
+                &bytes,
+                format,
+                Error::Link(
+                    "REDACTION_TEXT_ENCODING",
+                    "Use valid UTF-8, UTF-16 with a BOM, or recognizable Windows-1251 text",
+                ),
+            )?;
+            let staged = normalized.as_deref().unwrap_or(&bytes);
+            publish_export(destination, |output| Ok(output.write_all(staged)?))?;
+            return Ok(StagedRedactionDocument {
+                format,
+                sha256: identity.sha256,
+                staged_sha256: normalized.as_deref().map(digest),
+                expected_pages: None,
+                expected_sheets: None,
+                raster_sequence: None,
+                svg_viewport: None,
+            });
+        }
         let mut digest = String::new();
         publish_export(destination, |output| {
-            digest = SourceSnapshot::copy(self, file, output, limit, || Ok(()))?.sha256;
+            digest =
+                SourceSnapshot::copy(self, file, output, receipts::MAX_RASTER_BYTES, || Ok(()))?
+                    .sha256;
             Ok(())
         })?;
         Ok(StagedRedactionDocument {

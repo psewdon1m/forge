@@ -242,7 +242,7 @@ fn render_contents(
             crate::dataset::file_excerpt(&bytes, None).map(|rows| MetadataPreview::Table { rows })
         }
         "text/csv" | "text/tab-separated-values" => {
-            details::text_data(&bytes).and_then(|(text, _)| {
+            details::text_data(&bytes, true).and_then(|(text, _)| {
                 let delimiter = if mime == "text/csv" {
                     details::infer_delimiter(&text)
                 } else {
@@ -254,7 +254,7 @@ fn render_contents(
             })
         }
         "application/zip" => zip_excerpt(&bytes),
-        _ => details::text_data(&bytes).and_then(|(text, _)| excerpt(&text)),
+        _ => details::text_data(&bytes, mime == "text/plain").and_then(|(text, _)| excerpt(&text)),
     };
     Ok(thumbnail)
 }

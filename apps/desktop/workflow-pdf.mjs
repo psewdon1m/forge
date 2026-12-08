@@ -5,7 +5,7 @@ import { withDocumentRenderer } from './document-renderer.mjs';
 import { recognizePdfPage, recognizeVisiblePage } from './workflow-ocr.mjs';
 import { writePrivacyPdf } from './privacy-pdf.mjs';
 import { encodeRasterPng, maskRasterState, readRasterSequence } from './privacy-raster-sequence.mjs';
-import { literalDocumentInput, literalDocumentMarkup, maxLiteralBytes } from './privacy-literal.mjs';
+import { literalDocumentInput, literalDocumentMarkup, maxStagedLiteralBytes } from './privacy-literal.mjs';
 import { renderPrivacyWordPages } from './privacy-word.mjs';
 import { officeInput, officeRuntimeDigest, renderOfficeInContainer } from './privacy-office.mjs';
 import { renderStaticSvg } from './privacy-svg.mjs';
@@ -189,11 +189,11 @@ async function renderDocumentPages(rendererDirectory, source, { format, sha256, 
   if (format === 'docx') return renderPrivacyWordPages(rendererDirectory, source, stagedSha256 ?? sha256, render, deadline);
   const office = officeInput(format);
   if (!office && !literalDocumentInput(format)) throw pdfError('REDACTION_RENDER_UNSUPPORTED', 'A complete rendering profile is unavailable.');
-  const bytes = await readStagedDocument(source, stagedSha256 ?? sha256, office ? documentLimits.officeStagedBytes : maxLiteralBytes);
+  const bytes = await readStagedDocument(source, stagedSha256 ?? sha256, office ? documentLimits.officeStagedBytes : maxStagedLiteralBytes);
   const intermediate = source + '.pdf';
   try {
     const pdfSha256 = office ? await renderOfficeInContainer(format, bytes, intermediate, runtimeSha256, deadline)
-      : await printWorkflowPdf(literalDocumentMarkup(bytes), intermediate);
+      : await printWorkflowPdf(literalDocumentMarkup(bytes, maxStagedLiteralBytes), intermediate);
     return await renderPrivacyPages(rendererDirectory, intermediate, pdfSha256, (count, raster, signal) => {
       if (expectedPages !== undefined && expectedPages !== count) {
         throw pdfError('RENDER_MISMATCH', 'The Office preview did not contain every expected visible slide.');

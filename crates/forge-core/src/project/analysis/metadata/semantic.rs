@@ -212,7 +212,9 @@ impl Project {
             }
         } else if extension == "xlsx" {
             workbook(&mut report, &bytes);
-        } else if let Some((text, _)) = details::text_data(&bytes) {
+        } else if let Some((text, _)) =
+            details::text_data(&bytes, details::legacy_text_extension(&extension))
+        {
             if mime == "image/svg+xml" {
                 svg_text(&mut report, &text);
             } else {

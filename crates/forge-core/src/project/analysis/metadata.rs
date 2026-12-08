@@ -34,7 +34,7 @@ pub use preview::MetadataPreview;
 use stats::CollectionStats;
 use tools::Tools;
 
-const ALGORITHM: &str = "forge.metadata.file-inspector.v10";
+const ALGORITHM: &str = "forge.metadata.file-inspector.v11";
 const HEADER_LIMIT: usize = 64 * 1024;
 const MAX_EXIF_BYTES: usize = 256 * 1024;
 
@@ -387,7 +387,7 @@ impl Project {
         if format == AssetFormat::Xlsx {
             return viewer::workbook(&bytes, sheet, row, column);
         }
-        let (text, _) = details::text_data(&bytes)
+        let (text, _) = details::text_data(&bytes, true)
             .ok_or(Error::Invalid("Could not decode this CSV or TSV file"))?;
         let separator = if format == AssetFormat::Tsv {
             '\t'
@@ -462,7 +462,7 @@ fn read_metadata(
     file.take(HEADER_LIMIT as u64).read_to_end(&mut prefix)?;
     let fingerprint = digest(
         format!(
-            "metadata-v5:{tool_stamp}:{rights:?}:{}:{}",
+            "metadata-v6:{tool_stamp}:{rights:?}:{}:{}",
             details::file_stamp(&filesystem),
             digest(&prefix)
         )
@@ -594,9 +594,10 @@ fn read_metadata(
     let mut issue = tools.enrich(&mut inspection, format, asset.name(), &bytes, checkpoint)?;
     if matches!(asset.format(), Some(AssetFormat::Txt | AssetFormat::Md))
         && bytes.len() <= MAX_EDIT_TEXT_BYTES
-        && std::str::from_utf8(&bytes).is_err()
+        && details::text_data(&bytes, true).is_none_or(|(text, _)| text.contains('\0'))
     {
-        issue = Some("File is not valid UTF-8.".into());
+        issue =
+            Some("File text could not be decoded without guessing an unsupported encoding.".into());
     }
     if inspection.dimensions.is_none() && asset.format().is_some_and(is_image) {
         issue = Some("Image header is unavailable for this file.".into());

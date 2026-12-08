@@ -458,7 +458,9 @@ fn structured_text(report: &mut Intelligence, file: &str, extension: &str, bytes
         report.metric(file, "JSON", "Maximum nesting", json!(depth));
         return Status::Complete;
     }
-    let Some((text, _)) = super::super::details::text_data(bytes) else {
+    let Some((text, _)) =
+        super::super::details::text_data(bytes, matches!(extension, "csv" | "tsv"))
+    else {
         return Status::Malformed;
     };
     if extension == "svg" {

@@ -93,11 +93,15 @@ try {
   assert(markup.includes('&lt;script&gt;REMOVE_ME&lt;/script&gt;'));
   assert(markup.includes('=SUM(2,3)'));
   assert(!markup.includes('<img'));
+  const legacyCsv = Buffer.concat([
+    Buffer.from('e7e0e3eeebeee2eeea2cf4eef0ecf3ebe00af1f2f0eeeae0', 'hex'),
+    Buffer.from(',"=SUM(2,3) <script>literal</script>"\n'),
+  ]);
   const textSources = [
     ['JSON', literal, content],
     ['TXT', path.join(project, 'sources', '03-utf16.txt'), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('Сохранённый текст\r\nРусская строка.', 'utf16le')])],
     ['MD', path.join(project, 'sources', '04-literal.md'), Buffer.from('# Literal title\n[Link](https://example.invalid)\n')],
-    ['CSV', path.join(project, 'sources', '05-literal.csv'), Buffer.from('label,formula\nraw,"=SUM(2,3)"\n')],
+    ['CSV', path.join(project, 'sources', '05-literal.csv'), legacyCsv],
     ['TSV', path.join(project, 'sources', '06-literal.tsv'), Buffer.from('label\tformula\nraw\t=SUM(2,3)\n')],
   ];
   for (const [, filename, bytes] of textSources) await writeFile(filename, bytes);
@@ -123,6 +127,15 @@ try {
     destination: path.join(run, 'must-not-stage.docx') });
   assert.equal(refused.error?.code, 'REDACTION_OFFICE_UNSUPPORTED', JSON.stringify(refused));
   assert(!(await readdir(run)).includes('must-not-stage.docx'));
+  const { files: redactionInputs } = await request({ kind: 'redactionInputs', targetId: redaction });
+  const stagedCsv = path.join(run, 'staged.csv');
+  const csvSnapshot = await request({ kind: 'stageRedactionDocument', targetId: redaction,
+    sourceVersion: redactionInputs.find(input => input.format === 'csv').sourceVersion, destination: stagedCsv });
+  const stagedBytes = await readFile(stagedCsv);
+  assert.equal(csvSnapshot.sha256, sha256(legacyCsv));
+  assert.equal(csvSnapshot.stagedSha256, sha256(stagedBytes));
+  assert.equal(stagedBytes.toString('utf8'), 'заголовок,формула\nстрока,"=SUM(2,3) <script>literal</script>"\n');
+  assert(literalDocumentMarkup(stagedBytes).includes('&lt;script&gt;literal&lt;/script&gt;'));
   core.close();
 
   app = await _electron.launch({ executablePath: electron, args: [root], env: { ...process.env,
@@ -218,7 +231,7 @@ try {
     rawTool(process.env.FORGE_TEST_PDFTOPPM ?? 'pdftoppm', ['-r', '96', '-png', output, path.join(run, prefix)]);
   }
   console.log(JSON.stringify({ outcome: 'PASS', run, wordPages: 5, maskedPages: [2, 4], literalFormats: textSources.map(([format]) => format),
-    externalWordRelationship: 'refused', exactApprovedPixels: true, editableText: 'absent' }));
+    windows1251CsvNormalized: true, externalWordRelationship: 'refused', exactApprovedPixels: true, editableText: 'absent' }));
 } finally {
   core.close();
   await app?.close();

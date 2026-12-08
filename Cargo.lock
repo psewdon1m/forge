@@ -894,6 +894,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "cosmic-text",
+ "encoding_rs",
  "exr",
  "flashraw",
  "flate2",

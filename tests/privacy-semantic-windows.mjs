@@ -190,6 +190,13 @@ try {
     '03-body.docx': docx('Обработка документа завершена.', 'person43@example.invalid'),
   });
   await createFolder('unknown', { '01-uncovered.txt': '受領を確認した。' });
+  await createFolder('cp1251', {
+    // Обработка документа завершена. Получатель Иванов подтвердил получение.
+    '01-status.txt': Buffer.from('cee1f0e0e1eef2eae020e4eeeaf3ece5edf2e020e7e0e2e5f0f8e5ede02e20cfeeebf3f7e0f2e5ebfc20c8e2e0edeee220efeee4f2e2e5f0e4e8eb20efeeebf3f7e5ede8e52e', 'hex'),
+  });
+  const legacyNode = await semanticSource('cp1251', 'Windows-1251', 2480);
+  const legacyReview = await request({ kind: 'semanticReview', targetId: legacyNode });
+  assert.deepEqual(legacyReview.document, { language: 'ru', processing: 'complete', receiptConfirmed: true, removedSection: false });
   await createFolder('ambiguous', { '01-text.txt': 'Did Alice confirm receipt? If processing is complete, proceed.\n«В примере.\nОбработка документа завершена.\nКонец цитаты».\n```\nProcessing is complete.\n```' });
   await createFolder('contradictory', { '01-text.txt': 'Обработка документа завершена. Обработка документа не завершена.' });
   const assertionFixtures = [
@@ -714,7 +721,7 @@ try {
     return api.runWorkflow({ projectId: view.space.projectId, nodeId: id });
   }, { id: second, policy: secondReview.policy });
   assert(changedPolicy.ok && changedPolicy.value.failed === 1, JSON.stringify(changedPolicy));
-  console.log(JSON.stringify({ outcome: 'PASS', installed: Boolean(slot), run, reports: published.length, reportLanguages: ['ru', 'en'], counterfactualByteEquality: true, unsupportedAndContradictoryClaimsBlocked: true,
+  console.log(JSON.stringify({ outcome: 'PASS', installed: Boolean(slot), run, reports: published.length, reportLanguages: ['ru', 'en'], windows1251Text: true, counterfactualByteEquality: true, unsupportedAndContradictoryClaimsBlocked: true,
     clauseCases: assertionFixtures.length, explicitAndPronominalEvidenceProduceSameBytes: true,
     changedRenderedClaimRejected: true, counterfactualPaginationAndGeometryRejected: true,
     badVariantBlocksApprovalAndPublish: true, approvedPdfHashBound: true, additionalTemplatesVerified: true,

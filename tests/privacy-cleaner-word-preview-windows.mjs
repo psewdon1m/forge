@@ -28,6 +28,11 @@ const files = {
   '01-embedded.docx': reviewedWordFixture({ reviewed: true, picture: 'saved', embeddedWorkbook, savedWorksheetPicture }),
   '02-reference.docx': reviewedWordFixture({ picture: 'drawing', savedWorksheetPicture }),
   '03-icon.docx': reviewedWordFixture({ reviewed: true, picture: 'icon', embeddedWorkbook, savedWorksheetPicture }),
+  '04-legacy.csv': Buffer.concat([
+    Buffer.from('e7e0e3eeebeee2eeea2cf4eef0ecf3ebe00af1f2f0eeeae0', 'hex'),
+    Buffer.from(',"=SUM(2,3) <script>literal</script>"\n'),
+  ]),
+  '05-unicode.csv': Buffer.from('заголовок,формула\nстрока,"=SUM(2,3) <script>literal</script>"\n'),
 };
 const policy = { requireVerification: true, policyId: 'privacy.strict-raster.v1',
   policyDigest: 'd822d4e39da38d33496eba08e05689ac77468743d819660a5239c12f24fbbcc6' };
@@ -102,7 +107,7 @@ try {
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await expect(page.getByRole('group', { name: 'Open projects' })).toContainText(title);
   const digests = [];
-  const outputs = ['file-0001.pdf', 'file-0002.pdf', 'file-0003.pdf'];
+  const outputs = ['file-0001.pdf', 'file-0002.pdf', 'file-0003.pdf', 'file-0004.pdf', 'file-0005.pdf'];
   for (const { cleaner, mode } of routes) {
     const result = await page.evaluate(input => window.forge.project.runWorkflow(input), {
       projectId: start.space.projectId, nodeId: cleaner,
@@ -110,9 +115,11 @@ try {
     assert(result.ok && !result.value.failed, JSON.stringify(result));
     const publication = path.join(project, mode, 'publication');
     await expect.poll(() => readdir(publication).catch(() => []), { timeout: 45_000 }).toEqual(outputs);
-    const [saved, reference, icon] = await Promise.all(outputs.map(name => readFile(path.join(publication, name))));
+    const [saved, reference, icon, legacy, unicode] = await Promise.all(outputs.map(name => readFile(path.join(publication, name))));
     await assertSavedPreviewInPdf(saved, reference);
     assert.deepEqual(icon, reference);
+    assert.deepEqual(legacy, unicode);
+    assert(!legacy.includes('<script>'));
     for (const forbidden of ['/EmbeddedFiles', '/Annots', 'PRIVATE_EMBEDDED_WORKSHEET', 'PRIVATE_OLE_TITLE']) {
       assert(!saved.includes(forbidden), forbidden);
     }
@@ -124,7 +131,7 @@ try {
   }
   const observation = { outcome: 'PASS', run, installed: Boolean(slot), coreSha256: sha(await readFile(executable)),
     matchingPublishedPdfSha256: digests[0], visibleSavedImage: true, visibleSavedIcon: true,
-    embeddedWorkbookExcluded: true, bothModes: true };
+    embeddedWorkbookExcluded: true, legacyCsvMatchesUnicode: true, bothModes: true };
   await writeFile(path.join(run, 'observations.json'), JSON.stringify(observation, null, 2) + '\n');
   console.log(JSON.stringify(observation));
 } finally {

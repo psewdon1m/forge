@@ -7,7 +7,7 @@ import electron from 'electron';
 import { zipSync } from 'fflate';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
 import { wavForSpeech } from '../apps/desktop/metadata-intelligence-content.mjs';
-import { chromeCommand, openSpaceNode } from './chrome-command.mjs';
+import { chromeCommand } from './chrome-command.mjs';
 import { onePagePdf, oneParagraphDocx, oneWorksheetXlsx } from './document-fixtures.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -33,7 +33,7 @@ const fixtures = {
   '08-audio.wav': wavForSpeech(Buffer.alloc(32_000)),
   '09-video.mp4': await readFile(path.join(root, 'tests', 'fixtures', 'gallery-video', 'swatches-h264.mp4')),
   '10-unknown.bin': Buffer.from('ff4027e1090d2facc2', 'hex'),
-  '11-notes.txt': Buffer.from(marker + '\n'),
+  '11-notes.txt': Buffer.concat([Buffer.from(marker + '\n'), Buffer.from('cff0e8e2e5f20a', 'hex')]),
 };
 const stages = {
   basic: 'Basic', origin: 'Origin', deep: 'Deep', rawTags: 'Raw tags', structure: 'Structure',
@@ -111,12 +111,15 @@ try {
   const selected = { ...target, resultId: summary.summary.id };
   const { files } = await value('metadataFiles', { ...selected, offset: 0, limit: 24 });
   assert.deepEqual(files.map(file => file.asset.name).sort(), Object.keys(fixtures));
+  const legacy = files.find(file => file.asset.name === '11-notes.txt');
+  assert.equal(legacy.issue, undefined);
+  assert(legacy.inspection.fields.some(field => field.label === 'Encoding' && field.value === 'Windows-1251'));
   const selection = name => ({ ...selected, versionId: files.find(file => file.asset.name === name).asset.versionId });
   const statuses = name => value('metadataAutoStatus', selection(name));
   const queued = await statuses('11-notes.txt');
   assert(queued && Object.values(queued.stages).some(stage => stage.status === 'queued'), JSON.stringify(queued));
 
-  await openSpaceNode(page, page.locator('.react-flow__node[data-id="' + targetId + '"]'));
+  await page.locator('.react-flow__node[data-id="' + targetId + '"] .card-head').dblclick();
   const fields = page.getByRole('region', { name: 'Selected file fields' });
   const chooseTab = name => fields.getByRole('button', { name, exact: true }).click();
   const chooseFile = name => page.getByRole('button', { name, exact: true }).click();
@@ -147,6 +150,7 @@ try {
     const report = await value('metadataReport', { ...selection(name), reportKind: 'intelligence' });
     assert(report?.units.some(unit => unit.text.includes(marker)), name);
     assert.equal(report.source.sha256, sha(fixtures[name]), name);
+    if (name === '11-notes.txt') assert(report.units.some(unit => unit.text.includes('Привет')));
   }
   assert.equal(matrix['10-unknown.bin'].intelligence, 'unsupported');
   assert.equal(matrix['02-image.png'].structure, 'ready');
@@ -175,7 +179,7 @@ try {
 
   const result = { outcome: 'PASS', run, installed: Boolean(slot), profileIsolated: true, coreSha256: sha(await readFile(executable)),
     files: files.length, initialQueue: Object.fromEntries(Object.entries(queued.stages).map(([pass, entry]) => [pass, entry.status])),
-    stageMatrix: matrix, separateViews: Object.keys(separateViews), originalsPreserved: true };
+    stageMatrix: matrix, separateViews: Object.keys(separateViews), originalsPreserved: true, windows1251Text: true };
   await writeFile(path.join(run, 'observations.json'), JSON.stringify(result, null, 2) + '\n');
   console.log(JSON.stringify(result));
 } catch (error) {

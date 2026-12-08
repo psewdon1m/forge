@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::{
     AssetFormat, AssetRef, Content, Error, Result,
     assets::{AssetStore, open_source, source_name},
+    text_input,
 };
 
 pub(crate) const TYPE_ID: &str = "forge.dataset";
@@ -61,10 +62,11 @@ pub(crate) fn table_file(source: impl Read, format: AssetFormat, title: &str) ->
     if bytes.len() > MAX_INPUT {
         return Err(Error::Limit);
     }
-    let text =
-        std::str::from_utf8(&bytes).map_err(|_| Error::Invalid("Choose a UTF-8 table file"))?;
+    let (text, _) = text_input::decode(&bytes, true).ok_or(Error::Invalid(
+        "Choose a table in UTF-8, UTF-16 with a BOM, or recognizable Windows-1251",
+    ))?;
     let data = parse(
-        text,
+        &text,
         &ImportOptions {
             delimiter,
             header: true,
@@ -295,13 +297,15 @@ pub fn read_input(path: &Path) -> Result<InputFile> {
             "CSV and TSV input is limited to 512 KiB",
         ));
     }
-    let text = String::from_utf8(bytes)
-        .map_err(|_| Error::Link("DATASET_ENCODING", "CSV and TSV require valid UTF-8"))?;
+    let (text, _) = text_input::decode(&bytes, true).ok_or(Error::Link(
+        "DATASET_ENCODING",
+        "CSV and TSV require valid UTF-8, UTF-16 with a BOM, or recognizable Windows-1251",
+    ))?;
     check_input(&text).map_err(|issue| issue.error())?;
     Ok(InputFile {
         name,
         delimiter,
-        text,
+        text: text.into_owned(),
     })
 }
 

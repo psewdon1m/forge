@@ -9,13 +9,13 @@ use super::super::{
     digest,
     privacy::{receipts::PagePixels, source_snapshot::SourceSnapshot},
 };
-use crate::{AssetFormat, Error, Project, Result, assets::publish_export};
+use crate::{AssetFormat, Error, Project, Result, assets::publish_export, text_input};
 
 pub(super) fn source_limit(format: AssetFormat) -> u64 {
     if format == AssetFormat::Docx || office::supported(format) {
         office::MAX_OFFICE_BYTES
     } else {
-        2 * 1024 * 1024
+        text_input::MAX_DOCUMENT_BYTES
     }
 }
 
@@ -87,38 +87,20 @@ pub(super) fn prepare(format: AssetFormat, source: &[u8]) -> Result<Document> {
     let bytes = if format == AssetFormat::Docx {
         Some(word::prepare_cleaner(source)?)
     } else {
-        validate_text(source)?;
-        None
+        text_input::stage_literal(
+            source,
+            format,
+            Error::Link(
+                "CLEAN_TEXT_ENCODING",
+                "Use valid UTF-8, UTF-16 with a BOM, or recognizable Windows-1251 text",
+            ),
+        )?
     };
     Ok(Document(RenderInput {
         bytes,
         pages: None,
         sheets: None,
     }))
-}
-
-fn validate_text(source: &[u8]) -> Result<()> {
-    let valid = match source {
-        [0xff, 0xfe, units @ ..] | [0xfe, 0xff, units @ ..] => {
-            units.len().is_multiple_of(2)
-                && char::decode_utf16(units.chunks_exact(2).map(|pair| {
-                    if source[0] == 0xff {
-                        u16::from_le_bytes([pair[0], pair[1]])
-                    } else {
-                        u16::from_be_bytes([pair[0], pair[1]])
-                    }
-                }))
-                .all(|scalar| scalar.is_ok())
-        }
-        bytes => std::str::from_utf8(bytes).is_ok(),
-    };
-    if !valid {
-        return Err(Error::Link(
-            "CLEAN_TEXT_ENCODING",
-            "Use valid UTF-8 or UTF-16 with a byte-order mark",
-        ));
-    }
-    Ok(())
 }
 
 pub(super) fn stage(

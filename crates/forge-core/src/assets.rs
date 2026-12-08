@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::{Error, Position, Result, model::validate_label};
+use crate::{Error, Position, Result, model::validate_label, text_input};
 
 mod formats;
 pub(crate) use formats::{FBX_BINARY, is_fbx_header, usd_layer};
@@ -418,13 +418,24 @@ impl AssetStore {
                 let mut prefix = AssetPrefix(Vec::with_capacity(TEXT_PREVIEW_BYTES));
                 self.copy_verified(asset, &mut prefix)?;
                 let truncated = asset.bytes > TEXT_PREVIEW_BYTES as u64;
-                if let Err(error) = std::str::from_utf8(&prefix.0) {
-                    if !truncated || error.error_len().is_some() {
-                        return Err(Error::AssetIntegrity);
-                    }
+                if truncated
+                    && let Err(error) = std::str::from_utf8(&prefix.0)
+                    && error.error_len().is_none()
+                {
                     prefix.0.truncate(error.valid_up_to());
                 }
-                let text = String::from_utf8(prefix.0).map_err(|_| Error::AssetIntegrity)?;
+                let (text, _) = text_input::decode(&prefix.0, true)
+                    .or_else(|| {
+                        if truncated
+                            && matches!(prefix.0.as_slice(), [0xff, 0xfe, ..] | [0xfe, 0xff, ..])
+                        {
+                            text_input::decode(&prefix.0[..prefix.0.len() - 2], false)
+                        } else {
+                            None
+                        }
+                    })
+                    .ok_or(Error::AssetIntegrity)?;
+                let text = text.into_owned();
                 Ok(AssetPreview::Text { text, truncated })
             }
             format if crate::data_links::is_image(format) => {
@@ -877,7 +888,10 @@ impl AssetStore {
         if !crate::data_links::is_image(format) {
             return Err(Error::Invalid("Connect an image to the scope"));
         }
-        let (mut image, color) = if matches!(format, AssetFormat::Heic | AssetFormat::Avif | AssetFormat::Psd) {
+        let (mut image, color) = if matches!(
+            format,
+            AssetFormat::Heic | AssetFormat::Avif | AssetFormat::Psd
+        ) {
             (
                 formats::decode(&original, format, u32::MAX)?,
                 ColorSource::Decoder,
@@ -956,7 +970,12 @@ impl AssetStore {
         }
         let mut bytes = Vec::with_capacity(asset.bytes as usize);
         self.copy_verified_with_checkpoint(asset, &mut bytes, checkpoint)?;
-        String::from_utf8(bytes).map_err(|_| Error::AssetIntegrity)
+        match String::from_utf8(bytes) {
+            Ok(text) => Ok(text),
+            Err(error) => text_input::decode(error.as_bytes(), true)
+                .map(|(text, _)| text.into_owned())
+                .ok_or(Error::AssetIntegrity),
+        }
     }
 
     pub fn prepare_text(
@@ -1936,6 +1955,28 @@ fn image_header(
 }
 
 fn validate_text(file: &mut File) -> Result<()> {
+    match validate_utf8_text(file) {
+        Err(Error::Invalid(_)) if file.metadata()?.len() <= text_input::MAX_DOCUMENT_BYTES => {
+            file.rewind()?;
+            let mut bytes = Vec::new();
+            file.take(text_input::MAX_DOCUMENT_BYTES + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > text_input::MAX_DOCUMENT_BYTES {
+                return Err(Error::Limit);
+            }
+            if text_input::decode(&bytes, true).is_some_and(|(text, _)| !text.contains('\0')) {
+                Ok(())
+            } else {
+                Err(Error::Invalid(
+                    "Text must use UTF-8, UTF-16 with a BOM, or recognizable Windows-1251 without NUL characters",
+                ))
+            }
+        }
+        result => result,
+    }
+}
+
+fn validate_utf8_text(file: &mut File) -> Result<()> {
     let mut buffer = [0u8; 64 * 1024 + 3];
     let mut carry = 0;
     loop {

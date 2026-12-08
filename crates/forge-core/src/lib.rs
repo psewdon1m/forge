@@ -20,6 +20,7 @@ pub mod scheme;
 pub mod settings;
 mod site;
 mod storage;
+mod text_input;
 mod video;
 mod wav;
 mod web_sources;

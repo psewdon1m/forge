@@ -28,11 +28,13 @@ use super::{
         source_snapshot::{SourceIdentity, SourceSnapshot},
     },
 };
-use crate::workflow::{Document, SEMANTIC_DEIDENTIFICATION};
+use crate::{
+    text_input,
+    workflow::{Document, SEMANTIC_DEIDENTIFICATION},
+};
 use facts::{Evidence, NeutralDocument, neutral_document};
 
 const MAX_FILES: usize = 32;
-const MAX_TEXT: u64 = 2 * 1024 * 1024;
 const MAX_DOCX: u64 = 8 * 1024 * 1024;
 const MAX_TOTAL: u64 = 32 * 1024 * 1024;
 const RENDERER: &str = "neutral-report-v1/electron-45.4.1/pdfjs-6.5.438";
@@ -147,7 +149,7 @@ fn valid_hash(value: &str) -> bool {
 
 fn source_limit(format: AssetFormat) -> Result<u64> {
     match format {
-        AssetFormat::Txt | AssetFormat::Json => Ok(MAX_TEXT),
+        AssetFormat::Txt | AssetFormat::Json => Ok(text_input::MAX_DOCUMENT_BYTES),
         AssetFormat::Docx => Ok(MAX_DOCX),
         format if visual::supported(format) => Ok(MAX_TOTAL),
         _ => Err(unsupported()),
@@ -158,45 +160,22 @@ pub(crate) fn validate_policy(config: &serde_json::Value) -> Result<()> {
     DisclosurePolicy::from_config(config).map(|_| ())
 }
 
-fn text(bytes: &[u8]) -> Result<String> {
+fn text(bytes: &[u8], format: AssetFormat) -> Result<std::borrow::Cow<'_, str>> {
     let invalid = || {
         Error::Link(
             "SEMANTIC_TEXT_ENCODING",
-            "Choose valid UTF-8 or UTF-16 text with a byte-order mark",
+            "Use valid UTF-8, UTF-16 with a BOM, or recognizable Windows-1251 text",
         )
     };
-    if let Some((little, rest)) = bytes
-        .strip_prefix(&[0xff, 0xfe])
-        .map(|rest| (true, rest))
-        .or_else(|| bytes.strip_prefix(&[0xfe, 0xff]).map(|rest| (false, rest)))
-    {
-        if !rest.len().is_multiple_of(2) {
-            return Err(invalid());
-        }
-        let units = rest
-            .chunks_exact(2)
-            .map(|pair| {
-                let pair = [pair[0], pair[1]];
-                if little {
-                    u16::from_le_bytes(pair)
-                } else {
-                    u16::from_be_bytes(pair)
-                }
-            })
-            .collect::<Vec<_>>();
-        let decoded = String::from_utf16(&units).map_err(|_| invalid())?;
-        if decoded.contains('\0') {
-            return Err(invalid());
-        }
-        return Ok(decoded);
-    }
-    let decoded = std::str::from_utf8(bytes)
-        .map_err(|_| invalid())?
-        .trim_start_matches('\u{feff}');
+    let (decoded, _) =
+        text_input::decode(bytes, text_input::legacy_format(format)).ok_or_else(invalid)?;
     if decoded.contains('\0') {
         return Err(invalid());
     }
-    Ok(decoded.to_owned())
+    Ok(match decoded {
+        std::borrow::Cow::Borrowed(text) => text.trim_start_matches('\u{feff}').into(),
+        owned => owned,
+    })
 }
 
 impl Project {
@@ -256,8 +235,8 @@ impl Project {
                     AssetFormat::Docx => {
                         facts::inventory(&semantic_docx_text(&bytes, &mut || Ok(()))?)?
                     }
-                    AssetFormat::Json => facts::structured(&text(&bytes)?)?,
-                    _ => facts::inventory(&text(&bytes)?)?,
+                    AssetFormat::Json => facts::structured(&text(&bytes, format)?)?,
+                    _ => facts::inventory(&text(&bytes, format)?)?,
                 };
                 Ok::<_, Error>((identity, inventory, None))
             })();

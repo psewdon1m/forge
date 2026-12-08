@@ -236,12 +236,15 @@ pub(super) fn detect(bytes: &[u8], name: &str) -> Format {
     if starts(b"wOF2") {
         return kind("Web font 2", "font/woff2", "WOFF2");
     }
-    if let Some((text, _)) = text_data(bytes) {
+    if let Some((text, encoding)) = text_data(bytes, legacy_text_extension(&ext)) {
         let text = text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
-        if text.starts_with("<svg") || (text.starts_with("<?xml") && text.contains("<svg")) {
+        let legacy = encoding == crate::text_input::CP1251;
+        if !legacy
+            && (text.starts_with("<svg") || (text.starts_with("<?xml") && text.contains("<svg")))
+        {
             return kind("SVG", "image/svg+xml", "");
         }
-        if ext == "json" || text.starts_with(['{', '[']) {
+        if !legacy && (ext == "json" || text.starts_with(['{', '['])) {
             return kind("JSON", "application/json", "");
         }
         if ext == "csv" {
@@ -440,33 +443,11 @@ pub(super) fn file_stamp(metadata: &cap_std::fs::Metadata) -> String {
     )
 }
 
-pub(super) fn text_data(bytes: &[u8]) -> Option<(std::borrow::Cow<'_, str>, &'static str)> {
-    for (bom, label, decode) in [
-        (
-            [0xff, 0xfe],
-            "UTF-16 LE",
-            u16::from_le_bytes as fn([u8; 2]) -> u16,
-        ),
-        (
-            [0xfe, 0xff],
-            "UTF-16 BE",
-            u16::from_be_bytes as fn([u8; 2]) -> u16,
-        ),
-    ] {
-        if let Some(rest) = bytes.strip_prefix(&bom) {
-            if rest.len() % 2 != 0 {
-                return None;
-            }
-            let values: Vec<_> = rest.chunks_exact(2).map(|s| decode([s[0], s[1]])).collect();
-            return Some((String::from_utf16(&values).ok()?.into(), label));
-        }
-    }
-    let bom = bytes.strip_prefix(b"\xef\xbb\xbf");
-    Some((
-        std::str::from_utf8(bom.unwrap_or(bytes)).ok()?.into(),
-        if bom.is_some() { "UTF-8 BOM" } else { "UTF-8" },
-    ))
+pub(super) fn legacy_text_extension(extension: &str) -> bool {
+    matches!(extension, "txt" | "md" | "csv" | "tsv")
 }
+
+pub(super) use crate::text_input::decode as text_data;
 
 pub(super) fn builtin(value: &mut Inspection, bytes: &[u8], complete: bool) {
     match value.mime.as_str() {
@@ -574,7 +555,7 @@ fn fbx(value: &mut Inspection, bytes: &[u8]) {
 }
 
 fn text(value: &mut Inspection, bytes: &[u8]) {
-    let Some((input, encoding)) = text_data(bytes) else {
+    let Some((input, encoding)) = text_data(bytes, value.mime != "application/json") else {
         return;
     };
     value.field("Data", Origin::Derived, "Encoding", encoding);
@@ -1126,7 +1107,7 @@ fn xml_elements(xml: &str, element: &str, attribute: &str) -> (usize, Vec<String
 
 fn svg(value: &mut Inspection, bytes: &[u8]) {
     use quick_xml::{Reader, events::Event};
-    let Some((text, _)) = text_data(bytes) else {
+    let Some((text, _)) = text_data(bytes, false) else {
         return;
     };
     let mut parser = Reader::from_str(&text);
