@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use super::{
     MetadataFile, details,
+    protected::{self, Protection},
     tools::{ReaderIssue, Tools},
 };
 use crate::{
@@ -73,6 +74,8 @@ pub(super) struct Evidence {
     source_class: Option<EvidenceSourceClass>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     certainty: Option<EvidenceCertainty>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protection: Option<Protection>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -146,6 +149,28 @@ impl Intelligence {
         Self {
             version: 1,
             ..Self::default()
+        }
+    }
+
+    pub(super) fn protect_paths(&mut self) {
+        for observation in &mut self.observations {
+            let value = protected::hide_value(&mut observation.value);
+            let key = protected::hide_text(&mut observation.evidence.key);
+            let property = protected::hide_text(&mut observation.property);
+            protected::hide_text(&mut observation.group);
+            observation.evidence.protection = value
+                .or(key)
+                .or(property)
+                .or(observation.evidence.protection);
+        }
+        for block in &mut self.blocks {
+            protected::hide_text(&mut block.kind);
+        }
+        for artifact in &mut self.artifacts {
+            protected::hide_text(&mut artifact.name);
+        }
+        for diagnostic in &mut self.diagnostics {
+            protected::hide_text(&mut diagnostic.message);
         }
     }
 
@@ -238,6 +263,7 @@ impl Intelligence {
                 acquisition: Acquisition::Parsed,
                 source_class: Some(EvidenceSourceClass::SourceBytes),
                 certainty: Some(EvidenceCertainty::Observed),
+                protection: None,
             },
         );
     }
@@ -255,6 +281,7 @@ impl Intelligence {
                 acquisition: Acquisition::Parsed,
                 source_class: Some(EvidenceSourceClass::HostObservation),
                 certainty: Some(EvidenceCertainty::Observed),
+                protection: None,
             },
         );
     }
@@ -271,6 +298,7 @@ impl Intelligence {
                 acquisition: Acquisition::Computed,
                 source_class: Some(EvidenceSourceClass::SourceDerived),
                 certainty: Some(EvidenceCertainty::Computed),
+                protection: None,
             },
         );
     }
@@ -318,6 +346,7 @@ impl Intelligence {
                     acquisition,
                     source_class: Some(source_class),
                     certainty: Some(certainty),
+                    protection: field.protection,
                 };
                 self.observe(
                     "root",
@@ -374,6 +403,7 @@ impl Intelligence {
                         },
                     ),
                     certainty: Some(EvidenceCertainty::Observed),
+                    protection: None,
                 },
             );
         }
@@ -734,6 +764,7 @@ impl Walk<'_> {
                     EvidenceSourceClass::SourceBytes
                 }),
                 certainty: Some(EvidenceCertainty::Observed),
+                protection: field.protection,
             };
             self.report
                 .observe(id, &field.group, &field.label, json!(field.value), evidence);

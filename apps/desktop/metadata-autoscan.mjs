@@ -52,6 +52,10 @@ function collectRisks(item, pass, report) {
   if (['partial', 'unavailable', 'failed', 'unsupported'].includes(stage)) note('unexaminedSurface', 'reviewCoverage');
   if (pass === 'deep' && report) {
     if (report.structure?.artifacts?.length) note('embeddedResource', 'reviewRepresentations');
+    if (report.extractors?.some(reader => reader.protectedPathTags?.length) ||
+        report.structure?.observations?.some(field => field.evidence?.protection === 'source_embedded_path')) {
+      note('embeddedPath', 'removeMetadata');
+    }
     if (report.structure?.relationships?.some(relation => relation.kind === 'references')) {
       note('resourceReference', 'reviewRepresentations');
     }

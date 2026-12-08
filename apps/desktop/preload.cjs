@@ -230,6 +230,7 @@ contextBridge.exposeInMainWorld('forge', {
     metadataPreview: input => ipcRenderer.invoke('forge:project:metadata-preview', input),
     metadataLocation: input => ipcRenderer.invoke('forge:project:metadata-location', input),
     metadataDeep: input => ipcRenderer.invoke('forge:project:metadata-deep', input),
+    metadataProtectedTag: input => ipcRenderer.invoke('forge:project:metadata-protected-tag', input),
     metadataReport: input => ipcRenderer.invoke('forge:project:metadata-report', input),
     onMetadataReport: listener => {
       const handler = (_event, projectId) => listener(projectId);

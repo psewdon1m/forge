@@ -14,6 +14,7 @@ const stateNames = {
 const riskNames: Record<string, string> = {
   location: 'Location metadata', alternateImage: 'An alternate image or preview', deviceIdentifier: 'A device identifier',
   unexaminedSurface: 'Unexamined content or structures', embeddedResource: 'Embedded resources',
+  embeddedPath: 'Embedded filesystem path',
   resourceReference: 'Resource references', cryptographicProvenance: 'Content credentials',
   documentHistory: 'Document revision history', trailingData: 'Data after the logical end of the file',
   recoverableResource: 'Recoverable resources', readableContent: 'Readable content', faceRegion: 'Possible face regions',

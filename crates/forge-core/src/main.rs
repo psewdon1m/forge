@@ -664,6 +664,14 @@ enum Command {
         result_id: Uuid,
         version_id: Uuid,
     },
+    MetadataProtectedTag {
+        target_id: Uuid,
+        result_id: Uuid,
+        version_id: Uuid,
+        file_sha256: String,
+        reader: String,
+        key: String,
+    },
     MetadataForensic {
         target_id: Uuid,
         result_id: Uuid,
@@ -1821,6 +1829,21 @@ fn execute(
                 } => Ok(serde_json::to_value(
                     project.metadata_deep(target_id, result_id, version_id)?,
                 )?),
+                Command::MetadataProtectedTag {
+                    target_id,
+                    result_id,
+                    version_id,
+                    file_sha256,
+                    reader,
+                    key,
+                } => Ok(serde_json::to_value(project.metadata_protected_tag(
+                    target_id,
+                    result_id,
+                    version_id,
+                    &file_sha256,
+                    &reader,
+                    &key,
+                )?)?),
                 Command::MetadataForensic {
                     target_id,
                     result_id,

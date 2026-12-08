@@ -1,4 +1,5 @@
-use super::public_projection::{embedded_path, public_format};
+use super::protected::{self, Protection};
+use super::public_projection::public_format;
 use super::*;
 
 impl Project {
@@ -156,11 +157,11 @@ fn append_file(file: &MetadataFile, mut add: impl FnMut(&str, &str, String, &'st
                 add(group, label, count.to_string(), "Derived");
             }
         }
-        if inspection
-            .fields
-            .iter()
-            .any(|field| field.origin == Origin::Embedded && embedded_path(&field.value))
-        {
+        if inspection.fields.iter().any(|field| {
+            field.origin == Origin::Embedded
+                && (field.protection == Some(Protection::SourceEmbeddedPath)
+                    || protected::is_path(&field.value))
+        }) {
             add("General", "Embedded path", "Present".into(), "Embedded");
         }
     }

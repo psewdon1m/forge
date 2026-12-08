@@ -48,6 +48,8 @@ pub(super) struct Field {
     pub value: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection: Option<super::protected::Protection>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -296,7 +298,7 @@ impl Inspection {
         source_tag: Option<&str>,
     ) {
         const MAX_FIELDS: usize = 220;
-        let value: String = value
+        let mut value: String = value
             .to_string()
             .chars()
             .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
@@ -305,12 +307,13 @@ impl Inspection {
         if value.trim().is_empty() {
             return;
         }
+        let protection = super::protected::hide_text(&mut value);
         if let Some(existing) = self
             .fields
             .iter_mut()
             .find(|field| field.group == group && field.label == label)
         {
-            if existing.source_tag.is_none() && existing.value == value {
+            if existing.source_tag.is_none() && existing.value == value && protection.is_none() {
                 existing.source_tag = source_tag.map(str::to_owned);
             }
             return;
@@ -324,6 +327,7 @@ impl Inspection {
             label: label.into(),
             value,
             source_tag: source_tag.map(str::to_owned),
+            protection,
         });
     }
 

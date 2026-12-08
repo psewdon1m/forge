@@ -18,6 +18,7 @@ mod font;
 mod forensic;
 mod intelligence;
 mod preview;
+mod protected;
 mod public_projection;
 mod readers;
 mod reports;
@@ -33,7 +34,7 @@ pub use preview::MetadataPreview;
 use stats::CollectionStats;
 use tools::Tools;
 
-const ALGORITHM: &str = "forge.metadata.file-inspector.v8";
+const ALGORITHM: &str = "forge.metadata.file-inspector.v9";
 const HEADER_LIMIT: usize = 64 * 1024;
 const MAX_EXIF_BYTES: usize = 256 * 1024;
 
@@ -92,6 +93,8 @@ enum ExifStatus {
 struct MetadataField {
     label: String,
     value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protection: Option<protected::Protection>,
 }
 
 enum ImageExif {
@@ -304,7 +307,26 @@ impl Project {
             AnalysisRecords::new(&self.connection, kind, target).result(result)?;
         let total = files.len();
         let end = page_bounds(offset, limit, total)?;
-        let files = files.into_iter().skip(offset).take(end - offset).collect();
+        let files = files
+            .into_iter()
+            .skip(offset)
+            .take(end - offset)
+            .map(|mut file| {
+                if let Some(inspection) = &mut file.inspection {
+                    for field in &mut inspection.fields {
+                        field.protection =
+                            protected::hide_text(&mut field.value).or(field.protection);
+                    }
+                }
+                if let Some(image) = &mut file.image {
+                    for field in &mut image.fields {
+                        field.protection =
+                            protected::hide_text(&mut field.value).or(field.protection);
+                    }
+                }
+                file
+            })
+            .collect();
         Ok(MetadataPage {
             total,
             next_offset: (end < total).then_some(end),
@@ -541,7 +563,7 @@ fn read_metadata(
     let image = if let Some(format) = asset.format().filter(|format| is_image(*format)) {
         match image_header(&bytes, format, Some(&mut inspection)) {
             Ok((width, height, exif)) => {
-                let (status, fields, location_available) = match exif {
+                let (status, mut fields, location_available) = match exif {
                     ImageExif::Absent => (ExifStatus::Absent, vec![], false),
                     ImageExif::Unreadable => (ExifStatus::Unreadable, vec![], false),
                     ImageExif::Available(data) => (
@@ -552,8 +574,9 @@ fn read_metadata(
                 };
                 inspection.dimensions = Some([width, height]);
                 inspection.location |= location_available;
-                for field in &fields {
+                for field in &mut fields {
                     inspection.field("Camera", Origin::Embedded, &field.label, &field.value);
+                    field.protection = protected::hide_text(&mut field.value);
                 }
                 Some(ImageMetadata {
                     width,
@@ -779,6 +802,7 @@ fn exif_fields(exif: &Exif) -> Vec<MetadataField> {
         Some(MetadataField {
             label: label.into(),
             value,
+            protection: None,
         })
     })
     .collect()

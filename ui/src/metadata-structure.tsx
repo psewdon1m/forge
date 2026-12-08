@@ -55,7 +55,8 @@ function Observations({ structure, selected }: { structure: MetadataStructure; s
     <thead><tr><th scope="col">Property</th><th scope="col">Value</th><th scope="col">Evidence</th></tr></thead>
     <tbody>{fields.map((field, index) => <tr key={index}>
       <th scope="row">{field.property}</th>
-      <td>{typeof field.value === 'string' ? <PrivatePathValue value={field.value} /> :
+      <td>{field.evidence.protection ? <PrivatePathValue value="" protection={field.evidence.protection} /> :
+        typeof field.value === 'string' ? <PrivatePathValue value={field.value} /> :
         typeof field.value === 'object' && field.value !== null ? <details><summary>Show {field.dataType}</summary>
           <pre>{JSON.stringify(field.value, null, 2)}</pre></details> : String(field.value)}</td>
       <td className="metadata-source"><strong>{field.evidence.analyzer}</strong><code>{field.evidence.key}</code></td>

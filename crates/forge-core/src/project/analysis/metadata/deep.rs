@@ -4,14 +4,16 @@ use serde_json::Value;
 use sha2::{Digest, Sha512};
 
 use super::intelligence::{self, Intelligence};
+use super::protected;
 use super::tools::ReaderIssue;
 use super::{semantic::copy_verified_media, *};
 use crate::local_tool::{Scratch, ToolOutput, run_bounded};
 
-const ALGORITHM: &str = "forge.metadata.deep.v13";
+const ALGORITHM: &str = "forge.metadata.deep.v14";
 const TOOL_LIMIT: u64 = 2 * 1024 * 1024;
 const TOOL_DEADLINE: Duration = Duration::from_secs(12);
 const MAX_CACHED_BYTES: usize = 4_195_328;
+const MAX_TAG_KEY: usize = 512;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +37,8 @@ pub(super) struct Extraction {
     version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) tags: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    protected_path_tags: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -70,6 +74,7 @@ impl Extraction {
             status,
             version: None,
             tags: None,
+            protected_path_tags: Vec::new(),
         }
     }
 
@@ -103,6 +108,21 @@ impl Extraction {
         });
         extraction
     }
+
+    fn protect_paths(&mut self) {
+        let Some(tags) = self.tags.as_mut().and_then(Value::as_object_mut) else {
+            return;
+        };
+        tags.retain(|key, value| {
+            if protected::is_path(key) {
+                return false;
+            }
+            if protected::hide_value(value).is_some() && key.len() <= MAX_TAG_KEY {
+                self.protected_path_tags.push(key.clone());
+            }
+            true
+        });
+    }
 }
 
 pub(super) fn verified_bytes(
@@ -112,6 +132,20 @@ pub(super) fn verified_bytes(
     let (bytes, identity) =
         SourceSnapshot::read(project, file, MAX_FILE_BYTES, || Ok(()))?.into_parts();
     Ok((bytes, identity.sha256))
+}
+
+fn prepare(project: &Project, file: &mut SourceFile) -> Result<(Scratch, Vec<u8>, String)> {
+    if file.bytes() <= MAX_FILE_BYTES {
+        let (bytes, sha256) = verified_bytes(project, file)?;
+        return Ok((Scratch::new(file.name(), &bytes)?, bytes, sha256));
+    }
+    let scratch = Scratch::new(file.name(), &[])?;
+    let sha256 = copy_verified_media(project, file, &mut File::create(&scratch.file)?, || Ok(()))?;
+    let mut header = Vec::new();
+    File::open(&scratch.file)?
+        .take(HEADER_LIMIT as u64)
+        .read_to_end(&mut header)?;
+    Ok((scratch, header, sha256))
 }
 
 fn filesystem(project: &Project, file: &SourceFile, structure: &mut Intelligence) {
@@ -141,23 +175,7 @@ impl Project {
         let mut file = saved.asset.clone();
         let mut structure = Intelligence::new();
         let large = file.bytes() > MAX_FILE_BYTES;
-        let (scratch, bytes, sha256) = if large {
-            let scratch = Scratch::new(file.name(), &[])?;
-            let sha256 = copy_verified_media(
-                self,
-                &mut file,
-                &mut File::create(&scratch.file)?,
-                || Ok(()),
-            )?;
-            let mut header = Vec::new();
-            File::open(&scratch.file)?
-                .take(HEADER_LIMIT as u64)
-                .read_to_end(&mut header)?;
-            (scratch, header, sha256)
-        } else {
-            let (bytes, sha256) = verified_bytes(self, &mut file)?;
-            (Scratch::new(file.name(), &bytes)?, bytes, sha256)
-        };
+        let (scratch, bytes, sha256) = prepare(self, &mut file)?;
         let tools = Tools::detect();
         let key = digest(&encode(&(
             ALGORITHM,
@@ -241,6 +259,10 @@ impl Project {
             }
             extractors.push(sample);
         }
+        structure.protect_paths();
+        for extractor in &mut extractors {
+            extractor.protect_paths();
+        }
         let mut report = DeepReport {
             algorithm: ALGORITHM.into(),
             result_id: result,
@@ -289,6 +311,48 @@ impl Project {
             output.write_all(&data)?;
             Ok(())
         })
+    }
+
+    pub fn metadata_protected_tag(
+        &self,
+        target: Uuid,
+        result: Uuid,
+        version: Uuid,
+        expected_hash: &str,
+        reader: &str,
+        key: &str,
+    ) -> Result<Option<Value>> {
+        if key.is_empty()
+            || key.len() > MAX_TAG_KEY
+            || protected::is_path(key)
+            || !matches!(reader, "ExifTool" | "FFprobe" | "FFprobe frame sample")
+        {
+            return Err(Error::Invalid("Choose a protected metadata tag"));
+        }
+        let mut file = self.current_metadata_file(target, result, version)?.asset;
+        let (scratch, bytes, actual_hash) = prepare(self, &mut file)?;
+        if actual_hash != expected_hash {
+            return Err(Error::Link(
+                "SOURCE_CHANGED",
+                "The protected metadata belongs to a different file version",
+            ));
+        }
+        let tools = Tools::detect();
+        let format = details::detect(&bytes[..bytes.len().min(HEADER_LIMIT)], file.name());
+        let extraction = match reader {
+            "ExifTool" => exif_mode(
+                &tools,
+                &scratch,
+                &Inspection::new(format, String::new()),
+                file.bytes() <= MAX_FILE_BYTES,
+            )?,
+            "FFprobe frame sample" if format.media => probe_frames(&tools, &scratch)?,
+            _ => probe(&tools, &scratch, format.media)?,
+        };
+        Ok(extraction
+            .tags
+            .and_then(|mut tags| tags.as_object_mut()?.remove(key))
+            .filter(protected::contains_path))
     }
 }
 

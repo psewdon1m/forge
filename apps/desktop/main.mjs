@@ -2933,6 +2933,11 @@ bridge('metadata-export-video-timeline', async input => {
 bridge('metadata-deep', input => metadataAutoScan.foreground(async () =>
   runMetadataReport(input, 'deep', () => withPrivacySlot(input, () => metadataDetails(input, 'metadataDeep')))));
 
+bridge('metadata-protected-tag', input => metadataAutoScan.foreground(async () =>
+  withPrivacySlot(input, () => metadataDetails(input, 'metadataProtectedTag', {
+    fileSha256: input.fileSha256, reader: input.reader, key: input.key,
+  }))), { observe: false });
+
 bridge('metadata-export-artifact', async input => {
   const current = currentAsset(input);
   if (!current.ok) return current;

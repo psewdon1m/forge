@@ -307,13 +307,16 @@ export type MetadataAutoStatus = {
   risks: { kind: string; observedBy: MetadataAutoPass; action: string }[];
 };
 export type MetadataOrigin = 'embedded' | 'filesystem' | 'derived';
-export type MetadataField = { group: string; origin: MetadataOrigin; label: string; value: string; sourceTag?: string };
+export type MetadataProtection = 'source_embedded_path';
+export type MetadataField = { group: string; origin: MetadataOrigin; label: string; value: string;
+  sourceTag?: string; protection?: MetadataProtection };
 export type MetadataReaderIssue = 'tool_missing' | 'input_limit' | 'output_limit' | 'timed_out' | 'reader_failed';
 export type MetadataDeepStatus = 'complete' | 'notApplicable' | 'unavailable' | 'inputLimit' | 'outputLimit' | 'timedOut' | 'error';
 export type MetadataDeep = {
   algorithm: string;
   fileSha256: string | null;
-  extractors: { tool: string; status: MetadataDeepStatus; reason?: MetadataReaderIssue; version?: string; tags?: Record<string, unknown> }[];
+  extractors: { tool: string; status: MetadataDeepStatus; reason?: MetadataReaderIssue; version?: string;
+    tags?: Record<string, unknown>; protectedPathTags?: string[] }[];
   structure?: MetadataStructure;
 };
 export type MetadataStructureStatus = 'complete' | 'partial' | 'malformed' | 'encrypted' | 'limit' | 'unavailable' | 'unsupported';
@@ -325,6 +328,7 @@ export type MetadataStructure = {
       analyzer: string; key: string; acquisition: string;
       sourceClass?: 'source_bytes' | 'source_derived' | 'host_observation';
       certainty?: 'observed' | 'computed' | 'recorded' | 'verified' | 'hypothesis';
+      protection?: MetadataProtection;
     };
   }[];
   blocks: { file: string; kind: string; offset: number; bytes: number }[];
@@ -405,7 +409,7 @@ export type FileInspection = {
 };
 export type ImageMetadata = {
   width: number; height: number; exif: 'absent' | 'available' | 'unreadable';
-  fields: { label: string; value: string }[]; locationAvailable: boolean;
+  fields: { label: string; value: string; protection?: MetadataProtection }[]; locationAvailable: boolean;
 };
 export type MetadataFile = { asset: SourceFile; image: ImageMetadata | null; inspection?: FileInspection; issue?: string };
 export type MetadataPage = { total: number; nextOffset: number | null; files: MetadataFile[] };
@@ -824,6 +828,7 @@ declare global {
         metadataPreview(input: AnalysisTarget & { resultId: string; versionId: string; embedded?: boolean }): Promise<Reply<MetadataPreview | null>>;
         metadataLocation(input: AnalysisTarget & { resultId: string; versionId: string }): Promise<Reply<ExifLocation | null>>;
         metadataDeep(input: MetadataSelection): Promise<Reply<MetadataDeep>>;
+        metadataProtectedTag(input: MetadataSelection & { fileSha256: string; reader: string; key: string }): Promise<Reply<unknown>>;
         metadataReport<K extends keyof MetadataReports>(input: MetadataSelection & { reportKind: K }): Promise<Reply<MetadataReports[K] | null>>;
         onMetadataReport(listener: (projectId: string) => void): () => void;
         metadataForensic(input: MetadataSelection): Promise<Reply<MetadataForensic>>;

@@ -13,6 +13,41 @@ const deepStatus: Record<MetadataDeepStatus, string> = {
   error: 'Extractor failed or returned an invalid result',
 };
 
+function ProtectedTag({ selection, fileSha256, reader, tag }: {
+  selection: MetadataSelection; fileSha256: string; reader: string; tag: string;
+}) {
+  const [value, setValue] = useState<unknown>();
+  const [pending, setPending] = useState(false);
+  const [message, setMessage] = useState('');
+
+  async function toggle() {
+    if (value !== undefined) {
+      setValue(undefined);
+      return;
+    }
+    setMessage('');
+    setPending(true);
+    try {
+      const result = await window.forge?.project.metadataProtectedTag({ ...selection, fileSha256, reader, key: tag });
+      if (result?.ok && result.value !== null && result.value !== undefined) setValue(result.value);
+      else setMessage(result && !result.ok ? result.error.message : 'The private value is unavailable.');
+    } catch {
+      setMessage('The private value is unavailable.');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return <li>
+    <code>{tag}</code>{' '}
+    <button type="button" disabled={pending} aria-expanded={value !== undefined} aria-label={
+      (value === undefined ? 'Reveal private path for ' : 'Hide private path for ') + tag
+    } onClick={() => void toggle()}>{value === undefined ? 'Reveal private path' : 'Hide private path'}</button>
+    {message && <p role="status">{message}</p>}
+    {value !== undefined && <pre>{typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>}
+  </li>;
+}
+
 export function RawMetadata({ projectId, targetId, resultId, versionId, sourceTag }: MetadataSelection & { sourceTag?: string }) {
   const [report, setReport] = useMetadataReport({ projectId, targetId, resultId, versionId }, 'deep');
   const [busy, setBusy] = useState(false);
@@ -52,16 +87,23 @@ export function RawMetadata({ projectId, targetId, resultId, versionId, sourceTa
     {report && <button type="button" disabled={busy} onClick={() => void exportReport()}>Export inspection summary</button>}
     {busy && <p role="status">Reading metadata…</p>}
     {message && <p role="status">{message}</p>}
-    {report?.extractors.map(({ tool, version, status, reason, tags }) => {
+    {report?.extractors.map(({ tool, version, status, reason, tags, protectedPathTags }) => {
       const match = tool === 'ExifTool' && sourceTag && Object.entries(tags ?? {}).find(([key]) => {
         const groups = key.split(':');
         return key === sourceTag || [groups[0], groups.at(-1)].join(':') === sourceTag;
       });
+      const fileSha256 = report.fileSha256;
       return <section key={tool} aria-label={tool}>
         <h3>{tool}{version ? ' ' + version : ''}</h3>
         <p>{reason ? readerIssueText[reason] : deepStatus[status]}</p>
         {match && <details open><summary>{match[0]}</summary><pre>{JSON.stringify(match[1], null, 2)}</pre></details>}
         {tags && <details><summary>Show private extracted tags</summary><pre>{JSON.stringify(tags, null, 2)}</pre></details>}
+        {!!protectedPathTags?.length && fileSha256 && <section aria-label="Protected filesystem paths">
+          <p>Filesystem paths can identify a person or device. Reveal them only in a private view.</p>
+          <ul>{protectedPathTags.map(tag => <ProtectedTag key={fileSha256 + ':' + tag}
+            selection={{ projectId, targetId, resultId, versionId }} fileSha256={fileSha256}
+            reader={tool} tag={tag} />)}</ul>
+        </section>}
       </section>;
     })}
   </section>;

@@ -161,7 +161,7 @@ function generalFields(file: MetadataFile): MetadataField[] {
     data.push({ group: 'General', origin: 'embedded', label: 'EXIF', value: { absent: 'None found', available: 'Available', unreadable: 'Unreadable' }[image.exif] });
     if (!inspection) data.push(
       { group: 'General', origin: 'embedded', label: 'Dimensions', value: image.width + ' × ' + image.height + ' px' },
-      ...image.fields.map(({ label, value }) => ({ group: 'Camera', origin: 'embedded' as const, label, value })),
+      ...image.fields.map(field => ({ ...field, group: 'Camera', origin: 'embedded' as const })),
     );
   }
   return [...data, ...(inspection?.fields ?? []).filter(field => field.origin !== 'filesystem').map(field => field.label.endsWith(' bytes') && /^\d+$/.test(field.value)
@@ -276,7 +276,8 @@ function FileFields({ file, selection, canReveal, collection, group, setGroup }:
       : active === 'Collection' && collection ? <CollectionOverview data={collection} /> : <dl className="metadata-properties">
       {displayed.map(field => <div key={field.label}>
         <dt>{field.label}</dt>
-        <dd>{field.label === 'File SHA-256' ? <code>{field.value}</code> : <PrivatePathValue value={field.value} />}</dd>
+        <dd>{field.label === 'File SHA-256' ? <code>{field.value}</code>
+          : <PrivatePathValue value={field.value} protection={field.protection} />}</dd>
         <dd className="metadata-origin" data-origin={field.origin}>{originLabels[field.origin]}
           {field.sourceTag && canReveal && <button type="button" title={field.sourceTag}
             data-help="Open this field’s original value in Raw tags." onClick={() => {

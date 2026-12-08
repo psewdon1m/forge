@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::tools::ReaderIssue;
+use super::{protected, tools::ReaderIssue};
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -262,6 +262,21 @@ impl PublicReport {
         let mut download_marker = None;
         match kind {
             ReportKind::Deep => {
+                embedded_path_observed =
+                    items(report, "/structure/observations")
+                        .iter()
+                        .any(|field| {
+                            field
+                                .pointer("/evidence/protection")
+                                .and_then(Value::as_str)
+                                == Some("source_embedded_path")
+                        })
+                        || items(report, "/extractors").iter().any(|reader| {
+                            reader
+                                .get("protectedPathTags")
+                                .and_then(Value::as_array)
+                                .is_some_and(|tags| !tags.is_empty())
+                        });
                 let tags = items(report, "/extractors")
                     .iter()
                     .filter_map(|reader| reader.get("tags").and_then(Value::as_object));
@@ -272,7 +287,7 @@ impl PublicReport {
                             continue;
                         }
                         tag_count += 1;
-                        embedded_path_observed |= value.as_str().is_some_and(embedded_path);
+                        embedded_path_observed |= protected::contains_path(value);
                     }
                 }
                 counts.push((Measure::TagsExtracted, tag_count));
@@ -470,27 +485,6 @@ fn items<'a>(report: &'a Value, path: &str) -> &'a [Value] {
         .pointer(path)
         .and_then(Value::as_array)
         .map_or(&[], Vec::as_slice)
-}
-
-pub(super) fn embedded_path(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.windows(3).enumerate().any(|(index, part)| {
-        part[0].is_ascii_alphabetic()
-            && part[1] == b':'
-            && matches!(part[2], b'/' | b'\\')
-            && (index == 0 || !bytes[index - 1].is_ascii_alphanumeric())
-    }) || value.contains("\\\\")
-        || [
-            "/home/",
-            "/Users/",
-            "/tmp/",
-            "/var/",
-            "/etc/",
-            "/private/",
-            "file://",
-        ]
-        .iter()
-        .any(|prefix| value.contains(prefix))
 }
 
 // The detector may incorporate a label reported by an external tool. Emit only
