@@ -152,7 +152,7 @@ try {
     assert(file, name);
     assert.equal(file.inspection.fields.find(field => field.label === 'Format signature')?.value, format);
     const { algorithm, structure } = await request({ kind: 'metadataDeep', targetId: inspector, resultId: report.id, versionId: file.asset.versionId });
-    assert.equal(algorithm, 'forge.metadata.deep.v8');
+    assert.equal(algorithm, 'forge.metadata.deep.v9');
     assert.equal(structure.coverage.find(item => item.analyzer === 'TIFF directories')?.status, status, name);
     assert.equal(structure.observations.find(item => item.property === 'Directory format')?.value, format);
     assert.equal(structure.observations.find(item => item.property === 'Image file directories inspected')?.value, count);

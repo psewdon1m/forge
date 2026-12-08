@@ -68,20 +68,27 @@ export function encodeHdrHeicGridTile(ffmpeg, run) {
   return encodeHevcTile(ffmpeg, path.join(run, 'hevc-tile-pq.mp4'), colors[0], false, 'smpte2084');
 }
 
-export function encodePqTiles(ffmpeg, run, format, fullRange, transfer = 'smpte2084') {
+export function encodeHdrTiles(ffmpeg, run, format, fullRange, hdr = 'pq') {
   const extension = format === 'heic' ? 'mp4' : 'avif';
   const codec = format === 'heic' ? hevcArgs : av1Args;
   const range = fullRange ? 'full' : 'limited';
   const y = fullRange ? [0, 1023] : [64, 940];
   const width = y[1] - y[0];
+  const transfer = hdr === 'hlg' ? 'arib-std-b67' : 'smpte2084';
   return Promise.all([[512, 512], [512, 560], [535, 512], [512, 512]].map(([cb, cr], index) => {
     const source = `nullsrc=size=${tileSize}x${tileSize},format=yuv420p10le,` +
       `geq=lum='${y[0]}+${width}*X/(W-1)':cb=${cb}:cr=${cr},` +
       `setparams=range=${range}:color_primaries=bt2020:color_trc=${transfer}:colorspace=bt2020nc`;
-    const prefix = transfer === 'smpte2084' ? 'pq' : transfer;
-    return encode(ffmpeg, path.join(run, `${prefix}-${format}-${range}-${index}.${extension}`), source,
+    return encode(ffmpeg, path.join(run, `${hdr}-${format}-${range}-${index}.${extension}`), source,
       ['-chroma_sample_location', 'left', ...codec]);
   }));
+}
+
+export function encodeLargeHlgHevc(ffmpeg, filename, size, codeValue) {
+  const source = `nullsrc=size=${size}x${size},format=yuv420p10le,geq=lum=${codeValue}:cb=512:cr=512,` +
+    'setparams=range=full:color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc';
+  const options = hevcArgs.map(arg => arg.startsWith('pools=') ? `${arg}:lossless=1` : arg);
+  return encode(ffmpeg, filename, source, ['-chroma_sample_location', 'left', ...options]);
 }
 
 export function avifGrid(tiles, options) {
@@ -104,12 +111,14 @@ function hevcTile(tile) {
 }
 
 export function heicGrid(tiles, options) {
-  const brand = options?.pq ? 'heix' : 'heic';
+  const brand = options?.hdr ? 'heix' : 'heic';
   return makeGrid(tiles.map(hevcTile), brand, 'hvc1', 'hvcC', `mif1${brand}`, options);
 }
 
-export function heicPqSingle(tile, { fullRange = false, declareColor = true, falseDepth = false } = {}) {
-  const { data, config, size } = hevcTile(tile);
+export function heicHdrSingle(tile, { fullRange = false, declareColor = true, falseDepth = false,
+  hdr = 'pq', staticPeak, essentialStatic = false, forceHlgHint = false } = {}) {
+  const { data: sample, config, size } = hevcTile(tile);
+  const data = forceHlgHint ? Buffer.concat([Buffer.from([0, 0, 0, 6, 0x4e, 1, 147, 1, 18, 0x80]), sample]) : sample;
   const ftyp = box('ftyp', Buffer.from('heix'), number(0, 4), Buffer.from('mif1heix'));
   const handler = full('hdlr', 0, number(0, 4), Buffer.from('pict'), Buffer.alloc(13));
   const pitm = full('pitm', 0, number(1, 2));
@@ -122,8 +131,11 @@ export function heicPqSingle(tile, { fullRange = false, declareColor = true, fal
     configuration[18] &= 0xf8;
   }
   const properties = [box('ispe', size), box('hvcC', configuration), full('pixi', 0, Buffer.from([3, depth, depth, depth]))];
-  if (declareColor) properties.push(nclx(true, fullRange, 9));
-  const association = Buffer.from([properties.length, 1, 0x82, 3, ...(declareColor ? [4] : [])]);
+  if (declareColor) properties.push(nclx(hdr, fullRange, 9));
+  const firstStatic = properties.length;
+  properties.push(...staticHdrBoxes(staticPeak));
+  const flags = properties.map((_, index) => index === 1 || essentialStatic && index >= firstStatic ? 0x80 : 0);
+  const association = Buffer.from([properties.length, ...flags.map((flag, index) => flag | (index + 1))]);
   const ipma = full('ipma', 0, number(1, 4), number(1, 2), association);
   const iprp = box('iprp', box('ipco', ...properties), ipma);
   const meta = offset => {
@@ -135,15 +147,25 @@ export function heicPqSingle(tile, { fullRange = false, declareColor = true, fal
     box('free', Buffer.from('PRIVATE_HEIF_GRID_CANARY'))]);
 }
 
-function nclx(pq, fullRange, matrix) {
+function nclx(hdr, fullRange, matrix) {
   return box('colr', Buffer.from('nclx'),
-    Buffer.from([0, pq ? 9 : 1, 0, pq ? 16 : 13, 0, matrix, fullRange ? 0x80 : 0]));
+    Buffer.from([0, hdr ? 9 : 1, 0, hdr === 'hlg' ? 18 : hdr === 'pq' ? 16 : 13, 0, matrix, fullRange ? 0x80 : 0]));
+}
+
+function staticHdrBoxes(peak, short) {
+  if (peak === undefined) return [];
+  const content = box('clli', number(peak, 2), number(200, short ? 1 : 2));
+  const primariesAndWhite = [8500, 39850, 6550, 2300, 35400, 14600, 15635, 16450];
+  const mastering = box('mdcv', ...primariesAndWhite.map(chromaticity => number(chromaticity, 2)),
+    number(peak * 10_000, 4), number(50, 4));
+  return [content, mastering];
 }
 
 function makeGrid(tiles, brand, kind, configType, brands, { width = 118, height = 104, order = [10, 11, 12, 13], color = 1,
   childHidden = true, externalIndex = -1, gridColumns = 2, gridRows = 2, tileColor, gridInMdat = false,
   fullRange = false, auxiliary = false, overlap = false, declareColor = true, declarePixels = true,
-  repeatFrame = false, truncatedConfig = false, pq = false, depth = pq ? 10 : 8 } = {}) {
+  repeatFrame = false, truncatedConfig = false, hdr, depth = hdr ? 10 : 8, staticPeak,
+  malformedStatic = false, essentialStatic = false } = {}) {
   const descriptors = tiles.map(({ data }, index) => repeatFrame && index === 0 ? Buffer.concat([data, data]) : data);
   const gridDescriptor = Buffer.concat([Buffer.from([0, 0, gridRows - 1, gridColumns - 1]), number(width, 2), number(height, 2)]);
   const ids = tiles.map((_, index) => idFirst + index);
@@ -152,7 +174,7 @@ function makeGrid(tiles, brand, kind, configType, brands, { width = 118, height 
     ...ids.map(id => box('infe', Buffer.from([2, 0, 0, childHidden ? 1 : 0]), number(id, 2), number(0, 2), Buffer.from(`${kind}\0`))));
   const iref = full('iref', 0, box('dimg', number(1, 2), number(order.length, 2), ...order.map(id => number(id, 2))),
     ...(auxiliary ? [box('auxl', number(10, 2), number(1, 2), number(1, 2))] : []));
-  const colr = matrix => nclx(pq, fullRange, pq && matrix === 1 ? 9 : matrix);
+  const colr = matrix => nclx(hdr, fullRange, hdr && matrix === 1 ? 9 : matrix);
   const properties = [];
   const propertyIndex = value => properties.push(value);
   const primarySize = propertyIndex(full('ispe', 0, number(width, 4), number(height, 4)));
@@ -162,9 +184,11 @@ function makeGrid(tiles, brand, kind, configType, brands, { width = 118, height 
   const configurations = tiles.map(({ config }, index) =>
     0x80 | propertyIndex(box(configType, truncatedConfig && index === 0 ? config.subarray(0, -1) : config)));
   const tileColors = tileColor === undefined ? [] : [propertyIndex(colr(tileColor))];
+  const staticProperties = staticHdrBoxes(staticPeak, malformedStatic)
+    .map(value => propertyIndex(value) | (essentialStatic ? 0x80 : 0));
   const ipco = box('ipco', ...properties);
   const associate = (id, indexes) => Buffer.concat([number(id, 2), number(indexes.length, 1), Buffer.from(indexes)]);
-  const ipma = full('ipma', 0, number(ids.length + 1, 4), associate(1, [primarySize, ...primaryColor, ...pixi]),
+  const ipma = full('ipma', 0, number(ids.length + 1, 4), associate(1, [primarySize, ...primaryColor, ...pixi, ...staticProperties]),
     ...ids.map((id, index) => associate(id, [tileSize, ...pixi, configurations[index], ...tileColors])));
   const iprp = box('iprp', ipco, ipma);
   const ftyp = box('ftyp', Buffer.from(brand), number(0, 4), Buffer.from(brands));

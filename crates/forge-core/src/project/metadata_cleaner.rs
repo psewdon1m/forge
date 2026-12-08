@@ -94,7 +94,7 @@ enum ArtifactPlan {
         width: u32,
         height: u32,
         pixel_sha256: String,
-        tone_mapped: bool,
+        hdr_transfer: Option<&'static str>,
     },
     Pdf(Vec<u8>),
     RasterSequence(Vec<PagePixels>),
@@ -254,7 +254,7 @@ fn rebuild_leaf(
                 width,
                 height,
                 pixel_sha256,
-                tone_mapped: false,
+                hdr_transfer: None,
             },
         ))
     }
@@ -370,7 +370,7 @@ fn verified_photo_render(
                 width,
                 height,
                 pixel_sha256,
-                tone_mapped: matches!(profile, heif::RenderProfile::ToneMapped),
+                hdr_transfer: profile.hdr_transfer(),
             },
         ));
     }
@@ -411,7 +411,7 @@ fn verified_photo_render(
                 width,
                 height,
                 pixel_sha256,
-                tone_mapped: false,
+                hdr_transfer: None,
             },
         ));
     }
@@ -483,7 +483,7 @@ fn verified_svg_render(
             width: page.width,
             height: page.height,
             pixel_sha256: page.pixel_sha256,
-            tone_mapped: false,
+            hdr_transfer: None,
         },
     ))
 }
@@ -873,13 +873,10 @@ impl Project {
                         _ => None,
                     };
                     let animation = matches!(&plan, ArtifactPlan::Apng { .. });
-                    let tone_mapped = matches!(
-                        &plan,
-                        ArtifactPlan::Png {
-                            tone_mapped: true,
-                            ..
-                        }
-                    );
+                    let hdr_transfer = match &plan {
+                        ArtifactPlan::Png { hdr_transfer, .. } => *hdr_transfer,
+                        _ => None,
+                    };
                     let mut asset = output_asset(index, output_format, &bytes);
                     if animation {
                         asset.name = format!("file-{:04}.apng", index + 1);
@@ -907,8 +904,12 @@ impl Project {
                             preview::STILL_RASTER
                         });
                     }
-                    entry.detail = match format {
-                        AssetFormat::Heic | AssetFormat::Avif if tone_mapped => "Tone-mapped 10-bit PQ HDR to 8-bit sRGB PNG. Highlights and wide-gamut colors can change. Container metadata was excluded.",
+                    entry.detail = if let Some(transfer) = hdr_transfer {
+                        format!(
+                            "Tone-mapped 10-bit {transfer} HDR to 8-bit sRGB PNG. Highlights and wide-gamut colors can change. Container metadata was excluded."
+                        )
+                    } else {
+                        match format {
                         AssetFormat::Gltf | AssetFormat::Glb => "Rebuilt the static mesh, scene graph and opaque textures as a self-contained GLB. Names, extras and unused binary bytes were excluded.",
                         AssetFormat::Pdf => "Rebuilt the visible pages as image-only PDF. The text layer, editable objects and attachments were excluded.",
                         AssetFormat::Docx | AssetFormat::Xlsx | AssetFormat::Pptx | AssetFormat::Odt => "Rebuilt the supported visible Office pages as image-only PDF. Editable content, review data and package members were excluded.",
@@ -923,7 +924,8 @@ impl Project {
                         _ if output_format == AssetFormat::Wav => "Rebuilt the complete mono or stereo audio as PCM WAVE. Container metadata and attached covers were excluded. The audible content is preserved.",
                         _ if output_format == AssetFormat::Mkv => "Rebuilt the supported SDR picture and sound as FFV1 and PCM Matroska. Every frame and audio sample was verified. Container metadata, chapters and approved auxiliary tracks were excluded.",
                         _ => "Rebuilt the visible image from opaque RGB pixels.",
-                    }.into();
+                    }.into()
+                    };
                     return Ok(Some(CleanedFile { asset, handle }));
                 }
                 let adapter = CleanerAdapter::for_format(format).ok_or_else(unsupported)?;

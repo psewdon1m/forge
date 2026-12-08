@@ -66,7 +66,7 @@ fn impact(format: Option<AssetFormat>) -> Option<Impact> {
             "PNG",
             "Container metadata and original coded data",
             "One supported opaque picture rendered to SDR, including eligible grids",
-            "Supported 10-bit PQ HDR is tone-mapped to 8-bit SDR. Highlights and wide-gamut colors can change.",
+            "Supported 10-bit PQ and HLG HDR is tone-mapped to 8-bit SDR. Highlights and wide-gamut colors can change.",
         ),
         Gif => return Some(ANIMATION_PDF),
         Png | Webp => (

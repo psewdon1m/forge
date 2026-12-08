@@ -51,6 +51,8 @@ const HEIC_GRID_PROFILE: &str = "forge.redaction.heic-sdr-grid.v1";
 const HEIC_GRID_RENDERER: &str = "forge-heic-grid-sdr-v1/png-0.18.1";
 const HEIF_PQ_PROFILE: &str = "forge.redaction.heif-pq-to-sdr.v1";
 const HEIF_PQ_RENDERER: &str = "forge-heif-pq-sdr-v1/png-0.18.1";
+const HEIF_HLG_PROFILE: &str = "forge.redaction.heif-hlg-to-sdr.v1";
+const HEIF_HLG_RENDERER: &str = "forge-heif-hlg-sdr-v1/png-0.18.1";
 const RAW_PROFILE: &str = "forge.redaction.camera-raw-sensor-sdr.v1";
 const RAW_RENDERER: &str = "forge-camera-raw-sdr-v1/flashraw-0.5.0/png-0.18.1";
 const MAX_FILES: usize = 256;
@@ -78,6 +80,11 @@ fn grid_render_identity(format: AssetFormat) -> Option<(&'static str, &'static s
 fn pq_render_identity(format: AssetFormat) -> Option<(&'static str, &'static str)> {
     matches!(format, AssetFormat::Avif | AssetFormat::Heic)
         .then_some((HEIF_PQ_RENDERER, HEIF_PQ_PROFILE))
+}
+
+fn hlg_render_identity(format: AssetFormat) -> Option<(&'static str, &'static str)> {
+    matches!(format, AssetFormat::Avif | AssetFormat::Heic)
+        .then_some((HEIF_HLG_RENDERER, HEIF_HLG_PROFILE))
 }
 
 fn unsupported() -> Error {
@@ -139,6 +146,7 @@ impl Plan {
                 .into_iter()
                 .chain(grid_render_identity(format))
                 .chain(pq_render_identity(format))
+                .chain(hlg_render_identity(format))
                 .any(|(renderer, profile)| {
                     self.renderer_version == renderer && self.render_profile == profile
                 })
@@ -704,7 +712,8 @@ fn render(
             (renderer_version, render_profile) = match profile {
                 RenderProfile::Legacy => static_render_identity(format),
                 RenderProfile::Grid => grid_render_identity(format),
-                RenderProfile::ToneMapped => pq_render_identity(format),
+                RenderProfile::PqToSdr => pq_render_identity(format),
+                RenderProfile::HlgToSdr => hlg_render_identity(format),
             }
             .ok_or_else(unsupported)?;
             image

@@ -2,7 +2,9 @@ use std::{fs::File, io::Write, path::Path, time::Instant};
 
 use serde::Deserialize;
 
-use super::{ChromaPosition, Color, Error, Result, YuvProfile, take, uint, unsupported};
+use super::{
+    ChromaPosition, Color, Error, Result, YuvProfile, decoder_pixel_budget, take, uint, unsupported,
+};
 use crate::local_tool::{ToolOutput, run_bounded};
 
 const MAX_CONFIGURATION_BYTES: usize = 128 * 1024;
@@ -11,13 +13,14 @@ const MAX_SLICES: usize = 256;
 pub(super) struct Still<'a> {
     parameters: [&'a [u8]; 3],
     slices: Vec<&'a [u8]>,
-    pub(super) profile: YuvProfile,
+    pub(super) bit_depth: u8,
+    pub(super) hlg_hint: bool,
 }
 
-pub(super) fn profile(configuration: &[u8]) -> Result<YuvProfile> {
+pub(super) fn bit_depth(configuration: &[u8]) -> Result<u8> {
     match configuration.get(16..19) {
-        Some([0xfd, 0xf8, 0xf8]) => Ok(YuvProfile::Sdr),
-        Some([0xfd, 0xfa, 0xfa]) => Ok(YuvProfile::Pq),
+        Some([0xfd, 0xf8, 0xf8]) => Ok(8),
+        Some([0xfd, 0xfa, 0xfa]) => Ok(10),
         _ => Err(unsupported()),
     }
 }
@@ -75,6 +78,7 @@ impl<'a> Still<'a> {
         let length_width = usize::from((header[21] & 3) + 1);
         let mut slices = Vec::new();
         let mut picture_kind = None;
+        let mut hlg_hint = false;
         while !sample.is_empty() {
             if slices.len() == MAX_SLICES {
                 return Err(Error::Limit);
@@ -84,6 +88,12 @@ impl<'a> Still<'a> {
             let (unit, tail) = sample.split_at_checked(length).ok_or_else(unsupported)?;
             sample = tail;
             let kind = nal_kind(unit)?;
+            // A prefix alternative-transfer SEI may repeat HLG already signaled in the SPS.
+            // Keep it out of the elementary stream so the probe reads the SPS transfer.
+            if kind == 39 && !hlg_hint && slices.is_empty() && unit[2..] == [147, 1, 18, 0x80] {
+                hlg_hint = true;
+                continue;
+            }
             let first_slice = unit[2] & 0x80 != 0;
             if !(16..=21).contains(&kind)
                 || first_slice != slices.is_empty()
@@ -100,7 +110,8 @@ impl<'a> Still<'a> {
         Ok(Self {
             parameters: [vps, sps, pps],
             slices,
-            profile: profile(configuration)?,
+            bit_depth: bit_depth(configuration)?,
+            hlg_hint,
         })
     }
 
@@ -143,6 +154,7 @@ pub(super) fn probe_frame(
     let time = deadline
         .checked_duration_since(Instant::now())
         .ok_or(Error::Limit)?;
+    let pixel_budget = decoder_pixel_budget(size).to_string();
     let args = [
         "-v",
         "error",
@@ -151,7 +163,7 @@ pub(super) fn probe_frame(
         "-max_alloc",
         "134217728",
         "-max_pixels",
-        "16000000",
+        &pixel_budget,
         "-err_detect",
         "explode",
         "-protocol_whitelist",
@@ -186,6 +198,7 @@ pub(super) fn probe_frame(
     ) {
         ("yuv420p" | "yuvj420p", "bt709", "iec61966-2-1", "bt709") => YuvProfile::Sdr,
         ("yuv420p10le", "bt2020", "smpte2084", "bt2020nc") => YuvProfile::Pq,
+        ("yuv420p10le", "bt2020", "arib-std-b67", "bt2020nc") => YuvProfile::Hlg,
         _ => return Err(unsupported()),
     };
     let full_range = match frame.color_range.as_str() {

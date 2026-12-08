@@ -48,12 +48,23 @@ pub(super) fn inspect(
                 "Primary picture dimensions",
                 json!([picture.width, picture.height]),
             );
-            report.fact(
-                file,
-                group,
-                "Coded bit depth",
-                json!(picture.coded_bit_depth),
-            );
+            let depth_label = if format == AssetFormat::Heic {
+                "Configured bit depth"
+            } else {
+                "Coded bit depth"
+            };
+            report.fact(file, group, depth_label, json!(picture.coded_bit_depth));
+            if picture.content_light {
+                report.fact(
+                    file,
+                    group,
+                    "Content light level property",
+                    json!("Present"),
+                );
+            }
+            if picture.mastering_display {
+                report.fact(file, group, "Mastering display property", json!("Present"));
+            }
             if let Some((rows, columns, tiles)) = picture.grid {
                 report.fact(file, group, "Grid rows", json!(rows));
                 report.fact(file, group, "Grid columns", json!(columns));

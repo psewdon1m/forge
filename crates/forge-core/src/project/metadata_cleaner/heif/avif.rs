@@ -1,4 +1,4 @@
-use super::{Color, YuvProfile};
+use super::Color;
 
 struct Bits<'a> {
     bytes: &'a [u8],
@@ -58,7 +58,7 @@ fn sequence_header(sequence: &[u8], dimensions: (u32, u32), color: Color) -> Opt
         return None; // Super-resolution changes the canonical render size.
     }
     bits.take(2)?; // Constrained directional enhancement and loop restoration.
-    let high_bit_depth = color.profile == YuvProfile::Pq;
+    let high_bit_depth = color.profile.bit_depth() == 10;
     let [primaries, transfer, matrix] = color.profile.cicp();
     if bits.take(3)? != (u32::from(high_bit_depth) << 2 | 1)
         || bits.take(24)? != u32::from_be_bytes([0, primaries, transfer, matrix])
