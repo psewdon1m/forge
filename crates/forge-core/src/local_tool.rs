@@ -236,9 +236,14 @@ pub(crate) fn run_bounded(
         return Ok(ToolOutput::Failed);
     };
     #[cfg(windows)]
-    let Some(job) = limit_child(&child) else {
-        terminate(&mut child);
-        return Ok(ToolOutput::Failed);
+    let job = match WindowsWorkerJob::new(384 * 1024 * 1024, 512 * 1024 * 1024, 4)
+        .and_then(|job| job.assign(&child).map(|()| job))
+    {
+        Ok(job) => job,
+        Err(_) => {
+            terminate(&mut child);
+            return Ok(ToolOutput::Failed);
+        }
     };
     let stdout = child.stdout.take().expect("piped stdout");
     let start = Instant::now();
@@ -295,39 +300,136 @@ fn terminate(child: &mut Child) {
 }
 
 #[cfg(windows)]
-fn limit_child(child: &Child) -> Option<std::os::windows::io::OwnedHandle> {
+struct WindowsWorkerJob(std::os::windows::io::OwnedHandle);
+
+#[cfg(windows)]
+impl WindowsWorkerJob {
+    fn new(process_commit: usize, total_commit: usize, processes: u32) -> io::Result<Self> {
+        use std::{mem::size_of_val, os::windows::io::FromRawHandle, ptr::null};
+        use windows_sys::Win32::System::JobObjects::{
+            CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_JOB_MEMORY,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        };
+        let handle = unsafe { CreateJobObjectW(null(), null()) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle) };
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+            | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | JOB_OBJECT_LIMIT_PROCESS_MEMORY
+            | JOB_OBJECT_LIMIT_JOB_MEMORY;
+        limits.BasicLimitInformation.ActiveProcessLimit = processes;
+        limits.ProcessMemoryLimit = process_commit;
+        limits.JobMemoryLimit = total_commit;
+        if unsafe {
+            SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(job))
+    }
+
+    fn assign(&self, child: &Child) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), child.as_raw_handle()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
     use std::{
-        mem::size_of_val,
-        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-        ptr::null,
+        io::{BufRead, BufReader, Write},
+        sync::mpsc::{self, Receiver},
     };
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
-    };
-    let handle = unsafe { CreateJobObjectW(null(), null()) };
-    if handle.is_null() {
-        return None;
+
+    const MIB: usize = 1024 * 1024;
+
+    #[test]
+    #[ignore = "child process for the Windows job limit test"]
+    fn memory_probe_child() {
+        let mut input = io::stdin().lock();
+        let mut output = io::stdout().lock();
+        let mut allocation = Vec::<u8>::new();
+        let mut request = [0];
+        while input.read_exact(&mut request).is_ok() && request[0] != 0 {
+            let accepted = allocation
+                .try_reserve_exact(usize::from(request[0]) * MIB)
+                .is_ok();
+            writeln!(output, "WORKER_MEMORY_PROBE={}", u8::from(accepted)).unwrap();
+            output.flush().unwrap();
+        }
+        std::hint::black_box(allocation);
     }
-    let job = unsafe { OwnedHandle::from_raw_handle(handle) };
-    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS
-        | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
-    limits.BasicLimitInformation.ActiveProcessLimit = 4;
-    limits.ProcessMemoryLimit = 384 * 1024 * 1024;
-    let configured = unsafe {
-        SetInformationJobObject(
-            handle,
-            JobObjectExtendedLimitInformation,
-            (&raw const limits).cast(),
-            size_of_val(&limits) as u32,
-        )
-    } != 0;
-    if !configured || unsafe { AssignProcessToJobObject(handle, child.as_raw_handle()) } == 0 {
-        return None;
+
+    fn probe(job: &WindowsWorkerJob) -> (Child, Receiver<bool>) {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "local_tool::tests::memory_probe_child",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        if let Err(error) = job.assign(&child) {
+            terminate(&mut child);
+            panic!("Test worker could not enter its Windows job: {error}");
+        }
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            for line in stdout.lines().map_while(std::result::Result::ok) {
+                if let Some(value) = line.strip_prefix("WORKER_MEMORY_PROBE=")
+                    && sender.send(value == "1").is_err()
+                {
+                    break;
+                }
+            }
+        });
+        (child, receiver)
     }
-    Some(job)
+
+    fn allocation_allowed(child: &mut Child, results: &Receiver<bool>, mib: u8) -> bool {
+        child.stdin.as_mut().unwrap().write_all(&[mib]).unwrap();
+        results.recv_timeout(Duration::from_secs(10)).unwrap()
+    }
+
+    #[test]
+    fn windows_job_enforces_process_and_tree_commit() {
+        let job = WindowsWorkerJob::new(64 * MIB, 96 * MIB, 2).unwrap();
+        let (mut first, first_results) = probe(&job);
+        let (mut second, second_results) = probe(&job);
+        assert!(!allocation_allowed(&mut first, &first_results, 72));
+        assert!(allocation_allowed(&mut first, &first_results, 48));
+        assert!(!allocation_allowed(&mut second, &second_results, 48));
+        first.stdin.take().unwrap().write_all(&[0]).unwrap();
+        assert!(first.wait().unwrap().success());
+        assert!(allocation_allowed(&mut second, &second_results, 48));
+        let input = second.stdin.take().unwrap();
+        assert!(second.try_wait().unwrap().is_none());
+        drop(job);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while second.try_wait().unwrap().is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(second.try_wait().unwrap().is_some());
+        drop(input);
+    }
 }
