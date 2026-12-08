@@ -7,7 +7,7 @@ type Source = {
   name: string;
 } & (
   { selection: AssetSelection } |
-  { projectId: string; targetId: string; viewId: string; draft?: SchemeDocument; initialDraft?: SchemeDocument; previewEdge: number; draftEdge: number; firstFor?: string; inputPort?: 'image' | 'reference' }
+  { projectId: string; targetId: string; viewId: string; draft?: SchemeDocument; initialDraft?: SchemeDocument; previewEdge: number; draftEdge: number; firstFor?: string; inputPort?: 'image' | 'reference' | 'depth'; pixelReadable?: boolean }
 );
 type ViewState = { ready: boolean; error?: string; src?: string; frame?: EditorFrame };
 
@@ -127,7 +127,7 @@ class ViewRenderer {
       else {
         const pending = this.api.editorOpenCanvasImage({
           projectId: source.projectId, targetId: source.targetId, viewId: source.viewId,
-          inputPort: source.inputPort,
+          inputPort: source.inputPort, pixelReadable: source.pixelReadable,
           draft: source.draft ?? source.initialDraft, previewEdge: isDraft ? source.draftEdge : source.previewEdge,
         });
         lease = { pending, release: () => releaseReply(this.api, pending) };
@@ -142,6 +142,7 @@ class ViewRenderer {
       const decoded = new Image();
       decoded.alt = source.name;
       decoded.draggable = false;
+      if ('pixelReadable' in source && source.pixelReadable) decoded.crossOrigin = 'anonymous';
       decoded.src = reply.value.src;
       await decoded.decode();
       const desired = this.desired;

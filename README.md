@@ -41,6 +41,8 @@ Use **Add Editor** to edit one imported file. For photos and videos, move a slid
 
 Use **Add Pipeline** to build a processing graph with Viewer, Crop, Channel Separation, Inverse Matrix, Invert and RAW Develop. Export publishes the graph result, with SDR PNG or linear OpenEXR available as explicit formats. [Pipeline contract](docs/contracts/editor-v1.md)
 
+In **Pipeline**, add **Auto Mask**, **Select Object**, or **Parallax** from New node. Install their models in **Settings → Components**. A Parallax node with a connected depth map can run without a model. [Optional Pipeline components](docs/contracts/editor-v1.md#optional-pipeline-components)
+
 Use **Add Git** and choose the root of an existing working tree. Review the staged and unstaged changes, create a local commit, or switch branches from a clean working tree. Open remote hosting in Web. [Git Plain](docs/contracts/git-plain.md)
 
 Use **Add Web** to browse an HTTPS source in an isolated profile. Its URL updates as you browse, and the card shows a live, silent preview. [Web profile](docs/contracts/site-profile.md)

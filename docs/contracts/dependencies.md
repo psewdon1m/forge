@@ -54,6 +54,16 @@ The build downloads dependencies from the pinned registries. Run the recorded li
 
 The package records tool versions and digests in the SBOM and build provenance. The archive includes upstream license and build notices for Xray, FFmpeg and ExifTool. Public redistribution of the GPL Gyan build also requires a corresponding-source publication plan for that exact build, including its linked dependencies. [FFmpeg licensing](https://ffmpeg.org/legal.html)
 
+## Optional Pipeline models
+
+Settings → Components installs a private Python 3.12.12 environment on Windows x64 when the first component needs it. Forge pins the Astral uv bootstrap by digest and the PyPI wheels by SHA-256 in the Windows requirements files. The base environment uses ONNX Runtime, NumPy and Pillow. SAM 3 uses the separately pinned osam adapter and shares the managed Python interpreter. Forge owns the installed model directories and runs inference on the CPU.
+
+| Package | Artifact and license |
+| --- | --- |
+| BiRefNet v2 | ZhengPeng7 Lite DIS5K Q8 ONNX from the pinned Hugging Face revision. The author supplies MIT and the DINOv3 terms together. [Model](https://huggingface.co/ZhengPeng7/BiRefNet-V2_lite-DIS5K) |
+| SAM 3 | wkentaro image encoder, language encoder, image decoder and point decoder from SAM 3 ONNX v0.7.0. The downloadable model includes Meta’s SAM License. [Model](https://huggingface.co/wkentaro/sam3-onnx-models-v0.7.0) |
+| Parallax | Depth Anything V2 Small Q4 ONNX from ONNX Community. Apache-2.0. [Model](https://huggingface.co/onnx-community/depth-anything-v2-small) |
+
 ## Data recipients
 
 | Recipient | Data and isolation |
@@ -64,6 +74,7 @@ The package records tool versions and digests in the SBOM and build provenance. 
 | Local app renderer | Canonical project data delivered by the checked preload. Bundled UI assets and fonts load locally. |
 | Selected Windows viewer or editor | Explicitly opened, verified copy of the selected asset. The editor receives its writable copy under Forge app data. |
 | Site WebContents | Browser origin and profile data within a segregated context. Its qualification certificate exception targets a per-run loopback fixture. |
+| Pipeline installer | GitHub, PyPI and Hugging Face receive requests for the fixed component artifacts. The local worker receives the selected Pipeline image and node settings through local files. |
 | Release service | Future package/index fetches and corresponding metadata. |
 | Optional local Ollama server | Installed model ID during capability checks. The exact user-approved request and material text are sent after review to loopback port 11434. [Context and provider contract](model-context.md) |
 | Optional local whisper.cpp server | Exact approved PCM WAV bytes and transcription options over IPv4 loopback port 8080. The file is sent under a fixed name. [Automatic transcription contract](source-provenance.md#automatic-transcription) |

@@ -10,7 +10,7 @@ import { CanvasCopyPreview, useCanvasCopyDrag } from '../../ui/src/canvas-copy-d
 import { resizeDimension, useCardResize } from '../../ui/src/card-resize';
 import { CommandMenus, type Command } from '../../ui/src/project-chrome';
 import { defaultGradeSettings, defaultProcessingControls, defaultRawDevelop, GradeInspector, ProcessingInspector, RawInspector, type GradeKind } from '../../ui/src/pipeline-inspectors';
-import type { PipelineInverseMatrix, PipelineSourceInfo, AssetRef, AssetSelection, ChecklistItem, EditorCrop, EditorFrame, EditorInputPort, EditorMaskKind, EditorRgbaMask, EditorText,
+import type { PipelineComponentId, PipelineComponentSettings, PipelineInverseMatrix, PipelineSourceInfo, AssetRef, AssetSelection, ChecklistItem, EditorCrop, EditorFrame, EditorInputPort, EditorMaskKind, EditorRgbaMask, EditorText,
   ProjectGroup, ProjectGroupFrame, ProjectNodeSize, ProjectPosition, ProjectViewport, SchemeConnection, SchemeDocument, SchemeElement, SchemeGraph, SpaceColor } from '../../ui/src/project-api';
 import { SpaceProjectResources } from '../../ui/src/project-resources';
 import { useDesktopPreferences } from '../../ui/src/use-settings';
@@ -44,6 +44,7 @@ import { loadScopePixels, type ScopeBufferSource } from '../../ui/src/scope-medi
 import { SpaceScope } from '../../ui/src/space-scopes';
 import { SpaceAudioScope, audioScopeKind, type AudioScopeKind } from '../../ui/src/space-audio-scopes';
 import { audioScopeFormat } from '../../ui/src/audio-scope-media';
+import { ComponentInspector, componentIds, defaultComponent } from '../../ui/src/pipeline-component-inspector';
 import { PipelineViewer, type PipelineViewerInput } from '../../ui/src/pipeline-viewer';
 import { EditorMediaFrame } from '../../ui/src/live-editor-framing';
 import type { MediaAdjustments } from '../../ui/src/live-editor';
@@ -54,8 +55,8 @@ import { imageFormat } from '../../ui/src/data-links';
 
 type Figure = 'rectangle' | 'ellipse' | 'diamond';
 type SingletonImageKind = 'import' | 'export' | 'frame';
-type EditorImageKind = SingletonImageKind | ScopeKind | AudioScopeKind | 'view' | 'crop' | 'background' | 'transform' | 'merge' | 'editorText' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | 'inverseMatrix' | 'invert' | GradeKind | 'processingControls' | 'rawDevelop' | 'exrSlicer' | 'junction';
-type InspectorSettings = Pick<SchemeElement, 'background' | 'frame' | 'transform' | 'crop' | 'merge' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | 'chroma' | 'premultipliedAlpha' | 'inverseMatrix' | 'grade' | 'controls' | 'rawDevelop' | 'delivery'> & { editorText?: Partial<EditorText> };
+type EditorImageKind = SingletonImageKind | ScopeKind | AudioScopeKind | 'view' | 'crop' | 'background' | 'transform' | 'merge' | 'editorText' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | 'inverseMatrix' | 'invert' | GradeKind | 'processingControls' | 'rawDevelop' | 'exrSlicer' | 'autoMask' | 'selectObject' | 'parallax' | 'junction';
+type InspectorSettings = Pick<SchemeElement, 'background' | 'frame' | 'transform' | 'crop' | 'merge' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | 'chroma' | 'premultipliedAlpha' | 'inverseMatrix' | 'grade' | 'controls' | 'rawDevelop' | 'delivery' | 'component'> & { editorText?: Partial<EditorText> };
 type ImageDisplay = { src?: string; error?: string };
 type CanvasArrow = ArrowDrawing & { from?: string; to?: string; pointer: ProjectPosition };
 type Drawing = { kind: Figure } | CanvasArrow;
@@ -73,6 +74,7 @@ type Props = {
   inspectorBusy?: boolean;
   editorId?: string;
   onRunBatch?: () => void;
+  onOpenComponent?: (id: PipelineComponentId) => void;
   snap: boolean; toggleSnap?: () => void;
   matchHotkey: (event: KeyboardEvent) => string | undefined;
   onMenuOpen: (open: boolean) => void;
@@ -92,7 +94,7 @@ const imagePort = { id: 'image', types: ['ImageCollection' as const], label: 'Im
 const mediaPort = { id: 'audio', types: ['FileCollection' as const], label: 'Audio' };
 const defaultCrop: EditorCrop = { top: 0, right: 0, bottom: 0, left: 0, rotation: 0 };
 const editorPortLabels: Record<EditorInputPort, string> = {
-  image: 'Image in', reference: 'Reference', background: 'Background', foreground: 'Foreground', mask: 'Mask', controls: 'Controls', audio: 'Audio',
+  image: 'Image in', reference: 'Reference', background: 'Background', foreground: 'Foreground', mask: 'Mask', depth: 'Depth', controls: 'Controls', audio: 'Audio',
   luma: 'Y′ (BT.709)', blueDifference: 'Cb / U', redDifference: 'Cr / V', alpha: 'Alpha',
 };
 const defaultInverseMatrix: PipelineInverseMatrix = 'ycbcr709';
@@ -106,18 +108,18 @@ const imageNode = (kind: SchemeElement['kind']): kind is EditorImageKind =>
   singletonImageNode(kind) || kind === 'view' || kind === 'crop' || kind === 'invert' || kind === 'junction' || scopeKind(kind) || audioScopeKind(kind) || inspectorNode(kind);
 const inspectorNode = (kind: SchemeElement['kind']) => kind === 'background' || kind === 'frame' || kind === 'transform' ||
   kind === 'merge' || kind === 'editorText' || kind === 'corrector' || kind === 'curves' || kind === 'contrast' || kind === 'blur' ||
-  kind === 'shapeMask' || kind === 'channels' || kind === 'inverseMatrix' || kind === 'processingControls' || kind === 'rawDevelop' || kind === 'exrSlicer' || gradeKind(kind);
+  kind === 'shapeMask' || kind === 'channels' || kind === 'inverseMatrix' || kind === 'processingControls' || kind === 'rawDevelop' || kind === 'exrSlicer' || kind === 'autoMask' || kind === 'selectObject' || kind === 'parallax' || gradeKind(kind);
 const gradeKind = (kind: SchemeElement['kind']): kind is GradeKind => kind === 'tonalAdjustment' || kind === 'chromaticAdjustment' || kind === 'statisticalAdjustment';
 const imageIcons = { import: ArrowDownToLine, export: ArrowRight, view: ImageIcon, crop: CropIcon,
   vectorscope: CircleDot, histogram: ChartNoAxesColumn, rgbParade: AudioLines, waveform: Activity, background: PaintBucket, frame: Frame,
   frequencySpectrum: ChartNoAxesColumn, spectrogram: Grid2X2, audioWaveform: AudioLines, oscilloscope: Activity,
   transform: Move, merge: Layers2, editorText: Type, corrector: SlidersHorizontal, curves: Spline, contrast: Contrast, blur: Droplets,
   shapeMask: Square, channels: Split, inverseMatrix: Combine, invert: SunMoon, tonalAdjustment: Contrast, chromaticAdjustment: Droplets, statisticalAdjustment: Spline,
-  processingControls: SlidersHorizontal, rawDevelop: ImageIcon, exrSlicer: Layers2, junction: Network };
+  processingControls: SlidersHorizontal, rawDevelop: ImageIcon, autoMask: Scissors, selectObject: Crosshair, parallax: Layers2, exrSlicer: Layers2, junction: Network };
 const pipelineKinds = ['import', 'export', 'view', 'crop', 'vectorscope', 'histogram', 'rgbParade', 'waveform',
   'frequencySpectrum', 'spectrogram', 'audioWaveform', 'oscilloscope', 'background', 'frame',
   'transform', 'merge', 'editorText', 'tonalAdjustment', 'chromaticAdjustment', 'statisticalAdjustment', 'processingControls',
-  'rawDevelop', 'exrSlicer', 'curves', 'blur', 'invert', 'channels', 'inverseMatrix'] as const;
+  'rawDevelop', 'exrSlicer', 'autoMask', 'selectObject', 'parallax', 'curves', 'blur', 'invert', 'channels', 'inverseMatrix'] as const;
 const figureKinds = [
   { kind: 'rectangle', icon: Square }, { kind: 'ellipse', icon: Circle }, { kind: 'diamond', icon: Diamond },
 ] as const;
@@ -209,6 +211,7 @@ const Editing = createContext<{
   sourceInfo?: PipelineSourceInfo;
   sourceInfoError?: string;
   editorId?: string;
+  onOpenComponent?: (id: PipelineComponentId) => void;
   renderRevisions: ReadonlyMap<string, string>;
   previewRevisions: ReadonlyMap<string, string>;
   previewDocument?: SchemeDocument;
@@ -450,6 +453,57 @@ function PipelineCrop({ item, path }: { item: SchemeElement; path?: EditorCanvas
   </div>;
 }
 
+function PipelineComponentCard({ item, settings }: { item: SchemeElement; settings: PipelineComponentSettings }) {
+  const editing = useContext(Editing);
+  const visibility = useSpacePreviewVisibility(true);
+  type Preview = NonNullable<Parameters<typeof usePipelineView>[0]>;
+  const [request, setRequest] = useState<Preview>();
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState<string>();
+  const route = editing.pipelineRoutes.get(item.id + ':image');
+  const path = route && editing.canvasSources?.get(route.from);
+  const sourcePreview = pipelineInputPreview(editing, item.id, 'image', path, 640, true)?.preview;
+  const input = usePipelineView(sourcePreview && { ...sourcePreview, pixelReadable: true }, visibility.near);
+  const result = usePipelineView(request, visibility.near);
+  const revision = editing.previewRevisions.get(item.id);
+  useEffect(() => { setRequest(undefined); setError(undefined); }, [revision]);
+
+  async function run() {
+    const api = window.forge?.project;
+    const document = editing.previewDocument;
+    if (!api || !document || !editing.editorId || checking) return;
+    setChecking(true);
+    setError(undefined);
+    try {
+      if (settings.kind !== 'parallax' || !editing.pipelineRoutes.has(item.id + ':depth')) {
+        const id = componentIds[settings.kind];
+        const status = await api.pipelineComponentsStatus();
+        if (!status.ok) { setError(status.error.message); return; }
+        if (status.value.find(component => component.id === id)?.state !== 'installed') {
+          editing.onOpenComponent?.(id);
+          return;
+        }
+      }
+      const family = JSON.stringify([editing.projectId, editing.editorId, item.id]);
+      setRequest({ key: JSON.stringify([family, revision, crypto.randomUUID()]), family, name: nodeLabel(item),
+        projectId: editing.projectId, targetId: editing.editorId, viewId: item.id, initialDraft: document,
+        inputPort: settings.kind === 'parallax' ? 'depth' : undefined, previewEdge: 640, draftEdge: 640, pixelReadable: true });
+    } catch {
+      setError('Could not check this Pipeline component.');
+    } finally { setChecking(false); }
+  }
+
+  return <div className="pipeline-component" ref={visibility.observe}>
+    <div ref={input.output} hidden /><div ref={result.output} hidden />
+    <ComponentInspector settings={settings} inputSrc={input.src}
+      outputSrc={settings.kind === 'parallax' || !request ? undefined : result.src}
+      depthSrc={settings.kind === 'parallax' && request ? result.src : undefined}
+      error={error ?? (request ? result.error : undefined) ?? input.error}
+      working={checking || Boolean(request && !result.ready && !result.error)} locked={editing.inspectorLocked}
+      run={() => { void run(); }} onChange={component => editing.setInspector(item.id, { component })} />
+  </div>;
+}
+
 function EditorPorts({ item, kind, connectable }: { item: SchemeElement; kind: EditorImageKind; connectable: boolean }) {
   const editing = useContext(Editing);
   const source = editing.canvasSources?.get(item.id);
@@ -483,6 +537,13 @@ function EditorPorts({ item, kind, connectable }: { item: SchemeElement; kind: E
       <span className="editor-port editor-port-output" data-port={kind === 'shapeMask' ? 'mask' : undefined}>
         {output}<SpacePort type="source" port={imagePort} name={output} connectable={connectable} />
       </span>
+      {(kind === 'autoMask' || kind === 'selectObject' || kind === 'parallax') && (() => {
+        const id = kind === 'parallax' ? 'depth' : 'mask';
+        const label = id === 'depth' ? 'Depth out' : 'Mask out';
+        return <span className="editor-port editor-port-output" data-port={id}>{label}
+          <SpacePort type="source" port={{ ...imagePort, id }} name={label} connectable={connectable} />
+        </span>;
+      })()}
       {kind === 'import' && pipelineMediaPorts.map((id, index) => <span className="editor-port editor-port-output" key={id}>
         Media {index === 0 ? 'A' : 'B'}<SpacePort type="source" port={{ ...mediaPort, id }}
           name={index === 0 ? 'Media A output' : 'Media B output'} connectable={connectable} />
@@ -523,7 +584,8 @@ function EditorImageCard({ item, kind, selected }: { item: SchemeElement; kind: 
         </label>
       </fieldset>
       {filename && <div className="card-body" title={filename}>{filename}</div>}
-    </> : kind === 'view' ? <PipelineViewerCard item={item} />
+    </> : item.component ? <PipelineComponentCard item={item} settings={item.component} />
+      : kind === 'view' ? <PipelineViewerCard item={item} />
       : kind === 'crop' ? <PipelineCrop item={item} path={path} />
       : audioScopeKind(kind) ? <PipelineAudioScope id={item.id} kind={kind} />
       : scopeKind(kind) ? <EditorScope id={item.id} kind={kind} path={path} /> : kind === 'background' ?
@@ -739,7 +801,7 @@ function remove(graph: SchemeGraph, ids: Set<string>, edge?: string): SchemeGrap
 }
 
 function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, snap, toggleSnap, matchHotkey, onMenuOpen, onSave, imageEditor, editorId, onRunBatch,
-  onImportFiles, onSaveCanvas, portable, savePortableViewport }: Props) {
+  onImportFiles, onSaveCanvas, portable, savePortableViewport, onOpenComponent }: Props) {
   const { gridStep: grid, minimap, resourceIndicators } = useDesktopPreferences();
   const [graph, setGraph] = useState<SchemeGraph>(document);
   const [liveNode, setLiveNode] = useState<SchemeElement>();
@@ -1133,6 +1195,7 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     if (gradeKind(kind)) item.grade = defaultGradeSettings;
     if (kind === 'processingControls') item.controls = defaultProcessingControls;
     if (kind === 'rawDevelop') item.rawDevelop = defaultRawDevelop;
+    if (kind === 'autoMask' || kind === 'selectObject' || kind === 'parallax') item.component = defaultComponent(kind);
     return item;
   }
 
@@ -1323,6 +1386,8 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     else if (from === 'processingControls' && sourceHandle === 'controls') sourcePort = 'controls';
     else if (from === 'import' && pipelineMediaPort(sourceHandle)) sourcePort = sourceHandle;
     else if (channel) sourcePort = { channel };
+    else if (sourceHandle === 'mask' && (from === 'autoMask' || from === 'selectObject')) sourcePort = 'mask';
+    else if (sourceHandle === 'depth' && from === 'parallax') sourcePort = 'depth';
     else if (editorImageOutput(from) && sourceHandle === 'image') sourcePort = 'image';
     else if (from === 'exrSlicer' && sourceInfo?.exr?.passes.some(layer => sourceHandle === 'layer:' + layer.id)) {
       sourcePort = { layer: sourceHandle!.slice(6) };
@@ -1690,7 +1755,9 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
       if (singletonImageNode(kind) && graph.elements.some(item => item.kind === kind)) return [];
       const ports = kind === 'junction' ? ['junction'] : menu.port.direction === 'source' ? editorInputPorts(kind)
         : kind === 'import' ? ['image', ...pipelineMediaPorts] : kind === 'processingControls' ? ['controls']
-        : kind === 'channels' ? ['image', ...pipelineChannelHandles] : editorImageOutput(kind) ? ['image']
+        : kind === 'channels' ? ['image', ...pipelineChannelHandles]
+        : kind === 'autoMask' || kind === 'selectObject' ? ['image', 'mask'] : kind === 'parallax' ? ['image', 'depth']
+        : editorImageOutput(kind) ? ['image']
         : kind === 'exrSlicer' ? (sourceInfo?.exr?.passes ?? []).map(pass => 'layer:' + pass.id) : [];
       const sample = { ...newImageNode(kind, menu.screen), id: 'candidate' };
       const proposed = { ...graph, elements: [...graph.elements, sample] };
@@ -1849,7 +1916,7 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
       <Editing.Provider value={{ id: editing, text: updateText, resizeCard, grid: snap ? grid : undefined,
         editingGroup, renameGroup, resizeGroup: (id, frame) => updateGroup(id, { frame, members: groupMembersIn(frame, groupableNodes(), id) }),
         draftNoteId: draftNote.current?.id, linkedValues, begin, locked, inspectorLocked, imageEditor, canvasSources, pipelineRoutes, junctionLabels, originalImage, frame, inputFrame,
-        selection: ids, projectId, schemeId: canvasId, openAsset: setViewer, setInspector, editorId, renderRevisions, previewRevisions, previewDocument, committedDocument: document, sourceInfo,
+        selection: ids, projectId, schemeId: canvasId, openAsset: setViewer, setInspector, editorId, onOpenComponent, renderRevisions, previewRevisions, previewDocument, committedDocument: document, sourceInfo,
         sourceInfoError: sourceState?.version === inputVersion ? sourceState?.error : undefined }}>
       <EditorLivePreview.Provider value={updateLivePreview}>
       <InlineEditingContext.Provider value={{ active: editing, notes: noteDrafts, checklists: taskDrafts, busy: locked,

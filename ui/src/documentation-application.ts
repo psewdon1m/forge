@@ -66,6 +66,16 @@ export const applicationChapters: DocChapter[] = [
         related: ['pipeline-monitors', 'pipeline-graph', 'settings-performance'],
       },
       {
+        id: 'pipeline-components', title: 'Mask objects and add parallax',
+        summary: 'Use local models to isolate an object or estimate depth in a photo.',
+        sections: [{ title: 'Image components', terms: [
+          ['Auto Mask', 'BiRefNet v2 estimates the foreground. Connect Mask out to Merge, or use Image out for the photo with transparency.'],
+          ['Select Object', 'Enter a short object description, choose a match or click to add and remove points on the source. Choose Run to generate a mask with SAM 3.'],
+          ['Parallax', 'Connect a grayscale depth map or use Depth Anything V2. Choose Preview depth, move the pointer, and click to save a static viewpoint for Image out.'],
+        ] }],
+        related: ['settings-components', 'pipeline-compositing'],
+      },
+      {
         id: 'pipeline-monitors', title: 'Monitor a Pipeline stage',
         summary: 'Attach image scopes to processing stages and audio scopes to media inputs.',
         sections: [
@@ -158,6 +168,16 @@ export const applicationChapters: DocChapter[] = [
           ] },
         ],
         related: ['node-metadata', 'metadata-evidence', 'metadata-intelligence', 'node-metadata-cleaner', 'diagnostic-logs'],
+      },
+      {
+        id: 'settings-components', title: 'Install Pipeline components', action: 'components',
+        summary: 'Install local image models when you need them.',
+        sections: [{ title: 'Model installation', steps: [
+          'Open Settings → Components. Forge checks system memory and disk space for each CPU package.',
+          'Review the model size and license, then choose Accept terms and install. Forge verifies and tests the model before enabling it.',
+          'If you opened Settings from a node, choose Back to Pipeline to continue.',
+        ] }],
+        related: ['pipeline-components'],
       },
       {
         id: 'settings-keyboard', title: 'Keyboard shortcuts', action: 'keyboard',

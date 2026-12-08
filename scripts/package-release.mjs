@@ -179,7 +179,8 @@ try {
     bundlePdfLib(),
     cp(path.join(root, 'apps'), path.join(app, 'apps'), { recursive: true, filter: file => {
       const relative = path.relative(path.join(root, 'apps'), file);
-      return relative === '' || relative === 'desktop' || relative === path.join('desktop', 'alembic-preview.py')
+      return relative === '' || relative === 'desktop' || ['alembic-preview.py', 'pipeline-component-worker.py', 'pipeline-base-requirements.txt', 'pipeline-sam3-requirements.txt']
+          .some(file => relative === path.join('desktop', file))
         || (relative.startsWith('desktop' + path.sep) && /\.(?:mjs|cjs|png|ico)$/.test(relative));
     } }),
     cp(path.join(root, 'node_modules', 'occt-import-js'), path.join(app, 'node_modules', 'occt-import-js'), {

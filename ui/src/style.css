@@ -1685,3 +1685,54 @@ button.source-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; 
 .audio-scope-cursor::before, .audio-scope-cursor::after { content: ''; position: absolute; background: #fff8; }
 .audio-scope-cursor::before { width: 1px; height: 200vh; top: -100vh; }
 .audio-scope-cursor::after { width: 200vw; height: 1px; left: -100vw; }
+
+/* Pipeline component cards and optional package status */
+.pipeline-component {
+  min-height: 0;
+  overflow: auto;
+}
+.pipeline-component-inspector label {
+  display: grid;
+  gap: 4px;
+}
+.pipeline-component-inspector input {
+  min-width: 0;
+}
+.pipeline-component-inspector canvas,
+.pipeline-component-inspector img {
+  display: block;
+  max-width: 100%;
+  width: 100%;
+  height: auto;
+}
+.pipeline-selection-photo {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  cursor: crosshair;
+}
+.pipeline-selection-dot {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  transform: translate(-50%, -50%);
+  border: 1px solid white;
+  border-radius: 50%;
+  color: white;
+  background: #176842;
+  pointer-events: none;
+}
+.pipeline-selection-dot[data-include="false"] {
+  background: #a22633;
+}
+.settings-component[data-selected] {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.settings-component progress {
+  display: block;
+  width: 100%;
+}

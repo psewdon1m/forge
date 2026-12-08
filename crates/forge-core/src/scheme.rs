@@ -62,11 +62,24 @@ pub enum ShapeKind {
     StatisticalAdjustment,
     ProcessingControls,
     RawDevelop,
+    AutoMask,
+    SelectObject,
+    Parallax,
     ExrSlicer,
     Junction,
 }
 
 impl ShapeKind {
+    fn component_model(self) -> Option<crate::editor::ComponentModel> {
+        use crate::editor::ComponentModel;
+        match self {
+            Self::AutoMask => Some(ComponentModel::BiRefNetV2),
+            Self::SelectObject => Some(ComponentModel::Sam3),
+            Self::Parallax => Some(ComponentModel::Parallax),
+            _ => None,
+        }
+    }
+
     fn is_audio_scope(self) -> bool {
         matches!(
             self,
@@ -182,6 +195,8 @@ pub struct Element {
     pub raw_develop: Option<crate::editor::RawDevelop>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<crate::editor::PipelineDelivery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<crate::editor::ComponentSettings>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -213,6 +228,7 @@ pub enum ImageInput {
     Background,
     Foreground,
     Mask,
+    Depth,
     Controls,
     Audio,
     Luma,
@@ -231,6 +247,8 @@ pub enum SourcePort {
     MediaB,
     Layer(String),
     Channel(crate::editor::ColorChannel),
+    Mask,
+    Depth,
     Routed,
 }
 
@@ -356,11 +374,15 @@ impl Document {
             if let Some(raw) = element.raw_develop {
                 raw.validate()?;
             }
+            if let Some(component) = &element.component {
+                component.validate()?;
+            }
             let singleton = matches!(
                 element.kind,
                 ShapeKind::Import | ShapeKind::Export | ShapeKind::Frame
             );
             let image_node = singleton
+                || element.kind.component_model().is_some()
                 || element.kind.is_scope()
                 || element.kind.is_audio_scope()
                 || matches!(
@@ -416,6 +438,11 @@ impl Document {
                 ) != element.grade.is_some()
                 || (element.kind == ShapeKind::ProcessingControls) != element.controls.is_some()
                 || (element.kind == ShapeKind::RawDevelop) != element.raw_develop.is_some()
+                || element.kind.component_model()
+                    != element
+                        .component
+                        .as_ref()
+                        .map(crate::editor::ComponentSettings::model)
                 || (element.delivery.is_some() && element.kind != ShapeKind::Export)
             {
                 return Err(Error::Link(
@@ -614,6 +641,8 @@ impl Document {
                     ),
                     kind if kind.is_audio_scope() => input == ImageInput::Audio,
                     ShapeKind::View => matches!(input, ImageInput::Image | ImageInput::Reference),
+                    ShapeKind::Parallax => matches!(input, ImageInput::Image | ImageInput::Depth),
+                    ShapeKind::AutoMask | ShapeKind::SelectObject => input == ImageInput::Image,
                     ShapeKind::Export
                     | ShapeKind::Crop
                     | ShapeKind::Transform
@@ -654,6 +683,18 @@ impl Document {
                             && (junction
                                 || editor_port_types(kinds[&line.to], input) & IMAGE_TYPE != 0)
                     }
+                    Some(SourcePort::Mask | SourcePort::Depth) => {
+                        let matches_kind = match line.source_port {
+                            Some(SourcePort::Mask) => matches!(
+                                kinds[&line.from],
+                                ShapeKind::AutoMask | ShapeKind::SelectObject
+                            ),
+                            _ => kinds[&line.from] == ShapeKind::Parallax,
+                        };
+                        matches_kind
+                            && (junction
+                                || editor_port_types(kinds[&line.to], input) & IMAGE_TYPE != 0)
+                    }
                     Some(SourcePort::Image) => {
                         (junction || editor_port_types(kinds[&line.to], input) & IMAGE_TYPE != 0)
                             && matches!(
@@ -678,6 +719,9 @@ impl Document {
                                     | ShapeKind::ChromaticAdjustment
                                     | ShapeKind::StatisticalAdjustment
                                     | ShapeKind::RawDevelop
+                                    | ShapeKind::AutoMask
+                                    | ShapeKind::SelectObject
+                                    | ShapeKind::Parallax
                             )
                     }
                     Some(SourcePort::MediaA | SourcePort::MediaB) => {
@@ -1065,6 +1109,7 @@ mod tests {
                 grade: None,
                 controls: None,
                 raw_develop: None,
+                component: None,
                 delivery: None,
             })
             .collect(),

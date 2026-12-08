@@ -3,6 +3,7 @@ mod channels;
 mod color_processing;
 pub(crate) use color_processing::expose_raw;
 pub use color_processing::{Grade, GradeMode, ProcessingControls, RawBalance, RawDevelop};
+pub(crate) mod components;
 mod contrast;
 mod corrector;
 mod curves;
@@ -17,6 +18,7 @@ pub use blur::Blur;
 pub use channels::{Channels, ChromaRepresentation, ColorChannel};
 #[cfg(windows)]
 pub(crate) use color_processing::{Alpha, Range};
+pub use components::{ComponentModel, ComponentSettings, SelectionPoint};
 pub use contrast::Contrast;
 pub use corrector::{Corrector, CorrectorScopes};
 pub(crate) use curves::CurveOperation;

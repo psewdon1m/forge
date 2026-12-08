@@ -8,7 +8,7 @@ export const schemeLabels: Record<SchemeElement['kind'], string> = {
   vectorscope: 'Vectorscope', histogram: 'Histogram', rgbParade: 'RGB Parade', waveform: 'Waveform',
   background: 'Background', frame: 'Frame', transform: 'Transform', merge: 'Merge', editorText: 'Text',
   tonalAdjustment: 'Tonal Adjustment', chromaticAdjustment: 'Chromatic Adjustment', statisticalAdjustment: 'Statistical Adjustment',
-  processingControls: 'Processing Controls', rawDevelop: 'RAW Develop', exrSlicer: 'EXR Slicer',
+  processingControls: 'Processing Controls', rawDevelop: 'RAW Develop', autoMask: 'Auto Mask', selectObject: 'Select Object', parallax: 'Parallax', exrSlicer: 'EXR Slicer',
   corrector: 'Corrector', curves: 'Curves', contrast: 'Contrast', blur: 'Blur', shapeMask: 'Shape mask', channels: 'Channel Separation',
   inverseMatrix: 'Inverse Matrix', invert: 'Invert',
   junction: 'Junction',

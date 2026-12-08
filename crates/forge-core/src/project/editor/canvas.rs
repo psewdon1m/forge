@@ -4,9 +4,9 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use super::*;
 use crate::{
     editor::{
-        Blur, Channels, ChromaRepresentation, ColorChannel, Contrast, Corrector, CorrectorScopes,
-        Crop, CurveColorSpace, CurveInput, CurveOperation, Frame, Grade, GradeMode, InverseMatrix,
-        Merge, PipelineDelivery, ProcessingControls,
+        Blur, Channels, ChromaRepresentation, ColorChannel, ComponentSettings, Contrast, Corrector,
+        CorrectorScopes, Crop, CurveColorSpace, CurveInput, CurveOperation, Frame, Grade,
+        GradeMode, InverseMatrix, Merge, PipelineDelivery, ProcessingControls, components,
     },
     scheme::{ImageInput, ShapeKind, SourcePort},
 };
@@ -20,6 +20,13 @@ mod preview;
 enum GpuStep {
     Transform(Transform),
     Tonal(Grade, ProcessingControls),
+}
+
+#[derive(Clone, Copy, Serialize)]
+enum ComponentOutput {
+    Image,
+    Mask,
+    Depth,
 }
 
 #[derive(Clone, Serialize)]
@@ -60,6 +67,13 @@ enum Step {
     Invert {
         source: usize,
     },
+    Component {
+        source: usize,
+        depth: Option<usize>,
+        settings: ComponentSettings,
+        output: ComponentOutput,
+        version: &'static str,
+    },
     Channels {
         source: usize,
         settings: Channels,
@@ -97,6 +111,7 @@ impl Step {
             | Self::Invert { source }
             | Self::Channels { source, .. }
             | Self::Channel { source, .. } => [Some(source), None, None, None],
+            Self::Component { source, depth, .. } => [Some(source), depth, None, None],
             Self::Corrector {
                 source, reference, ..
             }
@@ -130,6 +145,10 @@ impl Step {
             | Self::Invert { source }
             | Self::Channels { source, .. }
             | Self::Channel { source, .. } => *source = indices[*source],
+            Self::Component { source, depth, .. } => {
+                *source = indices[*source];
+                *depth = depth.map(|index| indices[index]);
+            }
             Self::Corrector {
                 source, reference, ..
             }
@@ -408,7 +427,9 @@ impl Target {
     fn selects(self, element: &scheme::Element) -> bool {
         match self {
             Self::Export => element.kind == ShapeKind::Export,
-            Self::View(id) => element.id == id && element.kind == ShapeKind::View,
+            Self::View(id) => {
+                element.id == id && (element.kind == ShapeKind::View || element.component.is_some())
+            }
             Self::Scope(id) => element.id == id && element.kind.is_scope(),
             Self::Corrector(id) => element.id == id && element.kind == ShapeKind::Corrector,
             Self::CurvesInput(id) => element.id == id && element.kind == ShapeKind::Curves,
@@ -417,7 +438,14 @@ impl Target {
                     && matches!(
                         (element.kind, port),
                         (ShapeKind::View, ImageInput::Image | ImageInput::Reference)
-                            | (ShapeKind::Crop, ImageInput::Image)
+                            | (
+                                ShapeKind::Crop
+                                    | ShapeKind::AutoMask
+                                    | ShapeKind::SelectObject
+                                    | ShapeKind::Parallax,
+                                ImageInput::Image
+                            )
+                            | (ShapeKind::Parallax, ImageInput::Depth)
                     )
             }
         }
@@ -526,6 +554,7 @@ impl Plan {
                 | Step::Channels { .. }
                 | Step::Channel { .. }
                 | Step::InverseMatrix { .. }
+                | Step::Component { .. }
                 | Step::Grade { .. } => return None,
             }
         }
@@ -743,6 +772,17 @@ impl Plan {
                             }
                         }
                     }
+                    Step::Component {
+                        source,
+                        depth,
+                        ref settings,
+                        output,
+                        ..
+                    } => {
+                        let source = Rc::unwrap_or_clone(take(source)).display();
+                        let depth = depth.map(|input| Rc::unwrap_or_clone(take(input)).display());
+                        WorkingImage::Bytes(component_pixels(source, depth, settings, output)?)
+                    }
                     Step::Invert { source } => Rc::unwrap_or_clone(take(source)).invert(),
                     Step::Channels { source, settings } => {
                         Rc::unwrap_or_clone(take(source)).select_channels(settings)
@@ -927,7 +967,8 @@ impl Resolver<'_> {
                 | Step::Blur { source, .. }
                 | Step::Invert { source }
                 | Step::Channels { source, .. }
-                | Step::Channel { source, .. } => index = *source,
+                | Step::Channel { source, .. }
+                | Step::Component { source, .. } => index = *source,
                 Step::Crop { source, settings } => {
                     return Ok(settings.dimensions(self.dimensions(*source)?));
                 }
@@ -1068,6 +1109,35 @@ impl Resolver<'_> {
                         && settings.is_some_and(|item| item.premultiplied_alpha == Some(true)),
                 })
             }
+            Some(SourcePort::Mask | SourcePort::Depth) => {
+                let output = if source_port == Some(&SourcePort::Mask) {
+                    ComponentOutput::Mask
+                } else {
+                    ComponentOutput::Depth
+                };
+                let Some(element) = elements.get(&from) else {
+                    return Ok(None);
+                };
+                let Some(settings) = &element.component else {
+                    return Ok(None);
+                };
+                let Some(edge) = inputs.get(&(from, ImageInput::Image)) else {
+                    return Ok(None);
+                };
+                let Some(source) =
+                    self.resolve_edge(editor_id, canvas, elements, inputs, *edge, depth + 1)?
+                else {
+                    return Ok(None);
+                };
+                let depth_map = inputs
+                    .get(&(from, ImageInput::Depth))
+                    .map(|edge| {
+                        self.resolve_edge(editor_id, canvas, elements, inputs, *edge, depth + 1)
+                    })
+                    .transpose()?
+                    .flatten();
+                self.component(source, depth_map, settings, output)
+            }
             Some(SourcePort::Layer(pass)) => {
                 let Some((slicer_input, _)) = inputs.get(&(from, ImageInput::Image)) else {
                     return Ok(None);
@@ -1086,6 +1156,28 @@ impl Resolver<'_> {
             }
             _ => self.resolve(editor_id, canvas, elements, inputs, from, depth),
         }
+    }
+
+    fn component(
+        &mut self,
+        source: usize,
+        depth: Option<usize>,
+        settings: &ComponentSettings,
+        output: ComponentOutput,
+    ) -> Result<Option<usize>> {
+        if let ComponentSettings::SelectObject { prompt, points, .. } = settings
+            && prompt.trim().is_empty()
+            && !points.iter().any(|point| point.include)
+        {
+            return Ok(None);
+        }
+        self.push(Step::Component {
+            source,
+            depth,
+            settings: settings.clone(),
+            output,
+            version: settings.model().installation().1,
+        })
     }
 
     fn resolve(
@@ -1117,6 +1209,16 @@ impl Resolver<'_> {
             && editor == editor_id
             && preview == id
         {
+            if port == ImageInput::Depth && element.kind == ShapeKind::Parallax {
+                return self.resolve_edge(
+                    editor_id,
+                    canvas,
+                    elements,
+                    inputs,
+                    (id, Some(&SourcePort::Depth)),
+                    depth,
+                );
+            }
             return input(self, port);
         }
         let result = match element.kind {
@@ -1304,6 +1406,16 @@ impl Resolver<'_> {
                     None
                 }
             }
+            ShapeKind::AutoMask | ShapeKind::SelectObject | ShapeKind::Parallax => {
+                if let (Some(source), Some(settings)) =
+                    (input(self, ImageInput::Image)?, &element.component)
+                {
+                    let depth = input(self, ImageInput::Depth)?;
+                    self.component(source, depth, settings, ComponentOutput::Image)?
+                } else {
+                    None
+                }
+            }
             ShapeKind::RawDevelop => {
                 let source = input(self, ImageInput::Image)?;
                 if let (Some(source), Some(settings)) = (source, element.raw_develop)
@@ -1363,6 +1475,33 @@ impl Resolver<'_> {
         };
         self.results.insert(key, result);
         Ok(result)
+    }
+}
+
+fn component_pixels(
+    source: RgbaImage,
+    depth: Option<RgbaImage>,
+    settings: &ComponentSettings,
+    output: ComponentOutput,
+) -> Result<RgbaImage> {
+    let mask = match depth {
+        Some(depth) => {
+            let depth = image::DynamicImage::ImageRgba8(depth).into_luma8();
+            image::imageops::resize(
+                &depth,
+                source.width(),
+                source.height(),
+                image::imageops::FilterType::Triangle,
+            )
+        }
+        None => components::mask(&source, settings)?,
+    };
+    match (output, settings) {
+        (ComponentOutput::Mask | ComponentOutput::Depth, _) => Ok(components::mask_image(&mask)),
+        (ComponentOutput::Image, ComponentSettings::Parallax { strength, x, y }) => {
+            Ok(components::displace(source, &mask, *strength, *x, *y))
+        }
+        _ => Ok(components::cutout(source, &mask)),
     }
 }
 
@@ -1435,6 +1574,11 @@ pub(in crate::project) fn output_asset(
         Step::Invert { .. } => "Invert.png",
         Step::Channels { .. } | Step::Channel { .. } => "Channels.png",
         Step::InverseMatrix { .. } => "Inverse Matrix.png",
+        Step::Component { output, .. } => match output {
+            ComponentOutput::Mask => "Mask.png",
+            ComponentOutput::Depth => "Depth map.png",
+            ComponentOutput::Image => "Component output.png",
+        },
         _ => "Merge.png",
     };
     let format = plan.delivery.format();

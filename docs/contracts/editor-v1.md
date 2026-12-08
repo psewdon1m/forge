@@ -36,6 +36,18 @@ Apply Mode controls color blending. Operator controls the alpha combination. Ble
 
 **RAW Develop** works in scene-linear Float32. Values above display white remain available to compatible graph operations and scopes. Choose Linear OpenEXR to keep the extended range in the exported file.
 
+## Optional Pipeline components
+
+Open **Settings → Components** to install the models used by Auto Mask, Select Object and Parallax. Forge checks Windows architecture, system memory and free disk space, then tests the runtime before downloading the pinned model files. It checks the size and SHA-256 of each model file and runs a probe before marking the component installed. The initial inference provider uses the CPU. Forge stores the installed runtimes and models once per user profile. Image inputs and prompts stay on the computer during inference.
+
+- **Auto Mask** uses BiRefNet v2 Lite DIS5K to estimate the foreground. Use **Mask out** as grayscale coverage for Merge. **Image out** multiplies that coverage by the original alpha.
+- **Select Object** uses SAM 3. Enter a short object description and select a ranked match, or mark foreground and background with **Add point** and **Remove point**. A text match can provide the initial box for point refinement. Click **Run** to inspect the result. Points use the source image’s relative coordinates. Keep batch use text-only when locations differ between images.
+- **Parallax** accepts an image and an optional grayscale depth input. Connect a depth map or install Depth Anything V2 Small, then choose **Preview depth**. Move the pointer over the preview and click to save a viewpoint for the static Image output. **Depth out** publishes the relative depth map as grayscale, with nearer areas lighter. Preview movement follows the system’s reduced-motion preference.
+
+Running an uninstalled component from its card opens the corresponding Settings entry. **Back to Pipeline** returns to the graph. The graph retains the node and its settings if the project moves to a computer without the component. Export and downstream rendering require the corresponding runtime unless a reachable result is already cached or a depth map supplies the Parallax input.
+
+The desktop check is `node tests/pipeline-components-desktop.mjs`. An installed-components run uses a prepared profile via `FORGE_QUALIFIED_PIPELINE_COMPONENTS_PROFILE` and a licensed test image via `FORGE_QUALIFIED_PIPELINE_COMPONENTS_PHOTO`.
+
 ## Graph and compatibility
 
 The canvas stores node positions, sizes, settings, connections and the viewport in the Pipeline payload. Core validates input ports and rejects cycles. Each input port accepts one connection, and reconnecting it preserves the other input connections. Export in Auto mode preserves the original managed version on a pass-through path. SDR PNG encodes for standard display. Linear OpenEXR writes lossless Float32 for a scene-linear branch. The selected format also applies to Run batch. A disconnected Export returns an empty collection. Derived output is reused for the same source version and settings.
