@@ -7,14 +7,20 @@ import { crc32, deflateSync } from 'node:zlib';
 import electron from 'electron';
 import { _electron, expect } from '@playwright/test';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
+import { nativeToolPath } from '../apps/desktop/native-tool-path.mjs';
 import { chromeCommand } from './chrome-command.mjs';
 import { exrFixture } from './privacy-exr-fixture.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
+const installation = process.env.FORGE_TEST_INSTALLATION;
+const active = installation && JSON.parse(await readFile(path.join(installation, 'active.json'), 'utf8'));
+const slot = active && path.join(installation, 'slots', active.slot);
 const qualification = path.join(root, '.local', 'qualification');
 await mkdir(qualification, { recursive: true });
 const runDirectory = await mkdtemp(path.join(qualification, 'privacy-redaction-'));
-const executable = process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local', 'bin', 'forge-core.exe');
+const executable = slot ? path.join(slot, 'resources', 'bin', 'forge-core.exe')
+  : process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local', 'bin', 'forge-core.exe');
+const ffmpeg = slot ? path.join(slot, 'resources', 'bin', 'metadata-tools', 'ffmpeg.exe') : process.env.FORGE_MEDIA_FFMPEG;
 let core = new CoreClient(executable);
 const title = 'Content Redaction Qualification';
 const project = path.join(runDirectory, title);
@@ -95,11 +101,25 @@ function verifyPixels(bytes, regions, alpha = true, secret = 29) {
 }
 
 function verifyPng(bytes, width, height, pixels) {
-  const worker = spawnSync(executable, ['--verify-privacy-png', String(width), String(height), createHash('sha256').update(pixels).digest('hex')], {
+  const worker = spawnSync(nativeToolPath(executable), ['--verify-privacy-png', String(width), String(height), createHash('sha256').update(pixels).digest('hex')], {
     input: bytes, encoding: 'utf8', timeout: 10_000,
   });
   assert.equal(worker.status, 0, worker.error?.message ?? worker.stderr);
   assert.equal(JSON.parse(worker.stdout).bytes, bytes.length);
+}
+
+async function avif() {
+  const { width, height } = dimensions;
+  const file = path.join(runDirectory, 'fixture.avif');
+  const filter = `color=c=white:size=${width}x${height},format=yuv420p,` +
+    'setparams=range=limited:color_primaries=bt709:color_trc=iec61966-2-1:colorspace=bt709';
+  const encode = spawnSync(nativeToolPath(ffmpeg), ['-hide_banner', '-loglevel', 'error', '-nostdin', '-f', 'lavfi',
+    '-i', filter, '-frames:v', '1', '-threads', '1', '-c:v', 'libaom-av1', '-still-picture', '1', '-f', 'avif', file], {
+    encoding: 'utf8', timeout: 30_000, windowsHide: true,
+  });
+  assert.ifError(encode.error);
+  assert.equal(encode.status, 0, encode.stderr);
+  return readFile(file);
 }
 
 async function request(command) {
@@ -215,8 +235,9 @@ try {
   await mkdir(path.join(project, 'desktop'));
   await apply({ kind: 'editWorkflow', id: saver, config: saverConfig('desktop') });
   core.close();
-  app = await _electron.launch({ executablePath: electron, args: [root], env: { ...process.env,
-    FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(runDirectory, 'Profile') } });
+  app = await _electron.launch({ executablePath: slot ? path.join(slot, 'Forge.exe') : electron,
+    args: slot ? [] : [root], env: slot ? { ...process.env, FORGE_INSTALLATION_ROOT: installation } : { ...process.env,
+      FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(runDirectory, 'Profile') } });
   const page = await app.firstWindow();
   const images = await app.evaluate(({ nativeImage }, encodings) => encodings.map(encoded => {
     const image = nativeImage.createFromBuffer(Buffer.from(encoded, 'base64'));
@@ -284,48 +305,63 @@ try {
   core = new CoreClient(executable);
   await request({ kind: 'open', directory: project });
   revision = (await request({ kind: 'view' })).revision;
-  for (const directory of ['photoshop', 'photoshop-output']) await mkdir(path.join(project, directory));
+  for (const directory of ['raster-input', 'raster-output', 'clean-output']) await mkdir(path.join(project, directory));
   const exr = exrFixture();
   const exrMask = { x0: 1, y0: 1, x1: 3, y1: 4 };
   const redactedExr = Buffer.from(exr.pixels);
   for (let y = exrMask.y0; y < exrMask.y1; y++) {
     redactedExr.fill(0, (y * exr.width + exrMask.x0) * 3, (y * exr.width + exrMask.x1) * 3);
   }
-  const photoshopSources = [['01-source.psd', photoshop(1)], ['02-source.psb', photoshop(2)], ['03-linear.exr', exr.bytes]];
-  for (const [name, bytes] of photoshopSources) await writeFile(path.join(project, 'photoshop', name), bytes);
-  const photos = await portal('directory', 'Photoshop source', 0, 600, { folder: ['photoshop'] });
-  const photoRedaction = await portal('content-redaction', 'Photoshop Redaction', 360, 600);
-  const photoSaver = await portal('saver', 'Photoshop Saver', 670, 600, { config: saverConfig('photoshop-output') });
+  const white = Buffer.alloc(dimensions.width * dimensions.height * 3, 255);
+  const redactedWhite = Buffer.from(white);
+  for (const mask of reviewed) {
+    for (let y = mask.y0; y < mask.y1; y++) {
+      redactedWhite.fill(0, (y * dimensions.width + mask.x0) * 3, (y * dimensions.width + mask.x1) * 3);
+    }
+  }
+  const rasters = [['01-source.psd', photoshop(1)], ['02-source.psb', photoshop(2)], ['03-linear.exr', exr.bytes]];
+  if (ffmpeg) rasters.push(['04-source.avif', await avif()]);
+  const verifyRaster = (bytes, format, masked) => {
+    if (format === 'exr') verifyPng(bytes, exr.width, exr.height, masked ? redactedExr : exr.pixels);
+    else if (format === 'avif') verifyPng(bytes, dimensions.width, dimensions.height, masked ? redactedWhite : white);
+    else verifyPixels(bytes, masked ? reviewed : [], false);
+  };
+  for (const [name, bytes] of rasters) await writeFile(path.join(project, 'raster-input', name), bytes);
+  const photos = await portal('directory', 'Raster source', 0, 600, { folder: ['raster-input'] });
+  const photoRedaction = await portal('content-redaction', 'Raster Redaction', 360, 600);
+  const photoSaver = await portal('saver', 'Raster Saver', 670, 600, { config: saverConfig('raster-output') });
+  const photoCleaner = await portal('metadata-cleaner', 'Raster Cleaner', 360, 880, { config: strict });
+  const cleanSaver = await portal('saver', 'Clean raster Saver', 670, 880, { config: saverConfig('clean-output') });
   await connect(photos, 'files', photoRedaction, 'files');
   await connect(photoRedaction, 'files', photoSaver, 'files');
+  await connect(photos, 'files', photoCleaner, 'files');
+  await connect(photoCleaner, 'files', cleanSaver, 'files');
   const { files: photoInputs } = await request({ kind: 'redactionInputs', targetId: photoRedaction });
-  assert.equal(photoInputs.length, 3);
+  assert.equal(photoInputs.length, rasters.length);
   for (const { sourceVersion, format } of photoInputs) {
     const regions = format === 'exr' ? [exrMask] : reviewed;
     const before = await preview(photoRedaction, sourceVersion, []);
     const final = await preview(photoRedaction, sourceVersion, regions);
-    if (format === 'exr') {
-      verifyPng(Buffer.from(before.png, 'base64'), exr.width, exr.height, exr.pixels);
-      verifyPng(Buffer.from(final.png, 'base64'), exr.width, exr.height, redactedExr);
-    } else {
-      verifyPixels(Buffer.from(before.png, 'base64'), [], false);
-      verifyPixels(Buffer.from(final.png, 'base64'), reviewed, false);
-    }
+    verifyRaster(Buffer.from(before.png, 'base64'), format, false);
+    verifyRaster(Buffer.from(final.png, 'base64'), format, true);
     assert((await approve(photoRedaction, sourceVersion, regions, final.approvalToken)).ok);
   }
-  assert.equal((await redact(photoRedaction)).value.count, 3);
-  assert.equal((await publish(photoSaver, 'photoshop-output')).value, 3);
-  const photoshopPublication = path.join(project, 'photoshop-output', 'publication');
-  assert.deepEqual(await readdir(photoshopPublication), ['file-0001.png', 'file-0002.png', 'file-0003.png']);
-  for (const [i, [name, original]] of photoshopSources.entries()) {
-    const bytes = await readFile(path.join(photoshopPublication, `file-000${i + 1}.png`));
-    if (name.endsWith('.exr')) verifyPng(bytes, exr.width, exr.height, redactedExr);
-    else verifyPixels(bytes, reviewed, false);
-    assert(!bytes.includes('PRIVATE_PHOTOSHOP_METADATA_CANARY'));
-    assert(!bytes.includes('PRIVATE_OPENEXR_OWNER_8159'));
-    assert.deepEqual(await readFile(path.join(project, 'photoshop', name)), original);
+  assert.equal((await redact(photoRedaction)).value.count, rasters.length);
+  assert.equal((await publish(photoSaver, 'raster-output')).value, rasters.length);
+  assert.equal((await request({ kind: 'runMetadataCleaner', targetId: photoCleaner, operationId: randomUUID() })).cleaned, rasters.length);
+  assert.equal((await publish(cleanSaver, 'clean-output')).value, rasters.length);
+  const names = rasters.map((_, i) => `file-000${i + 1}.png`);
+  for (const [folder, masked] of [['raster-output', true], ['clean-output', false]]) {
+    const publication = path.join(project, folder, 'publication');
+    assert.deepEqual(await readdir(publication), names);
+    for (const [i, [name, original]] of rasters.entries()) {
+      const bytes = await readFile(path.join(publication, names[i]));
+      verifyRaster(bytes, path.extname(name).slice(1), masked);
+      assert(!bytes.includes('PRIVATE_PHOTOSHOP_METADATA_CANARY') && !bytes.includes('PRIVATE_OPENEXR_OWNER_8159'));
+      assert.deepEqual(await readFile(path.join(project, 'raster-input', name)), original);
+    }
   }
-  console.log('PSD, PSB and EXR previews and independently verified publications match canonical RGB masks. Original files are unchanged.');
+  console.log(`PSD, PSB, EXR${ffmpeg ? ' and AVIF' : ''} pass Cleaner, Redaction and independent publication verification.`);
   console.log(`Evidence directory: ${runDirectory}`);
 } finally {
   core.close();
