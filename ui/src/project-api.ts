@@ -241,12 +241,12 @@ export type SemanticReview = {
   visualReviewRequired: { sourceVersion: string; page: number; viewed: boolean }[];
   blocked: string | null; linkIndicators: number; rareRole: boolean;
   linkAudit: {
-    findings: { kind: 'contact' | 'person' | 'personnel-id' | 'event-reference' | 'unique-role'
+    findings: { kind: 'contact' | 'person' | 'competing-actors' | 'personnel-id' | 'event-reference' | 'unique-role'
         | 'role-and-unit' | 'role-unit-and-age' | 'unit-and-date';
-      relation: 'observed' | 'observed-match' | 'hypothesis';
+      relation: 'observed' | 'observed-match' | 'hypothesis' | 'ambiguous';
       evidence: { source: number; anchors: { line: number; field?: string; excerpt: string; visual?: SemanticVisualLocation }[] }[] }[];
     components: { sources: number[]; relatedFacts: SemanticFactClass[] }[];
-    omittedFindings: number; uncertainVisualClues: number; blockReason: SemanticBackground | null;
+    omittedFindings: number; uncertainVisualClues: number; ambiguousActorRecords: number; blockReason: SemanticBackground | null;
   };
   png?: string; approved?: boolean; approvalToken?: string;
 };

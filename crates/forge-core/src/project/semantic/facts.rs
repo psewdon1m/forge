@@ -124,12 +124,17 @@ pub(super) fn inventory_with_breaks(
             report
                 .links
                 .observe_role(record, line + 1, sentence, &words)?;
-            if let Some((fact, assertion)) = syntax.assertion(sentence, line + 1) {
+            if let Some(statement) = syntax.assertion(sentence, line + 1) {
+                if let Some(actor) = statement.actor {
+                    report
+                        .links
+                        .observe_actor(record, actor.line, &actor.name)?;
+                }
                 report.evidence.push(Evidence {
                     line: line + 1,
                     excerpt: excerpt(sentence),
-                    fact,
-                    assertion: Some(assertion),
+                    fact: statement.fact,
+                    assertion: Some(statement.provenance),
                     record,
                     visual: None,
                 });

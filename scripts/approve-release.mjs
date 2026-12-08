@@ -49,6 +49,7 @@ if (metadataRuntimeRequired(version)) {
           'offlineBilingualOcr', 'redactionQr', 'redactionDrafts', 'redactionSourceChangedDuringRender', 'redactionSuggestions',
           'verifiedRasterProfiles', 'redactionAnimation',
           'highBitTiff', 'avifGrid', 'heicGrid', 'heifPqToSdr', 'heifHlgToSdr', 'heifHlgLarge', 'jpegGainMap', 'cleanerJpegAppearance', 'semanticPolicyRelease',
+          'semanticReceiptActorLinkability',
           'objStaticGeometry', 'objArchiveMaterials', 'fbxStaticGeometry', 'usdStaticGeometry', 'inspectorPdfCoverage', 'inspectorSpeechCoverage',
           'inspectorPngInventory', 'inspectorSourceBinding', 'inspectorReaderCoverage', 'inspectorProtectedFields', 'inspectorStructureLimits',
           'inspectorSpreadsheetLiteral', 'inspectorAutomaticMatrix', 'verifiedSaverPdfForms', 'cleanerSavedWordPreview'])) {

@@ -35,7 +35,7 @@ let revision;
 let app;
 
 const wordNamespace = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
-function docx(statement, email) {
+function docx(statement, email = '') {
   const body = `<w:document xmlns:w="${wordNamespace}"><w:body><w:p><w:r><w:t>${statement}</w:t></w:r></w:p>
     <w:p><w:r><w:t>${email}</w:t></w:r></w:p><w:p><w:del w:id="14"><w:r><w:delText>${canaries[3]} Обработка документа отклонена.</w:delText></w:r></w:del></w:p></w:body></w:document>`;
   const comments = `<w:comments xmlns:w="${wordNamespace}"><w:comment w:id="1"><w:p><w:r><w:t>${canaries[2]} Обработка документа отклонена.</w:t></w:r></w:p></w:comment></w:comments>`;
@@ -143,6 +143,7 @@ async function visualFixtures() {
   return {
     '01-input.pdf': await pdf.save(),
     '02-image.png': rasterFixture('Alice is the recipient.\nShe confirmed receipt.', canaries[6], true),
+    '03-name.json': JSON.stringify({ fullName: 'Alice' }),
   };
 }
 
@@ -261,7 +262,7 @@ try {
   assert(secondReview.sources.some(source => source.evidence.some(ev =>
     ev.fact.kind === 'receipt' && ev.assertion?.antecedentLine === 1)));
   assert.deepEqual(firstReview.document, { language: 'ru', processing: 'complete', receiptConfirmed: true, removedSection: false });
-  assert.equal(firstReview.linkIndicators, 1);
+  assert.equal(firstReview.linkIndicators, 2);
   assert.equal(firstReview.rareRole, true);
   assert(firstReview.linkAudit.findings.some(item => item.kind === 'unique-role' && item.evidence[0].source === 1));
   assert.equal(firstReview.sources[2].evidence.length, 1);
@@ -312,6 +313,10 @@ try {
     assert.equal(samePageReceipt.assertion.antecedentLine, 1);
     assert.equal(samePageReceipt.assertion.antecedentVisual.confidence, 97);
     assert.equal(samePageReceipt.visual.page, samePageReceipt.assertion.antecedentVisual.page);
+    const namedByOcr = samePage.linkAudit.findings.find(item => item.kind === 'person');
+    assert.equal(namedByOcr?.relation, 'hypothesis');
+    assert.deepEqual(namedByOcr.evidence.map(item => item.source), [1, 3]);
+    assert.deepEqual(namedByOcr.evidence[0].anchors[0].visual, samePageReceipt.assertion.antecedentVisual);
     const recordedQuote = await record([
       { ...page, lines: quoted('«Начало цитаты.') },
       { ...page, number: 2, lines: quoted('Обработка документа завершена.') },
@@ -372,6 +377,61 @@ try {
   assert.equal(generic.blocked, null);
   assert(generic.linkAudit.components.every(component => component.relatedFacts.length === 0));
   await replaceLinkedPolicy(firstReview.policy);
+  await createFolder('receipt-actors', {
+    '01-introduction.txt': 'Elena Mercer is the recipient.\nShe confirmed receipt.',
+    '02-record.json': JSON.stringify({ processingStatus: 'complete', fullName: 'ELENA MERCER' }),
+    '03-receipt.docx': docx('Elena Mercer confirmed receipt of the document.'),
+    '04-example.txt': '# Example\nElena Mercer confirmed receipt.\n# Final status\nProcessing is complete.',
+  });
+  const actors = await semanticSource('receipt-actors', 'Receipt actors and recipient context', 2700);
+  const actorReview = await request({ kind: 'semanticReview', targetId: actors });
+  assert.equal(actorReview.blocked, null);
+  assert.deepEqual(actorReview.document, firstReview.document);
+  const possibleActor = actorReview.linkAudit.findings.find(item => item.kind === 'person');
+  assert.equal(possibleActor?.relation, 'hypothesis');
+  assert.deepEqual(possibleActor.evidence.map(item => item.source), [1, 2, 3]);
+  assert.deepEqual(possibleActor.evidence.map(item => item.anchors[0].line), [1, 0, 1]);
+  assert.equal(possibleActor.evidence[1].anchors[0].field, 'fullName');
+  assert.deepEqual(actorReview.linkAudit.components, [{
+    sources: [1, 2, 3], relatedFacts: ['document.processing_status', 'document.receipt_confirmation'],
+  }]);
+  assert(!JSON.stringify(actorReview.document).toLowerCase().includes('elena mercer'));
+  await apply({ kind: 'editWorkflow', id: actors,
+    config: { disclosurePolicy: JSON.stringify({ ...forbiddenPolicy, knownBackgroundFacts: ['known-linked-records'] }) } });
+  const actorsBlocked = await request({ kind: 'semanticReview', targetId: actors });
+  assert.equal(actorsBlocked.blocked, 'SEMANTIC_LINKABILITY');
+  assert.equal(actorsBlocked.linkAudit.blockReason, 'known-linked-records');
+  assert.equal(actorsBlocked.document, undefined);
+  for (const [folder, separator] of [['competing-actors', '\n'], ['independent-actors', '\n\n']]) {
+    await createFolder(folder, {
+      '01-receipts.txt': ['Elena Mercer confirmed receipt.', 'Nora Bell confirmed receipt.'].join(separator),
+      '02-record.json': JSON.stringify({ processingStatus: 'complete', fullName: 'Elena Mercer' }),
+      '03-record.json': JSON.stringify({ processingStatus: 'complete', fullName: 'Nora Bell' }),
+    });
+    const target = await semanticSource(folder, folder, separator === '\n' ? 3500 : 3750);
+    const review = await request({ kind: 'semanticReview', targetId: target });
+    const competing = separator === '\n';
+    assert.equal(review.linkAudit.ambiguousActorRecords, competing ? 1 : 0);
+    assert.equal(review.inferenceRisk, 'Review required for observed clues');
+    assert.deepEqual(review.linkAudit.components.map(component => component.sources), competing ? [] : [[1, 2], [1, 3]]);
+    if (competing) {
+      const names = review.linkAudit.findings.find(item => item.kind === 'competing-actors');
+      assert.equal(names?.relation, 'ambiguous');
+      assert.equal(names.evidence[0].source, 1);
+      assert.deepEqual(names.evidence[0].anchors.map(item => item.line), [1, 2]);
+      await apply({ kind: 'editWorkflow', id: target,
+        config: { disclosurePolicy: JSON.stringify({ ...forbiddenPolicy, knownBackgroundFacts: ['known-linked-records'] }) } });
+      assert.equal((await request({ kind: 'semanticReview', targetId: target })).blocked, 'SEMANTIC_LINKABILITY');
+      await apply({ kind: 'editWorkflow', id: target, config: { disclosurePolicy: JSON.stringify({
+        ...noEvent, recipientKnowledgeModel: 'known-background-facts', knownBackgroundFacts: ['known-linked-records'],
+      }) } });
+      const redacted = await request({ kind: 'semanticReview', targetId: target });
+      assert.equal(redacted.blocked, null);
+      assert.deepEqual(redacted.document, { language: 'ru', processing: null, receiptConfirmed: false, removedSection: false });
+      await apply({ kind: 'editWorkflow', id: target,
+        config: { disclosurePolicy: JSON.stringify({ ...forbiddenPolicy, knownBackgroundFacts: ['known-linked-records'] }) } });
+    }
+  }
   await saver(linked, 'Linked release', 'public-linked', 2300);
   const pendingStatus = await semanticSource('pending-status', 'Pending status fixture', 2830);
   const declinedStatus = await semanticSource('declined-status', 'Declined status fixture', 3090);
@@ -478,12 +538,17 @@ try {
         }) };
       });
       assert.equal(review.attempted.error?.code, 'SEMANTIC_VISUAL_PAGE_NOT_REVIEWED');
-      assert.deepEqual(review.sources.map(source => source.pages.map(item => item.number)), [[1, 2], [1]]);
+      assert.deepEqual(review.sources.map(source => source.pages?.map(item => item.number)), [[1, 2], [1], undefined]);
       assert.equal(review.sources[0].pages[0].lineCount, 0);
       assert.equal(review.sources[0].pages[0].nativeTextDiffers, true);
       assert.equal(review.sources[0].evidence[0].visual.page, 2);
       assert.equal(review.sources[1].evidence[0].visual.page, 1);
       assert.equal(review.sources[1].evidence[0].assertion.antecedentVisual.page, 1);
+      const actorFromImage = review.linkAudit.findings.find(item => item.kind === 'person');
+      assert.equal(actorFromImage?.relation, 'hypothesis');
+      assert.deepEqual(actorFromImage.evidence.map(item => item.source), [2, 3]);
+      assert.deepEqual(actorFromImage.evidence[0].anchors[0].visual,
+        review.sources[1].evidence[0].assertion.antecedentVisual);
       assert(!JSON.stringify(review.sources).includes(canaries[4]));
       const confirm = editor.getByRole('button', { name: 'Approve public summary' });
       await editor.getByLabel('I reviewed the allowed facts and residual inference risk.').check();
@@ -574,8 +639,17 @@ try {
     await expect(editor.getByRole('img', { name: 'Final public summary' })).toHaveCount(0);
     await page.locator('.plain-header').getByRole('button', { name: 'Back', exact: true }).click();
   }
+  await page.getByRole('article', { name: 'competing-actors', exact: true }).dblclick();
+  const competingEditor = page.getByRole('region', { name: 'Semantic De-identification review' });
+  const competingEvidence = competingEditor.getByRole('region', { name: 'Private relationship evidence' });
+  await expect(competingEvidence).toContainText('Records with competing actor names require review (1).');
+  await competingEvidence.getByText('Competing actor names · Needs review', { exact: true }).click();
+  await expect(competingEvidence.getByText('Source 1 · Line 2', { exact: true })).toBeVisible();
+  await expect(competingEditor.getByRole('button', { name: 'Approve public summary' })).toBeDisabled();
+  await page.locator('.plain-header').getByRole('button', { name: 'Back', exact: true }).click();
   const db = new DatabaseSync(path.join(project, '.forge', 'workspace.sqlite'));
   let receipt;
+  let approvedPlan;
   try {
     db.exec('PRAGMA busy_timeout = 5000');
     const row = db.prepare('SELECT receipt FROM privacy_receipts WHERE target_id = ?').get(first);
@@ -585,23 +659,30 @@ try {
     const approved = db.prepare('SELECT plan FROM privacy_semantic_approvals WHERE target_id = ?').get(linked);
     const planData = Buffer.from(approved.plan);
     assert(canaries.every(canary => !planData.includes(canary)));
-    const plan = JSON.parse(planData);
-    assert.equal(plan.auditor, 'semantic-linkability-v1');
-    assert.equal(plan.schemaVersion, 4);
-    assert.equal(plan.counterfactualProfile, 'semantic-counterfactual-render-v1');
-    assert.equal(plan.assertionProfile, 'semantic-assertion-ru-en-v1');
-    assert.equal(plan.artifactSha256, digest(published.at(-1)));
-    plan.schemaVersion = 3;
-    delete plan.assertionProfile;
-    db.prepare('UPDATE privacy_semantic_approvals SET plan = ? WHERE target_id = ?')
-      .run(Buffer.from(JSON.stringify(plan)), linked);
+    approvedPlan = JSON.parse(planData);
+    assert.equal(approvedPlan.auditor, 'semantic-linkability-v2');
+    assert.equal(approvedPlan.schemaVersion, 4);
+    assert.equal(approvedPlan.counterfactualProfile, 'semantic-counterfactual-render-v1');
+    assert.equal(approvedPlan.assertionProfile, 'semantic-assertion-ru-en-v1');
+    assert.equal(approvedPlan.artifactSha256, digest(published.at(-1)));
   } finally { db.close(); }
-  const oldApproval = await page.evaluate(async id => {
-    const api = window.forge.project;
-    const { space } = (await api.view()).value;
-    return api.runWorkflow({ projectId: space.projectId, nodeId: id });
-  }, linked);
-  assert(oldApproval.ok && oldApproval.value.failed === 1, JSON.stringify(oldApproval));
+  for (const legacyPlan of [
+    { ...approvedPlan, schemaVersion: 3, assertionProfile: undefined },
+    { ...approvedPlan, auditor: 'semantic-linkability-v1' },
+  ]) {
+    const edit = new DatabaseSync(path.join(project, '.forge', 'workspace.sqlite'));
+    try {
+      edit.exec('PRAGMA busy_timeout = 5000');
+      edit.prepare('UPDATE privacy_semantic_approvals SET plan = ? WHERE target_id = ?')
+        .run(Buffer.from(JSON.stringify(legacyPlan)), linked);
+    } finally { edit.close(); }
+    const oldApproval = await page.evaluate(async id => {
+      const api = window.forge.project;
+      const { space } = (await api.view()).value;
+      return api.runWorkflow({ projectId: space.projectId, nodeId: id });
+    }, linked);
+    assert(oldApproval.ok && oldApproval.value.failed === 1, JSON.stringify(oldApproval));
+  }
   const firstSources = path.join(project, 'first');
   for (const name of ['01-status.txt', '02-known.json']) {
     const filename = path.join(firstSources, name);
@@ -641,10 +722,12 @@ try {
     markerPolicyTested: true, nonPrimarySourceMutationBlocked: true, policyRoundTripRequiresNewApproval: true,
     crossRecordLinks: true, separateRecordsDoNotBridge: true, linkedRiskBlocksUnderKnownContext: true,
     uniqueRoleRiskBlocksUnderKnownContext: true, privateCluesExcludedFromRelease: true,
-    oldApprovalRequiresAssertionProfile: true, neutralPublicWorkbookAndDefaultName: true, ...(withVisual && !withoutOcr && {
+    receiptActorsLinkedAcrossTextJsonAndWord: true, competingActorNamesRequireReview: true,
+    oldApprovalRequiresCurrentAssertionAndAuditorProfiles: true, neutralPublicWorkbookAndDefaultName: true, ...(withVisual && !withoutOcr && {
       hiddenPdfTextExcluded: true, scannedPageAndImageFacts: true, requiredPrivatePageReview: true,
       incorrectSnapshotIncompleteAndLowConfidenceOcrRejected: true, sourcePixelsExcludedFromRelease: true,
       changedVisualInputBlocked: true, crossPageQuotationExcluded: true, boundedVisualAntecedentEvidence: true,
+      receiptActorLinkedFromOcrCoordinates: true,
     }), ...(withVisual && withoutOcr && { missingOcrBlockedVisualRelease: true, textReleaseStillAvailable: true }) }));
 } finally {
   core.close();

@@ -334,6 +334,7 @@ impl Project {
         } else if link_audit.link_count > 0
             || link_audit.unique_roles > 0
             || link_audit.uncertain_visual_clues > 0
+            || link_audit.ambiguous_actor_records > 0
         {
             "Review required for observed clues"
         } else {

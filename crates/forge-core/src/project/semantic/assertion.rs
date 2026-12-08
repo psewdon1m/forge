@@ -47,12 +47,23 @@ pub(super) struct Provenance {
 
 #[derive(Default)]
 pub(super) struct Context {
-    antecedent: Option<(Language, usize)>,
+    antecedent: Option<(Language, Actor)>,
     introduced: bool,
 }
 
+pub(super) struct Actor {
+    pub name: String,
+    pub line: usize,
+}
+
+pub(super) struct Statement {
+    pub fact: Fact,
+    pub provenance: Provenance,
+    pub actor: Option<Actor>,
+}
+
 impl Context {
-    pub(super) fn assertion(&mut self, original: &str, line: usize) -> Option<(Fact, Provenance)> {
+    pub(super) fn assertion(&mut self, original: &str, line: usize) -> Option<Statement> {
         let antecedent = self.antecedent.take();
         let clause = original.strip_suffix('.').unwrap_or(original);
         let normalized = clause.replace("подтвердил(а)", "подтвердил");
@@ -62,42 +73,51 @@ impl Context {
             .map(|word| word.to_lowercase())
             .collect::<Vec<_>>();
         let words = lower.iter().map(String::as_str).collect::<Vec<_>>();
-        if let Some(language) = introduction(clause, &tokens, &words) {
+        if let Some((language, name)) = introduction(clause, &tokens, &words) {
             if !self.introduced {
-                self.antecedent = Some((language, line));
+                self.antecedent = Some((language, Actor { name, line }));
                 self.introduced = true;
             }
             return None;
         }
         if let Some((fact, language)) = processing(&words).or_else(|| passive_receipt(&words)) {
-            return Some((
+            return Some(Statement {
                 fact,
-                Provenance {
+                provenance: Provenance {
                     language,
                     antecedent_line: None,
                     antecedent_visual: None,
                 },
-            ));
+                actor: None,
+            });
         }
         let (language, negated, subject) = active_receipt(&words)?;
-        let antecedent_line = match subject_kind(&tokens[..subject], &words[..subject], language)? {
-            Subject::Explicit => None,
-            Subject::Pronoun => Some(antecedent.filter(|(observed, _)| *observed == language)?.1),
-        };
-        Some((
-            Fact::Receipt(!negated),
-            Provenance {
+        let (actor, antecedent_line) =
+            match subject_kind(&tokens[..subject], &words[..subject], language)? {
+                Subject::Unnamed => (None, None),
+                Subject::Named(name) => (Some(Actor { name, line }), None),
+                Subject::Pronoun => {
+                    let (_, actor) = antecedent.filter(|(observed, _)| *observed == language)?;
+                    let line = actor.line;
+                    (Some(actor), Some(line))
+                }
+            };
+        Some(Statement {
+            fact: Fact::Receipt(!negated),
+            provenance: Provenance {
                 language,
                 antecedent_line,
                 antecedent_visual: None,
             },
-        ))
+            actor,
+        })
     }
 }
 
-fn introduction(clause: &str, tokens: &[&str], words: &[&str]) -> Option<Language> {
+fn introduction(clause: &str, tokens: &[&str], words: &[&str]) -> Option<(Language, String)> {
     if let [name @ .., "is", "the", "recipient" | "addressee"] = words {
-        return proper_name(&tokens[..name.len()], Language::En).then_some(Language::En);
+        let tokens = &tokens[..name.len()];
+        return proper_name(tokens, Language::En).then(|| (Language::En, tokens.join(" ")));
     }
     let (name, role) = clause.split_once(['—', '–'])?;
     matches!(
@@ -106,7 +126,7 @@ fn introduction(clause: &str, tokens: &[&str], words: &[&str]) -> Option<Languag
     )
     .then_some(())?;
     let name = name.split_whitespace().collect::<Vec<_>>();
-    proper_name(&name, Language::Ru).then_some(Language::Ru)
+    proper_name(&name, Language::Ru).then(|| (Language::Ru, name.join(" ")))
 }
 
 fn document_processing<'a>(words: &'a [&'a str]) -> Option<(Language, &'a [&'a str])> {
@@ -247,7 +267,8 @@ fn receipt_date(language: Language, words: &[&str]) -> bool {
 }
 
 enum Subject {
-    Explicit,
+    Unnamed,
+    Named(String),
     Pronoun,
 }
 
@@ -269,13 +290,13 @@ fn subject_kind(tokens: &[&str], words: &[&str], language: Language) -> Option<S
             | ["recipient" | "addressee" | "recipients", name @ ..],
         ) => {
             if name.is_empty() || private_subject_code(name) {
-                return Some(Subject::Explicit);
+                return Some(Subject::Unnamed);
             }
             &tokens[tokens.len() - name.len()..]
         }
         _ => tokens,
     };
-    proper_name(name, language).then_some(Subject::Explicit)
+    proper_name(name, language).then(|| Subject::Named(name.join(" ")))
 }
 
 fn proper_name(words: &[&str], language: Language) -> bool {

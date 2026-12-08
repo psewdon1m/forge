@@ -17,6 +17,7 @@ const background = [
 const clueLabels = {
   contact: 'Matching contact',
   person: 'Matching name',
+  'competing-actors': 'Competing actor names',
   'personnel-id': 'Matching personnel ID',
   'event-reference': 'Matching event reference',
   'unique-role': 'Unique role',
@@ -24,7 +25,8 @@ const clueLabels = {
   'role-unit-and-age': 'Matching role, unit and age',
   'unit-and-date': 'Matching unit and event date',
 } as const;
-const relationLabels = { observed: 'Source statement', 'observed-match': 'Exact value match', hypothesis: 'Possible link' } as const;
+const relationLabels = { observed: 'Source statement', 'observed-match': 'Exact value match',
+  hypothesis: 'Possible link', ambiguous: 'Needs review' } as const;
 const reason: Record<string, string> = {
   SEMANTIC_INPUT_INCOMPLETE: 'Connect a complete set of files.',
   SEMANTIC_INPUT_UNSUPPORTED: 'A connected format is outside the supported semantic profiles.',
@@ -262,7 +264,7 @@ function LinkEvidence({ review, disabled, inspect }: {
   review: SemanticReview; disabled: boolean; inspect: (sourceVersion: string, page: number) => Promise<void>;
 }) {
   const audit = review.linkAudit;
-  if (!audit.findings.length && !audit.blockReason && !audit.uncertainVisualClues) return null;
+  if (!audit.findings.length && !audit.blockReason && !audit.uncertainVisualClues && !audit.ambiguousActorRecords) return null;
   return <section className="semantic-link-evidence" aria-label="Private relationship evidence">
     <h4>Private relationship evidence</h4>
     {audit.components.map((component, index) => <p key={index}>
@@ -285,6 +287,7 @@ function LinkEvidence({ review, disabled, inspect }: {
     </details>)}
     {audit.omittedFindings > 0 && <p>{audit.omittedFindings} additional findings were included in the risk assessment.</p>}
     {audit.uncertainVisualClues > 0 && <p>OCR could not establish {audit.uncertainVisualClues} possible clues with sufficient confidence.</p>}
+    {audit.ambiguousActorRecords > 0 && <p>Records with competing actor names require review ({audit.ambiguousActorRecords}).</p>}
     {audit.blockReason && <p>{background.find(([key]) => key === audit.blockReason)?.[1]}.</p>}
   </section>;
 }

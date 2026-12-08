@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{Error, Result};
 
-pub(super) const PROFILE: &str = "semantic-linkability-v1";
+pub(super) const PROFILE: &str = "semantic-linkability-v2";
 const MAX_MENTIONS: usize = 256;
 const MAX_FINDINGS: usize = 128;
 
@@ -18,6 +18,7 @@ const MAX_FINDINGS: usize = 128;
 enum Kind {
     Contact,
     Person,
+    CompetingActors,
     PersonnelId,
     EventReference,
     Unit,
@@ -197,6 +198,23 @@ impl Observations {
         Ok(())
     }
 
+    pub(super) fn observe_actor(&mut self, record: usize, line: usize, name: &str) -> Result<()> {
+        if let Some(value) = normalized(Kind::Person, name) {
+            self.insert(
+                record,
+                Kind::Person,
+                value,
+                Anchor {
+                    line,
+                    field: None,
+                    excerpt: excerpt(name),
+                    visual: None,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     pub(super) fn observe_role(
         &mut self,
         record: usize,
@@ -342,17 +360,24 @@ pub(super) struct Audit {
     pub(super) unique_roles: usize,
     omitted_findings: usize,
     pub(super) uncertain_visual_clues: usize,
+    pub(super) ambiguous_actor_records: usize,
     pub(super) block_reason: Option<&'static str>,
 }
 
 type CandidateGroups = BTreeMap<(Kind, Vec<String>), BTreeMap<Record, Vec<Anchor>>>;
 
-fn add_candidates(groups: &mut CandidateGroups, record: Record, mentions: &[Mention]) {
+fn add_candidates(
+    groups: &mut CandidateGroups,
+    record: Record,
+    mentions: &[Mention],
+    competing_names: bool,
+) {
     for mention in mentions.iter().filter(|mention| mention.reliable()) {
         if matches!(
             mention.kind,
-            Kind::Contact | Kind::Person | Kind::PersonnelId | Kind::EventReference
-        ) {
+            Kind::Contact | Kind::PersonnelId | Kind::EventReference
+        ) || (mention.kind == Kind::Person && !competing_names)
+        {
             groups
                 .entry((mention.kind, vec![mention.value.clone()]))
                 .or_default()
@@ -417,6 +442,7 @@ impl Audit {
         let mut candidates = CandidateGroups::new();
         let mut supported = BTreeMap::<Record, BTreeSet<FactKind>>::new();
         let mut rare_records = BTreeSet::new();
+        let mut ambiguous_records = BTreeSet::new();
         for (source, inventory) in inputs {
             for fact in &inventory.evidence {
                 if emitted.contains(&fact.fact) {
@@ -438,7 +464,27 @@ impl Audit {
                     .iter()
                     .filter(|mention| !mention.reliable())
                     .count();
-                add_candidates(&mut candidates, record, mentions);
+                let competing_names = mentions
+                    .iter()
+                    .filter(|item| item.kind == Kind::Person)
+                    .count()
+                    > 1;
+                if competing_names {
+                    ambiguous_records.insert(record);
+                    audit.add_finding(Finding {
+                        kind: Kind::CompetingActors,
+                        relation: "ambiguous",
+                        evidence: vec![EvidenceGroup {
+                            source: *source,
+                            anchors: mentions
+                                .iter()
+                                .filter(|item| item.kind == Kind::Person)
+                                .map(|item| item.anchor.clone())
+                                .collect(),
+                        }],
+                    });
+                }
+                add_candidates(&mut candidates, record, mentions, competing_names);
                 for mention in mentions.iter().filter(|item| item.kind == Kind::UniqueRole) {
                     if mention.reliable() {
                         audit.unique_roles += 1;
@@ -459,6 +505,7 @@ impl Audit {
                 }
             }
         }
+        audit.ambiguous_actor_records = ambiguous_records.len();
 
         let mut adjacency = BTreeMap::<Record, BTreeSet<Record>>::new();
         for ((kind, _), cluster) in candidates {
@@ -526,10 +573,11 @@ impl Audit {
         {
             Some("unique-role-event")
         } else if has(BackgroundFact::KnownLinkedRecords)
-            && audit
+            && (audit
                 .components
                 .iter()
                 .any(|group| !group.related_facts.is_empty())
+                || !related_facts(&ambiguous_records, &supported).is_empty())
         {
             Some("known-linked-records")
         } else {
