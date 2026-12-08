@@ -1306,7 +1306,7 @@ try {
       'metadata-spreadsheet-export-windows', 'metadata-automatic-matrix-desktop',
       'metadata-cleaner-desktop', 'privacy-saver-windows', 'privacy-cleaner-word-preview-windows',
       'privacy-redaction-qr-windows', 'privacy-redaction-drafts-windows', 'privacy-redaction-suggestions-windows',
-      'privacy-redaction-windows', 'privacy-tiff-windows', 'privacy-avif-grid-windows',
+      'privacy-redaction-windows', 'privacy-tiff-windows', 'privacy-photoshop-windows', 'privacy-avif-grid-windows',
       'privacy-heif-hlg-large-windows', 'privacy-jpeg-gain-windows', 'privacy-semantic-windows', 'privacy-semantic-model-desktop',
       'privacy-cleaner-obj-windows', 'privacy-cleaner-fbx-windows', 'privacy-cleaner-usd-windows']) {
       execFileSync(process.execPath, ['tests/' + test + '.mjs'], {
@@ -1327,7 +1327,7 @@ try {
       'c2pa', 'whisper', 'binaryUsd', 'cleanerSignalSaver', 'offlineBilingualOcr', 'redactionQr', 'redactionDrafts',
       'redactionSourceChangedDuringRender', 'redactionSuggestions',
       'verifiedRasterProfiles', 'redactionAnimation', 'highBitTiff', 'avifGrid', 'heicGrid', 'heifPqToSdr', 'heifHlgToSdr', 'heifHlgLarge', 'jpegGainMap', 'cleanerJpegAppearance', 'semanticPolicyRelease',
-      'semanticReceiptActorLinkability', 'semanticLocalLayout',
+      'semanticReceiptActorLinkability', 'semanticLocalLayout', 'photoshopMergedTransparency',
       'objStaticGeometry', 'objArchiveMaterials', 'fbxStaticGeometry', 'usdStaticGeometry', 'inspectorPdfCoverage', 'inspectorSpeechCoverage',
       'inspectorPngInventory', 'inspectorSourceBinding', 'inspectorReaderCoverage', 'inspectorProtectedFields', 'inspectorStructureLimits',
       'inspectorSpreadsheetLiteral', 'inspectorAutomaticMatrix', 'verifiedSaverPdfForms', 'cleanerSavedWordPreview'] } : {}),

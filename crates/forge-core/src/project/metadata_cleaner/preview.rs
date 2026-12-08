@@ -97,7 +97,7 @@ fn impact(format: Option<AssetFormat>) -> Option<Impact> {
             "PNG",
             "Editable layers, masks, resources and smart objects",
             "The saved visible composite",
-            "Only the saved composite is rendered. Editable layers are lost.",
+            "Only the saved composite is rendered. Supported transparency is flattened on white. Editable layers are lost.",
         ),
         Exr => (
             "PNG",

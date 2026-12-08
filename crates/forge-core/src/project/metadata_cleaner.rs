@@ -939,7 +939,7 @@ impl Project {
                         AssetFormat::Tiff if output_format == AssetFormat::Pdf => "Rebuilt all supported TIFF pages as an image-only PDF.",
                         AssetFormat::Gif | AssetFormat::Png | AssetFormat::Webp if animation => "Rebuilt each visible state as an opaque APNG. Timing, full play count and any separate poster were verified.",
                         AssetFormat::Gif | AssetFormat::Png | AssetFormat::Webp if states.is_some() => "Rebuilt every displayed state in order as an image-only PDF. Playback timing and looping were discarded.",
-                        AssetFormat::Psd | AssetFormat::Psb => "Rebuilt the saved RGB composite as PNG. Editable layers, resources, masks and smart objects were excluded.",
+                        AssetFormat::Psd | AssetFormat::Psb => "Rebuilt the saved composite as opaque PNG on white. Editable layers, resources, masks and smart objects were excluded.",
                         AssetFormat::Exr => "Rebuilt one supported linear Rec.709 RGB image as SDR PNG. Values outside the SDR range were clipped. Source attributes and embedded previews were excluded.",
                         AssetFormat::Raw => "Developed the primary sensor image to SDR PNG. Large images may be reduced. Sensor values, previews and camera tags were excluded.",
                         AssetFormat::Heic | AssetFormat::Avif => "Rebuilt the supported opaque SDR picture as PNG. Container metadata and original coded data were excluded.",

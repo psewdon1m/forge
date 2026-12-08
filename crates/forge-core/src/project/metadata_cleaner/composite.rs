@@ -42,8 +42,9 @@ fn large_section(bytes: &[u8]) -> Result<(&[u8], &[u8])> {
     bytes[8..].split_at_checked(size).ok_or_else(unsupported)
 }
 
-fn resources(mut bytes: &[u8], layered: bool) -> Result<Option<&[u8]>> {
+fn resources(mut bytes: &[u8], layered: bool, merged_alpha: bool) -> Result<Option<&[u8]>> {
     let (mut real_merge, mut profile) = (None, None);
+    let mut alpha_id_seen = false;
     let mut count = 0;
     while !bytes.is_empty() {
         count += 1;
@@ -62,6 +63,12 @@ fn resources(mut bytes: &[u8], layered: bool) -> Result<Option<&[u8]>> {
                 if data.is_empty() || data.len() > 1024 * 1024 || profile.replace(data).is_some() {
                     return Err(unsupported());
                 }
+            }
+            1053 if merged_alpha => {
+                if alpha_id_seen || data != [0; 4] {
+                    return Err(unsupported());
+                }
+                alpha_id_seen = true;
             }
             1057 => {
                 if u32_at(data, 0)? != 1 || real_merge.replace(data.get(4) == Some(&1)).is_some() {
@@ -124,14 +131,15 @@ fn planar(
     mut bytes: &[u8],
     width: usize,
     height: usize,
+    channel_count: usize,
     large: bool,
 ) -> Result<Vec<u8>> {
-    let expected = width * height * 3;
+    let expected = width * height * channel_count;
     match compression {
         0 if bytes.len() == expected => Ok(bytes.to_vec()),
         1 => {
             let row_size = if large { 4 } else { 2 };
-            let table_size = height * 3 * row_size;
+            let table_size = height * channel_count * row_size;
             let table = bytes.get(..table_size).ok_or_else(unsupported)?;
             bytes = &bytes[table_size..];
             let mut output = Vec::with_capacity(expected);
@@ -179,11 +187,26 @@ fn planar(
     }
 }
 
+fn require_merged_alpha(layers: &[u8], large: bool) -> Result<()> {
+    let (layer_info, _) = if large {
+        large_section(layers)?
+    } else {
+        section(layers)?
+    };
+    // A negative layer count designates the first extra plane as merged transparency.
+    let count = u16_at(layer_info, 0)? as i16;
+    if count >= 0 || layer_info.len() < 2 + 34 {
+        return Err(unsupported());
+    }
+    Ok(())
+}
+
 pub(in crate::project) fn render(bytes: &[u8], large: bool) -> Result<RgbImage> {
+    let channel_count = usize::from(u16_at(bytes, 12)?);
     if !bytes.starts_with(b"8BPS")
         || u16_at(bytes, 4)? != if large { 2 } else { 1 }
         || bytes.get(6..12) != Some(&[0; 6])
-        || u16_at(bytes, 12)? != 3
+        || !matches!(channel_count, 3 | 4)
         || u16_at(bytes, 22)? != 8
         || u16_at(bytes, 24)? != 3
     {
@@ -206,17 +229,45 @@ pub(in crate::project) fn render(bytes: &[u8], large: bool) -> Result<RgbImage> 
     if !color.is_empty() {
         return Err(unsupported());
     }
-    let profile = resources(image_resources, !layers.is_empty())?;
-    let channels = planar(u16_at(image, 0)?, &image[2..], width, height, large)?;
+    let merged_alpha = channel_count == 4;
+    if merged_alpha {
+        require_merged_alpha(layers, large)?;
+    }
+    let profile = resources(image_resources, !layers.is_empty(), merged_alpha)?;
+    let channels = planar(
+        u16_at(image, 0)?,
+        &image[2..],
+        width,
+        height,
+        channel_count,
+        large,
+    )?;
     let pixels = width * height;
-    let rgb: Vec<u8> = (0..pixels)
-        .flat_map(|i| [channels[i], channels[i + pixels], channels[i + 2 * pixels]])
-        .collect();
-    let rgb = if let Some(profile) = profile {
-        rgb_to_srgb(&rgb, profile).ok_or_else(unsupported)?
-    } else {
-        rgb
-    };
+    let mut rgb = Vec::with_capacity(pixels * 3);
+    let alpha = merged_alpha.then(|| &channels[3 * pixels..]);
+    for i in 0..pixels {
+        let pixel = [channels[i], channels[i + pixels], channels[i + 2 * pixels]];
+        let opacity = alpha.map_or(255, |samples| samples[i]);
+        // Photoshop saves the visible composite already matted on white.
+        // Fully transparent samples may carry arbitrary RGB and cannot enter the output.
+        if opacity == 0 {
+            rgb.extend_from_slice(&[255; 3]);
+        } else if pixel.iter().any(|&value| value < 255 - opacity) {
+            return Err(unsupported());
+        } else {
+            rgb.extend_from_slice(&pixel);
+        }
+    }
+    if let Some(profile) = profile {
+        rgb = rgb_to_srgb(&rgb, profile).ok_or_else(unsupported)?;
+        if let Some(alpha) = alpha {
+            for (pixel, &opacity) in rgb.chunks_exact_mut(3).zip(alpha) {
+                if opacity == 0 {
+                    pixel.fill(255);
+                }
+            }
+        }
+    }
     RgbImage::from_raw(width as u32, height as u32, rgb).ok_or_else(unsupported)
 }
 
