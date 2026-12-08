@@ -1,7 +1,8 @@
 import { withDocumentRenderer } from './document-renderer.mjs';
 
-export function renderPrivacyWordPages(rendererDirectory, source, sha256, render) {
-  const signal = AbortSignal.timeout(60_000);
+export function renderPrivacyWordPages(rendererDirectory, source, sha256, render, deadline) {
+  const timeout = AbortSignal.timeout(60_000);
+  const signal = deadline ? AbortSignal.any([timeout, deadline]) : timeout;
   return withDocumentRenderer(rendererDirectory, 'docx-preview.html', source, async ({ size, evaluate, capture }) => {
     function invoke(method, args) {
       return evaluate('window.privateDocx.' + method + '(...' + JSON.stringify(args) + ')');

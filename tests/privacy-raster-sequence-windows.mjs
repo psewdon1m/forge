@@ -289,27 +289,44 @@ many[0].save(target/'over-budget.gif',save_all=True,append_images=many[1:],durat
     const pages = [];
     const label = fixture.animated ? 'State' : 'Page';
     if (fixture.animated) await expect(editor.getByText(/Animation timing and looping are removed/)).toBeVisible();
+    let copiedMask;
+    if (index === 0) {
+      await editor.getByRole('button', { name: 'State 2 Needs review', exact: true }).click();
+      await expect(canvas).toHaveClass(/editable/);
+      const box = await canvas.boundingBox();
+      assert(box);
+      await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.18);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * 0.65, box.y + box.height * 0.7, { steps: 6 });
+      await page.mouse.up();
+      await expect(editor.getByRole('heading', { name: '1 mask' })).toBeVisible();
+      const current = await page.evaluate(async ({ targetId, sourceVersion }) => {
+        const api = window.forge.project;
+        const { space } = (await api.view()).value;
+        return api.redactionPreview({ projectId: space.projectId, targetId, sourceVersion, page: 2, regions: [] });
+      }, { targetId: node, sourceVersion: files[0].sourceVersion });
+      assert(current.ok, JSON.stringify(current.error));
+      [copiedMask] = current.value.draft.regions;
+      await editor.getByRole('button', { name: 'Copy mask 1', exact: true }).click();
+      await editor.getByLabel('Apply to', { exact: true }).selectOption('all');
+      await editor.getByRole('button', { name: 'Apply mask', exact: true }).click();
+      await expect(editor.getByRole('status').filter({ hasText: 'Mask applied to 3 of 3 destinations' })).toBeVisible();
+    }
     for (let number = 1; number <= fixture.pages; number++) {
       const button = editor.getByRole('button', { name: `${label} ${number} Needs review` });
       await expect(button).toBeVisible();
-      if (number > 1) await button.click();
+      if (number > 1 || copiedMask) await button.click();
       await expect(preview).toBeEnabled();
-      if (index === 0 && number === 2) {
-        const box = await canvas.boundingBox();
-        assert(box);
-        await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.18);
-        await page.mouse.down();
-        await page.mouse.move(box.x + box.width * 0.65, box.y + box.height * 0.7, { steps: 6 });
-        await page.mouse.up();
-        await expect(editor.getByRole('heading', { name: '1 mask' })).toBeVisible();
-      }
+      if (copiedMask) await expect(editor.getByRole('heading', { name: '1 mask' })).toBeVisible();
       await preview.click();
       await expect(approve).toBeEnabled();
       const pixels = await capture(canvas.getByRole('img', { name: 'Final redaction preview' }));
-      if (index === 0 && number === 2) {
-        assert.deepEqual(sample(pixels, 48, 39), [0, 0, 0]);
-        assert.deepEqual(sample(pixels, 2, 3), base);
-      } else assert.deepEqual(pixels.pixels, decoded[index][number - 1].pixels);
+      const expected = Buffer.from(decoded[index][number - 1].pixels);
+      if (copiedMask) {
+        const { x0, y0, x1, y1 } = copiedMask;
+        for (let row = y0; row < y1; row++) expected.fill(0, (row * pixels.width + x0) * 3, (row * pixels.width + x1) * 3);
+      }
+      assert.deepEqual(pixels.pixels, expected);
       pages.push({ width: pixels.width, height: pixels.height, widthMpt: pixels.width * 750,
         heightMpt: pixels.height * 750, pixelSha256: digest(pixels.pixels) });
       await approve.click();
@@ -388,7 +405,7 @@ many[0].save(target/'over-budget.gif',save_all=True,append_images=many[1:],durat
   }
   assert.deepEqual(await readFile(path.join(extras, '07-alpha.png')), alphaPng.still);
   console.log(JSON.stringify({ outcome: 'PASS', run, files: names, approvedStates: approved.map(pages => pages.length),
-    gifIntermediateMask: true, apngPosterAndDisposal: true, negative: blocked, allOriginalsIntact: true, exactPixelsVerified: true,
+    gifMaskCopiedToAllStates: true, apngPosterAndDisposal: true, negative: blocked, allOriginalsIntact: true, exactPixelsVerified: true,
     cleanerOutputs: cleanNames, cleanedNestedSequences: 3, reorderedStatesRejected: true, singleFrameApngAndGifAsPdf: true,
     hiddenRgbAndTextRemoved: true, noReleaseSignalOnFourIncompleteSources: true }));
 } finally {

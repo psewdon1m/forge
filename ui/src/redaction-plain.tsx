@@ -1,5 +1,5 @@
-import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import type { RedactionDraft, RedactionDraftAction, RedactionInput, RedactionPreview, RedactionRegion } from './project-api';
+import { useEffect, useEffectEvent, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import type { RedactionCopyDestination, RedactionDraft, RedactionDraftAction, RedactionInput, RedactionPreview, RedactionRegion } from './project-api';
 import type { WorkflowStatus } from './workflow-controls';
 import './redaction-plain.css';
 
@@ -27,6 +27,7 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
   const [pickedPage, setPickedPage] = useState(1);
   const [failure, setFailure] = useState('');
   const [changingRetention, setChangingRetention] = useState(false);
+  const [copying, setCopying] = useState(false);
   const [retentionError, setRetentionError] = useState('');
   const [outdated, setOutdated] = useState<string[]>([]);
   const api = window.forge?.project;
@@ -63,7 +64,7 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
   }
   return <section className="redaction-plain" aria-label="Content Redaction review">
     <aside className="redaction-sources" aria-label="Source files">
-      {files.map((input, index) => <button key={input.sourceVersion} type="button" disabled={disabled}
+      {files.map((input, index) => <button key={input.sourceVersion} type="button" disabled={disabled || copying}
         aria-pressed={file?.sourceVersion === input.sourceVersion} onClick={() => { setPicked(input.sourceVersion); setPickedPage(1); }}>
         <strong>Source {index + 1}{input.format ? ` · ${input.format.toUpperCase()}` : ''}</strong>
         <span>{!input.supported ? 'Unsupported' : sourceOutdated(input.sourceVersion) ? 'Outdated'
@@ -72,7 +73,7 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
       {file && page !== undefined && file.pageCount && <nav aria-label={file.animated ? 'Animation states' : 'Document pages'} className="redaction-pages">
         {Array.from({ length: file.pageCount }, (_, index) => {
           const number = index + 1;
-          return <button key={number} type="button" disabled={disabled} aria-pressed={number === page} onClick={() => setPickedPage(number)}>
+          return <button key={number} type="button" disabled={disabled || copying} aria-pressed={number === page} onClick={() => setPickedPage(number)}>
             <strong>{file.animated ? 'State' : 'Page'} {number}</strong>
             <span>{outdated.includes(pageKey(file.sourceVersion, number)) ? 'Outdated'
               : file.reviewedPages?.includes(number) ? 'Approved' : 'Needs review'}</span>
@@ -81,10 +82,10 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
       </nav>}
       {unavailable > 0 && <p role="alert">{unavailable} connected files are unavailable.</p>}
       {!files.length && <p>Connect a supported image, PDF, office document or text file to review it.</p>}
-      <label><input type="checkbox" checked={inputs.keepDrafts} disabled={disabled || changingRetention}
+      <label><input type="checkbox" checked={inputs.keepDrafts} disabled={disabled || changingRetention || copying}
         onChange={event => void setRetention(event.currentTarget.checked)} /> Keep mask drafts in this project</label>
       {retentionError && <p role="alert">{retentionError}</p>}
-      <button type="button" disabled={disabled || changingRetention || !allApproved} onClick={onRun}>Run verified redaction</button>
+      <button type="button" disabled={disabled || changingRetention || copying || !allApproved} onClick={onRun}>Run verified redaction</button>
       {status?.state === 'running' && <progress aria-label="Verifying redaction" max={1} value={status.redaction?.fraction} />}
       {status?.detail && <p role={status.state === 'error' ? 'alert' : 'status'}>{status.detail}</p>}
     </aside>
@@ -92,7 +93,16 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
       projectId={projectId} targetId={targetId} disabled={disabled || changingRetention}
       onPageCount={(count, animated) => setInputs(previous => previous && ({ ...previous, files: previous.files.map(value =>
         value.sourceVersion === file.sourceVersion ? { ...value, pageCount: count, animated } : value) }))}
-      onOutdated={setOutdated} onApproval={regions => {
+      onOutdated={setOutdated} onCopyBusy={setCopying} onCopied={changedPages => {
+        if (!changedPages.length) return;
+        const keys = new Set(changedPages.map(number => pageKey(file.sourceVersion, number)));
+        setOutdated(previous => previous.filter(key => !keys.has(key)));
+        setInputs(previous => previous && ({ ...previous, files: previous.files.map(value =>
+          value.sourceVersion === file.sourceVersion
+            ? { ...value, reviewedPages: value.reviewedPages?.filter(number => !changedPages.includes(number)) }
+            : value) }));
+        onApprovalChanged();
+      }} onApproval={regions => {
         setOutdated(previous => previous.filter(key => key !== pageKey(file.sourceVersion, page)));
         setInputs(previous => previous && ({ ...previous,
           files: previous.files.map(value => {
@@ -108,7 +118,7 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
   </section>;
 }
 
-function RedactionReview({ input, page, projectId, targetId, disabled, onPageCount, onOutdated, onApproval }: {
+function RedactionReview({ input, page, projectId, targetId, disabled, onPageCount, onOutdated, onApproval, onCopyBusy, onCopied }: {
   input: RedactionInput;
   page?: number;
   projectId: string;
@@ -117,6 +127,8 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
   onPageCount: (count: number, animated?: boolean) => void;
   onOutdated: (update: (versions: string[]) => string[]) => void;
   onApproval: (regions: RedactionRegion[] | null) => void;
+  onCopyBusy: (busy: boolean) => void;
+  onCopied: (pages: number[]) => void;
 }) {
   const api = window.forge!.project;
   const { sourceVersion } = input;
@@ -132,6 +144,10 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
   const [mode, setMode] = useState<Mode>('edit');
   const [failure, setFailure] = useState('');
   const [busy, setBusy] = useState(false);
+  const [copyMask, setCopyMask] = useState<number>();
+  const [copyScope, setCopyScope] = useState<'selected' | 'all'>('selected');
+  const [copyPages, setCopyPages] = useState<number[]>([]);
+  const [copyStatus, setCopyStatus] = useState('');
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState<Rotation>(0);
   const [grid, setGrid] = useState(false);
@@ -141,7 +157,15 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
   const viewport = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLDivElement>(null);
   const active = useRef(false);
+  const copyOperation = useRef<string | undefined>(undefined);
+  const copyScopeId = useId();
   const reportPageCount = useEffectEvent(onPageCount);
+
+  useEffect(() => () => {
+    if (copyOperation.current) {
+      void api.redactionCancelCopy({ projectId, targetId, operationId: copyOperation.current }).catch(() => {});
+    }
+  }, [api, projectId, targetId]);
 
   useEffect(() => {
     active.current = true;
@@ -214,6 +238,7 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
     setDraft(undefined);
     setFinal(undefined);
     setMode('edit');
+    setCopyMask(undefined);
     setReload(value => value + 1);
   }
 
@@ -236,6 +261,41 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
       } else handleDraftError(reply.error);
     } catch { if (active.current) setFailure('Could not update the mask draft.'); }
     finally { if (active.current) setBusy(false); }
+  }
+
+  async function copySelection() {
+    if (page === undefined || copyMask === undefined || !draft || busy || disabled
+        || (copyScope === 'selected' && !copyPages.length)) return;
+    const operationId = crypto.randomUUID();
+    copyOperation.current = operationId;
+    const destination: RedactionCopyDestination = copyScope === 'all'
+      ? { kind: 'all' } : { kind: 'selected', pages: copyPages };
+    setBusy(true);
+    onCopyBusy(true);
+    setFailure('');
+    setCopyStatus('');
+    try {
+      const reply = await api.redactionCopyMask({ projectId, targetId, sourceVersion, operationId, request: {
+        page, binding: draft.binding, revision: draft.revision, index: copyMask, destination,
+      } });
+      if (!active.current) return;
+      if (!reply.ok) {
+        if (reply.error.code === 'CANCELLED') setCopyStatus(reply.error.message);
+        else handleDraftError(reply.error);
+        return;
+      }
+      const { changedPages, unchangedPages } = reply.value;
+      onCopied(changedPages);
+      setCopyStatus(changedPages.length
+        ? `Mask applied to ${changedPages.length} of ${changedPages.length + unchangedPages.length} destinations. Review the changed pages or frames.`
+        : 'The selected destinations already have this mask.');
+      setCopyMask(undefined);
+    } catch { if (active.current) setFailure('Could not copy the mask.'); }
+    finally {
+      copyOperation.current = undefined;
+      onCopyBusy(false);
+      if (active.current) setBusy(false);
+    }
   }
 
   function historyShortcut(event: KeyboardEvent) {
@@ -288,7 +348,11 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
     if (region.x1 > region.x0 && region.y1 > region.y0) return region;
   }
 
-  const canEdit = mode === 'edit' && !!draft && !busy && !disabled && !approved;
+  const copyOpen = copyMask !== undefined;
+  const canEdit = mode === 'edit' && !!draft && !busy && !disabled && !approved && !copyOpen;
+  const destinationPages = Array.from({ length: original?.pageCount ?? 0 }, (_, index) => index + 1)
+    .filter(number => number !== page);
+  const destinationUnit = original?.animated ? 'states' : 'pages';
   const qrReview = final?.qrReview ?? original?.qrReview;
   const width = (original?.width ?? 0) * fit * zoom;
   const height = (original?.height ?? 0) * fit * zoom;
@@ -300,8 +364,8 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
     <div className="redaction-center" onKeyDown={historyShortcut}>
       <div className="redaction-tools" aria-label="Review display">
         <button type="button" disabled={!original || busy} aria-pressed={mode === 'edit'} onClick={() => setMode('edit')}>Edit selection</button>
-        <button type="button" disabled={!original || busy || disabled} aria-pressed={mode === 'final'} onClick={() => void review('final')}>Preview final</button>
-        <button type="button" disabled={!original || busy || disabled} aria-pressed={mode === 'difference'} onClick={() => void review('difference')}>Difference (private)</button>
+        <button type="button" disabled={!original || busy || disabled || copyOpen} aria-pressed={mode === 'final'} onClick={() => void review('final')}>Preview final</button>
+        <button type="button" disabled={!original || busy || disabled || copyOpen} aria-pressed={mode === 'difference'} onClick={() => void review('difference')}>Difference (private)</button>
         <button type="button" onClick={() => setZoom(value => Math.max(0.5, value / 1.25))} aria-label="Zoom out">−</button>
         <button type="button" onClick={() => setZoom(value => Math.min(8, value * 1.25))} aria-label="Zoom in">+</button>
         <button type="button" onClick={() => setRotation(value => ((value + 90) % 360) as Rotation)}>Rotate view</button>
@@ -338,7 +402,7 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
           </div>
         </div>}
       </div>
-      {busy && <p role="status">Updating review…</p>}
+      {busy && <p role="status">{copyOperation.current ? 'Checking destination previews…' : 'Updating review…'}</p>}
       {failure && <p role="alert">{failure}</p>}
     </div>
     <aside className="redaction-masks" aria-label="Masks and approval" onKeyDown={historyShortcut}>
@@ -368,7 +432,41 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
           <button type="button" disabled={!canEdit || !/^[1-9]\d{0,3}$/.test(expansion) || Number(expansion) > 1024}
             aria-label={`Expand mask ${index + 1}`} onClick={() => expand(index)}>Expand</button>
         </div>}
+        {page !== undefined && destinationPages.length > 0 && <button type="button"
+          disabled={disabled || busy || mode !== 'edit' || copyOpen} aria-label={`Copy mask ${index + 1}`}
+          onClick={() => { setCopyMask(index); setCopyScope('selected'); setCopyPages([]); setCopyStatus(''); setFailure(''); }}>Copy to…</button>}
       </li>)}</ol>}
+      {copyOpen && <fieldset className="redaction-copy">
+        <legend>Copy mask {copyMask + 1}</legend>
+        <p>The mask uses the same pixel coordinates on each destination. Review each changed {original?.animated ? 'state' : 'page'} again.</p>
+        <div>
+          <label htmlFor={copyScopeId}>Apply to</label>
+          <select id={copyScopeId} value={copyScope} disabled={busy || disabled}
+            onChange={event => setCopyScope(event.currentTarget.value === 'all' ? 'all' : 'selected')}>
+            <option value="selected">Selected {destinationUnit}</option>
+            <option value="all">All other {destinationUnit}</option>
+          </select>
+        </div>
+        {copyScope === 'selected' && <div className="redaction-copy-pages">
+          {destinationPages.map(number => <label key={number}>
+            <input type="checkbox" checked={copyPages.includes(number)} disabled={busy || disabled}
+              onChange={event => {
+                const checked = event.currentTarget.checked;
+                setCopyPages(previous => checked ? [...previous, number] : previous.filter(value => value !== number));
+              }} /> {original?.animated ? 'State' : 'Page'} {number}
+          </label>)}
+        </div>}
+        <div className="redaction-mask-tools">
+          <button type="button" disabled={busy || disabled || (copyScope === 'selected' && !copyPages.length)}
+            onClick={() => void copySelection()}>Apply mask</button>
+          <button type="button" onClick={() => {
+            const operationId = copyOperation.current;
+            if (operationId) void api.redactionCancelCopy({ projectId, targetId, operationId }).catch(() => {});
+            else setCopyMask(undefined);
+          }}>Cancel</button>
+        </div>
+      </fieldset>}
+      {copyStatus && <p role="status">{copyStatus}</p>}
       {qrReview?.findings.length ? <section className="redaction-qr" aria-label="QR code suggestions">
         <h4>QR codes</h4>
         <ul>{qrReview.findings.map(({ mask, requiresFullMask }, index) => <li key={index}>
@@ -382,7 +480,7 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
         : mode !== 'edit' && qrReview?.blocking && <p role="alert">Cover each selected QR code and its quiet zone. Review matching codes on this page.</p>}
       {!approved ? <button type="button" onClick={() => void changeApproval(true)}
         disabled={disabled || busy || mode !== 'final' || !final || final.qrReview.blocking || loaded !== final.approvalToken}>Approve final preview</button>
-        : <button type="button" disabled={disabled || busy} onClick={() => void changeApproval(false)}>Reopen approval</button>}
+        : <button type="button" disabled={disabled || busy || copyOpen} onClick={() => void changeApproval(false)}>Reopen approval</button>}
     </aside>
   </>;
 }

@@ -57,6 +57,29 @@ pub struct PdfRedactionRender {
     raster_output: Option<AssetFormat>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DocumentRaster {
+    page_count: u32,
+    source_sha256: String,
+    runtime_sha256: Option<String>,
+    raster_output: Option<AssetFormat>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DraftRasterSet {
+    document: DocumentRaster,
+    pages: Vec<DraftRasterPage>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DraftRasterPage {
+    page: u32,
+    pixels: PagePixels,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PagePlan {
@@ -127,24 +150,117 @@ impl PagePlan {
             && self.render.page == page
             && self.original_pixel_sha256.as_deref().is_some_and(is_digest)
     }
+}
 
-    fn draft_binding(&self) -> Result<String> {
-        let render = &self.render;
-        let pixels = &render.pixels;
+impl DocumentRaster {
+    fn from_review(render: &PdfRedactionRender) -> Self {
+        Self {
+            page_count: render.page_count,
+            source_sha256: render.source_sha256.clone(),
+            runtime_sha256: render.runtime_sha256.clone(),
+            raster_output: render.raster_output,
+        }
+    }
+
+    fn valid(&self, format: AssetFormat, renderer: &str) -> bool {
+        let valid_output = if svg::supported(format) {
+            self.raster_output == Some(AssetFormat::Png) && self.page_count == 1
+        } else if sequence::renderer(format) == Some(renderer) {
+            self.raster_output == Some(AssetFormat::Pdf)
+                || self.raster_output == Some(AssetFormat::Png)
+                    && self.page_count == 1
+                    && format != AssetFormat::Png
+        } else {
+            self.raster_output.is_none()
+        };
+        (1..=MAX_PAGES).contains(&self.page_count)
+            && valid_output
+            && is_digest(&self.source_sha256)
+            && if office::supported(format) {
+                self.runtime_sha256.as_deref().is_some_and(is_digest)
+            } else {
+                self.runtime_sha256.is_none()
+            }
+    }
+}
+
+fn valid_page_pixels(pixels: &PagePixels) -> bool {
+    (1..=14_400_000).contains(&pixels.width_mpt)
+        && (1..=14_400_000).contains(&pixels.height_mpt)
+        && (1..=20_000_000).contains(&(u64::from(pixels.width) * u64::from(pixels.height)))
+        && is_digest(&pixels.pixel_sha256)
+}
+
+// Draft identity always uses the original pixels, even when the preview is masked.
+struct DraftPage<'a> {
+    source: Uuid,
+    renderer: &'a str,
+    page: u32,
+    document: &'a DocumentRaster,
+    pixels: &'a PagePixels,
+    original_sha256: &'a str,
+}
+
+impl DraftPage<'_> {
+    fn binding(&self) -> Result<String> {
+        let document = self.document;
+        let pixels = self.pixels;
         Ok(digest(&serde_json::to_vec(&(
-            &self.renderer,
-            self.source_version,
-            render.page,
-            render.page_count,
-            &render.source_sha256,
-            &render.runtime_sha256,
-            &self.original_pixel_sha256,
-            render.raster_output,
+            self.renderer,
+            self.source,
+            self.page,
+            document.page_count,
+            &document.source_sha256,
+            &document.runtime_sha256,
+            self.original_sha256,
+            document.raster_output,
             pixels.width,
             pixels.height,
             pixels.width_mpt,
             pixels.height_mpt,
         ))?))
+    }
+
+    fn compatible_approval<'a>(&self, saved: Option<&'a PagePlan>) -> Option<&'a PagePlan> {
+        let document = self.document;
+        let pixels = self.pixels;
+        saved.filter(|plan| {
+            let render = &plan.render;
+            plan.source_version == self.source
+                && plan.renderer == self.renderer
+                && render.page == self.page
+                && render.source_sha256 == document.source_sha256
+                && render.page_count == document.page_count
+                && render.runtime_sha256 == document.runtime_sha256
+                && render.raster_output == document.raster_output
+                && (
+                    render.pixels.width,
+                    render.pixels.height,
+                    render.pixels.width_mpt,
+                    render.pixels.height_mpt,
+                ) == (
+                    pixels.width,
+                    pixels.height,
+                    pixels.width_mpt,
+                    pixels.height_mpt,
+                )
+        })
+    }
+
+    fn scope(&self, previous: Option<&PagePlan>) -> Result<drafts::DraftScope> {
+        let pixels = self.pixels;
+        Ok(drafts::DraftScope {
+            binding: self.binding()?,
+            width: pixels.width,
+            height: pixels.height,
+            baseline: previous
+                .map(|plan| plan.regions.clone())
+                .unwrap_or_default(),
+            approved: previous.is_some_and(|plan| {
+                plan.current(self.source, self.page, self.renderer)
+                    && plan.original_pixel_sha256.as_deref() == Some(self.original_sha256)
+            }),
+        })
     }
 }
 
@@ -274,35 +390,11 @@ impl Project {
         token: Option<&str>,
     ) -> Result<PdfRedactionReview> {
         let (mut file, format, renderer) = self.redaction_document(target, source)?;
-        let valid_output = if svg::supported(format) {
-            render.raster_output == Some(AssetFormat::Png) && render.page_count == 1
-        } else if sequence::renderer(format) == Some(renderer) {
-            render.raster_output == Some(AssetFormat::Pdf)
-                || render.raster_output == Some(AssetFormat::Png)
-                    && render.page_count == 1
-                    && format != AssetFormat::Png
-        } else {
-            render.raster_output.is_none()
-        };
-        if !(1..=MAX_PAGES).contains(&render.page_count)
-            || !valid_output
+        let document = DocumentRaster::from_review(&render);
+        if !document.valid(format, renderer)
             || !(1..=render.page_count).contains(&render.page)
-            || !(1..=14_400_000).contains(&render.pixels.width_mpt)
-            || !(1..=14_400_000).contains(&render.pixels.height_mpt)
-            || !(1..=20_000_000)
-                .contains(&(u64::from(render.pixels.width) * u64::from(render.pixels.height)))
-            || ![
-                &render.source_sha256,
-                &render.preview_sha256,
-                &render.pixels.pixel_sha256,
-            ]
-            .iter()
-            .all(|value| is_digest(value))
-            || (if office::supported(format) {
-                !render.runtime_sha256.as_deref().is_some_and(is_digest)
-            } else {
-                render.runtime_sha256.is_some()
-            })
+            || !valid_page_pixels(&render.pixels)
+            || !is_digest(&render.preview_sha256)
         {
             return Err(render_mismatch());
         }
@@ -327,7 +419,7 @@ impl Project {
             source_version: source,
             render,
             regions,
-            original_pixel_sha256: Some(original_pixel_sha256),
+            original_pixel_sha256: Some(original_pixel_sha256.clone()),
         };
         let bytes = serde_json::to_vec(&plan)?;
         let approval_token = digest(&bytes);
@@ -338,41 +430,24 @@ impl Project {
         let approved = saved
             .as_deref()
             .and_then(|value| serde_json::from_slice::<PagePlan>(value).ok());
-        let draft = approved.filter(|previous| {
-            let before = &previous.render;
-            let after = &plan.render;
-            previous.source_version == source
-                && previous.renderer == renderer
-                && before.page == page
-                && before.source_sha256 == after.source_sha256
-                && before.page_count == after.page_count
-                && before.runtime_sha256 == after.runtime_sha256
-                && before.raster_output == after.raster_output
-                && (
-                    before.pixels.width,
-                    before.pixels.height,
-                    before.pixels.width_mpt,
-                    before.pixels.height_mpt,
-                ) == (
-                    after.pixels.width,
-                    after.pixels.height,
-                    after.pixels.width_mpt,
-                    after.pixels.height_mpt,
-                )
-        });
-        let approval_outdated = saved.is_some()
-            && !draft.as_ref().is_some_and(|previous| {
-                previous.current(source, page, renderer)
-                    && previous.original_pixel_sha256 == plan.original_pixel_sha256
-            });
+        let view = DraftPage {
+            source,
+            renderer,
+            page,
+            document: &document,
+            pixels: &plan.render.pixels,
+            original_sha256: &original_pixel_sha256,
+        };
+        let previous = view.compatible_approval(approved.as_ref());
+        let mut scope = view.scope(previous)?;
+        let approval_outdated = saved.is_some() && !scope.approved;
         let key = (target, source, page);
-        let binding = plan.draft_binding()?;
         if let Some(token) = token {
             if token != approval_token {
                 return Err(render_mismatch());
             }
             qr_review.require_complete()?;
-            self.require_current_draft_regions(key, &binding, &plan.regions)?;
+            self.require_current_draft_regions(key, &scope.binding, &plan.regions)?;
             if saved.as_deref() != Some(&bytes) {
                 self.connection.execute(
                     "INSERT INTO privacy_redaction_pdf_pages (target_id, source_version_id, page, plan) VALUES (?1, ?2, ?3, ?4)
@@ -383,21 +458,13 @@ impl Project {
             }
         }
         let approved_regions = if token.is_some() {
+            scope.approved = true;
+            scope.baseline.clone_from(&plan.regions);
             Some(plan.regions)
         } else {
-            draft.map(|plan| plan.regions)
+            previous.map(|plan| plan.regions.clone())
         };
-        let approved = token.is_some() || saved.is_some() && !approval_outdated;
-        let draft = self.register_redaction_draft(
-            key,
-            drafts::DraftScope {
-                binding,
-                width,
-                height,
-                baseline: approved_regions.clone().unwrap_or_default(),
-                approved,
-            },
-        )?;
+        let draft = self.register_redaction_draft(key, scope)?;
         Ok(PdfRedactionReview {
             approval_token,
             approval_outdated,
@@ -405,6 +472,55 @@ impl Project {
             draft,
             qr_review,
         })
+    }
+
+    pub fn copy_redaction_mask(
+        &mut self,
+        target: Uuid,
+        source: Uuid,
+        request: drafts::RedactionMaskCopy,
+        rendered: DraftRasterSet,
+    ) -> Result<drafts::MaskCopyResult> {
+        let (mut file, format, renderer) = self.redaction_document(target, source)?;
+        let document = rendered.document;
+        if !document.valid(format, renderer) {
+            return Err(render_mismatch());
+        }
+        let destinations = request.destinations(document.page_count)?;
+        if rendered.pages.len() != destinations.len() + 1 {
+            return Err(render_mismatch());
+        }
+        let mut receipts = BTreeMap::new();
+        for DraftRasterPage { page, pixels } in rendered.pages {
+            if !valid_page_pixels(&pixels) || receipts.insert(page, pixels).is_some() {
+                return Err(render_mismatch());
+            }
+        }
+        let plans = self.pdf_plans(target, source)?;
+        let describe_page = |page: u32| -> Result<drafts::DraftCopyPage> {
+            let pixels = receipts.get(&page).ok_or_else(render_mismatch)?;
+            let view = DraftPage {
+                source,
+                renderer,
+                page,
+                document: &document,
+                pixels,
+                original_sha256: &pixels.pixel_sha256,
+            };
+            let saved = plans.get(&page);
+            let scope = view.scope(view.compatible_approval(saved))?;
+            Ok(drafts::DraftCopyPage {
+                stale_approval: saved.is_some() && !scope.approved,
+                scope,
+            })
+        };
+        let origin = describe_page(request.page)?.scope;
+        let pages = destinations
+            .into_iter()
+            .map(|page| Ok((page, describe_page(page)?)))
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        recheck_source(self, &mut file, &document.source_sha256, || Ok(()))?;
+        self.copy_raster_draft_mask(target, source, &request, origin, pages)
     }
 
     pub(super) fn pdf_page_status(

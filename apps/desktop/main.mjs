@@ -20,7 +20,7 @@ import { bundledExifTool } from './bundled-metadata.mjs';
 import { DocumentEdits, chooseDocumentEditor, documentEditorFormat } from './document-edits.mjs';
 import { GitBindings } from './git-bindings.mjs';
 import { conversionTargets, relativeFolder, saverExportFolder, WorkflowRunner } from './workflow-runner.mjs';
-import { reviewRedactionDocumentPage, reviewSemanticVisual, scanSemanticVisual, withRedactionDocumentSource } from './workflow-pdf.mjs';
+import { renderRedactionDraftPages, reviewRedactionDocumentPage, reviewSemanticVisual, scanSemanticVisual, withRedactionDocumentSource } from './workflow-pdf.mjs';
 import { prepareSemanticReport } from './privacy-semantic.mjs';
 import { PrivacyWork } from './privacy-work.mjs';
 import { mountRendererAssets, rendererPage, rendererScheme } from './renderer-assets.mjs';
@@ -2497,6 +2497,15 @@ bridge('redaction-edit-draft', input => coreRequestWhenAvailable(input, {
   kind: 'editRedactionDraft', targetId: input.targetId, sourceVersion: input.sourceVersion, page: input.page,
   binding: input.binding, revision: input.revision, action: input.action,
 }), { observe: false });
+bridge('redaction-copy-mask', copyRedactionMask, { observe: false });
+bridge('redaction-cancel-copy', input => {
+  const job = typeof input?.targetId === 'string' && redactionMaskCopies.get(input.targetId.toLowerCase());
+  if (!job || job.projectId !== input.projectId || job.operationId !== input.operationId) {
+    return { ok: true, value: false };
+  }
+  job.controller.abort();
+  return { ok: true, value: true };
+}, { needsCore: false, observe: false });
 bridge('redaction-draft-retention', input => coreRequestWhenAvailable(input, {
   kind: 'setRedactionDraftRetention', targetId: input.targetId, keep: input.keep,
 }), { observe: false });
@@ -2517,6 +2526,57 @@ bridge('semantic-revoke', input => coreRequestWhenAvailable(input, {
 bridge('semantic-source-page', input => reviewSemanticSourcePage(input), { observe: false });
 
 const semanticVisualScans = new Map();
+const redactionMaskCopies = new Map();
+
+async function copyRedactionMask(input) {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { projectId, targetId, sourceVersion, operationId, request } = input;
+  const isId = value => typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
+  const isPage = value => Number.isSafeInteger(value) && value >= 1 && value <= 128;
+  const destination = request?.destination;
+  const selected = destination?.kind === 'selected' && Array.isArray(destination.pages)
+    && destination.pages.length > 0 && destination.pages.length < 128
+    && new Set(destination.pages).size === destination.pages.length
+    && destination.pages.every(page => isPage(page) && page !== request.page);
+  const validRevision = value => isId(value) || (typeof value === 'string' && /^[a-f0-9]{64}$/.test(value));
+  if (![targetId, sourceVersion, operationId].every(isId) || !isPage(request?.page) || !validRevision(request.revision)
+      || typeof request.binding !== 'string' || !/^[0-9a-f]{64}$/.test(request.binding)
+      || !Number.isInteger(request.index) || request.index < 0 || request.index >= 256
+      || (!selected && destination?.kind !== 'all')) {
+    return projectError('REDACTION_MASK_INVALID', 'Choose a mask and available destination pages or frames.');
+  }
+  const copy = { page: request.page, binding: request.binding, revision: request.revision, index: request.index,
+    destination: selected ? { kind: 'selected', pages: destination.pages } : { kind: 'all' } };
+  const key = targetId.toLowerCase();
+  if (redactionMaskCopies.has(key)) return projectError('PROJECT_BUSY', 'A mask copy is already in progress.');
+  const controller = new AbortController();
+  const deadline = AbortSignal.timeout(180_000);
+  const signal = AbortSignal.any([controller.signal, deadline]);
+  redactionMaskCopies.set(key, { projectId, operationId, controller });
+  let work;
+  try {
+    work = await privacyWork.create();
+    const rendered = await withRedactionDocumentSource(path.join(work.directory, 'source.snapshot'), async destination => {
+      const reply = await coreRequestWhenAvailable(input, { kind: 'stageRedactionDocument', targetId, sourceVersion, destination }, { signal });
+      if (!reply.ok) throw Object.assign(new Error(reply.error.message), { reply });
+      signal.throwIfAborted();
+      return reply.value;
+    }, (source, snapshot) => renderRedactionDraftPages(rendererDirectory, source, snapshot, copy, signal));
+    return await coreRequestWhenAvailable(input, { kind: 'copyRedactionMask', targetId, sourceVersion, request: copy, rendered }, { signal });
+  } catch (error) {
+    if (controller.signal.aborted) return projectError('CANCELLED', 'Mask copy cancelled.');
+    if (deadline.aborted || error.name === 'TimeoutError') return projectError('LIMIT', 'Mask copy reached the rendering time limit.');
+    if (error.reply) return error.reply;
+    const safeCode = ['RENDER_MISMATCH', 'SOURCE_CHANGED', 'LIMIT', 'REDACTION_RENDER_UNSUPPORTED',
+      'REDACTION_OFFICE_RUNTIME_UNAVAILABLE', 'REDACTION_OFFICE_CONVERSION'].includes(error.code);
+    return projectError(safeCode ? error.code : 'REDACTION_RENDER_UNSUPPORTED',
+      safeCode ? error.message : 'The destination pages could not be rendered completely.');
+  } finally {
+    redactionMaskCopies.delete(key);
+    await work?.close();
+  }
+}
 
 async function withSemanticVisualSource(input, sourceVersion, use) {
   const work = await privacyWork.create();

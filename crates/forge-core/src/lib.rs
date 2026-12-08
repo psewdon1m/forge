@@ -50,13 +50,14 @@ pub use project::verify_privacy_zip;
 pub use project::workflow_zip;
 pub use project::{
     AnalysisPhase, AssetPage, BackupInfo, ChecklistRecordPage, ClipboardAttachment,
-    ComparisonMediaSelection, ComparisonRequest, ComparisonSide, DocumentaryPage, EditRequest,
-    EditTextAssetRequest, EditorExportRequest, EditorPreviewRequest, FlattenedCleanerPdf,
-    LinkedText, MetadataRequest, MetadataSummary, PaletteFrame, PaletteRequest, PaletteStatus,
-    PaletteSummary, PdfRedactionRender, PreparedCleanerArchive, PreparedCleanerRaster,
-    PreparedRedactionPdf, Project, ProjectView, RedactionDraftAction, RedactionRegion,
-    RefreshImportedAssets, ReplaceAssetRequest, ResearchStatus, RevisionEntry, SettingsBackupInfo,
-    create_settings_backup, inspect_settings_backup, read_settings_backup,
+    ComparisonMediaSelection, ComparisonRequest, ComparisonSide, DocumentaryPage, DraftRasterSet,
+    EditRequest, EditTextAssetRequest, EditorExportRequest, EditorPreviewRequest,
+    FlattenedCleanerPdf, LinkedText, MetadataRequest, MetadataSummary, PaletteFrame,
+    PaletteRequest, PaletteStatus, PaletteSummary, PdfRedactionRender, PreparedCleanerArchive,
+    PreparedCleanerRaster, PreparedRedactionPdf, Project, ProjectView, RedactionDraftAction,
+    RedactionMaskCopy, RedactionRegion, RefreshImportedAssets, ReplaceAssetRequest, ResearchStatus,
+    RevisionEntry, SettingsBackupInfo, create_settings_backup, inspect_settings_backup,
+    read_settings_backup,
 };
 pub use project::{PreparedSemanticPdf, SemanticRender, VisualResult};
 pub use project::{
@@ -82,6 +83,7 @@ pub enum Error {
     ImportCanceled,
     AnalysisCanceled,
     Link(&'static str, &'static str),
+    RedactionCopyBounds(u32),
     DirectoryChanged,
     DirectoryIo(&'static str, i32),
     Git(&'static str, &'static str),
@@ -111,6 +113,7 @@ impl Error {
             Self::ImportCanceled => "IMPORT_CANCELED",
             Self::AnalysisCanceled => "CANCELLED",
             Self::Link(code, _) => code,
+            Self::RedactionCopyBounds(_) => "REDACTION_COPY_BOUNDS",
             Self::DirectoryChanged => "DIRECTORY_CHANGED",
             Self::DirectoryIo(_, _) => "DIRECTORY_IO_ERROR",
             Self::Git(code, _) => code,
@@ -141,6 +144,9 @@ impl fmt::Display for Error {
             Self::ImportCanceled => write!(f, "Import canceled"),
             Self::AnalysisCanceled => write!(f, "Analysis cancelled"),
             Self::Link(_, message) | Self::Git(_, message) => write!(f, "{message}"),
+            Self::RedactionCopyBounds(page) => {
+                write!(f, "The mask does not fit on page or frame {page}")
+            }
             Self::DirectoryChanged => {
                 write!(f, "This entry changed. Refresh Directory and try again")
             }

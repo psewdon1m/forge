@@ -17,12 +17,12 @@ use forge_core::git;
 use forge_core::settings::{Preferences, ProfileSettings};
 use forge_core::{
     AnalysisPhase, ClipboardAttachment, ComparisonMediaSelection, ComparisonRequest,
-    ComparisonSide, DirectoryChange, DirectorySelection, EditRequest, EditTextAssetRequest,
-    EditorExportRequest, EditorPreviewRequest, Error, ImportProgress, ImportRequest,
-    MetadataRequest, PaletteRequest, PdfRedactionRender, PreparedCleanerArchive,
-    PreparedCleanerRaster, PreparedRedactionPdf, Project, RedactionDraftAction, RedactionRegion,
-    ReplaceAssetRequest, Result, Viewport, create_settings_backup, inspect_settings_backup,
-    read_settings_backup,
+    ComparisonSide, DirectoryChange, DirectorySelection, DraftRasterSet, EditRequest,
+    EditTextAssetRequest, EditorExportRequest, EditorPreviewRequest, Error, ImportProgress,
+    ImportRequest, MetadataRequest, PaletteRequest, PdfRedactionRender, PreparedCleanerArchive,
+    PreparedCleanerRaster, PreparedRedactionPdf, Project, RedactionDraftAction, RedactionMaskCopy,
+    RedactionRegion, ReplaceAssetRequest, Result, Viewport, create_settings_backup,
+    inspect_settings_backup, read_settings_backup,
 };
 use forge_core::{PreparedSemanticPdf, SemanticRender, VisualResult};
 use serde::{Deserialize, Serialize};
@@ -531,6 +531,12 @@ enum Command {
         binding: String,
         revision: String,
         action: RedactionDraftAction,
+    },
+    CopyRedactionMask {
+        target_id: Uuid,
+        source_version: Uuid,
+        request: RedactionMaskCopy,
+        rendered: DraftRasterSet,
     },
     SetRedactionDraftRetention {
         target_id: Uuid,
@@ -1587,6 +1593,17 @@ fn execute(
                     project.set_redaction_draft_retention(target_id, keep)?;
                     Ok(json!({}))
                 }
+                Command::CopyRedactionMask {
+                    target_id,
+                    source_version,
+                    request,
+                    rendered,
+                } => Ok(serde_json::to_value(project.copy_redaction_mask(
+                    target_id,
+                    source_version,
+                    request,
+                    rendered,
+                )?)?),
                 Command::ApproveRedaction {
                     target_id,
                     source_version,

@@ -162,7 +162,7 @@ async function renderDocumentPages(rendererDirectory, source, { format, sha256, 
     return renderRasterStates(sequence, render, deadline ?? AbortSignal.timeout(60_000));
   }
   if (format === 'pdf') return renderPrivacyPages(rendererDirectory, source, sha256, render, undefined, deadline);
-  if (format === 'docx') return renderPrivacyWordPages(rendererDirectory, source, stagedSha256 ?? sha256, render);
+  if (format === 'docx') return renderPrivacyWordPages(rendererDirectory, source, stagedSha256 ?? sha256, render, deadline);
   const office = officeInput(format);
   if (!office && !literalDocumentInput(format)) throw pdfError('REDACTION_RENDER_UNSUPPORTED', 'A complete rendering profile is unavailable.');
   const bytes = await readStagedDocument(source, stagedSha256 ?? sha256, office ? 32 * 1024 * 1024 : maxLiteralBytes);
@@ -246,6 +246,30 @@ export async function reviewRedactionDocumentPage(rendererDirectory, source, sna
         pixels: { ...geometry, pixelSha256: byteDigest(pixels) }, runtimeSha256, rasterOutput: presentation?.rasterOutput },
     };
   });
+}
+
+export function renderRedactionDraftPages(rendererDirectory, source, snapshot, request, deadline) {
+  const runtimeSha256 = officeInput(snapshot.format) ? officeRuntimeDigest() : undefined;
+  return renderDocumentPages(rendererDirectory, source, { ...snapshot, runtimeSha256 }, async (pageCount, raster, signal, presentation) => {
+    const numbers = request.destination.kind === 'all'
+      ? Array.from({ length: pageCount }, (_, index) => index + 1)
+      : [request.page, ...request.destination.pages];
+    if (request.page > pageCount || numbers.length < 2 || numbers.some(number => number > pageCount)) {
+      throw pdfError('RENDER_MISMATCH', 'A selected page or frame is unavailable.');
+    }
+    const pages = [];
+    let totalPixels = 0;
+    for (const number of numbers) {
+      signal.throwIfAborted();
+      const { width, height, widthMpt, heightMpt, pixels } = await raster(number, 'rgb');
+      totalPixels += width * height;
+      if (totalPixels > 128_000_000) throw pdfError('LIMIT', 'The selected pages exceed the mask copy pixel limit.');
+      pages.push({ page: number, pixels: { width, height, widthMpt, heightMpt, pixelSha256: byteDigest(pixels) } });
+    }
+    signal.throwIfAborted();
+    return { document: { pageCount, sourceSha256: snapshot.sha256, runtimeSha256,
+      rasterOutput: presentation?.rasterOutput }, pages };
+  }, deadline);
 }
 
 export async function rebuildPrivacyRaster(rendererDirectory, source, destination, planFile, limit, { approvedRegions, sourceSha256, format = 'pdf', stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence, forceRasterPdf, svgViewport } = {}) {

@@ -31,8 +31,8 @@ use super::{
 use crate::workflow::CONTENT_REDACTION;
 use serde::{Deserialize, Serialize};
 
-pub use drafts::RedactionDraftAction;
-pub use pdf::{PdfRedactionRender, PreparedRedactionPdf};
+pub use drafts::{RedactionDraftAction, RedactionMaskCopy};
+pub use pdf::{DraftRasterSet, PdfRedactionRender, PreparedRedactionPdf};
 pub use raster::RedactionRegion;
 pub use sequence::run_raster_redaction_worker;
 

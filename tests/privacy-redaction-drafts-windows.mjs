@@ -53,7 +53,7 @@ const connect = (source, portId, target, input) => apply({ kind: 'connect', id: 
   source: { nodeId: source, portId }, target: { nodeId: target, portId: input } });
 async function fixture(width = 180) {
   const pdf = await PDFDocument.create({ updateMetadata: false });
-  for (const [w, h] of [[width, 124], [150, 140]]) {
+  for (const [w, h] of [[width, 124], [150, 140], [65, 110], [178, 136]]) {
     const sheet = pdf.addPage([w, h]);
     sheet.drawRectangle({ x: 8, y: 9, width: w - 16, height: h - 18, color: rgb(0.15, 0.5, 0.75) });
   }
@@ -98,6 +98,15 @@ async function pick(number) {
 async function selection(number = 1) {
   const { files } = await value('redactionInputs', { projectId, targetId });
   return { projectId, targetId, sourceVersion: files[0].sourceVersion, page: number };
+}
+const preview = input => value('redactionPreview', { ...input, regions: [] });
+const runCopy = () => editor.getByRole('button', { name: 'Apply mask', exact: true });
+async function chooseCopyPages(numbers) {
+  await editor.getByRole('button', { name: 'Copy mask 1', exact: true }).click();
+  await expect(runCopy()).toBeDisabled();
+  const scope = editor.getByRole('group', { name: 'Copy mask 1', exact: true });
+  for (const number of numbers) await scope.getByRole('checkbox', { name: `Page ${number}`, exact: true }).check();
+  return scope;
 }
 async function draw() {
   const canvas = editor.getByTestId('redaction-canvas');
@@ -207,7 +216,73 @@ try {
   await expect(runButton()).toBeDisabled();
   await pick(2);
   await masks(0);
+  await draw();
+  const second = await selection(2);
+  const fourth = await selection(4);
+  const secondMasks = (await preview(second)).draft.regions;
+  const secondOriginalProof = await approve(150000, 140000);
+  await pick(1);
+  const origin = (await preview(first)).draft;
+  const { binding, revision: draftRevision } = origin;
+  const copiedMask = origin.regions[0];
+  assert(!secondMasks.some(mask => JSON.stringify(mask) === JSON.stringify(copiedMask)));
+  const copy = { projectId, targetId, sourceVersion: first.sourceVersion, request: {
+    page: 1, binding, revision: draftRevision, index: 0, destination: { kind: 'selected', pages: [2, 4] },
+  } };
+  const cancellation = await page.evaluate(async details => {
+    const operation = { ...details, operationId: crypto.randomUUID() };
+    const pending = window.forge.project.redactionCopyMask(operation);
+    const canceled = await window.forge.project.redactionCancelCopy(operation);
+    return { canceled, pending: await pending };
+  }, copy);
+  assert.deepEqual(cancellation.canceled, { ok: true, value: true });
+  assert.equal(cancellation.pending.error?.code, 'CANCELLED');
+  const staleCopy = await invoke('redactionCopyMask', { ...copy, operationId: randomUUID(),
+    request: { ...copy.request, revision: randomUUID() } });
+  assert.equal(staleCopy.error?.code, 'REDACTION_DRAFT_CHANGED');
+
+  const scope = await chooseCopyPages([2, 3, 4]);
+  await runCopy().click();
+  await expect(editor.getByRole('alert')).toHaveText('The mask does not fit on page or frame 3');
+  await expect(editor.getByRole('button', { name: 'Page 2 Approved', exact: true })).toBeVisible();
+  assert.deepEqual((await preview(second)).draft.regions, secondMasks);
+  assert.deepEqual((await preview(fourth)).draft.regions, []);
+  await scope.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+  await chooseCopyPages([2, 4]);
+  await runCopy().click();
+  await expect(editor.getByRole('status').filter({ hasText: 'Mask applied to 2 of 2 destinations' })).toBeVisible();
+  await expect(editor.getByRole('button', { name: 'Page 1 Approved', exact: true })).toBeVisible();
+  await expect(editor.getByRole('button', { name: 'Page 2 Needs review', exact: true })).toBeVisible();
+  await expect(runButton()).toBeDisabled();
+  assert.deepEqual((await preview(second)).draft.regions, [...secondMasks, copiedMask]);
+  assert.deepEqual((await preview(fourth)).draft.regions, [copiedMask]);
+  assert.deepEqual((await preview(await selection(3))).draft.regions, []);
+  await close();
+  assert.equal(draftRows(), 3);
+
+  await open();
+  await pick(2);
+  await masks(2);
+  await editor.getByRole('button', { name: 'Undo mask change' }).click();
+  await masks(1);
+  assert.deepEqual((await preview(second)).draft.regions, secondMasks);
+  await expect(editor.getByRole('button', { name: 'Page 2 Needs review', exact: true })).toBeVisible();
+  await editor.getByRole('button', { name: 'Redo mask change' }).click();
+  await masks(2);
+  assert.deepEqual((await preview(second)).draft.regions, [...secondMasks, copiedMask]);
   proofs.push(await approve(150000, 140000));
+  assert.notEqual(proofs[1].pixelSha256, secondOriginalProof.pixelSha256);
+  await pick(3);
+  await masks(0);
+  proofs.push(await approve(65000, 110000));
+  await pick(4);
+  await masks(1);
+  proofs.push(await approve(178000, 136000));
+  assert.deepEqual(await value('redactionCopyMask', { ...copy, operationId: randomUUID() }),
+    { changedPages: [], unchangedPages: [2, 4] });
+  const { files: reviewed } = await value('redactionInputs', { projectId, targetId });
+  assert.deepEqual(reviewed[0].reviewedPages, [1, 2, 3, 4]);
   await expect(runButton()).toBeEnabled();
   await runButton().click();
   const publication = path.join(destination, 'publication');
@@ -256,7 +331,8 @@ try {
   assert.equal(draftRows(), 0);
   console.log(JSON.stringify({ outcome: 'PASS', run, installed: Boolean(slot), pageNavigation: true, defaultSessionOnly: true, retainedUndoRedo: true,
     staleEditRejected: true, staleApprovalRejected: true, replacementUnreviewed: true, reopenedApprovalRetainedAsDraft: true,
-    optOutClearedProjectDrafts: true, publicReportExcludesDrafts: true,
+    optOutClearedProjectDrafts: true, publicReportExcludesDrafts: true, selectedPageCopy: true, atomicBoundsRejection: true,
+    cancelledCopy: true, staleCopyRejected: true, copiedDraftsSurvivedRestart: true, unchangedCopyPreservedApprovals: true,
     exactVerifiedPages: proofs.length }));
 } catch (error) {
   console.error('Private mask draft evidence: ' + run);

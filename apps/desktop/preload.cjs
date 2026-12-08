@@ -211,6 +211,8 @@ contextBridge.exposeInMainWorld('forge', {
     redactionInputs: input => ipcRenderer.invoke('forge:project:redaction-inputs', input),
     redactionPreview: input => ipcRenderer.invoke('forge:project:redaction-preview', input),
     redactionEditDraft: input => ipcRenderer.invoke('forge:project:redaction-edit-draft', input),
+    redactionCopyMask: input => ipcRenderer.invoke('forge:project:redaction-copy-mask', input),
+    redactionCancelCopy: input => ipcRenderer.invoke('forge:project:redaction-cancel-copy', input),
     redactionDraftRetention: input => ipcRenderer.invoke('forge:project:redaction-draft-retention', input),
     semanticReview: input => ipcRenderer.invoke('forge:project:semantic-review', input),
     semanticSourcePage: input => ipcRenderer.invoke('forge:project:semantic-source-page', input),

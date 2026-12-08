@@ -34,6 +34,9 @@
 .redaction-masks li button { margin-left: 0.22rem; }
 .redaction-qr h4 { margin: 0 0 0.35rem; }
 .redaction-qr ul { display: grid; gap: 0.25rem; list-style: none; margin: 0; padding: 0; max-height: 12rem; overflow: auto; }
+.redaction-copy { display: grid; gap: 0.45rem; min-width: 0; margin: 0; }
+.redaction-copy select { display: block; max-width: 100%; }
+.redaction-copy-pages { display: grid; gap: 0.25rem; max-height: 11rem; overflow: auto; }
 
 .redaction-viewport {
   flex: 1;

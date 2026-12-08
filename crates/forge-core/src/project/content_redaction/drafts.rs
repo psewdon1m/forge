@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,66 @@ pub enum RedactionDraftAction {
     Redo,
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+enum MaskCopyDestination {
+    Selected { pages: Vec<u32> },
+    All,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RedactionMaskCopy {
+    pub(super) page: u32,
+    binding: String,
+    revision: String,
+    index: usize,
+    destination: MaskCopyDestination,
+}
+
+impl RedactionMaskCopy {
+    pub(super) fn destinations(&self, page_count: u32) -> Result<BTreeSet<u32>> {
+        if !(1..=page_count).contains(&self.page) {
+            return Err(stale());
+        }
+        let pages = match &self.destination {
+            MaskCopyDestination::Selected { pages }
+                if pages.len() < page_count as usize
+                    && pages
+                        .iter()
+                        .all(|page| (1..=page_count).contains(page) && *page != self.page) =>
+            {
+                let distinct: BTreeSet<_> = pages.iter().copied().collect();
+                if distinct.len() != pages.len() {
+                    return Err(Error::Invalid("Choose each destination page once"));
+                }
+                distinct
+            }
+            MaskCopyDestination::All => {
+                (1..=page_count).filter(|page| *page != self.page).collect()
+            }
+            _ => {
+                return Err(Error::Invalid(
+                    "Choose available destination pages or frames",
+                ));
+            }
+        };
+        if pages.is_empty() {
+            return Err(Error::Invalid(
+                "Choose at least one destination page or frame",
+            ));
+        }
+        Ok(pages)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MaskCopyResult {
+    changed_pages: Vec<u32>,
+    unchanged_pages: Vec<u32>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DraftView {
@@ -35,6 +95,11 @@ pub(super) struct DraftScope {
     pub(super) height: u32,
     pub(super) baseline: Vec<RedactionRegion>,
     pub(super) approved: bool,
+}
+
+pub(super) struct DraftCopyPage {
+    pub(super) scope: DraftScope,
+    pub(super) stale_approval: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -174,15 +239,9 @@ impl Project {
     pub(super) fn register_redaction_draft(
         &mut self,
         key: Key,
-        mut scope: DraftScope,
+        scope: DraftScope,
     ) -> Result<DraftView> {
-        if scope.baseline.is_empty()
-            && let Some(previous) = self.redaction_drafts.scopes.get(&key)
-            && previous.binding == scope.binding
-            && !previous.approved
-        {
-            scope.baseline.clone_from(&previous.baseline);
-        }
+        let scope = self.with_reopened_baseline(key, scope);
         let view = self.draft_history(key, &scope)?.view(&scope)?;
         if self.redaction_drafts.scopes.len() == MAX_SCOPES
             && !self.redaction_drafts.scopes.contains_key(&key)
@@ -191,6 +250,17 @@ impl Project {
         }
         self.redaction_drafts.scopes.insert(key, scope);
         Ok(view)
+    }
+
+    fn with_reopened_baseline(&self, key: Key, mut scope: DraftScope) -> DraftScope {
+        if scope.baseline.is_empty()
+            && let Some(previous) = self.redaction_drafts.scopes.get(&key)
+            && previous.binding == scope.binding
+            && !previous.approved
+        {
+            scope.baseline.clone_from(&previous.baseline);
+        }
+        scope
     }
 
     pub(super) fn require_current_draft_regions(
@@ -207,29 +277,130 @@ impl Project {
         Ok(())
     }
 
-    fn store_redaction_draft(&mut self, key: Key, draft: StoredDraft) -> Result<()> {
-        let (target, source, page) = binding_row(key);
-        let existed: bool = self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM privacy_redaction_drafts WHERE target_id=?1 AND source_version_id=?2 AND page=?3)",
-            params![target, source, page], |row| row.get(0),
-        )?;
-        if !existed && !self.redaction_drafts.session.contains_key(&key) {
-            let remaining = MAX_DRAFTS.saturating_sub(self.redaction_drafts.session.len());
+    fn require_draft_capacity(&self, keys: impl IntoIterator<Item = Key>) -> Result<()> {
+        let mut new_rows = 0;
+        for key in keys {
+            let (target, source, page) = binding_row(key);
+            let existed: bool = self.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM privacy_redaction_drafts WHERE target_id=?1 AND source_version_id=?2 AND page=?3)",
+                params![target, source, page], |row| row.get(0),
+            )?;
+            if !existed && !self.redaction_drafts.session.contains_key(&key) {
+                new_rows += 1;
+            }
+        }
+        if new_rows > 0 {
+            let used = self.redaction_drafts.session.len() + new_rows;
+            if used > MAX_DRAFTS {
+                return Err(Error::Limit);
+            }
             let at_limit: bool = self.connection.query_row(
-                "SELECT count(*) >= ?1 FROM privacy_redaction_drafts",
-                [remaining as i64],
+                "SELECT count(*) > ?1 FROM privacy_redaction_drafts",
+                [(MAX_DRAFTS - used) as i64],
                 |row| row.get(0),
             )?;
             if at_limit {
                 return Err(Error::Limit);
             }
         }
+        Ok(())
+    }
+
+    fn store_redaction_draft(&mut self, key: Key, draft: StoredDraft) -> Result<()> {
+        self.require_draft_capacity([key])?;
         if self.keeps_redaction_drafts(key.0)? {
             write_draft(&self.connection, key, &draft)?;
         } else {
             self.redaction_drafts.session.insert(key, draft);
         }
         Ok(())
+    }
+
+    pub(super) fn copy_raster_draft_mask(
+        &mut self,
+        target: Uuid,
+        source: Uuid,
+        request: &RedactionMaskCopy,
+        origin: DraftScope,
+        pages: BTreeMap<u32, DraftCopyPage>,
+    ) -> Result<MaskCopyResult> {
+        let key = (target, source, request.page);
+        let origin = self.with_reopened_baseline(key, origin);
+        if origin.binding != request.binding {
+            return Err(stale());
+        }
+        let history = self.draft_history(key, &origin)?;
+        if history.revision != request.revision {
+            return Err(stale());
+        }
+        let mask = *history.current()?.get(request.index).ok_or_else(stale)?;
+        raster::validate_masks(origin.width, origin.height, &[mask])?;
+        let (mut writes, mut changed_pages, mut unchanged_pages) =
+            (Vec::new(), Vec::new(), Vec::new());
+        for (page, destination) in pages {
+            let key = (target, source, page);
+            let scope = self.with_reopened_baseline(key, destination.scope);
+            raster::validate_masks(scope.width, scope.height, &[mask])
+                .map_err(|_| Error::RedactionCopyBounds(page))?;
+            let mut history = self.draft_history(key, &scope)?;
+            let mut regions = history.current()?.to_vec();
+            if regions.contains(&mask) {
+                if destination.stale_approval {
+                    // Retain the existing mask as a draft before revoking the stale approval.
+                    if self.redaction_draft(key, &scope.binding)?.is_none() {
+                        writes.push((
+                            key,
+                            StoredDraft {
+                                binding: scope.binding,
+                                history,
+                            },
+                        ));
+                    }
+                    changed_pages.push(page);
+                } else {
+                    unchanged_pages.push(page);
+                }
+                continue;
+            }
+            regions.push(mask);
+            history.apply(&scope, RedactionDraftAction::Replace { regions })?;
+            writes.push((
+                key,
+                StoredDraft {
+                    binding: scope.binding,
+                    history,
+                },
+            ));
+            changed_pages.push(page);
+        }
+        if !changed_pages.is_empty() {
+            self.require_draft_capacity(writes.iter().map(|(key, _)| *key))?;
+            let keep = self.keeps_redaction_drafts(target)?;
+            let tx = self.connection.transaction()?;
+            if keep {
+                for (key, draft) in &writes {
+                    write_draft(&tx, *key, draft)?;
+                }
+            }
+            for page in &changed_pages {
+                tx.execute("DELETE FROM privacy_redaction_pdf_pages WHERE target_id=?1 AND source_version_id=?2 AND page=?3",
+                    params![target.to_string(), source.to_string(), page])?;
+            }
+            tx.commit()?;
+            if !keep {
+                self.redaction_drafts.session.extend(writes);
+            }
+            for page in &changed_pages {
+                self.redaction_drafts
+                    .scopes
+                    .remove(&(target, source, *page));
+            }
+            self.redaction_outputs.remove(&target);
+        }
+        Ok(MaskCopyResult {
+            changed_pages,
+            unchanged_pages,
+        })
     }
 
     pub(super) fn retain_reopened_masks(&mut self, key: Key) -> Option<&'static str> {

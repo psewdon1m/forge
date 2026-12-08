@@ -199,6 +199,8 @@ export type MetadataCleanerStatus = {
 export type RedactionRegion = { x0: number; y0: number; x1: number; y1: number };
 export type RedactionDraft = { binding: string; revision: string; regions: RedactionRegion[]; canUndo: boolean; canRedo: boolean };
 export type RedactionDraftAction = { kind: 'replace'; regions: RedactionRegion[] } | { kind: 'undo' | 'redo' };
+export type RedactionCopyDestination = { kind: 'selected'; pages: number[] } | { kind: 'all' };
+export type RedactionCopyResult = { changedPages: number[]; unchangedPages: number[] };
 export type RedactionInput = { sourceVersion: string; format: AssetFormat | null; supported: boolean; paginated: boolean; regions: RedactionRegion[] | null;
   pageCount?: number; reviewedPages?: number[]; animated?: boolean };
 export type RedactionPreview = { png: string; width: number; height: number; approvalToken: string; approvalOutdated: boolean;
@@ -784,6 +786,9 @@ declare global {
         redactionInputs(input: AnalysisTarget): Promise<Reply<{ files: RedactionInput[]; unavailable: number; keepDrafts: boolean }>>;
         redactionPreview(input: RedactionRequest & { regions: RedactionRegion[] }): Promise<Reply<RedactionPreview>>;
         redactionEditDraft(input: RedactionRequest & Pick<RedactionDraft, 'binding' | 'revision'> & { action: RedactionDraftAction }): Promise<Reply<RedactionDraft>>;
+        redactionCopyMask(input: AnalysisTarget & { sourceVersion: string; operationId: string;
+          request: Pick<RedactionDraft, 'binding' | 'revision'> & { page: number; index: number; destination: RedactionCopyDestination } }): Promise<Reply<RedactionCopyResult>>;
+        redactionCancelCopy(input: AnalysisTarget & { operationId: string }): Promise<Reply<boolean>>;
         redactionDraftRetention(input: AnalysisTarget & { keep: boolean }): Promise<Reply<object>>;
         semanticReview(input: AnalysisTarget): Promise<Reply<SemanticReview>>;
         semanticSourcePage(input: AnalysisTarget & { sourceVersion: string; page: number }): Promise<Reply<{ png: string; width: number; height: number }>>;
