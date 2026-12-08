@@ -1,3 +1,4 @@
+mod catalog;
 mod page_tree;
 
 use std::collections::BTreeSet;
@@ -37,6 +38,7 @@ struct Scan {
     pages_checked: usize,
     findings: Vec<Cover>,
     page_tree: PageTree,
+    catalog_attachments: catalog::CatalogAttachments,
 }
 
 #[derive(Serialize)]
@@ -85,6 +87,7 @@ impl Scan {
                 declared_pages: None,
                 visible_boxes: Vec::new(),
             },
+            catalog_attachments: catalog::CatalogAttachments::stopped(coverage),
         }
     }
 
@@ -118,6 +121,7 @@ fn parse(bytes: &[u8]) -> Scan {
     }
     let page_index = page_tree::PageIndex::read(&document);
     let mut scan = Scan::new(page_index.coverage);
+    scan.catalog_attachments = catalog::CatalogAttachments::read(&document);
     scan.page_tree.pages = page_index.ids.len();
     scan.page_tree.declared_pages = page_index.declared;
     for (index, page) in page_index.ids.into_iter().take(PAGES + 1).enumerate() {

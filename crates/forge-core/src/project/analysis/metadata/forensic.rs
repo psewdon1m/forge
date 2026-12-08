@@ -18,7 +18,7 @@ use boundaries::{Kind, Layout};
 pub(super) use credentials::reader_inputs as credential_readers;
 pub(super) use peers::{LinkabilitySource, MAX_PEER_BINDINGS, MAX_PEERS_PER_PURPOSE, PeerPurpose};
 
-const ALGORITHM: &str = "forge.metadata.forensic.v8";
+const ALGORITHM: &str = "forge.metadata.forensic.v9";
 const TAIL_LIMIT: usize = 4 * 1024 * 1024;
 const MAX_CANDIDATES: usize = 8;
 
@@ -31,6 +31,8 @@ pub struct ForensicReport {
     file_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pdf_page_tree: Option<pdf_exposure::PageTree>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pdf_catalog_attachments: Option<pdf_exposure::CatalogAttachments>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     linkability_sources: Vec<LinkabilitySource>,
     findings: Vec<Finding>,
@@ -91,6 +93,7 @@ impl ForensicReport {
             source_version_id,
             file_sha256: None,
             pdf_page_tree: None,
+            pdf_catalog_attachments: None,
             linkability_sources: Vec::new(),
             findings: Vec::new(),
             checks: Vec::new(),

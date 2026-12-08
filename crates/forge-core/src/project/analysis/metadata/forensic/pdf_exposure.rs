@@ -29,6 +29,7 @@ struct Scan {
     pages_checked: usize,
     findings: Vec<Cover>,
     page_tree: PageTree,
+    catalog_attachments: CatalogAttachments,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -38,6 +39,12 @@ pub(super) struct PageTree {
     pages: usize,
     declared_pages: Option<usize>,
     visible_boxes: Vec<Option<[f64; 4]>>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct CatalogAttachments {
+    coverage: Coverage,
+    entries: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -135,6 +142,7 @@ pub(super) fn inspect(report: &mut ForensicReport, name: &str, bytes: &[u8]) -> 
         );
     }
     report.pdf_page_tree = Some(scan.page_tree);
+    report.pdf_catalog_attachments = Some(scan.catalog_attachments);
     for cover in scan.findings {
         report.finding(
             "possiblePdfCoveringFill",
@@ -165,6 +173,10 @@ fn stop(
         pages: 0,
         declared_pages: None,
         visible_boxes: Vec::new(),
+    });
+    report.pdf_catalog_attachments = Some(CatalogAttachments {
+        coverage,
+        entries: None,
     });
     report.check(CHECK, status, detail);
 }

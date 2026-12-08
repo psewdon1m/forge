@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import path from 'node:path';
 import { _electron, expect } from '@playwright/test';
 import electron from 'electron';
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFString } from 'pdf-lib';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
 import { encodePrivacyPdf } from '../apps/desktop/privacy-pdf.mjs';
 import { chromeCommand, openSpaceNode } from './chrome-command.mjs';
@@ -48,6 +50,46 @@ const mutate = (find, replacement) => {
   return bytes;
 };
 const suspect = '02-understated.pdf';
+const collision = '09-catalog-key-collision.pdf';
+const privateLabel = 'PRIVATE_CATALOG_LABEL.txt';
+const privatePayload = 'PRIVATE_CATALOG_ATTACHMENT_BYTES';
+let networkConnections = 0;
+const privateServer = createServer((_request, response) => response.end('control'));
+privateServer.on('connection', () => { networkConnections++; });
+
+async function catalogFixture(kind, externalUrl) {
+  const pdf = await PDFDocument.create({ updateMetadata: false });
+  pdf.addPage([120, 90]);
+  await pdf.attach(Buffer.from(privatePayload), privateLabel);
+  await pdf.flush();
+  const names = PDFName.of('Names');
+  if (kind === 'associated' || kind === 'residual') {
+    pdf.catalog.delete(names);
+    if (kind === 'residual') pdf.catalog.delete(PDFName.of('AF'));
+  } else {
+    const tree = pdf.catalog.lookup(names, PDFDict).lookup(PDFName.of('EmbeddedFiles'), PDFDict);
+    const file = tree.lookup(names, PDFArray).get(1);
+    if (kind === 'external') {
+      tree.set(names, pdf.context.obj([PDFString.of(privateLabel),
+        { Type: 'Filespec', FS: 'URL', F: PDFString.of(externalUrl) }]));
+    } else if (kind === 'limit') {
+      const entries = Array.from({ length: 65 }, (_, index) => [
+        PDFString.of('name-' + String(index).padStart(2, '0')), file,
+      ]).flat();
+      tree.set(names, pdf.context.obj(entries));
+    } else {
+      const first = PDFString.of(privateLabel);
+      const last = kind === 'collision' ? PDFHexString.fromText(privateLabel) : PDFString.of('second.txt');
+      const branch = key => pdf.context.register(pdf.context.obj({ Limits: [key, key], Names: [key, file] }));
+      const firstBranch = branch(first);
+      tree.delete(names);
+      tree.set(PDFName.of('Kids'), pdf.context.obj([firstBranch,
+        kind === 'repeated' ? firstBranch : branch(last)]));
+    }
+  }
+  return Buffer.from(await pdf.save({ useObjectStreams: false }));
+}
+
 const fixtures = {
   '01-strict.pdf': canonical,
   [suspect]: mutate('/Count 2 ', '/Count 1 '),
@@ -58,6 +100,17 @@ const fixtures = {
 
 let app;
 try {
+  await new Promise(resolve => privateServer.listen(0, '127.0.0.1', resolve));
+  const localUrl = 'http://127.0.0.1:' + privateServer.address().port + '/PRIVATE_CATALOG_EXTERNAL';
+  Object.assign(fixtures, {
+    '06-named-attachments.pdf': await catalogFixture('named'),
+    '07-associated-only.pdf': await catalogFixture('associated'),
+    '08-residual-only.pdf': await catalogFixture('residual'),
+    [collision]: await catalogFixture('collision'),
+    '10-repeated-name-tree-node.pdf': await catalogFixture('repeated'),
+    '11-attachment-limit.pdf': await catalogFixture('limit'),
+    '12-external-attachment-spec.pdf': await catalogFixture('external', localUrl),
+  });
   const request = async (kind, args = {}) => {
     const result = await core.request({ kind, ...args });
     assert(result.ok, JSON.stringify(result.error));
@@ -128,6 +181,7 @@ try {
     assert.equal(report.fileSha256, sha(bytes));
     assert.deepEqual(await readFile(path.join(project, name)), bytes);
     reports[name] = { tree: report.pdfPageTree, rendererPages: report.pdfLayers?.pages,
+      catalog: report.pdfCatalogAttachments, catalogStatus: report.checks.find(row => row.name === 'PDF catalog attachment agreement').status,
       status: report.checks.find(row => row.name === 'PDF parser agreement').status,
       disagreement: report.findings.filter(row => row.code === 'parserDisagreement'),
       declared: report.findings.find(row => row.code === 'pdfPageCountDeclarationMismatch')?.evidence };
@@ -147,6 +201,24 @@ try {
   assert.equal(reports['05-page-box-limit.pdf'].status, 'partial');
   assert.equal(reports['05-page-box-limit.pdf'].tree.pages, 33);
   assert.equal(reports['05-page-box-limit.pdf'].tree.visibleBoxes.length, 32);
+  assert.deepEqual(reports['01-strict.pdf'].catalog, { coverage: 'complete', entries: 0 });
+  for (const [name, entries] of [['06-named-attachments.pdf', 2], ['07-associated-only.pdf', 0], ['08-residual-only.pdf', 0]]) {
+    assert.deepEqual(reports[name].catalog, { coverage: 'complete', entries });
+    assert.equal(reports[name].catalogStatus, 'complete');
+    assert.deepEqual(reports[name].disagreement, []);
+  }
+  assert.deepEqual(reports[collision].catalog, { coverage: 'complete', entries: 2 });
+  assert.equal(reports[collision].catalogStatus, 'complete');
+  assert.deepEqual(reports[collision].disagreement.map(row => [row.confidence, row.evidence]),
+    [['observed', { metric: 'catalogAttachmentCount', catalogEntries: 2, pdfJsEntries: 1 }]]);
+  for (const [name, status] of [
+    ['10-repeated-name-tree-node.pdf', 'partial'], ['11-attachment-limit.pdf', 'limit'],
+    ['12-external-attachment-spec.pdf', 'partial'],
+  ]) {
+    assert.deepEqual(reports[name].catalog, { coverage: status, entries: null });
+    assert.equal(reports[name].catalogStatus, status);
+    assert.deepEqual(reports[name].disagreement, []);
+  }
 
   await openSpaceNode(page, page.locator(`.react-flow__node[data-id="${targetId}"]`));
   await page.getByRole('button', { name: suspect, exact: true }).click();
@@ -157,19 +229,27 @@ try {
   await risk.getByRole('button', { name: 'Review Forensic evidence' }).click();
   const forensic = inspector.getByRole('region', { name: 'Forensic analysis' });
   await expect(forensic.locator('summary').filter({ hasText: 'PDF parsers report different page counts' })).toBeVisible();
+  await page.getByRole('button', { name: collision, exact: true }).click();
+  await inspector.getByRole('button', { name: 'Privacy Risks', exact: true }).click();
+  await expect(risk).toContainText('Observed');
+  await risk.getByRole('button', { name: 'Review Forensic evidence' }).click();
+  await expect(forensic.locator('summary').filter({ hasText: 'PDF readers expose different counts for catalog attachments' })).toBeVisible();
   await forensic.getByRole('button', { name: 'Export evidence summary' }).click();
   await expect(forensic.getByRole('status')).toHaveText('Evidence summary exported.');
   const data = await value('datasetWorkbook', { projectId, nodeId: dataset });
   const publicJson = await readFile(exportPath, 'utf8');
   assert.equal(JSON.parse(publicJson).kind, 'forensic');
   for (const product of [publicJson, JSON.stringify(data)]) {
-    assert(!/pdfJsCount|pageTreeCount|visibleBoxes|declaredPageCount/u.test(product));
+    assert(!/pdfJsCount|pageTreeCount|visibleBoxes|declaredPageCount|catalogEntries|pdfJsEntries|PRIVATE_CATALOG/u.test(product));
   }
+  assert.equal(networkConnections, 0);
   await writeFile(path.join(run, 'observations.json'), JSON.stringify(reports, null, 2));
   console.log(JSON.stringify({ outcome: 'PASS', run, installed: Boolean(slot), fixtures: files.length,
     strictVerifierAccepted: true, observedPageCountDisagreement: true, boundedGeometry: true,
+    observedCatalogDisagreement: true, associatedAndResidualExcluded: true, incompleteCatalogStates: true, networkConnections,
     publicEvidenceExcluded: true, sourcePreserved: true, rendererEntryChangeInvalidatesForensic: true }));
 } finally {
   await core.close();
   await app?.close();
+  await new Promise(resolve => privateServer.close(resolve));
 }

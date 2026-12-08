@@ -3033,7 +3033,7 @@ async function metadataForensic(input, signal) {
       }
       comparison = staged.value.kind === 'pdf' && staged.value.status === 'complete'
         ? await inspectPdfLayers(rendererDirectory, source, work.directory, path.join(objectRuntime, 'ocr'),
-          { signal, sourceSha256: value.fileSha256 }) : undefined;
+          { signal, sourceSha256: value.fileSha256, compareCatalogAttachments: value.pdfCatalogAttachments?.coverage === 'complete' }) : undefined;
       if (comparison) {
         value.pdfLayers = comparison.layers;
         value.pdfLayerImages = comparison.images;

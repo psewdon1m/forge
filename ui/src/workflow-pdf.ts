@@ -8,6 +8,7 @@ declare global {
   interface Window {
     workflowPdfSource: { read(start: number, end: number): Promise<Uint8Array> };
     workflowPdf: { open: typeof open; page: typeof convertPage; layers: typeof compareLayers; views: typeof pageViews;
+      catalogAttachmentCount: typeof catalogAttachmentCount;
       raster: typeof rasterPage; worksheetPages: typeof worksheetPages; nativeTextDiffers: typeof nativeTextDiffers;
       semanticText: typeof semanticText };
   }
@@ -105,6 +106,10 @@ function pageViews() {
     }
     return boxes;
   });
+}
+
+function catalogAttachmentCount() {
+  return reply(async () => (await pdf.getAttachments())?.size ?? 0);
 }
 
 async function renderPage(page: Awaited<ReturnType<PDFDocumentProxy['getPage']>>, format: 'png' | 'jpeg' | 'rgb' | 'review', regions?: RedactionRegion[]) {
@@ -205,5 +210,5 @@ function worksheetPages() {
   });
 }
 
-window.workflowPdf = { open, page: convertPage, layers: compareLayers, views: pageViews,
+window.workflowPdf = { open, page: convertPage, layers: compareLayers, views: pageViews, catalogAttachmentCount,
   raster: rasterPage, worksheetPages, nativeTextDiffers, semanticText };

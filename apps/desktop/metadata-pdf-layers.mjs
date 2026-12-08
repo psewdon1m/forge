@@ -4,6 +4,7 @@ import { recognizePdfPage } from './workflow-ocr.mjs';
 const pageLimit = 8;
 const regionLimit = 32;
 const imageBudget = 2 * 1024 * 1024;
+const catalogAttachmentLimit = 64;
 const fieldLabel = /^([\p{L}\p{M}][\p{L}\p{M}\s()._-]{1,62})\s*[:;>|]\s*\S/u;
 
 function matchedLine(lines, [left, top, right, bottom]) {
@@ -17,7 +18,8 @@ function matchedLine(lines, [left, top, right, bottom]) {
   return best;
 }
 
-export async function inspectPdfLayers(rendererDirectory, source, directory, ocrRuntime, { signal, sourceSha256 } = {}) {
+export async function inspectPdfLayers(rendererDirectory, source, directory, ocrRuntime,
+  { signal, sourceSha256, compareCatalogAttachments = false } = {}) {
   return withDocumentRenderer(rendererDirectory, 'workflow-pdf.html', source, async ({ size, evaluate }) => {
     async function invoke(method, args) {
       const result = await evaluate(`window.workflowPdf.${method}(...${JSON.stringify(args)})`);
@@ -25,6 +27,7 @@ export async function inspectPdfLayers(rendererDirectory, source, directory, ocr
       return result.value;
     }
     const pages = await invoke('open', [size]);
+    const catalogAttachments = compareCatalogAttachments ? await invoke('catalogAttachmentCount', []).catch(() => undefined) : undefined;
     const visibleBoxes = await invoke('views', []).catch(() => []);
     signal?.throwIfAborted();
     const result = { pages, scannedPages: 0, rasterOnlyPages: 0, comparablePages: 0, partial: pages > pageLimit, regions: [] };
@@ -64,11 +67,12 @@ export async function inspectPdfLayers(rendererDirectory, source, directory, ocr
         images.push({ before, after });
       }
     }
-    return { layers: result, images, visibleBoxes };
+    return { layers: result, images, visibleBoxes, catalogAttachments };
   }, { label: 'PDF layer comparison', timeout: 15_000, signal, temporarySourceSha256: sourceSha256 });
 }
 
 export function comparePdfParsers(report, comparison) {
+  comparePdfCatalogAttachments(report, comparison?.catalogAttachments);
   const tree = report.pdfPageTree;
   const verdict = (status, detail) => report.checks.push({ name: 'PDF parser agreement', status, detail });
   if (!tree || tree.coverage !== 'complete') {
@@ -105,4 +109,32 @@ export function comparePdfParsers(report, comparison) {
   verdict(checked === tree.pages ? 'complete' : 'partial', checked === tree.pages
     ? 'Compared the independently read page count and every visible page box.'
     : 'Compared the page count and the readable page boxes within the page budget.');
+}
+
+function comparePdfCatalogAttachments(report, pdfJsEntries) {
+  const catalog = report.pdfCatalogAttachments;
+  const check = (status, detail) => report.checks.push({ name: 'PDF catalog attachment agreement', status, detail });
+  if (catalog?.coverage !== 'complete') {
+    const status = ['limit', 'unsupported', 'unavailable'].includes(catalog?.coverage) ? catalog.coverage : 'partial';
+    check(status, 'The structure reader could not establish a complete EmbeddedFiles name tree.');
+    return;
+  }
+  if (!Number.isSafeInteger(pdfJsEntries) || pdfJsEntries < 0) {
+    check('unavailable', 'PDF.js could not count the attachments it exposes from the catalog.');
+    return;
+  }
+  if (pdfJsEntries > catalogAttachmentLimit) {
+    check('limit', 'The PDF.js catalog exceeded the attachment comparison budget.');
+    return;
+  }
+  if (catalog.entries !== pdfJsEntries) {
+    report.findings.push({
+      code: 'parserDisagreement', title: 'PDF readers expose different counts for catalog attachments', confidence: 'observed',
+      source: 'PDF catalog EmbeddedFiles tree and PDF.js catalog attachment map',
+      evidence: { metric: 'catalogAttachmentCount', catalogEntries: catalog.entries, pdfJsEntries },
+    });
+    check('complete', 'The counts of encoded catalog keys and names exposed by PDF.js differ.');
+  } else {
+    check('complete', 'Compared catalog attachment counts. Associated files and residual objects are outside this check.');
+  }
 }

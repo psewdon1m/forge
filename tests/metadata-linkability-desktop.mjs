@@ -175,7 +175,7 @@ try {
   let sourceScan = await scan(targetId);
   let selected = select(sourceScan, selectedName);
   const raw = await request('metadataForensic', selected);
-  assert.equal(raw.algorithm, 'forge.metadata.forensic.v8');
+  assert.equal(raw.algorithm, 'forge.metadata.forensic.v9');
   assert.equal(raw.fileSha256, sha(first));
   const thumbnailMatches = raw.findings.filter(row => row.code === 'sharedEmbeddedThumbnail');
   const xmpMatches = raw.findings.filter(row => row.code === 'sharedXmpIdentifier');
