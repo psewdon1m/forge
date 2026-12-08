@@ -344,6 +344,7 @@ pub fn is_image(format: AssetFormat) -> bool {
             | AssetFormat::Tiff
             | AssetFormat::Heic
             | AssetFormat::Psd
+            | AssetFormat::Psb
     )
 }
 

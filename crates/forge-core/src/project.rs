@@ -45,6 +45,7 @@ mod live_editor;
 mod metadata_cleaner;
 #[doc(hidden)]
 pub use content_redaction::run_raster_redaction_worker;
+pub(crate) use content_redaction::sequence::psb_display;
 pub use content_redaction::{
     DraftRasterSet, PdfRedactionRender, PreparedRedactionPdf, RedactionDraftAction,
     RedactionMaskCopy, RedactionRegion,

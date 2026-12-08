@@ -71,6 +71,7 @@ pub enum AssetFormat {
     Tiff,
     Heic,
     Psd,
+    Psb,
     Txt,
     Md,
     Pdf,
@@ -132,12 +133,15 @@ impl AssetFormat {
     pub(crate) fn needs_display_image(self) -> bool {
         matches!(
             self,
-            Self::Exr | Self::Raw | Self::Tiff | Self::Heic | Self::Psd
+            Self::Exr | Self::Raw | Self::Tiff | Self::Heic | Self::Psd | Self::Psb
         )
     }
 
     pub(crate) fn uses_alternate_decoder(self) -> bool {
-        matches!(self, Self::Exr | Self::Raw | Self::Heic | Self::Psd)
+        matches!(
+            self,
+            Self::Exr | Self::Raw | Self::Heic | Self::Psd | Self::Psb
+        )
     }
 
     pub(crate) fn is_table(self) -> bool {
@@ -163,6 +167,7 @@ impl AssetFormat {
             Some("tiff" | "tif") => Ok(Self::Tiff),
             Some("heic" | "heif") => Ok(Self::Heic),
             Some("psd") => Ok(Self::Psd),
+            Some("psb") => Ok(Self::Psb),
             Some(
                 "raw" | "dng" | "cr2" | "cr3" | "crw" | "nef" | "nrw" | "arw" | "srf" | "sr2"
                 | "raf" | "rw2" | "rwl" | "orf" | "pef" | "srw" | "mrw" | "iiq" | "mos" | "3fr"
@@ -223,6 +228,7 @@ impl AssetFormat {
             Self::Tiff => "tiff",
             Self::Heic => "heic",
             Self::Psd => "psd",
+            Self::Psb => "psb",
             Self::Txt => "txt",
             Self::Md => "md",
             Self::Pdf => "pdf",
@@ -533,10 +539,10 @@ impl AssetStore {
         if asset.format == AssetFormat::Exr {
             return rendered_images::exr_dimensions(file);
         }
-        if asset.format == AssetFormat::Psd {
+        if matches!(asset.format, AssetFormat::Psd | AssetFormat::Psb) {
             let mut header = [0; 26];
             file.read_exact(&mut header)?;
-            let (width, height) = formats::psd_dimensions(&header)?;
+            let (width, height) = formats::photoshop_dimensions(&header, asset.format)?;
             return Ok([width, height]);
         }
         let (_, width, height) = image_header(&mut file, asset.format)?;
@@ -816,7 +822,11 @@ impl AssetStore {
 
         checkpoint()?;
         if format.uses_alternate_decoder() {
-            let image = decode_display_image(&original, format, None)?;
+            let image = if format == AssetFormat::Psb {
+                crate::project::psb_display(&original, &mut *checkpoint)?
+            } else {
+                decode_display_image(&original, format, None)?
+            };
             checkpoint()?;
             return Ok((image, ColorSource::Decoder));
         }
@@ -1830,6 +1840,7 @@ fn decode_display_image(
         AssetFormat::Heic | AssetFormat::Psd => {
             formats::decode(bytes, format, thumbnail_edge.unwrap_or(2560))
         }
+        AssetFormat::Psb => crate::project::psb_display(bytes, &mut || Ok(())),
         AssetFormat::Tiff => Ok(DynamicImage::ImageRgba8(
             decode_image(Cursor::new(bytes), format)?.into_rgba8(),
         )),
@@ -1848,8 +1859,8 @@ pub(crate) fn rendered_image_metadata(
             let [width, height] = rendered_images::exr_dimensions(bytes)?;
             Ok((width, height, None))
         }
-        AssetFormat::Psd => {
-            let (width, height) = formats::psd_dimensions(bytes)?;
+        AssetFormat::Psd | AssetFormat::Psb => {
+            let (width, height) = formats::photoshop_dimensions(bytes, format)?;
             Ok((width, height, None))
         }
         _ => Err(Error::Invalid("Image header is unavailable")),

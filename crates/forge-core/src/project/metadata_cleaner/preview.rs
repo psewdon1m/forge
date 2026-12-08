@@ -81,7 +81,7 @@ fn impact(format: Option<AssetFormat>) -> Option<Impact> {
             "An SDR rendering of the primary sensor image",
             "RAW fidelity is lost. Large images may be reduced.",
         ),
-        Psd => (
+        Psd | Psb => (
             "PNG",
             "Editable layers, masks, resources and smart objects",
             "The saved visible composite",

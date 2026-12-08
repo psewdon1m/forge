@@ -46,7 +46,7 @@ pub(super) fn validate(file: &mut File, format: AssetFormat) -> Result<()> {
                 b"msf1",
             ],
         ),
-        Psd => return psd_dimensions(&header).map(|_| ()),
+        Psd | Psb => return photoshop_dimensions(&header, format).map(|_| ()),
         Mp3 => header.starts_with(b"ID3") || frame_sync(&header, 0xe6, 0xe2),
         Flac => header.starts_with(b"fLaC") || id3_payload(file, &header)?.starts_with(b"fLaC"),
         Aac => header.starts_with(b"ADIF") || frame_sync(&header, 0xf6, 0xf0),
@@ -203,12 +203,13 @@ fn portable_executable(file: &mut File, header: &[u8]) -> Result<bool> {
     Ok(&signature == b"PE\0\0")
 }
 
-pub(super) fn psd_dimensions(header: &[u8]) -> Result<(u32, u32)> {
-    if header.len() < 26 || !header.starts_with(b"8BPS\0\x01") {
+pub(super) fn photoshop_dimensions(header: &[u8], format: AssetFormat) -> Result<(u32, u32)> {
+    let version = if format == AssetFormat::Psb { 2 } else { 1 };
+    if header.len() < 26 || !header.starts_with(b"8BPS\0") || header[5] != version {
         return Err(Error::Invalid("Invalid Photoshop image header"));
     }
-    let height = u32::from_be_bytes(header[14..18].try_into().expect("PSD height"));
-    let width = u32::from_be_bytes(header[18..22].try_into().expect("PSD width"));
+    let height = u32::from_be_bytes(header[14..18].try_into().expect("Photoshop image height"));
+    let width = u32::from_be_bytes(header[18..22].try_into().expect("Photoshop image width"));
     if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_PIXELS {
         return Err(Error::Invalid("Image exceeds the 40 megapixel limit"));
     }

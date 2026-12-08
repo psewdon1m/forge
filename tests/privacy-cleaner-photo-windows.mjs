@@ -29,12 +29,13 @@ function rgb(width, height, color) {
 }
 const be16 = n => { const bytes = Buffer.alloc(2); bytes.writeUInt16BE(n); return bytes; };
 const be32 = n => { const bytes = Buffer.alloc(4); bytes.writeUInt32BE(n); return bytes; };
+const be64 = n => { const bytes = Buffer.alloc(8); bytes.writeBigUInt64BE(BigInt(n)); return bytes; };
 const withLength = bytes => Buffer.concat([be32(bytes.length), bytes]);
 const photoshopBlock = (id, bytes) => Buffer.concat([
   Buffer.from('8BIM'), be16(id), Buffer.alloc(2), withLength(bytes), Buffer.alloc(bytes.length % 2),
 ]);
 
-function layeredPsd(merged, malformed = false) {
+function layeredPhotoshop(merged, { malformed = false, large = false, rle = false } = {}) {
   const width = 12, height = 8;
   const pixels = rgb(width, height, i => [40, 60 + i, 178]);
   const planes = Buffer.concat([0, 1, 2].map(channel => Buffer.from(pixels.filter((_, i) => i % 3 === channel))));
@@ -42,7 +43,7 @@ function layeredPsd(merged, malformed = false) {
   for (let i = difference.length - 1; i > 0; i--) {
     if (i % width) difference[i] = difference[i] - difference[i - 1];
   }
-  const header = Buffer.concat([Buffer.from('8BPS'), be16(1), Buffer.alloc(6), be16(3),
+  const header = Buffer.concat([Buffer.from('8BPS'), be16(large ? 2 : 1), Buffer.alloc(6), be16(3),
     be32(height), be32(width), be16(8), be16(3)]);
   const resources = Buffer.concat([
     photoshopBlock(1057, Buffer.concat([be32(1), Buffer.from([Number(merged)]), be32(0), be32(0), be32(1)])),
@@ -50,14 +51,19 @@ function layeredPsd(merged, malformed = false) {
   ]);
   const hiddenChannel = Buffer.concat([be16(0), Buffer.alloc(width * height, 237)]);
   const extra = Buffer.concat([be32(0), be32(0), Buffer.from([6]), Buffer.from('Hidden'), Buffer.alloc(1)]);
+  const sectionLength = large ? be64 : be32;
   const layer = Buffer.concat([be16(1), be32(0), be32(0), be32(height), be32(width), be16(3),
-    ...[0, 1, 2].flatMap(channel => [be16(channel), be32(hiddenChannel.length)]),
+    ...[0, 1, 2].flatMap(channel => [be16(channel), sectionLength(hiddenChannel.length)]),
     Buffer.from('8BIMnorm'), Buffer.from([255, 0, 2, 0]), withLength(extra),
     hiddenChannel, hiddenChannel, hiddenChannel]);
-  const layers = Buffer.concat([withLength(layer), be32(0)]);
-  const encoded = deflateSync(difference);
-  return { width, height, pixels, bytes: Buffer.concat([header, be32(0), withLength(resources),
-    withLength(layers), be16(3), malformed ? encoded.subarray(0, -2) : encoded]) };
+  const layers = Buffer.concat([sectionLength(layer.length), layer, be32(0)]);
+  const beforeLayers = Buffer.concat([header, be32(0), withLength(resources)]);
+  const rows = Array.from({ length: height * 3 }, (_, row) =>
+    Buffer.concat([Buffer.from([width - 1]), planes.subarray(row * width, (row + 1) * width)]));
+  const encoded = rle ? Buffer.concat([...rows.map(row => (large ? be32 : be16)(row.length)), ...rows])
+    : deflateSync(difference);
+  return { width, height, pixels, layerLengthOffset: beforeLayers.length, bytes: Buffer.concat([beforeLayers,
+    sectionLength(layers.length), layers, be16(rle ? 1 : 3), malformed ? encoded.subarray(0, -2) : encoded]) };
 }
 
 function tiff(pages) {
@@ -137,7 +143,9 @@ try {
   revision = (await request({ kind: 'view' })).revision;
   const camera = await readFile(process.env.FORGE_CLEANER_PHOTO_RAW);
   const heic = await readFile(process.env.FORGE_CLEANER_PHOTO_HEIC);
-  const psd = layeredPsd(true);
+  const psd = layeredPhotoshop(true);
+  const psb = layeredPhotoshop(true, { large: true });
+  const psbPackbits = layeredPhotoshop(true, { large: true, rle: true });
   const portrait = { width: 4, height: 3, orientation: 6, pixels: rgb(4, 3, i => [70 + i, 92, 110 - i]) };
   const rotated = rgb(3, 4, i => {
     const source = (portrait.height - 1 - (i % 3)) * portrait.width + Math.floor(i / 3);
@@ -146,16 +154,22 @@ try {
   const pages = [{ width: 19, height: 13, pixels: rgb(19, 13, () => [19, 65, 192]) },
     { width: 11, height: 7, pixels: rgb(11, 7, () => [192, 37, 13]) }];
   const originals = { '01-oriented.tif': tiff([portrait]), '02-pages.tiff': tiff(pages),
-    '03-private-layer.psd': psd.bytes, '04-raw.RAF': camera, '05-single.HEIC': heic };
+    '03-private-layer.psd': psd.bytes, '04-raw.RAF': camera, '05-single.HEIC': heic,
+    '06-private-layer.psb': psb.bytes, '07-private-packbits.PSB': psbPackbits.bytes };
   const cases = [['Safe', 'safe', 'good'], ['Uncompromising', 'uncompromising', 'good'], ['Partial', 'uncompromising', 'partial']];
   for (const folder of ['good', 'partial', ...cases.map(([label]) => 'release-' + label)]) await mkdir(path.join(project, folder));
   for (const [name, bytes] of Object.entries(originals)) await writeFile(path.join(project, 'good', name), bytes);
   const badHeic = Buffer.from(heic);
   badHeic.write('irot', badHeic.indexOf('ispe'), 4, 'ascii');
   await writeFile(path.join(project, 'partial', '01-good.TIFF'), originals['01-oriented.tif']);
-  await writeFile(path.join(project, 'partial', '02-no-composite.psd'), layeredPsd(false).bytes);
-  await writeFile(path.join(project, 'partial', '03-truncated-composite.psd'), layeredPsd(true, true).bytes);
+  await writeFile(path.join(project, 'partial', '02-no-composite.psd'), layeredPhotoshop(false).bytes);
+  await writeFile(path.join(project, 'partial', '03-truncated-composite.psd'), layeredPhotoshop(true, { malformed: true }).bytes);
   await writeFile(path.join(project, 'partial', '04-unverified-rotation.HEIC'), badHeic);
+  await writeFile(path.join(project, 'partial', '05-no-composite.psb'), layeredPhotoshop(false, { large: true }).bytes);
+  const invalidPsb = Buffer.from(psb.bytes);
+  invalidPsb.writeBigUInt64BE(0xffff_ffff_ffff_ffffn, psb.layerLengthOffset);
+  await writeFile(path.join(project, 'partial', '06-overflow-layer-size.PSB'), invalidPsb);
+  const inspector = await portal('metadata', 'PSB Metadata Inspection', 680, 0);
   for (const [index, [label, mode, folder]] of cases.entries()) {
     const y = 285 * index;
     const directory = await portal('directory', label + ' input', -360, y, { folder: [folder] });
@@ -167,6 +181,7 @@ try {
     await wire(button, 'signal', cleaner, 'trigger');
     await wire(cleaner, 'files', saver, 'files');
     await wire(cleaner, 'signal', saver, 'trigger');
+    if (index === 0) await wire(directory, 'files', inspector, 'files');
   }
   core.close();
   app = await _electron.launch({ executablePath: electron, args: [root], env: {
@@ -177,11 +192,27 @@ try {
   await chromeCommand(desktop, 'File', 'Projects');
   await desktop.getByRole('button', { name: 'Open project', exact: true }).click();
   await desktop.getByRole('button', { name: 'Fit all', exact: true }).click();
+  const inspected = await desktop.evaluate(async targetId => {
+    const api = window.forge.project;
+    const { value: view } = await api.view();
+    const selection = { projectId: view.space.projectId, targetId };
+    const result = await api.runMetadata({ ...selection, operationId: crypto.randomUUID(), baseRevision: view.revision });
+    if (!result.ok) return result;
+    const details = { ...selection, resultId: result.value.id };
+    const inventory = await api.metadataFiles({ ...details, limit: 16, offset: 0 });
+    if (!inventory.ok) return inventory;
+    const files = inventory.value.files.filter(file => file.asset.format === 'psb');
+    return { ok: true, files, previews: await Promise.all(files.map(file =>
+      api.metadataPreview({ ...details, versionId: file.asset.versionId }))) };
+  }, inspector);
+  assert(inspected.ok, JSON.stringify(inspected.error));
+  assert.deepEqual(inspected.files.map(file => [file.image?.width, file.image?.height]), [[psb.width, psb.height], [psb.width, psb.height]]);
+  assert(inspected.previews.every(reply => reply.ok && reply.value?.kind === 'image' && reply.value.src.startsWith('data:image/png;')));
   const first = new Map();
   for (const label of ['Safe', 'Uncompromising']) {
     await desktop.getByRole('article', { name: label + ' Signal', exact: true }).getByRole('button', { name: 'Send signal' }).click();
     const destination = path.join(project, 'release-' + label, 'publication');
-    const names = ['file-0001.png', 'file-0002.pdf', 'file-0003.png', 'file-0004.png', 'file-0005.png'];
+    const names = ['file-0001.png', 'file-0002.pdf', 'file-0003.png', 'file-0004.png', 'file-0005.png', 'file-0006.png', 'file-0007.png'];
     await expect.poll(() => readdir(destination).catch(() => []), { timeout: 60_000 }).toEqual(names);
     for (const name of names) {
       const file = path.join(destination, name);
@@ -201,17 +232,19 @@ try {
         if (name === 'file-0003.png') assert.deepEqual([width, height, pixelSha256], [psd.width, psd.height, digest(psd.pixels)]);
         if (name === 'file-0004.png') assert(width * height > 1_000_000);
         if (name === 'file-0005.png') assert.deepEqual([width, height], [1280, 720]);
+        if (name === 'file-0006.png') assert.deepEqual([width, height, pixelSha256], [psb.width, psb.height, digest(psb.pixels)]);
+        if (name === 'file-0007.png') assert.deepEqual([width, height, pixelSha256], [psbPackbits.width, psbPackbits.height, digest(psbPackbits.pixels)]);
       }
     }
   }
   await desktop.getByRole('article', { name: 'Partial Signal', exact: true }).getByRole('button', { name: 'Send signal' }).click();
   await expect(desktop.getByRole('article', { name: 'Partial Cleaner', exact: true }).getByRole('alert'))
-    .toContainText('1 of 4 files cleaned', { timeout: 60_000 });
+    .toContainText('1 of 6 files cleaned', { timeout: 60_000 });
   await assert.rejects(readdir(path.join(project, 'release-Partial', 'publication')), { code: 'ENOENT' });
   for (const [name, bytes] of Object.entries(originals)) assert.equal(digest(await readFile(path.join(project, 'good', name))), digest(bytes));
-  console.log(JSON.stringify({ outcome: 'PASS', run, modes: ['safe', 'uncompromising'], publishedFiles: 10,
-    verifiedFormats: ['TIFF', 'multipage TIFF', 'layered PSD', 'RAF', 'HEIC'],
-    originalBytesIntact: true, exactPsdAndTiffPixels: true, partialInputsBlockedSignal: true }));
+  console.log(JSON.stringify({ outcome: 'PASS', run, modes: ['safe', 'uncompromising'], publishedFiles: 14,
+    verifiedFormats: ['TIFF', 'multipage TIFF', 'layered PSD', 'RAF', 'HEIC', 'layered and PackBits PSB'],
+    originalBytesIntact: true, exactPhotoshopAndTiffPixels: true, psbInspectionAndPreview: true, partialInputsBlockedSignal: true }));
 } finally {
   core.close();
   await app?.close();

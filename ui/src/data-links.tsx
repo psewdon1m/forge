@@ -34,7 +34,7 @@ const signalInput: Port = { ...signalPort, id: 'trigger', description: 'One inco
 const exportPathPort: Port = { id: 'exportPath', types: ['ExportPath'], label: 'Export path', description: 'Destination folder' };
 
 export function imageFormat(format: AssetFormat) {
-  return ['png', 'jpeg', 'webp', 'gif', 'exr', 'raw', 'tiff', 'heic', 'psd'].includes(format);
+  return ['png', 'jpeg', 'webp', 'gif', 'exr', 'raw', 'tiff', 'heic', 'psd', 'psb'].includes(format);
 }
 
 export function audioScopeSource(kind: string, format: AssetFormat | undefined, port: string) {

@@ -32,11 +32,14 @@ fn u32_at(bytes: &[u8], at: usize) -> Result<usize> {
 }
 
 fn section(bytes: &[u8]) -> Result<(&[u8], &[u8])> {
-    let end = 4_usize
-        .checked_add(u32_at(bytes, 0)?)
-        .filter(|&end| end <= bytes.len())
-        .ok_or_else(unsupported)?;
-    Ok((&bytes[4..end], &bytes[end..]))
+    let size = u32_at(bytes, 0)?;
+    bytes[4..].split_at_checked(size).ok_or_else(unsupported)
+}
+
+fn large_section(bytes: &[u8]) -> Result<(&[u8], &[u8])> {
+    let header: [u8; 8] = bytes.get(..8).ok_or_else(unsupported)?.try_into().unwrap();
+    let size = usize::try_from(u64::from_be_bytes(header)).map_err(|_| unsupported())?;
+    bytes[8..].split_at_checked(size).ok_or_else(unsupported)
 }
 
 fn resources(mut bytes: &[u8], layered: bool) -> Result<Option<&[u8]>> {
@@ -116,17 +119,28 @@ fn unpack_row(mut encoded: &[u8], output: &mut Vec<u8>, width: usize) -> Result<
     Ok(())
 }
 
-fn planar(compression: u16, mut bytes: &[u8], width: usize, height: usize) -> Result<Vec<u8>> {
+fn planar(
+    compression: u16,
+    mut bytes: &[u8],
+    width: usize,
+    height: usize,
+    large: bool,
+) -> Result<Vec<u8>> {
     let expected = width * height * 3;
     match compression {
         0 if bytes.len() == expected => Ok(bytes.to_vec()),
         1 => {
-            let table_size = height * 3 * 2;
+            let row_size = if large { 4 } else { 2 };
+            let table_size = height * 3 * row_size;
             let table = bytes.get(..table_size).ok_or_else(unsupported)?;
             bytes = &bytes[table_size..];
             let mut output = Vec::with_capacity(expected);
-            for row in table.chunks_exact(2) {
-                let size = usize::from(u16::from_be_bytes(row.try_into().unwrap()));
+            for row in table.chunks_exact(row_size) {
+                let size = if large {
+                    u32_at(row, 0)?
+                } else {
+                    usize::from(u16_at(row, 0)?)
+                };
                 unpack_row(
                     bytes.get(..size).ok_or_else(unsupported)?,
                     &mut output,
@@ -165,8 +179,9 @@ fn planar(compression: u16, mut bytes: &[u8], width: usize, height: usize) -> Re
     }
 }
 
-pub(in crate::project) fn render(bytes: &[u8]) -> Result<RgbImage> {
-    if !bytes.starts_with(b"8BPS\0\x01")
+pub(in crate::project) fn render(bytes: &[u8], large: bool) -> Result<RgbImage> {
+    if !bytes.starts_with(b"8BPS")
+        || u16_at(bytes, 4)? != if large { 2 } else { 1 }
         || bytes.get(6..12) != Some(&[0; 6])
         || u16_at(bytes, 12)? != 3
         || u16_at(bytes, 22)? != 8
@@ -183,12 +198,16 @@ pub(in crate::project) fn render(bytes: &[u8]) -> Result<RgbImage> {
     }
     let (color, remaining) = section(bytes.get(26..).ok_or_else(unsupported)?)?;
     let (image_resources, remaining) = section(remaining)?;
-    let (layers, image) = section(remaining)?;
+    let (layers, image) = if large {
+        large_section(remaining)?
+    } else {
+        section(remaining)?
+    };
     if !color.is_empty() {
         return Err(unsupported());
     }
     let profile = resources(image_resources, !layers.is_empty())?;
-    let channels = planar(u16_at(image, 0)?, &image[2..], width, height)?;
+    let channels = planar(u16_at(image, 0)?, &image[2..], width, height, large)?;
     let pixels = width * height;
     let rgb: Vec<u8> = (0..pixels)
         .flat_map(|i| [channels[i], channels[i + pixels], channels[i + 2 * pixels]])

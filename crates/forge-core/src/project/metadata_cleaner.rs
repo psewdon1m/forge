@@ -910,7 +910,7 @@ impl Project {
                         AssetFormat::Tiff if output_format == AssetFormat::Pdf => "Rebuilt all supported TIFF pages as an image-only PDF.",
                         AssetFormat::Gif | AssetFormat::Png | AssetFormat::Webp if animation => "Rebuilt each visible state as an opaque APNG. Timing, full play count and any separate poster were verified.",
                         AssetFormat::Gif | AssetFormat::Png | AssetFormat::Webp if states.is_some() => "Rebuilt every displayed state in order as an image-only PDF. Playback timing and looping were discarded.",
-                        AssetFormat::Psd => "Rebuilt the saved RGB composite as PNG. Editable layers, resources, masks and smart objects were excluded.",
+                        AssetFormat::Psd | AssetFormat::Psb => "Rebuilt the saved RGB composite as PNG. Editable layers, resources, masks and smart objects were excluded.",
                         AssetFormat::Raw => "Developed the primary sensor image to SDR PNG. Large images may be reduced. Sensor values, previews and camera tags were excluded.",
                         AssetFormat::Heic => "Rebuilt the single supported SDR HEIC image as PNG. Container metadata was excluded.",
                         _ if output_format == AssetFormat::Wav => "Rebuilt the complete mono or stereo audio as PCM WAVE. Container metadata and attached covers were excluded. The audible content is preserved.",

@@ -29,7 +29,7 @@ impl Group {
     pub(crate) fn of(format: AssetFormat) -> Option<Self> {
         use AssetFormat::*;
         Some(Self(match format {
-            Png | Jpeg | Webp | Gif | Exr | Tiff | Heic | Psd => 0,
+            Png | Jpeg | Webp | Gif | Exr | Tiff | Heic | Psd | Psb => 0,
             Raw => 1,
             Webm | Mp4 | Mov | Mkv => 2,
             Wav | Mp3 | Flac | Aac | M4a => 3,

@@ -166,7 +166,7 @@ export type SchemeDocument = SchemeGraph & { viewport: ProjectViewport };
 export type VideoFormat = 'webm' | 'mp4' | 'mov' | 'mkv';
 export type ModelFormat = 'obj' | 'fbx' | 'gltf' | 'glb' | 'usd' | 'abc' | 'step';
 export type ModelAsset = { id: string; src: string; base: string; animation?: { start: number; count: number; rate: number } };
-export type AssetFormat = 'png' | 'jpeg' | 'webp' | 'gif' | 'exr' | 'raw' | 'tiff' | 'heic' | 'psd'
+export type AssetFormat = 'png' | 'jpeg' | 'webp' | 'gif' | 'exr' | 'raw' | 'tiff' | 'heic' | 'psd' | 'psb'
   | 'txt' | 'md' | 'json' | 'svg' | 'svgz' | 'pdf' | 'ai' | 'eps' | 'docx' | 'odt' | 'pptx' | 'csv' | 'tsv' | 'xlsx'
   | 'wav' | 'mp3' | 'flac' | 'aac' | 'm4a' | 'zip' | '7z' | 'rar' | 'exe' | 'dll'
   | 'ttf' | 'otf' | 'ttc' | 'woff' | 'woff2' | 'opaque' | VideoFormat | ModelFormat;

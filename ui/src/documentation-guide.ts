@@ -169,7 +169,7 @@ export const guide: DocChapter[] = [
         keywords: 'extensions codecs jpg wav pdf pptx 3d model zip exiftool ffmpeg',
         sections: [
           { title: 'Images, media and models', terms: [
-            ['Still and animated images', '.png, .jpg, .jpeg, .webp, .gif, .exr, .tif, .tiff, .heic, .heif, .psd'],
+            ['Still and animated images', '.png, .jpg, .jpeg, .webp, .gif, .exr, .tif, .tiff, .heic, .heif, .psd, .psb (saved RGB8 composite)'],
             ['Camera RAW', '.raw, .dng, .cr2, .cr3, .crw, .nef, .nrw, .arw, .srf, .sr2, .raf, .rw2, .rwl, .orf, .pef, .srw, .mrw, .iiq, .mos, .3fr, .fff, .kdc, .dcr, .dcs, .erf, .mef, .x3f, .ari'],
             ['Video', '.mp4, .mov, .webm, .mkv and .prores for compatible QuickTime files'],
             ['Audio', '.wav, .mp3, .flac, .aac, .m4a'],

@@ -1,6 +1,6 @@
 const cameraRawExtensions = ['dng', 'cr2', 'cr3', 'crw', 'nef', 'nrw', 'arw', 'srf', 'sr2', 'raf', 'rw2', 'rwl',
   'orf', 'pef', 'srw', 'mrw', 'iiq', 'mos', '3fr', 'fff', 'kdc', 'dcr', 'dcs', 'erf', 'mef', 'x3f', 'ari'];
-export const displayImageFormats = ['exr', 'raw', 'tiff', 'heic', 'psd'];
+export const displayImageFormats = ['exr', 'raw', 'tiff', 'heic', 'psd', 'psb'];
 export const imageFormats = ['png', 'jpeg', 'webp', 'gif', ...displayImageFormats];
 export const videoFormats = ['webm', 'mp4', 'mov', 'mkv'];
 export const vectorFormats = ['svg', 'svgz', 'pdf', 'ai', 'eps'];

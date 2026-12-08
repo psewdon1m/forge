@@ -137,6 +137,23 @@ pub(in crate::project) fn prepare_observed(
     }
 }
 
+pub(crate) fn psb_display(
+    source: &[u8],
+    observe: &mut impl FnMut() -> Result<()>,
+) -> Result<DynamicImage> {
+    let packet = prepare_observed(source, AssetFormat::Psb, observe)?;
+    let sequence = read_packet(&packet)?;
+    let [page] = sequence.pages.as_slice() else {
+        return Err(unsupported());
+    };
+    if sequence.animated {
+        return Err(unsupported());
+    }
+    RgbImage::from_raw(page.width, page.height, page.rgb.to_vec())
+        .map(DynamicImage::ImageRgb8)
+        .ok_or_else(unsupported)
+}
+
 pub fn run_raster_redaction_worker(
     format: Option<&str>,
     input: impl Read,
@@ -159,10 +176,10 @@ pub fn run_raster_redaction_worker(
             Some("gif") => animation::gif(&bytes, &mut output),
             Some("webp") => animation::webp(&bytes, &mut output),
             Some("tiff") => tiff(&bytes, &mut output),
-            Some("psd") => {
-                crate::project::metadata_cleaner::composite::render(&bytes).and_then(|image| {
-                    rgb_packet(image.width(), image.height(), image.as_raw(), &mut output)
-                })
+            Some(kind @ ("psd" | "psb")) => {
+                crate::project::metadata_cleaner::composite::render(&bytes, kind == "psb").and_then(
+                    |image| rgb_packet(image.width(), image.height(), image.as_raw(), &mut output),
+                )
             }
             Some("raw") => crate::assets::privacy_raw_display(&bytes).and_then(|image| {
                 let mut packet = Packet::new(&mut output, false)?;
