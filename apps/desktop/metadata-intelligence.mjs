@@ -68,8 +68,13 @@ export class MetadataIntelligence {
     const objectQueries = [...new Set(labels.map(label => label.trim().toLowerCase()))];
     const fullVideo = input.fullVideo === true;
     const visualMode = input.visualMode ?? 'everyFrame';
+    const speechLimitMs = input.speechLimitMs;
     if (fullVideo && !['everyFrame', 'sampled'].includes(visualMode)) {
       return fail('INVALID_INPUT', 'Choose a visual analysis mode.');
+    }
+    if (speechLimitMs !== undefined && (!fullVideo || !input.transcribe || !Number.isSafeInteger(speechLimitMs)
+      || speechLimitMs <= 0 || !Number.isSafeInteger(speechLimitMs * 16))) {
+      return fail('INVALID_INPUT', 'Choose a positive speech limit for full video analysis with transcription enabled.');
     }
     const key = selectionKey(input);
     const controller = new AbortController();
@@ -307,7 +312,8 @@ async function analyzeContent(identity, units, embedded, source, directory, inpu
         const measured = bounded && pcmMetrics(bounded);
         if (measured) {
           signals.push({ kind: 'audioMeasurements', method: 'PCM sample', ...measured });
-          check('Audio sample', measured.endMs >= 45_000 ? 'partial' : 'complete', 'Measures up to 45 seconds of the first audio stream.');
+          const isBounded = identity.kind === 'video' || measured.endMs >= 45_000;
+          check('Audio sample', isBounded ? 'partial' : 'complete', 'Measures up to 45 seconds of the first audio stream.');
           if (input.transcribe) {
             try {
               const speech = await services.transcribe(wavForSpeech(bounded), measured.endMs, input.language, signal);
@@ -318,8 +324,8 @@ async function analyzeContent(identity, units, embedded, source, directory, inpu
                 }
                 signals.push({ kind: 'speechProvenance', method: 'whisper.cpp', requestedLanguage: input.language,
                   detectedLanguage: speech.detectedLanguage, responseSha256: speech.responseSha256, endMs: measured.endMs });
-                check('Speech transcription', speech.segments.length ? 'complete' : 'empty',
-                  'The local whisper.cpp provider returned bounded, time-aligned segments.');
+                check('Speech transcription', isBounded ? 'partial' : speech.segments.length ? 'complete' : 'empty',
+                  `Local Whisper examined a ${(measured.endMs / 1000).toFixed(3)}-second sample of the first audio stream.`);
               }
             } catch {
               signal.throwIfAborted();

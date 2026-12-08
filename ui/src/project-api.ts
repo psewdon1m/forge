@@ -365,9 +365,11 @@ export type MetadataIntelligence = {
     pageReadInterrupted?: number | null; readIssue?: 'passwordRequired' | 'readTimeout' | 'readFailed';
   } }[];
   timeline?: {
-    status: string; durationMs: number | null; visualMode: 'everyFrame' | 'sampled'; exportable: boolean;
+    status: string; durationMs: number | null; visualMode: 'everyFrame' | 'sampled'; exportable: boolean; speechLimitMs?: number | null;
     tracks: { index: number; kind: string; codec: string; status: string; frames: number; detectionFrames: number;
-      ocrFrames: number; audioWindows: number; transcriptWindows: number; cues: number; lastMs: number | null }[];
+      ocrFrames: number; audioWindows: number; transcriptWindows: number; cues: number; lastMs: number | null;
+      speech?: { status: 'notRequested' | 'partial' | 'complete'; decodedMs: number; asrMs: number; silenceMs: number;
+        unavailableMs: number; skippedLimitMs: number } }[];
   };
 };
 export type MetadataIntelligenceProgress = {
@@ -824,7 +826,7 @@ declare global {
         onMetadataReport(listener: (projectId: string) => void): () => void;
         metadataForensic(input: MetadataSelection): Promise<Reply<MetadataForensic>>;
         metadataIntelligence(input: MetadataSelection & { language: 'auto' | 'en' | 'ru'; transcribe: boolean;
-          fullVideo?: boolean; visualMode?: 'everyFrame' | 'sampled'; objectQueries?: string[] }): Promise<Reply<MetadataIntelligence>>;
+          fullVideo?: boolean; visualMode?: 'everyFrame' | 'sampled'; objectQueries?: string[]; speechLimitMs?: number }): Promise<Reply<MetadataIntelligence>>;
         cancelMetadataIntelligence(input: MetadataSelection): Promise<Reply<null>>;
         metadataIntelligenceProgress(input: MetadataSelection): Promise<Reply<MetadataIntelligenceProgress | null>>;
         exportMetadataVideoTimeline(input: MetadataSelection): Promise<Reply<boolean>>;

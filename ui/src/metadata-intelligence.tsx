@@ -3,6 +3,7 @@ import type { MetadataIntelligence, MetadataIntelligenceProgress, MetadataSelect
 import { useMetadataReport } from './metadata-report';
 
 type Unit = MetadataIntelligence['units'][number];
+type Track = NonNullable<MetadataIntelligence['timeline']>['tracks'][number];
 const methodLabels: Record<string, string> = {
   fileText: 'File text', docxText: 'DOCX body', svgText: 'SVG text', spreadsheetCells: 'Spreadsheet cells',
   pdfText: 'PDF text layer', windowsOcr: 'Windows OCR', portableOcr: 'Local OCR', subtitles: 'Subtitles', whisperTranscript: 'Whisper transcript',
@@ -17,6 +18,21 @@ function coordinate({ page, line, sheet, row, startMs, endMs, timeMs, track, box
   ].filter(Boolean).join(' · ');
 }
 
+function trackCoverage(track: Track) {
+  if (track.kind === 'video') return track.detectionFrames + '/' + track.frames + ' object frames · ' + track.ocrFrames + ' OCR samples';
+  if (track.kind !== 'audio') return track.cues + ' cues';
+  const coverage = track.speech;
+  if (!coverage) return track.audioWindows + ' audio windows · ' + track.transcriptWindows + ' transcribed';
+  const seconds = (milliseconds: number) => (milliseconds / 1000).toFixed(3) + ' s';
+  const decoded = seconds(coverage.decodedMs) + ' decoded';
+  if (coverage.status === 'notRequested') return decoded + ' · Speech analysis not requested';
+  return [decoded, seconds(coverage.asrMs) + ' analyzed by Whisper',
+    coverage.silenceMs > 0 && seconds(coverage.silenceMs) + ' examined silence',
+    coverage.unavailableMs > 0 && seconds(coverage.unavailableMs) + ' without a result',
+    coverage.skippedLimitMs > 0 && seconds(coverage.skippedLimitMs) + ' beyond the speech limit',
+  ].filter(Boolean).join(' · ');
+}
+
 export function IntelligenceEvidence({ video, image, ...selection }: MetadataSelection & { video: boolean; image: boolean }) {
   const [report, setReport] = useMetadataReport(selection, 'intelligence');
   const [busy, setBusy] = useState(false);
@@ -24,6 +40,7 @@ export function IntelligenceEvidence({ video, image, ...selection }: MetadataSel
   const [language, setLanguage] = useState<'auto' | 'en' | 'ru'>('auto');
   const [visualMode, setVisualMode] = useState<'everyFrame' | 'sampled'>('everyFrame');
   const [includeSpeech, setIncludeSpeech] = useState(false);
+  const [speechScope, setSpeechScope] = useState('full');
   const [objectLabels, setObjectLabels] = useState('');
   const [progress, setProgress] = useState<MetadataIntelligenceProgress | null>(null);
   const [message, setMessage] = useState('');
@@ -54,7 +71,10 @@ export function IntelligenceEvidence({ video, image, ...selection }: MetadataSel
     setMessage('');
     try {
       const objectQueries = objectLabels.split(',').map(label => label.trim()).filter(Boolean);
-      const result = await window.forge?.project.metadataIntelligence({ ...selection, language, transcribe, fullVideo, visualMode, objectQueries });
+      const speechLimitMs = fullVideo && transcribe && speechScope === 'sample' ? 30_000 : undefined;
+      const result = await window.forge?.project.metadataIntelligence({
+        ...selection, language, transcribe, fullVideo, visualMode, objectQueries, speechLimitMs,
+      });
       if (result?.ok) { setReport(result.value); setQuery(''); setFocused(undefined); setCount(12); }
       else setMessage(result?.error.message ?? 'Intelligence analysis is unavailable.');
     } catch { setMessage('Could not analyze this file.'); }
@@ -103,14 +123,21 @@ export function IntelligenceEvidence({ video, image, ...selection }: MetadataSel
           <option value="everyFrame">Every frame</option><option value="sampled">Every two seconds</option>
         </select></label>
         <label className="metadata-report-check"><input type="checkbox" checked={includeSpeech}
-          data-help="Run local Whisper on the full audio tracks. This increases processing time."
+          data-help="Run local Whisper on the selected portion of the audio tracks."
           onChange={event => setIncludeSpeech(event.target.checked)} />
-          Transcribe the full audio locally with Whisper</label>
-        {includeSpeech && <label className="metadata-report-field">Full video speech language <select value={language}
-          data-help="Choose the spoken language or let Whisper detect it."
-          onChange={event => setLanguage(event.target.value as typeof language)}>
-          <option value="auto">Auto</option><option value="en">English</option><option value="ru">Russian</option>
-        </select></label>}
+          Transcribe audio locally with Whisper</label>
+        {includeSpeech && <>
+          <label className="metadata-report-field">Speech coverage <select value={speechScope}
+            data-help="Use the full audio or a single 30-second budget across audio tracks in stream order."
+            onChange={event => setSpeechScope(event.target.value)}>
+            <option value="full">Full audio</option><option value="sample">30 seconds total</option>
+          </select></label>
+          <label className="metadata-report-field">Full video speech language <select value={language}
+            data-help="Choose the spoken language or let Whisper detect it."
+            onChange={event => setLanguage(event.target.value as typeof language)}>
+            <option value="auto">Auto</option><option value="en">English</option><option value="ru">Russian</option>
+          </select></label>
+        </>}
         <button type="button" onClick={() => void analyze(includeSpeech, true)}>Analyze full video</button>
       </fieldset>}
     </div>
@@ -125,12 +152,11 @@ export function IntelligenceEvidence({ video, image, ...selection }: MetadataSel
         <h3>Full video timeline</h3>
         <p>{report.timeline.status} · {report.timeline.visualMode === 'everyFrame' ? 'Every frame' : 'Every two seconds'}
           {report.timeline.durationMs !== null && ' · ' + (report.timeline.durationMs / 1000).toFixed(3) + ' s'}</p>
+        {report.timeline.speechLimitMs != null && <p>Speech analysis limit {(report.timeline.speechLimitMs / 1000).toFixed(3)} s across all audio tracks</p>}
         <table><thead><tr><th scope="col">Track</th><th scope="col">Coverage</th><th scope="col">Status</th></tr></thead>
           <tbody>{report.timeline.tracks.map(track => <tr key={track.index}>
             <th scope="row">{track.kind} {track.index} · {track.codec}</th>
-            <td>{track.kind === 'video' ? track.detectionFrames + '/' + track.frames + ' object frames · ' + track.ocrFrames + ' OCR samples'
-              : track.kind === 'audio' ? track.audioWindows + ' audio windows · ' + track.transcriptWindows + ' transcribed'
-              : track.cues + ' cues'}</td><td>{track.status}</td>
+            <td>{trackCoverage(track)}</td><td>{track.status}</td>
           </tr>)}</tbody></table>
         {report.timeline.exportable && <button type="button" disabled={analyzing || saving} onClick={() => void save(true)}>Export video coverage timeline</button>}
       </section> : ['audio', 'video'].includes(report.source.kind) && <section className="metadata-report-panel">

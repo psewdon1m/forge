@@ -121,6 +121,12 @@ enum Measure {
     AudioWindows,
     AnalyzedSpeechWindows,
     UnavailableSpeechWindows,
+    SpeechLimitMilliseconds,
+    DecodedAudioMilliseconds,
+    AsrAudioMilliseconds,
+    ObservedSilenceMilliseconds,
+    AsrUnavailableMilliseconds,
+    AsrSkippedAtLimitMilliseconds,
 }
 
 impl Measure {
@@ -153,6 +159,12 @@ impl Measure {
             Self::AudioWindows => "Audio windows",
             Self::AnalyzedSpeechWindows => "Analyzed speech windows",
             Self::UnavailableSpeechWindows => "Unavailable speech windows",
+            Self::SpeechLimitMilliseconds => "Speech analysis limit (ms)",
+            Self::DecodedAudioMilliseconds => "Decoded audio (ms)",
+            Self::AsrAudioMilliseconds => "Audio analyzed by ASR (ms)",
+            Self::ObservedSilenceMilliseconds => "Examined digital silence (ms)",
+            Self::AsrUnavailableMilliseconds => "Audio without an ASR result (ms)",
+            Self::AsrSkippedAtLimitMilliseconds => "Audio beyond the speech analysis limit (ms)",
         }
     }
 }
@@ -339,6 +351,28 @@ impl PublicReport {
                         if let Some(total) = total {
                             counts.push((measure, total));
                         }
+                    }
+                    for (measure, field) in [
+                        (Measure::DecodedAudioMilliseconds, "decodedMs"),
+                        (Measure::AsrAudioMilliseconds, "asrMs"),
+                        (Measure::ObservedSilenceMilliseconds, "silenceMs"),
+                        (Measure::AsrUnavailableMilliseconds, "unavailableMs"),
+                        (Measure::AsrSkippedAtLimitMilliseconds, "skippedLimitMs"),
+                    ] {
+                        if let Some(total) = tracks
+                            .iter()
+                            .filter(|track| track["kind"] == "audio")
+                            .filter_map(|track| track["speech"][field].as_u64())
+                            .reduce(u64::saturating_add)
+                        {
+                            counts.push((measure, total));
+                        }
+                    }
+                    if let Some(limit) = report
+                        .pointer("/timeline/speechLimitMs")
+                        .and_then(Value::as_u64)
+                    {
+                        counts.push((Measure::SpeechLimitMilliseconds, limit));
                     }
                 }
             }

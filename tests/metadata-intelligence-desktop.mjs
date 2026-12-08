@@ -350,7 +350,7 @@ try {
   if (fullVideo) {
     await page.getByRole('button', { name: '16-full-video.mp4', exact: true }).click();
     if (!await panel.isVisible()) await inspector.getByRole('button', { name: 'Intelligence', exact: true }).click();
-    await panel.getByRole('checkbox', { name: 'Transcribe the full audio locally with Whisper' }).check();
+    await panel.getByRole('checkbox', { name: 'Transcribe audio locally with Whisper' }).check();
     await panel.getByLabel('Full video speech language').selectOption('en');
     await panel.getByRole('button', { name: 'Analyze full video', exact: true }).click();
     await expect(panel.getByRole('status')).toContainText(/Analyzing|Verifying/u);
@@ -378,12 +378,15 @@ try {
     const records = privateTimeline.trim().split('\n').map(line => JSON.parse(line));
     const header = records[0], summary = records.at(-1);
     assert(header.bytes > 32 * 1024 * 1024 && header.durationMs >= 75_000 && header.visualMode === 'everyFrame');
+    assert.equal(summary.speechLimitMs, null);
     assert.equal(header.sha256, sourceDigest(await readFile(path.join(project, '16-full-video.mp4'))));
     const frames = records.filter(item => item.type === 'frame');
     assert.equal(frames.length, 75);
     assert(!frames.filter(item => item.timeMs < 55_000).some(item => item.objects?.length), 'the opening black frames are negative controls');
     assert(frames.some(item => item.timeMs >= 69_000 && item.objects?.some(object => object.label === 'person')));
     assert.equal(summary.tracks.filter(track => track.kind === 'audio' && track.lastMs >= 74_000).length, 2);
+    assert(summary.tracks.filter(track => track.kind === 'audio').every(({ speech }) => speech.status === 'complete'
+      && speech.asrMs + speech.silenceMs === speech.decodedMs && speech.skippedLimitMs === 0));
     assert.equal(records.filter(item => item.type === 'text' && item.method === 'subtitles' && item.startMs >= 68_000).length, 2);
     const lateSpeech = records.filter(item => item.type === 'text' && item.method === 'whisperTranscript' && item.startMs >= 60_000);
     assert.match(lateSpeech.map(item => item.text).join(' '), /what your country can do for you/i);

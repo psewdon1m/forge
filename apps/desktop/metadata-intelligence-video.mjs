@@ -11,6 +11,7 @@ const maxTimelineBytes = 512 * 1024 * 1024;
 const timelineStatusReserve = 256 * 1024;
 const frameBytes = detectorSide * detectorSide * 3;
 const audioWindowBytes = 30 * 16_000 * 2;
+const samplesPerMs = 16;
 const ocrIntervalMs = 15_000;
 const bitmapSubtitles = new Set(['hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle', 'xsub']);
 
@@ -38,9 +39,12 @@ export async function scanFullVideo(identity, source, directory, timeline, selec
   const tracks = [];
   const sampleObjects = [];
   const ocrRuntime = services.objectRuntime && path.join(services.objectRuntime, 'ocr');
+  const speechLimitMs = selection.speechLimitMs ?? null;
+  const speechBudget = { remainingSamples: speechLimitMs === null ? Infinity : speechLimitMs * samplesPerMs };
   try {
     await append({ type: 'source', versionId: identity.versionId, sha256: identity.sha256, bytes: identity.sourceBytes,
-      durationMs: media.durationMs, visualMode: selection.visualMode, detector: detectorDescription });
+      durationMs: media.durationMs, visualMode: selection.visualMode, detector: detectorDescription,
+      ...(selection.transcribe && { speechLimitMs }) });
     const addText = async (value, method, location) => {
       text.add(value, method, location);
       await append({ type: 'text', method, text: value, ...location });
@@ -62,7 +66,7 @@ export async function scanFullVideo(identity, source, directory, timeline, selec
           if (track.kind === 'video') {
             await videoTrack(source, directory, track, report, detector, selection.visualMode, signal, advance, append, addText, sampleObjects, ocrRuntime);
           } else if (track.kind === 'audio') {
-            await audioTrack(source, directory, track, report, selection, services.transcribe, signal, advance, append, addText);
+            await audioTrack(source, directory, track, report, selection, speechBudget, services.transcribe, signal, advance, append, addText);
           } else if (bitmapSubtitles.has(track.codec)) {
             report.status = 'unsupported';
           } else {
@@ -82,15 +86,32 @@ export async function scanFullVideo(identity, source, directory, timeline, selec
       }
     });
     const state = tracks.length === media.tracks.length && tracks.every(track => track.status === 'complete') ? 'complete' : 'partial';
-    summary = { status: state, durationMs: media.durationMs, visualMode: selection.visualMode, tracks, exportable: true };
+    summary = { status: state, durationMs: media.durationMs, visualMode: selection.visualMode, tracks, exportable: true,
+      ...(selection.transcribe && { speechLimitMs }) };
     await append({ type: 'summary', ...summary }, true);
     await file.sync();
     checks.push({ name: 'Video timeline', status: state,
       detail: 'Processes every decoded video frame or a two-second sample according to the selected mode, reads all supported audio and text tracks to EOF, and extracts overlay text every 15 seconds.' });
+    if (selection.transcribe) checks.push(speechCheck(media.tracks, tracks, speechLimitMs));
     signals.push(...sampleObjects);
   } finally { await file.close(); }
   const base = text.finish();
   return { algorithm: 'forge.metadata.intelligence.v1', ...base, signals, checks: [...checks, ...base.checks], timeline: summary };
+}
+
+function speechCheck(expectedTracks, completedTracks, limitMs) {
+  const trackCount = expectedTracks.filter(track => track.kind === 'audio').length;
+  if (!trackCount) return { name: 'Speech transcription', status: 'notApplicable', detail: 'The video has no audio track.' };
+  const reports = completedTracks.filter(track => track.kind === 'audio' && track.speech).map(track => track.speech);
+  const sum = field => reports.reduce((total, report) => total + report[field], 0);
+  const seconds = milliseconds => (milliseconds / 1000).toFixed(3);
+  const complete = reports.length === trackCount && reports.every(report => report.status === 'complete');
+  const detail = [`Local Whisper analyzed ${seconds(sum('asrMs'))} s of ${seconds(sum('decodedMs'))} s of decoded audio.`];
+  if (sum('silenceMs')) detail.push(`Digital silence accounted for ${seconds(sum('silenceMs'))} s of examined audio.`);
+  if (limitMs !== null) detail.push(`The ${seconds(limitMs)} s file limit left ${seconds(sum('skippedLimitMs'))} s of decoded audio outside speech analysis.`);
+  if (sum('unavailableMs')) detail.push(`The provider returned no valid result for ${seconds(sum('unavailableMs'))} s.`);
+  if (reports.length < trackCount) detail.push(`The scan reached ${reports.length} of ${trackCount} audio tracks.`);
+  return { name: 'Speech transcription', status: complete ? 'complete' : 'partial', detail: detail.join(' ') };
 }
 
 async function videoTrack(source, directory, track, report, detector, mode, signal, advance, append, addText, preview, runtime) {
@@ -148,45 +169,67 @@ function pngFromRgb(rgb) {
   return nativeImage.createFromBitmap(bitmap, { width: detectorSide, height: detectorSide }).toPNG();
 }
 
-async function audioTrack(source, directory, track, report, selection, transcribe, signal, advance, append, addText) {
+async function audioTrack(source, directory, track, report, selection, budget, transcribe, signal, advance, append, addText) {
   let samples = 0;
+  let limited = false;
+  const coverage = { status: selection.transcribe ? 'partial' : 'notRequested',
+    decodedMs: 0, asrMs: 0, silenceMs: 0, unavailableMs: 0, skippedLimitMs: 0 };
+  report.speech = coverage;
   const finished = await decodeTrack(source, directory, track.index, ['-vn', '-sn', '-ac', '1', '-ar', '16000',
     '-af', 'aresample=16000:async=1:first_pts=0', '-f', 's16le'], signal, async (stdout, stderr) => {
     stderr.resume();
     for await (const pcm of blocks(stdout, audioWindowBytes)) {
       signal.throwIfAborted();
+      if (pcm.length % 2 !== 0) throw new Error('Incomplete PCM sample');
       const metrics = pcmMetrics(pcm);
       if (!metrics) continue;
-      const startMs = Math.round(samples / 16);
-      samples += Math.floor(pcm.length / 2);
-      const endMs = Math.round(samples / 16);
+      const blockStart = samples;
+      const blockSamples = pcm.length / 2;
+      const startMs = Math.round(blockStart / samplesPerMs);
+      samples += blockSamples;
+      const endMs = Math.round(samples / samplesPerMs);
+      coverage.decodedMs = endMs;
       report.audioWindows++;
       await append({ type: 'audio', track: track.index, ...metrics, startMs, endMs });
       advance(endMs);
       if (!selection.transcribe) continue;
-      if (metrics.peakDbfs === null) {
+      const coveredSamples = Math.min(blockSamples, budget.remainingSamples);
+      budget.remainingSamples -= coveredSamples;
+      limited ||= coveredSamples < blockSamples;
+      const speechEndMs = Math.round((blockStart + coveredSamples) / samplesPerMs);
+      coverage.skippedLimitMs += endMs - speechEndMs;
+      if (!coveredSamples) continue;
+      const covered = pcm.subarray(0, coveredSamples * 2);
+      const durationMs = speechEndMs - startMs;
+      const silent = coveredSamples === blockSamples ? metrics.peakDbfs === null : !covered.some(byte => byte !== 0);
+      if (silent) {
         report.transcriptWindows++;
-        await append({ type: 'speechSilence', track: track.index, startMs, endMs });
+        coverage.silenceMs += durationMs;
+        await append({ type: 'speechSilence', track: track.index, startMs, endMs: speechEndMs });
         continue;
       }
+      let speech;
       try {
         const providerSignal = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
-        const speech = await transcribe(wavForSpeech(pcm), metrics.endMs, selection.language, providerSignal);
-        if (!speech) throw new Error('Invalid transcript timing');
-        report.transcriptWindows++;
-        for (const unit of speech.segments) {
-          await addText(unit.text, 'whisperTranscript', { track: track.index, startMs: startMs + unit.startMs, endMs: startMs + unit.endMs });
-        }
-        await append({ type: 'speechProvenance', track: track.index, startMs, endMs, language: speech.detectedLanguage,
-          responseSha256: speech.responseSha256 });
-      } catch (error) {
-        signal.throwIfAborted();
-        if (error?.message === 'Timeline output limit') throw error;
+        speech = await transcribe(wavForSpeech(covered), durationMs, selection.language, providerSignal);
+      } catch { signal.throwIfAborted(); }
+      if (!speech) {
         report.unavailableWindows++;
+        coverage.unavailableMs += durationMs;
+        continue;
       }
+      report.transcriptWindows++;
+      coverage.asrMs += durationMs;
+      for (const unit of speech.segments) {
+        await addText(unit.text, 'whisperTranscript', { track: track.index, startMs: startMs + unit.startMs, endMs: startMs + unit.endMs });
+      }
+      await append({ type: 'speechProvenance', track: track.index, startMs, endMs: speechEndMs, language: speech.detectedLanguage,
+        responseSha256: speech.responseSha256 });
     }
   });
-  if (!finished.success || !report.audioWindows || report.unavailableWindows) report.status = 'partial';
+  const partial = !finished.success || !report.audioWindows || report.unavailableWindows || limited;
+  if (partial) report.status = 'partial';
+  if (selection.transcribe && !partial) coverage.status = 'complete';
 }
 
 async function subtitleTrack(source, directory, track, report, signal, advance, addText) {

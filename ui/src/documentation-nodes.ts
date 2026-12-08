@@ -119,8 +119,8 @@ export const nodeChapters: DocChapter[] = [
           ] },
           { title: 'Analyze full video', steps: [
             'Choose Every frame or Every two seconds for object detection. Frame sampling gives a quicker overview and can miss short events.',
-            'Enable local Whisper if you need full audio transcription, then set the speech language or leave it on Auto. Start Analyze full video and watch the track and frame progress.',
-            'Review per-track coverage and export its timeline as JSONL. It includes frame and track positions and coverage counts. Export content analysis summary saves the counts and coverage as JSON. Evidence text stays in the Inspector.',
+            'Enable local Whisper and choose full audio or a 30-second limit shared across the audio tracks. The limit counts examined audio, including digital silence. Set the speech language or leave it on Auto.',
+            'Review per-track coverage after analysis. The timeline distinguishes decoded audio, Whisper analysis, digital silence, provider failures and audio beyond the limit. The JSONL timeline and JSON summary contain coverage. Evidence text stays in the Inspector.',
           ] },
         ],
         related: ['node-metadata', 'metadata-evidence', 'settings-metadata'],
