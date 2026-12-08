@@ -1302,7 +1302,8 @@ pub(super) fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
 }
 
 pub(super) fn ephemeral() -> Result<NativeFile> {
-    let path = std::env::temp_dir().join(format!("forge-cleaned-{}", Uuid::new_v4()));
+    let directory = crate::local_tool::private_work_root()?.unwrap_or_else(std::env::temp_dir);
+    let path = directory.join(format!("result-{}", Uuid::new_v4()));
     let mut options = OpenOptions::new();
     options.read(true).write(true).create_new(true);
     #[cfg(windows)]

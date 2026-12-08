@@ -22,6 +22,7 @@ import { GitBindings } from './git-bindings.mjs';
 import { conversionTargets, relativeFolder, saverExportFolder, WorkflowRunner } from './workflow-runner.mjs';
 import { reviewRedactionDocumentPage, reviewSemanticVisual, scanSemanticVisual, withRedactionDocumentSource } from './workflow-pdf.mjs';
 import { prepareSemanticReport } from './privacy-semantic.mjs';
+import { PrivacyWork } from './privacy-work.mjs';
 import { layoutRasterArguments } from './workflow-layout.mjs';
 import { layoutImage, layoutImageFormats, layoutMediaFormats } from './layout-media.mjs';
 import { validLayoutExport } from './layout-export-config.mjs';
@@ -113,6 +114,7 @@ const recentProjects = new RecentProjects(app.getPath('userData'));
 const draftProjects = new DraftProjects(app.getPath('userData'));
 const gitBindings = new GitBindings(app.getPath('userData'));
 const assetOpen = new AssetOpen(app.getPath('userData'));
+const privacyWork = new PrivacyWork(app.getPath('userData'));
 let refreshImportedFiles;
 const importedFiles = new ImportedFiles(app.getPath('userData'), coreRequestWhenAvailable, (projectId, view, nodes) => {
   for (const nodeId of nodes) void assetOpen.invalidateVideos(nodeId).catch(() => {});
@@ -174,7 +176,7 @@ const workflow = new WorkflowRunner(async (command, options) => {
     if (window && !window.isDestroyed()) window.webContents.send('forge:project:workflow-event', { projectId, nodeId, status, view, signalSchedules, signalDelivery });
   }, rendererDirectory, () => hardwareAcceleration, event => diagnostics.workflowStep(event),
   (projectId, nodeId, context) => liveEditors.ready(projectId, nodeId, context),
-  (projectId, nodeId, expectedVersion, context) => liveEditors.render(projectId, nodeId, expectedVersion, context));
+  (projectId, nodeId, expectedVersion, context) => liveEditors.render(projectId, nodeId, expectedVersion, context), privacyWork);
 const editorRenderRequests = new Map();
 let directoryWatcher;
 let directoryWatchTimer;
@@ -198,7 +200,8 @@ const speechPort = Number.isInteger(semanticPort) && semanticPort > 0 && semanti
 const bundledSpeech = Boolean(installedMetadata) || (fixtureMode && !speechPort &&
   existsSync(path.join(objectRuntime, 'whisper', 'whisper-cli.exe')));
 const metadataIntelligence = new MetadataIntelligence({
-  rendererDirectory, profile: app.getPath('userData'), objectRuntime: path.isAbsolute(objectRuntime) ? objectRuntime : undefined,
+  privacyWork,
+  rendererDirectory, objectRuntime: path.isAbsolute(objectRuntime) ? objectRuntime : undefined,
   transcribe: (audio, duration, language, signal) => bundledSpeech
     ? transcribeBundledWav(objectRuntime, audio, duration, language, signal)
     : transcribeLocalWav(audio, duration, language, signal, speechPort),
@@ -2414,8 +2417,8 @@ function savedMetadataReport(input, reportKind, staged, signal) {
 async function publishMetadataReport(input, kind, reply, signal) {
   if (!reply.ok) return reply;
   if (signal?.aborted) return projectError('CANCELLED', 'The local analysis was canceled.');
-  const directory = await mkdtemp(path.join(app.getPath('userData'), 'forge-metadata-report-'));
-  const staging = path.join(directory, 'report.json');
+  const work = await privacyWork.create();
+  const staging = path.join(work.directory, 'report.json');
   try {
     const payload = signal ? { ...reply.value, automaticProfile: 'bounded-v1' } : reply.value;
     await writeFile(staging, JSON.stringify(payload), { flag: 'wx', mode: 0o600 });
@@ -2426,8 +2429,7 @@ async function publishMetadataReport(input, kind, reply, signal) {
     }
     return reply;
   } finally {
-    await unlink(staging).catch(() => {});
-    await rmdir(directory).catch(() => {});
+    await work.close();
   }
 }
 
@@ -2477,7 +2479,8 @@ bridge('semantic-source-page', input => reviewSemanticSourcePage(input), { obser
 const semanticVisualScans = new Map();
 
 async function withSemanticVisualSource(input, sourceVersion, use) {
-  const scratch = await mkdtemp(path.join(tmpdir(), 'forge-semantic-source-'));
+  const work = await privacyWork.create();
+  const scratch = work.directory;
   try {
     return await withRedactionDocumentSource(path.join(scratch, 'source.snapshot'), async destination => {
       const staged = await coreRequestWhenAvailable(input, {
@@ -2486,7 +2489,7 @@ async function withSemanticVisualSource(input, sourceVersion, use) {
       if (!staged.ok) throw Object.assign(new Error(staged.error.message), { code: staged.error.code, reply: staged });
       return staged.value;
     }, use);
-  } finally { await rmdir(scratch).catch(() => {}); }
+  } finally { await work.close(); }
 }
 
 function scanSemanticSources(input) {
@@ -2561,7 +2564,8 @@ async function reviewSemanticDocument(input, approving = false) {
   }
   if (!draft.value.document) return approving
     ? projectError('SEMANTIC_APPROVAL_OUTDATED', 'The new summary is no longer available for approval.') : draft;
-  const scratch = await mkdtemp(path.join(tmpdir(), 'forge-semantic-'));
+  const work = await privacyWork.create();
+  const scratch = work.directory;
   const { document, counterfactualVariants, snapshot, ...review } = draft.value;
   try {
     const { png, render } = await prepareSemanticReport(rendererDirectory, scratch, { document, counterfactualVariants });
@@ -2576,7 +2580,7 @@ async function reviewSemanticDocument(input, approving = false) {
     if (error.code === 'COUNTERFACTUAL_LEAK') return projectError(error.code, error.message);
     return projectError('SEMANTIC_RENDER_UNAVAILABLE', 'The neutral summary could not be rendered completely.');
   } finally {
-    await rmdir(scratch).catch(() => {});
+    await work.close();
   }
 }
 
@@ -2589,7 +2593,8 @@ async function reviewRedactionDocument(input, approving = false) {
     approving && (typeof approvalToken !== 'string' || !/^[a-f0-9]{64}$/.test(approvalToken))) {
     return projectError('REDACTION_MASK_INVALID', 'Choose a page and valid mask rectangles.');
   }
-  const scratch = await mkdtemp(path.join(tmpdir(), 'forge-redaction-doc-'));
+  const work = await privacyWork.create();
+  const scratch = work.directory;
   try {
     const { png, render, animated } = await withRedactionDocumentSource(path.join(scratch, 'source.snapshot'), async destination => {
       const reply = await coreRequestWhenAvailable(input, { kind: 'stageRedactionDocument', targetId, sourceVersion, destination });
@@ -2607,7 +2612,7 @@ async function reviewRedactionDocument(input, approving = false) {
       'REDACTION_OFFICE_CONVERSION'].includes(error.code);
     return projectError(safeCode ? error.code : 'REDACTION_RENDER_UNSUPPORTED',
       safeCode ? error.message : 'The document could not be rendered completely.');
-  } finally { await rmdir(scratch).catch(() => {}); }
+  } finally { await work.close(); }
 }
 
 bridge('metadata-intelligence', input => metadataAutoScan.foreground(async () => {
@@ -2701,16 +2706,17 @@ async function metadataForensic(input, signal) {
   })).slice(0, 32);
   const value = { ...report.value, origin: evidence };
   if (value.fileSha256 && value.checks.some(check => check.name === 'PDF revision recovery')) {
-    const directory = await mkdtemp(path.join(app.getPath('userData'), 'forge-pdf-layers-'));
-    const source = path.join(directory, 'review.pdf');
+    let work;
     try {
+      work = await privacyWork.create();
+      const source = path.join(work.directory, 'review.pdf');
       const staged = await metadataDetails(input, 'metadataSemantic', { destination: source }, { signal });
       if (!staged.ok) return staged;
       if (staged.value.sha256 && staged.value.sha256 !== value.fileSha256) {
         return projectError('SOURCE_CHANGED', 'The PDF changed during forensic analysis.');
       }
       const comparison = staged.value.kind === 'pdf' && staged.value.status === 'complete'
-        ? await inspectPdfLayers(rendererDirectory, source, directory, path.join(objectRuntime, 'ocr'), { signal }) : undefined;
+        ? await inspectPdfLayers(rendererDirectory, source, work.directory, path.join(objectRuntime, 'ocr'), { signal }) : undefined;
       if (comparison) {
         value.pdfLayers = comparison.layers;
         value.pdfLayerImages = comparison.images;
@@ -2723,8 +2729,7 @@ async function metadataForensic(input, signal) {
     } catch {
       value.checks.push({ name: 'PDF page layers', status: 'unavailable', detail: 'The PDF pages could not be compared.' });
     } finally {
-      await unlink(source).catch(() => {});
-      await rmdir(directory).catch(() => {});
+      await work?.close();
     }
   }
   return { ok: true, value };
@@ -3903,6 +3908,7 @@ async function openWindow() {
 }
 
 app.whenReady().then(async () => {
+  process.env.FORGE_PRIVATE_WORK_ROOT = await privacyWork.start().catch(() => '');
   if (!startupChallenge) void installedMetadata?.ensure().catch(() => {});
   if (process.platform === 'win32') {
     tray = new Tray(fileURLToPath(new URL('./anvil.ico', import.meta.url)));

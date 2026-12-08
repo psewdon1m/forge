@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { lstat, mkdtemp, open, readFile, rmdir, unlink } from 'node:fs/promises';
+import { lstat, open, readFile, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { nativeImage } from 'electron';
 import { ffmpeg } from './media-decoder.mjs';
@@ -16,12 +16,6 @@ const mediaKinds = new Set(['audio', 'video', 'pdf', 'image']);
 const waveformBytes = 45 * 16_000 * 2;
 const selectionKey = input => JSON.stringify([input.projectId, input.targetId, input.resultId, input.versionId]);
 const fail = (code, message) => ({ ok: false, error: { code, message } });
-
-async function discardTimeline(timeline) {
-  if (!timeline) return;
-  await unlink(timeline).catch(() => {});
-  await rmdir(path.dirname(timeline)).catch(() => {});
-}
 
 async function verifiedCopy(source, identity, signal) {
   const info = await lstat(source);
@@ -40,7 +34,7 @@ export class MetadataIntelligence {
 
   clear() {
     this.#active?.controller.abort();
-    const cleanup = Promise.all([...this.#reports.values()].map(item => discardTimeline(item.timeline)));
+    const cleanup = Promise.all([...this.#reports.values()].map(item => item.work?.close()));
     this.#reports.clear();
     return cleanup;
   }
@@ -85,14 +79,14 @@ export class MetadataIntelligence {
     const signal = AbortSignal.any(signals);
     const job = { key, controller, progress: { phase: 'verify' } };
     this.#active = job;
-    let directory;
-    let source;
+    let work;
     let timeline;
     let retained = false;
     try {
       signal.throwIfAborted();
-      directory = await mkdtemp(path.join(this.#services.profile, 'forge-intelligence-'));
-      source = path.join(directory, 'source.bin');
+      work = await this.#services.privacyWork.create();
+      const directory = work.directory;
+      const source = path.join(directory, 'source.bin');
       const prepared = fullVideo ? await this.#services.prepareFull(input, source, signal) : await this.#services.prepare(input, source, signal);
       if (!prepared.ok) return prepared;
       signal.throwIfAborted();
@@ -122,22 +116,21 @@ export class MetadataIntelligence {
       const prior = this.#reports.get(key);
       if (this.#reports.size >= 8 && !prior) {
         const first = this.#reports.keys().next().value;
-        await discardTimeline(this.#reports.get(first).timeline);
+        await this.#reports.get(first).work?.close();
         this.#reports.delete(first);
-      } else if (prior?.timeline) await discardTimeline(prior.timeline);
+      } else await prior?.work?.close();
       signal.throwIfAborted();
+      await unlink(source).catch(error => { if (error.code !== 'ENOENT') throw error; });
       retained = Boolean(timeline && report.timeline?.exportable);
       this.#reports.set(key, { projectId: input.projectId, targetId: input.targetId, resultId: input.resultId, report,
-        timeline: retained ? timeline : null });
+        timeline: retained ? timeline : null, work: retained ? work : undefined });
       return { ok: true, value: report };
     } catch {
       if (controller.signal.aborted || upstream?.aborted) return fail('SEMANTIC_CANCELED', 'Intelligence scan canceled.');
       if (signal.aborted) return fail('SEMANTIC_TIMEOUT', 'The Intelligence scan reached its time limit.');
       return fail('SEMANTIC_FAILED', 'Could not finish the Intelligence scan.');
     } finally {
-      if (source) await unlink(source).catch(() => {});
-      if (!retained && timeline) await discardTimeline(timeline);
-      if (!retained && directory) await rmdir(directory).catch(() => {});
+      if (!retained) await work?.close();
       if (this.#active === job) this.#active = undefined;
     }
   }

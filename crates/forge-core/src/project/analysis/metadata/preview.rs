@@ -35,6 +35,9 @@ pub(super) fn render(project: &Project, file: MetadataFile) -> Result<Option<Met
     let MetadataFile {
         asset, inspection, ..
     } = file;
+    if verified(project, &asset) {
+        return render_source(project, asset);
+    }
     let mime = inspection
         .as_ref()
         .map(|data| data.mime.as_str())
@@ -94,6 +97,8 @@ pub(super) fn render_source(
         AssetFormat::Mp3 => "audio/mpeg",
         AssetFormat::Aac => "audio/aac",
         AssetFormat::M4a => "audio/mp4",
+        AssetFormat::Svg | AssetFormat::Svgz => "image/svg+xml",
+        AssetFormat::Eps => "application/postscript",
         AssetFormat::Ttf => "font/ttf",
         AssetFormat::Otf => "font/otf",
         AssetFormat::Ttc => "font/collection",
@@ -103,6 +108,10 @@ pub(super) fn render_source(
         _ => "",
     };
     render_contents(project, source, mime, None)
+}
+
+fn verified(project: &Project, source: &SourceFile) -> bool {
+    matches!(source, SourceFile::Managed(asset) if project.is_verified_privacy_version(asset.version_id))
 }
 
 fn visual(preview: AssetPreview) -> Option<MetadataPreview> {
@@ -255,6 +264,9 @@ pub(super) fn embedded(project: &Project, file: MetadataFile) -> Result<Option<M
         inspection,
         ..
     } = file;
+    if verified(project, &asset) {
+        return Ok(None);
+    }
     if let Some(data) = &inspection
         && data.embedded_image.as_deref() == Some("Audio cover")
         && let Some(demuxer) = media_demuxer(&data.mime)
@@ -483,7 +495,9 @@ fn media(
     };
     let audio = mime.starts_with("audio/");
     let scratch = Scratch::new(asset.name(), &[])?;
+    let verified = verified(project, asset);
     let open = |asset: &SourceFile| match asset {
+        _ if verified => Ok(File::open(&scratch.file)?),
         SourceFile::Managed(file) if video => {
             AssetStore::open(&project.root, &project.connection, false)?
                 .open_verified_blob(file, || Ok(()))
@@ -493,7 +507,14 @@ fn media(
         }
         _ => Ok(File::open(&scratch.file)?),
     };
-    if video && matches!(asset, SourceFile::Directory(file) if file.sha256.is_some()) {
+    if verified {
+        let limit = if video {
+            MAX_SPACE_IMPORT_BYTES
+        } else {
+            MAX_FILE_BYTES
+        };
+        read(project, asset, &mut File::create(&scratch.file)?, limit)?;
+    } else if video && matches!(asset, SourceFile::Directory(file) if file.sha256.is_some()) {
         read(project, asset, &mut io::sink(), MAX_FILE_BYTES)?;
     } else if !video && !matches!(asset, SourceFile::Directory(file) if file.sha256.is_none()) {
         read(

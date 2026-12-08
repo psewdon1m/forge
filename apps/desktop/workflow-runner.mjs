@@ -360,6 +360,7 @@ export class WorkflowRunner {
   #diagnose;
   #awaitEditor;
   #renderEditor;
+  #privacyWork;
   #schedule = new Map();
   #timer;
   #project;
@@ -368,7 +369,7 @@ export class WorkflowRunner {
   #editorWork = limitWork(4);
 
   constructor(request, resolve, report, rendererDirectory, acceleration = () => true, diagnose = () => {},
-    awaitEditor = async () => {}, renderEditor = async () => {}) {
+    awaitEditor = async () => {}, renderEditor = async () => {}, privacyWork) {
     this.#request = request;
     this.#resolve = resolve;
     this.#report = report;
@@ -377,6 +378,7 @@ export class WorkflowRunner {
     this.#diagnose = diagnose;
     this.#awaitEditor = awaitEditor;
     this.#renderEditor = renderEditor;
+    this.#privacyWork = privacyWork;
   }
 
   pause() {
@@ -725,16 +727,15 @@ export class WorkflowRunner {
     }
     if (type === semanticType) {
       const release = await request({ kind: 'semanticReleaseWork', targetId: node.id });
-      const base = await folderIn(root, ['.forge', 'workflow-work']);
-      const scratch = await mkdtemp(path.join(base, 'semantic-'));
+      const work = await this.#privacyWork.create();
+      const scratch = work.directory;
       const destination = path.join(scratch, 'approved.pdf');
       try {
         const { render } = await prepareSemanticReport(this.#rendererDirectory, scratch, release, destination);
         await request({ kind: 'runSemanticRelease', targetId: node.id, operationId: randomUUID(), prepared: { destination, render } });
         return 'One verified public summary';
       } finally {
-        await unlink(destination).catch(() => {});
-        await rmdir(scratch).catch(() => {});
+        await work.close();
       }
     }
     if (type === redactionType) {
@@ -754,9 +755,8 @@ export class WorkflowRunner {
       });
       let count;
       if (documents.length) {
-        const scratchBase = await folderIn(root, ['.forge', 'workflow-work']);
-        const scratch = await mkdtemp(path.join(scratchBase, 'redaction-'));
-        const artifacts = [];
+        const work = await this.#privacyWork.create();
+        const scratch = work.directory;
         try {
           const pdfs = {};
           let remaining = 512 * 1024 * 1024;
@@ -765,7 +765,6 @@ export class WorkflowRunner {
             const regions = await request({ kind: 'pdfRedactionWork', ...binding });
             const destination = path.join(scratch, `redacted-${index}.pdf`);
             const plan = path.join(scratch, `plan-${index}.json`);
-            artifacts.push(destination, plan);
             pdfs[file.sourceVersion] = await withRedactionDocumentSource(path.join(scratch, `source-${index}.snapshot`),
               sourceFile => request({ kind: 'stageRedactionDocument', ...binding, destination: sourceFile }), async (sourceFile, { format, sha256, stagedSha256, expectedPages, expectedSheets, rasterSequence, svgViewport }) => {
                 const runtimeSha256 = officeInput(format) ? officeRuntimeDigest() : undefined;
@@ -777,8 +776,7 @@ export class WorkflowRunner {
           }
           ({ count } = await run(pdfs));
         } finally {
-          for (const artifact of artifacts) await unlink(artifact).catch(() => {});
-          await rmdir(scratch).catch(() => {});
+          await work.close();
         }
       } else {
         ({ count } = await run());
@@ -811,8 +809,9 @@ export class WorkflowRunner {
         });
       }
     }
-    const scratchBase = await folderIn(root, ['.forge', 'workflow-work']);
-    const scratch = await mkdtemp(path.join(scratchBase, 'run-'));
+    const privacyWork = cleaner ? await this.#privacyWork.create() : undefined;
+    const scratchBase = privacyWork ? undefined : await folderIn(root, ['.forge', 'workflow-work']);
+    const scratch = privacyWork?.directory ?? await mkdtemp(path.join(scratchBase, 'run-'));
     try {
       const input = [];
       const stagedFiles = [];
@@ -1202,9 +1201,12 @@ export class WorkflowRunner {
       if (layoutRun) layoutRun.completed = outputs.length;
       if (unreadablePages) return 'Done · ' + unreadablePages + (unreadablePages === 1 ? ' page' : ' pages') + ' without readable text';
     } finally {
-      const resolved = await realpath(scratch).catch(() => null);
-      if (resolved && path.dirname(resolved) === scratchBase && /^run-[\da-z]{6}$/i.test(path.basename(resolved)) && !(await lstat(scratch)).isSymbolicLink()) {
-        await rm(resolved, { recursive: true, force: true });
+      if (privacyWork) await privacyWork.close();
+      else {
+        const resolved = await realpath(scratch).catch(() => null);
+        if (resolved && path.dirname(resolved) === scratchBase && /^run-[\da-z]{6}$/i.test(path.basename(resolved)) && !(await lstat(scratch)).isSymbolicLink()) {
+          await rm(resolved, { recursive: true, force: true });
+        }
       }
     }
   }

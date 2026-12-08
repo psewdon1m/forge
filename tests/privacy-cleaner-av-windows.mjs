@@ -145,6 +145,8 @@ try {
     '-c:a', 'aac', file('extra', '04-gapped-audio.m4a'));
 
   const good = await graph('good', 'Good', 'safe', 0, oldPolicy);
+  const inspection = await portal('metadata', 'Verified media inspection', 1090, 0);
+  await wire(good.cleaner, 'files', inspection, 'files');
   const safe = await graph('timecode', 'TimecodeSafe', 'safe', 280, policy);
   const full = await graph('timecode', 'TimecodeStrict', 'uncompromising', 560, policy);
   const partial = await graph('extra', 'Partial', 'uncompromising', 840, policy);
@@ -153,7 +155,8 @@ try {
   const result = await clean(good, 'safe');
   assert.deepEqual([result.cleaned, result.failed], [6, 0], `See ${run}`);
   const safeReport = await readFile(path.join(run, 'safe-report.json'), 'utf8');
-  assert.match(safeReport, /privacy\.strict-av\.v1/u);
+  assert.match(safeReport, /Audio and video reconstruction/u);
+  assert.doesNotMatch(safeReport, /privacy\.strict-av\.v1/u);
   assert.match(safeReport, /Complete for the verified media profile/u);
   const publish = (graph, folder) => core.request({ kind: 'publishVerifiedExport', targetId: graph.saver,
     baseRevision: revision, operationId: randomUUID(), destination: path.join(project, folder) });
@@ -217,6 +220,21 @@ try {
   assert.notEqual(worker(Buffer.concat([native, Buffer.from(secret)])).status, 0);
 
   const movie = await readFile(video);
+  const scan = await request({ kind: 'runMetadata', request: { targetId: inspection, baseRevision: revision, operationId: randomUUID() } });
+  const inspected = await request({ kind: 'metadataFiles', targetId: inspection, resultId: scan.id, offset: 0, limit: 10 });
+  const inspectedMovie = inspected.files.find(file => file.asset.sha256 === sha(movie));
+  assert(inspectedMovie, 'Inspection bound to the exact published video');
+  const selection = { kind: 'metadataPreview', targetId: inspection, resultId: scan.id, versionId: inspectedMovie.asset.versionId };
+  const preview = await request(selection);
+  assert.equal(preview?.kind, 'image');
+  const rgb = args => convert(...args, '-frames:v', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1');
+  const expected = rgb(['-i', video, '-map', '0:v']);
+  const decoded = tool(ffmpeg, ['-v', 'error', '-f', 'png_pipe', '-i', 'pipe:0', '-frames:v', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'],
+    { input: Buffer.from(preview.png) });
+  assert.equal(decoded.length, 64 * 40 * 3);
+  assert.deepEqual(decoded, expected);
+  assert.equal(await request({ ...selection, embedded: true }), null);
+  console.log('Metadata Inspection read and rendered the verified MKV snapshot. Its decoded first frame matches the published result.');
   const segment = elements(movie).find(element => element.id === 0x18538067);
   const children = elements(movie, segment.start, segment.end);
   const tracks = children.find(item => item.id === 0x1654ae6b);

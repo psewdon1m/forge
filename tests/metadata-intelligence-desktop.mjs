@@ -369,8 +369,9 @@ try {
     assert(publicRecords.some(item => item.type === 'textObservation'));
     assert(!publicRecords.some(item => item.text || item.objects || item.regions || item.responseSha256 || item.sha256 || item.versionId));
     assert.doesNotMatch(publicTimeline, /what your country can do|finance@example\.test|\bperson\b/iu);
-    const candidates = (await readdir(profile)).filter(name => name.startsWith('forge-intelligence-'));
-    const privateTimelines = await Promise.all(candidates.map(name => readFile(path.join(profile, name, 'timeline.jsonl'), 'utf8')
+    const work = path.join(profile, 'privacy-work-v1');
+    const candidates = (await readdir(work)).filter(name => name.startsWith('work-'));
+    const privateTimelines = await Promise.all(candidates.map(name => readFile(path.join(work, name, 'payload', 'timeline.jsonl'), 'utf8')
       .catch(error => { if (error.code !== 'ENOENT') throw error; })));
     const privateTimeline = privateTimelines.find(text => text?.includes('what your country can do'));
     assert(privateTimeline);
@@ -405,7 +406,11 @@ try {
   if (fullVideo) assert(sheet.rows.some(({ cells }) => cells[1] === 'Intelligence' && cells[2] === 'Timeline tracks'));
   await app.close();
   app = undefined;
-  assert(!(await readdir(profile)).some(name => name.startsWith('forge-intelligence-')));
+  const discarded = await Promise.all((await readdir(path.join(profile, 'privacy-work-v1'))).filter(name => name.startsWith('work-'))
+    .map(name => readFile(path.join(profile, 'privacy-work-v1', name, 'payload', 'timeline.jsonl')).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    })));
+  assert(!discarded.some(Boolean));
   await writeFile(path.join(run, 'reports.json'), JSON.stringify(reports, null, 2));
   console.log(JSON.stringify({ outcome: 'PASS', run, scenarios: Object.keys(reports), publishedReports: true, speech: 'real whisper.cpp', ocrLanguage, faceDetected }));
 } catch (error) {

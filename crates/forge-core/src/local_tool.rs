@@ -43,6 +43,37 @@ pub(crate) fn executable(variable: &str, basename: &str) -> Option<PathBuf> {
 pub(crate) struct Scratch {
     pub directory: PathBuf,
     pub file: PathBuf,
+    lease: Option<PathBuf>,
+}
+
+pub(crate) fn private_work_root() -> Result<Option<PathBuf>> {
+    let Some(root) = std::env::var_os("FORGE_PRIVATE_WORK_ROOT").map(PathBuf::from) else {
+        return Ok(None);
+    };
+    let unavailable = || {
+        crate::Error::Link(
+            "PRIVACY_WORK_UNAVAILABLE",
+            "The private workspace is unavailable",
+        )
+    };
+    if !root.is_absolute()
+        || root
+            .file_name()
+            .is_none_or(|name| name != "privacy-work-v1")
+    {
+        return Err(unavailable());
+    }
+    let metadata = fs::symlink_metadata(&root).map_err(|_| unavailable())?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(unavailable());
+    }
+    let resolved = fs::canonicalize(&root).map_err(|_| unavailable())?;
+    let parent =
+        fs::canonicalize(root.parent().ok_or_else(unavailable)?).map_err(|_| unavailable())?;
+    if resolved.parent() != Some(parent.as_path()) || resolved.file_name() != root.file_name() {
+        return Err(unavailable());
+    }
+    Ok(Some(resolved))
 }
 
 impl Scratch {
@@ -53,7 +84,12 @@ impl Scratch {
     }
 
     pub(crate) fn empty(name: &str) -> Result<Self> {
-        let directory = std::env::temp_dir().join(format!("forge-tool-{}", Uuid::new_v4()));
+        let root = private_work_root()?;
+        let managed = root.is_some();
+        let prefix = if managed { "work" } else { "forge-tool" };
+        let parent = root
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("{prefix}-{}", Uuid::new_v4()));
         let mut builder = fs::DirBuilder::new();
         builder.recursive(false);
         #[cfg(unix)]
@@ -61,7 +97,12 @@ impl Scratch {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
-        builder.create(&directory)?;
+        builder.create(&parent)?;
+        let directory = if managed {
+            parent.join("payload")
+        } else {
+            parent.clone()
+        };
         let extension = Path::new(name)
             .extension()
             .and_then(|part| part.to_str())
@@ -69,15 +110,46 @@ impl Scratch {
                 part.len() <= 12 && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
             })
             .unwrap_or("bin");
-        Ok(Self {
+        let scratch = Self {
             file: directory.join(format!("input.{extension}")),
             directory,
-        })
+            lease: managed.then_some(parent),
+        };
+        if let Some(lease) = &scratch.lease {
+            let marker = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(lease.join(".owner.json"))?;
+            serde_json::to_writer(
+                &marker,
+                &serde_json::json!({ "version": 1, "pid": std::process::id() }),
+            )?;
+            marker.sync_all()?;
+            builder.create(&scratch.directory)?;
+        }
+        Ok(scratch)
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
+        if let Some(lease) = &self.lease {
+            if fs::canonicalize(lease).as_deref().ok() != Some(lease.as_path()) {
+                return;
+            }
+            match fs::canonicalize(&self.directory) {
+                Ok(resolved) if resolved == self.directory => {
+                    if fs::remove_dir_all(&self.directory).is_err() {
+                        return;
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                _ => return,
+            }
+            let _ = fs::remove_file(lease.join(".owner.json"));
+            let _ = fs::remove_dir(lease);
+            return;
+        }
         let _ = fs::remove_file(&self.file);
         let _ = fs::remove_dir(&self.directory);
     }

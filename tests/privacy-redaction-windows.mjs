@@ -120,12 +120,14 @@ try {
   const saver = await portal('saver', 'Verified Saver', 670, 0, { config: saverConfig('direct') });
   const chainSaver = await portal('saver', 'Chained Saver', 980, 270, { config: saverConfig('chained') });
   const report = await portal('dataset', 'Public Redaction Data', 360, -240);
+  const inspection = await portal('metadata', 'Output inspection', 670, -240);
   const ordinary = await portal('saver', 'Ordinary Export', 980, 0, { config: { folder: 'rejected' } });
   await connect(sources, 'files', node, 'files');
   await connect(node, 'files', saver, 'files');
   await connect(node, 'signal', saver, 'trigger');
   const ordinaryLink = await connect(node, 'files', ordinary, 'files');
   await connect(node, 'data', report, 'data');
+  await connect(node, 'files', inspection, 'files');
   await connect(opaque, 'files', cleaner, 'files');
   await connect(cleaner, 'files', chained, 'files');
   await connect(chained, 'files', chainSaver, 'files');
@@ -153,6 +155,14 @@ try {
   const directBytes = await readFile(path.join(project, 'direct', 'publication', 'file-0001.png'));
   assert.deepEqual(directBytes, Buffer.from(after.png, 'base64'));
   verifyPixels(directBytes, reviewed);
+  const inspected = await request({ kind: 'runMetadata', request: { targetId: inspection, operationId: randomUUID(), baseRevision: revision } });
+  const { files: [released] } = await request({ kind: 'metadataFiles', targetId: inspection, resultId: inspected.id, offset: 0, limit: 1 });
+  assert.equal(released.asset.sha256, createHash('sha256').update(directBytes).digest('hex'));
+  const selection = { kind: 'metadataPreview', targetId: inspection, resultId: inspected.id, versionId: released.asset.versionId };
+  const inspectedPreview = await request(selection);
+  assert.equal(inspectedPreview.kind, 'image');
+  assert(!Buffer.from(inspectedPreview.png).includes('PRIVATE_METADATA_CANARY'));
+  assert.equal(await request({ ...selection, embedded: true }), null);
   assert.deepEqual(await readFile(sourcePath), original);
   const table = JSON.stringify(await request({ kind: 'datasetWorkbook', nodeId: report }));
   assert(table.includes('Independent verification') && table.includes('Passed'));
@@ -179,6 +189,14 @@ try {
   app = await _electron.launch({ executablePath: electron, args: [root], env: { ...process.env,
     FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(runDirectory, 'Profile') } });
   const page = await app.firstWindow();
+  const images = await app.evaluate(({ nativeImage }, encodings) => encodings.map(encoded => {
+    const image = nativeImage.createFromBuffer(Buffer.from(encoded, 'base64'));
+    return { size: image.getSize(), pixels: image.toBitmap().toString('base64') };
+  }), [directBytes.toString('base64'), Buffer.from(inspectedPreview.png).toString('base64')]);
+  assert.deepEqual(images[0].size, dimensions);
+  assert.deepEqual(images[1], images[0]);
+  assert.deepEqual(await readdir(path.join(project, 'direct', 'publication')), ['file-0001.png']);
+  console.log('Metadata Inspection preview decoded to the exact published pixels. There was no embedded preview or public sidecar.');
   const window = await app.browserWindow(page);
   await window.evaluate(win => { win.show(); win.webContents.setBackgroundThrottling(false); });
   await window.dispose();
