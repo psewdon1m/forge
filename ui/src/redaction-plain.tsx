@@ -538,6 +538,7 @@ function RedactionReview({ input, page, projectId, targetId, disabled, preserveA
       <h3>{regions.length} {regions.length === 1 ? 'mask' : 'masks'}</h3>
       {!approved && <p>Draw rectangles over the entire sensitive area. Review surrounding pixels, including blur, reflections and partially visible text or codes.</p>}
       {input.format === 'raw' && original && <p>This preview is developed from the camera sensor data. Large images may be reduced. The redacted result is an SDR PNG.</p>}
+      {input.format === 'tiff' && original && <p>The reviewed TIFF pages are published with 8-bit SDR pixels.</p>}
       <div className="redaction-mask-tools">
         <button type="button" disabled={!canEdit || !draft?.canUndo} onClick={() => void editDraft({ kind: 'undo' })}>Undo mask change</button>
         <button type="button" disabled={!canEdit || !draft?.canRedo} onClick={() => void editDraft({ kind: 'redo' })}>Redo mask change</button>

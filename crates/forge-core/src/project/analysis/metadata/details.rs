@@ -103,11 +103,10 @@ pub(super) fn detect(bytes: &[u8], name: &str) -> Format {
     if starts(b"\x76\x2f\x31\x01") {
         return kind("OpenEXR", "image/x-exr", "OpenEXR");
     }
-    if starts(b"\x49\x49\x2a\x00")
-        || starts(b"\x4d\x4d\x00\x2a")
-        || starts(b"\x49\x49\x2b\x00")
-        || starts(b"\x4d\x4d\x00\x2b")
-    {
+    if starts(b"II+\0") || starts(b"MM\0+") {
+        return kind("TIFF", "image/tiff", "BigTIFF");
+    }
+    if starts(b"II*\0") || starts(b"MM\0*") {
         return if bytes.get(8..10) == Some(b"CR") {
             kind("Canon RAW / CR2", "image/x-canon-cr2", "TIFF / CR2")
         } else {

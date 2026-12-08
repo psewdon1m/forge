@@ -1,20 +1,16 @@
 mod animation;
+mod tiff_pages;
 
 pub(in crate::project) use animation::{Playback, playback};
 
 use std::{
-    io::{self, Cursor, Read, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     ops::Range,
     process::Stdio,
     time::Duration,
 };
 
-use image::{DynamicImage, GrayImage, RgbImage, RgbaImage, metadata::Orientation};
-use tiff::{
-    ColorType,
-    decoder::{Decoder, DecodingResult},
-    tags::Tag,
-};
+use image::{DynamicImage, RgbImage, RgbaImage};
 
 use super::{AssetFormat, Error, Project, Result, SourceFile, raster, unsupported};
 use crate::{
@@ -27,13 +23,15 @@ pub(in crate::project) const MAX_RAW_SOURCE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_STATES: u32 = 128;
 const ARGUMENT: &str = "--render-privacy-raster";
+pub(super) const TIFF_RENDERER: &str = "forge-tiff-visible-pages-v2/tiff-0.11.3";
+pub(super) const PREVIOUS_TIFF_RENDERER: &str = "forge-tiff-visible-pages-v1/tiff-0.11.3";
 
 pub(super) fn renderer(format: AssetFormat) -> Option<&'static str> {
     match format {
         AssetFormat::Png => Some("forge-apng-visible-states-v1/png-0.18.1"),
         AssetFormat::Gif => Some("forge-gif-visible-states-v1/image-0.25.10"),
         AssetFormat::Webp => Some("forge-webp-visible-states-v1/image-0.25.10"),
-        AssetFormat::Tiff => Some("forge-tiff-visible-pages-v1/tiff-0.11.3"),
+        AssetFormat::Tiff => Some(TIFF_RENDERER),
         _ => None,
     }
 }
@@ -182,7 +180,7 @@ pub fn run_raster_redaction_worker(
             Some("jpg" | "jpeg") => still(&bytes, AssetFormat::Jpeg, &mut output),
             Some("gif") => animation::gif(&bytes, &mut output),
             Some("webp") => animation::webp(&bytes, &mut output),
-            Some("tiff") => tiff(&bytes, &mut output),
+            Some("tiff") => tiff_pages::render(&bytes, &mut output),
             Some(kind @ ("psd" | "psb")) => {
                 crate::project::metadata_cleaner::composite::render(&bytes, kind == "psb").and_then(
                     |image| rgb_packet(image.width(), image.height(), image.as_raw(), &mut output),
@@ -349,65 +347,4 @@ fn check_dimensions(width: u32, height: u32) -> Result<()> {
 
 fn invalid(_: impl std::fmt::Display) -> Error {
     unsupported()
-}
-
-fn tiff(bytes: &[u8], output: impl Write) -> Result<()> {
-    let mut limits = tiff::decoder::Limits::default();
-    limits.decoding_buffer_size = 64 * 1024 * 1024;
-    limits.intermediate_buffer_size = 80 * 1024 * 1024;
-    let mut decoder = Decoder::new(Cursor::new(bytes))
-        .map_err(invalid)?
-        .with_limits(limits);
-    let mut packet = Packet::new(output, false)?;
-    loop {
-        let (w, h) = decoder.dimensions().map_err(invalid)?;
-        check_dimensions(w, h)?;
-        if decoder
-            .find_tag(Tag::IccProfile)
-            .map_err(invalid)?
-            .is_some()
-            || decoder.find_tag(Tag::SubIfd).map_err(invalid)?.is_some()
-            || !matches!(
-                decoder
-                    .find_tag_unsigned::<u32>(Tag::NewSubfileType)
-                    .map_err(invalid)?,
-                None | Some(0 | 2)
-            )
-        {
-            return Err(unsupported());
-        }
-        let orientation = match decoder
-            .find_tag_unsigned::<u8>(Tag::Orientation)
-            .map_err(invalid)?
-        {
-            None => Orientation::NoTransforms,
-            Some(code) => Orientation::from_exif(code).ok_or_else(unsupported)?,
-        };
-        let kind = decoder.colortype().map_err(invalid)?;
-        let DecodingResult::U8(pixels) = decoder.read_image().map_err(invalid)? else {
-            return Err(unsupported());
-        };
-        let mut image = match kind {
-            ColorType::Gray(8) => GrayImage::from_raw(w, h, pixels).map(DynamicImage::ImageLuma8),
-            ColorType::RGB(8) => RgbImage::from_raw(w, h, pixels).map(DynamicImage::ImageRgb8),
-            ColorType::RGBA(8)
-                if decoder
-                    .find_tag_unsigned_vec::<u8>(Tag::ExtraSamples)
-                    .map_err(invalid)?
-                    .as_deref()
-                    == Some(&[2]) =>
-            {
-                RgbaImage::from_raw(w, h, pixels).map(DynamicImage::ImageRgba8)
-            }
-            _ => return Err(unsupported()),
-        }
-        .ok_or_else(unsupported)?;
-        image.apply_orientation(orientation);
-        packet.page(&image.into_rgba8())?;
-        if !decoder.more_images() {
-            break;
-        }
-        decoder.next_image().map_err(invalid)?;
-    }
-    packet.finish(None)
 }

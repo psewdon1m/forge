@@ -8,7 +8,7 @@ Safe and Uncompromising use the same reconstruction and verification path for th
 | Animated PNG, including `.apng` or `.png` | One image-only PDF page for each displayed state, with a separate default image first when the source provides one |
 | Animated WebP | One image-only PDF page for each displayed state in source order |
 | GIF | One image-only PDF page for each displayed state, including a one-state GIF |
-| Supported TIFF | One opaque RGB8 PNG for one page, or one image-only PDF page per source page |
+| [Supported TIFF and BigTIFF](privacy-tiff-sdr-v1.md) | One opaque RGB8 PNG for one page, or one image-only PDF page per source page |
 
 An animation with one state remains a PDF. PDF pages retain the rendered canvas geometry (0.75 points per pixel). The renderer applies the supported frame blend and disposal operations before capturing each state. The APNG default image is captured separately when it sits outside the animation, and the animation starts on a cleared canvas. WebP uses a transparent canvas and treats the optional animation background color as a viewer hint. The renderer composites transparency over white using its 8-bit sRGB rules. Other viewers may use a different background or blending precision. [W3C PNG Third Edition](https://www.w3.org/TR/png-3/) · [RFC 9649 WebP](https://www.rfc-editor.org/rfc/rfc9649.html#section-2.7.1.1)
 

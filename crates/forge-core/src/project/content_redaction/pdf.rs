@@ -222,8 +222,14 @@ impl DraftPage<'_> {
     fn binding(&self) -> Result<String> {
         let document = self.document;
         let pixels = self.pixels;
+        // TIFF drafts still bind to the exact decoded pixels, even when approval must be renewed.
+        let draft_renderer = if self.renderer == sequence::TIFF_RENDERER {
+            sequence::PREVIOUS_TIFF_RENDERER
+        } else {
+            self.renderer
+        };
         Ok(digest(&serde_json::to_vec(&(
-            self.renderer,
+            draft_renderer,
             self.source,
             self.page,
             document.page_count,
@@ -243,8 +249,12 @@ impl DraftPage<'_> {
         let pixels = self.pixels;
         saved.filter(|plan| {
             let render = &plan.render;
+            let same_renderer = plan.renderer == self.renderer
+                || (self.renderer == sequence::TIFF_RENDERER
+                    && plan.renderer == sequence::PREVIOUS_TIFF_RENDERER
+                    && plan.original_pixel_sha256.as_deref() == Some(self.original_sha256));
             plan.source_version == self.source
-                && plan.renderer == self.renderer
+                && same_renderer
                 && render.page == self.page
                 && render.source_sha256 == document.source_sha256
                 && render.page_count == document.page_count

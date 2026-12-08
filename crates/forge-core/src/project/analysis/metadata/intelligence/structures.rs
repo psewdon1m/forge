@@ -18,8 +18,11 @@ pub(super) fn inspect(
         Some(("RIFF chunks", riff(report, file, bytes)))
     } else if bytes.starts_with(b"\x76\x2f\x31\x01") {
         Some(("OpenEXR headers", exr(report, file, bytes)))
-    } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
-        Some(("TIFF directories", tiff(report, file, bytes)))
+    } else if matches!(
+        bytes.get(..4),
+        Some(b"II*\0" | b"MM\0*" | b"II+\0" | b"MM\0+")
+    ) {
+        Some(("TIFF directories", tiff::inspect(report, file, bytes)))
     } else if bytes.get(36..40) == Some(b"acsp") && bytes.len() >= 128 {
         report.fact(file, "ICC", "Profile class", json!(code(&bytes[12..16])));
         report.fact(file, "ICC", "Color space", json!(code(&bytes[16..20])));
@@ -72,75 +75,6 @@ pub(super) fn inspect(
     if file == "root" {
         image_metrics(report, name, bytes);
     }
-}
-
-fn tiff(report: &mut Intelligence, file: &str, bytes: &[u8]) -> Status {
-    use std::collections::BTreeSet;
-    let little = bytes.starts_with(b"II");
-    let number2 = |offset| {
-        le::<2>(bytes, offset).map(|bytes| {
-            if little {
-                u16::from_le_bytes(bytes)
-            } else {
-                u16::from_be_bytes(bytes)
-            }
-        })
-    };
-    let number4 = |offset| {
-        le::<4>(bytes, offset).map(|bytes| {
-            if little {
-                u32::from_le_bytes(bytes)
-            } else {
-                u32::from_be_bytes(bytes)
-            }
-        })
-    };
-    let Some(start) = number4(4) else {
-        return Status::Malformed;
-    };
-    let mut pending = Vec::from([start]);
-    let mut seen = BTreeSet::new();
-    while let Some(offset) = pending.pop() {
-        if offset == 0 {
-            continue;
-        }
-        if !seen.insert(offset) {
-            continue;
-        }
-        if seen.len() > 32 {
-            return Status::Limit;
-        }
-        let offset = offset as usize;
-        let Some(entries) = number2(offset).map(usize::from) else {
-            return Status::Malformed;
-        };
-        let length = 6 + entries * 12;
-        if offset + length > bytes.len() {
-            return Status::Malformed;
-        }
-        if !report.block(file, "TIFF image file directory", offset, length) {
-            return Status::Limit;
-        }
-        for index in 0..entries.min(512) {
-            let entry = offset + 2 + index * 12;
-            if matches!(number2(entry), Some(0x8769 | 0x8825 | 0x014a))
-                && number4(entry + 4) == Some(1)
-                && let Some(child) = number4(entry + 8)
-            {
-                pending.push(child);
-            }
-        }
-        if let Some(next) = number4(offset + length - 4) {
-            pending.push(next);
-        }
-    }
-    report.metric(
-        file,
-        "TIFF",
-        "Image file directories inspected",
-        json!(seen.len()),
-    );
-    Status::Complete
 }
 
 pub(super) fn le<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
@@ -611,3 +545,4 @@ fn image_metrics(report: &mut Intelligence, name: &str, bytes: &[u8]) {
         report.metric("root", "Palette", "Dominant colors", json!(colors));
     }
 }
+mod tiff;

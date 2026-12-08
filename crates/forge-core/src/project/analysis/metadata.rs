@@ -440,7 +440,7 @@ fn read_metadata(
     file.take(HEADER_LIMIT as u64).read_to_end(&mut prefix)?;
     let fingerprint = digest(
         format!(
-            "metadata-v4:{tool_stamp}:{rights:?}:{}:{}",
+            "metadata-v5:{tool_stamp}:{rights:?}:{}:{}",
             details::file_stamp(&filesystem),
             digest(&prefix)
         )
@@ -462,11 +462,15 @@ fn read_metadata(
         .coverage
         .observe_source_bytes(asset.bytes(), prefix.len() as u64);
     let adapter = asset.format().and_then(CleanerAdapter::for_format);
+    let cleaner_route = match asset.format() {
+        Some(AssetFormat::Tiff) => "Supported visible TIFF pages as verified PNG or image-only PDF",
+        _ => adapter.map_or("No registered adapter", CleanerAdapter::description),
+    };
     inspection.field(
         "Capabilities",
         Origin::Derived,
         "Cleaner route for the input type",
-        adapter.map_or("No registered adapter", CleanerAdapter::description),
+        cleaner_route,
     );
     details::filesystem(&mut inspection, path.as_deref(), &filesystem);
     if path.is_none() {

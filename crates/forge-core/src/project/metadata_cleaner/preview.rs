@@ -78,8 +78,8 @@ fn impact(format: Option<AssetFormat>) -> Option<Impact> {
         Tiff => (
             "PNG or image-only PDF",
             "Source tags and non-rendered image structures",
-            "One visible image as PNG, or all supported pages as PDF",
-            "The page count determines the output. High bit depth and editable structures are lost.",
+            "Supported 8-bit and 16-bit pages rendered as SDR",
+            "One page becomes PNG. Multiple pages become PDF. Output uses 8-bit pixels.",
         ),
         Raw => (
             "PNG",
