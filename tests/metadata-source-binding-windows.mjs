@@ -181,6 +181,11 @@ try {
   const history = await request('metadataHistory', { targetId: target });
   assert(history.some(item => item.summary.id === select.resultId));
   assert(history.some(item => item.summary.id === current.resultId));
+  const oldPage = await request('metadataFiles', { targetId: target, resultId: select.resultId, offset: 0, limit: 5 });
+  const currentPage = await request('metadataFiles', { targetId: target, resultId: current.resultId, offset: 0, limit: 5 });
+  assert.deepEqual(oldPage.files.map(file => [file.asset.versionId, file.asset.sha256]), [[select.versionId, sha(oldBytes)]]);
+  assert.deepEqual(currentPage.files.map(file => [file.asset.versionId, file.asset.sha256]), [[current.versionId, sha(newBytes)]]);
+  await rejected('metadataPreview', select, 'SOURCE_CHANGED');
   assert((await groups(dataset)).includes('Deep') && (await groups(dataset)).includes('Forensic'));
 
   const managedSource = path.join(run, 'managed-original.png');

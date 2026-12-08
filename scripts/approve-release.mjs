@@ -49,7 +49,8 @@ if (metadataRuntimeRequired(version)) {
           'offlineBilingualOcr', 'redactionQr', 'redactionDrafts', 'redactionSuggestions', 'verifiedRasterProfiles', 'redactionAnimation',
           'highBitTiff', 'avifGrid', 'heicGrid', 'heifPqToSdr', 'heifHlgToSdr', 'heifHlgLarge', 'jpegGainMap', 'semanticPolicyRelease',
           'objStaticGeometry', 'objArchiveMaterials', 'fbxStaticGeometry', 'usdStaticGeometry', 'inspectorPdfCoverage', 'inspectorSpeechCoverage',
-          'inspectorPngInventory', 'inspectorSourceBinding', 'inspectorReaderCoverage', 'inspectorProtectedFields', 'inspectorStructureLimits'])) {
+          'inspectorPngInventory', 'inspectorSourceBinding', 'inspectorReaderCoverage', 'inspectorProtectedFields', 'inspectorStructureLimits',
+          'inspectorSpreadsheetLiteral'])) {
     throw new Error('Metadata runtime differs from the exact installed candidate');
   }
 }
