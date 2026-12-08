@@ -69,6 +69,10 @@ pub(in crate::project) fn verified_photo_profile(format: AssetFormat) -> bool {
     )
 }
 
+pub(in crate::project) fn verified_static_scene_profile(format: AssetFormat) -> bool {
+    matches!(format, AssetFormat::Gltf | AssetFormat::Glb)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,5 +98,16 @@ mod tests {
             CleanerAdapter::for_format(AssetFormat::Mp4),
             Some(CleanerAdapter::MediaRemux)
         );
+    }
+
+    #[test]
+    fn scene_rewriting_does_not_imply_verified_scene_support() {
+        assert!(verified_static_scene_profile(AssetFormat::Glb));
+        assert!(verified_static_scene_profile(AssetFormat::Gltf));
+        assert_eq!(
+            CleanerAdapter::for_format(AssetFormat::Fbx),
+            Some(CleanerAdapter::Scene)
+        );
+        assert!(!verified_static_scene_profile(AssetFormat::Fbx));
     }
 }

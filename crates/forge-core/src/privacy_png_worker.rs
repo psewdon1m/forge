@@ -72,6 +72,15 @@ fn check_dimensions(width: u32, height: u32) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn check_embedded(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    pixels: &str,
+) -> io::Result<()> {
+    verify(bytes, width, height, pixels).map(|_| ())
+}
+
 fn verify(bytes: &[u8], width: u32, height: u32, expected_pixels: &str) -> io::Result<VerifiedPng> {
     check_dimensions(width, height)?;
     if bytes.len() > MAX_BYTES {

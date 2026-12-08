@@ -48,6 +48,8 @@ pub use content_redaction::run_raster_redaction_worker;
 pub use content_redaction::{PdfRedactionRender, PreparedRedactionPdf, RedactionRegion};
 pub use metadata_cleaner::{FlattenedCleanerPdf, PreparedCleanerRaster};
 mod privacy;
+#[doc(hidden)]
+pub use privacy::scene::verify as verify_privacy_glb;
 mod research;
 pub(crate) mod semantic;
 pub use semantic::{PreparedSemanticPdf, SemanticRender, visual::VisualResult};

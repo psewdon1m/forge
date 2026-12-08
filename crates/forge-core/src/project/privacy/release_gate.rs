@@ -19,10 +19,14 @@ use super::{
     },
     source_snapshot::SourceSnapshot,
 };
-use crate::{AssetRef, Content, Error, Result, workflow};
+use crate::{AssetFormat, AssetRef, Content, Error, Result, workflow};
 
 const PUBLICATION: &str = "publication";
 const MAX_RELEASE_FILES: usize = 256;
+const MIXED_POLICY_ID: &str = "privacy.verified-artifacts.v1";
+// SHA-256 of the publication policy ID followed by its two producer policy IDs, one per line.
+const MIXED_POLICY_DIGEST: &str =
+    "2a263b442f5d77f0541e755c6308774a54d764c650ec5b3dad8a65a479f841a9";
 
 #[derive(Default)]
 struct ApprovalWalk {
@@ -57,14 +61,20 @@ impl Project {
             .ok_or_else(|| rejected("Choose a Saver with Verified Export enabled"))?;
         let document = workflow::Document::from_content(&saver.content)?;
         let config = &document.config;
+        let policy = (config["policyId"].as_str(), config["policyDigest"].as_str());
+        let allow_scene = policy == (Some(MIXED_POLICY_ID), Some(MIXED_POLICY_DIGEST));
         if config["requireVerification"].as_bool() != Some(true)
-            || config["policyId"].as_str() != Some(POLICY_ID)
-            || config["policyDigest"].as_str() != Some(POLICY_DIGEST)
+            || !allow_scene && policy != (Some(POLICY_ID), Some(POLICY_DIGEST))
         {
             return Err(rejected("Choose the current verified publication policy"));
         }
 
         let assets = self.release_assets(&space, target)?;
+        if !allow_scene && assets.iter().any(|asset| asset.format == AssetFormat::Glb) {
+            return Err(rejected(
+                "Choose the verified publication policy that allows 3D scenes",
+            ));
+        }
         let mut batches: BTreeMap<(Uuid, Uuid), Vec<Receipt>> = BTreeMap::new();
         for asset in &assets {
             let receipt = receipts::for_asset(&self.connection, asset)?;

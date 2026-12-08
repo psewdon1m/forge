@@ -19,6 +19,10 @@ const strictPublicationPolicy = {
   policyId: 'privacy.strict-raster.v1',
   policyDigest: 'd822d4e39da38d33496eba08e05689ac77468743d819660a5239c12f24fbbcc6',
 };
+const artifactPublicationPolicy = {
+  policyId: 'privacy.verified-artifacts.v1',
+  policyDigest: '2a263b442f5d77f0541e755c6308774a54d764c650ec5b3dad8a65a479f841a9',
+};
 export type LinkedExportPath = { folder: string; key: string };
 export type ConverterFormat = { source: string; targets: string[] };
 type Progress = {
@@ -133,12 +137,24 @@ export function WorkflowControls({ kind, settings, status, disabled, onSave, onR
         <label className="workflow-option"><input type="checkbox" checked={config.requireVerification === true}
           onChange={event => {
             const requireVerification = event.currentTarget.checked;
-            const updated = { ...config, ...strictPublicationPolicy, requireVerification };
+            const policy = config.policyId === artifactPublicationPolicy.policyId ? artifactPublicationPolicy : strictPublicationPolicy;
+            const updated = { ...config, ...policy, requireVerification };
             setDraft(updated);
             saveDraft(updated);
           }} /> Verified Export</label>
         {config.requireVerification === true
-          ? <small>Publishes a complete verified batch into the publication folder with neutral file names.</small>
+          ? <><label>Verified formats
+            <select value={config.policyId === artifactPublicationPolicy.policyId ? 'artifacts' : 'raster'}
+              onChange={event => {
+                const policy = event.currentTarget.value === 'artifacts' ? artifactPublicationPolicy : strictPublicationPolicy;
+                const updated = { ...config, ...policy };
+                setDraft(updated);
+                saveDraft(updated);
+              }}>
+              <option value="raster">PNG and image-only PDF</option>
+              <option value="artifacts">PNG, image-only PDF and GLB</option>
+            </select></label>
+            <small>Publishes a complete verified batch into the publication folder with neutral file names.</small></>
           : <>{field('prefix', 'Prefix')}{field('suffix', 'Suffix')}</>}
       </>}
       {kind !== 'saver' && <div className="workflow-buttons">
@@ -230,7 +246,7 @@ export function MetadataCleanerPreview({ projectId, targetId, revision, active, 
       </select>
     </label>}
     {migration !== undefined && createPortal(<ProjectDialog title={legacy ? 'Migrate Metadata Cleaner' : 'Change cleaning profile'}
-      description="Supported still images become RGB8 PNG. TIFF with multiple pages and PDF become image-only PDF. PSD loses editable layers. RAW becomes an SDR sensor render and may be reduced. Only single-image SDR HEIC is supported. Outputs use neutral names and require Verified Export in Saver."
+      description="Supported still images become RGB8 PNG. TIFF with multiple pages and PDF become image-only PDF. PSD loses editable layers. RAW becomes an SDR sensor render and may be reduced. Supported static glTF scenes with embedded opaque textures become GLB. Choose the matching Verified Export formats in Saver."
       onClose={() => setMigration(undefined)}>
       <label>New cleaning profile
         <select value={migration} disabled={disabled || running}

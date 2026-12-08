@@ -18,9 +18,10 @@ use std::{
 use super::content_redaction::sequence;
 use super::privacy::{
     budget::BatchReadBudget,
-    capability_registry::{CleanerAdapter, verified_photo_profile},
+    capability_registry::{CleanerAdapter, verified_photo_profile, verified_static_scene_profile},
     coverage::CoverageStatus,
     receipts::{self, PagePixels, Receipt},
+    scene,
     source_snapshot::SourceSnapshot,
     svg,
 };
@@ -64,13 +65,14 @@ struct CleanedFile {
     handle: NativeFile,
 }
 
-enum RasterPlan {
+enum ArtifactPlan {
     Png {
         width: u32,
         height: u32,
         pixel_sha256: String,
     },
     Pdf(Vec<u8>),
+    Glb(Vec<u8>),
 }
 
 struct Entry {
@@ -155,7 +157,7 @@ fn verified_photo_render(
     source_sha256: &str,
     prepared: Option<&PreparedCleanerRaster>,
     observe: &mut impl FnMut() -> Result<()>,
-) -> Result<(AssetFormat, Vec<u8>, RasterPlan)> {
+) -> Result<(AssetFormat, Vec<u8>, ArtifactPlan)> {
     if format == AssetFormat::Heic {
         let canvas = heif::canvas(source)?;
         let rgb = crate::assets::privacy_heif_display(source, observe)
@@ -182,7 +184,7 @@ fn verified_photo_render(
         return Ok((
             AssetFormat::Png,
             bytes,
-            RasterPlan::Png {
+            ArtifactPlan::Png {
                 width,
                 height,
                 pixel_sha256,
@@ -208,7 +210,7 @@ fn verified_photo_render(
         return Ok((
             AssetFormat::Png,
             bytes,
-            RasterPlan::Png {
+            ArtifactPlan::Png {
                 width,
                 height,
                 pixel_sha256,
@@ -238,7 +240,7 @@ fn verified_photo_render(
     Ok((
         AssetFormat::Pdf,
         bytes,
-        RasterPlan::Pdf(serde_json::to_vec(&plan)?),
+        ArtifactPlan::Pdf(serde_json::to_vec(&plan)?),
     ))
 }
 
@@ -246,7 +248,7 @@ fn verified_svg_render(
     prepared: Option<&PreparedCleanerRaster>,
     source_sha256: &str,
     viewport: svg::Viewport,
-) -> Result<(Vec<u8>, RasterPlan)> {
+) -> Result<(Vec<u8>, ArtifactPlan)> {
     let incomplete = || {
         Error::Link(
             "CLEAN_SVG_RENDER_FAILED",
@@ -270,7 +272,7 @@ fn verified_svg_render(
     let bytes = read_bounded(&prepared.destination, receipts::MAX_RASTER_BYTES)?;
     Ok((
         bytes,
-        RasterPlan::Png {
+        ArtifactPlan::Png {
             width: page.width,
             height: page.height,
             pixel_sha256: page.pixel_sha256,
@@ -461,9 +463,11 @@ impl Project {
                     ));
                 }
                 if mode.versioned() {
+                    let scene_input = verified_static_scene_profile(format);
                     if !matches!(format, AssetFormat::Png | AssetFormat::Pdf)
                         && !svg::supported(format)
                         && !verified_photo_profile(format)
+                        && !scene_input
                     {
                         return Err(unsupported());
                     }
@@ -473,6 +477,8 @@ impl Project {
                         sequence::MAX_RAW_SOURCE_BYTES
                     } else if verified_photo_profile(format) {
                         sequence::MAX_SOURCE_BYTES
+                    } else if scene_input {
+                        scene::MAX_SOURCE
                     } else {
                         receipts::MAX_RASTER_BYTES
                     });
@@ -482,7 +488,12 @@ impl Project {
                     .into_parts();
                     raster_budget.charge(source.len() as u64)?;
                     observe(start + 25, total_units)?;
-                    let (output_format, bytes, plan) = if format == AssetFormat::Pdf {
+                    let (output_format, bytes, plan) = if scene_input {
+                        let (output, plan) = scene::rebuild(format, &source, &mut || {
+                            observe(start + 25, total_units)
+                        })?;
+                        (AssetFormat::Glb, output, ArtifactPlan::Glb(plan))
+                    } else if format == AssetFormat::Pdf {
                         drop(source);
                         let (pdf, plan_file) = prepared_rasters
                             .and_then(|pdfs| pdfs.get(&identity.version_id))
@@ -496,7 +507,7 @@ impl Project {
                         }
                         let bytes = read_bounded(&pdf.destination, receipts::MAX_RASTER_BYTES)?;
                         let plan = read_bounded(plan_file, receipts::MAX_PDF_PLAN_BYTES)?;
-                        (AssetFormat::Pdf, bytes, RasterPlan::Pdf(plan))
+                        (AssetFormat::Pdf, bytes, ArtifactPlan::Pdf(plan))
                     } else if svg::supported(format) {
                         let svg = svg::prepare(format, &source)?;
                         let rendered =
@@ -522,7 +533,7 @@ impl Project {
                         (
                             AssetFormat::Png,
                             bytes,
-                            RasterPlan::Png {
+                            ArtifactPlan::Png {
                                 width,
                                 height,
                                 pixel_sha256,
@@ -544,7 +555,7 @@ impl Project {
                     handle.write_all(&bytes)?;
                     let checkpoint = &mut || observe(start + 80, total_units);
                     let proof = match plan {
-                        RasterPlan::Png {
+                        ArtifactPlan::Png {
                             width,
                             height,
                             pixel_sha256,
@@ -556,8 +567,11 @@ impl Project {
                             &pixel_sha256,
                             checkpoint,
                         )?,
-                        RasterPlan::Pdf(plan) => {
+                        ArtifactPlan::Pdf(plan) => {
                             receipts::verify_pdf(&bytes, &plan, &asset, checkpoint)?
+                        }
+                        ArtifactPlan::Glb(plan) => {
+                            receipts::verify_glb(&bytes, &plan, &asset, checkpoint)?
                         }
                     };
                     handle.rewind()?;
@@ -565,6 +579,7 @@ impl Project {
                     entry.state = CleanerEntryState::Cleaned;
                     entry.verified = true;
                     entry.detail = match format {
+                        AssetFormat::Gltf | AssetFormat::Glb => "Rebuilt the static mesh, scene graph and opaque textures as a self-contained GLB. Names, extras and unused binary bytes were excluded.",
                         AssetFormat::Pdf => "Rebuilt the visible pages as image-only PDF. The text layer, editable objects and attachments were excluded.",
                         AssetFormat::Tiff if output_format == AssetFormat::Pdf => "Rebuilt all supported TIFF pages as an image-only PDF.",
                         AssetFormat::Psd => "Rebuilt the saved RGB composite as PNG. Editable layers, resources, masks and smart objects were excluded.",
@@ -693,9 +708,12 @@ impl Project {
                         Error::Limit | Error::Link("CLEAN_SIZE_LIMIT", _) => {
                             CleanerEntryState::Limit
                         }
-                        Error::Link("CLEAN_FORMAT_UNAVAILABLE" | "SVG_RENDER_UNSUPPORTED", _) => {
-                            CleanerEntryState::Unsupported
-                        }
+                        Error::Link(
+                            "CLEAN_FORMAT_UNAVAILABLE"
+                            | "CLEAN_SCENE_UNSUPPORTED"
+                            | "SVG_RENDER_UNSUPPORTED",
+                            _,
+                        ) => CleanerEntryState::Unsupported,
                         _ => CleanerEntryState::Failed,
                     };
                     entry.reason_code = Some(error.code());

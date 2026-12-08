@@ -23,6 +23,11 @@ pub(in crate::project) const MAX_RASTER_BYTES: u64 = 128 * 1024 * 1024;
 pub(in crate::project) const MAX_RELEASE_BYTES: u64 = 512 * 1024 * 1024;
 const PROFILE_PNG: &str = "forge.privacy.rgb8-png.v1";
 const PROFILE_PDF: &str = "forge.privacy.rgb8-image-pdf.v1";
+const PROFILE_GLB: &str = "forge.privacy.static-glb-rgb8.v1";
+const SCENE_POLICY_ID: &str = "privacy.strict-scene.v1";
+// SHA-256 of the producer policy ID and the artifact profile, each followed by LF.
+const SCENE_POLICY_DIGEST: &str =
+    "45878f751b3fb43915f989f9622d3e70615f8a33c6f1874444def1752e63651e";
 pub(in crate::project) const MAX_PDF_PLAN_BYTES: u64 = 32 * 1024;
 
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -38,7 +43,7 @@ pub(in crate::project) struct PagePixels {
 fn unavailable() -> Error {
     Error::Link(
         "PRIVACY_VERIFIER_UNAVAILABLE",
-        "The independent raster verification could not finish",
+        "The independent artifact verification could not finish",
     )
 }
 
@@ -60,7 +65,7 @@ pub(in crate::project) fn verify_png(
     height: u32,
     pixel_sha256: &str,
     checkpoint: &mut impl FnMut() -> Result<()>,
-) -> Result<VerifiedRaster> {
+) -> Result<VerifiedArtifact> {
     let executable = std::env::current_exe()?;
     let scratch = Scratch::empty("verification.bin")?;
     file.rewind()?;
@@ -91,7 +96,7 @@ pub(in crate::project) fn verify_png(
             "The independent raster verification did not match the output",
         ));
     }
-    Ok(VerifiedRaster {
+    Ok(VerifiedArtifact {
         profile: PROFILE_PNG,
         approved_digest: pixel_sha256.to_owned(),
     })
@@ -111,7 +116,7 @@ pub(in crate::project) fn verify_pdf(
     plan: &[u8],
     asset: &AssetRef,
     checkpoint: &mut impl FnMut() -> Result<()>,
-) -> Result<VerifiedRaster> {
+) -> Result<VerifiedArtifact> {
     if plan.len() as u64 > MAX_PDF_PLAN_BYTES || bytes.len() as u64 > MAX_RASTER_BYTES {
         return Err(Error::Limit);
     }
@@ -146,13 +151,68 @@ pub(in crate::project) fn verify_pdf(
             "The independent PDF verification did not match the output",
         ));
     }
-    Ok(VerifiedRaster {
+    Ok(VerifiedArtifact {
         profile: PROFILE_PDF,
         approved_digest: digest(plan),
     })
 }
 
-pub(in crate::project) struct VerifiedRaster {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SceneVerdict {
+    profile: String,
+    sha256: String,
+    bytes: u64,
+    approved_digest: String,
+}
+
+pub(in crate::project) fn verify_glb(
+    bytes: &[u8],
+    plan: &[u8],
+    asset: &AssetRef,
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<VerifiedArtifact> {
+    if plan.len() as u64 > super::scene::MAX_PLAN || bytes.len() as u64 > MAX_RASTER_BYTES {
+        return Err(Error::Limit);
+    }
+    let executable = std::env::current_exe()?;
+    let scratch = Scratch::empty("verification.bin")?;
+    let mut input = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&scratch.file)?;
+    input.write_all(&(plan.len() as u32).to_be_bytes())?;
+    input.write_all(plan)?;
+    input.write_all(bytes)?;
+    input.rewind()?;
+    let payload = run_raw(
+        &executable,
+        &scratch.directory,
+        &["--verify-privacy-glb"],
+        Stdio::from(input),
+        (Duration::from_secs(30), 8192),
+        checkpoint,
+    )?
+    .ok_or_else(unavailable)?;
+    let result: SceneVerdict = serde_json::from_slice(&payload).map_err(|_| unavailable())?;
+    let approved_digest = digest(plan);
+    if result.profile != PROFILE_GLB
+        || result.sha256 != asset.sha256
+        || result.bytes != asset.bytes
+        || result.approved_digest != approved_digest
+    {
+        return Err(rejected(
+            "The independent scene verification did not match the output",
+        ));
+    }
+    Ok(VerifiedArtifact {
+        profile: PROFILE_GLB,
+        approved_digest,
+    })
+}
+
+pub(in crate::project) struct VerifiedArtifact {
     profile: &'static str,
     approved_digest: String,
 }
@@ -196,8 +256,9 @@ impl Receipt {
         batch_id: Uuid,
         source: SourceIdentity,
         asset: &AssetRef,
-        proof: VerifiedRaster,
+        proof: VerifiedArtifact,
     ) -> Self {
+        let (policy_id, policy_digest) = producer_policy(asset.format);
         Self {
             schema_version: 1,
             target_id,
@@ -205,8 +266,8 @@ impl Receipt {
             version_id: asset.version_id,
             source_version_id: source.version_id,
             source_digest: source.sha256,
-            policy_id: POLICY_ID.into(),
-            policy_digest: POLICY_DIGEST.into(),
+            policy_id: policy_id.into(),
+            policy_digest: policy_digest.into(),
             output_digest: asset.sha256.clone(),
             output_bytes: asset.bytes,
             format: asset.format,
@@ -236,22 +297,33 @@ impl Receipt {
     }
 
     fn matches(&self, asset: &AssetRef) -> bool {
+        let (policy_id, policy_digest) = producer_policy(asset.format);
         self.schema_version == 1
             && self.version_id == asset.version_id
-            && self.policy_id == POLICY_ID
-            && self.policy_digest == POLICY_DIGEST
+            && self.policy_id == policy_id
+            && self.policy_digest == policy_digest
             && self.output_digest == asset.sha256
             && self.output_bytes == asset.bytes
             && asset.format == self.format
             && matches!(
                 (self.format, self.profile.as_str()),
-                (AssetFormat::Png, PROFILE_PNG) | (AssetFormat::Pdf, PROFILE_PDF)
+                (AssetFormat::Png, PROFILE_PNG)
+                    | (AssetFormat::Pdf, PROFILE_PDF)
+                    | (AssetFormat::Glb, PROFILE_GLB)
             )
             && self.execution == "Completed"
             && self.coverage == "Complete"
             && self.verification == "Passed"
             && self.approved_digest.len() == 64
             && self.source_digest.len() == 64
+    }
+}
+
+fn producer_policy(format: AssetFormat) -> (&'static str, &'static str) {
+    if format == AssetFormat::Glb {
+        (SCENE_POLICY_ID, SCENE_POLICY_DIGEST)
+    } else {
+        (POLICY_ID, POLICY_DIGEST)
     }
 }
 
@@ -278,9 +350,10 @@ pub(in crate::project) fn replace_batch(
 }
 
 pub(super) fn for_asset(connection: &Connection, asset: &AssetRef) -> Result<Receipt> {
+    let (_, policy_digest) = producer_policy(asset.format);
     let bytes: Option<Vec<u8>> = connection.query_row(
         "SELECT receipt FROM privacy_receipts WHERE version_id = ?1 AND output_digest = ?2 AND policy_digest = ?3",
-        params![asset.version_id.to_string(), asset.sha256, POLICY_DIGEST], |row| row.get(0),
+        params![asset.version_id.to_string(), asset.sha256, policy_digest], |row| row.get(0),
     ).optional()?;
     let receipt = bytes
         .as_deref()

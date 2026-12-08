@@ -197,7 +197,7 @@ export const nodeChapters: DocChapter[] = [
         ['node-saver', 'signal-chain', 'workflow-troubleshooting'], 'compress zip rar 7z space disk'),
       node('metadata-cleaner', 'Metadata Cleaner', 'metadataCleaner', 'Clear removable metadata from a file or collection and pass on temporary results.',
         ['Connect Files and trigger Cleaner through its Signal input. The Space card shows the number of files, progress, elapsed time and estimated time left. Each run is recorded in the project’s .history folder.',
-          'New nodes start in Safe and can switch to Uncompromising. Supported PNG, JPEG, TIFF, PSD composites, RAW sensor renders, SDR HEIC and SVG or SVGZ can publish as verified RGB8 PNG. Multi-page TIFF and PDF become image-only PDF. Dataset reports unsupported inputs, individual results and the effects of rebuilding.',
+          'New nodes start in Safe and can switch to Uncompromising. Supported PNG, JPEG, TIFF, PSD composites, RAW sensor renders, SDR HEIC and SVG or SVGZ can publish as verified RGB8 PNG. Multi-page TIFF and PDF become image-only PDF. Supported static glTF and GLB scenes with embedded opaque textures become self-contained GLB. Dataset reports unsupported inputs, individual results and the effects of rebuilding.',
           'Projects created with Balance or Full retain their legacy settings until you review and apply a migration. The migration preview describes the output changes. Existing legacy format adapters remain available to those projects.',
           'Cleaner passes temporary files to other nodes. Signal fires after the full batch succeeds. Use Saver with Verified Export to publish an approved batch of rebuilt files, using neutral names.'],
         ['node-metadata', 'node-dataset', 'node-saver', 'signal-chain', 'settings-metadata'], 'clean strip remove privacy metadata'),
@@ -214,7 +214,7 @@ export const nodeChapters: DocChapter[] = [
         ['Wire the desired files and a Signal. Saver reads files from its Files input. It does not turn text values into files.',
           'Export path defaults to root, the project folder. Use Choose for any existing writable folder, or type a project-relative path, an absolute drive path or a UNC network path. A connected Export path can supply the destination from Documentary or Directory. You can override the connected path for the current link. Saver creates missing folders and writes files directly into the final folder.',
           'Ordinary exports apply Prefix and Suffix, replace matching files and omit the input directory tree. If a connected Editor has unrendered video edits, Saver waits for the render.',
-          'Verified Export checks the approved policy, source versions and output bytes. It publishes a complete verified batch in a publication folder with neutral filenames. An existing publication is accepted when the files match; a different batch requires a different destination.'],
+          'Verified Export checks the selected formats, source versions and output bytes. Choose PNG and image-only PDF or allow verified GLB scenes in the batch. Saver publishes the complete batch under neutral filenames. An existing publication is accepted when the files match; a different batch requires a different destination.'],
         ['signal-chain', 'node-documentary', 'node-directory', 'diagnostic-logs'], 'export root prefix suffix choose filename external folder network path overwrite'),
       {
         id: 'node-layout', title: 'Layout', portKind: 'layout',

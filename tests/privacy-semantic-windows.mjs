@@ -470,6 +470,7 @@ try {
   const db = new DatabaseSync(path.join(project, '.forge', 'workspace.sqlite'));
   let receipt;
   try {
+    db.exec('PRAGMA busy_timeout = 5000');
     const row = db.prepare('SELECT receipt FROM privacy_receipts WHERE target_id = ?').get(first);
     receipt = JSON.parse(Buffer.from(row.receipt));
     assert.equal(receipt.semanticSources.length, 3);
