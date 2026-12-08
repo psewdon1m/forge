@@ -161,6 +161,7 @@ fn render_contents(
             "image/gif" => Some(AssetFormat::Gif),
             "image/webp" => Some(AssetFormat::Webp),
             "image/heic" | "image/heif" => Some(AssetFormat::Heic),
+            "image/avif" => Some(AssetFormat::Avif),
             "image/vnd.adobe.photoshop" => Some(AssetFormat::Psd),
             "image/x-exr" => Some(AssetFormat::Exr),
             "image/x-canon-cr2" | "image/x-canon-cr3" | "image/x-fuji-raf" => {

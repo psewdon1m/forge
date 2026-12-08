@@ -352,13 +352,13 @@ fn verified_photo_render(
     animation_enabled: bool,
     observe: &mut impl FnMut() -> Result<()>,
 ) -> Result<(AssetFormat, Vec<u8>, ArtifactPlan)> {
-    if format == AssetFormat::Heic {
-        let canvas = heif::canvas(source)?;
-        let rgb = crate::assets::privacy_heif_display(source, observe)
+    if matches!(format, AssetFormat::Heic | AssetFormat::Avif) {
+        let canvas = heif::canvas(source, format)?;
+        let rgb = crate::assets::privacy_heif_display(source, format, observe)
             .map_err(|error| match error {
                 Error::Invalid(_) => Error::Link(
                     "CLEAN_FORMAT_UNAVAILABLE",
-                    "A complete SDR HEIC decode is unavailable",
+                    "A complete SDR HEIF decode is unavailable",
                 ),
                 error => error,
             })?
@@ -366,7 +366,7 @@ fn verified_photo_render(
         if rgb.dimensions() != canvas {
             return Err(Error::Link(
                 "CLEAN_FORMAT_UNAVAILABLE",
-                "The decoded HEIC canvas differs from the declared primary image",
+                "The decoded HEIF canvas differs from the declared primary image",
             ));
         }
         let raster::PngRebuild {
@@ -918,6 +918,7 @@ impl Project {
                         AssetFormat::Exr => "Rebuilt one supported linear Rec.709 RGB image as SDR PNG. Values outside the SDR range were clipped. Source attributes and embedded previews were excluded.",
                         AssetFormat::Raw => "Developed the primary sensor image to SDR PNG. Large images may be reduced. Sensor values, previews and camera tags were excluded.",
                         AssetFormat::Heic => "Rebuilt the single supported SDR HEIC image as PNG. Container metadata was excluded.",
+                        AssetFormat::Avif => "Rebuilt one supported opaque SDR AVIF image as PNG. Container metadata and source AV1 structures were excluded.",
                         _ if output_format == AssetFormat::Wav => "Rebuilt the complete mono or stereo audio as PCM WAVE. Container metadata and attached covers were excluded. The audible content is preserved.",
                         _ if output_format == AssetFormat::Mkv => "Rebuilt the supported SDR picture and sound as FFV1 and PCM Matroska. Every frame and audio sample was verified. Container metadata, chapters and approved auxiliary tracks were excluded.",
                         _ => "Rebuilt the visible image from opaque RGB pixels.",

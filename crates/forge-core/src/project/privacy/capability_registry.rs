@@ -39,8 +39,8 @@ impl CleanerAdapter {
             Md => Self::Markdown,
             Txt | Csv | Tsv | Json => Self::Unchanged,
             Mp3 | Aac | M4a | Mp4 | Mov | Mkv | Webm => Self::MediaRemux,
-            Psb | Exr | Ai | Eps | SevenZip | Rar | Exe | Dll | Ttf | Otf | Ttc | Woff | Woff2
-            | Opaque => {
+            Psb | Exr | Avif | Ai | Eps | SevenZip | Rar | Exe | Dll | Ttf | Otf | Ttc | Woff
+            | Woff2 | Opaque => {
                 return None;
             }
         })
@@ -63,6 +63,7 @@ pub(in crate::project) fn verified_photo_profile(format: AssetFormat) -> bool {
         format,
         AssetFormat::Jpeg
             | AssetFormat::Exr
+            | AssetFormat::Avif
             | AssetFormat::Raw
             | AssetFormat::Psd
             | AssetFormat::Psb

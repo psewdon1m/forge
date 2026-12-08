@@ -21,7 +21,7 @@ import { writeProjectHistory } from './project-history.mjs';
 
 const files = new Set(['FileCollection', 'ImageCollection']);
 const itemLimit = 5000;
-const photo = ['png', 'jpeg', 'jpg', 'webp', 'tiff', 'tif', 'gif', 'heic', 'psd', 'psb', 'exr'];
+const photo = ['png', 'jpeg', 'jpg', 'webp', 'tiff', 'tif', 'gif', 'heic', 'avif', 'psd', 'psb', 'exr'];
 const video = ['mp4', 'mov', 'mkv', 'webm'];
 const audio = ['wav', 'flac', 'mp3', 'aac', 'm4a'];
 const text = ['txt', 'md'];

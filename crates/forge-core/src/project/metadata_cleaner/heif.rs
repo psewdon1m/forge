@@ -1,9 +1,11 @@
+mod avif;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
 };
 
-use super::{Error, Result};
+use super::{AssetFormat, Error, Result};
 
 struct BoxData<'a> {
     kind: [u8; 4],
@@ -14,7 +16,7 @@ struct BoxData<'a> {
 fn unsupported() -> Error {
     Error::Link(
         "CLEAN_FORMAT_UNAVAILABLE",
-        "The file is outside the verified single-image SDR HEIC profile",
+        "The file is outside the verified single-image SDR HEIF profile",
     )
 }
 
@@ -81,7 +83,7 @@ fn full_box(bytes: &[u8]) -> Result<&[u8]> {
     bytes.strip_prefix(&[0; 4]).ok_or_else(unsupported)
 }
 
-fn items(data: &[u8], primary: u16) -> Result<BTreeMap<u16, [u8; 4]>> {
+fn items(data: &[u8], primary: u16, primary_kind: [u8; 4]) -> Result<BTreeMap<u16, [u8; 4]>> {
     let mut data = full_box(data)?;
     let count = usize::from(u16::from_be_bytes(take(&mut data)?));
     let entries = boxes(data)?;
@@ -105,7 +107,7 @@ fn items(data: &[u8], primary: u16) -> Result<BTreeMap<u16, [u8; 4]>> {
             || ids.insert(id, kind).is_some()
             || !data.contains(&0)
             || if id == primary {
-                kind != *b"hvc1" || flags3 != 0
+                kind != primary_kind || flags3 != 0
             } else {
                 !matches!(&kind, b"Exif" | b"mime")
             }
@@ -145,12 +147,12 @@ fn references(data: Option<&[u8]>, primary: u16, ids: &BTreeMap<u16, [u8; 4]>) -
     Ok(())
 }
 
-fn locations(
-    source: &[u8],
+fn locations<'a>(
+    source: &'a [u8],
     data: &[u8],
     ids: &BTreeMap<u16, [u8; 4]>,
     media: &[Range<usize>],
-) -> Result<()> {
+) -> Result<Option<&'a [u8]>> {
     let mut data = full_box(data)?;
     let [widths, base] = take(&mut data)?;
     let [offset, length, base_offset] = [widths >> 4, widths & 15, base >> 4].map(usize::from);
@@ -166,6 +168,7 @@ fn locations(
         return Err(unsupported());
     }
     let mut seen = BTreeSet::new();
+    let mut single_av1 = None;
     for _ in 0..count {
         let id = u16::from_be_bytes(take(&mut data)?);
         let reference = u16::from_be_bytes(take(&mut data)?);
@@ -194,6 +197,11 @@ fn locations(
                     return Err(Error::Limit);
                 }
                 exif.extend_from_slice(&source[start as usize..end as usize]);
+            } else if kind == b"av01" {
+                if extent_count != 1 {
+                    return Err(unsupported());
+                }
+                single_av1 = Some(&source[start as usize..end as usize]);
             }
         }
         if kind == b"Exif" {
@@ -214,10 +222,10 @@ fn locations(
     if !data.is_empty() {
         return Err(unsupported());
     }
-    Ok(())
+    Ok(single_av1)
 }
 
-fn properties(data: &[u8], primary: u16) -> Result<(u32, u32)> {
+fn properties(data: &[u8], primary: u16, av1: Option<&[u8]>) -> Result<(u32, u32)> {
     let containers = boxes(data)?;
     if containers.len() != 2 {
         return Err(unsupported());
@@ -244,7 +252,9 @@ fn properties(data: &[u8], primary: u16) -> Result<(u32, u32)> {
     }
     let mut size = None;
     let mut kinds = BTreeSet::new();
-    for property in properties {
+    let mut av1_config = None;
+    let mut color = None;
+    for (index, property) in properties.into_iter().enumerate() {
         if !kinds.insert(property.kind) {
             return Err(unsupported());
         }
@@ -260,22 +270,28 @@ fn properties(data: &[u8], primary: u16) -> Result<(u32, u32)> {
                 }
             }
             b"hvcC"
-                if property.data.len() >= 23
+                if av1.is_none()
+                    && property.data.len() >= 23
                     && property.data[0] == 1
                     && property.data[16] & 3 == 1
                     && property.data[17] & 7 == 0
                     && property.data[18] & 7 == 0 => {}
+            b"av1C" if av1.is_some() && map.contains(&(0x80 | (index as u8 + 1))) => {
+                av1_config = Some(property.data.try_into().map_err(|_| unsupported())?);
+            }
             b"pixi" if full_box(property.data)? == [3, 8, 8, 8] => {}
             b"colr"
                 if matches!(
                     property.data,
                     b"nclx\0\x01\0\x0d\0\x01\0" | b"nclx\0\x01\0\x0d\0\x01\x80"
-                ) => {}
+                ) =>
+            {
+                color = Some(avif::Color {
+                    full_range: property.data[10] == 0x80,
+                })
+            }
             _ => return Err(unsupported()),
         }
-    }
-    if !kinds.contains(b"hvcC") {
-        return Err(unsupported());
     }
     let (width, height) = size.ok_or_else(unsupported)?;
     if !(1..=19_200).contains(&width)
@@ -284,10 +300,24 @@ fn properties(data: &[u8], primary: u16) -> Result<(u32, u32)> {
     {
         return Err(Error::Limit);
     }
+    if let Some(bytes) = av1 {
+        if !kinds.contains(b"pixi")
+            || !avif::single_frame(
+                bytes,
+                (width, height),
+                av1_config.ok_or_else(unsupported)?,
+                color.ok_or_else(unsupported)?,
+            )
+        {
+            return Err(unsupported());
+        }
+    } else if !kinds.contains(b"hvcC") {
+        return Err(unsupported());
+    }
     Ok((width, height))
 }
 
-pub(super) fn canvas(bytes: &[u8]) -> Result<(u32, u32)> {
+pub(super) fn canvas(bytes: &[u8], format: AssetFormat) -> Result<(u32, u32)> {
     let root = boxes(bytes)?;
     if root.first().map(|item| item.kind) != Some(*b"ftyp")
         || root
@@ -297,16 +327,30 @@ pub(super) fn canvas(bytes: &[u8]) -> Result<(u32, u32)> {
         return Err(unsupported());
     }
     let brand = only(&root, *b"ftyp")?;
-    if brand.len() < 8
-        || brand.len() % 4 != 0
-        || !matches!(&brand[..4], b"heic" | b"mif1")
-        || !brand[8..]
-            .chunks_exact(4)
-            .all(|value| matches!(value, b"heic" | b"mif1"))
-        || !(&brand[..4] == b"heic" || brand[8..].chunks_exact(4).any(|value| value == b"heic"))
-    {
+    if brand.len() < 8 || brand.len() % 4 != 0 {
         return Err(unsupported());
     }
+    let compatible = brand[8..].chunks_exact(4);
+    let primary_kind = match format {
+        AssetFormat::Heic
+            if matches!(&brand[..4], b"heic" | b"mif1")
+                && compatible
+                    .clone()
+                    .all(|value| matches!(value, b"heic" | b"mif1"))
+                && (&brand[..4] == b"heic" || compatible.clone().any(|value| value == b"heic")) =>
+        {
+            *b"hvc1"
+        }
+        AssetFormat::Avif
+            if &brand[..4] == b"avif"
+                && compatible
+                    .clone()
+                    .all(|value| matches!(value, b"avif" | b"mif1" | b"miaf" | b"MA1B")) =>
+        {
+            *b"av01"
+        }
+        _ => return Err(unsupported()),
+    };
     let meta = boxes(full_box(only(&root, *b"meta")?)?)?;
     if meta.iter().any(|item| {
         !matches!(
@@ -325,7 +369,7 @@ pub(super) fn canvas(bytes: &[u8]) -> Result<(u32, u32)> {
             .try_into()
             .map_err(|_| unsupported())?,
     );
-    let ids = items(only(&meta, *b"iinf")?, primary)?;
+    let ids = items(only(&meta, *b"iinf")?, primary, primary_kind)?;
     let mut refs = meta.iter().filter(|entry| entry.kind == *b"iref");
     references(refs.next().map(|entry| entry.data), primary, &ids)?;
     if refs.next().is_some() {
@@ -336,6 +380,6 @@ pub(super) fn canvas(bytes: &[u8]) -> Result<(u32, u32)> {
         .filter(|item| item.kind == *b"mdat")
         .map(|item| item.span.clone())
         .collect::<Vec<_>>();
-    locations(bytes, only(&meta, *b"iloc")?, &ids, &media)?;
-    properties(only(&meta, *b"iprp")?, primary)
+    let av1 = locations(bytes, only(&meta, *b"iloc")?, &ids, &media)?;
+    properties(only(&meta, *b"iprp")?, primary, av1)
 }

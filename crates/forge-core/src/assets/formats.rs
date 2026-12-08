@@ -46,6 +46,7 @@ pub(super) fn validate(file: &mut File, format: AssetFormat) -> Result<()> {
                 b"msf1",
             ],
         ),
+        Avif => has_brand(&header, &[b"avif", b"avis"]),
         Psd | Psb => return photoshop_dimensions(&header, format).map(|_| ()),
         Mp3 => header.starts_with(b"ID3") || frame_sync(&header, 0xe6, 0xe2),
         Flac => header.starts_with(b"fLaC") || id3_payload(file, &header)?.starts_with(b"fLaC"),
@@ -222,9 +223,10 @@ pub(super) fn decode(bytes: &[u8], format: AssetFormat, edge: u32) -> Result<Dyn
 
 pub(super) fn decode_privacy_heif(
     bytes: &[u8],
+    format: AssetFormat,
     checkpoint: &mut impl FnMut() -> Result<()>,
 ) -> Result<DynamicImage> {
-    decode_picture(bytes, AssetFormat::Heic, 19_200, true, checkpoint)
+    decode_picture(bytes, format, 19_200, true, checkpoint)
 }
 
 fn decode_picture(
@@ -235,7 +237,7 @@ fn decode_picture(
     checkpoint: &mut impl FnMut() -> Result<()>,
 ) -> Result<DynamicImage> {
     let program = executable("FORGE_MEDIA_FFMPEG", "ffmpeg").ok_or(Error::Invalid(
-        "FFmpeg is required to preview HEIC and PSD images",
+        "FFmpeg is required to preview HEIC, AVIF and PSD images",
     ))?;
     let input_format = if format == AssetFormat::Psd {
         "psd_pipe"

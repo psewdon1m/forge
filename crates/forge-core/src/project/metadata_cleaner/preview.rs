@@ -62,6 +62,12 @@ fn impact(format: Option<AssetFormat>) -> Option<Impact> {
     use AssetFormat::*;
     let (output, excluded, preserved, warning) = match format? {
         Jpeg | Svg | Svgz | Heic => return Some(STILL_RASTER),
+        Avif => (
+            "PNG",
+            "Container metadata and source AV1 structures",
+            "One explicitly tagged opaque SDR primary frame",
+            "Grid images, animation, auxiliary images, color transforms and HDR require a different profile.",
+        ),
         Gif => return Some(ANIMATION_PDF),
         Png | Webp => (
             "PNG or image-only PDF",

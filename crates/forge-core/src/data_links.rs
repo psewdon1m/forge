@@ -343,6 +343,7 @@ pub fn is_image(format: AssetFormat) -> bool {
             | AssetFormat::Raw
             | AssetFormat::Tiff
             | AssetFormat::Heic
+            | AssetFormat::Avif
             | AssetFormat::Psd
             | AssetFormat::Psb
     )

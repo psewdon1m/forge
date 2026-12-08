@@ -97,6 +97,23 @@ function tiff(pages) {
   return Buffer.concat([header, ...tables, ...attachments]);
 }
 
+async function avifSample(name, { tagged = true, animated = false, hdr = false, fullRange = false } = {}) {
+  const filename = path.join(run, name + '.avif');
+  const pixelFormat = hdr ? 'yuv420p10le' : 'yuv420p';
+  const description = hdr ? 'bt2020:smpte2084:bt2020nc' : 'bt709:iec61966-2-1:bt709';
+  const [primaries, transfer, space] = description.split(':');
+  const parameters = tagged
+    ? `,setparams=range=${fullRange ? 'full' : 'limited'}:color_primaries=${primaries}:color_trc=${transfer}:colorspace=${space}`
+    : '';
+  const encoder = spawnSync(process.env.FORGE_MEDIA_FFMPEG, ['-hide_banner', '-loglevel', 'error', '-nostdin',
+    '-f', 'lavfi', '-i', `color=c=orange:size=32x24,format=${pixelFormat}${parameters}`,
+    '-frames:v', animated ? '2' : '1', '-threads', '1', '-c:v', 'libaom-av1', '-still-picture', animated ? '0' : '1',
+    '-pix_fmt', pixelFormat, '-f', 'avif', filename], { encoding: 'utf8', timeout: 30_000, windowsHide: true });
+  assert.ifError(encoder.error);
+  assert.equal(encoder.status, 0, encoder.stderr);
+  return readFile(filename);
+}
+
 async function request(command) {
   const reply = await core.request(command);
   assert(reply.ok, JSON.stringify(reply.error));
@@ -149,6 +166,10 @@ try {
   const psbPackbits = layeredPhotoshop(true, { large: true, rle: true });
   const exr = exrFixture();
   const taggedExr = exrFixture({ id: 'lin_rec709_scene' });
+  const avif = await avifSample('tagged-sdr');
+  const fullRangeAvif = await avifSample('tagged-sdr-full', { fullRange: true });
+  const avifPrivate = Buffer.from('PRIVATE_AVIF_FREE_BOX_OWNER_8549');
+  const avifWithPrivateBox = Buffer.concat([avif, be32(avifPrivate.length + 8), Buffer.from('free'), avifPrivate]);
   const portrait = { width: 4, height: 3, orientation: 6, pixels: rgb(4, 3, i => [70 + i, 92, 110 - i]) };
   const rotated = rgb(3, 4, i => {
     const source = (portrait.height - 1 - (i % 3)) * portrait.width + Math.floor(i / 3);
@@ -159,7 +180,8 @@ try {
   const originals = { '01-oriented.tif': tiff([portrait]), '02-pages.tiff': tiff(pages),
     '03-private-layer.psd': psd.bytes, '04-raw.RAF': camera, '05-single.HEIC': heic,
     '06-private-layer.psb': psb.bytes, '07-private-packbits.PSB': psbPackbits.bytes,
-    '08-chromaticities.exr': exr.bytes, '09-linear-rec709-id.exr': taggedExr.bytes };
+    '08-chromaticities.exr': exr.bytes, '09-linear-rec709-id.exr': taggedExr.bytes,
+    '10-tagged-sdr.avif': avifWithPrivateBox, '11-tagged-sdr-full.avif': fullRangeAvif };
   const cases = [['Safe', 'safe', 'good'], ['Uncompromising', 'uncompromising', 'good'], ['Partial', 'uncompromising', 'partial']];
   for (const folder of ['good', 'partial', ...cases.map(([label]) => 'release-' + label)]) await mkdir(path.join(project, folder));
   for (const [name, bytes] of Object.entries(originals)) await writeFile(path.join(project, 'good', name), bytes);
@@ -179,6 +201,14 @@ try {
     ['11-color-conflict', { id: 'lin_ap1_scene', chromaticities: true }],
   ]) await writeFile(path.join(project, 'partial', name + '.exr'), exrFixture(options).bytes);
   await writeFile(path.join(project, 'partial', '12-incomplete-pixels.exr'), exr.bytes.subarray(0, -3));
+  await writeFile(path.join(project, 'partial', '13-untagged.avif'), await avifSample('untagged', { tagged: false }));
+  await writeFile(path.join(project, 'partial', '14-animated.avif'), await avifSample('animated', { animated: true }));
+  await writeFile(path.join(project, 'partial', '15-hdr.avif'), await avifSample('hdr', { hdr: true }));
+  const colorConflict = Buffer.from(avif);
+  const colorRange = colorConflict.indexOf('colrnclx') + 14;
+  assert.equal(colorConflict[colorRange], 0);
+  colorConflict[colorRange] = 128;
+  await writeFile(path.join(project, 'partial', '16-inconsistent-color.avif'), colorConflict);
   const inspector = await portal('metadata', 'Photo Metadata Inspection', 680, 0);
   for (const [index, [label, mode, folder]] of cases.entries()) {
     const y = 285 * index;
@@ -211,27 +241,28 @@ try {
     const details = { ...selection, resultId: result.value.id };
     const inventory = await api.metadataFiles({ ...details, limit: 16, offset: 0 });
     if (!inventory.ok) return inventory;
-    const files = inventory.value.files.filter(file => ['psb', 'exr'].includes(file.asset.format));
+    const files = inventory.value.files.filter(file => ['avif', 'psb', 'exr'].includes(file.asset.format));
     return { ok: true, files, previews: await Promise.all(files.map(file =>
       api.metadataPreview({ ...details, versionId: file.asset.versionId }))) };
   }, inspector);
   assert(inspected.ok, JSON.stringify(inspected.error));
-  assert.deepEqual(inspected.files.map(file => [file.asset.format, file.image?.width, file.image?.height]), [
+  assert.deepEqual(inspected.files.filter(file => file.asset.format !== 'avif').map(file => [file.asset.format, file.image?.width, file.image?.height]), [
     ['psb', psb.width, psb.height], ['psb', psb.width, psb.height],
     ['exr', exr.width, exr.height], ['exr', taggedExr.width, taggedExr.height],
   ]);
+  assert.equal(inspected.files.filter(file => file.asset.format === 'avif').length, 2);
   assert(inspected.previews.every(reply => reply.ok && reply.value?.kind === 'image' && reply.value.src.startsWith('data:image/png;')));
   const first = new Map();
   for (const label of ['Safe', 'Uncompromising']) {
     await desktop.getByRole('article', { name: label + ' Signal', exact: true }).getByRole('button', { name: 'Send signal' }).click();
     const destination = path.join(project, 'release-' + label, 'publication');
     const names = ['file-0001.png', 'file-0002.pdf', 'file-0003.png', 'file-0004.png', 'file-0005.png',
-      'file-0006.png', 'file-0007.png', 'file-0008.png', 'file-0009.png'];
+      'file-0006.png', 'file-0007.png', 'file-0008.png', 'file-0009.png', 'file-0010.png', 'file-0011.png'];
     await expect.poll(() => readdir(destination).catch(() => []), { timeout: 60_000 }).toEqual(names);
     for (const name of names) {
       const file = path.join(destination, name);
       const bytes = await readFile(file);
-      assert(!bytes.includes(secret) && !bytes.includes('FORGE_PRIVATE_AUTHOR_2197') && !bytes.includes('PRIVATE_OPENEXR_OWNER_8159'));
+      assert(!bytes.includes(secret) && !bytes.includes('FORGE_PRIVATE_AUTHOR_2197') && !bytes.includes('PRIVATE_OPENEXR_OWNER_8159') && !bytes.includes(avifPrivate));
       if (label === 'Safe') first.set(name, digest(bytes));
       else assert.equal(digest(bytes), first.get(name));
       if (name.endsWith('.pdf')) {
@@ -250,16 +281,17 @@ try {
         if (name === 'file-0007.png') assert.deepEqual([width, height, pixelSha256], [psbPackbits.width, psbPackbits.height, digest(psbPackbits.pixels)]);
         if (name === 'file-0008.png') assert.deepEqual([width, height, pixelSha256], [exr.width, exr.height, digest(exr.pixels)]);
         if (name === 'file-0009.png') assert.deepEqual([width, height, pixelSha256], [taggedExr.width, taggedExr.height, digest(taggedExr.pixels)]);
+        if (name === 'file-0010.png' || name === 'file-0011.png') assert.deepEqual([width, height], [32, 24]);
       }
     }
   }
   await desktop.getByRole('article', { name: 'Partial Signal', exact: true }).getByRole('button', { name: 'Send signal' }).click();
   await expect(desktop.getByRole('article', { name: 'Partial Cleaner', exact: true }).getByRole('alert'))
-    .toContainText('1 of 12 files cleaned', { timeout: 60_000 });
+    .toContainText('1 of 16 files cleaned', { timeout: 60_000 });
   await assert.rejects(readdir(path.join(project, 'release-Partial', 'publication')), { code: 'ENOENT' });
   for (const [name, bytes] of Object.entries(originals)) assert.equal(digest(await readFile(path.join(project, 'good', name))), digest(bytes));
-  console.log(JSON.stringify({ outcome: 'PASS', run, modes: ['safe', 'uncompromising'], publishedFiles: 18,
-    verifiedFormats: ['TIFF', 'multipage TIFF', 'layered PSD', 'RAF', 'HEIC', 'layered and PackBits PSB', 'linear Rec.709 EXR'],
+  console.log(JSON.stringify({ outcome: 'PASS', run, modes: ['safe', 'uncompromising'], publishedFiles: 22,
+    verifiedFormats: ['TIFF', 'multipage TIFF', 'layered PSD', 'RAF', 'HEIC', 'layered and PackBits PSB', 'linear Rec.709 EXR', 'opaque SDR AVIF'],
     originalBytesIntact: true, exactExrPhotoshopAndTiffPixels: true, inspectionAndPreview: true, partialInputsBlockedSignal: true }));
 } finally {
   core.close();

@@ -70,6 +70,7 @@ pub enum AssetFormat {
     Raw,
     Tiff,
     Heic,
+    Avif,
     Psd,
     Psb,
     Txt,
@@ -133,14 +134,14 @@ impl AssetFormat {
     pub(crate) fn needs_display_image(self) -> bool {
         matches!(
             self,
-            Self::Exr | Self::Raw | Self::Tiff | Self::Heic | Self::Psd | Self::Psb
+            Self::Exr | Self::Raw | Self::Tiff | Self::Heic | Self::Avif | Self::Psd | Self::Psb
         )
     }
 
     pub(crate) fn uses_alternate_decoder(self) -> bool {
         matches!(
             self,
-            Self::Exr | Self::Raw | Self::Heic | Self::Psd | Self::Psb
+            Self::Exr | Self::Raw | Self::Heic | Self::Avif | Self::Psd | Self::Psb
         )
     }
 
@@ -166,6 +167,7 @@ impl AssetFormat {
             Some("exr") => Ok(Self::Exr),
             Some("tiff" | "tif") => Ok(Self::Tiff),
             Some("heic" | "heif") => Ok(Self::Heic),
+            Some("avif") => Ok(Self::Avif),
             Some("psd") => Ok(Self::Psd),
             Some("psb") => Ok(Self::Psb),
             Some(
@@ -227,6 +229,7 @@ impl AssetFormat {
             Self::Raw => "raw",
             Self::Tiff => "tiff",
             Self::Heic => "heic",
+            Self::Avif => "avif",
             Self::Psd => "psd",
             Self::Psb => "psb",
             Self::Txt => "txt",
@@ -679,7 +682,7 @@ impl AssetStore {
     ) -> Result<()> {
         let image = match (edge, format) {
             (None, AssetFormat::Raw) => rendered_images::decode_raw(&original, None, true)?,
-            (None, AssetFormat::Heic | AssetFormat::Psd) => {
+            (None, AssetFormat::Heic | AssetFormat::Avif | AssetFormat::Psd) => {
                 formats::decode(&original, format, u32::MAX)?
             }
             _ => decode_display_image(&original, format, None)?,
@@ -874,7 +877,7 @@ impl AssetStore {
         if !crate::data_links::is_image(format) {
             return Err(Error::Invalid("Connect an image to the scope"));
         }
-        let (mut image, color) = if matches!(format, AssetFormat::Heic | AssetFormat::Psd) {
+        let (mut image, color) = if matches!(format, AssetFormat::Heic | AssetFormat::Avif | AssetFormat::Psd) {
             (
                 formats::decode(&original, format, u32::MAX)?,
                 ColorSource::Decoder,
@@ -1837,7 +1840,7 @@ fn decode_display_image(
     match format {
         AssetFormat::Exr => rendered_images::decode_exr(bytes),
         AssetFormat::Raw => rendered_images::decode_raw(bytes, thumbnail_edge, false),
-        AssetFormat::Heic | AssetFormat::Psd => {
+        AssetFormat::Heic | AssetFormat::Avif | AssetFormat::Psd => {
             formats::decode(bytes, format, thumbnail_edge.unwrap_or(2560))
         }
         AssetFormat::Psb => crate::project::psb_display(bytes, &mut || Ok(())),
@@ -1877,9 +1880,10 @@ pub(crate) fn privacy_exr_display(bytes: &[u8]) -> Result<image::RgbImage> {
 
 pub(crate) fn privacy_heif_display(
     bytes: &[u8],
+    format: AssetFormat,
     checkpoint: &mut impl FnMut() -> Result<()>,
 ) -> Result<DynamicImage> {
-    formats::decode_privacy_heif(bytes, checkpoint)
+    formats::decode_privacy_heif(bytes, format, checkpoint)
 }
 
 pub(crate) fn decode_image(
