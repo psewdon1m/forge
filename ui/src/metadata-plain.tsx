@@ -280,7 +280,7 @@ function FileFields({ file, selection, canReveal, collection, group, setGroup }:
         automaticRunning={auto?.stages.intelligence.status === 'running'}
         video={file.inspection?.mime?.startsWith('video/') === true}
         image={file.inspection?.mime?.startsWith('image/') === true} />
-      : active === 'Privacy Risks' ? <MetadataAutoCoverage key={key} risks status={auto} />
+      : active === 'Privacy Risks' ? <MetadataAutoCoverage key={key} risks status={auto} openForensic={() => setGroup('Forensic')} />
       : active === 'Coverage' ? <div key={key} className="metadata-report">
         <MetadataAutoCoverage status={auto} />
         <StructureEvidence view={active} {...evidenceSelection} />

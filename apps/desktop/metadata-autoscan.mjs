@@ -48,8 +48,8 @@ function collectRisks(item, pass, report) {
   const stage = item.stages[pass].status;
   const risks = new Map();
   item.risksByPass.set(pass, risks);
-  const note = (kind, action) => {
-    risks.set(kind, { kind, observedBy: pass, action });
+  const note = (kind, action, evidence) => {
+    risks.set(kind, { kind, observedBy: pass, action, ...(evidence && { evidence }) });
   };
   if (['partial', 'unavailable', 'failed', 'unsupported', 'canceled'].includes(stage)) note('unexaminedSurface', 'reviewCoverage');
   if (pass === 'origin' && report?.recorded) note('importObservation', 'reviewProvenance');
@@ -69,6 +69,13 @@ function collectRisks(item, pass, report) {
       if (finding.code === 'c2paValidation') note('cryptographicProvenance', 'reviewProvenance');
       if (finding.code === 'pdfRevisionChain' && finding.evidence?.revisions?.length > 1) note('documentHistory', 'rebuild');
       if (finding.code === 'trailingData') note('trailingData', 'rebuild');
+      if (finding.code === 'possiblePdfCoveringFill' && finding.confidence === 'hypothesis') {
+        note('redactionExposure', 'rebuild', { reportKind: 'forensic', findingCode: finding.code, confidence: finding.confidence });
+      }
+      if (finding.code === 'alternateThumbnailAppearance' && finding.confidence === 'hypothesis') {
+        note('thumbnailAppearanceMismatch', 'reviewRepresentations',
+          { reportKind: 'forensic', findingCode: finding.code, confidence: finding.confidence });
+      }
     }
     if (report.recovered?.length) note('recoverableResource', 'reviewRepresentations');
   }

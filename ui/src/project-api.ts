@@ -306,7 +306,9 @@ export type MetadataAutoStatus = {
     status: 'queued' | 'running' | 'ready' | 'partial' | 'unavailable' | 'failed' | 'unsupported' | 'canceled';
     detail?: string;
   }>;
-  risks: { kind: string; observedBy: MetadataAutoPass; action: string }[];
+  risks: { kind: string; observedBy: MetadataAutoPass; action: string;
+    evidence?: { reportKind: 'forensic'; findingCode: string; confidence: 'hypothesis' };
+  }[];
 };
 export type MetadataOrigin = 'embedded' | 'filesystem' | 'derived';
 export type MetadataProtection = 'source_embedded_path';

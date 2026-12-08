@@ -68,11 +68,20 @@ test('version-scoped background passes page the source and record independently 
     queue.replaceReport({ ...selection, resultId: 'obsolete' }, 'forensic', ok(report('forensic')));
     assert.equal(read(queue).stages.forensic.status, 'unavailable');
     queue.replaceReport(selection, 'forensic', ok({ checks: [{ status: 'complete' }],
-      findings: [{ code: 'trailingData' }] }));
+      findings: [{ code: 'trailingData' },
+        { code: 'possiblePdfCoveringFill', confidence: 'hypothesis', evidence: { rectangleUserSpace: [0, 0, 10, 10] } },
+        { code: 'alternateThumbnailAppearance', confidence: 'hypothesis', evidence: { offset: 731 } }] }));
     assert.equal(read(queue).stages.forensic.status, 'ready');
     assert(read(queue).risks.some(risk => risk.kind === 'trailingData'));
+    assert.deepEqual(read(queue).risks.filter(risk => risk.evidence), [
+      { kind: 'redactionExposure', observedBy: 'forensic', action: 'rebuild',
+        evidence: { reportKind: 'forensic', findingCode: 'possiblePdfCoveringFill', confidence: 'hypothesis' } },
+      { kind: 'thumbnailAppearanceMismatch', observedBy: 'forensic', action: 'reviewRepresentations',
+        evidence: { reportKind: 'forensic', findingCode: 'alternateThumbnailAppearance', confidence: 'hypothesis' } },
+    ]);
     queue.replaceReport(selection, 'forensic', ok(report('forensic')));
     assert(!read(queue).risks.some(risk => risk.kind === 'trailingData'));
+    assert(!read(queue).risks.some(risk => risk.evidence));
     assert(read(queue).risks.some(risk => risk.kind === 'location'));
     assert(read(queue).risks.some(risk => risk.kind === 'unexaminedSurface' && risk.observedBy === 'deep'));
     assert.equal(read(queue).completed, 2);

@@ -19,6 +19,8 @@ const riskNames: Record<string, string> = {
   documentHistory: 'Document revision history', trailingData: 'Data after the logical end of the file',
   recoverableResource: 'Recoverable resources', readableContent: 'Readable content', faceRegion: 'Possible face regions',
   importObservation: 'Private import observations',
+  redactionExposure: 'Possible cover over earlier PDF content',
+  thumbnailAppearanceMismatch: 'Possible difference between the image and its embedded preview',
 };
 
 const riskActions: Record<string, string> = {
@@ -62,7 +64,11 @@ export function MetadataPassStatus({ pass, status }: {
   </p>;
 }
 
-export function MetadataAutoCoverage({ risks, status }: { risks?: boolean; status: MetadataAutoStatus | null | undefined }) {
+export function MetadataAutoCoverage({ risks, status, openForensic }: {
+  risks?: boolean;
+  status: MetadataAutoStatus | null | undefined;
+  openForensic?: () => void;
+}) {
   if (!status) return <p role="status">Waiting for the current analysis queue…</p>;
 
   if (risks) {
@@ -72,6 +78,10 @@ export function MetadataAutoCoverage({ risks, status }: { risks?: boolean; statu
       {!!status.risks.length && <ul>{status.risks.map(risk => <li key={risk.kind}>
         <strong>{riskNames[risk.kind] ?? risk.kind}</strong>
         {' · '}{stageNames[risk.observedBy]}{' · '}{riskActions[risk.action]}
+        {risk.evidence?.confidence === 'hypothesis' && ' · Hypothesis'}
+        {risk.evidence?.reportKind === 'forensic' && openForensic && <>
+          {' · '}<button type="button" onClick={openForensic}>Review Forensic evidence</button>
+        </>}
       </li>)}</ul>}
       {!status.risks.length && scan.status === 'ready' && <p>No risks in the inspected categories were detected.</p>}
     </section>;

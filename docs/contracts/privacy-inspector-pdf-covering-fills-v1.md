@@ -20,4 +20,6 @@ Input is limited to 8 MiB. The worker uses bounded PDF stream decompression, ins
 
 `Complete` describes the supported drawing-order check. It does not establish that the document has no overlay, alternative representation or recoverable information. Content Redaction and Saver use their own independent validation for publication.
 
+Privacy Risks shows the finding as a hypothesis and offers a path back to Forensic. The risk record carries a reference to the finding and excludes its coordinates. A fresh reconstruction is a proposed action. Publication still follows the workflow's policy and verification steps.
+
 Forensic v3 updates the reader stamp. The cache invalidates a previously saved v2 report even if the source digest remains the same. The Windows release rehearsal runs `metadata-pdf-exposure-windows.mjs` and requires `inspectorPdfCoveringFills` in release evidence.
