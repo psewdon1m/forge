@@ -3873,7 +3873,7 @@ async function openWindow() {
       webviewTag: false,
       backgroundThrottling: false,
       offscreen: offscreenBenchmark,
-      preload: path.join(root, 'apps', 'desktop', 'preload.cjs'),
+      preload: path.toNamespacedPath(path.join(root, 'apps', 'desktop', 'preload.cjs')),
       additionalArguments: [
         '--forge-build-version=' + app.getVersion(),
         '--forge-build-channel=' + (packaged ? 'Stable' : 'Development'),

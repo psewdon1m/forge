@@ -33,7 +33,7 @@ export async function withDocumentRenderer(rendererDirectory, entry, source, run
     window = new BrowserWindow({ show: false, ...viewport, webPreferences: {
       sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
       partition: 'forge-' + path.basename(entry, '.html'),
-      preload: fileURLToPath(new URL('./workflow-pdf-preload.cjs', import.meta.url)),
+      preload: path.toNamespacedPath(fileURLToPath(new URL('./workflow-pdf-preload.cjs', import.meta.url))),
     } });
     const contents = window.webContents;
     const session = contents.session;
