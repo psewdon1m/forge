@@ -116,6 +116,7 @@ export function IntelligenceEvidence({ video, image, ...selection }: MetadataSel
     </div>
     <p role="status" className="metadata-report-message">{analyzing ? progress?.track !== undefined
       ? 'Analyzing ' + progress.phase + ' track ' + progress.trackNumber + ' of ' + progress.tracks + ' · ' + ((progress.timeMs ?? 0) / 1000).toFixed(1) + ' s'
+      : progress?.phase === 'queued' ? 'Waiting for the privacy analysis queue…'
       : progress?.phase === 'verify' ? 'Verifying selected version…' : 'Analyzing…'
       : message}</p>
     {report && <>

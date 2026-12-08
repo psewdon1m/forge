@@ -22,6 +22,7 @@ import { GitBindings } from './git-bindings.mjs';
 import { conversionTargets, relativeFolder, saverExportFolder, WorkflowRunner } from './workflow-runner.mjs';
 import { renderRedactionDraftPages, renderRedactionThumbnails, reviewRedactionDocumentPage, reviewSemanticVisual, scanSemanticVisual, withRedactionDocumentSource } from './workflow-pdf.mjs';
 import { findRedactionMasks } from './redaction-suggestions.mjs';
+import { PrivacyWorkQueue } from './privacy-work-queue.mjs';
 import { prepareSemanticReport } from './privacy-semantic.mjs';
 import { PrivacyWork } from './privacy-work.mjs';
 import { mountRendererAssets, rendererPage, rendererScheme } from './renderer-assets.mjs';
@@ -119,6 +120,7 @@ const draftProjects = new DraftProjects(app.getPath('userData'));
 const gitBindings = new GitBindings(app.getPath('userData'));
 const assetOpen = new AssetOpen(app.getPath('userData'));
 const privacyWork = new PrivacyWork(app.getPath('userData'));
+const privacyQueue = new PrivacyWorkQueue();
 let refreshImportedFiles;
 const importedFiles = new ImportedFiles(app.getPath('userData'), coreRequestWhenAvailable, (projectId, view, nodes) => {
   for (const nodeId of nodes) void assetOpen.invalidateVideos(nodeId).catch(() => {});
@@ -180,7 +182,7 @@ const workflow = new WorkflowRunner(async (command, options) => {
     if (window && !window.isDestroyed()) window.webContents.send('forge:project:workflow-event', { projectId, nodeId, status, view, signalSchedules, signalDelivery });
   }, rendererDirectory, () => hardwareAcceleration, event => diagnostics.workflowStep(event),
   (projectId, nodeId, context) => liveEditors.ready(projectId, nodeId, context),
-  (projectId, nodeId, expectedVersion, context) => liveEditors.render(projectId, nodeId, expectedVersion, context), privacyWork);
+  (projectId, nodeId, expectedVersion, context) => liveEditors.render(projectId, nodeId, expectedVersion, context), privacyWork, privacyQueue);
 const editorRenderRequests = new Map();
 let directoryWatcher;
 let directoryWatchTimer;
@@ -207,6 +209,7 @@ if (path.isAbsolute(objectRuntime)) process.env.FORGE_OBJECT_RUNTIME = objectRun
 process.env.FORGE_INSPECTION_SPEECH_PROFILE = bundledSpeech ? 'bundled' : speechPort ? `local:${speechPort}` : 'local';
 const metadataIntelligence = new MetadataIntelligence({
   privacyWork,
+  privacyQueue,
   rendererDirectory, objectRuntime: path.isAbsolute(objectRuntime) ? objectRuntime : undefined,
   transcribe: (audio, duration, language, signal) => bundledSpeech
     ? transcribeBundledWav(objectRuntime, audio, duration, language, signal, privacyWork)
@@ -1623,6 +1626,31 @@ function coreRequestWhenAvailable(input, command, options) {
   }, options);
 }
 
+async function withPrivacySlot(input, run, { signal, background = false } = {}) {
+  const active = currentAsset(input);
+  if (!active.ok) return active;
+  const directory = openedDirectory;
+  const timeout = AbortSignal.timeout(180_000);
+  const waiting = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  let release;
+  try {
+    release = await privacyQueue.acquire(input.projectId, { signal: waiting, background });
+    waiting.throwIfAborted();
+  } catch (error) {
+    release?.();
+    if (signal?.aborted) return projectError('CANCELLED', 'The local analysis was canceled.');
+    if (timeout.aborted) return projectError('PRIVACY_QUEUE_TIMEOUT', 'The privacy analysis queue reached its waiting time limit.');
+    if (error.code === 'PRIVACY_QUEUE_FULL') return projectError(error.code, error.message);
+    throw error;
+  }
+  try {
+    const current = currentAsset(input);
+    if (!current.ok) return current;
+    if (directory !== openedDirectory) return projectError('PROJECT_CHANGED', 'Open the project again before reading its files.');
+    return await run();
+  } finally { release(); }
+}
+
 function assetFilter(format) {
   return { name: format.toUpperCase(), extensions: assetExtensions(format) };
 }
@@ -2491,9 +2519,13 @@ bridge('metadata-cleaner-status', input => {
 bridge('redaction-inputs', input => coreRequestWhenAvailable(input, {
   kind: 'redactionInputs', targetId: input.targetId,
 }), { observe: false });
-bridge('redaction-preview', input => input.page !== undefined ? reviewRedactionDocument(input) : coreRequestWhenAvailable(input, {
-  kind: 'redactionPreview', targetId: input.targetId, sourceVersion: input.sourceVersion, regions: input.regions,
-}), { observe: false });
+bridge('redaction-preview', requestRedactionPreview, { observe: false });
+bridge('redaction-cancel-preview', input => {
+  const preview = redactionPreviews.get(input?.operationId);
+  if (!preview || preview.projectId !== input.projectId || preview.targetId !== input.targetId) return { ok: true, value: false };
+  preview.controller.abort();
+  return { ok: true, value: true };
+}, { needsCore: false, observe: false });
 bridge('redaction-edit-draft', input => coreRequestWhenAvailable(input, {
   kind: 'editRedactionDraft', targetId: input.targetId, sourceVersion: input.sourceVersion, page: input.page,
   binding: input.binding, revision: input.revision, action: input.action,
@@ -2516,10 +2548,10 @@ function cancelRedactionReview(input) {
 bridge('redaction-draft-retention', input => coreRequestWhenAvailable(input, {
   kind: 'setRedactionDraftRetention', targetId: input.targetId, keep: input.keep,
 }), { observe: false });
-bridge('redaction-approve', input => input.page !== undefined ? reviewRedactionDocument(input, true) : coreRequestWhenAvailable(input, {
+bridge('redaction-approve', input => withPrivacySlot(input, () => input.page !== undefined ? reviewRedactionDocument(input, true) : coreRequestWhenAvailable(input, {
   kind: 'approveRedaction', targetId: input.targetId, sourceVersion: input.sourceVersion,
   regions: input.regions, approvalToken: input.approvalToken,
-}), { observe: false });
+})), { observe: false });
 bridge('redaction-revoke', input => coreRequestWhenAvailable(input, {
   kind: input.page === undefined ? 'revokeRedaction' : 'revokeRedactionPdfPage',
   targetId: input.targetId, sourceVersion: input.sourceVersion, page: input.page,
@@ -2530,12 +2562,31 @@ bridge('semantic-approve', input => reviewSemanticDocument(input, true), { obser
 bridge('semantic-revoke', input => coreRequestWhenAvailable(input, {
   kind: 'revokeSemanticApproval', targetId: input.targetId,
 }), { observe: false });
-bridge('semantic-source-page', input => reviewSemanticSourcePage(input), { observe: false });
+bridge('semantic-source-page', input => withPrivacySlot(input, () => reviewSemanticSourcePage(input)), { observe: false });
 
 const semanticVisualScans = new Map();
+const redactionPreviews = new Map();
 const redactionReviewJobs = new Map();
 const validRedactionId = value => typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
 const validRedactionPage = value => Number.isSafeInteger(value) && value >= 1 && value <= 128;
+
+async function requestRedactionPreview(input) {
+  const { operationId, projectId, targetId } = input;
+  if (operationId !== undefined && (!validRedactionId(operationId) || redactionPreviews.has(operationId))) {
+    return projectError('INVALID_INPUT', 'Choose a new preview request.');
+  }
+  const controller = operationId === undefined ? undefined : new AbortController();
+  const signal = controller?.signal;
+  if (controller) redactionPreviews.set(operationId, { projectId, targetId, controller });
+  try {
+    const result = await withPrivacySlot(input, () => input.page !== undefined ? reviewRedactionDocument(input, false, { signal })
+      : coreRequestWhenAvailable(input, { kind: 'redactionPreview', targetId, sourceVersion: input.sourceVersion,
+        regions: input.regions }, { signal }), { signal });
+    return signal?.aborted ? projectError('CANCELLED', 'Preview canceled.') : result;
+  } finally {
+    if (controller) redactionPreviews.delete(operationId);
+  }
+}
 
 async function stageRedactionPreview(input, destination, signal) {
   const { targetId, sourceVersion } = input;
@@ -2562,7 +2613,10 @@ async function loadRedactionThumbnails(input) {
   const signal = AbortSignal.any([controller.signal, timeout]);
   redactionReviewJobs.set(key, { projectId, operationId, controller });
   let work;
+  let release;
   try {
+    release = await privacyQueue.acquire(projectId, { signal });
+    signal.throwIfAborted();
     work = await privacyWork.create();
     const value = await withRedactionDocumentSource(path.join(work.directory, 'source.snapshot'),
       destination => stageRedactionPreview(input, destination, signal),
@@ -2574,11 +2628,13 @@ async function loadRedactionThumbnails(input) {
     if (controller.signal.aborted) return projectError('CANCELLED', 'Preview loading cancelled.');
     if (timeout.aborted) return projectError('LIMIT', 'Preview loading reached the time limit.');
     if (error.reply) return error.reply;
+    if (error.code === 'PRIVACY_QUEUE_FULL') return projectError(error.code, error.message);
     if (error.code === 'SOURCE_CHANGED') return projectError(error.code, error.message);
     return projectError('REDACTION_RENDER_UNSUPPORTED', 'The page previews could not be prepared.');
   } finally {
     redactionReviewJobs.delete(key);
     await work?.close();
+    release?.();
   }
 }
 
@@ -2600,7 +2656,10 @@ async function suggestRedactionMasks(input) {
   const signal = AbortSignal.any([controller.signal, timeout]);
   redactionReviewJobs.set(key, { projectId, operationId, controller });
   let work;
+  let release;
   try {
+    release = await privacyQueue.acquire(projectId, { signal });
+    signal.throwIfAborted();
     work = await privacyWork.create();
     const runtime = path.join(objectRuntime, 'ocr');
     const inspectPage = preview => findRedactionMasks(preview, { kind, query }, { runtime, scratch: work.directory, signal });
@@ -2618,13 +2677,15 @@ async function suggestRedactionMasks(input) {
     signal.throwIfAborted();
     const active = currentAsset(input);
     return active.ok ? { ok: true, value: result } : active;
-  } catch {
+  } catch (error) {
     if (controller.signal.aborted) return projectError('CANCELLED', 'Mask search cancelled.');
+    if (error.code === 'PRIVACY_QUEUE_FULL') return projectError(error.code, error.message);
     return projectError(timeout.aborted ? 'LIMIT' : 'REDACTION_SCAN_UNAVAILABLE',
       timeout.aborted ? 'Mask search reached the time limit.' : 'Mask search is unavailable for this preview.');
   } finally {
     redactionReviewJobs.delete(key);
     await work?.close();
+    release?.();
   }
 }
 
@@ -2653,7 +2714,10 @@ async function copyRedactionMask(input) {
   const signal = AbortSignal.any([controller.signal, deadline]);
   redactionReviewJobs.set(key, { projectId, operationId, controller });
   let work;
+  let release;
   try {
+    release = await privacyQueue.acquire(projectId, { signal });
+    signal.throwIfAborted();
     work = await privacyWork.create();
     const rendered = await withRedactionDocumentSource(path.join(work.directory, 'source.snapshot'),
       destination => stageRedactionPreview(input, destination, signal),
@@ -2663,6 +2727,7 @@ async function copyRedactionMask(input) {
     if (controller.signal.aborted) return projectError('CANCELLED', 'Mask copy cancelled.');
     if (deadline.aborted || error.name === 'TimeoutError') return projectError('LIMIT', 'Mask copy reached the rendering time limit.');
     if (error.reply) return error.reply;
+    if (error.code === 'PRIVACY_QUEUE_FULL') return projectError(error.code, error.message);
     const safeCode = ['RENDER_MISMATCH', 'SOURCE_CHANGED', 'LIMIT', 'REDACTION_RENDER_UNSUPPORTED',
       'REDACTION_OFFICE_RUNTIME_UNAVAILABLE', 'REDACTION_OFFICE_CONVERSION'].includes(error.code);
     return projectError(safeCode ? error.code : 'REDACTION_RENDER_UNSUPPORTED',
@@ -2670,17 +2735,18 @@ async function copyRedactionMask(input) {
   } finally {
     redactionReviewJobs.delete(key);
     await work?.close();
+    release?.();
   }
 }
 
-async function withSemanticVisualSource(input, sourceVersion, use) {
+async function withSemanticVisualSource(input, sourceVersion, use, signal) {
   const work = await privacyWork.create();
   const scratch = work.directory;
   try {
     return await withRedactionDocumentSource(path.join(scratch, 'source.snapshot'), async destination => {
       const staged = await coreRequestWhenAvailable(input, {
         kind: 'stageSemanticVisual', targetId: input.targetId, sourceVersion, destination,
-      });
+      }, { signal });
       if (!staged.ok) throw Object.assign(new Error(staged.error.message), { code: staged.error.code, reply: staged });
       return staged.value;
     }, use);
@@ -2705,9 +2771,11 @@ function scanSemanticSources(input) {
       }
       try {
         deadline.throwIfAborted();
-        const result = await withSemanticVisualSource(input, sourceVersion, (source, snapshot) =>
-          scanSemanticVisual(rendererDirectory, source, snapshot, runtime, deadline));
-        const recorded = await coreRequestWhenAvailable(input, { kind: 'recordSemanticVisual', targetId, sourceVersion, result });
+        const recorded = await withPrivacySlot(input, async () => {
+          const result = await withSemanticVisualSource(input, sourceVersion, (source, snapshot) =>
+            scanSemanticVisual(rendererDirectory, source, snapshot, runtime, deadline), deadline);
+          return coreRequestWhenAvailable(input, { kind: 'recordSemanticVisual', targetId, sourceVersion, result }, { signal: deadline });
+        }, { signal: deadline });
         if (!recorded.ok) issues.set(sourceVersion, recorded.error.code);
       } catch (error) {
         issues.set(sourceVersion, error.code ?? 'SEMANTIC_OCR_INCOMPLETE');
@@ -2759,24 +2827,26 @@ async function reviewSemanticDocument(input, approving = false) {
   }
   if (!draft.value.document) return approving
     ? projectError('SEMANTIC_APPROVAL_OUTDATED', 'The new summary is no longer available for approval.') : draft;
-  const work = await privacyWork.create();
-  const scratch = work.directory;
-  const { document, counterfactualVariants, snapshot, ...review } = draft.value;
-  try {
-    const { png, render } = await prepareSemanticReport(rendererDirectory, scratch, { document, counterfactualVariants });
-    const checked = await coreRequestWhenAvailable(input, { kind: 'reviewSemanticRaster', targetId, snapshot,
-      render, ...(approving && { approvalToken, riskAccepted }) });
-    if (!checked.ok && !approving && ['COUNTERFACTUAL_LEAK', 'UNSUPPORTED_CLAIM'].includes(checked.error.code)) {
-      return { ok: true, value: { ...review, blocked: checked.error.code, counterfactual: checked.error.message } };
+  return withPrivacySlot(input, async () => {
+    const work = await privacyWork.create();
+    const scratch = work.directory;
+    const { document, counterfactualVariants, snapshot, ...review } = draft.value;
+    try {
+      const { png, render } = await prepareSemanticReport(rendererDirectory, scratch, { document, counterfactualVariants });
+      const checked = await coreRequestWhenAvailable(input, { kind: 'reviewSemanticRaster', targetId, snapshot,
+        render, ...(approving && { approvalToken, riskAccepted }) });
+      if (!checked.ok && !approving && ['COUNTERFACTUAL_LEAK', 'UNSUPPORTED_CLAIM'].includes(checked.error.code)) {
+        return { ok: true, value: { ...review, blocked: checked.error.code, counterfactual: checked.error.message } };
+      }
+      if (!checked.ok || approving) return checked;
+      return { ok: true, value: { ...review, ...checked.value, png } };
+    } catch (error) {
+      if (error.code === 'COUNTERFACTUAL_LEAK') return projectError(error.code, error.message);
+      return projectError('SEMANTIC_RENDER_UNAVAILABLE', 'The neutral summary could not be rendered completely.');
+    } finally {
+      await work.close();
     }
-    if (!checked.ok || approving) return checked;
-    return { ok: true, value: { ...review, ...checked.value, png } };
-  } catch (error) {
-    if (error.code === 'COUNTERFACTUAL_LEAK') return projectError(error.code, error.message);
-    return projectError('SEMANTIC_RENDER_UNAVAILABLE', 'The neutral summary could not be rendered completely.');
-  } finally {
-    await work.close();
-  }
+  });
 }
 
 async function reviewRedactionDocument(input, approving = false, { signal, inspectPage } = {}) {
@@ -2860,7 +2930,7 @@ bridge('metadata-export-video-timeline', async input => {
 });
 
 bridge('metadata-deep', input => metadataAutoScan.foreground(async () =>
-  runMetadataReport(input, 'deep', () => metadataDetails(input, 'metadataDeep'))));
+  runMetadataReport(input, 'deep', () => withPrivacySlot(input, () => metadataDetails(input, 'metadataDeep')))));
 
 bridge('metadata-export-artifact', async input => {
   const current = currentAsset(input);
@@ -2948,8 +3018,9 @@ async function runAutomaticMetadata(pass, input, signal) {
   signal.throwIfAborted();
   const saved = await savedMetadataReport(input, pass, undefined, signal);
   if (!saved.ok || saved.value) return saved;
-  const reply = pass === 'deep' ? await metadataDetails(input, 'metadataDeep', {}, { signal })
-    : pass === 'forensic' ? await metadataForensic(input, signal)
+  const reply = pass === 'deep' || pass === 'forensic'
+    ? await withPrivacySlot(input, () => pass === 'deep' ? metadataDetails(input, 'metadataDeep', {}, { signal })
+      : metadataForensic(input, signal), { signal, background: true })
       : await metadataIntelligence.run({ ...input, language: 'auto', transcribe: true }, signal);
   return publishMetadataReport(input, pass, reply, readers.value[pass], signal);
 }
@@ -2958,7 +3029,7 @@ bridge('metadata-forensic', input => metadataAutoScan.foreground(async () => {
   const current = currentAsset(input);
   if (!current.ok) return current;
   await installedMetadata?.ensure().catch(() => {});
-  return runMetadataReport(input, 'forensic', () => metadataForensic(input));
+  return runMetadataReport(input, 'forensic', () => withPrivacySlot(input, () => metadataForensic(input)));
 }));
 
 bridge('metadata-export-recovered', async input => {

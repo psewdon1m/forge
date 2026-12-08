@@ -225,12 +225,16 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageRea
   const viewport = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLDivElement>(null);
   const active = useRef(false);
+  const previewOperation = useRef<string | undefined>(undefined);
   const copyOperation = useRef<string | undefined>(undefined);
   const scanOperation = useRef<string | undefined>(undefined);
   const copyScopeId = useId();
   const reportPageReady = useEffectEvent(onPageReady);
 
   useEffect(() => () => {
+    if (previewOperation.current) {
+      void api.redactionCancelPreview({ projectId, targetId, operationId: previewOperation.current }).catch(() => {});
+    }
     if (copyOperation.current) {
       void api.redactionCancelCopy({ projectId, targetId, operationId: copyOperation.current }).catch(() => {});
     }
@@ -242,7 +246,9 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageRea
   useEffect(() => {
     active.current = true;
     let current = true;
-    api.redactionPreview({ projectId, targetId, sourceVersion, page, regions: [] }).then(reply => {
+    let pending = true;
+    const operationId = crypto.randomUUID();
+    api.redactionPreview({ projectId, targetId, sourceVersion, page, regions: [], operationId }).then(reply => {
       if (!current) return;
       if (reply.ok) {
         setOriginal(reply.value);
@@ -251,8 +257,12 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageRea
         if (reply.value.approvalOutdated) onOutdated(current => [...new Set([...current, pageKey(sourceVersion, page)])]);
       }
       else setFailure(reply.error.message);
-    }).catch(() => { if (current) setFailure('Could not render the source.'); });
-    return () => { current = false; active.current = false; };
+    }).catch(() => { if (current) setFailure('Could not render the source.'); }).finally(() => { pending = false; });
+    return () => {
+      current = false;
+      active.current = false;
+      if (pending) void api.redactionCancelPreview({ projectId, targetId, operationId }).catch(() => {});
+    };
   }, [api, projectId, targetId, sourceVersion, page, onOutdated, reload]);
 
   useEffect(() => {
@@ -270,8 +280,10 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageRea
     if (!draft) return;
     setBusy(true);
     setFailure('');
+    const operationId = crypto.randomUUID();
+    previewOperation.current = operationId;
     try {
-      const reply = await api.redactionPreview({ projectId, targetId, sourceVersion, page, regions });
+      const reply = await api.redactionPreview({ projectId, targetId, sourceVersion, page, regions, operationId });
       if (!active.current) return;
       if (!reply.ok) { setFailure(reply.error.message); return; }
       if (reply.value.approvalOutdated) onOutdated(current => [...new Set([...current, pageKey(sourceVersion, page)])]);
@@ -284,7 +296,10 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageRea
       setFinal(reply.value);
       setMode(nextMode);
     } catch { if (active.current) setFailure('Could not render the final preview.'); }
-    finally { if (active.current) setBusy(false); }
+    finally {
+      previewOperation.current = undefined;
+      if (active.current) setBusy(false);
+    }
   }
 
   async function changeApproval(approve: boolean) {

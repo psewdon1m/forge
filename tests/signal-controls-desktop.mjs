@@ -359,6 +359,8 @@ try {
   const parallel = await app.evaluate(async (_, { moduleUrl, directory }) => {
     const require = process.getBuiltinModule('module').createRequire(moduleUrl);
     const { WorkflowRunner } = require(process.getBuiltinModule('url').fileURLToPath(moduleUrl));
+    const { PrivacyWork } = require(process.getBuiltinModule('url').fileURLToPath(new URL('./privacy-work.mjs', moduleUrl)));
+    const privateWork = new PrivacyWork(process.getBuiltinModule('path').join(directory, 'Profile'));
     const nodes = [['source', 'signal-button'], ['slow', 'metadata-cleaner'], ['fast', 'metadata-cleaner'],
       ['dependent', 'metadata-cleaner'], ['afterFast', 'indicator']]
       .map(([id, type]) => ({ id, label: id, content: { typeId: 'forge.' + type, payload: '{}' } }));
@@ -388,7 +390,7 @@ try {
       if (pulse) events.push(pulse);
       if (pulse?.sourceId === 'fast') fastDispatched.resolve();
       if (status?.state === 'running' && nodeId !== 'source') events.push({ nodeId, signalAt: status.signalAt });
-    });
+    }, undefined, undefined, undefined, undefined, undefined, privateWork);
     const workflow = runner.run('project', 'source');
     let timeout;
     const advanced = await Promise.race([fastDispatched.promise.then(() => true),

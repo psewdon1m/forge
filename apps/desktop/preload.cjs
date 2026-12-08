@@ -210,6 +210,7 @@ contextBridge.exposeInMainWorld('forge', {
     metadataCleanerStatus: input => ipcRenderer.invoke('forge:project:metadata-cleaner-status', input),
     redactionInputs: input => ipcRenderer.invoke('forge:project:redaction-inputs', input),
     redactionPreview: input => ipcRenderer.invoke('forge:project:redaction-preview', input),
+    redactionCancelPreview: input => ipcRenderer.invoke('forge:project:redaction-cancel-preview', input),
     redactionEditDraft: input => ipcRenderer.invoke('forge:project:redaction-edit-draft', input),
     redactionCopyMask: input => ipcRenderer.invoke('forge:project:redaction-copy-mask', input),
     redactionCancelCopy: input => ipcRenderer.invoke('forge:project:redaction-cancel-copy', input),

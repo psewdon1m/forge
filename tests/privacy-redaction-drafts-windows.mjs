@@ -178,6 +178,38 @@ try {
   assert.deepEqual(cancelledThumbnails.canceled, { ok: true, value: true });
   assert.equal(cancelledThumbnails.reply.error?.code, 'CANCELLED');
   await app.evaluate(({ app }) => {
+    const probe = { created: 0, waiting: false };
+    const observe = () => { probe.created++; };
+    globalThis.privacyQueueProbe = { probe, stop: () => app.off('browser-window-created', observe) };
+    app.on('browser-window-created', observe);
+    app.once('browser-window-created', (_event, renderer) => {
+      const contents = renderer.webContents;
+      const execute = contents.executeJavaScript.bind(contents);
+      contents.executeJavaScript = (script, ...args) => {
+        if (script.startsWith('window.workflowPdf.raster(...[2,"rgb"]')) {
+          probe.waiting = true;
+          return new Promise(() => {});
+        }
+        return execute(script, ...args);
+      };
+    });
+  });
+  const runningId = randomUUID();
+  const running = invoke('redactionThumbnails', { ...thumbnailJob, operationId: runningId });
+  await expect.poll(() => app.evaluate(() => globalThis.privacyQueueProbe.probe.waiting)).toBe(true);
+  const queuedId = randomUUID();
+  const queued = invoke('redactionPreview', { ...initialPage, page: 3, operationId: queuedId, regions: [] });
+  assert.equal((await value('redactionInputs', { projectId, targetId })).files.length, 1);
+  assert.equal(await app.evaluate(() => globalThis.privacyQueueProbe.probe.created), 1);
+  assert.equal(await value('redactionCancelPreview', { projectId, targetId, operationId: queuedId }), true);
+  assert.equal((await queued).error?.code, 'CANCELLED');
+  assert.equal(await value('redactionCancelThumbnails', { projectId, targetId, operationId: runningId }), true);
+  assert.equal((await running).error?.code, 'CANCELLED');
+  await app.evaluate(() => {
+    globalThis.privacyQueueProbe.stop();
+    delete globalThis.privacyQueueProbe;
+  });
+  await app.evaluate(({ app }) => {
     app.once('browser-window-created', (_event, renderer) => {
       const contents = renderer.webContents;
       const execute = contents.executeJavaScript.bind(contents);
@@ -372,6 +404,7 @@ try {
     optOutClearedProjectDrafts: true, publicReportExcludesDrafts: true, selectedPageCopy: true, atomicBoundsRejection: true,
     cancelledCopy: true, staleCopyRejected: true, copiedDraftsSurvivedRestart: true, unchangedCopyPreservedApprovals: true,
     canonicalThumbnails: 4, thumbnailSourceMismatchRejected: true, thumbnailLoadingCancelable: true, partialThumbnailRetry: true,
+    privacyQueueSerializesRenderers: true, queuedPreviewCanceled: true, lightweightReadsRemainAvailable: true,
     exactVerifiedPages: proofs.length }));
 } catch (error) {
   console.error('Private mask draft evidence: ' + run);

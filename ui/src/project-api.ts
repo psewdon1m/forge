@@ -794,7 +794,8 @@ declare global {
         retryMetadataRuntime(): Promise<Reply<MetadataRuntimeStatus>>;
         metadataCleanerStatus(input: AnalysisTarget): Promise<Reply<MetadataCleanerStatus>>;
         redactionInputs(input: AnalysisTarget): Promise<Reply<{ files: RedactionInput[]; unavailable: number; keepDrafts: boolean }>>;
-        redactionPreview(input: RedactionRequest & { regions: RedactionRegion[] }): Promise<Reply<RedactionPreview>>;
+        redactionPreview(input: RedactionRequest & { regions: RedactionRegion[]; operationId?: string }): Promise<Reply<RedactionPreview>>;
+        redactionCancelPreview(input: AnalysisTarget & { operationId: string }): Promise<Reply<boolean>>;
         redactionEditDraft(input: RedactionRequest & Pick<RedactionDraft, 'binding' | 'revision'> & { action: RedactionDraftAction }): Promise<Reply<RedactionDraft>>;
         redactionCopyMask(input: AnalysisTarget & { sourceVersion: string; operationId: string;
           request: Pick<RedactionDraft, 'binding' | 'revision'> & { page: number; index: number; destination: RedactionCopyDestination } }): Promise<Reply<RedactionCopyResult>>;

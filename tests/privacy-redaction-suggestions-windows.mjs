@@ -180,6 +180,26 @@ try {
     }, scan);
     assert.deepEqual(cancellation.canceled, { ok: true, value: true });
     assert.equal(cancellation.reply.error?.code, 'CANCELLED');
+    await canvas.scrollIntoViewIfNeeded();
+    const bounds = await canvas.boundingBox();
+    assert(bounds);
+    const { width, height } = preview.value;
+    const { x0, x1, y0, y1 } = found.region;
+    await page.mouse.move(bounds.x + bounds.width * x0 / width, bounds.y + bounds.height * y0 / height);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + bounds.width * ((x0 + x1) / 2) / width, bounds.y + bounds.height * y1 / height, { steps: 5 });
+    await page.mouse.up();
+    await masks(1);
+    const edgeWarning = panel.getByRole('alert').filter({ hasText: 'A mask edge crosses detected text.' });
+    await expect(edgeWarning).toBeVisible();
+    await editor.getByLabel('Expansion (px)').fill(String(Math.ceil((x1 - x0) / 2) + 2));
+    await editor.getByRole('button', { name: 'Expand mask 1', exact: true }).click();
+    await expect(edgeWarning).toHaveCount(0);
+    const undo = editor.getByRole('button', { name: 'Undo mask change' });
+    await undo.click();
+    await expect(edgeWarning).toBeVisible();
+    await undo.click();
+    await masks(0);
     await suggestion.click();
     await masks(1);
     const draft = await invoke('redactionPreview', { ...pdfPage(5), regions: [] });
@@ -221,7 +241,7 @@ try {
     assert.deepEqual(await readFile(pdfInput), pdfBytes);
     assert.deepEqual(await readFile(photoInput), faceBytes);
     console.log(JSON.stringify({ outcome: 'PASS', run, installed: Boolean(slot), keywordMatched: true, faceSuggested,
-      alternatePdfTextWarned: true, canceled: true, staleBindingRejected: true, manualMaskAndApproval: true,
+      alternatePdfTextWarned: true, textNearMaskEdge: true, canceled: true, staleBindingRejected: true, manualMaskAndApproval: true,
       publicReportPrivate: true, exactVerifiedPdfPages: proofs.length, exactVerifiedPng: true }));
   }
 } catch (error) {

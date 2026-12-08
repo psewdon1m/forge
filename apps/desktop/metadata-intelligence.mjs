@@ -77,13 +77,16 @@ export class MetadataIntelligence {
     if (upstream) signals.push(upstream);
     if (!fullVideo) signals.push(AbortSignal.timeout(120_000));
     const signal = AbortSignal.any(signals);
-    const job = { key, controller, progress: { phase: 'verify' } };
+    const job = { key, controller, progress: { phase: 'queued' } };
     this.#active = job;
     let work;
     let timeline;
     let retained = false;
+    let release;
     try {
+      release = await this.#services.privacyQueue.acquire(input.projectId, { signal, background: upstream !== undefined });
       signal.throwIfAborted();
+      job.progress = { phase: 'verify' };
       work = await this.#services.privacyWork.create();
       const directory = work.directory;
       const source = path.join(directory, 'source.bin');
@@ -126,12 +129,14 @@ export class MetadataIntelligence {
       this.#reports.set(key, { projectId: input.projectId, targetId: input.targetId, resultId: input.resultId, report,
         timeline: retained ? timeline : null, work: retained ? work : undefined });
       return { ok: true, value: report };
-    } catch {
+    } catch (error) {
       if (controller.signal.aborted || upstream?.aborted) return fail('SEMANTIC_CANCELED', 'Intelligence scan canceled.');
       if (signal.aborted) return fail('SEMANTIC_TIMEOUT', 'The Intelligence scan reached its time limit.');
+      if (error.code === 'PRIVACY_QUEUE_FULL') return fail(error.code, error.message);
       return fail('SEMANTIC_FAILED', 'Could not finish the Intelligence scan.');
     } finally {
       if (!retained) await work?.close();
+      release?.();
       if (this.#active === job) this.#active = undefined;
     }
   }

@@ -361,6 +361,7 @@ export class WorkflowRunner {
   #awaitEditor;
   #renderEditor;
   #privacyWork;
+  #privacyQueue;
   #schedule = new Map();
   #timer;
   #project;
@@ -369,7 +370,7 @@ export class WorkflowRunner {
   #editorWork = limitWork(4);
 
   constructor(request, resolve, report, rendererDirectory, acceleration = () => true, diagnose = () => {},
-    awaitEditor = async () => {}, renderEditor = async () => {}, privacyWork) {
+    awaitEditor = async () => {}, renderEditor = async () => {}, privacyWork, privacyQueue) {
     this.#request = request;
     this.#resolve = resolve;
     this.#report = report;
@@ -379,6 +380,7 @@ export class WorkflowRunner {
     this.#awaitEditor = awaitEditor;
     this.#renderEditor = renderEditor;
     this.#privacyWork = privacyWork;
+    this.#privacyQueue = privacyQueue;
   }
 
   pause() {
@@ -579,7 +581,22 @@ export class WorkflowRunner {
         const startEditor = editor && id === start.id;
         const renderContext = { pulse, trigger, signalAt, requestedBy: startEditor ? 'manual' : 'signal' };
         if (!editor) report('running');
+        let releasePrivacyWork;
         try {
+          const type = node.content.typeId;
+          if (this.#privacyQueue && ([cleanerType, redactionType, semanticType].includes(type)
+            || (type === 'forge.saver' && settings(node).requireVerification === true))) {
+            report('running', 'Waiting for the privacy analysis queue.');
+            const signal = AbortSignal.timeout(180_000);
+            try {
+              releasePrivacyWork = await this.#privacyQueue.acquire(projectId, { signal, background: cause !== 'Manual' });
+              signal.throwIfAborted();
+            } catch (error) {
+              if (signal.aborted) throw workflowError('PRIVACY_QUEUE_TIMEOUT', 'The privacy analysis queue reached its waiting time limit.');
+              throw error;
+            }
+            report('running');
+          }
           let detail;
           if (node.content.typeId === cleanerType) {
             cleaning = await this.#perform(root, initial, node, request, updateProgress, renderContext, {
@@ -616,6 +633,8 @@ export class WorkflowRunner {
           if (!editor) report('error', detail);
           diagnose(error.code ?? 'WORKFLOW_FAILED');
           return false;
+        } finally {
+          releasePrivacyWork?.();
         }
       };
       const jobs = new Map();
