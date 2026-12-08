@@ -74,10 +74,18 @@ impl Node {
     }
 
     pub(super) fn basis(children: Vec<usize>, matrix: [f32; 16]) -> Self {
+        Self::with_matrix(None, children, Some(matrix))
+    }
+
+    pub(super) fn with_matrix(
+        mesh: Option<usize>,
+        children: Vec<usize>,
+        matrix: Option<[f32; 16]>,
+    ) -> Self {
         Self {
-            mesh: None,
+            mesh,
             children,
-            matrix: Some(matrix),
+            matrix,
             rotation: None,
             translation: None,
             scale: None,

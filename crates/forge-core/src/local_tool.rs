@@ -194,9 +194,11 @@ pub(crate) fn run_bounded(
     let program = {
         use std::os::windows::ffi::OsStrExt;
 
-        if program.is_absolute() && program.as_os_str().encode_wide().count() >= 260 {
-            // Windows returns a verbatim path here, which CreateProcess can open
-            // even when a packaged executable exceeds the ordinary path limit.
+        let length = program.as_os_str().encode_wide().count();
+        let python = program.file_name().is_some_and(|name| name == "python.exe");
+        if program.is_absolute() && (length >= 260 || python && length >= 248) {
+            // Python also loads a versioned DLL beside the executable. Its path
+            // can exceed MAX_PATH before the executable itself reaches the limit.
             let Ok(path) = fs::canonicalize(program) else {
                 return Ok(ToolOutput::Failed);
             };

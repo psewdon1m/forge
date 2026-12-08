@@ -927,6 +927,7 @@ impl Project {
                             "Rebuilt the SDR base as sRGB PNG. The HDR gain map and alternate HDR rendition were excluded.".into(),
                         None => match format {
                         AssetFormat::Fbx => "Rebuilt the supported static FBX scene as GLB. Local transforms, geometry and supported vertex attributes were verified.",
+                        AssetFormat::Usd => "Rebuilt the supported single-layer USD scene as GLB. Local transforms, geometry and supported vertex attributes were verified. The source layer and package were excluded.",
                         AssetFormat::Obj => "Rebuilt the supported OBJ polygons as self-contained GLB. Source comments, labels and unreferenced geometry data were excluded.",
                         AssetFormat::Gltf | AssetFormat::Glb => "Rebuilt the static mesh, scene graph and opaque textures as a self-contained GLB. Names, extras and unused binary bytes were excluded.",
                         AssetFormat::Pdf => "Rebuilt the visible pages as image-only PDF. The text layer, editable objects and attachments were excluded.",

@@ -1,6 +1,7 @@
 mod fbx;
 mod obj;
 mod schema;
+mod usd;
 
 use std::{collections::BTreeSet, io, ops::Range};
 
@@ -496,10 +497,11 @@ pub(in crate::project) fn rebuild(
     checkpoint: &mut impl FnMut() -> Result<()>,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     let (scene, buffers) = match format {
-        AssetFormat::Obj | AssetFormat::Fbx => {
+        AssetFormat::Obj | AssetFormat::Fbx | AssetFormat::Usd => {
             let (scene, geometry) = match format {
                 AssetFormat::Obj => obj::read(source, checkpoint)?,
-                _ => fbx::read(source, checkpoint)?,
+                AssetFormat::Fbx => fbx::read(source, checkpoint)?,
+                _ => usd::read(source, checkpoint)?,
             };
             (scene, vec![geometry])
         }

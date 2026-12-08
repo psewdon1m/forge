@@ -123,6 +123,12 @@ fn impact(format: Option<AssetFormat>) -> Option<Impact> {
             "Supported static polygons, local transforms, normals and UVs",
             "Requires supported binary FBX geometry. External materials, animation and unsupported transforms block verification.",
         ),
+        Usd => (
+            "GLB",
+            "Source prim names, documentation, asset metadata and the USD container",
+            "Supported static polygons, local transforms, normals and UVs",
+            "Requires OpenUSD and a single self-contained layer. Composition, additional package members, materials and animation block verification.",
+        ),
         Gltf | Glb => (
             "GLB",
             "Source names, application extras and unused buffer bytes",
