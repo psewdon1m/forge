@@ -1,5 +1,5 @@
 import { BrowserWindow, screen } from 'electron';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const preload = fileURLToPath(new URL('./tray-menu-preload.cjs', import.meta.url));
 const width = 272;
@@ -19,8 +19,7 @@ function menuBounds(anchor) {
   };
 }
 
-export function createTrayMenu({ entryPath, openForge, quitForge, restoreTrayFocus }) {
-  const entryUrl = pathToFileURL(entryPath).href;
+export function createTrayMenu({ entryUrl, openForge, quitForge, restoreTrayFocus }) {
   let popup;
   let ready;
   let requested;
@@ -72,7 +71,7 @@ export function createTrayMenu({ entryPath, openForge, quitForge, restoreTrayFoc
     requested = request;
     if (!popup) {
       popup = makePopup();
-      ready = popup.loadFile(entryPath);
+      ready = popup.loadURL(entryUrl);
     }
     const menu = popup;
     try { await ready; }

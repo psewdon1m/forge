@@ -1,6 +1,6 @@
 # Desktop IPC v1
 
-The primary Forge frame calls the application preload through `window.forge.project`. Main checks the sender and local document URL. The sandboxed Web page exposes no Forge bridge. A separate isolated preload forwards only the trusted navigation gesture from the active Web page. Core runs as an app-owned process over bounded line-delimited JSON on stdio. The renderer does not spawn processes or pass a folder path to a project picker command.
+The primary Forge frame calls the application preload through `window.forge.project`. Main checks both the sending window and its `forge-app://renderer/index.html` entry. Electron serves the built pages and their static resources directly from the application directory, including on long Windows installation paths. The sandboxed Web page exposes no Forge bridge and uses a separate session. An isolated preload forwards only the trusted navigation gesture from the active Web page. Core runs as an app-owned process over bounded line-delimited JSON on stdio. The renderer does not spawn processes or pass a folder path to a project picker command.
 
 On Windows, left-click or right-click the tray icon to show Forge's menu with its running status. The menu has its own isolated preload with Open, Quit and Dismiss actions. Quit follows the main window's unsaved-changes flow. If the renderer fails to acknowledge the request, a native dialog can keep Forge open or quit it after warning about unsaved changes.
 

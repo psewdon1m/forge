@@ -3,10 +3,12 @@ import { createHash } from 'node:crypto';
 import { open, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { mountRendererAssets, rendererPage } from './renderer-assets.mjs';
 
 const offlineSessions = new WeakSet();
 
 export async function withDocumentRenderer(rendererDirectory, entry, source, run, { label, timeout = 60_000, viewport, signal, temporarySourceSha256 } = {}) {
+  const entryUrl = rendererPage(entry);
   signal?.throwIfAborted();
   let file = await open(source, 'r');
   let window;
@@ -35,6 +37,7 @@ export async function withDocumentRenderer(rendererDirectory, entry, source, run
     } });
     const contents = window.webContents;
     const session = contents.session;
+    mountRendererAssets(session, rendererDirectory);
     if (!offlineSessions.has(session)) {
       session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
         (_details, callback) => callback({ cancel: true }));
@@ -43,7 +46,8 @@ export async function withDocumentRenderer(rendererDirectory, entry, source, run
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
     contents.on('will-frame-navigate', event => event.preventDefault());
     contents.ipc.handle('forge:workflow-pdf:read', async (event, start, end) => {
-      if (event.senderFrame !== contents.mainFrame || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+      if (event.senderFrame !== contents.mainFrame || event.senderFrame?.url !== entryUrl ||
+          !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
           start < 0 || end > size || end <= start || end - start > 1024 * 1024) throw new Error('Invalid ' + label + ' byte range.');
       if (snapshot) return new Uint8Array(snapshot.subarray(start, end));
       const bytes = new Uint8Array(end - start);
@@ -71,7 +75,7 @@ export async function withDocumentRenderer(rendererDirectory, entry, source, run
         if (abort) signal.removeEventListener('abort', abort);
       }
     }
-    await withDeadline(() => window.loadFile(path.join(rendererDirectory, entry)));
+    await withDeadline(() => window.loadURL(entryUrl));
     return await run({
       size,
       evaluate: script => withDeadline(() => contents.executeJavaScript(script)),

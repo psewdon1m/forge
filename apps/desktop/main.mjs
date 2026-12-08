@@ -23,6 +23,7 @@ import { conversionTargets, relativeFolder, saverExportFolder, WorkflowRunner } 
 import { reviewRedactionDocumentPage, reviewSemanticVisual, scanSemanticVisual, withRedactionDocumentSource } from './workflow-pdf.mjs';
 import { prepareSemanticReport } from './privacy-semantic.mjs';
 import { PrivacyWork } from './privacy-work.mjs';
+import { mountRendererAssets, rendererPage, rendererScheme } from './renderer-assets.mjs';
 import { layoutRasterArguments } from './workflow-layout.mjs';
 import { layoutImage, layoutImageFormats, layoutMediaFormats } from './layout-media.mjs';
 import { validLayoutExport } from './layout-export-config.mjs';
@@ -60,7 +61,7 @@ if (!packaged) {
 }
 const rendererDirectory = (!packaged && process.env.FORGE_DEV_RENDERER_DIR) || path.join(root, 'dist');
 if (!path.isAbsolute(rendererDirectory)) throw new Error('Invalid Forge renderer directory');
-const entry = path.join(rendererDirectory, 'index.html');
+const entry = rendererPage('index.html');
 const coreExecutable = packaged
   ? path.join(process.resourcesPath, 'bin', 'forge-core.exe')
   : process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local', 'bin', 'forge-core.exe');
@@ -132,9 +133,9 @@ const desktopUpdates = new DesktopUpdates({
   executable: process.execPath,
   installed: app.getVersion(),
 });
-protocol.registerSchemesAsPrivileged([imageScheme, audioScheme, videoScheme, pixelsScheme].map(scheme => ({
+protocol.registerSchemesAsPrivileged([imageScheme, audioScheme, videoScheme, pixelsScheme, rendererScheme].map(scheme => ({
   scheme, privileges: { standard: true, secure: true, stream: true,
-    corsEnabled: scheme !== audioScheme, supportFetchAPI: scheme === videoScheme || scheme === pixelsScheme },
+    corsEnabled: scheme !== audioScheme, supportFetchAPI: [videoScheme, pixelsScheme, rendererScheme].includes(scheme) },
 })));
 
 let window;
@@ -243,7 +244,9 @@ function primaryFrame(frame) {
   if (!frame || frame.parent) return false;
   try {
     const url = new URL(frame.url);
-    return url.protocol === 'file:' && fileURLToPath(url) === entry;
+    url.search = '';
+    url.hash = '';
+    return url.href === entry;
   } catch {
     return false;
   }
@@ -3904,7 +3907,7 @@ async function openWindow() {
   });
   window.on('closed', () => trayMenu?.destroy());
   const query = fixtureMode && process.env.FORGE_CANVAS_FIXTURE ? { fixture: process.env.FORGE_CANVAS_FIXTURE } : undefined;
-  await window.loadFile(entry, { query });
+  await window.loadURL(rendererPage('index.html', query));
 }
 
 app.whenReady().then(async () => {
@@ -3914,7 +3917,7 @@ app.whenReady().then(async () => {
     tray = new Tray(fileURLToPath(new URL('./anvil.ico', import.meta.url)));
     tray.setToolTip('Forge');
     trayMenu = createTrayMenu({
-      entryPath: path.join(rendererDirectory, 'tray-menu.html'),
+      entryUrl: rendererPage('tray-menu.html'),
       openForge: showForge,
       restoreTrayFocus: () => tray.focus(),
       quitForge: () => { void requestTrayQuit().catch(() => {}); },
@@ -3926,6 +3929,7 @@ app.whenReady().then(async () => {
     tray.on('right-click', showTrayMenu);
   }
   const profile = session.defaultSession;
+  mountRendererAssets(profile, rendererDirectory);
   profile.webRequest.onBeforeRequest({ urls: [imageScheme, audioScheme, videoScheme, pixelsScheme].map(scheme => scheme + '://*/*') }, (details, callback) => {
     const modelResource = details.url.startsWith(videoScheme + '://model/');
     const documentImage = details.resourceType === 'image' && details.url.startsWith(videoScheme + '://document/')

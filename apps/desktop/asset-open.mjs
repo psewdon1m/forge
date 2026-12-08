@@ -3,6 +3,7 @@ import { chmod, lstat, mkdtemp, open, readdir, rmdir, unlink } from 'node:fs/pro
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { supportedAssetFormats } from './asset-formats.mjs';
+import { rendererOrigin } from './renderer-assets.mjs';
 
 export const imageScheme = 'forge-image';
 export const pixelsScheme = 'forge-pixels';
@@ -114,7 +115,7 @@ export class AssetOpen {
         headers: {
           'content-type': image.mime,
           ...(request.url.startsWith(pixelsScheme + ':') ? { 'access-control-allow-origin': '*' } :
-            image.editorPixels ? { 'access-control-allow-origin': 'null' } : {}),
+            image.editorPixels ? { 'access-control-allow-origin': rendererOrigin } : {}),
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
         },
