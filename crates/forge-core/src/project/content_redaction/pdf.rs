@@ -210,6 +210,15 @@ fn valid_page_pixels(pixels: &PagePixels) -> bool {
         && is_digest(&pixels.pixel_sha256)
 }
 
+fn page_geometry(pixels: &PagePixels) -> [u32; 4] {
+    [
+        pixels.width,
+        pixels.height,
+        pixels.width_mpt,
+        pixels.height_mpt,
+    ]
+}
+
 // Draft identity always uses the original pixels, even when the preview is masked.
 struct DraftPage<'a> {
     source: Uuid,
@@ -262,17 +271,7 @@ impl DraftPage<'_> {
                 && render.page_count == document.page_count
                 && render.runtime_sha256 == document.runtime_sha256
                 && render.raster_output == document.raster_output
-                && (
-                    render.pixels.width,
-                    render.pixels.height,
-                    render.pixels.width_mpt,
-                    render.pixels.height_mpt,
-                ) == (
-                    pixels.width,
-                    pixels.height,
-                    pixels.width_mpt,
-                    pixels.height_mpt,
-                )
+                && page_geometry(&render.pixels) == page_geometry(pixels)
         })
     }
 
@@ -484,30 +483,8 @@ impl Project {
                     .is_some_and(|plan| plan.current(source, page, renderer))
         });
         if let Some(stale_plan) = stale_plan {
-            // The saved document plan shares a rendering context across pages.
-            // Retire it atomically so neither Saver nor an older Core can use it.
-            let tx = self.connection.transaction()?;
-            let epoch = Uuid::new_v4().to_string();
-            let retired = tx.execute(
-                "INSERT INTO privacy_redaction_outdated_pages (target_id, source_version_id, page, review_epoch)
-                 SELECT target_id, source_version_id, page, ?5 FROM privacy_redaction_pdf_pages
-                 WHERE target_id = ?1 AND source_version_id = ?2 AND EXISTS (
-                   SELECT 1 FROM privacy_redaction_pdf_pages
-                   WHERE target_id = ?1 AND source_version_id = ?2 AND page = ?3 AND plan = ?4
-                 ) ON CONFLICT(target_id, source_version_id, page) DO UPDATE SET review_epoch = excluded.review_epoch",
-                params![target_id, source_id, page, stale_plan, epoch],
-            )?;
-            if retired != 0 {
-                tx.execute(
-                    "DELETE FROM privacy_redaction_pdf_pages WHERE target_id = ?1 AND source_version_id = ?2",
-                    params![target_id, source_id],
-                )?;
-                review_epoch = Some(epoch);
-            }
-            tx.commit()?;
-            if retired != 0 {
-                self.redaction_outputs.remove(&target);
-            }
+            let retired = self.retire_pdf_approvals(target, source, page, stale_plan)?;
+            review_epoch = retired.or(review_epoch);
         }
         // An earlier preview token cannot reopen a retired plan even if its pixels return.
         let approval_token = match &review_epoch {
@@ -656,6 +633,39 @@ impl Project {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    fn retire_pdf_approvals(
+        &mut self,
+        target: Uuid,
+        source: Uuid,
+        page: u32,
+        stale_plan: &[u8],
+    ) -> Result<Option<String>> {
+        // The pages share a rendering context. Retire their approvals in one transaction.
+        let tx = self.connection.transaction()?;
+        let target_id = target.to_string();
+        let source_id = source.to_string();
+        let epoch = Uuid::new_v4().to_string();
+        let retired = tx.execute(
+            "INSERT INTO privacy_redaction_outdated_pages (target_id, source_version_id, page, review_epoch)
+             SELECT target_id, source_version_id, page, ?5 FROM privacy_redaction_pdf_pages
+             WHERE target_id = ?1 AND source_version_id = ?2 AND EXISTS (
+               SELECT 1 FROM privacy_redaction_pdf_pages
+               WHERE target_id = ?1 AND source_version_id = ?2 AND page = ?3 AND plan = ?4
+             ) ON CONFLICT(target_id, source_version_id, page) DO UPDATE SET review_epoch = excluded.review_epoch",
+            params![target_id, source_id, page, stale_plan, epoch],
+        )?;
+        if retired == 0 {
+            return Ok(None);
+        }
+        tx.execute(
+            "DELETE FROM privacy_redaction_pdf_pages WHERE target_id = ?1 AND source_version_id = ?2",
+            params![target_id, source_id],
+        )?;
+        tx.commit()?;
+        self.redaction_outputs.remove(&target);
+        Ok(Some(epoch))
+    }
+
     fn pdf_plans(&self, target: Uuid, source: Uuid) -> Result<BTreeMap<u32, PagePlan>> {
         let mut query = self.connection.prepare(
             "SELECT page, plan FROM privacy_redaction_pdf_pages WHERE target_id = ?1 AND source_version_id = ?2",
@@ -727,7 +737,7 @@ impl Project {
     }
 
     pub(super) fn prepare_redacted_pages(
-        &self,
+        &mut self,
         target: Uuid,
         source: &mut SourceFile,
         rendered: Option<&PreparedRedactionPdf>,
@@ -759,9 +769,25 @@ impl Project {
             .map(|page| page.render.pixels.clone())
             .collect();
         let measured = read_bounded(&rendered.plan, receipts::MAX_PDF_PLAN_BYTES)?;
-        if serde_json::from_slice::<Vec<PagePixels>>(&measured).map_err(|_| render_mismatch())?
-            != expected
-        {
+        let measured: Vec<PagePixels> =
+            serde_json::from_slice(&measured).map_err(|_| render_mismatch())?;
+        if measured != expected {
+            // A verified source with new raster geometry needs review even if the change
+            // was first seen during a workflow run with the editor closed.
+            let changed = approved
+                .iter()
+                .zip(&measured)
+                .find(|(plan, pixels)| page_geometry(&plan.render.pixels) != page_geometry(pixels));
+            if let Some((plan, _)) = changed.filter(|_| {
+                measured.len() == expected.len() && measured.iter().all(valid_page_pixels)
+            }) {
+                self.retire_pdf_approvals(
+                    target,
+                    source.version_id(),
+                    plan.render.page,
+                    &serde_json::to_vec(plan)?,
+                )?;
+            }
             return Err(render_mismatch());
         }
         let bytes = read_bounded(&rendered.destination, receipts::MAX_RASTER_BYTES)?;

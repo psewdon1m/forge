@@ -194,16 +194,10 @@ try {
   await expect(panel.getByRole('alert').filter({ hasText: 'The rendered PDF pages differ from the approved previews' }))
     .toBeVisible({ timeout: 20_000 });
   assert.deepEqual(await readdir(path.join(project, 'released')), []);
-  await panel.getByRole('button', { name: 'Page 1 Approved', exact: true }).click();
-  await expect(panel.getByRole('button', { name: 'Page 1 Outdated', exact: true })).toBeVisible({ timeout: 20_000 });
-  await expect(runButton).toBeDisabled();
   const { width: oldWidth, height: oldHeight } = expected[0];
   const newWidth = Math.ceil(108 * (300 / 72));
   const newHeight = Math.ceil(72 * (300 / 72));
-  await expect.poll(() => originalImg.evaluate(img => img.naturalWidth)).toBe(newWidth);
-  const currentGeometry = await capture(originalImg);
   assert.deepEqual([oldWidth, oldHeight], [300, 200]);
-  assert.deepEqual([currentGeometry.width, currentGeometry.height], [newWidth, newHeight]);
   assert.deepEqual(await readFile(source), original);
 
   const currentProject = await page.evaluate(async ({ targetId, saverId }) => {
@@ -218,6 +212,12 @@ try {
   assert.deepEqual(currentProject.inputs.value.files[0].outdatedPages, [1, 2, 3]);
   assert.equal(currentProject.republish.value?.failed, 1, JSON.stringify(currentProject.republish.error));
   assert.deepEqual(await readdir(path.join(project, 'released')), []);
+  await expect(panel.getByRole('button', { name: 'Page 1 Outdated', exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(runButton).toBeDisabled();
+  await panel.getByRole('button', { name: 'Page 1 Outdated', exact: true }).click();
+  await expect.poll(() => originalImg.evaluate(img => img.naturalWidth)).toBe(newWidth);
+  const currentGeometry = await capture(originalImg);
+  assert.deepEqual([currentGeometry.width, currentGeometry.height], [newWidth, newHeight]);
 
   await writeFile(renderer.file, renderer.original);
   const restored = await review();
@@ -296,7 +296,7 @@ try {
   console.log(JSON.stringify({ outcome: 'PASS', run, reviewedPages: 3, maskedPages: 2, exactPreviewPixels: true, textExtraction: 'empty',
     attachmentAndPreviousRevision: 'absent', mismatchedRerender: 'rejected', changedSourceGeometry: 'rejected', changedAfterStaging: 'rejected',
     changedDpiSameSource: { from: [oldWidth, oldHeight], to: [currentGeometry.width, currentGeometry.height], sourceSha256: sha(original),
-      stalePublicationRejected: true, formerDensityDoesNotRestoreApproval: true, oldTokenRejected: true, publishedAfterReapproval: true } }));
+      stalePublicationRejectedBeforeOpeningPreview: true, formerDensityDoesNotRestoreApproval: true, oldTokenRejected: true, publishedAfterReapproval: true } }));
 } finally {
   core.close();
   await app?.close();

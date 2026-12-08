@@ -40,6 +40,7 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
   const [previewGeneration, setPreviewGeneration] = useState(0);
   const thumbnailOperation = useRef<string | undefined>(undefined);
   const api = window.forge?.project;
+  const failedRun = status?.state === 'error' ? status.pulse : undefined;
   useEffect(() => {
     if (!api) return;
     let current = true;
@@ -50,7 +51,7 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
       else setFailure(reply.error.message);
     }).catch(() => { if (current) setFailure('Could not read the connected files.'); });
     return () => { current = false; };
-  }, [api, projectId, targetId, inputRevision]);
+  }, [api, projectId, targetId, inputRevision, failedRun]);
   useEffect(() => () => {
     const operationId = thumbnailOperation.current;
     if (api && operationId) void api.redactionCancelThumbnails({ projectId, targetId, operationId }).catch(() => {});
