@@ -10,32 +10,37 @@ use std::{
 use image::RgbImage;
 
 use super::{
-    AvifGridInfo, BoxData, Error, Item, Result, avif, boxes, check_exif, full_box, only, take,
-    uint, unsupported,
+    BoxData, ChromaPosition, Error, GridInfo, Item, Result, SdrColor, avif, boxes, check_exif,
+    full_box, hevc, only, take, uint, unsupported,
 };
 use crate::local_tool::{Scratch, ToolOutput, executable, run_bounded};
 
 const MAX_TILES: usize = 64;
 const MAX_PIXELS: u64 = 16_000_000;
 
-pub(super) struct Layout {
+enum Tile<'a> {
+    Av1(u16),
+    Hevc(hevc::Still<'a>),
+}
+
+pub(super) struct Layout<'a> {
     dimensions: (u32, u32),
     tile_size: (u32, u32),
     columns: usize,
-    tiles: Vec<u16>,
-    color: avif::Color,
-    chroma_position: u8,
+    tiles: Vec<Tile<'a>>,
+    color: Option<SdrColor>,
+    chroma_position: Option<ChromaPosition>,
 }
 
-impl Layout {
-    pub(super) fn info(&self) -> AvifGridInfo {
-        AvifGridInfo {
+impl Layout<'_> {
+    pub(super) fn info(&self) -> GridInfo {
+        GridInfo {
             width: self.dimensions.0,
             height: self.dimensions.1,
             rows: self.tiles.len() / self.columns,
             columns: self.columns,
             coded_tiles: self.tiles.len(),
-            full_range: self.color.full_range,
+            declared_full_range: self.color.map(|color| color.full_range),
         }
     }
 }
@@ -79,7 +84,12 @@ fn grid_descriptor(mut bytes: &[u8]) -> Result<((u32, u32), usize, usize)> {
     ))
 }
 
-fn relations(data: &[u8], items: &BTreeMap<u16, Item>, primary: u16) -> Result<Vec<u16>> {
+fn relations(
+    data: &[u8],
+    items: &BTreeMap<u16, Item>,
+    primary: u16,
+    coded_kind: [u8; 4],
+) -> Result<Vec<u16>> {
     let mut tiles = None;
     let mut descriptions = BTreeSet::new();
     for relation in boxes(full_box(data)?)? {
@@ -113,7 +123,7 @@ fn relations(data: &[u8], items: &BTreeMap<u16, Item>, primary: u16) -> Result<V
     let named_tiles: BTreeSet<_> = tiles.iter().copied().collect();
     let declared_tiles: BTreeSet<_> = items
         .iter()
-        .filter(|(_, item)| item.kind == *b"av01")
+        .filter(|(_, item)| item.kind == coded_kind)
         .map(|(&id, _)| id)
         .collect();
     if named_tiles.len() != tiles.len()
@@ -173,7 +183,7 @@ fn extents<'a>(
         if reference != 0
             || !seen.insert(id)
             || !(1..=16).contains(&extent_count)
-            || matches!(kind, b"grid" | b"av01") && extent_count != 1
+            || matches!(kind, b"grid" | b"av01" | b"hvc1") && extent_count != 1
         {
             return Err(unsupported());
         }
@@ -196,13 +206,15 @@ fn extents<'a>(
                 {
                     source.get(start..end)
                 }
-                1 if kind != b"av01" => inline_data.and_then(|bytes| bytes.get(start..end)),
+                1 if !matches!(kind, b"av01" | b"hvc1") => {
+                    inline_data.and_then(|bytes| bytes.get(start..end))
+                }
                 _ => None,
             }
             .ok_or_else(unsupported)?;
             ranges.push((method, start, end));
             match kind {
-                b"av01" | b"grid" => {
+                b"av01" | b"hvc1" | b"grid" => {
                     images.insert(id, bytes);
                 }
                 b"Exif" => {
@@ -229,15 +241,24 @@ fn extents<'a>(
     Ok(images)
 }
 
+#[derive(Clone, Copy)]
+enum Configuration<'a> {
+    Av1([u8; 4]),
+    Hevc(&'a [u8]),
+}
+
 #[derive(Default)]
-struct Properties {
+struct Properties<'a> {
     size: Option<(u32, u32)>,
-    color: Option<avif::Color>,
-    config: Option<[u8; 4]>,
+    color: Option<SdrColor>,
+    config: Option<Configuration<'a>>,
     pixi: bool,
 }
 
-fn image_properties(data: &[u8], items: &BTreeMap<u16, Item>) -> Result<BTreeMap<u16, Properties>> {
+fn image_properties<'a>(
+    data: &'a [u8],
+    items: &BTreeMap<u16, Item>,
+) -> Result<BTreeMap<u16, Properties<'a>>> {
     let containers = boxes(data)?;
     if containers.len() != 2 {
         return Err(unsupported());
@@ -260,7 +281,7 @@ fn image_properties(data: &[u8], items: &BTreeMap<u16, Item>) -> Result<BTreeMap
         let id = u16::from_be_bytes(take(&mut map)?);
         let [associations] = take(&mut map)?;
         let kind = &items.get(&id).ok_or_else(unsupported)?.kind;
-        if !matches!(kind, b"grid" | b"av01")
+        if !matches!(kind, b"grid" | b"av01" | b"hvc1")
             || !(1..=4).contains(&associations)
             || result.contains_key(&id)
         {
@@ -285,12 +306,16 @@ fn image_properties(data: &[u8], items: &BTreeMap<u16, Item>) -> Result<BTreeMap
             match &property.kind {
                 b"ispe" => item.size = Some(image_size(property.data)?),
                 b"colr" => {
-                    item.color =
-                        Some(avif::Color::from_nclx(property.data).ok_or_else(unsupported)?)
+                    item.color = Some(SdrColor::from_nclx(property.data).ok_or_else(unsupported)?)
                 }
                 b"pixi" if full_box(property.data)? == [3, 8, 8, 8] => item.pixi = true,
                 b"av1C" if kind == b"av01" && association & essential != 0 => {
-                    item.config = Some(property.data.try_into().map_err(|_| unsupported())?);
+                    item.config = Some(Configuration::Av1(
+                        property.data.try_into().map_err(|_| unsupported())?,
+                    ));
+                }
+                b"hvcC" if kind == b"hvc1" && association & essential != 0 => {
+                    item.config = Some(Configuration::Hevc(property.data));
                 }
                 _ => return Err(unsupported()),
             }
@@ -303,14 +328,23 @@ fn image_properties(data: &[u8], items: &BTreeMap<u16, Item>) -> Result<BTreeMap
     Ok(result)
 }
 
-pub(super) fn parse(
-    bytes: &[u8],
-    meta: &[BoxData<'_>],
+fn agree<T: Copy + Eq>(observed: &mut Option<T>, value: T) -> Result<()> {
+    if observed.is_some_and(|previous| previous != value) {
+        return Err(unsupported());
+    }
+    *observed = Some(value);
+    Ok(())
+}
+
+pub(super) fn parse<'a>(
+    bytes: &'a [u8],
+    meta: &[BoxData<'a>],
     primary: u16,
     items: &BTreeMap<u16, Item>,
     media: &[Range<usize>],
-) -> Result<Layout> {
-    let tiles = relations(only(meta, *b"iref")?, items, primary)?;
+    coded_kind: [u8; 4],
+) -> Result<Layout<'a>> {
+    let ids = relations(only(meta, *b"iref")?, items, primary, coded_kind)?;
     let images = extents(bytes, meta, items, media)?;
     let (dimensions, rows, columns) =
         grid_descriptor(images.get(&primary).ok_or_else(unsupported)?)?;
@@ -318,17 +352,16 @@ pub(super) fn parse(
     if count > MAX_TILES {
         return Err(Error::Limit);
     }
-    if count != tiles.len() {
+    if count != ids.len() {
         return Err(unsupported());
     }
     let properties = image_properties(only(meta, *b"iprp")?, items)?;
     let root = properties.get(&primary).ok_or_else(unsupported)?;
-    if root.size != Some(dimensions) || !root.pixi {
+    if root.size != Some(dimensions) || coded_kind == *b"av01" && !root.pixi {
         return Err(unsupported());
     }
-    let first = properties.get(&tiles[0]).ok_or_else(unsupported)?;
+    let first = properties.get(&ids[0]).ok_or_else(unsupported)?;
     let (width, height) = first.size.ok_or_else(unsupported)?;
-    let color = root.color.or(first.color).ok_or_else(unsupported)?;
     let columns_u32 = columns as u32;
     let rows_u32 = rows as u32;
     if width < 64
@@ -347,22 +380,35 @@ pub(super) fn parse(
     if u64::from(width) * u64::from(height) * count as u64 > MAX_PIXELS {
         return Err(Error::Limit);
     }
-    let chroma_position = first.config.ok_or_else(unsupported)?[2] & 3;
-    for id in &tiles {
-        let tile = properties.get(id).ok_or_else(unsupported)?;
-        let config = tile.config.ok_or_else(unsupported)?;
-        if tile.size != Some((width, height))
-            || tile.color.or(root.color) != Some(color)
-            || config[2] & 3 != chroma_position
-            || !avif::single_frame(
-                images.get(id).ok_or_else(unsupported)?,
-                (width, height),
-                config,
-                color,
-            )
-        {
+    let mut chroma_position = None;
+    let mut color = root.color;
+    let mut tiles = Vec::with_capacity(count);
+    for id in ids {
+        let tile = properties.get(&id).ok_or_else(unsupported)?;
+        let payload = images.get(&id).ok_or_else(unsupported)?;
+        if tile.size != Some((width, height)) {
             return Err(unsupported());
         }
+        tiles.push(match tile.config.ok_or_else(unsupported)? {
+            Configuration::Av1(config) => {
+                let declared = tile.color.or(root.color).ok_or_else(unsupported)?;
+                agree(&mut color, declared)?;
+                agree(
+                    &mut chroma_position,
+                    ChromaPosition::for_av1(config[2] & 3)?,
+                )?;
+                if !avif::single_frame(payload, (width, height), config, declared) {
+                    return Err(unsupported());
+                }
+                Tile::Av1(id)
+            }
+            Configuration::Hevc(config) => {
+                if let Some(declared) = tile.color {
+                    agree(&mut color, declared)?;
+                }
+                Tile::Hevc(hevc::Still::parse(config, payload)?)
+            }
+        });
     }
     Ok(Layout {
         dimensions,
@@ -402,18 +448,46 @@ fn read_pixels(
 
 pub(super) fn decode(
     bytes: &[u8],
-    layout: Layout,
+    layout: Layout<'_>,
     observe: &mut impl FnMut() -> Result<()>,
 ) -> Result<RgbImage> {
     let ffmpeg = executable("FORGE_MEDIA_FFMPEG", "ffmpeg").ok_or_else(unsupported)?;
-    let scratch = Scratch::new("grid.avif", bytes)?;
+    let (scratch, probe) = if matches!(layout.tiles.first(), Some(Tile::Hevc(_))) {
+        (
+            Scratch::empty("tile.hevc")?,
+            executable("FORGE_METADATA_FFPROBE", "ffprobe"),
+        )
+    } else {
+        (Scratch::new("grid.avif", bytes)?, None)
+    };
     let deadline = Instant::now() + Duration::from_secs(30);
     let (width, height) = (layout.dimensions.0 as usize, layout.dimensions.1 as usize);
     let (tile_width, tile_height) = (layout.tile_size.0 as usize, layout.tile_size.1 as usize);
     let mut canvas = vec![0; width * height * 3 / 2];
-    for (index, id) in layout.tiles.into_iter().enumerate() {
+    let mut color = layout.color;
+    let mut chroma_position = layout.chroma_position;
+    for (index, tile) in layout.tiles.into_iter().enumerate() {
         observe()?;
-        let selection = format!("0:i:{id}");
+        let (demuxer, selection, input) = match tile {
+            Tile::Av1(id) => ("mov", format!("0:i:{id}"), File::open(&scratch.file)?),
+            Tile::Hevc(still) => {
+                let mut input = super::super::ephemeral()?;
+                still.write_annex_b(&mut input)?;
+                input.rewind()?;
+                let (frame_color, frame_chroma) = hevc::probe_frame(
+                    probe.as_deref().ok_or_else(unsupported)?,
+                    &scratch.directory,
+                    input.try_clone()?,
+                    layout.tile_size,
+                    deadline,
+                    observe,
+                )?;
+                agree(&mut color, frame_color)?;
+                agree(&mut chroma_position, frame_chroma)?;
+                input.rewind()?;
+                ("hevc", "0:v:0".to_owned(), input)
+            }
+        };
         let args = [
             "-hide_banner",
             "-v",
@@ -426,7 +500,7 @@ pub(super) fn decode(
             "-protocol_whitelist",
             "fd,pipe",
             "-f",
-            "mov",
+            demuxer,
             "-threads",
             "2",
             "-max_pixels",
@@ -454,7 +528,7 @@ pub(super) fn decode(
             &ffmpeg,
             &scratch.directory,
             &args,
-            File::open(&scratch.file)?,
+            input,
             deadline,
             tile_width * tile_height * 3 / 2,
             observe,
@@ -483,12 +557,12 @@ pub(super) fn decode(
     input.rewind()?;
     drop(canvas);
     let size = format!("{width}x{height}");
-    let range = if layout.color.full_range { "pc" } else { "tv" };
-    let chroma = match layout.chroma_position {
-        1 => ":in_h_chr_pos=0:in_v_chr_pos=128",
-        2 => ":in_h_chr_pos=0:in_v_chr_pos=0",
-        _ => "",
+    let range = if color.ok_or_else(unsupported)?.full_range {
+        "pc"
+    } else {
+        "tv"
     };
+    let chroma = chroma_position.ok_or_else(unsupported)?.scale_options();
     let convert = format!(
         "scale=in_color_matrix=bt709:in_range={range}:out_range=pc:flags=accurate_rnd+full_chroma_int{chroma},format=rgb24"
     );

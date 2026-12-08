@@ -33,29 +33,33 @@ pub(super) fn inspect(
         .get(4..8)
         .is_some_and(|header| matches!(header, b"ftyp" | b"moov" | b"mdat"))
     {
-        if bytes.get(8..12) == Some(b"avif")
-            && let Some(grid) = crate::project::metadata_cleaner::heif::avif_grid_info(bytes)
+        let profile = match bytes.get(8..12) {
+            Some(b"avif") => Some((AssetFormat::Avif, "AVIF", "Grid color range")),
+            Some(b"heic" | b"mif1") => {
+                Some((AssetFormat::Heic, "HEIC", "Declared grid color range"))
+            }
+            _ => None,
+        };
+        if let Some((format, group, range_label)) = profile
+            && let Some(grid) = crate::project::metadata_cleaner::heif::grid_info(bytes, format)
         {
             report.fact(
                 file,
-                "AVIF",
+                group,
                 "Primary picture dimensions",
                 json!([grid.width, grid.height]),
             );
-            report.fact(file, "AVIF", "Grid rows", json!(grid.rows));
-            report.fact(file, "AVIF", "Grid columns", json!(grid.columns));
-            report.fact(
-                file,
-                "AVIF",
-                "Distinct coded tiles",
-                json!(grid.coded_tiles),
-            );
-            report.fact(
-                file,
-                "AVIF",
-                "Grid color range",
-                json!(if grid.full_range { "Full" } else { "Limited" }),
-            );
+            report.fact(file, group, "Grid rows", json!(grid.rows));
+            report.fact(file, group, "Grid columns", json!(grid.columns));
+            report.fact(file, group, "Distinct coded tiles", json!(grid.coded_tiles));
+            if let Some(full_range) = grid.declared_full_range {
+                report.fact(
+                    file,
+                    group,
+                    range_label,
+                    json!(if full_range { "Full" } else { "Limited" }),
+                );
+            }
         }
         Some((
             "ISO BMFF boxes",

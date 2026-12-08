@@ -1,19 +1,4 @@
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Color {
-    pub(super) full_range: bool,
-}
-
-impl Color {
-    pub(super) fn from_nclx(value: &[u8]) -> Option<Self> {
-        matches!(
-            value,
-            b"nclx\0\x01\0\x0d\0\x01\0" | b"nclx\0\x01\0\x0d\0\x01\x80"
-        )
-        .then(|| Self {
-            full_range: value[10] == 0x80,
-        })
-    }
-}
+use super::SdrColor;
 
 struct Bits<'a> {
     bytes: &'a [u8],
@@ -52,7 +37,7 @@ fn obu<'a>(input: &mut &'a [u8]) -> Option<(u8, &'a [u8])> {
     None
 }
 
-fn sequence_header(sequence: &[u8], dimensions: (u32, u32), color: Color) -> Option<[u8; 4]> {
+fn sequence_header(sequence: &[u8], dimensions: (u32, u32), color: SdrColor) -> Option<[u8; 4]> {
     let mut bits = Bits {
         bytes: sequence,
         offset: 0,
@@ -95,7 +80,7 @@ pub(super) fn single_frame(
     mut bytes: &[u8],
     dimensions: (u32, u32),
     config: [u8; 4],
-    color: Color,
+    color: SdrColor,
 ) -> bool {
     let mut first = obu(&mut bytes);
     if matches!(first, Some((2, []))) {

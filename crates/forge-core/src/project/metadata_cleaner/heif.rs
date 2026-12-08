@@ -1,5 +1,6 @@
 mod avif;
 mod grid;
+mod hevc;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -21,18 +22,63 @@ struct Item {
     hidden: bool,
 }
 
-enum Picture {
-    Single((u32, u32)),
-    AvifGrid(grid::Layout),
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SdrColor {
+    full_range: bool,
 }
 
-pub(in crate::project) struct AvifGridInfo {
+impl SdrColor {
+    fn from_nclx(value: &[u8]) -> Option<Self> {
+        matches!(
+            value,
+            b"nclx\0\x01\0\x0d\0\x01\0" | b"nclx\0\x01\0\x0d\0\x01\x80"
+        )
+        .then(|| Self {
+            full_range: value[10] == 0x80,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChromaPosition {
+    Unspecified,
+    Left,
+    TopLeft,
+    Center,
+}
+
+impl ChromaPosition {
+    fn for_av1(value: u8) -> Result<Self> {
+        match value {
+            0 => Ok(Self::Unspecified),
+            1 => Ok(Self::Left),
+            2 => Ok(Self::TopLeft),
+            _ => Err(unsupported()),
+        }
+    }
+
+    fn scale_options(self) -> &'static str {
+        match self {
+            Self::Unspecified => "",
+            Self::Left => ":in_h_chr_pos=0:in_v_chr_pos=128",
+            Self::TopLeft => ":in_h_chr_pos=0:in_v_chr_pos=0",
+            Self::Center => ":in_h_chr_pos=128:in_v_chr_pos=128",
+        }
+    }
+}
+
+enum Picture<'a> {
+    Single((u32, u32)),
+    Grid(grid::Layout<'a>),
+}
+
+pub(in crate::project) struct GridInfo {
     pub width: u32,
     pub height: u32,
     pub rows: usize,
     pub columns: usize,
     pub coded_tiles: usize,
-    pub full_range: bool,
+    pub declared_full_range: Option<bool>,
 }
 
 fn unsupported() -> Error {
@@ -312,7 +358,7 @@ fn properties(data: &[u8], primary: u16, av1: Option<&[u8]>) -> Result<(u32, u32
                 av1_config = Some(property.data.try_into().map_err(|_| unsupported())?);
             }
             b"pixi" if full_box(property.data)? == [3, 8, 8, 8] => {}
-            b"colr" => color = Some(avif::Color::from_nclx(property.data).ok_or_else(unsupported)?),
+            b"colr" => color = Some(SdrColor::from_nclx(property.data).ok_or_else(unsupported)?),
             _ => return Err(unsupported()),
         }
     }
@@ -340,7 +386,7 @@ fn properties(data: &[u8], primary: u16, av1: Option<&[u8]>) -> Result<(u32, u32
     Ok((width, height))
 }
 
-fn canvas(bytes: &[u8], format: AssetFormat) -> Result<Picture> {
+fn canvas(bytes: &[u8], format: AssetFormat) -> Result<Picture<'_>> {
     let root = boxes(bytes)?;
     if root.first().map(|item| item.kind) != Some(*b"ftyp")
         || root
@@ -402,8 +448,8 @@ fn canvas(bytes: &[u8], format: AssetFormat) -> Result<Picture> {
         .filter(|item| item.kind == *b"mdat")
         .map(|item| item.span.clone())
         .collect::<Vec<_>>();
-    if primary_item.kind == *b"grid" && format == AssetFormat::Avif {
-        return grid::parse(bytes, &meta, primary, &ids, &media).map(Picture::AvifGrid);
+    if primary_item.kind == *b"grid" {
+        return grid::parse(bytes, &meta, primary, &ids, &media, primary_kind).map(Picture::Grid);
     }
     if primary_item.kind != primary_kind
         || ids.len() > 32
@@ -430,7 +476,7 @@ pub(in crate::project) fn render(
 ) -> Result<(RgbImage, bool)> {
     let dimensions = match canvas(bytes, format)? {
         Picture::Single(dimensions) => dimensions,
-        Picture::AvifGrid(layout) => {
+        Picture::Grid(layout) => {
             return grid::decode(bytes, layout, observe).map(|pixels| (pixels, true));
         }
     };
@@ -452,9 +498,9 @@ pub(in crate::project) fn render(
     Ok((pixels, false))
 }
 
-pub(in crate::project) fn avif_grid_info(bytes: &[u8]) -> Option<AvifGridInfo> {
-    match canvas(bytes, AssetFormat::Avif).ok()? {
-        Picture::AvifGrid(layout) => Some(layout.info()),
+pub(in crate::project) fn grid_info(bytes: &[u8], format: AssetFormat) -> Option<GridInfo> {
+    match canvas(bytes, format).ok()? {
+        Picture::Grid(layout) => Some(layout.info()),
         Picture::Single(_) => None,
     }
 }

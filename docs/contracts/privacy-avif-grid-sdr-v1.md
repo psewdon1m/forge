@@ -11,3 +11,5 @@ The profile uses a 32 MiB source limit, up to 64 tile positions, and at most 16 
 Metadata Inspection Deep reports the primary grid dimensions, rows, columns, distinct coded tiles, and color range after the structural checks. Verified release still requires a full decode and the independent PNG pass.
 
 Other decoders can interpolate chroma differently where tile edges meet. The release check uses the exact pixels shown in Forge's approval preview.
+
+The same geometry checks apply to supported HEIC grids. Their HEVC decoder evidence and publication profile are described separately. [HEIC grid contract](privacy-heic-grid-sdr-v1.md)

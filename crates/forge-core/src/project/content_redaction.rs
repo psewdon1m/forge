@@ -47,6 +47,8 @@ const HEIF_PROFILE: &str = "forge.redaction.heif-sdr-primary.v1";
 const HEIF_RENDERER: &str = "forge-heif-sdr-v1/png-0.18.1";
 const AVIF_GRID_PROFILE: &str = "forge.redaction.avif-sdr-grid.v1";
 const AVIF_GRID_RENDERER: &str = "forge-avif-grid-sdr-v1/png-0.18.1";
+const HEIC_GRID_PROFILE: &str = "forge.redaction.heic-sdr-grid.v1";
+const HEIC_GRID_RENDERER: &str = "forge-heic-grid-sdr-v1/png-0.18.1";
 const RAW_PROFILE: &str = "forge.redaction.camera-raw-sensor-sdr.v1";
 const RAW_RENDERER: &str = "forge-camera-raw-sdr-v1/flashraw-0.5.0/png-0.18.1";
 const MAX_FILES: usize = 256;
@@ -59,6 +61,14 @@ fn static_render_identity(format: AssetFormat) -> Option<(&'static str, &'static
         AssetFormat::Exr => Some((EXR_RENDERER, EXR_PROFILE)),
         AssetFormat::Heic | AssetFormat::Avif => Some((HEIF_RENDERER, HEIF_PROFILE)),
         AssetFormat::Raw => Some((RAW_RENDERER, RAW_PROFILE)),
+        _ => None,
+    }
+}
+
+fn grid_render_identity(format: AssetFormat) -> Option<(&'static str, &'static str)> {
+    match format {
+        AssetFormat::Heic => Some((HEIC_GRID_RENDERER, HEIC_GRID_PROFILE)),
+        AssetFormat::Avif => Some((AVIF_GRID_RENDERER, AVIF_GRID_PROFILE)),
         _ => None,
     }
 }
@@ -118,11 +128,12 @@ impl Plan {
         self.schema_version == 2
             && self.jpeg_context_review_version
                 == (format == AssetFormat::Jpeg).then_some(JPEG_CONTEXT_REVIEW_VERSION)
-            && (static_render_identity(format).is_some_and(|(renderer, profile)| {
-                self.renderer_version == renderer && self.render_profile == profile
-            }) || (format == AssetFormat::Avif
-                && self.renderer_version == AVIF_GRID_RENDERER
-                && self.render_profile == AVIF_GRID_PROFILE))
+            && static_render_identity(format)
+                .into_iter()
+                .chain(grid_render_identity(format))
+                .any(|(renderer, profile)| {
+                    self.renderer_version == renderer && self.render_profile == profile
+                })
     }
 
     fn requires_context_review(&self) -> bool {
@@ -681,7 +692,8 @@ fn render(
                     },
                 )?;
             if grid {
-                (renderer_version, render_profile) = (AVIF_GRID_RENDERER, AVIF_GRID_PROFILE);
+                (renderer_version, render_profile) =
+                    grid_render_identity(format).ok_or_else(unsupported)?;
             }
             image
         } else {

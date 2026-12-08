@@ -7,7 +7,7 @@ import electron from 'electron';
 import { _electron, expect } from '@playwright/test';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
 import { nativeToolPath } from '../apps/desktop/native-tool-path.mjs';
-import { avifGrid, encodeGridTiles } from './privacy-avif-grid-fixture.mjs';
+import { avifGrid, encodeGridTiles, encodeHdrHeicGridTile, encodeHeicGridTiles, heicGrid } from './privacy-avif-grid-fixture.mjs';
 import { chromeCommand } from './chrome-command.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -17,18 +17,17 @@ const slot = active && path.join(installation, 'slots', active.slot);
 const executable = slot ? path.join(slot, 'resources', 'bin', 'forge-core.exe')
   : process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local', 'bin', 'forge-core.exe');
 const ffmpeg = slot ? path.join(slot, 'resources', 'bin', 'metadata-tools', 'ffmpeg.exe') : process.env.FORGE_MEDIA_FFMPEG;
-assert(ffmpeg, 'The pinned FFmpeg is required to qualify the AVIF grid profile');
+assert(ffmpeg, 'The pinned FFmpeg is required to qualify the HEIF grid profiles');
 const qualification = path.join(root, '.local', 'qualification');
 await mkdir(qualification, { recursive: true });
-const run = await mkdtemp(path.join(qualification, 'privacy-avif-grid-'));
-const title = 'AVIF grid qualification';
+const run = await mkdtemp(path.join(qualification, 'privacy-heif-grid-'));
+const title = 'HEIF grid qualification';
 const project = path.join(run, title);
 const core = new CoreClient(executable);
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const rasterPolicy = { requireVerification: true, policyId: 'privacy.strict-raster.v1',
   policyDigest: 'd822d4e39da38d33496eba08e05689ac77468743d819660a5239c12f24fbbcc6' };
 const settings = mode => ({ config: { cleanerOptionsSchemaVersion: 2, mode } });
-const outputs = ['file-0001.png', 'file-0002.png'];
 let app;
 let revision;
 
@@ -39,11 +38,14 @@ function worker(program, args, input) {
   return result.stdout;
 }
 
-function referenceGrid({ width, height, order, fullRange }) {
+function referenceGrid({ width, height, order, fullRange, format }) {
   const range = fullRange ? 'pc' : 'tv';
-  const files = order.map(id => path.join(run, `tile-${fullRange ? 'full' : 'limited'}-${id - 10}.avif`));
+  const prefix = format === 'heic' ? 'hevc-tile' : 'tile';
+  const extension = format === 'heic' ? 'mp4' : 'avif';
+  const files = order.map(id => path.join(run, `${prefix}-${fullRange ? 'full' : 'limited'}-${id - 10}.${extension}`));
+  const chroma = format === 'heic' ? ':in_h_chr_pos=0:in_v_chr_pos=128' : '';
   const filter = '[0:v][1:v][2:v][3:v]xstack=inputs=4:layout=0_0|w0_0|0_h0|w0_h0,' +
-    `crop=${width}:${height}:0:0,scale=in_color_matrix=bt709:in_range=${range}:out_range=pc:flags=accurate_rnd+full_chroma_int,format=rgb24[result]`;
+    `crop=${width}:${height}:0:0,scale=in_color_matrix=bt709:in_range=${range}:out_range=pc:flags=accurate_rnd+full_chroma_int${chroma},format=rgb24[result]`;
   const pixels = worker(ffmpeg, ['-hide_banner', '-v', 'error', '-nostdin', '-filter_complex_threads', '1',
     ...files.flatMap(file => ['-threads', '1', '-i', file]), '-filter_complex', filter, '-map', '[result]', '-frames:v', '1',
     '-threads', '1', '-c:v', 'rawvideo', '-f', 'rawvideo', 'pipe:1']);
@@ -54,7 +56,7 @@ function referenceGrid({ width, height, order, fullRange }) {
 function checkPng(bytes, profile, pixels) {
   const verified = JSON.parse(worker(executable, ['--verify-privacy-png', String(profile.width), String(profile.height), digest(pixels)], bytes));
   assert.equal(verified.sha256, digest(bytes));
-  assert(!bytes.includes('PRIVATE_AVIF_GRID_CANARY') && !bytes.includes('av1C'));
+  assert(!bytes.includes('PRIVATE_HEIF_GRID_CANARY') && !bytes.includes('av1C') && !bytes.includes('hvcC'));
 }
 
 async function request(command) {
@@ -90,11 +92,18 @@ try {
   for (const folder of ['sources', 'mixed', 'safe', 'strict', 'blocked', 'redacted']) await mkdir(path.join(project, folder));
   const limited = await encodeGridTiles(ffmpeg, run);
   const full = await encodeGridTiles(ffmpeg, run, true);
+  const limitedHeic = await encodeHeicGridTiles(ffmpeg, run);
+  const fullHeic = await encodeHeicGridTiles(ffmpeg, run, true);
+  const pqHeic = await encodeHdrHeicGridTile(ffmpeg, run);
   const pictures = [
-    { name: '01-cropped.avif', width: 118, height: 104, order: [10, 11, 12, 13], fullRange: false, tiles: limited },
-    { name: '02-reordered.avif', width: 128, height: 102, order: [13, 11, 10, 12], fullRange: true, gridInMdat: true,
+    { name: '01-cropped.avif', format: 'avif', width: 118, height: 104, order: [10, 11, 12, 13], fullRange: false, tiles: limited },
+    { name: '02-reordered.avif', format: 'avif', width: 128, height: 102, order: [13, 11, 10, 12], fullRange: true, gridInMdat: true,
       tileColor: 1, tiles: full },
-  ].map(profile => ({ ...profile, input: avifGrid(profile.tiles, profile), rgb: referenceGrid(profile) }));
+    { name: '03-cropped.heic', format: 'heic', width: 118, height: 104, order: [10, 11, 12, 13], fullRange: false, tiles: limitedHeic },
+    { name: '04-reordered.heic', format: 'heic', width: 128, height: 102, order: [13, 11, 10, 12], fullRange: true,
+      gridInMdat: true, declareColor: false, declarePixels: false, tiles: fullHeic },
+  ].map(profile => ({ ...profile, input: (profile.format === 'heic' ? heicGrid : avifGrid)(profile.tiles, profile), rgb: referenceGrid(profile) }));
+  const outputs = pictures.map((_, index) => `file-${String(index + 1).padStart(4, '0')}.png`);
   for (const picture of pictures) await writeFile(path.join(project, 'sources', picture.name), picture.input);
   const malformed = [
     ['missing-tile.avif', { order: [10, 11, 12] }],
@@ -114,6 +123,16 @@ try {
     const tiles = name === 'duplicate-tile.avif' ? limited.slice(0, 3) : limited;
     await writeFile(path.join(project, 'mixed', name), avifGrid(tiles, invalid));
   }
+  const invalidHeic = [
+    ['hevc-repeat-picture.heic', limitedHeic, { repeatFrame: true }],
+    ['hevc-truncated-config.heic', limitedHeic, { truncatedConfig: true }],
+    ['hevc-conflicting-container-range.heic', limitedHeic, { fullRange: true }],
+    ['hevc-mixed-coded-range.heic', [fullHeic[0], ...limitedHeic.slice(1)], { declareColor: false }],
+    ['hevc-pq-under-sdr-declaration.heic', [pqHeic, ...limitedHeic.slice(1)], {}],
+  ];
+  for (const [name, tiles, options] of invalidHeic) {
+    await writeFile(path.join(project, 'mixed', name), heicGrid(tiles, options));
+  }
 
   const sources = await node('directory', 'Grid files', 0, 0, { folder: ['sources'] });
   const mixed = await node('directory', 'Mixed images', 0, 700, { folder: ['mixed'] });
@@ -131,16 +150,17 @@ try {
     const source = reported.find(item => path.basename(item.asset.name) === picture.name);
     assert(source, picture.name);
     const deep = await request({ kind: 'metadataDeep', targetId: sourceInspector, resultId: basic.id, versionId: source.asset.versionId });
-    assert.equal(deep.algorithm, 'forge.metadata.deep.v6');
-    const field = property => deep.structure.observations.find(item => item.group === 'AVIF' && item.property === property)?.value;
+    assert.equal(deep.algorithm, 'forge.metadata.deep.v7');
+    const field = property => deep.structure.observations.find(item => item.group === picture.format.toUpperCase() && item.property === property)?.value;
     assert.deepEqual(field('Primary picture dimensions'), [picture.width, picture.height]);
     assert.equal(field('Distinct coded tiles'), new Set(picture.order).size);
     assert.equal(field('Grid rows'), 2);
     assert.equal(field('Grid columns'), 2);
-    assert.equal(field('Grid color range'), picture.fullRange ? 'Full' : 'Limited');
+    assert.equal(field(picture.format === 'heic' ? 'Declared grid color range' : 'Grid color range'),
+      picture.declareColor === false ? undefined : picture.fullRange ? 'Full' : 'Limited');
   }
   const { files: inputs } = await request({ kind: 'redactionInputs', targetId: redaction });
-  assert.deepEqual(inputs.map(input => [input.format, input.supported, input.paginated]), pictures.map(() => ['avif', true, false]));
+  assert.deepEqual(inputs.map(input => [input.format, input.supported, input.paginated]), pictures.map(({ format }) => [format, true, false]));
   core.close();
 
   app = await _electron.launch({ executablePath: slot ? path.join(slot, 'Forge.exe') : electron, args: slot ? [] : [root],
@@ -161,10 +181,10 @@ try {
   }, nodeId);
   for (const id of [safe, strict]) {
     const result = await runWorkflow(id);
-    assert.deepEqual([result.failed, result.cleaned, result.refused], [0, 2, 0], JSON.stringify(result));
+    assert.deepEqual([result.failed, result.cleaned, result.refused], [0, pictures.length, 0], JSON.stringify(result));
   }
   const bad = await runWorkflow(blocked);
-  assert.deepEqual([bad.cleaned, bad.refused], [1, malformed.length], JSON.stringify(bad));
+  assert.deepEqual([bad.cleaned, bad.refused], [1, malformed.length + invalidHeic.length], JSON.stringify(bad));
   assert.deepEqual(await readdir(path.join(project, 'blocked')), []);
 
   const region = { x0: 62, y0: 62, x1: 68, y1: 68 };
@@ -218,7 +238,9 @@ try {
   }
   console.log(JSON.stringify({ outcome: 'PASS', installed: Boolean(slot), run, exactRgbFromIndependentGridAssembly: true,
     fullAndLimitedRange: true, explicitTileOrder: true, defaultImageFromIdatAndMdat: true, crossTileMask: true,
-    inspectorVerifiedGridStructure: true, inspectorAndSaverSameBytes: true, blockedWholeBatch: true, malformed: malformed.map(([name]) => name) }));
+    inspectorVerifiedGridStructure: true, inspectorAndSaverSameBytes: true, blockedWholeBatch: true,
+    formats: ['avif', 'heic'], hevcDecodedParametersVerifiedWithoutContainer: true,
+    malformed: [...malformed, ...invalidHeic].map(([name]) => name) }));
 } finally {
   core.close();
   await app?.close();
