@@ -64,7 +64,9 @@ export async function withDocumentRenderer(rendererDirectory, entry, source, run
       signal?.throwIfAborted();
       let timer, abort;
       const interrupted = new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(label + ' processing timed out.')), timeout);
+        timer = setTimeout(() => reject(Object.assign(new Error(label + ' processing timed out.'), {
+          code: 'DOCUMENT_RENDER_TIMEOUT',
+        })), timeout);
         if (signal) {
           abort = () => reject(signal.reason);
           signal.addEventListener('abort', abort, { once: true });

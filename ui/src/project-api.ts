@@ -361,6 +361,8 @@ export type MetadataIntelligence = {
   signals: { kind: string; method: string; [key: string]: unknown }[];
   checks: { name: string; status: string; detail: string; coverage?: {
     totalKnown: number | null; visited: number; textPages: number; ocrAttempted: number; ocrComplete: number; unreadable: number;
+    ocrSkippedLimit?: number; ocrRasterFailed?: number; ocrNoResult?: number; pageLimitSkipped?: number | null;
+    pageReadInterrupted?: number | null; readIssue?: 'passwordRequired' | 'readTimeout' | 'readFailed';
   } }[];
   timeline?: {
     status: string; durationMs: number | null; visualMode: 'everyFrame' | 'sampled'; exportable: boolean;

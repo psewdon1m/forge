@@ -65,7 +65,9 @@ let interrupted: Promise<never>;
 async function reply<T>(task: () => Promise<T>) {
   try { return { value: await Promise.race([interrupted, task()]) }; }
   catch (error) {
-    if (error instanceof Error && error.name === 'PasswordException') return { error: 'The PDF is password-protected.' };
+    if (error instanceof Error && error.name === 'PasswordException') {
+      return { error: 'The PDF is password-protected.', code: 'PDF_PASSWORD_REQUIRED' };
+    }
     return { error: error instanceof Error ? error.message : 'Could not convert the PDF.' };
   }
 }

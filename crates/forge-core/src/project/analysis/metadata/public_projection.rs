@@ -66,6 +66,33 @@ impl Coverage {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+enum PdfReadIssue {
+    PasswordRequired,
+    ReadTimeout,
+    ReadFailed,
+}
+
+impl PdfReadIssue {
+    fn parse(value: &Value) -> Option<Self> {
+        match value.as_str()? {
+            "passwordRequired" => Some(Self::PasswordRequired),
+            "readTimeout" => Some(Self::ReadTimeout),
+            "readFailed" => Some(Self::ReadFailed),
+            _ => None,
+        }
+    }
+
+    fn label(&self) -> &'static str {
+        match self {
+            Self::PasswordRequired => "Password required",
+            Self::ReadTimeout => "Reader time limit",
+            Self::ReadFailed => "Reader could not finish",
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 enum Measure {
     TagsExtracted,
     StructureBlocks,
@@ -82,6 +109,11 @@ enum Measure {
     PageOcrAttempts,
     PageOcrCompleted,
     UnreadablePages,
+    PagesSkippedAtScanLimit,
+    PagesMissedAfterReadInterruption,
+    PagesSkippedAtOcrLimit,
+    PagesWithOcrRasterFailure,
+    PagesWithoutCompleteOcr,
     TimelineTracks,
     FramesExamined,
     FramesWithObjectAnalysis,
@@ -109,6 +141,11 @@ impl Measure {
             Self::PageOcrAttempts => "Page OCR attempts",
             Self::PageOcrCompleted => "Page OCR completed",
             Self::UnreadablePages => "Unreadable pages",
+            Self::PagesSkippedAtScanLimit => "Pages skipped at the scan limit",
+            Self::PagesMissedAfterReadInterruption => "Pages missed before the reader stopped",
+            Self::PagesSkippedAtOcrLimit => "Pages skipped at the OCR limit",
+            Self::PagesWithOcrRasterFailure => "Pages that could not render for OCR",
+            Self::PagesWithoutCompleteOcr => "Pages without a complete OCR result",
             Self::TimelineTracks => "Timeline tracks",
             Self::FramesExamined => "Frames examined",
             Self::FramesWithObjectAnalysis => "Frames with object analysis",
@@ -134,6 +171,8 @@ pub(super) struct PublicReport {
     embedded_path_observed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     download_marker: Option<DownloadMarker>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pdf_read_issue: Option<PdfReadIssue>,
 }
 
 impl PublicReport {
@@ -166,6 +205,7 @@ impl PublicReport {
             Coverage::Partial
         };
         let mut counts = Vec::new();
+        let mut pdf_read_issue = None;
         let mut embedded_path_observed = false;
         let mut download_marker = None;
         match kind {
@@ -253,12 +293,34 @@ impl PublicReport {
                         (Measure::PagesWithText, "textPages"),
                         (Measure::PageOcrAttempts, "ocrAttempted"),
                         (Measure::PageOcrCompleted, "ocrComplete"),
-                        (Measure::UnreadablePages, "unreadable"),
                     ] {
                         if let Some(count) = coverage[field].as_u64() {
                             counts.push((measure, count));
                         }
                     }
+                    let issues = [
+                        (Measure::PagesSkippedAtScanLimit, "pageLimitSkipped"),
+                        (
+                            Measure::PagesMissedAfterReadInterruption,
+                            "pageReadInterrupted",
+                        ),
+                        (Measure::PagesSkippedAtOcrLimit, "ocrSkippedLimit"),
+                        (Measure::PagesWithOcrRasterFailure, "ocrRasterFailed"),
+                        (Measure::PagesWithoutCompleteOcr, "ocrNoResult"),
+                    ];
+                    if issues
+                        .iter()
+                        .all(|(_, field)| coverage.get(*field).is_none())
+                        && let Some(count) = coverage["unreadable"].as_u64()
+                    {
+                        counts.push((Measure::UnreadablePages, count));
+                    }
+                    for (measure, field) in issues {
+                        if let Some(count) = coverage[field].as_u64().filter(|&count| count > 0) {
+                            counts.push((measure, count));
+                        }
+                    }
+                    pdf_read_issue = PdfReadIssue::parse(&coverage["readIssue"]);
                 }
                 if let Some(tracks) = report.pointer("/timeline/tracks").and_then(Value::as_array) {
                     counts.push((Measure::TimelineTracks, tracks.len() as u64));
@@ -290,6 +352,7 @@ impl PublicReport {
             counts,
             embedded_path_observed,
             download_marker,
+            pdf_read_issue,
         }
     }
 
@@ -314,6 +377,9 @@ impl PublicReport {
         }
         if let Some(marker) = &self.download_marker {
             add("Download marker", marker.label().into());
+        }
+        if let Some(issue) = &self.pdf_read_issue {
+            add("PDF reader issue", issue.label().into());
         }
     }
 }
@@ -424,13 +490,21 @@ mod tests {
     fn projection_emits_counts_without_pass_through_fields_or_values() {
         let private = json!({"source":{"sha256":"SECRET_HASH"},"units":[{"text":"SECRET_OCR"}],
             "signals":[{"name":"SECRET_MODEL", "detail":"SECRET_DETAIL"}],"unknown":"SECRET_UNKNOWN",
-            "checks":[{"name":"PDF pages","status":"complete","coverage":{"totalKnown":4,"visited":3,"textPages":2,
-                "ocrAttempted":1,"ocrComplete":1,"unreadable":"SECRET_COUNT"}}, {"status":"unavailable"}]});
+            "checks":[{"name":"PDF pages","status":"partial","coverage":{"totalKnown":9,"visited":4,"textPages":2,
+                "ocrAttempted":1,"ocrComplete":0,"unreadable":1,"ocrRasterFailed":1,"ocrNoResult":0,"ocrSkippedLimit":1,
+                "pageLimitSkipped":4,"pageReadInterrupted":1,"readIssue":"readTimeout","extra":"SECRET_COUNT"}},
+                {"status":"unavailable"}]});
         let projected = PublicReport::from_private(ReportKind::Intelligence, &private);
         let json = serde_json::to_string(&projected).unwrap();
         assert!(!json.contains("SECRET_"));
         assert!(json.contains("\"coverage\":\"partial\""));
-        assert!(json.contains("[\"pagesVisited\",3]"));
+        assert!(json.contains("[\"pagesVisited\",4]"));
+        assert!(json.contains("[\"pagesSkippedAtOcrLimit\",1]"));
+        assert!(json.contains("[\"pagesWithOcrRasterFailure\",1]"));
+        assert!(json.contains("[\"pagesSkippedAtScanLimit\",4]"));
+        assert!(json.contains("[\"pagesMissedAfterReadInterruption\",1]"));
+        assert!(json.contains("\"pdfReadIssue\":\"readTimeout\""));
         assert!(!json.contains("unreadablePages"));
+        assert!(!json.contains("pagesWithoutCompleteOcr"));
     }
 }

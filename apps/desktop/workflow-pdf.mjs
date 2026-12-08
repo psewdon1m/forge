@@ -35,17 +35,18 @@ export async function printWorkflowPdf(content, destination) {
   }
 }
 
-export async function convertWorkflowPdf(rendererDirectory, source, format, pageLimit, writePage, { prefix = false, timeout, signal } = {}) {
+export async function convertWorkflowPdf(rendererDirectory, source, format, pageLimit, writePage, { prefix = false, timeout, signal, onOpen } = {}) {
   return withDocumentRenderer(rendererDirectory, 'workflow-pdf.html', source, async ({ size, evaluate }) => {
     async function convert(method, ...args) {
       signal?.throwIfAborted();
       const result = await evaluate('window.workflowPdf.' + method + '(...' + JSON.stringify(args) + ')');
-      if ('error' in result) throw new Error(result.error);
+      if ('error' in result) throw Object.assign(new Error(result.error), { code: result.code });
       return result.value;
     }
     const pageCount = await convert('open', size);
     if (!Number.isSafeInteger(pageCount) || pageCount < 1) throw new Error('The PDF has no readable pages.');
     if (!prefix && pageCount > pageLimit) throw new Error('The PDF exceeds the page limit for this conversion (' + pageLimit + ').');
+    onOpen?.(pageCount);
     for (let page = 1; page <= Math.min(pageCount, pageLimit); page++) {
       const bytes = await convert('page', page, format);
       await writePage(page, pageCount, bytes, () => convert('page', page, 'png'));

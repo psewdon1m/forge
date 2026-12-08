@@ -142,6 +142,76 @@ export class MetadataIntelligence {
   }
 }
 
+async function scanPdfContent(report, source, directory, rendererDirectory, runtime, automatic, signal) {
+  const pageLimit = automatic ? 128 : 8;
+  const ocrLimit = automatic ? 16 : 4;
+  const coverage = {
+    totalKnown: null, visited: 0, textPages: 0, ocrAttempted: 0, ocrComplete: 0, unreadable: 0,
+    ocrSkippedLimit: 0, ocrRasterFailed: 0, ocrNoResult: 0, pageLimitSkipped: null, pageReadInterrupted: null,
+  };
+  let readIssue;
+  try {
+    await convertWorkflowPdf(rendererDirectory, source, 'txt', pageLimit, async (page, _count, bytes, rasterize) => {
+      signal.throwIfAborted();
+      coverage.visited++;
+      const text = Buffer.from(bytes).toString('utf8').trim();
+      if (text) {
+        coverage.textPages++;
+        for (const [index, line] of text.split(/\r?\n/u).entries()) report.add(line, 'pdfText', { page, line: index + 1 });
+        return;
+      }
+      if (coverage.ocrAttempted === ocrLimit) {
+        coverage.ocrSkippedLimit++;
+        return;
+      }
+      coverage.ocrAttempted++;
+      let pixels;
+      try { pixels = await rasterize(); }
+      catch (error) {
+        signal.throwIfAborted();
+        coverage.ocrRasterFailed++;
+        if (error?.code === 'DOCUMENT_RENDER_TIMEOUT') throw error;
+        return;
+      }
+      let detected;
+      try {
+        detected = await recognizePdfPage(() => pixels, directory, { structured: true, signal, runtime });
+      } catch { signal.throwIfAborted(); }
+      if (detected?.ocrStatus === 'complete') {
+        coverage.ocrComplete++;
+        addOcr(report, detected, { page });
+      } else coverage.ocrNoResult++;
+    }, { prefix: true, timeout: 12_000, signal, onOpen: count => { coverage.totalKnown = count; } });
+  } catch (error) {
+    signal.throwIfAborted();
+    readIssue = error?.code === 'PDF_PASSWORD_REQUIRED' ? 'passwordRequired'
+      : error?.code === 'DOCUMENT_RENDER_TIMEOUT' ? 'readTimeout' : 'readFailed';
+  }
+  coverage.unreadable = coverage.ocrRasterFailed + coverage.ocrNoResult;
+  if (coverage.totalKnown !== null) {
+    coverage.pageLimitSkipped = Math.max(0, coverage.totalKnown - pageLimit);
+    coverage.pageReadInterrupted = Math.min(pageLimit, coverage.totalKnown) - coverage.visited;
+  }
+  const detail = [
+    'Examined ' + coverage.visited + (coverage.totalKnown === null ? '' : ' of ' + coverage.totalKnown) + ' pages.',
+    coverage.textPages + ' had selectable text.',
+    'OCR completed on ' + coverage.ocrComplete + ' of ' + coverage.ocrAttempted + ' attempts.',
+  ];
+  if (coverage.ocrSkippedLimit) detail.push(`Skipped OCR on ${coverage.ocrSkippedLimit} pages because the attempt limit (${ocrLimit}) was reached.`);
+  if (coverage.ocrRasterFailed) detail.push(`Could not render ${coverage.ocrRasterFailed} pages for OCR.`);
+  if (coverage.ocrNoResult) detail.push(`OCR returned no complete result on ${coverage.ocrNoResult} pages.`);
+  if (coverage.pageLimitSkipped) detail.push(`Skipped ${coverage.pageLimitSkipped} pages beyond the scan limit (${pageLimit}).`);
+  if (readIssue === 'passwordRequired') detail.push('The PDF requires a password.');
+  if (readIssue === 'readTimeout') detail.push('The PDF reader reached its time limit.');
+  if (readIssue === 'readFailed') detail.push('The PDF reader could not finish.');
+  if (coverage.pageReadInterrupted) detail.push(`The reader stopped before examining ${coverage.pageReadInterrupted} pages within the scan limit.`);
+  const partial = coverage.pageLimitSkipped || coverage.pageReadInterrupted || coverage.ocrSkippedLimit || coverage.unreadable;
+  let status = partial ? 'partial' : 'complete';
+  if (readIssue) status = coverage.visited ? 'partial' : 'unreadable';
+  if (readIssue === 'passwordRequired') status = 'encrypted';
+  return { name: 'PDF pages', status, detail: detail.join(' '), coverage: { ...coverage, ...(readIssue && { readIssue }) } };
+}
+
 async function analyzeContent(identity, units, embedded, source, directory, input, signal, services) {
   const report = contentReport(identity);
   const checks = [];
@@ -162,38 +232,7 @@ async function analyzeContent(identity, units, embedded, source, directory, inpu
     }
     if (input.embeddedPreview) check('Embedded image', 'partial', 'OCR and object detection use the RAW file’s embedded preview.');
     if (identity.kind === 'pdf') {
-      const pageLimit = input.automatic ? 128 : 8;
-      const ocrLimit = input.automatic ? 16 : 4;
-      const coverage = { totalKnown: null, visited: 0, textPages: 0, ocrAttempted: 0, ocrComplete: 0, unreadable: 0 };
-      const coverageDetail = () =>
-        'Examined ' + coverage.visited + (coverage.totalKnown === null ? '' : ' of ' + coverage.totalKnown) +
-        ' pages. ' + coverage.textPages + ' had selectable text. OCR completed on ' + coverage.ocrComplete +
-        ' of ' + coverage.ocrAttempted + ' attempts.';
-      try {
-        const pages = await convertWorkflowPdf(services.rendererDirectory, source, 'txt', pageLimit, async (page, count, bytes, rasterize) => {
-          coverage.totalKnown = count;
-          signal.throwIfAborted();
-          coverage.visited++;
-          const text = Buffer.from(bytes).toString('utf8').trim();
-          if (text) {
-            coverage.textPages++;
-            for (const [index, line] of text.split(/\r?\n/u).entries()) report.add(line, 'pdfText', { page, line: index + 1 });
-          } else if (coverage.ocrAttempted < ocrLimit) {
-            coverage.ocrAttempted++;
-            const detected = await recognizePdfPage(rasterize, directory, { structured: true, signal, runtime });
-            if (detected?.ocrStatus === 'complete') {
-              coverage.ocrComplete++;
-              addOcr(report, detected, { page });
-            } else coverage.unreadable++;
-          } else coverage.unreadable++;
-        }, { prefix: true, timeout: 12_000, signal });
-        check('PDF pages', pages > coverage.visited || coverage.unreadable ? 'partial' : 'complete', coverageDetail(), coverage);
-      } catch (error) {
-        signal.throwIfAborted();
-        const protectedFile = error instanceof Error && /password-protected/u.test(error.message);
-        check('PDF pages', protectedFile ? 'encrypted' : coverage.visited ? 'partial' : 'unreadable',
-          protectedFile ? 'The PDF requires a password.' : 'The bounded PDF reader could not finish. ' + coverageDetail(), coverage);
-      }
+      checks.push(await scanPdfContent(report, source, directory, services.rendererDirectory, runtime, input.automatic, signal));
     }
     if (identity.kind === 'image') {
       let png = await safePng(source);

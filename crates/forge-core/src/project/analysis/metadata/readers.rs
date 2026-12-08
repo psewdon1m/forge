@@ -81,7 +81,7 @@ impl Project {
             (
                 "intelligence",
                 json!([
-                    "intelligence-v1",
+                    "intelligence-v2",
                     core,
                     ocr,
                     bundled_runtime,

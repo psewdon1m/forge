@@ -137,6 +137,7 @@ try {
   assert(intelligence.units.some(item => item.location.page === 9 && item.text.includes(canary)));
   if (!scan) assert.deepEqual(intelligence.checks.find(item => item.name === 'PDF pages')?.coverage, {
     totalKnown: 9, visited: 9, textPages: 9, ocrAttempted: 0, ocrComplete: 0, unreadable: 0,
+    ocrSkippedLimit: 0, ocrRasterFailed: 0, ocrNoResult: 0, pageLimitSkipped: 0, pageReadInterrupted: 0,
   });
   const data = await value('datasetWorkbook', { projectId, nodeId: dataset });
   assert(!JSON.stringify(data).includes(canary));
@@ -162,6 +163,7 @@ try {
       && /visible receipt/i.test(item.text)));
     assert.deepEqual(refreshed.checks.find(item => item.name === 'PDF pages')?.coverage, {
       totalKnown: 10, visited: 10, textPages: 9, ocrAttempted: 1, ocrComplete: 1, unreadable: 0,
+      ocrSkippedLimit: 0, ocrRasterFailed: 0, ocrNoResult: 0, pageLimitSkipped: 0, pageReadInterrupted: 0,
     });
     const projected = await value('datasetWorkbook', { projectId, nodeId: dataset });
     assert(projected.workbook.sheets.some(sheet => sheet.rows.some(row => row.cells[1] === 'Intelligence')));

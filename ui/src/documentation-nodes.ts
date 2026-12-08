@@ -114,7 +114,8 @@ export const nodeChapters: DocChapter[] = [
         sections: [
           { title: 'Analyze content', paragraphs: [
             'Start with Analyze content to read the supported material. In images, the default local YOLOX model detects known objects. Enter up to eight comma-separated English descriptions to search with OWL-ViT. OCR uses bundled English and Russian models and can also use available Windows OCR languages.',
-            'The standard scan reads a bounded sample, such as up to eight PDF pages or the first 45 seconds of the first audio or text subtitle stream. Look under Check coverage to see what the scan read. Use Show evidence to inspect the text or location behind a result.',
+            'The automatic PDF scan examines up to 128 pages and attempts OCR on up to 16 pages without selectable text. A manual content scan examines up to eight PDF pages and attempts OCR on up to four. Check coverage shows the page counts and explains any limits or read failures.',
+            'The standard media scan reads a bounded sample, such as the first 45 seconds of the first audio or text subtitle stream. Use Show evidence to inspect the text or location behind a result.',
           ] },
           { title: 'Analyze full video', steps: [
             'Choose Every frame or Every two seconds for object detection. Frame sampling gives a quicker overview and can miss short events.',
