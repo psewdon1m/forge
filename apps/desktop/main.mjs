@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Tray, WebContentsView, clipboard, dialog, ipcMain, protocol, session, shell } from 'electron';
+import { app, BrowserWindow, Tray, WebContentsView, clipboard, dialog, ipcMain, nativeImage, protocol, session, shell } from 'electron';
 import { X509Certificate, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, watch } from 'node:fs';
 import { ImportedFiles } from './imported-files.mjs';
@@ -70,7 +70,7 @@ const fixtureMode = !packaged && process.env.FORGE_QUALIFICATION === '1';
 const offscreenBenchmark = fixtureMode && process.env.FORGE_CANVAS_FIXTURE === '500';
 const qualifierDirectory = fixtureMode ? process.env.FORGE_QUALIFICATION_DATA : undefined;
 const installation = packaged ? process.env.FORGE_INSTALLATION_ROOT : undefined;
-const icon = fileURLToPath(new URL('./anvil.png', import.meta.url));
+const icon = nativeImage.createFromBuffer(readFileSync(new URL('./anvil.png', import.meta.url)));
 let leftAltPressed = false;
 function trackLeftAlt(input) {
   if (input.code === 'AltLeft' || input.key === 'Alt' && input.location === 1) leftAltPressed = input.type === 'keyDown';
@@ -3914,7 +3914,7 @@ app.whenReady().then(async () => {
   process.env.FORGE_PRIVATE_WORK_ROOT = await privacyWork.start().catch(() => '');
   if (!startupChallenge) void installedMetadata?.ensure().catch(() => {});
   if (process.platform === 'win32') {
-    tray = new Tray(fileURLToPath(new URL('./anvil.ico', import.meta.url)));
+    tray = new Tray(nativeImage.createFromBuffer(readFileSync(new URL('./anvil-tray.png', import.meta.url))));
     tray.setToolTip('Forge');
     trayMenu = createTrayMenu({
       entryUrl: rendererPage('tray-menu.html'),

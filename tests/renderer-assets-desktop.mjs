@@ -22,8 +22,10 @@ if (!slot || process.env.FORGE_TEST_REQUIRE_LONG_RENDERER === '1') {
   assert(longAsset.length >= 260, `${longAsset.length}: expected a renderer JavaScript file beyond the file URL boundary`);
 }
 const documentPreload = path.join(application, 'apps', 'desktop', 'workflow-pdf-preload.cjs');
+const trayPreload = path.join(application, 'apps', 'desktop', 'tray-menu-preload.cjs');
 if (slot && process.env.FORGE_TEST_REQUIRE_LONG_RENDERER === '1') {
   assert(documentPreload.length >= 260, `${documentPreload.length}: expected a preload beyond the Windows path boundary`);
+  assert(trayPreload.length >= 260, `${trayPreload.length}: expected a tray preload beyond the Windows path boundary`);
 }
 const source = path.join(run, 'private-document.fixture');
 await writeFile(source, Buffer.from([0x31, 0x37, 0x39, 0x41]), { flag: 'wx' });
@@ -53,16 +55,24 @@ try {
   assert.equal(response.headers()['content-type'], 'text/javascript; charset=utf-8');
   assert.equal(Number(response.headers()['content-length']), (await readFile(longAsset)).length);
 
-  const range = await app.evaluate(async (_electron, fixture) => {
+  const bridges = await app.evaluate(async ({ BrowserWindow }, fixture) => {
     const path = process.getBuiltinModule('path');
     const { createRequire } = process.getBuiltinModule('module');
     const require = createRequire(path.join(fixture.application, 'package.json'));
     const { withDocumentRenderer } = require('./apps/desktop/document-renderer.mjs');
-    return withDocumentRenderer(fixture.dist, 'workflow-pdf.html', fixture.source,
+    const range = await withDocumentRenderer(fixture.dist, 'workflow-pdf.html', fixture.source,
       ({ evaluate }) => evaluate('window.workflowPdfSource.read(1, 3).then(bytes => Array.from(bytes))'),
       { label: 'Private document qualification' });
-  }, { application, dist, source });
-  assert.deepEqual(range, [0x37, 0x39]);
+    const { createTrayMenu } = require('./apps/desktop/tray-menu.mjs');
+    const trayMenu = createTrayMenu({ entryUrl: fixture.trayUrl });
+    try {
+      await trayMenu.showAtTray();
+      const menu = BrowserWindow.getAllWindows().find(window => window.webContents.getURL() === fixture.trayUrl);
+      const tray = await menu?.webContents.executeJavaScript('typeof window.forgeTray?.choose === "function"');
+      return { range, tray };
+    } finally { trayMenu.destroy(); }
+  }, { application, dist, source, trayUrl: rendererPage('tray-menu.html') });
+  assert.deepEqual(bridges, { range: [0x37, 0x39], tray: true });
 
   const foreign = await app.evaluate(async ({ BrowserWindow }, fixture) => {
     const window = new BrowserWindow({ show: false, webPreferences: {
@@ -76,7 +86,8 @@ try {
   }, { url: rendererPage('index.html'), preload: path.join(application, 'apps', 'desktop', 'preload.cjs') });
   assert.equal(foreign.error?.code, 'FORBIDDEN');
   console.log(JSON.stringify({ outcome: 'PASS', installed: Boolean(slot), assetPathLength: longAsset.length, root: run,
-    documentPreloadPathLength: documentPreload.length, privateDocumentBridge: true,
+    documentPreloadPathLength: documentPreload.length, trayPreloadPathLength: trayPreload.length,
+    privateDocumentBridge: true, trayBridge: true,
     rendererOrigin: loaded.origin, independentWindowDenied: true }));
 } finally {
   await app.close();

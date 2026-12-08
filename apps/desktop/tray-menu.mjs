@@ -1,7 +1,8 @@
 import { BrowserWindow, screen } from 'electron';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const preload = fileURLToPath(new URL('./tray-menu-preload.cjs', import.meta.url));
+const preload = path.toNamespacedPath(fileURLToPath(new URL('./tray-menu-preload.cjs', import.meta.url)));
 const width = 272;
 const height = 112;
 const gap = 5;
