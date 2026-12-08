@@ -7,13 +7,13 @@ use roxmltree::{Document, ParsingOptions};
 
 use super::{
     Confidence, ForensicReport, Kind, LinkabilitySource, MAX_LINKABILITY_BYTES,
-    MAX_LINKABILITY_FILE, MetadataFile, Project, SourceFile, boundaries, comparison, digest, json,
-    representations,
+    MAX_LINKABILITY_FILE, MetadataFile, Project, SourceFile, Tools, boundaries, comparison, digest,
+    json, representations,
 };
 use crate::{
     AssetFormat, Error,
     project::{
-        analysis::metadata::intelligence::{Status, png},
+        analysis::metadata::intelligence::{self, Status, png},
         privacy::{jpeg, source_snapshot::SourceSnapshot},
     },
 };
@@ -21,6 +21,7 @@ use crate::{
 const DEADLINE: Duration = Duration::from_secs(3);
 const THUMBNAIL_CHECK: &str = "Shared EXIF thumbnails";
 const XMP_CHECK: &str = "Shared XMP identifiers";
+const MEMBERS_CHECK: &str = "Shared container members";
 const XMP_MAX: usize = 256 * 1024;
 const XMP_JPEG: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 const XMP_EXTENSION: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
@@ -69,32 +70,53 @@ pub(super) fn compare(
     kind: Option<Kind>,
     data: &[u8],
     peers: &[MetadataFile],
+    tools: &Tools,
 ) {
-    if !matches!(kind, Some(Kind::Jpeg | Kind::Png)) {
+    let images = matches!(kind, Some(Kind::Jpeg | Kind::Png));
+    if !images && !matches!(kind, Some(Kind::Pdf | Kind::Zip)) {
         return;
     }
-    if data.len() > representations::SOURCE_LIMIT {
-        report.check(
-            THUMBNAIL_CHECK,
-            "limit",
-            "The source exceeds the linkability input budget.",
-        );
-        report.check(
-            XMP_CHECK,
-            "limit",
-            "The source exceeds the linkability input budget.",
-        );
+    if data.len() as u64 > MAX_LINKABILITY_FILE {
+        let checks: &[_] = if images {
+            &[THUMBNAIL_CHECK, XMP_CHECK]
+        } else {
+            &[MEMBERS_CHECK]
+        };
+        for check in checks {
+            report.check(
+                check,
+                "limit",
+                "The source exceeds the linkability input budget.",
+            );
+        }
         return;
     }
+    let scope = PeerScope {
+        project,
+        selected,
+        peers,
+        deadline: Instant::now() + DEADLINE,
+    };
+    if images {
+        compare_images(&scope, report, kind, data);
+    } else {
+        compare_members(&scope, report, data, tools);
+    }
+}
 
-    let deadline = Instant::now() + DEADLINE;
+fn compare_images(
+    scope: &PeerScope<'_>,
+    report: &mut ForensicReport,
+    kind: Option<Kind>,
+    data: &[u8],
+) {
     let selected_thumbnail = representations::thumbnail_bytes(kind, data).and_then(|bytes| {
         if let Some(bytes) = bytes {
             representations::validate_thumbnail(bytes)?;
         }
         Ok(bytes)
     });
-    let selected_ids = identifiers(kind, data, deadline);
+    let selected_ids = identifiers(kind, data, scope.deadline);
     let mut thumbnail = Coverage::from_result(&selected_thumbnail);
     let mut xmp = Coverage::from_result(&selected_ids);
     let selected_thumbnail = selected_thumbnail.ok().flatten();
@@ -113,63 +135,10 @@ pub(super) fn compare(
         return;
     }
 
-    let mut remaining = MAX_LINKABILITY_BYTES;
-    let selected_version = selected.version_id();
-    let selected_digest = comparison::hash(selected);
-    let mut attempted = 0;
-    for peer in peers
-        .iter()
-        .filter(|peer| peer.asset.version_id() != selected_version && readable_image(peer))
-    {
-        let asset = &peer.asset;
-        let known_hash = comparison::hash(asset);
-        if known_hash.is_some() && known_hash == selected_digest {
-            continue;
-        }
-        if attempted == super::MAX_LINKABILITY_PEERS || Instant::now() >= deadline {
-            thumbnail.record_if(selected_thumbnail.is_some(), Status::Limit);
-            xmp.record_if(!selected_ids.is_empty(), Status::Limit);
-            break;
-        }
-        let size = asset.bytes();
-        if size > remaining || size > MAX_LINKABILITY_FILE {
-            thumbnail.record_if(selected_thumbnail.is_some(), Status::Limit);
-            xmp.record_if(!selected_ids.is_empty(), Status::Limit);
-            continue;
-        }
-        remaining -= size;
-        attempted += 1;
-        let mut asset = asset.clone();
-        let snapshot = SourceSnapshot::read(project, &mut asset, MAX_LINKABILITY_FILE, || {
-            if Instant::now() < deadline {
-                Ok(())
-            } else {
-                Err(Error::Limit)
-            }
-        });
-        let (bytes, identity) = match snapshot {
-            Ok(snapshot) => snapshot.into_parts(),
-            Err(error) => {
-                let status = if matches!(error, Error::Limit) {
-                    Status::Limit
-                } else {
-                    Status::Partial
-                };
-                thumbnail.record_if(selected_thumbnail.is_some(), status);
-                xmp.record_if(!selected_ids.is_empty(), status);
-                continue;
-            }
-        };
-        if selected_digest == Some(identity.sha256.as_str()) {
-            continue;
-        }
-        let candidate_kind = boundaries::kind(&bytes);
-        report.linkability_sources.push(LinkabilitySource {
-            version_id: identity.version_id,
-            sha256: identity.sha256,
-        });
+    let coverage = scope.scan(report, readable_image, |report, asset, bytes| {
+        let candidate_kind = boundaries::kind(bytes);
         if let Some(selected_bytes) = selected_thumbnail {
-            match representations::thumbnail_bytes(candidate_kind, &bytes) {
+            match representations::thumbnail_bytes(candidate_kind, bytes) {
                 Ok(Some(other)) if selected_bytes == other => report.finding(
                     "sharedEmbeddedThumbnail", "Byte-identical EXIF thumbnail in another file", Confidence::Computed,
                     "Verified EXIF JPEG thumbnail bytes", json!({ "peerVersionId": asset.version_id(),
@@ -180,7 +149,7 @@ pub(super) fn compare(
             }
         }
         if !selected_ids.is_empty() {
-            match identifiers(candidate_kind, &bytes, deadline) {
+            match identifiers(candidate_kind, bytes, scope.deadline) {
                 Ok(other) => {
                     let matches = matching_fields(&selected_ids, &other);
                     if !matches.is_empty() {
@@ -197,7 +166,9 @@ pub(super) fn compare(
                 Err(status) => xmp.record(status),
             }
         }
-    }
+    });
+    thumbnail.merge_if(selected_thumbnail.is_some(), coverage);
+    xmp.merge_if(!selected_ids.is_empty(), coverage);
     thumbnail.report(
         report,
         THUMBNAIL_CHECK,
@@ -210,6 +181,147 @@ pub(super) fn compare(
     xmp.report(report, XMP_CHECK, if selected_ids.is_empty() {
         "No supported XMP identifier was found in the selected bytes."
     } else { "Compared document and instance identifier fields in supported files in this Metadata result." });
+}
+
+fn compare_members(scope: &PeerScope<'_>, report: &mut ForensicReport, data: &[u8], tools: &Tools) {
+    let mut expanded = intelligence::LINKABLE_EXPANDED_BYTES;
+    let (selected, status) = intelligence::member_digests(
+        scope.selected.name(),
+        data,
+        tools,
+        &mut expanded,
+        scope.deadline,
+    );
+    let mut coverage = Coverage(status);
+    if !selected.is_empty() {
+        let peers = scope.scan(report, readable_container, |report, asset, bytes| {
+            if !matches!(boundaries::kind(bytes), Some(Kind::Pdf | Kind::Zip)) {
+                coverage.record(Status::Partial);
+                return;
+            }
+            let (candidate, status) = intelligence::member_digests(
+                asset.name(),
+                bytes,
+                tools,
+                &mut expanded,
+                scope.deadline,
+            );
+            coverage.merge_if(true, status);
+            let matches: Vec<_> = selected
+                .iter()
+                .filter_map(|(sha256, members)| {
+                    candidate.get(sha256).map(|peer_members| {
+                    json!({ "sha256": sha256, "members": members, "peerMembers": peer_members })
+                })
+                })
+                .collect();
+            if !matches.is_empty() {
+                report.finding(
+                    "sharedContainerMember",
+                    "Identical embedded content in another file",
+                    Confidence::Computed,
+                    "SHA-256 of verified, decoded PDF attachments and ZIP members",
+                    json!({ "peerVersionId": asset.version_id(), "peerName": asset.name(),
+                        "distinctMatches": matches.len(), "matches": matches }),
+                );
+            }
+        });
+        coverage.merge_if(true, peers);
+    }
+    let detail = if selected.is_empty() {
+        "No readable nonempty top-level member was found in the selected source."
+    } else {
+        "Compared decoded, nonempty top-level PDF attachments and ZIP members in this Metadata result."
+    };
+    coverage.report(report, MEMBERS_CHECK, detail);
+}
+
+struct PeerScope<'a> {
+    project: &'a Project,
+    selected: &'a SourceFile,
+    peers: &'a [MetadataFile],
+    deadline: Instant,
+}
+
+impl PeerScope<'_> {
+    fn scan(
+        &self,
+        report: &mut ForensicReport,
+        eligible: fn(&MetadataFile) -> bool,
+        mut inspect: impl FnMut(&mut ForensicReport, &SourceFile, &[u8]),
+    ) -> Status {
+        let mut coverage = Coverage(Status::Complete);
+        let mut remaining = MAX_LINKABILITY_BYTES;
+        let mut attempted = 0;
+        let selected_version = self.selected.version_id();
+        let selected_digest = report.file_sha256.clone();
+        for peer in self
+            .peers
+            .iter()
+            .filter(|peer| peer.asset.version_id() != selected_version && eligible(peer))
+        {
+            let asset = &peer.asset;
+            let known_hash = comparison::hash(asset);
+            if known_hash.is_some() && known_hash == selected_digest.as_deref() {
+                continue;
+            }
+            if attempted == super::MAX_LINKABILITY_PEERS || Instant::now() >= self.deadline {
+                return Status::Limit;
+            }
+            let size = asset.bytes();
+            if size > remaining || size > MAX_LINKABILITY_FILE {
+                coverage.record(Status::Limit);
+                continue;
+            }
+            remaining -= size;
+            attempted += 1;
+            let mut asset = asset.clone();
+            let snapshot =
+                SourceSnapshot::read(self.project, &mut asset, MAX_LINKABILITY_FILE, || {
+                    if Instant::now() < self.deadline {
+                        Ok(())
+                    } else {
+                        Err(Error::Limit)
+                    }
+                });
+            match snapshot {
+                Ok(snapshot) => {
+                    let (bytes, identity) = snapshot.into_parts();
+                    if selected_digest.as_deref() == Some(identity.sha256.as_str()) {
+                        continue;
+                    }
+                    report.linkability_sources.push(LinkabilitySource {
+                        version_id: identity.version_id,
+                        sha256: identity.sha256,
+                    });
+                    inspect(report, &asset, &bytes);
+                }
+                Err(Error::Limit) => coverage.record(Status::Limit),
+                Err(_) => coverage.record(Status::Partial),
+            }
+        }
+        coverage.0
+    }
+}
+
+fn readable_container(file: &MetadataFile) -> bool {
+    matches!(
+        file.asset.format(),
+        Some(
+            AssetFormat::Pdf
+                | AssetFormat::Zip
+                | AssetFormat::Docx
+                | AssetFormat::Xlsx
+                | AssetFormat::Pptx
+                | AssetFormat::Odt
+        )
+    ) || file.inspection.as_ref().is_some_and(|inspection| {
+        let mime = inspection.mime.as_str();
+        matches!(mime, "application/pdf" | "application/zip")
+            || mime.ends_with("+zip")
+            || mime.starts_with("application/vnd.openxmlformats-officedocument.")
+            || mime.starts_with("application/vnd.oasis.opendocument.")
+    })
 }
 
 fn readable_image(file: &MetadataFile) -> bool {
@@ -229,8 +341,8 @@ impl Coverage {
         Self(value.as_ref().err().copied().unwrap_or(Status::Complete))
     }
 
-    fn record_if(&mut self, checked: bool, status: Status) {
-        if checked {
+    fn merge_if(&mut self, checked: bool, status: Status) {
+        if checked && status != Status::Complete {
             self.record(status);
         }
     }
@@ -250,7 +362,7 @@ impl Coverage {
             Status::Complete => ("complete", description),
             Status::Limit => (
                 "limit",
-                "The comparison reached the source, peer, or time budget.",
+                "The comparison reached an input, expanded-byte, peer, or time budget.",
             ),
             Status::Unsupported => (
                 "unsupported",

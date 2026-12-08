@@ -23,6 +23,7 @@ const riskNames: Record<string, string> = {
   thumbnailAppearanceMismatch: 'Possible difference between the image and its embedded preview',
   parserDisagreement: 'Different results from the file parsers',
   sharedEmbeddedThumbnail: 'The same embedded EXIF thumbnail appears in another file',
+  sharedContainerMember: 'Another file contains the same embedded content',
   sharedXmpIdentifier: 'Another file records the same XMP identifier',
 };
 

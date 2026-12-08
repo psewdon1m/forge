@@ -134,7 +134,7 @@ try {
   const results = {};
   for (const [name, bytes] of Object.entries(fixtures)) {
     const report = results[name] = await request('metadataForensic', select(name));
-    assert.equal(report.algorithm, 'forge.metadata.forensic.v6');
+    assert.equal(report.algorithm, 'forge.metadata.forensic.v7');
     assert.equal(report.fileSha256, sha(bytes), name);
     assert.deepEqual(await readFile(path.join(project, name)), bytes, name);
     const [coverage, counts] = expected[name] ?? ['complete', name === 'overlay-after-text.pdf' ? [1, 0] : null];

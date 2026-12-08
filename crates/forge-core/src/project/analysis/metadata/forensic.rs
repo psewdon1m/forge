@@ -16,7 +16,7 @@ use crate::{local_tool::Scratch, project::privacy::evidence::EvidenceCertainty a
 use boundaries::{Kind, Layout};
 pub(super) use credentials::reader_inputs as credential_readers;
 
-const ALGORITHM: &str = "forge.metadata.forensic.v6";
+const ALGORITHM: &str = "forge.metadata.forensic.v7";
 pub(super) const MAX_LINKABILITY_PEERS: usize = 24;
 pub(super) const MAX_LINKABILITY_BYTES: u64 = 48 * 1024 * 1024;
 pub(super) const MAX_LINKABILITY_FILE: u64 = representations::SOURCE_LIMIT as u64;
@@ -212,7 +212,15 @@ impl Project {
         }
         let records = AnalysisRecords::new(&self.connection, AnalysisKind::Metadata, target);
         let peers = records.result::<Vec<MetadataFile>>(result)?;
-        linkability::compare(self, &mut report, &saved.asset, kind, &bytes, &peers);
+        linkability::compare(
+            self,
+            &mut report,
+            &saved.asset,
+            kind,
+            &bytes,
+            &peers,
+            &tools,
+        );
         comparison::correlate(self, &saved, &bytes, &peers, &mut report)?;
         Ok(report)
     }

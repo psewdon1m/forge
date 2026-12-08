@@ -108,7 +108,7 @@ try {
   const reports = {};
   for (const [name, bytes] of Object.entries(fixtures)) {
     const report = reports[name] = await request('metadataForensic', select(name));
-    assert.equal(report.algorithm, 'forge.metadata.forensic.v6');
+    assert.equal(report.algorithm, 'forge.metadata.forensic.v7');
     assert.equal(report.fileSha256, sha(bytes));
     assert.deepEqual(await readFile(path.join(project, name)), bytes);
   }

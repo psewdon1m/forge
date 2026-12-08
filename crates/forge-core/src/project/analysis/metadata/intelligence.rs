@@ -11,7 +11,7 @@ pub(super) mod webp;
 pub(super) use issues::StructureIssue;
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::Path,
     time::{Duration, Instant},
 };
@@ -544,6 +544,63 @@ pub(super) fn analyze(
     .walk("root", name, bytes, 0)?;
     resolve_dependencies(report);
     Ok(())
+}
+
+pub(super) const LINKABLE_EXPANDED_BYTES: usize = MAX_EXPANDED;
+
+pub(super) fn member_digests(
+    name: &str,
+    bytes: &[u8],
+    tools: &Tools,
+    remaining: &mut usize,
+    deadline: Instant,
+) -> (BTreeMap<String, Vec<String>>, Status) {
+    let mut digests = BTreeMap::<String, Vec<String>>::new();
+    let mut members = match containers::members(tools, name, bytes, deadline) {
+        Ok(Some(members)) => members,
+        Ok(None) => return (digests, Status::Unsupported),
+        Err(_) => return (digests, Status::Unavailable),
+    };
+    let mut status = members.status;
+    for member in members.take_entries() {
+        if Instant::now() >= deadline || *remaining == 0 {
+            return (digests, Status::Limit);
+        }
+        if member.status != Status::Complete {
+            if member.status == Status::Limit || status == Status::Complete {
+                status = member.status;
+            }
+            continue;
+        }
+        let cap = (*remaining).min(MAX_MEMBER);
+        if member.bytes.is_some_and(|declared| declared > cap as u64) {
+            status = Status::Limit;
+            continue;
+        }
+        let cap = member.bytes.map_or(cap, |declared| declared as usize);
+        match members.read(tools, &member, cap, deadline) {
+            Ok(Ok(bytes)) => {
+                *remaining -= bytes.len();
+                if !bytes.is_empty() {
+                    digests
+                        .entry(super::digest(&bytes))
+                        .or_default()
+                        .push(member.name);
+                }
+            }
+            failure => {
+                *remaining -= cap;
+                let issue_status = match failure {
+                    Ok(Err(issue)) => issue.status(),
+                    _ => Status::Unavailable,
+                };
+                if issue_status == Status::Limit || status == Status::Complete {
+                    status = issue_status;
+                }
+            }
+        }
+    }
+    (digests, status)
 }
 
 fn resolve_dependencies(report: &mut Intelligence) {

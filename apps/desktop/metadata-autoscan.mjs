@@ -84,6 +84,10 @@ function collectRisks(item, pass, report) {
         note('sharedEmbeddedThumbnail', 'reviewRepresentations',
           { reportKind: 'forensic', findingCode: finding.code, confidence: finding.confidence });
       }
+      if (finding.code === 'sharedContainerMember' && finding.confidence === 'computed') {
+        note('sharedContainerMember', 'reviewRepresentations',
+          { reportKind: 'forensic', findingCode: finding.code, confidence: finding.confidence });
+      }
       if (finding.code === 'sharedXmpIdentifier' && finding.confidence === 'recorded') {
         note('sharedXmpIdentifier', 'removeMetadata',
           { reportKind: 'forensic', findingCode: finding.code, confidence: finding.confidence });

@@ -4,9 +4,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, stat, utimes, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
-import { crc32, deflateSync } from 'node:zlib';
+import { crc32, deflateRawSync, deflateSync } from 'node:zlib';
 import { _electron, expect } from '@playwright/test';
 import electron from 'electron';
+import { PDFDocument } from 'pdf-lib';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
 import { nativeToolPath } from '../apps/desktop/native-tool-path.mjs';
 import { chromeCommand, openSpaceNode } from './chrome-command.mjs';
@@ -52,11 +53,43 @@ const png = (preview, xml, color = false) => join(Buffer.from('89504e470d0a1a0a'
   ...(color ? [chunk('cICP', [1, 13, 0, 1])] : []), ...(preview ? [chunk('eXIf', exif(preview))] : []),
   ...(xml ? [chunk('zTXt', join('XML:com.adobe.xmp\0', [0], deflateSync(xml)))] : []), pixels, chunk('IEND'));
 
+async function withAttachments(entries) {
+  const document = await PDFDocument.create({ updateMetadata: false });
+  document.addPage([120, 120]);
+  for (const [name, bytes] of entries) await document.attach(bytes, name, { mimeType: 'text/plain' });
+  return Buffer.from(await document.save({ useObjectStreams: false }));
+}
+
+function zip(entries) {
+  const locals = [], directory = [];
+  let offset = 0;
+  for (const { name, bytes, compressed = false, corrupt = false } of entries) {
+    const key = Buffer.from(name);
+    const data = compressed ? deflateRawSync(bytes) : bytes;
+    const crc = corrupt ? (crc32(bytes) ^ 1) >>> 0 : crc32(bytes);
+    const common = join(u16(20), u16(0), u16(compressed ? 8 : 0), u32(0),
+      u32(crc), u32(data.length), u32(bytes.length), u16(key.length), u16(0));
+    const local = join(u32(0x04034b50), common, key, data);
+    locals.push(local);
+    directory.push(join(u32(0x02014b50), u16(20), common, u16(0), u16(0), u16(0), u32(0), u32(offset), key));
+    offset += local.length;
+  }
+  const central = join(...directory);
+  return join(...locals, central, u32(0x06054b50), u16(0), u16(0), u16(entries.length), u16(entries.length),
+    u32(central.length), u32(offset), u16(0));
+}
+
 let requests = 0;
 const privateServer = createServer((_request, response) => { requests++; response.end('synthetic'); });
 await new Promise(resolve => privateServer.listen(0, '127.0.0.1', resolve));
 const identifier = 'http://127.0.0.1:' + privateServer.address().port + '/PRIVATE_XMP_REFERENCE';
 const documentId = 'xmp.did:PRIVATE_SOURCE_DOCUMENT';
+const pdfName = '11-source.pdf';
+const zipName = '12-matching-archive.zip';
+const attachment = 'PRIVATE_PDF_ATTACHMENT.txt';
+const zipMember = 'PRIVATE_ZIP_MEMBER.txt';
+const payload = Buffer.from('PRIVATE_LINKABLE_PAYLOAD_A\n');
+const different = Buffer.from('PRIVATE_LINKABLE_PAYLOAD_B\n');
 const xmp = (attrs, children = '') => '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" ' +
   'xmlns:m="http://ns.adobe.com/xap/1.0/mm/" xmlns:d="http://purl.org/dc/elements/1.1/" xmlns:fake="urn:wrong">' +
   '<rdf:Description ' + attrs + '>' + children + '</rdf:Description></rdf:RDF>';
@@ -72,6 +105,13 @@ const fixtures = {
   '05-foreign-namespace.jpg': jpeg(otherThumbnail, xmp(`fake:DocumentID="${documentId}"`)),
   '06-ambiguous.png': png(null, xmp(`m:DocumentID="${documentId}"`, '<m:DocumentID>xmp.did:DIFFERENT_DOCUMENT</m:DocumentID>')),
   '07-no-linkable-fields.png': png(null, null),
+  [pdfName]: await withAttachments([[attachment, payload]]),
+  [zipName]: zip([{ name: zipMember, bytes: payload }, { name: 'second-name.txt', bytes: payload, compressed: true }]),
+  '13-same-name-different.pdf': await withAttachments([[attachment, different]]),
+  '14-unsafe-path.zip': zip([{ name: '../unsafe.txt', bytes: payload }]),
+  '15-bad-checksum.zip': zip([{ name: 'bad-crc.txt', bytes: payload, compressed: true, corrupt: true }]),
+  '16-nested-only.zip': zip([{ name: 'inner.zip', bytes: zip([{ name: 'nested.txt', bytes: payload }]) }]),
+  '17-over-expanded-limit.zip': zip([{ name: 'large.txt', bytes: Buffer.alloc(4 * 1024 * 1024 + 1, 65), compressed: true }]),
 };
 
 process.env.FORGE_METADATA_EXIFTOOL = path.join(run, 'disabled-exiftool.exe');
@@ -131,10 +171,10 @@ try {
     return row.asset;
   };
   const select = (scan, name) => ({ targetId: scan.targetId, resultId: scan.resultId, versionId: file(scan, name).versionId });
-  const sourceScan = await scan(targetId);
-  const selected = select(sourceScan, selectedName);
+  let sourceScan = await scan(targetId);
+  let selected = select(sourceScan, selectedName);
   const raw = await request('metadataForensic', selected);
-  assert.equal(raw.algorithm, 'forge.metadata.forensic.v6');
+  assert.equal(raw.algorithm, 'forge.metadata.forensic.v7');
   assert.equal(raw.fileSha256, sha(first));
   const thumbnailMatches = raw.findings.filter(row => row.code === 'sharedEmbeddedThumbnail');
   const xmpMatches = raw.findings.filter(row => row.code === 'sharedXmpIdentifier');
@@ -146,6 +186,43 @@ try {
   ]);
   assert(raw.findings.some(row => row.code === 'exactDuplicate' && path.basename(row.evidence.name) === '04-full-copy.jpg'));
   assert.equal(raw.checks.find(row => row.name === 'Shared XMP identifiers').status, 'partial');
+  let documentSelection = select(sourceScan, pdfName);
+  const document = await request('metadataForensic', documentSelection);
+  const matchingMembers = document.findings.filter(item => item.code === 'sharedContainerMember');
+  assert.equal(matchingMembers.length, 1, JSON.stringify(document));
+  assert.equal(matchingMembers[0].confidence, 'computed');
+  const matchingEvidence = matchingMembers[0].evidence;
+  assert.equal(path.basename(matchingEvidence.peerName), zipName);
+  assert.equal(matchingEvidence.distinctMatches, 1);
+  assert.deepEqual(matchingEvidence.matches, [{ sha256: sha(payload), members: [attachment], peerMembers: [zipMember, 'second-name.txt'] }]);
+  assert.equal(document.checks.find(row => row.name === 'Shared container members').status, 'limit');
+  const reverse = await request('metadataForensic', select(sourceScan, zipName));
+  assert.deepEqual(reverse.findings.filter(item => item.code === 'sharedContainerMember').map(item => path.basename(item.evidence.peerName)), [pdfName]);
+  const documentStaged = path.join(run, 'attachment-forensic.json');
+  const documentSaved = { ...documentSelection, reportKind: 'forensic' };
+  await writeFile(documentStaged, JSON.stringify(document));
+  await request('metadataReport', { ...documentSaved, staged: documentStaged });
+  const publicDocument = JSON.stringify(await request('metadataPublicReport', documentSaved));
+  for (const secret of [attachment, zipMember, zipName, sha(payload), 'linkabilitySources', 'peerMembers']) {
+    assert(!publicDocument.includes(secret), secret);
+  }
+  const originalZip = fixtures[zipName];
+  const liveZip = path.join(folder, zipName);
+  const zipStamp = await stat(liveZip);
+  const modifiedZip = Buffer.from(originalZip);
+  modifiedZip[30 + Buffer.byteLength(zipMember)] ^= 1;
+  try {
+    await writeFile(liveZip, modifiedZip);
+    await utimes(liveZip, zipStamp.atime, zipStamp.mtime);
+    assert.equal((await rpc('metadataReport', documentSaved)).error?.code, 'SOURCE_CHANGED');
+    assert.equal((await rpc('metadataPublicReport', documentSaved)).error?.code, 'SOURCE_CHANGED');
+  } finally {
+    await writeFile(liveZip, originalZip);
+    await utimes(liveZip, zipStamp.atime, zipStamp.mtime);
+  }
+  sourceScan = await scan(targetId);
+  selected = select(sourceScan, selectedName);
+  documentSelection = select(sourceScan, pdfName);
   const noFields = await request('metadataForensic', select(sourceScan, '07-no-linkable-fields.png'));
   assert(!noFields.findings.some(item => /sharedEmbeddedThumbnail|sharedXmpIdentifier/u.test(item.code)));
   assert(!JSON.stringify(raw).includes(identifier));
@@ -209,14 +286,23 @@ try {
   await expect.poll(async () => !!(await value('metadataAutoStatus', selection))?.risks.some(row => row.kind === 'sharedEmbeddedThumbnail'),
     { timeout: 100_000 }).toBe(true);
   await openSpaceNode(page, page.locator(`.react-flow__node[data-id="${targetId}"]`));
-  await page.getByRole('button', { name: file(sourceScan, selectedName).name, exact: true }).click();
+  const documentAuto = { ...documentSelection, projectId, resultId: current.latest.id };
+  await expect.poll(async () => !!(await value('metadataAutoStatus', documentAuto))?.risks.some(row => row.kind === 'sharedContainerMember'),
+    { timeout: 100_000 }).toBe(true);
+  await page.getByRole('button', { name: file(sourceScan, pdfName).name, exact: true }).click();
   const inspector = page.getByRole('region', { name: 'Selected file fields' });
+  await inspector.getByRole('button', { name: 'Privacy Risks', exact: true }).click();
+  const sharedDocument = inspector.getByRole('listitem').filter({ hasText: 'Another file contains the same embedded content' });
+  await expect(sharedDocument).toContainText('Computed');
+  await sharedDocument.getByRole('button', { name: 'Review Forensic evidence' }).click();
+  const forensic = inspector.getByRole('region', { name: 'Forensic analysis' });
+  await expect(forensic.locator('summary').filter({ hasText: 'Identical embedded content in another file' })).toBeVisible();
+  await page.getByRole('button', { name: file(sourceScan, selectedName).name, exact: true }).click();
   await inspector.getByRole('button', { name: 'Privacy Risks', exact: true }).click();
   const shared = inspector.getByRole('listitem').filter({ hasText: 'The same embedded EXIF thumbnail appears in another file' });
   await expect(shared).toContainText('Computed');
   await expect(inspector.getByRole('listitem').filter({ hasText: 'Another file records the same XMP identifier' })).toContainText('Recorded assertion');
   await shared.getByRole('button', { name: 'Review Forensic evidence' }).click();
-  const forensic = inspector.getByRole('region', { name: 'Forensic analysis' });
   await expect(forensic.locator('summary').filter({ hasText: 'Byte-identical EXIF thumbnail in another file' })).toBeVisible();
   await forensic.getByRole('button', { name: 'Export evidence summary' }).click();
   await expect(forensic.getByRole('status')).toHaveText('Evidence summary exported.');
@@ -245,11 +331,12 @@ try {
   assert.equal(budget.linkabilitySources.length, 24);
   assert.equal(budget.findings.filter(row => row.code === 'sharedEmbeddedThumbnail').length, 24);
   assert.equal(budget.checks.find(row => row.name === 'Shared EXIF thumbnails').status, 'limit');
-  await writeFile(path.join(run, 'observations.json'), JSON.stringify({ findings: [...thumbnailMatches, ...xmpMatches],
+  await writeFile(path.join(run, 'observations.json'), JSON.stringify({ findings: [...thumbnailMatches, ...xmpMatches, ...matchingMembers],
     sourceProvenance: raw.linkabilitySources, publicJson: JSON.parse(publicJson), loopbackRequests: requests,
     peerBudget: { sourceFiles: names.length, checked: budget.linkabilitySources.length, coverage: 'limit' } }, null, 2));
   console.log(JSON.stringify({ outcome: 'PASS', run, installed: Boolean(slot), files: Object.keys(fixtures).length,
     matches: thumbnailMatches.length + xmpMatches.length, peerChangedWithRestoredMtimeInvalidated: true,
+    sharedPdfZipAttachment: true, reciprocal: true, staleZipRevoked: true, unsupportedMembersExcluded: true,
     rawIdentifiersAndPeerNamesExcludedFromPublic: true, noUrlRequests: true, boundedPeerRead: true, sourcePreserved: true }));
 } finally {
   await core.close();

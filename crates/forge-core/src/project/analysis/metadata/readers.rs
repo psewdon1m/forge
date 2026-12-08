@@ -82,7 +82,7 @@ impl Project {
             (
                 "forensic",
                 json!([
-                    "forensic-v8",
+                    "forensic-v9",
                     core,
                     credentials,
                     pdf_renderer,
