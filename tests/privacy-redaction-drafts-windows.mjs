@@ -160,6 +160,44 @@ try {
 
   await open();
   await expect(keep()).not.toBeChecked();
+  const navigation = editor.getByRole('navigation', { name: 'Document pages' });
+  await expect(navigation.getByTestId('redaction-page-thumbnail')).toHaveCount(1);
+  await expect(editor.getByRole('status').filter({ hasText: '1 of 4 thumbnails ready' })).toBeVisible();
+  const initialPage = await selection();
+  const { thumbnail } = await preview(initialPage);
+  assert(thumbnail?.png);
+  const thumbnailJob = { projectId, targetId, sourceVersion: initialPage.sourceVersion, source: thumbnail.source, pages: [2, 3, 4] };
+  const wrongThumbnailSource = await invoke('redactionThumbnails', { ...thumbnailJob, source: '0'.repeat(64), operationId: randomUUID() });
+  assert.equal(wrongThumbnailSource.error?.code, 'SOURCE_CHANGED');
+  const cancelledThumbnails = await page.evaluate(async input => {
+    const job = { ...input, operationId: crypto.randomUUID() };
+    const pending = window.forge.project.redactionThumbnails(job);
+    const canceled = await window.forge.project.redactionCancelThumbnails(job);
+    return { canceled, reply: await pending };
+  }, thumbnailJob);
+  assert.deepEqual(cancelledThumbnails.canceled, { ok: true, value: true });
+  assert.equal(cancelledThumbnails.reply.error?.code, 'CANCELLED');
+  await app.evaluate(({ app }) => {
+    app.once('browser-window-created', (_event, renderer) => {
+      const contents = renderer.webContents;
+      const execute = contents.executeJavaScript.bind(contents);
+      contents.executeJavaScript = (script, ...args) => {
+        if (script.startsWith('window.workflowPdf.raster(...[3,"rgb"]')) {
+          return Promise.reject(new Error('Simulated page preview failure'));
+        }
+        return execute(script, ...args);
+      };
+    });
+  });
+  await editor.getByRole('button', { name: 'Load thumbnails', exact: true }).click();
+  await expect(editor.getByRole('status').filter({ hasText: '2 of 4 thumbnails ready' })).toBeVisible({ timeout: 25_000 });
+  await expect(editor.getByRole('alert').filter({ hasText: 'A page or frame could not be rendered.' })).toBeVisible();
+  await expect(runButton()).toBeDisabled();
+  await editor.getByRole('button', { name: 'Load thumbnails', exact: true }).click();
+  await expect(editor.getByRole('status').filter({ hasText: '4 of 4 thumbnails ready' })).toBeVisible({ timeout: 25_000 });
+  await expect(navigation.getByTestId('redaction-page-thumbnail')).toHaveCount(4);
+  await expect(editor.getByRole('button', { name: 'Page 2 Needs review', exact: true })).toBeVisible();
+  await expect(runButton()).toBeDisabled();
   await draw();
   await page.keyboard.press('Control+z');
   await masks(0);
@@ -300,7 +338,7 @@ try {
   assert.deepEqual(await readFile(sourceFile), original);
   const report = JSON.stringify((await value('datasetWorkbook', { projectId, nodeId: dataset })).workbook);
   assert.match(report, /Independent verification/u);
-  for (const item of ['"binding"', '"x0"', '"canUndo"', '"history"']) assert(!report.includes(item), item);
+  for (const item of ['"binding"', '"x0"', '"canUndo"', '"history"', '"thumbnail"']) assert(!report.includes(item), item);
 
   await close();
   await writeFile(sourceFile, await fixture(184));
@@ -333,6 +371,7 @@ try {
     staleEditRejected: true, staleApprovalRejected: true, replacementUnreviewed: true, reopenedApprovalRetainedAsDraft: true,
     optOutClearedProjectDrafts: true, publicReportExcludesDrafts: true, selectedPageCopy: true, atomicBoundsRejection: true,
     cancelledCopy: true, staleCopyRejected: true, copiedDraftsSurvivedRestart: true, unchangedCopyPreservedApprovals: true,
+    canonicalThumbnails: 4, thumbnailSourceMismatchRejected: true, thumbnailLoadingCancelable: true, partialThumbnailRetry: true,
     exactVerifiedPages: proofs.length }));
 } catch (error) {
   console.error('Private mask draft evidence: ' + run);

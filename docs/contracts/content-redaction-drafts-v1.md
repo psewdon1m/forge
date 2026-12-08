@@ -8,6 +8,8 @@ A draft belongs to one node, source version, and page or display state. Its bind
 
 **Copy to…** applies the selected rectangle to the chosen pages or all other states of the same source in canonical pixel coordinates. If any destination is out of bounds, the whole operation stops. A successful copy adds one undo step to each changed draft and revokes its approval. A destination with the same rectangle and a current approval keeps its approval.
 
+Page and state thumbnails are small RGB previews of the canonical render. The open page supplies its thumbnail automatically. **Load thumbnails** prepares the rest in one private render session. The thumbnail count reflects available previews, and each page keeps its own approval status. Thumbnail loading is cancelable. If a batch reaches its resource limit or encounters a render error, the thumbnails already prepared stay available for that source.
+
 **Find mask suggestions** reads the current, unmasked raster. EN/RU OCR uses the pinned local engine and suggests full lines that match the keyword. On Windows, local face detection suggests rectangles without assigning identities. The panel shows incomplete OCR and differences between visible OCR and a PDF text layer. The search and OCR labels live in the private review session. Choosing a suggestion adds its rectangle to the draft. Every representation still requires manual review and separate approval.
 
 The final approval still requires a fresh matching preview and the current rectangles. Reopening an approval revokes the published-plan authority and retains its rectangles as a draft. Undo and redo never restore an approval. Public Data reports and generated files have no draft history, rectangle coordinates, or draft identifiers.

@@ -20,7 +20,7 @@ import { bundledExifTool } from './bundled-metadata.mjs';
 import { DocumentEdits, chooseDocumentEditor, documentEditorFormat } from './document-edits.mjs';
 import { GitBindings } from './git-bindings.mjs';
 import { conversionTargets, relativeFolder, saverExportFolder, WorkflowRunner } from './workflow-runner.mjs';
-import { renderRedactionDraftPages, reviewRedactionDocumentPage, reviewSemanticVisual, scanSemanticVisual, withRedactionDocumentSource } from './workflow-pdf.mjs';
+import { renderRedactionDraftPages, renderRedactionThumbnails, reviewRedactionDocumentPage, reviewSemanticVisual, scanSemanticVisual, withRedactionDocumentSource } from './workflow-pdf.mjs';
 import { findRedactionMasks } from './redaction-suggestions.mjs';
 import { prepareSemanticReport } from './privacy-semantic.mjs';
 import { PrivacyWork } from './privacy-work.mjs';
@@ -2500,8 +2500,10 @@ bridge('redaction-edit-draft', input => coreRequestWhenAvailable(input, {
 }), { observe: false });
 bridge('redaction-copy-mask', copyRedactionMask, { observe: false });
 bridge('redaction-find-masks', suggestRedactionMasks, { observe: false });
+bridge('redaction-thumbnails', loadRedactionThumbnails, { observe: false });
 bridge('redaction-cancel-copy', cancelRedactionReview, { needsCore: false, observe: false });
 bridge('redaction-cancel-scan', cancelRedactionReview, { needsCore: false, observe: false });
+bridge('redaction-cancel-thumbnails', cancelRedactionReview, { needsCore: false, observe: false });
 
 function cancelRedactionReview(input) {
   const job = typeof input?.targetId === 'string' && redactionReviewJobs.get(input.targetId.toLowerCase());
@@ -2532,15 +2534,61 @@ bridge('semantic-source-page', input => reviewSemanticSourcePage(input), { obser
 
 const semanticVisualScans = new Map();
 const redactionReviewJobs = new Map();
+const validRedactionId = value => typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
+const validRedactionPage = value => Number.isSafeInteger(value) && value >= 1 && value <= 128;
+
+async function stageRedactionPreview(input, destination, signal) {
+  const { targetId, sourceVersion } = input;
+  const reply = await coreRequestWhenAvailable(input, { kind: 'stageRedactionDocument', targetId, sourceVersion, destination }, { signal });
+  if (!reply.ok) throw Object.assign(new Error(reply.error.message), { reply });
+  signal?.throwIfAborted();
+  return reply.value;
+}
+
+async function loadRedactionThumbnails(input) {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { projectId, targetId, sourceVersion, operationId, source, pages } = input;
+  if (![targetId, sourceVersion, operationId].every(validRedactionId)
+      || typeof source !== 'string' || !/^[a-f0-9]{64}$/.test(source)
+      || !Array.isArray(pages) || !pages.length || pages.length > 128
+      || !pages.every(validRedactionPage) || new Set(pages).size !== pages.length) {
+    return projectError('INVALID_INPUT', 'Choose valid pages or frames to preview.');
+  }
+  const key = targetId.toLowerCase();
+  if (redactionReviewJobs.has(key)) return projectError('PROJECT_BUSY', 'Another review operation is in progress.');
+  const controller = new AbortController();
+  const timeout = AbortSignal.timeout(180_000);
+  const signal = AbortSignal.any([controller.signal, timeout]);
+  redactionReviewJobs.set(key, { projectId, operationId, controller });
+  let work;
+  try {
+    work = await privacyWork.create();
+    const value = await withRedactionDocumentSource(path.join(work.directory, 'source.snapshot'),
+      destination => stageRedactionPreview(input, destination, signal),
+      (file, snapshot) => renderRedactionThumbnails(rendererDirectory, file, snapshot, source, pages, signal));
+    signal.throwIfAborted();
+    const active = currentAsset(input);
+    return active.ok ? { ok: true, value } : active;
+  } catch (error) {
+    if (controller.signal.aborted) return projectError('CANCELLED', 'Preview loading cancelled.');
+    if (timeout.aborted) return projectError('LIMIT', 'Preview loading reached the time limit.');
+    if (error.reply) return error.reply;
+    if (error.code === 'SOURCE_CHANGED') return projectError(error.code, error.message);
+    return projectError('REDACTION_RENDER_UNSUPPORTED', 'The page previews could not be prepared.');
+  } finally {
+    redactionReviewJobs.delete(key);
+    await work?.close();
+  }
+}
 
 async function suggestRedactionMasks(input) {
   const current = currentAsset(input);
   if (!current.ok) return current;
   const { projectId, targetId, sourceVersion, operationId, page, binding, kind, query } = input;
-  const isId = value => typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
-  if (![targetId, sourceVersion, operationId].every(isId)
+  if (![targetId, sourceVersion, operationId].every(validRedactionId)
       || typeof binding !== 'string' || !/^[a-f0-9]{64}$/.test(binding)
-      || (page !== undefined && (!Number.isSafeInteger(page) || page < 1 || page > 128))
+      || (page !== undefined && !validRedactionPage(page))
       || !['text', 'faces'].includes(kind)
       || (kind === 'text' && (typeof query !== 'string' || query.length > 128))) {
     return projectError('REDACTION_MASK_INVALID', 'Choose a valid preview and mask search.');
@@ -2584,15 +2632,13 @@ async function copyRedactionMask(input) {
   const current = currentAsset(input);
   if (!current.ok) return current;
   const { projectId, targetId, sourceVersion, operationId, request } = input;
-  const isId = value => typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
-  const isPage = value => Number.isSafeInteger(value) && value >= 1 && value <= 128;
   const destination = request?.destination;
   const selected = destination?.kind === 'selected' && Array.isArray(destination.pages)
     && destination.pages.length > 0 && destination.pages.length < 128
     && new Set(destination.pages).size === destination.pages.length
-    && destination.pages.every(page => isPage(page) && page !== request.page);
-  const validRevision = value => isId(value) || (typeof value === 'string' && /^[a-f0-9]{64}$/.test(value));
-  if (![targetId, sourceVersion, operationId].every(isId) || !isPage(request?.page) || !validRevision(request.revision)
+    && destination.pages.every(page => validRedactionPage(page) && page !== request.page);
+  const validRevision = value => validRedactionId(value) || (typeof value === 'string' && /^[a-f0-9]{64}$/.test(value));
+  if (![targetId, sourceVersion, operationId].every(validRedactionId) || !validRedactionPage(request?.page) || !validRevision(request.revision)
       || typeof request.binding !== 'string' || !/^[0-9a-f]{64}$/.test(request.binding)
       || !Number.isInteger(request.index) || request.index < 0 || request.index >= 256
       || (!selected && destination?.kind !== 'all')) {
@@ -2609,12 +2655,9 @@ async function copyRedactionMask(input) {
   let work;
   try {
     work = await privacyWork.create();
-    const rendered = await withRedactionDocumentSource(path.join(work.directory, 'source.snapshot'), async destination => {
-      const reply = await coreRequestWhenAvailable(input, { kind: 'stageRedactionDocument', targetId, sourceVersion, destination }, { signal });
-      if (!reply.ok) throw Object.assign(new Error(reply.error.message), { reply });
-      signal.throwIfAborted();
-      return reply.value;
-    }, (source, snapshot) => renderRedactionDraftPages(rendererDirectory, source, snapshot, copy, signal));
+    const rendered = await withRedactionDocumentSource(path.join(work.directory, 'source.snapshot'),
+      destination => stageRedactionPreview(input, destination, signal),
+      (source, snapshot) => renderRedactionDraftPages(rendererDirectory, source, snapshot, copy, signal));
     return await coreRequestWhenAvailable(input, { kind: 'copyRedactionMask', targetId, sourceVersion, request: copy, rendered }, { signal });
   } catch (error) {
     if (controller.signal.aborted) return projectError('CANCELLED', 'Mask copy cancelled.');
@@ -2749,16 +2792,14 @@ async function reviewRedactionDocument(input, approving = false, { signal, inspe
   const scratch = work.directory;
   const originalRaster = path.join(scratch, 'page.rgb');
   try {
-    const { png, render, animated, inspection } = await withRedactionDocumentSource(path.join(scratch, 'source.snapshot'), async destination => {
-      const reply = await coreRequestWhenAvailable(input, { kind: 'stageRedactionDocument', targetId, sourceVersion, destination }, { signal });
-      if (!reply.ok) throw Object.assign(new Error(reply.error.message), { reply });
-      return reply.value;
-    }, (source, snapshot) => reviewRedactionDocumentPage(rendererDirectory, source, snapshot, page, regions, originalRaster, { signal, inspectPage }));
+    const { png, render, animated, inspection, thumbnail } = await withRedactionDocumentSource(path.join(scratch, 'source.snapshot'),
+      destination => stageRedactionPreview(input, destination, signal),
+      (source, snapshot) => reviewRedactionDocumentPage(rendererDirectory, source, snapshot, page, regions, originalRaster, { signal, inspectPage }));
     const reply = await coreRequestWhenAvailable(input, { kind: 'reviewRedactionPdf', targetId, sourceVersion, regions, render, originalRaster,
       ...(approving && { approvalToken }) }, { signal });
     if (!reply.ok || approving) return reply;
     return { ok: true, value: { ...reply.value, png, width: render.pixels.width, height: render.pixels.height,
-      pageCount: render.pageCount, animated, rasterOutput: render.rasterOutput, ...(inspection && { inspection }) } };
+      pageCount: render.pageCount, animated, rasterOutput: render.rasterOutput, thumbnail, ...(inspection && { inspection }) } };
   } catch (error) {
     if (error.reply) return error.reply;
     const safeCode = ['RENDER_MISMATCH', 'SOURCE_CHANGED', 'LIMIT', 'REDACTION_MASK_INVALID', 'REDACTION_TEXT_ENCODING', 'REDACTION_OFFICE_RUNTIME_UNAVAILABLE',

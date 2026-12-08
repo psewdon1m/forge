@@ -215,6 +215,8 @@ contextBridge.exposeInMainWorld('forge', {
     redactionCancelCopy: input => ipcRenderer.invoke('forge:project:redaction-cancel-copy', input),
     redactionFindMasks: input => ipcRenderer.invoke('forge:project:redaction-find-masks', input),
     redactionCancelScan: input => ipcRenderer.invoke('forge:project:redaction-cancel-scan', input),
+    redactionThumbnails: input => ipcRenderer.invoke('forge:project:redaction-thumbnails', input),
+    redactionCancelThumbnails: input => ipcRenderer.invoke('forge:project:redaction-cancel-thumbnails', input),
     redactionDraftRetention: input => ipcRenderer.invoke('forge:project:redaction-draft-retention', input),
     semanticReview: input => ipcRenderer.invoke('forge:project:semantic-review', input),
     semanticSourcePage: input => ipcRenderer.invoke('forge:project:semantic-source-page', input),

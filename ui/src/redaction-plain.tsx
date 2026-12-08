@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import type { RedactionCopyDestination, RedactionDraft, RedactionDraftAction, RedactionInput, RedactionMaskSearch, RedactionPreview, RedactionRegion, RedactionSuggestions } from './project-api';
+import type { RedactionCopyDestination, RedactionDraft, RedactionDraftAction, RedactionInput, RedactionMaskSearch, RedactionPreview, RedactionRegion, RedactionSuggestions, RedactionThumbnails } from './project-api';
 import type { WorkflowStatus } from './workflow-controls';
 import './redaction-plain.css';
 
@@ -32,6 +32,11 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
   const [reviewJobBusy, setReviewJobBusy] = useState(false);
   const [retentionError, setRetentionError] = useState('');
   const [outdated, setOutdated] = useState<string[]>([]);
+  const [previewPages, setPreviewPages] = useState<{ key: string; source: string; images: Record<number, string> }>();
+  const [thumbnailNotice, setThumbnailNotice] = useState<{ key: string; message: string }>();
+  const [loadingThumbnails, setLoadingThumbnails] = useState(false);
+  const [previewGeneration, setPreviewGeneration] = useState(0);
+  const thumbnailOperation = useRef<string | undefined>(undefined);
   const api = window.forge?.project;
   useEffect(() => {
     if (!api) return;
@@ -44,12 +49,21 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
     }).catch(() => { if (current) setFailure('Could not read the connected files.'); });
     return () => { current = false; };
   }, [api, projectId, targetId, inputRevision]);
+  useEffect(() => () => {
+    const operationId = thumbnailOperation.current;
+    if (api && operationId) void api.redactionCancelThumbnails({ projectId, targetId, operationId }).catch(() => {});
+  }, [api, projectId, targetId, inputRevision]);
 
   if (failure) return <p role="alert">{failure}</p>;
   if (!api || !inputs || inputs.revision !== inputRevision) return <p role="status">Reading connected files…</p>;
   const { files, unavailable } = inputs;
   const file = files.find(input => input.sourceVersion === picked) ?? files[0];
   const page = file?.paginated ? pickedPage : undefined;
+  const thumbnailKey = `${inputRevision}:${file?.sourceVersion}`;
+  const thumbnails = previewPages?.key === thumbnailKey ? previewPages : undefined;
+  const pages = Array.from({ length: file?.pageCount ?? 0 }, (_, index) => index + 1);
+  const missingThumbnails = pages.filter(number => !thumbnails?.images[number]);
+  const locked = disabled || changingRetention || reviewJobBusy || loadingThumbnails;
   const sourceOutdated = (version: string) => outdated.some(id => id.startsWith(`${version}:`));
   const allApproved = files.length > 0 && !unavailable && files.every(input =>
     input.supported && sourceComplete(input) && !sourceOutdated(input.sourceVersion));
@@ -64,37 +78,86 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
     } catch { setRetentionError('Could not change how the project keeps mask drafts.'); }
     finally { setChangingRetention(false); }
   }
+  function rememberThumbnails(result: RedactionThumbnails) {
+    setPreviewPages(previous => {
+      const images = previous?.key === thumbnailKey && previous.source === result.source ? { ...previous.images } : {};
+      for (const item of result.thumbnails) images[item.page] = item.png;
+      return { key: thumbnailKey, source: result.source, images };
+    });
+  }
+  async function loadThumbnails() {
+    if (!api || !file || !thumbnails || !missingThumbnails.length || locked || thumbnailOperation.current) return;
+    const operationId = crypto.randomUUID();
+    thumbnailOperation.current = operationId;
+    setLoadingThumbnails(true);
+    setThumbnailNotice(undefined);
+    try {
+      const reply = await api.redactionThumbnails({ projectId, targetId, sourceVersion: file.sourceVersion,
+        source: thumbnails.source, pages: missingThumbnails, operationId });
+      if (reply.ok) {
+        rememberThumbnails(reply.value);
+        if (reply.value.stopped) {
+          setThumbnailNotice({ key: thumbnailKey, message: reply.value.stopped === 'limit'
+            ? 'Preview loading reached its pixel limit.' : 'A page or frame could not be rendered.' });
+        }
+      } else if (reply.error.code !== 'CANCELLED') {
+        setThumbnailNotice({ key: thumbnailKey, message: reply.error.message });
+        if (reply.error.code === 'SOURCE_CHANGED') {
+          setPreviewPages(undefined);
+          setPreviewGeneration(value => value + 1);
+        }
+      }
+    } catch { setThumbnailNotice({ key: thumbnailKey, message: 'Could not prepare page previews.' }); }
+    finally {
+      thumbnailOperation.current = undefined;
+      setLoadingThumbnails(false);
+    }
+  }
   return <section className="redaction-plain" aria-label="Content Redaction review">
     <aside className="redaction-sources" aria-label="Source files">
-      {files.map((input, index) => <button key={input.sourceVersion} type="button" disabled={disabled || reviewJobBusy}
+      {files.map((input, index) => <button key={input.sourceVersion} type="button" disabled={locked}
         aria-pressed={file?.sourceVersion === input.sourceVersion} onClick={() => { setPicked(input.sourceVersion); setPickedPage(1); }}>
         <strong>Source {index + 1}{input.format ? ` · ${input.format.toUpperCase()}` : ''}</strong>
         <span>{!input.supported ? 'Unsupported' : sourceOutdated(input.sourceVersion) ? 'Outdated'
           : sourceComplete(input) ? 'Approved' : input.pageCount ? `${input.reviewedPages?.length ?? 0} of ${input.pageCount} ${input.animated ? 'states' : 'pages'} approved` : 'Needs review'}</span>
       </button>)}
-      {file && page !== undefined && file.pageCount && <nav aria-label={file.animated ? 'Animation states' : 'Document pages'} className="redaction-pages">
-        {Array.from({ length: file.pageCount }, (_, index) => {
-          const number = index + 1;
-          return <button key={number} type="button" disabled={disabled || reviewJobBusy} aria-pressed={number === page} onClick={() => setPickedPage(number)}>
+      {file && page !== undefined && pages.length > 0 && <>
+        <nav aria-label={file.animated ? 'Animation states' : 'Document pages'} className="redaction-pages">
+          {pages.map(number => <button key={number} type="button" disabled={locked} aria-pressed={number === page} onClick={() => setPickedPage(number)}>
+            {thumbnails?.images[number] && <img className="redaction-thumbnail" alt="" data-testid="redaction-page-thumbnail"
+              src={`data:image/png;base64,${thumbnails.images[number]}`} />}
             <strong>{file.animated ? 'State' : 'Page'} {number}</strong>
             <span>{outdated.includes(pageKey(file.sourceVersion, number)) ? 'Outdated'
               : file.reviewedPages?.includes(number) ? 'Approved' : 'Needs review'}</span>
-          </button>;
-        })}
-      </nav>}
+          </button>)}
+        </nav>
+        <p role="status">{loadingThumbnails ? 'Preparing thumbnails…'
+          : `${pages.length - missingThumbnails.length} of ${pages.length} thumbnails ready`}</p>
+        {loadingThumbnails ? <button type="button" onClick={() => {
+          const operationId = thumbnailOperation.current;
+          if (operationId) void api.redactionCancelThumbnails({ projectId, targetId, operationId }).catch(() => {});
+        }}>Cancel thumbnail loading</button> : missingThumbnails.length > 0 && <button type="button"
+          disabled={locked || !thumbnails} onClick={() => void loadThumbnails()}>Load thumbnails</button>}
+        {thumbnailNotice?.key === thumbnailKey && <p role="alert">{thumbnailNotice.message}</p>}
+      </>}
       {unavailable > 0 && <p role="alert">{unavailable} connected files are unavailable.</p>}
       {!files.length && <p>Connect a supported image, PDF, office document or text file to review it.</p>}
-      <label><input type="checkbox" checked={inputs.keepDrafts} disabled={disabled || changingRetention || reviewJobBusy}
+      <label><input type="checkbox" checked={inputs.keepDrafts} disabled={locked}
         onChange={event => void setRetention(event.currentTarget.checked)} /> Keep mask drafts in this project</label>
       {retentionError && <p role="alert">{retentionError}</p>}
-      <button type="button" disabled={disabled || changingRetention || reviewJobBusy || !allApproved} onClick={onRun}>Run verified redaction</button>
+      <button type="button" disabled={locked || !allApproved} onClick={onRun}>Run verified redaction</button>
       {status?.state === 'running' && <progress aria-label="Verifying redaction" max={1} value={status.redaction?.fraction} />}
       {status?.detail && <p role={status.state === 'error' ? 'alert' : 'status'}>{status.detail}</p>}
     </aside>
-    {file && (file.supported ? <RedactionReview key={`${inputRevision}:${pageKey(file.sourceVersion, page)}`} input={file} page={page}
-      projectId={projectId} targetId={targetId} disabled={disabled || changingRetention}
-      onPageCount={(count, animated) => setInputs(previous => previous && ({ ...previous, files: previous.files.map(value =>
-        value.sourceVersion === file.sourceVersion ? { ...value, pageCount: count, animated } : value) }))}
+    {file && (file.supported ? <RedactionReview key={`${previewGeneration}:${inputRevision}:${pageKey(file.sourceVersion, page)}`} input={file} page={page}
+      projectId={projectId} targetId={targetId} disabled={disabled || changingRetention || loadingThumbnails}
+      onPageReady={preview => {
+        if (page !== undefined && preview.thumbnail) rememberThumbnails({
+          source: preview.thumbnail.source, thumbnails: [{ page, png: preview.thumbnail.png }],
+        });
+        if (preview.pageCount) setInputs(previous => previous && ({ ...previous, files: previous.files.map(value =>
+          value.sourceVersion === file.sourceVersion ? { ...value, pageCount: preview.pageCount, animated: preview.animated } : value) }));
+      }}
       onOutdated={setOutdated} onReviewBusy={setReviewJobBusy} onCopied={changedPages => {
         if (!changedPages.length) return;
         const keys = new Set(changedPages.map(number => pageKey(file.sourceVersion, number)));
@@ -120,13 +183,13 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
   </section>;
 }
 
-function RedactionReview({ input, page, projectId, targetId, disabled, onPageCount, onOutdated, onApproval, onReviewBusy, onCopied }: {
+function RedactionReview({ input, page, projectId, targetId, disabled, onPageReady, onOutdated, onApproval, onReviewBusy, onCopied }: {
   input: RedactionInput;
   page?: number;
   projectId: string;
   targetId: string;
   disabled: boolean;
-  onPageCount: (count: number, animated?: boolean) => void;
+  onPageReady: (preview: RedactionPreview) => void;
   onOutdated: (update: (versions: string[]) => string[]) => void;
   onApproval: (regions: RedactionRegion[] | null) => void;
   onReviewBusy: (busy: boolean) => void;
@@ -165,7 +228,7 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
   const copyOperation = useRef<string | undefined>(undefined);
   const scanOperation = useRef<string | undefined>(undefined);
   const copyScopeId = useId();
-  const reportPageCount = useEffectEvent(onPageCount);
+  const reportPageReady = useEffectEvent(onPageReady);
 
   useEffect(() => () => {
     if (copyOperation.current) {
@@ -183,7 +246,7 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
       if (!current) return;
       if (reply.ok) {
         setOriginal(reply.value);
-        if (reply.value.pageCount) reportPageCount(reply.value.pageCount, reply.value.animated);
+        reportPageReady(reply.value);
         setDraft(reply.value.draft);
         if (reply.value.approvalOutdated) onOutdated(current => [...new Set([...current, pageKey(sourceVersion, page)])]);
       }

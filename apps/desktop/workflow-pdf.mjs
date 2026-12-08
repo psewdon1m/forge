@@ -123,6 +123,28 @@ export function inspectSemanticPdf(rendererDirectory, source, sha256) {
 
 const byteDigest = bytes => createHash('sha256').update(bytes).digest('hex');
 
+function redactionThumbnail({ width, height, pixels }) {
+  const scale = Math.min(1, 112 / width, 72 / height);
+  const thumbnailWidth = Math.max(1, Math.floor(width * scale));
+  const thumbnailHeight = Math.max(1, Math.floor(height * scale));
+  const buffer = Buffer.alloc(thumbnailWidth * thumbnailHeight * 3);
+  for (let y = 0; y < thumbnailHeight; y++) {
+    const row = Math.floor((y + 0.5) * height / thumbnailHeight) * width;
+    for (let x = 0; x < thumbnailWidth; x++) {
+      const from = (row + Math.floor((x + 0.5) * width / thumbnailWidth)) * 3;
+      const to = (y * thumbnailWidth + x) * 3;
+      buffer[to] = pixels[from];
+      buffer[to + 1] = pixels[from + 1];
+      buffer[to + 2] = pixels[from + 2];
+    }
+  }
+  return encodeRasterPng({ width: thumbnailWidth, height: thumbnailHeight, pixels: buffer }).toString('base64');
+}
+
+function thumbnailSource(snapshot, runtimeSha256, pageCount) {
+  return byteDigest(JSON.stringify([snapshot.format, snapshot.sha256, runtimeSha256, pageCount]));
+}
+
 async function readStagedDocument(source, sha256, limit) {
   const file = await open(source, 'r');
   let bytes;
@@ -247,10 +269,39 @@ export async function reviewRedactionDocumentPage(rendererDirectory, source, sna
       png: Buffer.from(preview).toString('base64'),
       animated: presentation?.animated,
       inspection,
+      thumbnail: !regions.length && !inspectPage ? {
+        source: thumbnailSource(snapshot, runtimeSha256, pageCount),
+        png: redactionThumbnail({ ...geometry, pixels: original }),
+      } : undefined,
       render: { page, pageCount, sourceSha256: snapshot.sha256, previewSha256: byteDigest(preview),
         pixels: { ...geometry, pixelSha256: byteDigest(pixels) }, runtimeSha256, rasterOutput: presentation?.rasterOutput },
     };
   }, signal);
+}
+
+export function renderRedactionThumbnails(rendererDirectory, source, snapshot, expected, pages, deadline) {
+  const runtimeSha256 = officeInput(snapshot.format) ? officeRuntimeDigest() : undefined;
+  return renderDocumentPages(rendererDirectory, source, { ...snapshot, runtimeSha256 }, async (pageCount, raster, signal) => {
+    const identity = thumbnailSource(snapshot, runtimeSha256, pageCount);
+    if (expected !== identity || pages.some(page => page > pageCount)) {
+      throw pdfError('SOURCE_CHANGED', 'The source preview changed. Reopen this review.');
+    }
+    const thumbnails = [];
+    let pixels = 0;
+    for (const number of pages) {
+      signal.throwIfAborted();
+      let page;
+      try { page = await raster(number, 'rgb'); }
+      catch {
+        signal.throwIfAborted();
+        return { source: identity, thumbnails, stopped: 'render' };
+      }
+      pixels += page.width * page.height;
+      if (pixels > 128_000_000) return { source: identity, thumbnails, stopped: 'limit' };
+      thumbnails.push({ page: number, png: redactionThumbnail(page) });
+    }
+    return { source: identity, thumbnails };
+  }, deadline);
 }
 
 export function renderRedactionDraftPages(rendererDirectory, source, snapshot, request, deadline) {

@@ -291,8 +291,17 @@ many[0].save(target/'over-budget.gif',save_all=True,append_images=many[1:],durat
     if (fixture.animated) await expect(editor.getByText(/Animation timing and looping are removed/)).toBeVisible();
     let copiedMask;
     if (index === 0) {
+      const previews = editor.getByRole('navigation', { name: 'Animation states' }).getByTestId('redaction-page-thumbnail');
+      await expect(previews).toHaveCount(1);
+      await editor.getByRole('button', { name: 'Load thumbnails', exact: true }).click();
+      await expect(previews).toHaveCount(fixture.pages, { timeout: 25_000 });
       await editor.getByRole('button', { name: 'State 2 Needs review', exact: true }).click();
       await expect(canvas).toHaveClass(/editable/);
+      await canvas.scrollIntoViewIfNeeded();
+      await expect.poll(() => canvas.evaluate(element => {
+        const { left, top, width, height } = element.getBoundingClientRect();
+        return element.contains(document.elementFromPoint(left + width * 0.2, top + height * 0.18));
+      })).toBe(true);
       const box = await canvas.boundingBox();
       assert(box);
       await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.18);
@@ -405,7 +414,7 @@ many[0].save(target/'over-budget.gif',save_all=True,append_images=many[1:],durat
   }
   assert.deepEqual(await readFile(path.join(extras, '07-alpha.png')), alphaPng.still);
   console.log(JSON.stringify({ outcome: 'PASS', run, files: names, approvedStates: approved.map(pages => pages.length),
-    gifMaskCopiedToAllStates: true, apngPosterAndDisposal: true, negative: blocked, allOriginalsIntact: true, exactPixelsVerified: true,
+    gifMaskCopiedToAllStates: true, gifThumbnails: 4, apngPosterAndDisposal: true, negative: blocked, allOriginalsIntact: true, exactPixelsVerified: true,
     cleanerOutputs: cleanNames, cleanedNestedSequences: 3, reorderedStatesRejected: true, singleFrameApngAndGifAsPdf: true,
     hiddenRgbAndTextRemoved: true, noReleaseSignalOnFourIncompleteSources: true }));
 } finally {

@@ -208,10 +208,13 @@ export type RedactionSuggestions = {
   suggestions: { region: RedactionRegion; label?: string }[];
   alternativeText?: 'different' | 'matches' | 'unchecked';
 };
+export type RedactionThumbnail = { source: string; png: string };
+export type RedactionThumbnails = { source: string; thumbnails: { page: number; png: string }[]; stopped?: 'render' | 'limit' };
 export type RedactionInput = { sourceVersion: string; format: AssetFormat | null; supported: boolean; paginated: boolean; regions: RedactionRegion[] | null;
   pageCount?: number; reviewedPages?: number[]; animated?: boolean };
 export type RedactionPreview = { png: string; width: number; height: number; approvalToken: string; approvalOutdated: boolean;
   pageCount?: number; approvedRegions?: RedactionRegion[] | null; animated?: boolean; rasterOutput?: 'png' | 'pdf';
+  thumbnail?: RedactionThumbnail;
   draft: RedactionDraft;
   qrReview: { findings: { mask: RedactionRegion; requiresFullMask: boolean }[]; blocking: boolean; downsampled: boolean; limited: boolean } };
 type RedactionRequest = AnalysisTarget & { sourceVersion: string; page?: number };
@@ -798,6 +801,8 @@ declare global {
         redactionCancelCopy(input: AnalysisTarget & { operationId: string }): Promise<Reply<boolean>>;
         redactionFindMasks(input: RedactionRequest & RedactionMaskSearch & { operationId: string; binding: string }): Promise<Reply<RedactionSuggestions>>;
         redactionCancelScan(input: AnalysisTarget & { operationId: string }): Promise<Reply<boolean>>;
+        redactionThumbnails(input: AnalysisTarget & { sourceVersion: string; source: string; pages: number[]; operationId: string }): Promise<Reply<RedactionThumbnails>>;
+        redactionCancelThumbnails(input: AnalysisTarget & { operationId: string }): Promise<Reply<boolean>>;
         redactionDraftRetention(input: AnalysisTarget & { keep: boolean }): Promise<Reply<object>>;
         semanticReview(input: AnalysisTarget): Promise<Reply<SemanticReview>>;
         semanticSourcePage(input: AnalysisTarget & { sourceVersion: string; page: number }): Promise<Reply<{ png: string; width: number; height: number }>>;

@@ -26,6 +26,7 @@
 .redaction-sources button[aria-pressed] { display: grid; text-align: left; }
 .redaction-sources button[aria-pressed] span { font-size: 0.82rem; }
 .redaction-pages { display: grid; align-content: start; gap: 0.3rem; max-height: 48vh; padding-inline-start: 0.8rem; overflow: auto; }
+.redaction-pages .redaction-thumbnail { width: 100%; max-height: 4.5rem; object-fit: contain; object-position: left center; }
 .redaction-tools { display: flex; flex-wrap: wrap; gap: 0.3rem; }
 .redaction-mask-tools { display: flex; flex-wrap: wrap; gap: 0.25rem; }
 .redaction-masks input[type='number'] { width: 4rem; }
