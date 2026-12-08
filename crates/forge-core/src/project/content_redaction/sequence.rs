@@ -141,7 +141,15 @@ pub(crate) fn psb_display(
     source: &[u8],
     observe: &mut impl FnMut() -> Result<()>,
 ) -> Result<DynamicImage> {
-    let packet = prepare_observed(source, AssetFormat::Psb, observe)?;
+    photoshop_rgb(source, AssetFormat::Psb, observe).map(DynamicImage::ImageRgb8)
+}
+
+pub(super) fn photoshop_rgb(
+    source: &[u8],
+    format: AssetFormat,
+    observe: &mut impl FnMut() -> Result<()>,
+) -> Result<RgbImage> {
+    let packet = prepare_observed(source, format, observe)?;
     let sequence = read_packet(&packet)?;
     let [page] = sequence.pages.as_slice() else {
         return Err(unsupported());
@@ -149,9 +157,7 @@ pub(crate) fn psb_display(
     if sequence.animated {
         return Err(unsupported());
     }
-    RgbImage::from_raw(page.width, page.height, page.rgb.to_vec())
-        .map(DynamicImage::ImageRgb8)
-        .ok_or_else(unsupported)
+    RgbImage::from_raw(page.width, page.height, page.rgb.to_vec()).ok_or_else(unsupported)
 }
 
 pub fn run_raster_redaction_worker(

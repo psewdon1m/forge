@@ -39,7 +39,17 @@ pub use sequence::run_raster_redaction_worker;
 
 const RENDER_PROFILE: &str = "forge.redaction.static-rgb8-white.v1";
 const RENDERER_VERSION: &str = "forge-raster-v1/image-0.25.10/png-0.18.1";
+const PHOTOSHOP_PROFILE: &str = "forge.redaction.photoshop-rgb8-composite.v1";
+const PHOTOSHOP_RENDERER: &str = "forge-photoshop-rgb8-v1/png-0.18.1";
 const MAX_FILES: usize = 256;
+
+fn static_render_identity(format: AssetFormat) -> Option<(&'static str, &'static str)> {
+    match format {
+        AssetFormat::Jpeg | AssetFormat::Png => Some((RENDERER_VERSION, RENDER_PROFILE)),
+        AssetFormat::Psd | AssetFormat::Psb => Some((PHOTOSHOP_RENDERER, PHOTOSHOP_PROFILE)),
+        _ => None,
+    }
+}
 
 fn unsupported() -> Error {
     Error::Link(
@@ -87,10 +97,11 @@ struct Plan {
 }
 
 impl Plan {
-    fn current_renderer(&self) -> bool {
+    fn current_renderer(&self, format: AssetFormat) -> bool {
         self.schema_version == 2
-            && self.renderer_version == RENDERER_VERSION
-            && self.render_profile == RENDER_PROFILE
+            && static_render_identity(format).is_some_and(|(renderer, profile)| {
+                self.renderer_version == renderer && self.render_profile == profile
+            })
     }
 
     fn draft_binding(&self) -> Result<String> {
@@ -192,7 +203,10 @@ impl Project {
                 let regions = self
                     .redaction_plan(target, source_version)?
                     .and_then(|bytes| serde_json::from_slice::<Plan>(&bytes).ok())
-                    .filter(|plan| plan.current_renderer() && plan.source_version == source_version)
+                    .filter(|plan| {
+                        format.is_some_and(|value| plan.current_renderer(value))
+                            && plan.source_version == source_version
+                    })
                     .map(|plan| plan.regions);
                 let renderer = self.redaction_page_renderer(file);
                 let (page_count, reviewed_pages) = if let Some(renderer) = renderer {
@@ -204,7 +218,7 @@ impl Project {
                     source_version,
                     format,
                     supported: renderer.is_some()
-                        || matches!(format, Some(AssetFormat::Jpeg | AssetFormat::Png)),
+                        || format.and_then(static_render_identity).is_some(),
                     paginated: renderer.is_some(),
                     regions,
                     page_count,
@@ -250,8 +264,11 @@ impl Project {
                     && approved.render_profile == plan.render_profile
                     && (approved.width, approved.height) == (plan.width, plan.height)
             });
-        let approval_outdated =
-            saved.is_some() && !draft.as_ref().is_some_and(Plan::current_renderer);
+        let approval_outdated = saved.is_some()
+            && !draft.as_ref().is_some_and(|plan| {
+                file.format()
+                    .is_some_and(|format| plan.current_renderer(format))
+            });
         let approved_regions = draft.map(|plan| plan.regions);
         let draft = self.register_redaction_draft(
             (target, source, 0),
@@ -554,13 +571,22 @@ fn render(
     mut checkpoint: impl FnMut() -> Result<()>,
 ) -> Result<(SourceIdentity, PngRebuild, Plan, qr::QrReview)> {
     let format = source.format().ok_or_else(unsupported)?;
-    if !matches!(format, AssetFormat::Png | AssetFormat::Jpeg) {
-        return Err(unsupported());
-    }
+    let (renderer_version, render_profile) =
+        static_render_identity(format).ok_or_else(unsupported)?;
+    let photoshop = matches!(format, AssetFormat::Psd | AssetFormat::Psb);
+    let limit = if photoshop {
+        sequence::MAX_SOURCE_BYTES
+    } else {
+        receipts::MAX_RASTER_BYTES
+    };
     let (bytes, identity) =
-        SourceSnapshot::read(project, source, receipts::MAX_RASTER_BYTES, &mut checkpoint)?
-            .into_parts();
-    let (width, height, mut rgb) = raster::render(&bytes, format)?;
+        SourceSnapshot::read(project, source, limit, &mut checkpoint)?.into_parts();
+    let (width, height, mut rgb) = if photoshop {
+        let image = sequence::photoshop_rgb(&bytes, format, &mut checkpoint)?;
+        (image.width(), image.height(), image.into_raw())
+    } else {
+        raster::render(&bytes, format)?
+    };
     checkpoint()?;
     raster::validate_masks(width, height, &regions)?;
     let qr_review = qr::inspect(&rgb, width, height, &regions);
@@ -569,8 +595,8 @@ fn render(
     checkpoint()?;
     let plan = Plan {
         schema_version: 2,
-        renderer_version: RENDERER_VERSION.into(),
-        render_profile: RENDER_PROFILE.into(),
+        renderer_version: renderer_version.into(),
+        render_profile: render_profile.into(),
         source_version: identity.version_id,
         source_sha256: identity.sha256.clone(),
         width,

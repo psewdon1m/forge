@@ -14,7 +14,7 @@ const qualification = path.join(root, '.local', 'qualification');
 await mkdir(qualification, { recursive: true });
 const runDirectory = await mkdtemp(path.join(qualification, 'privacy-redaction-'));
 const executable = process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local', 'bin', 'forge-core.exe');
-const core = new CoreClient(executable);
+let core = new CoreClient(executable);
 const title = 'Content Redaction Qualification';
 const project = path.join(runDirectory, title);
 const sourcePath = path.join(project, 'sources', 'private-source-canary.png');
@@ -55,6 +55,30 @@ function png(secret, alpha = true) {
   }
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header),
     chunk('tEXt', Buffer.from('Comment\0PRIVATE_METADATA_CANARY')), chunk('IDAT', deflateSync(pixels)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+function photoshop(version) {
+  const { width, height } = dimensions;
+  const header = Buffer.alloc(26);
+  header.write('8BPS');
+  header.writeUInt16BE(version, 4);
+  header.writeUInt16BE(3, 12);
+  header.writeUInt32BE(height, 14);
+  header.writeUInt32BE(width, 18);
+  header.writeUInt16BE(8, 22);
+  header.writeUInt16BE(3, 24);
+  const privateMetadata = Buffer.from('PRIVATE_PHOTOSHOP_METADATA_CANARY');
+  const resourceHeader = Buffer.alloc(12);
+  resourceHeader.write('8BIM');
+  resourceHeader.writeUInt16BE(1060, 4);
+  resourceHeader.writeUInt32BE(privateMetadata.length, 8);
+  const resourceLength = Buffer.alloc(4);
+  resourceLength.writeUInt32BE(resourceHeader.length + privateMetadata.length + privateMetadata.length % 2);
+  const channelSize = width * height;
+  const pixels = Buffer.concat([Buffer.alloc(channelSize, 32), Buffer.alloc(channelSize, 93), Buffer.alloc(channelSize, 177)]);
+  for (let y = 0; y < height; y++) pixels[y * width] = 29;
+  return Buffer.concat([header, Buffer.alloc(4), resourceLength, resourceHeader, privateMetadata,
+    Buffer.alloc(privateMetadata.length % 2), Buffer.alloc(version === 2 ? 8 : 4), Buffer.alloc(2), pixels]);
 }
 
 function verifyPixels(bytes, regions, alpha = true, secret = 29) {
@@ -249,6 +273,40 @@ try {
   assert.equal(blocked.value.success, 0);
   assert.deepEqual(await readFile(path.join(project, 'desktop', 'publication', 'file-0001.png')), directBytes);
   console.log('A newly connected unreviewed input blocks the full batch and its downstream signal.');
+
+  await app.close();
+  app = undefined;
+  core = new CoreClient(executable);
+  await request({ kind: 'open', directory: project });
+  revision = (await request({ kind: 'view' })).revision;
+  for (const directory of ['photoshop', 'photoshop-output']) await mkdir(path.join(project, directory));
+  const photoshopSources = [['source.psd', photoshop(1)], ['source.psb', photoshop(2)]];
+  for (const [name, bytes] of photoshopSources) await writeFile(path.join(project, 'photoshop', name), bytes);
+  const photos = await portal('directory', 'Photoshop source', 0, 600, { folder: ['photoshop'] });
+  const photoRedaction = await portal('content-redaction', 'Photoshop Redaction', 360, 600);
+  const photoSaver = await portal('saver', 'Photoshop Saver', 670, 600, { config: saverConfig('photoshop-output') });
+  await connect(photos, 'files', photoRedaction, 'files');
+  await connect(photoRedaction, 'files', photoSaver, 'files');
+  const { files: photoInputs } = await request({ kind: 'redactionInputs', targetId: photoRedaction });
+  assert.equal(photoInputs.length, 2);
+  for (const { sourceVersion } of photoInputs) {
+    const before = await preview(photoRedaction, sourceVersion, []);
+    const final = await preview(photoRedaction, sourceVersion, reviewed);
+    verifyPixels(Buffer.from(before.png, 'base64'), [], false);
+    verifyPixels(Buffer.from(final.png, 'base64'), reviewed, false);
+    assert((await approve(photoRedaction, sourceVersion, reviewed, final.approvalToken)).ok);
+  }
+  assert.equal((await redact(photoRedaction)).value.count, 2);
+  assert.equal((await publish(photoSaver, 'photoshop-output')).value, 2);
+  const photoshopPublication = path.join(project, 'photoshop-output', 'publication');
+  assert.deepEqual(await readdir(photoshopPublication), ['file-0001.png', 'file-0002.png']);
+  for (const [i, [name, original]] of photoshopSources.entries()) {
+    const bytes = await readFile(path.join(photoshopPublication, `file-000${i + 1}.png`));
+    verifyPixels(bytes, reviewed, false);
+    assert(!bytes.includes('PRIVATE_PHOTOSHOP_METADATA_CANARY'));
+    assert.deepEqual(await readFile(path.join(project, 'photoshop', name)), original);
+  }
+  console.log('PSD and PSB previews and independently verified publications match canonical RGB masks. Original files are unchanged.');
   console.log(`Evidence directory: ${runDirectory}`);
 } finally {
   core.close();
