@@ -30,6 +30,8 @@ const SCENE_POLICY_DIGEST: &str =
     "45878f751b3fb43915f989f9622d3e70615f8a33c6f1874444def1752e63651e";
 const AV_POLICY_ID: &str = "privacy.strict-av.v1";
 const AV_POLICY_DIGEST: &str = "9f46fae7e7476c0880b8b28bf8754f099e53d1f2fd92e377f672a721ff004d15";
+const ZIP_POLICY_ID: &str = "privacy.strict-zip.v1";
+const ZIP_POLICY_DIGEST: &str = "71636c1c592213bc33d68f01d2072c3c129687cea7a61d6ba3f1f6c0acb7ebe1";
 pub(in crate::project) const MAX_PDF_PLAN_BYTES: u64 = 32 * 1024;
 
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -219,6 +221,27 @@ pub(in crate::project) fn verify_av(
     )
 }
 
+pub(in crate::project) fn verify_zip(
+    bytes: &[u8],
+    plan: &[u8],
+    asset: &AssetRef,
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<VerifiedArtifact> {
+    if plan.len() as u64 > super::archive::MAX_PLAN
+        || bytes.len() as u64 > super::archive::MAX_OUTPUT
+    {
+        return Err(Error::Limit);
+    }
+    verify_framed(
+        bytes,
+        plan,
+        asset,
+        super::archive::PROFILE,
+        (&["--verify-privacy-zip"], 30),
+        checkpoint,
+    )
+}
+
 fn verify_framed(
     bytes: &[u8],
     plan: &[u8],
@@ -282,7 +305,7 @@ pub(in crate::project) struct Receipt {
     policy_digest: String,
     output_digest: String,
     output_bytes: u64,
-    format: AssetFormat,
+    pub(super) format: AssetFormat,
     profile: String,
     approved_digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -364,6 +387,7 @@ impl Receipt {
                     | (AssetFormat::Glb, PROFILE_GLB)
                     | (AssetFormat::Wav, super::av::WAVE_PROFILE)
                     | (AssetFormat::Mkv, super::av::VIDEO_PROFILE)
+                    | (AssetFormat::Zip, super::archive::PROFILE)
             )
             && self.execution == "Completed"
             && self.coverage == "Complete"
@@ -377,6 +401,7 @@ pub(in crate::project) fn producer_policy(format: AssetFormat) -> (&'static str,
     match format {
         AssetFormat::Glb => (SCENE_POLICY_ID, SCENE_POLICY_DIGEST),
         AssetFormat::Mkv | AssetFormat::Wav => (AV_POLICY_ID, AV_POLICY_DIGEST),
+        AssetFormat::Zip => (ZIP_POLICY_ID, ZIP_POLICY_DIGEST),
         _ => (POLICY_ID, POLICY_DIGEST),
     }
 }

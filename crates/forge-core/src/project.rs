@@ -46,7 +46,9 @@ mod metadata_cleaner;
 #[doc(hidden)]
 pub use content_redaction::run_raster_redaction_worker;
 pub use content_redaction::{PdfRedactionRender, PreparedRedactionPdf, RedactionRegion};
-pub use metadata_cleaner::{FlattenedCleanerPdf, PreparedCleanerRaster};
+pub use metadata_cleaner::{FlattenedCleanerPdf, PreparedCleanerArchive, PreparedCleanerRaster};
+#[doc(hidden)]
+pub use privacy::archive::verify as verify_privacy_zip;
 mod privacy;
 pub use privacy::av::verify as verify_privacy_av;
 #[doc(hidden)]

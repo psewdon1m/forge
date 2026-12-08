@@ -19,9 +19,9 @@ use forge_core::{
     AnalysisPhase, ClipboardAttachment, ComparisonMediaSelection, ComparisonRequest,
     ComparisonSide, DirectoryChange, DirectorySelection, EditRequest, EditTextAssetRequest,
     EditorExportRequest, EditorPreviewRequest, Error, ImportProgress, ImportRequest,
-    MetadataRequest, PaletteRequest, PdfRedactionRender, PreparedCleanerRaster,
-    PreparedRedactionPdf, Project, RedactionRegion, ReplaceAssetRequest, Result, Viewport,
-    create_settings_backup, inspect_settings_backup, read_settings_backup,
+    MetadataRequest, PaletteRequest, PdfRedactionRender, PreparedCleanerArchive,
+    PreparedCleanerRaster, PreparedRedactionPdf, Project, RedactionRegion, ReplaceAssetRequest,
+    Result, Viewport, create_settings_backup, inspect_settings_backup, read_settings_backup,
 };
 use forge_core::{PreparedSemanticPdf, SemanticRender, VisualResult};
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,7 @@ mod privacy_av_worker;
 mod privacy_glb_worker;
 mod privacy_pdf_worker;
 mod privacy_png_worker;
+mod privacy_zip_worker;
 #[cfg(windows)]
 mod project_usage;
 
@@ -503,6 +504,11 @@ enum Command {
         source_version: Uuid,
         destination: PathBuf,
     },
+    StageCleanerArchive {
+        target_id: Uuid,
+        source_version: Uuid,
+        destination: PathBuf,
+    },
     RedactionInputs {
         target_id: Uuid,
     },
@@ -598,6 +604,7 @@ enum Command {
         operation_id: Uuid,
         #[serde(default, alias = "flattenedPdfs")]
         prepared_rasters: Option<BTreeMap<Uuid, PreparedCleanerRaster>>,
+        prepared_archives: Option<BTreeMap<Uuid, PreparedCleanerArchive>>,
     },
     MetadataStatus {
         target_id: Uuid,
@@ -1688,19 +1695,28 @@ fn execute(
                     source_version,
                     destination,
                 } => project.stage_cleaner_document(target_id, source_version, &destination),
+                Command::StageCleanerArchive {
+                    target_id,
+                    source_version,
+                    destination,
+                } => project.stage_cleaner_archive(target_id, source_version, &destination),
                 Command::RunMetadataCleaner {
                     target_id,
                     operation_id,
                     prepared_rasters,
-                } => Ok(serde_json::to_value(project.run_metadata_cleaner(
-                    target_id,
-                    operation_id,
-                    prepared_rasters.as_ref(),
-                    |bytes, total| {
-                        observe_analysis(AnalysisPhase::Working)?;
-                        observe(CommandProgress::Workflow { bytes, total })
-                    },
-                )?)?),
+                    prepared_archives,
+                } => Ok(serde_json::to_value(
+                    project.run_metadata_cleaner_with_archives(
+                        target_id,
+                        operation_id,
+                        prepared_rasters.as_ref(),
+                        prepared_archives.as_ref(),
+                        |bytes, total| {
+                            observe_analysis(AnalysisPhase::Working)?;
+                            observe(CommandProgress::Workflow { bytes, total })
+                        },
+                    )?,
+                )?),
                 Command::MetadataStatus { target_id } => {
                     Ok(serde_json::to_value(project.metadata_status(target_id)?)?)
                 }
@@ -2220,6 +2236,9 @@ fn main() -> io::Result<()> {
     }
     if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_av_worker::ARGUMENT)) {
         return privacy_av_worker::run(worker_args);
+    }
+    if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_zip_worker::ARGUMENT)) {
+        return privacy_zip_worker::run(worker_args);
     }
     #[cfg(windows)]
     if let Some(result) = project_usage::command(std::env::args_os().skip(1)) {

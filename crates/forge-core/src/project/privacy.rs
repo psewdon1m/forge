@@ -1,3 +1,4 @@
+pub(super) mod archive;
 pub(super) mod av;
 pub(super) mod budget;
 pub(super) mod capability_registry;

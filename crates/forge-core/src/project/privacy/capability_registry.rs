@@ -103,6 +103,20 @@ pub(in crate::project) fn verified_av_profile(format: AssetFormat) -> bool {
     )
 }
 
+pub(in crate::project) fn archive_member_profile(format: AssetFormat) -> bool {
+    matches!(
+        format,
+        AssetFormat::Zip
+            | AssetFormat::Png
+            | AssetFormat::Pdf
+            | AssetFormat::Svg
+            | AssetFormat::Svgz
+    ) || verified_photo_profile(format)
+        || verified_static_scene_profile(format)
+        || verified_document_profile(format)
+        || verified_av_profile(format)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

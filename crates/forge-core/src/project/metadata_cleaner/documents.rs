@@ -29,7 +29,7 @@ pub(super) fn render_failed() -> Error {
 pub(super) struct Document(RenderInput);
 
 impl Document {
-    fn staged_bytes<'a>(&'a self, source: &'a [u8]) -> &'a [u8] {
+    pub(super) fn staged_bytes<'a>(&'a self, source: &'a [u8]) -> &'a [u8] {
         self.0.bytes.as_deref().unwrap_or(source)
     }
 
@@ -58,6 +58,25 @@ impl Document {
             ));
         }
         Ok(())
+    }
+
+    pub(super) fn stage(
+        &self,
+        format: AssetFormat,
+        source: &[u8],
+        sha256: &str,
+        destination: &Path,
+    ) -> Result<serde_json::Value> {
+        let bytes = self.staged_bytes(source);
+        publish_export(destination, |output| Ok(output.write_all(bytes)?))?;
+        let mut snapshot = serde_json::json!({ "sha256": sha256, "stagedSha256": digest(bytes), "format": format });
+        if let Some(pages) = self.0.pages {
+            snapshot["expectedPages"] = pages.into();
+        }
+        if let Some(sheets) = &self.0.sheets {
+            snapshot["expectedSheets"] = serde_json::to_value(sheets)?;
+        }
+        Ok(snapshot)
     }
 }
 
@@ -110,15 +129,5 @@ pub(super) fn stage(
 ) -> Result<serde_json::Value> {
     let (source, identity) =
         SourceSnapshot::read(project, file, source_limit(format), || Ok(()))?.into_parts();
-    let document = prepare(format, &source)?;
-    let bytes = document.staged_bytes(&source);
-    publish_export(destination, |output| Ok(output.write_all(bytes)?))?;
-    let mut snapshot = serde_json::json!({ "sha256": identity.sha256, "stagedSha256": digest(bytes), "format": format });
-    if let Some(pages) = document.0.pages {
-        snapshot["expectedPages"] = pages.into();
-    }
-    if let Some(sheets) = document.0.sheets {
-        snapshot["expectedSheets"] = sheets.into();
-    }
-    Ok(snapshot)
+    prepare(format, &source)?.stage(format, &source, &identity.sha256, destination)
 }

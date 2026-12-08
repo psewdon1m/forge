@@ -767,7 +767,7 @@ declare global {
         metadataAutoStatus(input: MetadataSelection): Promise<Reply<MetadataAutoStatus | null>>;
         metadataRuntimeStatus(): Promise<Reply<MetadataRuntimeStatus>>;
         retryMetadataRuntime(): Promise<Reply<MetadataRuntimeStatus>>;
-        metadataCleanerStatus(input: AnalysisTarget): Promise<Reply<{ total: number; last: { id: string; mode: 'balance' | 'full' | 'safe' | 'uncompromising'; total: number; cleaned: number; failed: number } | null }>>;
+        metadataCleanerStatus(input: AnalysisTarget): Promise<Reply<{ total: number; last: { id: string; mode: 'balance' | 'full' | 'safe' | 'uncompromising'; total: number; cleaned: number; failed: number; partial?: number } | null }>>;
         redactionInputs(input: AnalysisTarget): Promise<Reply<{ files: RedactionInput[]; unavailable: number }>>;
         redactionPreview(input: RedactionRequest & { regions: RedactionRegion[] }): Promise<Reply<RedactionPreview>>;
         semanticReview(input: AnalysisTarget): Promise<Reply<SemanticReview>>;

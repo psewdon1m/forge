@@ -58,9 +58,10 @@ function cleanerDocumentInput(format) {
   return format === 'docx' || officeInput(format) || literalDocumentInput(format);
 }
 
-function cleanerRenderInputLimit(format, verified) {
+function cleanerRenderInputLimit(format, verified, rebuildZip) {
   if (format === 'pdf') return 128 * 1024 * 1024;
   if (!verified) return 0;
+  if (format === 'zip' && rebuildZip) return 64 * 1024 * 1024;
   if (staticSvgFormats.includes(format)) return 8 * 1024 * 1024;
   if (literalDocumentInput(format)) return maxLiteralBytes;
   if (format === 'tiff' || cleanerDocumentInput(format)) return 32 * 1024 * 1024;
@@ -581,7 +582,8 @@ export class WorkflowRunner {
                 total: total / 100, remainingMs: bytes ? (performance.now() - started) * (total - bytes) / bytes : undefined }),
             });
             if (cleaning.failed) {
-              throw workflowError('CLEAN_PARTIAL', `${cleaning.cleaned} of ${cleaning.total} files cleaned. Open the connected Dataset for details.`);
+              const partial = cleaning.partial ? ` ${cleaning.partial} ZIP archive${cleaning.partial === 1 ? ' is' : 's are'} partial.` : '';
+              throw workflowError('CLEAN_PARTIAL', `${cleaning.cleaned} of ${cleaning.total} files cleaned.${partial} Open the connected Dataset for details.`);
             }
             detail = cleaning.cleaned === 1 ? '1 file cleaned' : `${cleaning.cleaned} files cleaned`;
           } else {
@@ -825,7 +827,7 @@ export class WorkflowRunner {
           for (const file of page.items) {
             if (layout && (!layoutMediaFormats.includes(file.format) || !layoutSources.has(layoutKey(file)))) continue;
             if (cleaner) {
-              const limit = cleanerRenderInputLimit(file.format, config.cleanerOptionsSchemaVersion === 2);
+              const limit = cleanerRenderInputLimit(file.format, config.cleanerOptionsSchemaVersion === 2, config.rebuildZipMembers === true);
               if (!limit || file.bytes > limit) continue;
             }
             if (rules) {
@@ -854,6 +856,7 @@ export class WorkflowRunner {
       if (cleaner) {
         const verified = config.cleanerOptionsSchemaVersion === 2;
         const preparedRasters = {};
+        const preparedArchives = {};
         let remaining = 512 * 1024 * 1024;
         if (verified && !stagedFiles.length) {
           return await request({ kind: 'runMetadataCleaner', targetId: node.id, operationId: randomUUID() }, cleanerProgress);
@@ -863,6 +866,29 @@ export class WorkflowRunner {
           const destination = path.join(scratch, `rendered-${index}.${staticSvgFormats.includes(format) ? 'png' : 'pdf'}`);
           const plan = verified ? path.join(scratch, `plan-${index}.json`) : undefined;
           try {
+            if (format === 'zip') {
+              const directory = path.join(scratch, `zip-${index}`);
+              await mkdir(directory);
+              const snapshot = await request({ kind: 'stageCleanerArchive', targetId: node.id, sourceVersion: versionId, destination: directory });
+              const members = {};
+              for (const { id, sha256, stagedSha256, format, expectedPages, expectedSheets, svgViewport, rasterSequence } of snapshot.files) {
+                const input = path.join(directory, `${id}.snapshot`);
+                const destination = path.join(directory, `${id}.${svgViewport ? 'png' : 'pdf'}`);
+                const plan = path.join(directory, `${id}.json`);
+                try {
+                  const runtimeSha256 = officeInput(format) ? officeRuntimeDigest() : undefined;
+                  remaining -= await rebuildPrivacyRaster(this.#rendererDirectory, input, destination, plan,
+                    Math.min(128 * 1024 * 1024, remaining), { format, sourceSha256: sha256, stagedSha256,
+                      expectedPages, expectedSheets, runtimeSha256, rasterSequence, svgViewport });
+                  members[id] = { sha256, ...(cleanerDocumentInput(format) && { stagedSha256 }), destination, plan };
+                } catch (error) {
+                  if (error.code === 'SOURCE_CHANGED') throw error;
+                  // Core applies the chosen policy to members without a complete render.
+                } finally { await unlink(input).catch(() => {}); }
+              }
+              preparedArchives[versionId] = { sha256: snapshot.sha256, members };
+              continue;
+            }
             if (staticSvgFormats.includes(format)) {
               await withRedactionDocumentSource(source,
                 destination => request({ kind: 'stageCleanerSvg', targetId: node.id, sourceVersion: versionId, destination }),
@@ -913,7 +939,7 @@ export class WorkflowRunner {
             // Core records each input without a complete render as failed.
           } finally { await unlink(source).catch(() => {}); }
         }
-        return await request({ kind: 'runMetadataCleaner', targetId: node.id, operationId: randomUUID(), preparedRasters },
+        return await request({ kind: 'runMetadataCleaner', targetId: node.id, operationId: randomUUID(), preparedRasters, preparedArchives },
           { ...cleanerProgress, needsLegacyMetadataRuntime: !verified });
       }
       const textLinks = documentary ? incoming.filter(link => link.target.portId === 'files' &&

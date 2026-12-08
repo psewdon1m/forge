@@ -30,6 +30,9 @@ const MIXED_POLICY_DIGEST: &str =
 const MEDIA_POLICY_ID: &str = "privacy.verified-media.v1";
 const MEDIA_POLICY_DIGEST: &str =
     "fe7c009b5cf59fcf24d10f8393f4e770c3b20351f25ed3e468204d471c78025c";
+const ARCHIVE_POLICY_ID: &str = "privacy.verified-archives.v1";
+const ARCHIVE_POLICY_DIGEST: &str =
+    "a228dd16adbe58bf1a258c0df2f7b2baab485056b0c228fc3277ca0ecde8d8fd";
 
 #[derive(Default)]
 struct ApprovalWalk {
@@ -65,7 +68,9 @@ impl Project {
         let document = workflow::Document::from_content(&saver.content)?;
         let config = &document.config;
         let policy = (config["policyId"].as_str(), config["policyDigest"].as_str());
-        let allow_media = policy == (Some(MEDIA_POLICY_ID), Some(MEDIA_POLICY_DIGEST));
+        let allow_archive = policy == (Some(ARCHIVE_POLICY_ID), Some(ARCHIVE_POLICY_DIGEST));
+        let allow_media =
+            allow_archive || policy == (Some(MEDIA_POLICY_ID), Some(MEDIA_POLICY_DIGEST));
         let allow_scene =
             allow_media || policy == (Some(MIXED_POLICY_ID), Some(MIXED_POLICY_DIGEST));
         if config["requireVerification"].as_bool() != Some(true)
@@ -75,6 +80,11 @@ impl Project {
         }
 
         let assets = self.release_assets(&space, target)?;
+        if !allow_archive && assets.iter().any(|asset| asset.format == AssetFormat::Zip) {
+            return Err(rejected(
+                "Choose the verified publication policy that allows ZIP archives",
+            ));
+        }
         if !allow_media
             && assets
                 .iter()
@@ -386,10 +396,15 @@ impl Project {
                     .collect());
             }
             Producer::Cleaner(approved_mode) => {
-                let (inputs, unavailable, current_mode) = self
+                let (inputs, unavailable, current_mode, zip_enabled) = self
                     .cleaner_input(space, producer)
                     .map_err(|_| approval_changed())?;
-                if approved_mode != current_mode {
+                if approved_mode != current_mode
+                    || (!zip_enabled
+                        && receipts
+                            .iter()
+                            .any(|receipt| receipt.format == AssetFormat::Zip))
+                {
                     return Err(approval_changed());
                 }
                 (inputs, unavailable)

@@ -1,3 +1,4 @@
+mod archive;
 mod camera;
 pub(super) mod composite;
 mod containers;
@@ -18,7 +19,7 @@ use std::{
 
 use super::content_redaction::sequence;
 use super::privacy::{
-    av,
+    archive as verified_archive, av,
     budget::BatchReadBudget,
     capability_registry::{
         CleanerAdapter, verified_av_profile, verified_document_profile, verified_photo_profile,
@@ -46,6 +47,12 @@ pub struct CleanerSummary {
     pub total: usize,
     pub cleaned: usize,
     pub failed: usize,
+    #[serde(skip_serializing_if = "zero")]
+    partial: usize,
+}
+
+fn zero(value: &usize) -> bool {
+    *value == 0
 }
 
 #[derive(Serialize)]
@@ -65,6 +72,7 @@ pub struct PreparedCleanerRaster {
 }
 
 pub type FlattenedCleanerPdf = PreparedCleanerRaster;
+pub use archive::PreparedCleanerArchive;
 
 struct CleanedFile {
     asset: AssetRef,
@@ -80,6 +88,7 @@ enum ArtifactPlan {
     Pdf(Vec<u8>),
     Glb(Vec<u8>),
     Media(Vec<u8>),
+    Zip(Vec<u8>),
 }
 
 struct Entry {
@@ -91,11 +100,14 @@ struct Entry {
     removed: BTreeMap<String, u32>,
     policy: &'static str,
     verified_output: Option<AssetFormat>,
+    private_output: bool,
+    skipped: BTreeMap<String, u32>,
 }
 
 #[derive(Clone, Copy)]
 enum CleanerEntryState {
     Cleaned,
+    Partial,
     NoRemovableMetadata,
     Unchanged,
     Limit,
@@ -108,6 +120,7 @@ impl CleanerEntryState {
     fn label(self) -> &'static str {
         match self {
             Self::Cleaned => "Cleaned",
+            Self::Partial => "Partial",
             Self::NoRemovableMetadata | Self::Unchanged => "No removable metadata",
             Self::Limit => "Limit",
             Self::Unsupported => "Unsupported",
@@ -119,15 +132,135 @@ impl CleanerEntryState {
     fn execution(self) -> &'static str {
         match self {
             Self::Cleaned | Self::NoRemovableMetadata | Self::Unchanged => "Completed",
+            Self::Partial => "Partial",
             _ => "Failed",
         }
     }
 
     fn coverage(self) -> CoverageStatus {
         match self {
-            Self::Cleaned | Self::NoRemovableMetadata | Self::Limit => CoverageStatus::Partial,
+            Self::Cleaned | Self::Partial | Self::NoRemovableMetadata | Self::Limit => {
+                CoverageStatus::Partial
+            }
             _ => CoverageStatus::Unknown,
         }
+    }
+}
+
+fn leaf_limit(format: AssetFormat) -> Option<u64> {
+    if svg::supported(format) {
+        Some(svg::MAX_BYTES)
+    } else if format == AssetFormat::Raw {
+        Some(sequence::MAX_RAW_SOURCE_BYTES)
+    } else if verified_photo_profile(format) {
+        Some(sequence::MAX_SOURCE_BYTES)
+    } else if verified_static_scene_profile(format) {
+        Some(scene::MAX_SOURCE)
+    } else if verified_document_profile(format) {
+        Some(documents::source_limit(format))
+    } else if verified_av_profile(format) {
+        Some(av::MAX_BYTES)
+    } else if matches!(format, AssetFormat::Png | AssetFormat::Pdf) {
+        Some(receipts::MAX_RASTER_BYTES)
+    } else {
+        None
+    }
+}
+
+fn rebuild_leaf(
+    format: AssetFormat,
+    source: &[u8],
+    sha256: &str,
+    prepared: Option<&PreparedCleanerRaster>,
+    mode: CleanerMode,
+    observe: &mut impl FnMut() -> Result<()>,
+) -> Result<(AssetFormat, Vec<u8>, ArtifactPlan)> {
+    if source.len() as u64 > leaf_limit(format).ok_or_else(unsupported)? {
+        return Err(Error::Limit);
+    }
+    if verified_av_profile(format) {
+        let (format, bytes, plan) =
+            av::rebuild(format, source, mode == CleanerMode::Uncompromising, observe)?;
+        Ok((format, bytes, ArtifactPlan::Media(plan)))
+    } else if verified_static_scene_profile(format) {
+        let (bytes, plan) = scene::rebuild(format, source, observe)?;
+        Ok((AssetFormat::Glb, bytes, ArtifactPlan::Glb(plan)))
+    } else if format == AssetFormat::Pdf || verified_document_profile(format) {
+        let doc = verified_document_profile(format)
+            .then(|| documents::prepare(format, source))
+            .transpose()?;
+        let (pdf, plan_file) = prepared
+            .and_then(|pdf| pdf.plan.as_deref().map(|plan| (pdf, plan)))
+            .ok_or_else(documents::render_failed)?;
+        let staged_sha256 = doc.as_ref().map(|doc| doc.staged_digest(source));
+        if pdf.sha256 != sha256 || pdf.staged_sha256 != staged_sha256 {
+            return Err(Error::AssetIntegrity);
+        }
+        let plan = read_bounded(plan_file, receipts::MAX_PDF_PLAN_BYTES)?;
+        if let Some(doc) = doc {
+            doc.check_page_plan(&plan)?;
+        }
+        let bytes = read_bounded(&pdf.destination, receipts::MAX_RASTER_BYTES)?;
+        Ok((AssetFormat::Pdf, bytes, ArtifactPlan::Pdf(plan)))
+    } else if svg::supported(format) {
+        let svg = svg::prepare(format, source)?;
+        let (bytes, plan) = verified_svg_render(prepared, sha256, svg.viewport)?;
+        Ok((AssetFormat::Png, bytes, plan))
+    } else if verified_photo_profile(format) {
+        verified_photo_render(format, source, sha256, prepared, observe)
+    } else {
+        let raster::PngRebuild {
+            bytes,
+            width,
+            height,
+            pixel_sha256,
+        } = raster::png(source)?;
+        Ok((
+            AssetFormat::Png,
+            bytes,
+            ArtifactPlan::Png {
+                width,
+                height,
+                pixel_sha256,
+            },
+        ))
+    }
+}
+
+fn verify_artifact(
+    asset: &AssetRef,
+    bytes: &[u8],
+    plan: ArtifactPlan,
+    observe: &mut impl FnMut() -> Result<()>,
+) -> Result<(NativeFile, receipts::VerifiedArtifact)> {
+    if bytes.len() as u64 > receipts::MAX_RASTER_BYTES {
+        return Err(Error::Limit);
+    }
+    let mut handle = ephemeral()?;
+    handle.write_all(bytes)?;
+    let proof = match plan {
+        ArtifactPlan::Png {
+            width,
+            height,
+            pixel_sha256,
+        } => receipts::verify_png(&mut handle, asset, width, height, &pixel_sha256, observe)?,
+        ArtifactPlan::Pdf(plan) => receipts::verify_pdf(bytes, &plan, asset, observe)?,
+        ArtifactPlan::Glb(plan) => receipts::verify_glb(bytes, &plan, asset, observe)?,
+        ArtifactPlan::Media(plan) => receipts::verify_av(bytes, &plan, asset, observe)?,
+        ArtifactPlan::Zip(plan) => receipts::verify_zip(bytes, &plan, asset, observe)?,
+    };
+    handle.rewind()?;
+    Ok((handle, proof))
+}
+
+fn output_asset(index: usize, format: AssetFormat, bytes: &[u8]) -> AssetRef {
+    AssetRef {
+        asset_id: Uuid::new_v4(),
+        version_id: Uuid::new_v4(),
+        name: format!("file-{:04}.{}", index + 1, format.suffix()),
+        format,
+        bytes: bytes.len() as u64,
+        sha256: digest(bytes),
     }
 }
 
@@ -293,13 +426,16 @@ impl Project {
         &self,
         space: &Space,
         target: Uuid,
-    ) -> Result<(Vec<SourceFile>, usize, CleanerMode)> {
+    ) -> Result<(Vec<SourceFile>, usize, CleanerMode, bool)> {
         let node = space.nodes.iter().find(|node| node.id == target &&
             matches!(&node.content, Content::Portal { type_id, schema_version: 1, .. } if type_id == METADATA_CLEANER))
             .ok_or(Error::Invalid("Choose a Metadata Cleaner object"))?;
-        let mode = workflow::Document::from_content(&node.content)?.cleaner_mode()?;
+        let document = workflow::Document::from_content(&node.content)?;
+        let mode = document.cleaner_mode()?;
+        let zip_enabled =
+            mode.versioned() && document.config["rebuildZipMembers"].as_bool() == Some(true);
         let (files, unavailable) = self.privacy_linked_inputs(space, target)?;
-        Ok((files, unavailable, mode))
+        Ok((files, unavailable, mode, zip_enabled))
     }
 
     pub(super) fn privacy_linked_inputs(
@@ -335,7 +471,7 @@ impl Project {
 
     pub fn metadata_cleaner_status(&self, target: Uuid) -> Result<CleanerStatus> {
         let (space, _, _) = self.read_data_head()?;
-        let (files, unavailable, _) = self.cleaner_input(&space, target)?;
+        let (files, unavailable, _, _) = self.cleaner_input(&space, target)?;
         Ok(CleanerStatus {
             total: files.len() + unavailable,
             last: self
@@ -352,7 +488,7 @@ impl Project {
         destination: &Path,
     ) -> Result<serde_json::Value> {
         let (space, _, _) = self.read_data_head()?;
-        let (files, _, mode) = self.cleaner_input(&space, target)?;
+        let (files, _, mode, _) = self.cleaner_input(&space, target)?;
         if !mode.versioned() {
             return Err(unsupported());
         }
@@ -382,7 +518,7 @@ impl Project {
         destination: &Path,
     ) -> Result<serde_json::Value> {
         let (space, _, _) = self.read_data_head()?;
-        let (files, _, mode) = self.cleaner_input(&space, target)?;
+        let (files, _, mode, _) = self.cleaner_input(&space, target)?;
         if !mode.versioned() {
             return Err(unsupported());
         }
@@ -408,7 +544,7 @@ impl Project {
         destination: &Path,
     ) -> Result<serde_json::Value> {
         let (space, _, _) = self.read_data_head()?;
-        let (files, _, mode) = self.cleaner_input(&space, target)?;
+        let (files, _, mode, _) = self.cleaner_input(&space, target)?;
         if !mode.versioned() {
             return Err(unsupported());
         }
@@ -426,15 +562,47 @@ impl Project {
         documents::stage(self, &mut source, format, destination)
     }
 
+    pub fn stage_cleaner_archive(
+        &self,
+        target: Uuid,
+        version: Uuid,
+        destination: &Path,
+    ) -> Result<serde_json::Value> {
+        let (space, _, _) = self.read_data_head()?;
+        let (files, _, _, zip_enabled) = self.cleaner_input(&space, target)?;
+        if !zip_enabled {
+            return Err(archive::opt_in());
+        }
+        let mut source = files
+            .into_iter()
+            .find(|file| file.version_id() == version && file.format() == Some(AssetFormat::Zip))
+            .ok_or(Error::Link("SOURCE_CHANGED", "The connected ZIP changed"))?;
+        let (source, identity) =
+            SourceSnapshot::read(self, &mut source, verified_archive::MAX_SOURCE, || Ok(()))?
+                .into_parts();
+        archive::stage(&source, &identity.sha256, destination)
+    }
+
     pub fn run_metadata_cleaner(
         &mut self,
         target: Uuid,
         run: Uuid,
         prepared_rasters: Option<&BTreeMap<Uuid, PreparedCleanerRaster>>,
+        observe: impl FnMut(u64, u64) -> Result<()>,
+    ) -> Result<CleanerSummary> {
+        self.run_metadata_cleaner_with_archives(target, run, prepared_rasters, None, observe)
+    }
+
+    pub fn run_metadata_cleaner_with_archives(
+        &mut self,
+        target: Uuid,
+        run: Uuid,
+        prepared_rasters: Option<&BTreeMap<Uuid, PreparedCleanerRaster>>,
+        prepared_archives: Option<&BTreeMap<Uuid, PreparedCleanerArchive>>,
         mut observe: impl FnMut(u64, u64) -> Result<()>,
     ) -> Result<CleanerSummary> {
         let (space, _, _) = self.read_data_head()?;
-        let (inputs, unavailable, mode) = self.cleaner_input(&space, target)?;
+        let (inputs, unavailable, mode, zip_enabled) = self.cleaner_input(&space, target)?;
         let total = inputs.len() + unavailable;
         if total == 0 {
             self.cleaner_outputs.remove(&target);
@@ -452,6 +620,7 @@ impl Project {
                 total,
                 cleaned: 0,
                 failed: 0,
+                partial: 0,
             },
         };
         let total_units = total as u64 * 100;
@@ -492,8 +661,10 @@ impl Project {
                     "Legacy format adapter"
                 },
                 verified_output: None,
+                private_output: false,
+                skipped: BTreeMap::new(),
             };
-            let result = (|| -> Result<CleanedFile> {
+            let result = (|| -> Result<Option<CleanedFile>> {
                 let format = input.format().ok_or_else(unsupported)?;
                 if !mode.versioned() && self.is_verified_privacy_version(input.version_id()) {
                     return Err(receipts::rejected(
@@ -501,37 +672,21 @@ impl Project {
                     ));
                 }
                 if mode.versioned() {
-                    let scene_input = verified_static_scene_profile(format);
-                    let document_input = verified_document_profile(format);
-                    let av_input = verified_av_profile(format);
-                    if av_input {
+                    let zip_input = format == AssetFormat::Zip;
+                    if zip_input {
+                        entry.policy = receipts::producer_policy(AssetFormat::Zip).0;
+                        if !zip_enabled {
+                            return Err(archive::opt_in());
+                        }
+                    } else if verified_av_profile(format) {
                         entry.policy = receipts::producer_policy(AssetFormat::Wav).0;
-                    } else if scene_input {
+                    } else if verified_static_scene_profile(format) {
                         entry.policy = receipts::producer_policy(AssetFormat::Glb).0;
                     }
-                    if !matches!(format, AssetFormat::Png | AssetFormat::Pdf)
-                        && !svg::supported(format)
-                        && !verified_photo_profile(format)
-                        && !scene_input
-                        && !document_input
-                        && !av_input
-                    {
-                        return Err(unsupported());
-                    }
-                    let limit = raster_budget.next_limit().min(if svg::supported(format) {
-                        svg::MAX_BYTES
-                    } else if format == AssetFormat::Raw {
-                        sequence::MAX_RAW_SOURCE_BYTES
-                    } else if verified_photo_profile(format) {
-                        sequence::MAX_SOURCE_BYTES
-                    } else if scene_input {
-                        scene::MAX_SOURCE
-                    } else if document_input {
-                        documents::source_limit(format)
-                    } else if av_input {
-                        av::MAX_BYTES
+                    let limit = raster_budget.next_limit().min(if zip_input {
+                        verified_archive::MAX_SOURCE
                     } else {
-                        receipts::MAX_RASTER_BYTES
+                        leaf_limit(format).ok_or_else(unsupported)?
                     });
                     let (source, identity) = SourceSnapshot::read(self, &mut input, limit, || {
                         observe(start, total_units)
@@ -539,108 +694,58 @@ impl Project {
                     .into_parts();
                     raster_budget.charge(source.len() as u64)?;
                     observe(start + 25, total_units)?;
-                    let (output_format, bytes, plan) = if av_input {
-                        let (format, bytes, plan) = av::rebuild(
-                            format,
-                            &source,
-                            mode == CleanerMode::Uncompromising,
-                            &mut || observe(start + 25, total_units),
-                        )?;
-                        (format, bytes, ArtifactPlan::Media(plan))
-                    } else if scene_input {
-                        let (output, plan) = scene::rebuild(format, &source, &mut || {
-                            observe(start + 25, total_units)
-                        })?;
-                        (AssetFormat::Glb, output, ArtifactPlan::Glb(plan))
-                    } else if format == AssetFormat::Pdf || document_input {
-                        let doc = document_input
-                            .then(|| documents::prepare(format, &source))
-                            .transpose()?;
-                        let (pdf, plan_file) = prepared_rasters
-                            .and_then(|pdfs| pdfs.get(&identity.version_id))
-                            .and_then(|pdf| pdf.plan.as_deref().map(|plan| (pdf, plan)))
-                            .ok_or_else(documents::render_failed)?;
-                        let staged_sha256 = doc.as_ref().map(|doc| doc.staged_digest(&source));
-                        if pdf.sha256 != identity.sha256 || pdf.staged_sha256 != staged_sha256 {
-                            return Err(Error::AssetIntegrity);
-                        }
-                        let plan = read_bounded(plan_file, receipts::MAX_PDF_PLAN_BYTES)?;
-                        if let Some(doc) = doc {
-                            doc.check_page_plan(&plan)?;
-                        }
-                        drop(source);
-                        let bytes = read_bounded(&pdf.destination, receipts::MAX_RASTER_BYTES)?;
-                        (AssetFormat::Pdf, bytes, ArtifactPlan::Pdf(plan))
-                    } else if svg::supported(format) {
-                        let svg = svg::prepare(format, &source)?;
-                        let rendered =
-                            prepared_rasters.and_then(|rasters| rasters.get(&identity.version_id));
-                        let (bytes, plan) =
-                            verified_svg_render(rendered, &identity.sha256, svg.viewport)?;
-                        (AssetFormat::Png, bytes, plan)
-                    } else if verified_photo_profile(format) {
-                        verified_photo_render(
-                            format,
-                            &source,
-                            &identity.sha256,
-                            prepared_rasters.and_then(|rasters| rasters.get(&identity.version_id)),
-                            &mut || observe(start + 25, total_units),
-                        )?
-                    } else {
-                        let raster::PngRebuild {
-                            bytes,
-                            width,
-                            height,
-                            pixel_sha256,
-                        } = raster::png(&source)?;
-                        (
-                            AssetFormat::Png,
-                            bytes,
-                            ArtifactPlan::Png {
-                                width,
-                                height,
-                                pixel_sha256,
-                            },
-                        )
-                    };
-                    if bytes.len() as u64 > receipts::MAX_RASTER_BYTES {
-                        return Err(Error::Limit);
-                    }
-                    let asset = AssetRef {
-                        asset_id: Uuid::new_v4(),
-                        version_id: Uuid::new_v4(),
-                        name: format!("file-{:04}.{}", index + 1, output_format.suffix()),
-                        format: output_format,
-                        bytes: bytes.len() as u64,
-                        sha256: digest(&bytes),
-                    };
-                    let mut handle = ephemeral()?;
-                    handle.write_all(&bytes)?;
-                    let checkpoint = &mut || observe(start + 80, total_units);
-                    let proof = match plan {
-                        ArtifactPlan::Png {
-                            width,
-                            height,
-                            pixel_sha256,
-                        } => receipts::verify_png(
-                            &mut handle,
+                    if zip_input {
+                        let prepared =
+                            prepared_archives.and_then(|files| files.get(&identity.version_id));
+                        let archive::ArchiveResult { child, skipped } =
+                            archive::rebuild(&source, &identity.sha256, mode, prepared, || {
+                                observe(start + 25, total_units)
+                            })?;
+                        entry.skipped = skipped;
+                        let partial = !entry.skipped.is_empty();
+                        entry.state = if partial {
+                            CleanerEntryState::Partial
+                        } else {
+                            CleanerEntryState::Cleaned
+                        };
+                        entry.detail = if partial {
+                            "The supported members were rebuilt. Skipped members block publication of this input batch."
+                        } else {
+                            "Rebuilt every supported member and verified the new ZIP. It uses neutral names and excludes the original archive properties."
+                        }.into();
+                        let Some(child) = child else {
+                            return Ok(None);
+                        };
+                        let plan = child.members.ok_or_else(malformed)?.plan()?;
+                        let asset = output_asset(index, AssetFormat::Zip, &child.bytes);
+                        let (handle, proof) = verify_artifact(
                             &asset,
-                            width,
-                            height,
-                            &pixel_sha256,
-                            checkpoint,
-                        )?,
-                        ArtifactPlan::Pdf(plan) => {
-                            receipts::verify_pdf(&bytes, &plan, &asset, checkpoint)?
+                            &child.bytes,
+                            ArtifactPlan::Zip(plan),
+                            &mut || observe(start + 80, total_units),
+                        )?;
+                        if partial {
+                            entry.private_output = true;
+                        } else {
+                            entry.verified_output = Some(AssetFormat::Zip);
+                            verified.push(Receipt::verified(target, run, identity, &asset, proof));
                         }
-                        ArtifactPlan::Glb(plan) => {
-                            receipts::verify_glb(&bytes, &plan, &asset, checkpoint)?
-                        }
-                        ArtifactPlan::Media(plan) => {
-                            receipts::verify_av(&bytes, &plan, &asset, checkpoint)?
-                        }
-                    };
-                    handle.rewind()?;
+                        return Ok(Some(CleanedFile { asset, handle }));
+                    }
+                    let prepared =
+                        prepared_rasters.and_then(|files| files.get(&identity.version_id));
+                    let (output_format, bytes, plan) = rebuild_leaf(
+                        format,
+                        &source,
+                        &identity.sha256,
+                        prepared,
+                        mode,
+                        &mut || observe(start + 25, total_units),
+                    )?;
+                    let asset = output_asset(index, output_format, &bytes);
+                    let (handle, proof) = verify_artifact(&asset, &bytes, plan, &mut || {
+                        observe(start + 80, total_units)
+                    })?;
                     verified.push(Receipt::verified(target, run, identity, &asset, proof));
                     entry.state = CleanerEntryState::Cleaned;
                     entry.verified_output = Some(output_format);
@@ -657,7 +762,7 @@ impl Project {
                         _ if output_format == AssetFormat::Mkv => "Rebuilt the supported SDR picture and sound as FFV1 and PCM Matroska. Every frame and audio sample was verified. Container metadata, chapters and approved auxiliary tracks were excluded.",
                         _ => "Rebuilt the visible image from opaque RGB pixels.",
                     }.into();
-                    return Ok(CleanedFile { asset, handle });
+                    return Ok(Some(CleanedFile { asset, handle }));
                 }
                 let adapter = CleanerAdapter::for_format(format).ok_or_else(unsupported)?;
                 let mut handle = ephemeral()?;
@@ -763,12 +868,17 @@ impl Project {
                     AssetFormat::Abc => "Archive-level metadata was checked. Schema, object metadata and samples are retained.",
                     _ => "",
                 }}.into();
-                Ok(CleanedFile { asset, handle })
+                Ok(Some(CleanedFile { asset, handle }))
             })();
             match result {
                 Ok(file) => {
-                    batch.files.push(file);
-                    batch.summary.cleaned += 1;
+                    batch.files.extend(file);
+                    if matches!(entry.state, CleanerEntryState::Partial) {
+                        batch.summary.partial += 1;
+                        batch.summary.failed += 1;
+                    } else {
+                        batch.summary.cleaned += 1;
+                    }
                 }
                 Err(error) => {
                     if matches!(error, Error::AnalysisCanceled | Error::ImportCanceled) {
@@ -782,6 +892,7 @@ impl Project {
                             "CLEAN_FORMAT_UNAVAILABLE"
                             | "CLEAN_SCENE_UNSUPPORTED"
                             | "CLEAN_AV_UNSUPPORTED"
+                            | "CLEAN_ZIP_UNSUPPORTED_MEMBER"
                             | "REDACTION_OFFICE_UNSUPPORTED"
                             | "SVG_RENDER_UNSUPPORTED",
                             _,
@@ -815,12 +926,16 @@ impl Project {
                     "Legacy format adapter"
                 },
                 verified_output: None,
+                private_output: false,
+                skipped: BTreeMap::new(),
             });
             batch.summary.failed += unavailable;
         }
         let (current, _, _) = self.read_data_head()?;
-        let (files, absent, current_mode) = self.cleaner_input(&current, target)?;
+        let (files, absent, current_mode, current_zip_enabled) =
+            self.cleaner_input(&current, target)?;
         if current_mode != mode
+            || current_zip_enabled != zip_enabled
             || absent != unavailable
             || files.len() != inputs.len()
             || files.iter().zip(&inputs).any(|(a, b)| !a.same_version(b))
@@ -930,6 +1045,7 @@ impl Project {
                         Some(AssetFormat::Wav | AssetFormat::Mkv) => {
                             "Complete for the verified media profile"
                         }
+                        Some(AssetFormat::Zip) => "Complete for the verified ZIP profile",
                         Some(_) => "Complete for the verified raster profile",
                         None => item.state.coverage().label(),
                     },
@@ -937,14 +1053,20 @@ impl Project {
                 add(
                     "Result",
                     "Independent verification",
-                    if item.verified_output.is_some() {
-                        "Passed"
-                    } else {
-                        "Not run"
+                    match (item.verified_output, item.private_output) {
+                        (Some(_), _) => "Passed",
+                        (_, true) => "Sanitized subset only",
+                        _ => "Not run",
                     },
                 );
                 if let Some(output) = item.verified_output {
                     add("Result", "Output format", output.suffix());
+                }
+                if item.private_output {
+                    add("Result", "Private partial output", "zip");
+                }
+                for (reason, count) in &item.skipped {
+                    add("Skipped ZIP members", reason, &count.to_string());
                 }
                 if let Some(reason_code) = item.reason_code {
                     add("Result", "Reason code", reason_code);

@@ -31,6 +31,10 @@ const publicationPolicies = {
   raster: strictPublicationPolicy,
   artifacts: artifactPublicationPolicy,
   media: mediaPublicationPolicy,
+  archives: {
+    policyId: 'privacy.verified-archives.v1',
+    policyDigest: 'a228dd16adbe58bf1a258c0df2f7b2baab485056b0c228fc3277ca0ecde8d8fd',
+  },
 };
 export type LinkedExportPath = { folder: string; key: string };
 export type ConverterFormat = { source: string; targets: string[] };
@@ -163,6 +167,7 @@ export function WorkflowControls({ kind, settings, status, disabled, onSave, onR
               <option value="raster">PNG and image-only PDF</option>
               <option value="artifacts">PNG, image-only PDF and GLB</option>
               <option value="media">PNG, image-only PDF, GLB, WAV and MKV</option>
+              <option value="archives">PNG, image-only PDF, GLB, WAV, MKV and ZIP</option>
             </select></label>
             <small>Publishes a complete verified batch into the publication folder with neutral file names.</small></>
           : <>{field('prefix', 'Prefix')}{field('suffix', 'Suffix')}</>}
@@ -254,6 +259,10 @@ export function MetadataCleanerPreview({ projectId, targetId, revision, active, 
         <option value="safe">Safe</option>
         <option value="uncompromising">Uncompromising</option>
       </select>
+    </label>}
+    {!legacy && <label className="workflow-option" data-help="Rebuilds supported ZIP members under neutral names and flattens folders inside each archive. Office and text files become image-only PDFs. Safe can keep a private subset. Uncompromising requires every member.">
+      <input type="checkbox" checked={settings.rebuildZipMembers === true} disabled={disabled || running}
+        onChange={event => void onSave({ ...settings, rebuildZipMembers: event.currentTarget.checked })} /> Rebuild ZIP contents
     </label>}
     {migration !== undefined && createPortal(<ProjectDialog title={legacy ? 'Migrate Metadata Cleaner' : 'Change cleaning profile'}
       description="Supported still images become RGB8 PNG. TIFF with multiple pages and PDF become image-only PDF. PSD loses editable layers. RAW becomes an SDR sensor render and may be reduced. Supported static glTF scenes with embedded opaque textures become GLB. Choose the matching Verified Export formats in Saver."

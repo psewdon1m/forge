@@ -1,0 +1,240 @@
+use std::{collections::BTreeMap, io::Write, path::Path};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{
+    CleanerMode, PreparedCleanerRaster, documents, leaf_limit, output_asset, rebuild_leaf,
+    sequence, verify_artifact,
+};
+use crate::{
+    AssetFormat, Error, Result,
+    assets::publish_export,
+    project::{
+        digest,
+        privacy::{archive as zip, capability_registry::verified_document_profile, svg},
+    },
+};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreparedCleanerArchive {
+    sha256: String,
+    members: BTreeMap<String, PreparedCleanerRaster>,
+}
+
+pub(super) fn opt_in() -> Error {
+    Error::Link(
+        "CLEAN_ZIP_CONSENT_REQUIRED",
+        "Enable rebuilding ZIP contents to rename and convert the archive members",
+    )
+}
+
+fn stage_member(
+    format: AssetFormat,
+    bytes: &[u8],
+    destination: &Path,
+    remaining: &mut u64,
+) -> Result<Option<Value>> {
+    if bytes.len() as u64 > leaf_limit(format).unwrap_or_default() {
+        return Ok(None);
+    }
+    let sha256 = digest(bytes);
+    let (staged, mut snapshot) = match format {
+        AssetFormat::Pdf => (None, json!({ "format": format, "sha256": sha256 })),
+        AssetFormat::Svg | AssetFormat::Svgz => {
+            let svg = svg::prepare(format, bytes)?;
+            (
+                Some(svg.bytes),
+                json!({ "format": format, "sha256": sha256, "svgViewport": svg.viewport }),
+            )
+        }
+        AssetFormat::Tiff => {
+            let packet = sequence::prepare_observed(bytes, format, &mut || Ok(()))?;
+            if sequence::still_pages(&packet)?.len() == 1 {
+                return Ok(None);
+            }
+            (
+                Some(packet),
+                json!({ "format": format, "sha256": sha256, "rasterSequence": true }),
+            )
+        }
+        _ if verified_document_profile(format) => {
+            let document = documents::prepare(format, bytes)?;
+            let staged = document.staged_bytes(bytes);
+            *remaining = remaining
+                .checked_sub(staged.len() as u64)
+                .ok_or(Error::Limit)?;
+            return Ok(Some(document.stage(format, bytes, &sha256, destination)?));
+        }
+        _ => return Ok(None),
+    };
+    let input = staged.as_deref().unwrap_or(bytes);
+    *remaining = remaining
+        .checked_sub(input.len() as u64)
+        .ok_or(Error::Limit)?;
+    publish_export(destination, |output| Ok(output.write_all(input)?))?;
+    if staged.is_some() {
+        snapshot["stagedSha256"] = digest(input).into();
+    }
+    Ok(Some(snapshot))
+}
+
+pub(super) fn stage(source: &[u8], sha256: &str, destination: &Path) -> Result<Value> {
+    if !destination.is_absolute() || !destination.is_dir() {
+        return Err(Error::Invalid(
+            "Choose an existing archive staging directory",
+        ));
+    }
+    let source = zip::read_source(source, &mut || Ok(()))?;
+    let mut files = Vec::new();
+    let mut remaining = zip::MAX_OUTPUT;
+    fn visit(
+        tree: &zip::SourceArchive,
+        destination: &Path,
+        files: &mut Vec<Value>,
+        remaining: &mut u64,
+    ) -> Result<()> {
+        for member in &tree.members {
+            match member {
+                zip::Member::File { id, format, bytes } => {
+                    let source = destination.join(format!("{id}.snapshot"));
+                    match stage_member(*format, bytes, &source, remaining) {
+                        Ok(Some(mut staged)) => {
+                            staged["id"] = (*id).into();
+                            files.push(staged);
+                        }
+                        Ok(None) | Err(Error::Invalid(_) | Error::Limit | Error::Link(_, _)) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                zip::Member::Archive(nested) => visit(nested, destination, files, remaining)?,
+                zip::Member::Blocked(_) => {}
+            }
+        }
+        Ok(())
+    }
+    visit(&source, destination, &mut files, &mut remaining)?;
+    Ok(json!({ "sha256": sha256, "files": files }))
+}
+
+pub(super) struct ArchiveResult {
+    pub child: Option<zip::VerifiedChild>,
+    pub skipped: BTreeMap<String, u32>,
+}
+
+struct Rebuild<'a, F> {
+    mode: CleanerMode,
+    prepared: Option<&'a PreparedCleanerArchive>,
+    remaining: u64,
+    skipped: BTreeMap<String, u32>,
+    observe: F,
+}
+
+impl<F: FnMut() -> Result<()>> Rebuild<'_, F> {
+    fn skip(&mut self, reason: &'static str, error: Error) -> Result<()> {
+        if self.mode == CleanerMode::Uncompromising
+            || matches!(
+                error,
+                Error::AnalysisCanceled | Error::ImportCanceled | Error::AssetIntegrity
+            )
+        {
+            return Err(error);
+        }
+        *self.skipped.entry(reason.into()).or_default() += 1;
+        Ok(())
+    }
+
+    fn leaf(&mut self, id: u32, format: AssetFormat, bytes: Vec<u8>) -> Result<zip::VerifiedChild> {
+        let prepared = self
+            .prepared
+            .and_then(|prepared| prepared.members.get(&id.to_string()));
+        let (format, bytes, plan) = rebuild_leaf(
+            format,
+            &bytes,
+            &digest(&bytes),
+            prepared,
+            self.mode,
+            &mut self.observe,
+        )?;
+        self.remaining = self
+            .remaining
+            .checked_sub(bytes.len() as u64)
+            .ok_or(Error::Limit)?;
+        let asset = output_asset(0, format, &bytes);
+        verify_artifact(&asset, &bytes, plan, &mut self.observe)?;
+        Ok(zip::VerifiedChild {
+            format,
+            bytes,
+            members: None,
+        })
+    }
+
+    fn tree(&mut self, source: zip::SourceArchive) -> Result<Option<zip::VerifiedChild>> {
+        let mut children = Vec::new();
+        for member in source.members {
+            (self.observe)()?;
+            match member {
+                zip::Member::Blocked(issue) => self.skip(issue.reason(), issue.error())?,
+                zip::Member::Archive(archive) if archive.members.is_empty() => {
+                    self.skip(
+                        "Empty nested ZIP",
+                        Error::Link(
+                            "CLEAN_ZIP_EMPTY",
+                            "A nested ZIP has no regular files to rebuild",
+                        ),
+                    )?;
+                }
+                zip::Member::Archive(archive) => {
+                    if let Some(child) = self.tree(archive)? {
+                        children.push(child);
+                    }
+                }
+                zip::Member::File { id, format, bytes } => match self.leaf(id, format, bytes) {
+                    Ok(child) => children.push(child),
+                    Err(error) => self.skip(error.code(), error)?,
+                },
+            }
+        }
+        if children.is_empty() {
+            return Ok(None);
+        }
+        let (bytes, manifest) = zip::assemble(children)?;
+        Ok(Some(zip::VerifiedChild {
+            format: AssetFormat::Zip,
+            bytes,
+            members: Some(manifest),
+        }))
+    }
+}
+
+pub(super) fn rebuild(
+    source: &[u8],
+    identity: &str,
+    mode: CleanerMode,
+    prepared: Option<&PreparedCleanerArchive>,
+    mut observe: impl FnMut() -> Result<()>,
+) -> Result<ArchiveResult> {
+    if prepared.is_some_and(|prepared| prepared.sha256 != identity) {
+        return Err(Error::AssetIntegrity);
+    }
+    let tree = zip::read_source(source, &mut observe)?;
+    let mut result = Rebuild {
+        prepared,
+        mode,
+        observe,
+        remaining: zip::MAX_OUTPUT,
+        skipped: BTreeMap::new(),
+    };
+    let child = result.tree(tree)?;
+    if child.is_none() && result.skipped.is_empty() {
+        return Err(Error::Link(
+            "CLEAN_ZIP_EMPTY",
+            "The ZIP has no regular files to rebuild",
+        ));
+    }
+    Ok(ArchiveResult {
+        child,
+        skipped: result.skipped,
+    })
+}

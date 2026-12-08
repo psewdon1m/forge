@@ -45,16 +45,18 @@ pub use project::run_raster_redaction_worker;
 pub use project::verify_privacy_av;
 #[doc(hidden)]
 pub use project::verify_privacy_glb;
+#[doc(hidden)]
+pub use project::verify_privacy_zip;
 pub use project::workflow_zip;
 pub use project::{
     AnalysisPhase, AssetPage, BackupInfo, ChecklistRecordPage, ClipboardAttachment,
     ComparisonMediaSelection, ComparisonRequest, ComparisonSide, DocumentaryPage, EditRequest,
     EditTextAssetRequest, EditorExportRequest, EditorPreviewRequest, FlattenedCleanerPdf,
     LinkedText, MetadataRequest, MetadataSummary, PaletteFrame, PaletteRequest, PaletteStatus,
-    PaletteSummary, PdfRedactionRender, PreparedCleanerRaster, PreparedRedactionPdf, Project,
-    ProjectView, RedactionRegion, RefreshImportedAssets, ReplaceAssetRequest, ResearchStatus,
-    RevisionEntry, SettingsBackupInfo, create_settings_backup, inspect_settings_backup,
-    read_settings_backup,
+    PaletteSummary, PdfRedactionRender, PreparedCleanerArchive, PreparedCleanerRaster,
+    PreparedRedactionPdf, Project, ProjectView, RedactionRegion, RefreshImportedAssets,
+    ReplaceAssetRequest, ResearchStatus, RevisionEntry, SettingsBackupInfo, create_settings_backup,
+    inspect_settings_backup, read_settings_backup,
 };
 pub use project::{PreparedSemanticPdf, SemanticRender, VisualResult};
 pub use project::{
