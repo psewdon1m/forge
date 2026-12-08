@@ -21,6 +21,7 @@ const riskNames: Record<string, string> = {
   importObservation: 'Private import observations',
   redactionExposure: 'Possible cover over earlier PDF content',
   thumbnailAppearanceMismatch: 'Possible difference between the image and its embedded preview',
+  parserDisagreement: 'Different results from the file parsers',
 };
 
 const riskActions: Record<string, string> = {
@@ -79,6 +80,7 @@ export function MetadataAutoCoverage({ risks, status, openForensic }: {
         <strong>{riskNames[risk.kind] ?? risk.kind}</strong>
         {' · '}{stageNames[risk.observedBy]}{' · '}{riskActions[risk.action]}
         {risk.evidence?.confidence === 'hypothesis' && ' · Hypothesis'}
+        {risk.evidence?.confidence === 'observed' && ' · Observed'}
         {risk.evidence?.reportKind === 'forensic' && openForensic && <>
           {' · '}<button type="button" onClick={openForensic}>Review Forensic evidence</button>
         </>}

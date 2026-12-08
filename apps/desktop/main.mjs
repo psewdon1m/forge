@@ -43,7 +43,7 @@ import { Intelligent } from './intelligent.mjs';
 import { MetadataAutoScan } from './metadata-autoscan.mjs';
 import { MetadataIntelligence } from './metadata-intelligence.mjs';
 import { writePublicTimeline } from './metadata-public-timeline.mjs';
-import { inspectPdfLayers } from './metadata-pdf-layers.mjs';
+import { comparePdfParsers, inspectPdfLayers } from './metadata-pdf-layers.mjs';
 import { Transcription, transcribeBundledWav, transcribeLocalWav } from './transcription.mjs';
 import { metadataRuntime } from './metadata-runtime.mjs';
 import { allowedSiteUrl, clearSiteSession, denySitePermissions, siteViewOptions } from './site-policy.mjs';
@@ -3019,18 +3019,20 @@ async function metadataForensic(input, signal) {
     sidecarsChanged: JSON.stringify(first.state.sidecars ?? []) !== JSON.stringify(last.state.sidecars ?? []),
   })).slice(0, 32);
   const value = { ...report.value, origin: evidence };
-  if (value.fileSha256 && value.checks.some(check => check.name === 'PDF revision recovery')) {
+  if (value.fileSha256 && (value.pdfPageTree || value.checks.some(check => check.name === 'PDF revision recovery'))) {
     let work;
+    let comparison;
     try {
       work = await privacyWork.create();
       const source = path.join(work.directory, 'review.pdf');
       const staged = await metadataDetails(input, 'metadataSemantic', { destination: source }, { signal });
       if (!staged.ok) return staged;
-      if (staged.value.sha256 && staged.value.sha256 !== value.fileSha256) {
+      if (staged.value.status === 'complete' && staged.value.sha256 !== value.fileSha256) {
         return projectError('SOURCE_CHANGED', 'The PDF changed during forensic analysis.');
       }
-      const comparison = staged.value.kind === 'pdf' && staged.value.status === 'complete'
-        ? await inspectPdfLayers(rendererDirectory, source, work.directory, path.join(objectRuntime, 'ocr'), { signal }) : undefined;
+      comparison = staged.value.kind === 'pdf' && staged.value.status === 'complete'
+        ? await inspectPdfLayers(rendererDirectory, source, work.directory, path.join(objectRuntime, 'ocr'),
+          { signal, sourceSha256: value.fileSha256 }) : undefined;
       if (comparison) {
         value.pdfLayers = comparison.layers;
         value.pdfLayerImages = comparison.images;
@@ -3040,11 +3042,14 @@ async function metadataForensic(input, signal) {
       detail: comparison && comparison.layers.rasterOnlyPages === comparison.layers.pages
         ? 'Every page consists of a single raster with no separate page overlays.'
         : 'Compares a page-sized embedded raster with the final page. OCR transcriptions are estimates. Pages without a comparable raster are skipped.' });
-    } catch {
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error?.code === 'SOURCE_CHANGED') return projectError('SOURCE_CHANGED', 'The PDF changed during forensic analysis.');
       value.checks.push({ name: 'PDF page layers', status: 'unavailable', detail: 'The PDF pages could not be compared.' });
     } finally {
       await work?.close();
     }
+    comparePdfParsers(value, comparison);
   }
   return { ok: true, value };
 }

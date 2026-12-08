@@ -69,6 +69,10 @@ function collectRisks(item, pass, report) {
       if (finding.code === 'c2paValidation') note('cryptographicProvenance', 'reviewProvenance');
       if (finding.code === 'pdfRevisionChain' && finding.evidence?.revisions?.length > 1) note('documentHistory', 'rebuild');
       if (finding.code === 'trailingData') note('trailingData', 'rebuild');
+      if (finding.code === 'parserDisagreement' && finding.confidence === 'observed') {
+        note('parserDisagreement', 'reviewCoverage',
+          { reportKind: 'forensic', findingCode: finding.code, confidence: finding.confidence });
+      }
       if (finding.code === 'possiblePdfCoveringFill' && finding.confidence === 'hypothesis') {
         note('redactionExposure', 'rebuild', { reportKind: 'forensic', findingCode: finding.code, confidence: finding.confidence });
       }

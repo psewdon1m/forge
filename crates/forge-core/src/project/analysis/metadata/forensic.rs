@@ -14,7 +14,7 @@ use crate::{local_tool::Scratch, project::privacy::evidence::EvidenceCertainty a
 use boundaries::{Kind, Layout};
 pub(super) use credentials::reader_inputs as credential_readers;
 
-const ALGORITHM: &str = "forge.metadata.forensic.v3";
+const ALGORITHM: &str = "forge.metadata.forensic.v4";
 const TAIL_LIMIT: usize = 4 * 1024 * 1024;
 const MAX_CANDIDATES: usize = 8;
 
@@ -25,6 +25,8 @@ pub struct ForensicReport {
     result_id: Uuid,
     source_version_id: Uuid,
     file_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pdf_page_tree: Option<pdf_exposure::PageTree>,
     findings: Vec<Finding>,
     checks: Vec<Check>,
     recovered: Vec<Recovered>,
@@ -82,6 +84,7 @@ impl ForensicReport {
             result_id,
             source_version_id,
             file_sha256: None,
+            pdf_page_tree: None,
             findings: Vec::new(),
             checks: Vec::new(),
             recovered: Vec::new(),

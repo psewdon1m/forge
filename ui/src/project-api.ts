@@ -307,7 +307,7 @@ export type MetadataAutoStatus = {
     detail?: string;
   }>;
   risks: { kind: string; observedBy: MetadataAutoPass; action: string;
-    evidence?: { reportKind: 'forensic'; findingCode: string; confidence: 'hypothesis' };
+    evidence?: { reportKind: 'forensic'; findingCode: string; confidence: 'hypothesis' | 'observed' };
   }[];
 };
 export type MetadataOrigin = 'embedded' | 'filesystem' | 'derived';

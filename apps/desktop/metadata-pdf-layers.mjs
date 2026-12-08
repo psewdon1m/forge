@@ -17,7 +17,7 @@ function matchedLine(lines, [left, top, right, bottom]) {
   return best;
 }
 
-export async function inspectPdfLayers(rendererDirectory, source, directory, ocrRuntime, { signal } = {}) {
+export async function inspectPdfLayers(rendererDirectory, source, directory, ocrRuntime, { signal, sourceSha256 } = {}) {
   return withDocumentRenderer(rendererDirectory, 'workflow-pdf.html', source, async ({ size, evaluate }) => {
     async function invoke(method, args) {
       const result = await evaluate(`window.workflowPdf.${method}(...${JSON.stringify(args)})`);
@@ -25,11 +25,19 @@ export async function inspectPdfLayers(rendererDirectory, source, directory, ocr
       return result.value;
     }
     const pages = await invoke('open', [size]);
+    const visibleBoxes = await invoke('views', []).catch(() => []);
+    signal?.throwIfAborted();
     const result = { pages, scannedPages: 0, rasterOnlyPages: 0, comparablePages: 0, partial: pages > pageLimit, regions: [] };
     const images = [];
     let budget = imageBudget;
     for (let page = 1; page <= Math.min(pages, pageLimit); page++) {
-      const compared = await invoke('layers', [page, regionLimit - result.regions.length]);
+      let compared;
+      try { compared = await invoke('layers', [page, regionLimit - result.regions.length]); }
+      catch {
+        signal?.throwIfAborted();
+        result.partial = true;
+        break;
+      }
       result.scannedPages++;
       if (!compared) continue;
       if (compared.rasterOnly) { result.rasterOnlyPages++; continue; }
@@ -56,6 +64,45 @@ export async function inspectPdfLayers(rendererDirectory, source, directory, ocr
         images.push({ before, after });
       }
     }
-    return { layers: result, images };
-  }, { label: 'PDF layer comparison', timeout: 15_000, signal });
+    return { layers: result, images, visibleBoxes };
+  }, { label: 'PDF layer comparison', timeout: 15_000, signal, temporarySourceSha256: sourceSha256 });
+}
+
+export function comparePdfParsers(report, comparison) {
+  const tree = report.pdfPageTree;
+  const verdict = (status, detail) => report.checks.push({ name: 'PDF parser agreement', status, detail });
+  if (!tree || tree.coverage !== 'complete') {
+    const status = ['limit', 'unsupported', 'unavailable'].includes(tree?.coverage) ? tree.coverage : 'partial';
+    verdict(status, 'The structure reader could not establish a complete page tree.');
+    return;
+  }
+  if (!Number.isSafeInteger(comparison?.layers?.pages) || comparison.layers.pages < 1) {
+    verdict('unavailable', 'PDF.js could not supply a page count for the comparison.');
+    return;
+  }
+  const finding = (title, evidence) => report.findings.push({
+    code: 'parserDisagreement', title, confidence: 'observed',
+    source: 'PDF page tree and PDF.js', evidence,
+  });
+  const renderedPages = comparison.layers.pages;
+  if (tree.pages !== renderedPages) {
+    finding('PDF parsers report different page counts', { metric: 'pageCount',
+      pageTreeCount: tree.pages, pdfJsCount: renderedPages });
+    verdict('partial', 'Compared page counts. Page geometry comparison requires matching page counts.');
+    return;
+  }
+  let checked = 0;
+  const boxes = [];
+  for (const [index, structure] of tree.visibleBoxes.entries()) {
+    const rendering = comparison.visibleBoxes?.[index];
+    if (!structure || !rendering) continue;
+    checked++;
+    if (structure.some((value, axis) => Math.abs(value - rendering[axis]) > Math.max(0.001, Math.abs(value) * 1e-7))) {
+      boxes.push({ page: index + 1, pageTreeBox: structure, pdfJsBox: rendering });
+    }
+  }
+  if (boxes.length) finding('PDF parsers report different visible page bounds', { metric: 'visiblePageBounds', pages: boxes });
+  verdict(checked === tree.pages ? 'complete' : 'partial', checked === tree.pages
+    ? 'Compared the independently read page count and every visible page box.'
+    : 'Compared the page count and the readable page boxes within the page budget.');
 }

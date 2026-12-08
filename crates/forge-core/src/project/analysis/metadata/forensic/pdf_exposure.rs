@@ -1,6 +1,6 @@
 use std::{fs::File, time::Duration};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{Confidence, ForensicReport, Result, Scratch};
@@ -11,7 +11,7 @@ use crate::{
 
 const CHECK: &str = "PDF covering fills";
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum Coverage {
     Complete,
@@ -19,6 +19,7 @@ enum Coverage {
     Limit,
     Unsupported,
     Invalid,
+    Unavailable,
 }
 
 #[derive(Deserialize)]
@@ -27,6 +28,16 @@ struct Scan {
     coverage: Coverage,
     pages_checked: usize,
     findings: Vec<Cover>,
+    page_tree: PageTree,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PageTree {
+    coverage: Coverage,
+    pages: usize,
+    declared_pages: Option<usize>,
+    visible_boxes: Vec<Option<[f64; 4]>>,
 }
 
 #[derive(Deserialize)]
@@ -41,8 +52,9 @@ struct Cover {
 
 pub(super) fn inspect(report: &mut ForensicReport, name: &str, bytes: &[u8]) -> Result<()> {
     if bytes.len() as u64 > MAX_PDF_BYTES {
-        report.check(
-            CHECK,
+        stop(
+            report,
+            Coverage::Limit,
             "limit",
             "The PDF exceeds the bounded content-stream input size.",
         );
@@ -61,8 +73,9 @@ pub(super) fn inspect(report: &mut ForensicReport, name: &str, bytes: &[u8]) -> 
         ToolOutput::Complete(bytes) => match serde_json::from_slice(&bytes) {
             Ok(response) => response,
             Err(_) => {
-                report.check(
-                    CHECK,
+                stop(
+                    report,
+                    Coverage::Unavailable,
                     "unavailable",
                     "The PDF exposure worker returned no usable response.",
                 );
@@ -70,16 +83,18 @@ pub(super) fn inspect(report: &mut ForensicReport, name: &str, bytes: &[u8]) -> 
             }
         },
         ToolOutput::TimedOut | ToolOutput::OutputLimit => {
-            report.check(
-                CHECK,
+            stop(
+                report,
+                Coverage::Limit,
                 "limit",
                 "The PDF exposure worker reached its time or output limit.",
             );
             return Ok(());
         }
         ToolOutput::Failed => {
-            report.check(
-                CHECK,
+            stop(
+                report,
+                Coverage::Unavailable,
                 "unavailable",
                 "The PDF exposure worker could not complete.",
             );
@@ -104,8 +119,22 @@ pub(super) fn inspect(report: &mut ForensicReport, name: &str, bytes: &[u8]) -> 
             "The PDF content streams are encrypted or unsupported for this check.",
         ),
         Coverage::Invalid => ("partial", "The PDF could not be parsed for covering fills."),
+        Coverage::Unavailable => ("unavailable", "The PDF exposure worker could not complete."),
     };
     report.check(CHECK, status, detail);
+    if matches!(scan.page_tree.coverage, Coverage::Complete)
+        && let Some(declared) = scan.page_tree.declared_pages
+        && declared != scan.page_tree.pages
+    {
+        report.finding(
+            "pdfPageCountDeclarationMismatch",
+            "The PDF declares a different page count than its page tree contains",
+            Confidence::Observed,
+            "PDF catalog and page tree",
+            json!({"declaredPageCount": declared, "pageTreeCount": scan.page_tree.pages}),
+        );
+    }
+    report.pdf_page_tree = Some(scan.page_tree);
     for cover in scan.findings {
         report.finding(
             "possiblePdfCoveringFill",
@@ -123,4 +152,19 @@ pub(super) fn inspect(report: &mut ForensicReport, name: &str, bytes: &[u8]) -> 
         );
     }
     Ok(())
+}
+
+fn stop(
+    report: &mut ForensicReport,
+    coverage: Coverage,
+    status: &'static str,
+    detail: &'static str,
+) {
+    report.pdf_page_tree = Some(PageTree {
+        coverage,
+        pages: 0,
+        declared_pages: None,
+        visible_boxes: Vec::new(),
+    });
+    report.check(CHECK, status, detail);
 }

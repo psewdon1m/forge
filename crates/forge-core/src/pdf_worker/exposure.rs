@@ -1,3 +1,5 @@
+mod page_tree;
+
 use std::collections::BTreeSet;
 
 use lopdf::{
@@ -34,6 +36,16 @@ struct Scan {
     coverage: Coverage,
     pages_checked: usize,
     findings: Vec<Cover>,
+    page_tree: PageTree,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PageTree {
+    coverage: Coverage,
+    pages: usize,
+    declared_pages: Option<usize>,
+    visible_boxes: Vec<Option<[f64; 4]>>,
 }
 
 #[derive(Serialize)]
@@ -67,6 +79,12 @@ impl Scan {
             coverage,
             pages_checked: 0,
             findings: Vec::new(),
+            page_tree: PageTree {
+                coverage,
+                pages: 0,
+                declared_pages: None,
+                visible_boxes: Vec::new(),
+            },
         }
     }
 
@@ -98,16 +116,21 @@ fn parse(bytes: &[u8]) -> Scan {
     if document.is_encrypted() {
         return Scan::new(Coverage::Unsupported);
     }
-    let mut scan = Scan::new(Coverage::Complete);
-    for (index, page) in document.page_iter().take(PAGES + 1).enumerate() {
+    let page_index = page_tree::PageIndex::read(&document);
+    let mut scan = Scan::new(page_index.coverage);
+    scan.page_tree.pages = page_index.ids.len();
+    scan.page_tree.declared_pages = page_index.declared;
+    for (index, page) in page_index.ids.into_iter().take(PAGES + 1).enumerate() {
         if index == PAGES || scan.findings.len() == FINDINGS {
             scan.coverage = Coverage::Limit;
             break;
         }
         let Some((bounds, resources)) = page_context(&document, page) else {
+            scan.page_tree.visible_boxes.push(None);
             scan.partial();
             continue;
         };
+        scan.page_tree.visible_boxes.push(Some(bounds.0));
         if let Ok(annotations) = document
             .get_object(page)
             .and_then(Object::as_dict)

@@ -52,7 +52,7 @@ if (metadataRuntimeRequired(version)) {
           'semanticReceiptActorLinkability', 'semanticLocalLayout', 'photoshopMergedTransparency',
           'objStaticGeometry', 'objArchiveMaterials', 'fbxStaticGeometry', 'usdStaticGeometry', 'inspectorPdfCoverage', 'inspectorSpeechCoverage',
           'inspectorPngInventory', 'inspectorApngInventory', 'inspectorPhotoshopInventory', 'inspectorHeifInventory', 'inspectorExrInventory', 'inspectorWebpInventory', 'inspectorThumbnailAppearance',
-          'inspectorPdfCoveringFills', 'inspectorSourceBinding', 'inspectorReaderCoverage', 'inspectorProtectedFields', 'inspectorStructureLimits',
+          'inspectorPdfCoveringFills', 'inspectorPdfParserAgreement', 'inspectorSourceBinding', 'inspectorReaderCoverage', 'inspectorProtectedFields', 'inspectorStructureLimits',
           'inspectorSpreadsheetLiteral', 'inspectorAutomaticMatrix', 'verifiedSaverPdfForms', 'cleanerSavedWordPreview'])) {
     throw new Error('Metadata runtime differs from the exact installed candidate');
   }

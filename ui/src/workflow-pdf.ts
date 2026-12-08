@@ -7,7 +7,7 @@ import { canvasBytes, opaquePageRgb } from './privacy-page-raster';
 declare global {
   interface Window {
     workflowPdfSource: { read(start: number, end: number): Promise<Uint8Array> };
-    workflowPdf: { open: typeof open; page: typeof convertPage; layers: typeof compareLayers;
+    workflowPdf: { open: typeof open; page: typeof convertPage; layers: typeof compareLayers; views: typeof pageViews;
       raster: typeof rasterPage; worksheetPages: typeof worksheetPages; nativeTextDiffers: typeof nativeTextDiffers;
       semanticText: typeof semanticText };
   }
@@ -93,6 +93,17 @@ function open(size: number, privateReview = false) {
       if ('IsXFAPresent' in info && info.IsXFAPresent) throw new Error('No complete render is available for XFA forms.');
     }
     return pdf.numPages;
+  });
+}
+
+function pageViews() {
+  return reply(async () => {
+    const boxes: (number[] | null)[] = [];
+    for (let page = 1; page <= Math.min(pdf.numPages, 32); page++) {
+      const box = await pdf.getPage(page).then(value => value.view, () => null);
+      boxes.push(box?.length === 4 && box.every(Number.isFinite) ? box : null);
+    }
+    return boxes;
   });
 }
 
@@ -194,4 +205,5 @@ function worksheetPages() {
   });
 }
 
-window.workflowPdf = { open, page: convertPage, layers: compareLayers, raster: rasterPage, worksheetPages, nativeTextDiffers, semanticText };
+window.workflowPdf = { open, page: convertPage, layers: compareLayers, views: pageViews,
+  raster: rasterPage, worksheetPages, nativeTextDiffers, semanticText };
