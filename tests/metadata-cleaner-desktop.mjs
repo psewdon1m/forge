@@ -95,13 +95,13 @@ try {
   paper.pushOperators(PDFOperator.of('EMC'));
   await layered.attach(new TextEncoder().encode(privateTitle), 'hidden.txt');
   await writeFile(path.join(input, 'layered.pdf'), await layered.save());
-  const python = slot && path.join(slot, 'resources', 'bin', 'metadata-tools', 'file-intelligence', 'openusd', 'python.exe');
+  const python = slot && path.toNamespacedPath(path.join(slot, 'resources', 'bin', 'metadata-tools', 'file-intelligence', 'openusd', 'python.exe'));
   const scene = path.join(input, 'scene.USDC');
   const fileCount = python ? 8 : 7;
   if (python) {
     const ascii = path.join(run, 'scene.usda');
     await writeFile(ascii, '#usda 1.0\n(\n    "' + privateTitle + '"\n)\ndef Xform "GeometryAnchor" {}\n');
-    execFileSync(path.toNamespacedPath(python), ['-I', '-c', 'from pxr import Sdf; import sys; assert Sdf.Layer.FindOrOpen(sys.argv[1]).Export(sys.argv[2])',
+    execFileSync(python, ['-I', '-c', 'from pxr import Sdf; import sys; assert Sdf.Layer.FindOrOpen(sys.argv[1]).Export(sys.argv[2])',
       ascii, scene], { windowsHide: true, timeout: 25_000 });
   }
   await chromeCommand(page, 'File', 'Revert to Saved Project…');
@@ -197,7 +197,7 @@ try {
   assert(actions.some(line => line.includes('Metadata Cleaner') && line.includes('Success')));
   assert(actions.some(line => line.includes('Metadata Cleaner') && line.includes('Failed') && line.includes(failure.status.pulse)));
   await expect.poll(async () => {
-    const { rows } = await value('logsPage', { before: null, query: 'component:metadata' });
+    const { rows } = await value('logsPage', { before: null, query: args.projectId });
     const steps = rows.filter(row => row.summary === 'Run Metadata Cleaner');
     if (steps.length !== 3) return undefined;
     assert(!JSON.stringify(steps).includes(privateTitle));

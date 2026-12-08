@@ -1208,6 +1208,8 @@ try {
     const videoRenderLogs = () => value('logsPage', { before: null, query: 'Render Editor video', limit: 50 });
     const editorSignalIn = card(editorId).locator('.react-flow__handle.target[data-handleid="trigger"]');
     const editorSignalOut = card(editorId).locator('.react-flow__handle.source[data-handleid="signal"]');
+    await open('sample.png');
+    await leave();
     await expect(editorSignalIn).toHaveCount(0);
     await expect(editorSignalOut).toHaveCount(0);
     assert.equal((await connect(editorId, 'signal', saverId, 'trigger')).error.code, 'LINK_INCOMPATIBLE');
