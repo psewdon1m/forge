@@ -8,6 +8,7 @@ mod images;
 pub(super) mod media;
 mod models;
 mod photo_crop;
+mod preview;
 pub(super) mod raster;
 
 use std::{
@@ -60,6 +61,8 @@ fn zero(value: &usize) -> bool {
 pub struct CleanerStatus {
     pub total: usize,
     pub last: Option<CleanerSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan: Option<preview::Plan>,
 }
 
 #[derive(Deserialize)]
@@ -99,6 +102,7 @@ struct Entry {
     detail: String,
     removed: BTreeMap<String, u32>,
     policy: &'static str,
+    expected: Option<preview::Impact>,
     verified_output: Option<AssetFormat>,
     private_output: bool,
     skipped: BTreeMap<String, u32>,
@@ -471,13 +475,16 @@ impl Project {
 
     pub fn metadata_cleaner_status(&self, target: Uuid) -> Result<CleanerStatus> {
         let (space, _, _) = self.read_data_head()?;
-        let (files, unavailable, _, _) = self.cleaner_input(&space, target)?;
+        let (files, unavailable, mode, zip_enabled) = self.cleaner_input(&space, target)?;
         Ok(CleanerStatus {
             total: files.len() + unavailable,
             last: self
                 .cleaner_outputs
                 .get(&target)
                 .map(|batch| batch.summary.clone()),
+            plan: mode
+                .versioned()
+                .then(|| preview::plan(&files, unavailable, mode, zip_enabled)),
         })
     }
 
@@ -660,6 +667,10 @@ impl Project {
                 } else {
                     "Legacy format adapter"
                 },
+                expected: mode
+                    .versioned()
+                    .then(|| preview::impact(input.format()))
+                    .flatten(),
                 verified_output: None,
                 private_output: false,
                 skipped: BTreeMap::new(),
@@ -925,6 +936,7 @@ impl Project {
                 } else {
                     "Legacy format adapter"
                 },
+                expected: None,
                 verified_output: None,
                 private_output: false,
                 skipped: BTreeMap::new(),
@@ -1064,6 +1076,23 @@ impl Project {
                 }
                 if item.private_output {
                     add("Result", "Private partial output", "zip");
+                }
+                if let Some(impact) = item.expected {
+                    add(
+                        "Comparison",
+                        "Original → Planned output",
+                        &format!("{} → {}", item.format, impact.output),
+                    );
+                    if item.verified_output.is_some() || item.private_output {
+                        add("Output excludes", "Rebuilt representation", impact.excluded);
+                        add("Preserved", "Rebuilt representation", impact.preserved);
+                        add(
+                            "Warnings",
+                            "Original signatures",
+                            preview::SIGNATURE_WARNING,
+                        );
+                    }
+                    add("Not assessed", "Content privacy", preview::CONTENT_SCOPE);
                 }
                 for (reason, count) in &item.skipped {
                     add("Skipped ZIP members", reason, &count.to_string());

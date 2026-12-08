@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Play, Save } from 'lucide-react';
-import type { AssetRef, ProjectView } from './project-api';
+import type { AssetRef, MetadataCleanerStatus, ProjectView } from './project-api';
+import { formatBytes } from './byte-size';
 import { ProjectDialog } from './project-chrome';
 import { isSignalKind, signalTypes } from './signal-controls';
 import { galleryReads } from './gallery-mosaic';
@@ -217,7 +218,7 @@ export function MetadataCleanerPreview({ projectId, targetId, revision, active, 
   status?: WorkflowStatus; settings: WorkflowConfig; disabled: boolean;
   onSave: (settings: WorkflowConfig) => Promise<boolean>;
 }) {
-  const [count, setCount] = useState<number>();
+  const [forecast, setForecast] = useState<{ revision: number; status: MetadataCleanerStatus }>();
   const [migration, setMigration] = useState<'safe' | 'uncompromising'>();
   const running = status?.state === 'running';
   const legacy = settings.cleanerOptionsSchemaVersion !== 2;
@@ -236,7 +237,7 @@ export function MetadataCleanerPreview({ projectId, targetId, revision, active, 
     async function refresh() {
       try {
         const reply = await api!.metadataCleanerStatus({ projectId: projectId!, targetId });
-        if (current && reply.ok) setCount(reply.value.total);
+        if (current && reply.ok) setForecast({ revision, status: reply.value });
       } catch {
         // The node can be removed while its inputs are being counted.
       } finally {
@@ -246,7 +247,9 @@ export function MetadataCleanerPreview({ projectId, targetId, revision, active, 
     void refresh();
     return () => { current = false; window.clearTimeout(timer); };
   }, [projectId, targetId, revision, active, running, status?.pulse]);
-  const total = (running ? status?.cleaning?.total : undefined) ?? count;
+  const current = forecast?.revision === revision ? forecast.status : undefined;
+  const total = (running ? status?.cleaning?.total : undefined) ?? current?.total;
+  const plan = !legacy && !running ? current?.plan : undefined;
   return <div className="workflow-controls nodrag nopan nowheel nokey" role="region" aria-label="Metadata Cleaner"
     onClick={event => event.stopPropagation()}>
     {legacy ? <>
@@ -265,7 +268,7 @@ export function MetadataCleanerPreview({ projectId, targetId, revision, active, 
         onChange={event => void onSave({ ...settings, rebuildZipMembers: event.currentTarget.checked })} /> Rebuild ZIP contents
     </label>}
     {migration !== undefined && createPortal(<ProjectDialog title={legacy ? 'Migrate Metadata Cleaner' : 'Change cleaning profile'}
-      description="Supported still images become RGB8 PNG. TIFF with multiple pages and PDF become image-only PDF. PSD loses editable layers. RAW becomes an SDR sensor render and may be reduced. Supported static glTF scenes with embedded opaque textures become GLB. Choose the matching Verified Export formats in Saver."
+      description="Supported images, documents, scenes and streams are rebuilt for a verified output profile. Safe can retain a private subset of a ZIP. Uncompromising requires every member. Original signatures and embedded C2PA Content Credentials are discarded. Choose the matching Verified Export formats in Saver."
       onClose={() => setMigration(undefined)}>
       <label>New cleaning profile
         <select value={migration} disabled={disabled || running}
@@ -280,6 +283,21 @@ export function MetadataCleanerPreview({ projectId, targetId, revision, active, 
       </div>
     </ProjectDialog>, document.body)}
     <span>{total === undefined ? 'Counting files…' : `${total.toLocaleString()} ${total === 1 ? 'file' : 'files'}`}</span>
+    {plan && plan.formats.length > 0 && <details className="cleaner-plan">
+      <summary>Planned outputs · {plan.candidates} eligible for checks · {plan.blocked} blocked</summary>
+      <p>Known input size {formatBytes(plan.knownInputBytes)}. Verified Saver limit {formatBytes(plan.verifiedBatchLimit)} per batch.</p>
+      <ul>
+        {plan.formats.map(format => <li key={format.input}>
+          <strong>{format.input}{format.output ? ` → ${format.output}` : ''}</strong>
+          {format.candidates > 0 && <span>{format.candidates} to check. {format.warning}</span>}
+          {Object.entries(format.reasons ?? {}).map(([reason, count]) => <span key={reason}>{count} blocked. {reason}.</span>)}
+        </li>)}
+      </ul>
+      {plan.candidates > 0 && <p>Rebuilt files lose their original signatures and embedded C2PA Content Credentials.</p>}
+    </details>}
+    {!running && !legacy && current?.last && <span>
+      Last run · {current.last.cleaned} completed · {current.last.failed - (current.last.partial ?? 0)} blocked · {current.last.partial ?? 0} partial
+    </span>}
     {running && status.cleaning && <WorkflowProgress state={status.state} progress={status.cleaning} label="Metadata cleaning progress" />}
     {!running && status?.detail && <span role={status.state === 'error' ? 'alert' : 'status'}>{status.detail}</span>}
   </div>;

@@ -187,6 +187,14 @@ export type DataLink = { id: string; source: LinkPort; target: LinkPort; dataTyp
 export type PaletteColors = 2 | 4 | 6 | 8 | 10 | 12 | 14 | 16 | 18 | 20;
 export type Swatch = { hex: string; basisPoints: number };
 export type AnalysisTarget = { projectId: string; targetId: string };
+export type MetadataCleanerStatus = {
+  total: number;
+  last: { id: string; mode: 'balance' | 'full' | 'safe' | 'uncompromising'; total: number; cleaned: number; failed: number; partial?: number } | null;
+  plan?: {
+    candidates: number; blocked: number; knownInputBytes: number; verifiedBatchLimit: number;
+    formats: { input: string; output: string | null; warning: string | null; candidates: number; blocked: number; reasons?: Record<string, number> }[];
+  };
+};
 export type RedactionRegion = { x0: number; y0: number; x1: number; y1: number };
 export type RedactionInput = { sourceVersion: string; format: AssetFormat | null; supported: boolean; paginated: boolean; regions: RedactionRegion[] | null;
   pageCount?: number; reviewedPages?: number[]; animated?: boolean };
@@ -767,7 +775,7 @@ declare global {
         metadataAutoStatus(input: MetadataSelection): Promise<Reply<MetadataAutoStatus | null>>;
         metadataRuntimeStatus(): Promise<Reply<MetadataRuntimeStatus>>;
         retryMetadataRuntime(): Promise<Reply<MetadataRuntimeStatus>>;
-        metadataCleanerStatus(input: AnalysisTarget): Promise<Reply<{ total: number; last: { id: string; mode: 'balance' | 'full' | 'safe' | 'uncompromising'; total: number; cleaned: number; failed: number; partial?: number } | null }>>;
+        metadataCleanerStatus(input: AnalysisTarget): Promise<Reply<MetadataCleanerStatus>>;
         redactionInputs(input: AnalysisTarget): Promise<Reply<{ files: RedactionInput[]; unavailable: number }>>;
         redactionPreview(input: RedactionRequest & { regions: RedactionRegion[] }): Promise<Reply<RedactionPreview>>;
         semanticReview(input: AnalysisTarget): Promise<Reply<SemanticReview>>;

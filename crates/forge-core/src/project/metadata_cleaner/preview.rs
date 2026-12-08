@@ -1,0 +1,176 @@
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+
+use super::{CleanerMode, leaf_limit, verified_archive};
+use crate::{AssetFormat, project::SourceFile};
+
+pub(super) const SIGNATURE_WARNING: &str =
+    "Original signatures and embedded C2PA Content Credentials are not carried into rebuilt files.";
+pub(super) const CONTENT_SCOPE: &str =
+    "Retained visible or audible content may still contain private information.";
+
+#[derive(Clone, Copy)]
+pub(super) struct Impact {
+    pub output: &'static str,
+    pub excluded: &'static str,
+    pub preserved: &'static str,
+    warning: &'static str,
+}
+
+pub(super) fn impact(format: Option<AssetFormat>) -> Option<Impact> {
+    use AssetFormat::*;
+    let (output, excluded, preserved, warning) = match format? {
+        Png | Jpeg | Svg | Svgz | Heic => (
+            "PNG",
+            "Source metadata, auxiliary resources and embedded previews",
+            "Supported visible pixels on an opaque background",
+            "Transparency is flattened. Color and orientation transforms may affect the render.",
+        ),
+        Tiff => (
+            "PNG or image-only PDF",
+            "Source tags and non-rendered image structures",
+            "One visible image as PNG, or all supported pages as PDF",
+            "The page count determines the output. High bit depth and editable structures are lost.",
+        ),
+        Raw => (
+            "PNG",
+            "Sensor values, camera metadata and embedded previews",
+            "An SDR rendering of the primary sensor image",
+            "RAW fidelity is lost. Large images may be reduced.",
+        ),
+        Psd => (
+            "PNG",
+            "Editable layers, masks, resources and smart objects",
+            "The saved visible composite",
+            "Only the saved composite is rendered. Editable layers are lost.",
+        ),
+        Pdf | Docx | Xlsx | Pptx | Odt | Txt | Csv | Tsv | Md | Json => (
+            "Image-only PDF",
+            "Searchable text layers, editable parts, attachments and active content",
+            "Supported visible pages rendered as pixels",
+            "Text search and editing are lost. Embedded items are retained only as visible page pixels.",
+        ),
+        Gltf | Glb => (
+            "GLB",
+            "Source names, application extras and unused buffer bytes",
+            "Supported static geometry, scene structure and opaque textures",
+            "Requires a supported self-contained static scene.",
+        ),
+        Wav | Flac | Mp3 | Aac | M4a => (
+            "WAV",
+            "Container tags and attached covers",
+            "Verified mono or stereo PCM audio samples",
+            "Attached artwork is lost. A continuous supported audio track is required.",
+        ),
+        Mp4 | Mov | Mkv | Webm => (
+            "MKV",
+            "Container tags, chapters, attachments and approved auxiliary tracks",
+            "Verified SDR video frames and supported PCM audio samples",
+            "Video is re-encoded. Only supported frame timing and track layouts can be rebuilt.",
+        ),
+        Zip => (
+            "ZIP",
+            "Original member names, folder layout, dates, comments and archive attributes",
+            "Verified rebuilt members in the original nested ZIP boundaries",
+            "Members get neutral names and may change format. Encrypted or unsupported members can block publication.",
+        ),
+        _ => return None,
+    };
+    Some(Impact {
+        output,
+        excluded,
+        preserved,
+        warning,
+    })
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FormatPlan {
+    input: &'static str,
+    output: Option<&'static str>,
+    warning: Option<&'static str>,
+    candidates: usize,
+    blocked: usize,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    reasons: BTreeMap<&'static str, usize>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Plan {
+    candidates: usize,
+    blocked: usize,
+    known_input_bytes: u64,
+    verified_batch_limit: u64,
+    formats: Vec<FormatPlan>,
+}
+
+pub(super) fn plan(
+    files: &[SourceFile],
+    unavailable: usize,
+    mode: CleanerMode,
+    zip_enabled: bool,
+) -> Plan {
+    let mut formats = BTreeMap::new();
+    let mut candidates = 0;
+    let mut blocked = unavailable;
+    let mut known_input_bytes = 0u64;
+    if unavailable != 0 {
+        formats.insert(
+            "Unavailable",
+            FormatPlan {
+                input: "Unavailable",
+                blocked: unavailable,
+                reasons: BTreeMap::from([("Source unavailable", unavailable)]),
+                ..Default::default()
+            },
+        );
+    }
+    for file in files {
+        known_input_bytes = known_input_bytes.saturating_add(file.bytes());
+        let format = file.format();
+        let input = format.map_or("Unknown", AssetFormat::suffix);
+        let planned = impact(format);
+        let row = formats.entry(input).or_insert_with(|| FormatPlan {
+            input,
+            output: planned.map(|impact| impact.output),
+            warning: planned.map(|impact| impact.warning),
+            ..Default::default()
+        });
+        let reason = match format {
+            Some(AssetFormat::Zip) if !zip_enabled => Some("ZIP rebuild is disabled"),
+            Some(AssetFormat::Zip) if file.bytes() > verified_archive::MAX_SOURCE => {
+                Some("Input exceeds the ZIP size limit")
+            }
+            Some(AssetFormat::Zip) => None,
+            Some(format) => match leaf_limit(format) {
+                Some(limit) if file.bytes() > limit => Some("Input exceeds the format size limit"),
+                Some(_) => None,
+                None => Some("No verified output profile"),
+            },
+            None => Some("Unidentified input format"),
+        };
+        if let Some(reason) = reason {
+            row.blocked += 1;
+            blocked += 1;
+            *row.reasons.entry(reason).or_default() += 1;
+        } else {
+            row.candidates += 1;
+            candidates += 1;
+        }
+        if format == Some(AssetFormat::Zip) && mode == CleanerMode::Uncompromising {
+            row.warning = Some(
+                "Every member must be rebuilt and verified. A skipped member blocks this ZIP.",
+            );
+        }
+    }
+    Plan {
+        candidates,
+        blocked,
+        known_input_bytes,
+        verified_batch_limit: super::receipts::MAX_RELEASE_BYTES,
+        formats: formats.into_values().collect(),
+    }
+}

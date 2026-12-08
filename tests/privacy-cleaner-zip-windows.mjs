@@ -22,6 +22,8 @@ const project = path.join(run, title);
 const core = new CoreClient(executable);
 const sevenZip = process.env.FORGE_TEST_7Z ?? '7z';
 const verifyOffice = Boolean(process.env.FORGE_PRIVACY_OFFICE_IMAGE_ID);
+const credentialsTool = process.env.FORGE_C2PA_EXECUTABLE;
+const credentialsFixtures = process.env.FORGE_C2PA_TEST_FIXTURES;
 const canary = 'PRIVATE_ARCHIVE_LABEL_1642';
 const oldPolicy = { requireVerification: true, policyId: 'privacy.verified-media.v1',
   policyDigest: 'fe7c009b5cf59fcf24d10f8393f4e770c3b20351f25ed3e468204d471c78025c' };
@@ -147,13 +149,24 @@ function verify(bytes, proof) {
   return result;
 }
 
+function credentials(filename, settings) {
+  const result = spawnSync(credentialsTool, [filename, '--settings', settings, '--detailed'], {
+    encoding: 'utf8', windowsHide: true, timeout: 15_000,
+  });
+  assert.ifError(result.error);
+  return result;
+}
+
 try {
   await request({ kind: 'createIn', parent: run, title });
   revision = (await request({ kind: 'view' })).revision;
-  for (const folder of ['native', 'mixed', 'encrypted', 'bad', 'documents', 'direct']) await mkdir(path.join(project, folder));
+  for (const folder of ['native', 'mixed', 'encrypted', 'bad', 'documents', 'direct', 'ten-files']) await mkdir(path.join(project, folder));
+  const signedPath = credentialsTool && credentialsFixtures ? path.join(credentialsFixtures, 'C.jpg') : null;
+  const signed = signedPath ? await readFile(signedPath) : null;
   const pngBytes = png();
   const archive = zipSync({ [`папка-${canary}/`]: new Uint8Array(), [`папка-${canary}/cover.png`]: [pngBytes, { comment: canary }],
-    [`${canary}/nested.zip`]: withDataDescriptor(`${canary}.wav`, wave()) });
+    [`${canary}/nested.zip`]: withDataDescriptor(`${canary}.wav`, wave()),
+    ...(signed ? { 'signed.jpg': signed } : {}) });
   const commented = Buffer.concat([archive, Buffer.from(canary)]);
   commented.writeUInt16LE(Buffer.byteLength(canary), archive.length - 2);
   await writeFile(local('native', 'pack.zip'), commented);
@@ -204,19 +217,41 @@ try {
   const ordinary = await portal('saver', 'Ordinary Saver', 460, 1330, { config: { folder: 'ordinary' } });
   const ordinaryLink = await wire(safe.cleaner, 'files', ordinary, 'files');
 
+  const readyPlan = (await request({ kind: 'metadataCleanerStatus', targetId: native.cleaner })).plan;
+  assert.deepEqual([readyPlan.candidates, readyPlan.blocked, readyPlan.knownInputBytes], [1, 0, commented.length]);
+  assert.equal(readyPlan.formats[0].output, 'ZIP');
+  assert.match(readyPlan.formats[0].warning, /Every member/u);
+  const disabledPlan = (await request({ kind: 'metadataCleanerStatus', targetId: desktop.cleaner })).plan;
+  assert.deepEqual(disabledPlan.formats[0].reasons, { 'ZIP rebuild is disabled': 1 });
   const complete = await clean(native);
   assert.equal(complete.result.cleaned, 1, `See ${run}`);
   assert.match(JSON.stringify(complete.table), /Complete for the verified ZIP profile/u);
+  for (const field of ['Original → Planned output', 'zip → ZIP', 'Output excludes', 'Preserved', 'Not assessed', 'C2PA Content Credentials']) {
+    assert(JSON.stringify(complete.table).includes(field), field);
+  }
   assert.match((await publish(native, 'direct')).error.message, /allows ZIP/u);
   await apply({ kind: 'editWorkflow', id: native.saver, config: { ...zipPolicy, folder: 'released-Native' } });
   assert.equal((await publish(native, 'direct')).value, 1);
   const direct = await readFile(path.join(project, 'direct', 'publication', 'file-0001.zip'));
   const members = unzipSync(direct);
-  assert.deepEqual(Object.keys(members), ['file-0001.png', 'file-0002.zip']);
+  assert.deepEqual(Object.keys(members), ['file-0001.png', 'file-0002.zip', ...(signed ? ['file-0003.png'] : [])]);
   const waveOut = unzipSync(members['file-0002.zip'])['file-0001.wav'];
   assert.deepEqual(Buffer.from(waveOut.subarray(44, 47)), pcm);
   assert(!direct.includes(canary) && !Buffer.from(members['file-0001.png']).includes('tEXt'));
   assert.equal(verify(direct, manifest(direct)).status, 0);
+  if (signed) {
+    const settings = path.join(run, 'credentials-settings.json');
+    const output = path.join(run, 'rebuilt.png');
+    await writeFile(settings, JSON.stringify({ verify: { verify_trust: true, ocsp_fetch: false, remote_manifest_fetch: false, verify_after_reading: true } }));
+    const original = credentials(signedPath, settings);
+    assert.equal(original.status, 0, original.stderr);
+    const codes = JSON.parse(original.stdout).validation_results.activeManifest.success.map(item => item.code);
+    assert(codes.includes('claimSignature.validated') && codes.includes('assertion.dataHash.match'));
+    await writeFile(output, members['file-0003.png']);
+    const rebuilt = credentials(output, settings);
+    assert.match(rebuilt.stdout + rebuilt.stderr, /no claim|no manifest/iu);
+    assert.equal(digest(await readFile(signedPath)), digest(signed));
+  }
   assert.equal(spawnSync(sevenZip, ['t', path.join(project, 'direct', 'publication', 'file-0001.zip')], { windowsHide: true }).status, 0);
 
   const altered = Buffer.from(direct);
@@ -257,6 +292,19 @@ try {
   await apply({ kind: 'editWorkflow', id: native.cleaner, config: config('uncompromising', false) });
   assert.equal((await publish(native)).error?.code, 'RELEASE_GATE_REJECTED');
 
+  const ten = await graph('ten-files', 'Ten inputs', config('safe'), zipPolicy, 1500);
+  await Promise.all([
+    ...Array.from({ length: 9 }, (_, index) => writeFile(local('ten-files', `original-${index + 1}.png`), members['file-0001.png'])),
+    writeFile(local('ten-files', `${canary}.obj`), 'v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n'),
+  ]);
+  const tenPlan = (await request({ kind: 'metadataCleanerStatus', targetId: ten.cleaner })).plan;
+  assert.deepEqual([tenPlan.candidates, tenPlan.blocked], [9, 1]);
+  assert.deepEqual(tenPlan.formats.find(row => row.input === 'obj')?.reasons, { 'No verified output profile': 1 });
+  const incomplete = await clean(ten);
+  assert.deepEqual([incomplete.result.total, incomplete.result.cleaned, incomplete.result.failed], [10, 9, 1]);
+  assert.equal((await request({ kind: 'linkedAssets', targetId: ten.saver, linkId: ten.savedLink, offset: 0, limit: 20 })).total, 9);
+  assert.equal((await publish(ten)).error?.code, 'RELEASE_GATE_REJECTED');
+
   core.close();
   app = await _electron.launch({ executablePath: electron, args: [root], env: { ...process.env,
     FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile') } });
@@ -266,9 +314,15 @@ try {
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
   const cleanerCard = page.locator(`.react-flow__node[data-id="${desktop.cleaner}"]`);
+  const forecast = cleanerCard.locator('.cleaner-plan summary');
+  await expect(forecast).toContainText('0 eligible for checks · 1 blocked');
   const rebuildZip = cleanerCard.getByRole('checkbox', { name: 'Rebuild ZIP contents' });
   await rebuildZip.click();
   await expect(rebuildZip).toBeChecked();
+  await expect(forecast).toContainText('1 eligible for checks · 0 blocked');
+  await forecast.click();
+  await expect(cleanerCard.getByText(/Rebuilt files lose their original signatures/u)).toBeVisible();
+  await forecast.click();
   const saverCard = page.locator(`.react-flow__node[data-id="${desktop.saver}"]`);
   await saverCard.getByLabel('Verified formats').selectOption('archives');
   await expect.poll(() => page.evaluate(async ([cleaner, saver]) => {
@@ -282,6 +336,7 @@ try {
     return api.runWorkflow({ projectId: space.projectId, nodeId });
   }, desktop.cleaner);
   assert.equal(finished.value?.failed, 0, JSON.stringify(finished));
+  await expect(cleanerCard.getByText('Last run · 1 completed · 0 blocked · 0 partial')).toBeVisible();
   const release = path.join(project, 'released-Documents', 'publication');
   await expect.poll(() => readdir(release).catch(() => []), { timeout: 45_000 }).toEqual(['file-0001.zip']);
   const rebuilt = await readFile(path.join(release, 'file-0001.zip'));
@@ -303,7 +358,8 @@ try {
   console.log(JSON.stringify({ outcome: 'PASS', run, twoPublished: true, nestedOfficeTextPdfAndSvg: true, archivedXlsx: verifyOffice, realEncryptedMember: true,
     safePartialPrivateOutput: true, ordinaryAndVerifiedSaverBlocked: true, uncompromisingDenied: true,
     structureLimitAndDepthBlocked: true, utf8PathsAndDataDescriptor: true, explicitOptInAndRevocation: true,
-    nestedVerifierMutationsRejected: 2, exactSourceBytes: true }));
+    nestedVerifierMutationsRejected: 2, exactSourceBytes: true, signatureRemoved: Boolean(signed),
+    verifiedForecastAndComparison: true, partialTenFilesRetainedPrivately: 9 }));
 } finally {
   core.close();
   await app?.close();

@@ -1538,6 +1538,12 @@ button.source-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; 
 .documentary-plain > .revision-status { grid-column: 1 / -1; width: min(100%, 300px); }
 .workflow-export-path { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 6px; }
 .workflow-controls label.workflow-option { grid-template-columns: auto 1fr; align-items: center; }
+.cleaner-plan { font-size: 11px; }
+.cleaner-plan summary { cursor: pointer; }
+.cleaner-plan p { margin: 4px 0; }
+.cleaner-plan ul { max-height: 9rem; overflow: auto; margin: 4px 0; padding-left: 16px; }
+.cleaner-plan li + li { margin-top: 4px; }
+.cleaner-plan li span { display: block; }
 .workflow-option input[type=checkbox] { width: auto; }
 .workflow-buttons { display: flex; flex-wrap: wrap; gap: 4px; }
 .workflow-controls button { justify-self: start; }
