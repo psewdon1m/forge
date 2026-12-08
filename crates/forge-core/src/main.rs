@@ -647,12 +647,14 @@ enum Command {
         result_id: Uuid,
         version_id: Uuid,
     },
+    MetadataReaderProfiles,
     MetadataReport {
         target_id: Uuid,
         result_id: Uuid,
         version_id: Uuid,
         report_kind: String,
         staged: Option<PathBuf>,
+        expected_readers: Option<String>,
     },
     MetadataPublicReport {
         target_id: Uuid,
@@ -1029,6 +1031,9 @@ fn execute(
             &destination,
             &archive_sha256,
         )?)?),
+        Command::MetadataReaderProfiles => {
+            Ok(serde_json::to_value(Project::metadata_reader_profiles())?)
+        }
         operation => {
             let project = state.as_mut().ok_or(Error::Invalid("No project is open"))?;
             match operation {
@@ -1777,12 +1782,14 @@ fn execute(
                     version_id,
                     report_kind,
                     staged,
+                    expected_readers,
                 } => Ok(serde_json::to_value(project.metadata_report(
                     target_id,
                     result_id,
                     version_id,
                     &report_kind,
                     staged.as_deref(),
+                    expected_readers.as_deref(),
                 )?)?),
                 Command::MetadataPublicReport {
                     target_id,
@@ -2029,6 +2036,7 @@ fn execute(
                 | Command::RestoreArchive { .. }
                 | Command::InspectBackup { .. }
                 | Command::RestoreBackup { .. }
+                | Command::MetadataReaderProfiles
                 | Command::DiagnosticsOpen { .. }
                 | Command::DiagnosticsRecord { .. }
                 | Command::DiagnosticsPage { .. }

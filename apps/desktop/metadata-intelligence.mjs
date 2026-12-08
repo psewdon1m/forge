@@ -121,6 +121,7 @@ export class MetadataIntelligence {
       } else await prior?.work?.close();
       signal.throwIfAborted();
       await unlink(source).catch(error => { if (error.code !== 'ENOENT') throw error; });
+      signal.throwIfAborted();
       retained = Boolean(timeline && report.timeline?.exportable);
       this.#reports.set(key, { projectId: input.projectId, targetId: input.targetId, resultId: input.resultId, report,
         timeline: retained ? timeline : null, work: retained ? work : undefined });

@@ -21,10 +21,20 @@ fn verifier() -> Option<PathBuf> {
     file.is_file().then_some(file)
 }
 
-fn anchors(program: &Path) -> Option<(String, String)> {
-    let path = std::env::var_os("FORGE_C2PA_TRUST_ANCHORS")
+fn anchor_file(program: &Path) -> PathBuf {
+    std::env::var_os("FORGE_C2PA_TRUST_ANCHORS")
         .map(PathBuf::from)
-        .unwrap_or_else(|| program.with_file_name("trust-anchors.pem"));
+        .unwrap_or_else(|| program.with_file_name("trust-anchors.pem"))
+}
+
+pub(in crate::project::analysis::metadata) fn reader_inputs() -> [Option<PathBuf>; 2] {
+    let tool = verifier();
+    let trust = tool.as_deref().map(anchor_file);
+    [tool, trust]
+}
+
+fn anchors(program: &Path) -> Option<(String, String)> {
+    let path = anchor_file(program);
     if !path.is_absolute() || fs::metadata(&path).ok()?.len() > 512 * 1024 {
         return None;
     }

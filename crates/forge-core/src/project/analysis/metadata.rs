@@ -19,6 +19,7 @@ mod forensic;
 mod intelligence;
 mod preview;
 mod public_projection;
+mod readers;
 mod reports;
 mod semantic;
 mod stats;

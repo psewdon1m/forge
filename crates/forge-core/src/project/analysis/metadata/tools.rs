@@ -28,6 +28,21 @@ pub(super) const MEDIA_DEMUXERS: &str =
 pub(super) const EMBEDDED_IMAGE_TAGS: [&str; 4] =
     ["JpgFromRaw", "PreviewImage", "ThumbnailImage", "OtherImage"];
 
+pub(super) fn reader_file_stamp(path: Option<&Path>) -> String {
+    path.and_then(|path| {
+        let data = path.metadata().ok()?;
+        data.is_file().then(|| {
+            format!(
+                "{}:{}:{:?}",
+                path.display(),
+                data.len(),
+                data.modified().ok()
+            )
+        })
+    })
+    .unwrap_or_default()
+}
+
 #[derive(Default)]
 pub(super) struct Tools {
     pub(super) exiftool: Option<PathBuf>,
@@ -76,19 +91,7 @@ impl Tools {
     pub(super) fn stamp(&self) -> String {
         [&self.exiftool, &self.ffprobe, &self.archive]
             .into_iter()
-            .map(|path| {
-                path.as_ref()
-                    .and_then(|p| {
-                        let data = p.metadata().ok()?;
-                        Some(format!(
-                            "{}:{}:{:?}",
-                            p.display(),
-                            data.len(),
-                            data.modified().ok()
-                        ))
-                    })
-                    .unwrap_or_default()
-            })
+            .map(|path| reader_file_stamp(path.as_deref()))
             .collect::<Vec<_>>()
             .join("|")
     }

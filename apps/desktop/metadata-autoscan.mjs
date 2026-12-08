@@ -4,7 +4,7 @@ const passes = ['basic', 'origin', 'deep', 'rawTags', 'structure', 'embeddedAsse
 const steps = ['origin', 'deep', 'forensic', 'intelligence'];
 const deepPasses = ['deep', 'rawTags', 'structure', 'embeddedAssets'];
 const grouped = pass => pass === 'deep' ? deepPasses : [pass];
-const transient = new Set(['PROJECT_BUSY', 'CORE_BUSY', 'SEMANTIC_BUSY', 'LOCKED']);
+const transient = new Set(['PROJECT_BUSY', 'CORE_BUSY', 'SEMANTIC_BUSY', 'LOCKED', 'METADATA_READERS_CHANGED']);
 const stale = new Set(['PROJECT_CHANGED', 'SOURCE_CHANGED', 'LINK_MISSING', 'DIRECTORY_CHANGED']);
 const maxAutomaticInput = 128 * 1024 * 1024;
 
@@ -126,6 +126,13 @@ export class MetadataAutoScan {
   prune(projectId, targets) {
     for (const job of this.#jobs.values()) {
       if (job.projectId === projectId && !targets.has(job.targetId)) this.#remove(job.targetId);
+    }
+  }
+
+  readersChanged() {
+    for (const job of [...this.#jobs.values()]) {
+      this.#remove(job.targetId);
+      this.observe(job, { id: job.resultId, itemCount: job.total });
     }
   }
 

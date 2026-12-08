@@ -31,7 +31,7 @@ async function publicArchive(url, signal) {
   throw new Error('Too many metadata runtime download redirects');
 }
 
-export function metadataRuntime(resourcesPath, version, onPreparation = () => {}) {
+export function metadataRuntime(resourcesPath, version, onPreparation = () => {}, onReady = () => {}) {
   const bin = path.join(resourcesPath, 'bin');
   const directory = path.join(bin, 'metadata-tools', 'file-intelligence');
   let pending;
@@ -95,6 +95,7 @@ export function metadataRuntime(resourcesPath, version, onPreparation = () => {}
       const started = performance.now();
       pending = prepare().then(() => {
         if (failureCode) onPreparation({ duration: performance.now() - started });
+        if (state === 'ready') onReady();
       }, error => {
         state = 'unavailable';
         pending = undefined;

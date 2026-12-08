@@ -9,6 +9,7 @@ use serde_json::{Value as Json, json};
 use super::*;
 use crate::{local_tool::Scratch, project::privacy::evidence::EvidenceCertainty as Confidence};
 use boundaries::{Kind, Layout};
+pub(super) use credentials::reader_inputs as credential_readers;
 
 const ALGORITHM: &str = "forge.metadata.forensic.v1";
 const TAIL_LIMIT: usize = 4 * 1024 * 1024;

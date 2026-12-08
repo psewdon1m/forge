@@ -1,11 +1,21 @@
-use std::{fs::File, path::Path};
+use std::{collections::BTreeMap, fs::File, path::Path};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::public_projection::{PublicReport, ReportKind};
 use super::*;
 
 const REPORT_LIMIT: u64 = 8 * 1024 * 1024;
+
+fn current_report(bytes: &[u8], profile: &str) -> Result<Option<Value>> {
+    let mut envelope: Value = serde_json::from_slice(bytes)?;
+    if envelope.get("readerProfile").and_then(Value::as_str) != Some(profile) {
+        return Ok(None);
+    }
+    Ok(envelope
+        .as_object_mut()
+        .and_then(|value| value.remove("report")))
+}
 
 impl Project {
     pub fn metadata_report(
@@ -15,14 +25,22 @@ impl Project {
         version: Uuid,
         kind: &str,
         staged: Option<&Path>,
+        expected_readers: Option<&str>,
     ) -> Result<Option<Value>> {
-        if !matches!(kind, "deep" | "forensic" | "intelligence") {
-            return Err(Error::Invalid("Choose a Metadata report"));
-        }
+        let profiles = Self::metadata_reader_profiles();
+        let profile = profiles
+            .get(kind)
+            .ok_or(Error::Invalid("Choose a Metadata report"))?;
         self.current_metadata_file(target, result, version)?;
         let (target, result, version) =
             (target.to_string(), result.to_string(), version.to_string());
         if let Some(path) = staged {
+            if expected_readers.is_some_and(|expected| expected != profile) {
+                return Err(Error::Link(
+                    "METADATA_READERS_CHANGED",
+                    "The local readers changed during inspection",
+                ));
+            }
             let mut payload = Vec::new();
             File::open(path)?
                 .take(REPORT_LIMIT + 1)
@@ -30,8 +48,14 @@ impl Project {
             if payload.len() as u64 > REPORT_LIMIT {
                 return Err(Error::Limit);
             }
-            if !serde_json::from_slice::<Value>(&payload)?.is_object() {
+            let report: Value = serde_json::from_slice(&payload)?;
+            if !report.is_object() {
                 return Err(Error::Invalid("Invalid Metadata report"));
+            }
+            let payload =
+                serde_json::to_vec(&json!({ "readerProfile": profile, "report": report }))?;
+            if payload.len() as u64 > REPORT_LIMIT {
+                return Err(Error::Limit);
             }
             let tx = self.connection.unchecked_transaction()?;
             tx.execute(
@@ -54,8 +78,9 @@ impl Project {
                 |row| row.get::<_, Vec<u8>>(0),
             )
             .optional()?
-            .map(|payload| serde_json::from_slice(&payload).map_err(Into::into))
+            .map(|payload| current_report(&payload, profile))
             .transpose()
+            .map(Option::flatten)
     }
 
     pub(super) fn append_metadata_reports(
@@ -64,6 +89,7 @@ impl Project {
         result: Uuid,
         version: Uuid,
         number: &str,
+        profiles: &BTreeMap<&str, String>,
         output: &mut Vec<[String; 5]>,
     ) -> Result<()> {
         let mut query = self.connection.prepare(
@@ -75,12 +101,15 @@ impl Project {
             version.to_string()
         ])?;
         while let Some(row) = reports.next()? {
-            let kind: String = row.get(0)?;
-            let Some(kind) = ReportKind::parse(&kind) else {
+            let name: String = row.get(0)?;
+            let (Some(kind), Some(profile)) =
+                (ReportKind::parse(&name), profiles.get(name.as_str()))
+            else {
                 continue;
             };
-            let report = serde_json::from_slice(&row.get::<_, Vec<u8>>(1)?)?;
-            PublicReport::from_private(kind, &report).append_rows(number, output);
+            if let Some(report) = current_report(&row.get::<_, Vec<u8>>(1)?, profile)? {
+                PublicReport::from_private(kind, &report).append_rows(number, output);
+            }
         }
         Ok(())
     }
@@ -92,7 +121,7 @@ impl Project {
         kind: &str,
     ) -> Result<Value> {
         let report = self
-            .metadata_report(target, result, version, kind, None)?
+            .metadata_report(target, result, version, kind, None, None)?
             .ok_or(Error::Link(
                 "METADATA_REPORT_REQUIRED",
                 "Read the current inspection report before exporting its summary",

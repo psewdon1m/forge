@@ -13,6 +13,7 @@ impl Project {
         };
         let records = AnalysisRecords::new(&self.connection, AnalysisKind::Metadata, target);
         let files: Vec<MetadataFile> = records.result(summary.provenance.id)?;
+        let profiles = Self::metadata_reader_profiles();
         let mut rows = Vec::new();
         for (index, file) in files.into_iter().enumerate() {
             let number = (index + 1).to_string();
@@ -38,6 +39,7 @@ impl Project {
                 summary.provenance.id,
                 version,
                 &number,
+                &profiles,
                 &mut rows,
             )?;
         }

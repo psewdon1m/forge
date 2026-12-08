@@ -276,8 +276,12 @@ try {
   const saved = await request(reportRequest);
   assert.deepEqual(saved.structure.observations.filter(item => item.evidence.sourceClass === 'host_observation'),
     report.structure.observations.filter(item => item.evidence.sourceClass === 'host_observation'));
-  const projected = JSON.stringify(await request({ kind: 'datasetWorkbook', nodeId: dataset }));
-  assert(projected.includes('Meters per unit'), 'Source evidence remains available in Dataset');
+  const { workbook } = await request({ kind: 'datasetWorkbook', nodeId: dataset });
+  const rows = workbook.sheets.flatMap(sheet => sheet.rows);
+  assert(rows.some(({ cells }) => cells[1] === 'Deep' && cells[2] === 'Embedded resources' && Number(cells[3]) > 0),
+    'The public Dataset retains the verified count of embedded resources');
+  const projected = JSON.stringify(workbook);
+  assert(!projected.includes('Meters per unit'), 'Detailed source observations stay in the private report');
   assert(!projected.includes('Inspected file identity'), 'Dataset excludes host filesystem facts');
   assert(!projected.includes(observation(usd, 'Inspected file identity')), 'Dataset excludes the host file identity');
   await writeFile(path.join(project, 'scene.usdz'), Buffer.alloc(fixture['scene.usdz'].length));

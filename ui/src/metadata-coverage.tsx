@@ -33,16 +33,18 @@ function useAutoStatus({ projectId, targetId, resultId, versionId }: MetadataSel
     if (!api) return;
     let active = true;
     let timer: number | undefined;
+    let readId = 0;
     async function read() {
+      window.clearTimeout(timer);
+      const id = ++readId;
       const result = await api?.metadataAutoStatus({ projectId, targetId, resultId, versionId }).catch(() => undefined);
-      if (!active) return;
+      if (!active || id !== readId) return;
       if (result?.ok) setSnapshot({ resultId, versionId, status: result.value });
-      if (!result?.ok || !result.value?.finished) {
-        timer = window.setTimeout(read, 750);
-      }
+      timer = window.setTimeout(read, result?.ok && result.value?.finished ? 6000 : 750);
     }
     void read();
-    return () => { active = false; window.clearTimeout(timer); };
+    const remove = api.onMetadataReport(changed => { if (changed === projectId) void read(); });
+    return () => { active = false; window.clearTimeout(timer); remove(); };
   }, [projectId, targetId, resultId, versionId]);
   return snapshot?.versionId === versionId && snapshot.resultId === resultId ? snapshot.status : undefined;
 }

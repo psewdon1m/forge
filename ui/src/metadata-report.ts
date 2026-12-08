@@ -13,7 +13,7 @@ export function useMetadataReport<K extends keyof MetadataReports>(
     async function read() {
       const id = ++readId;
       const result = await api?.metadataReport({ projectId, targetId, resultId, versionId, reportKind }).catch(() => undefined);
-      if (active && id === readId && result?.ok && result.value) setReport(result.value);
+      if (active && id === readId && result?.ok) setReport(result.value ?? undefined);
     }
     void read();
     const remove = api.onMetadataReport(changed => { if (changed === projectId) void read(); });

@@ -242,6 +242,7 @@ try {
     'Fixture Author', 'qa-user', 'HOST-TEST-123', '192.0.2.5', 'proxy.test.invalid', 'QA_NODE_HOST_TEST',
     '=1+1_PRIVATE_CANARY', 'QA_PRIVATE_TAG_NAME', 'PRIVATE_SOURCE_SHA', 'notes.pdf', 'payload.data',
   ];
+  const readers = await request({ kind: 'metadataReaderProfiles' });
   for (const kind of ['deep', 'forensic', 'intelligence']) {
     const privateReport = {
       fileSha256: 'PRIVATE_SOURCE_SHA', trace: canaries,
@@ -255,12 +256,16 @@ try {
     const versionId = row('notes.pdf').asset.versionId;
     await writeFile(staged, JSON.stringify(privateReport));
     const selection = { targetId: target, resultId: current.id, versionId, reportKind: kind };
-    await request({ kind: 'metadataReport', ...selection, staged });
+    assert.match(readers[kind], /^[0-9a-f]{64}$/);
+    await request({ kind: 'metadataReport', ...selection, staged, expectedReaders: readers[kind] });
+    const stale = await core.request({ kind: 'metadataReport', ...selection, staged, expectedReaders: '0'.repeat(64) });
+    assert.equal(stale.error?.code, 'METADATA_READERS_CHANGED');
     assert.deepEqual(await request({ kind: 'metadataReport', ...selection }), privateReport);
     const safeReport = await request({ kind: 'metadataPublicReport', ...selection });
     assert.equal(safeReport.kind, kind);
     assert(safeReport.readersComplete >= 1);
     assert(!canaries.some(value => JSON.stringify(safeReport).includes(value)));
+    assert(!JSON.stringify(safeReport).includes(readers[kind]));
   }
   const book = await datasetWorkbook();
   assert.deepEqual(book.workbook.sheets.map(sheet => sheet.name), ['Sheet 1', 'Inspection results']);
