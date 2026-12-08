@@ -73,6 +73,7 @@ test('version-scoped background passes page the source and record independently 
         { code: 'alternateThumbnailAppearance', confidence: 'hypothesis', evidence: { offset: 731 } },
         { code: 'sharedEmbeddedThumbnail', confidence: 'computed', evidence: { peerName: 'PRIVATE' } },
         { code: 'sharedContainerMember', confidence: 'computed', evidence: { matches: ['PRIVATE'] } },
+        { code: 'exactDuplicate', confidence: 'computed', evidence: { versionId: 'PRIVATE' } },
         { code: 'sharedXmpIdentifier', confidence: 'recorded', evidence: { peerVersionId: 'PRIVATE' } }] }));
     assert.equal(read(queue).stages.forensic.status, 'ready');
     assert(read(queue).risks.some(risk => risk.kind === 'trailingData'));
@@ -85,6 +86,8 @@ test('version-scoped background passes page the source and record independently 
         evidence: { reportKind: 'forensic', findingCode: 'sharedEmbeddedThumbnail', confidence: 'computed' } },
       { kind: 'sharedContainerMember', observedBy: 'forensic', action: 'reviewRepresentations',
         evidence: { reportKind: 'forensic', findingCode: 'sharedContainerMember', confidence: 'computed' } },
+      { kind: 'exactDuplicate', observedBy: 'forensic', action: 'reviewRepresentations',
+        evidence: { reportKind: 'forensic', findingCode: 'exactDuplicate', confidence: 'computed' } },
       { kind: 'sharedXmpIdentifier', observedBy: 'forensic', action: 'removeMetadata',
         evidence: { reportKind: 'forensic', findingCode: 'sharedXmpIdentifier', confidence: 'recorded' } },
     ]);

@@ -1,7 +1,7 @@
+use super::peers::PeerScope;
 use super::*;
+use crate::project::analysis::metadata::intelligence::Status;
 
-const MAX_PEERS: usize = 24;
-const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_PIXELS: u64 = 8 * 1024 * 1024;
 const MAX_HISTORY: usize = 32;
 
@@ -191,7 +191,7 @@ pub(super) fn hash(file: &SourceFile) -> Option<&str> {
 
 fn image_dimensions(file: &MetadataFile) -> Option<(u32, u32)> {
     let image = file.image.as_ref()?;
-    (file.asset.bytes() <= MAX_IMAGE_BYTES
+    (file.asset.bytes() <= PeerPurpose::Visual.file_limit()
         && u64::from(image.width) * u64::from(image.height) <= MAX_PIXELS)
         .then_some((image.width, image.height))
 }
@@ -268,24 +268,30 @@ pub(super) fn correlate(
         return Ok(());
     };
     let selected = file.asset.version_id();
-    let mut exact_count = 0;
-    for peer in peers.iter().filter(|peer| {
-        peer.asset.version_id() != selected && hash(&peer.asset) == Some(selected_hash.as_str())
-    }) {
-        exact_count += 1;
-        if exact_count <= MAX_PEERS {
-            report.finding("exactDuplicate", "Matching SHA‑256 in the Metadata result", Confidence::Computed, "Saved Metadata result hashes",
-                json!({"versionId": peer.asset.version_id(), "name": peer.asset.name(), "sha256": selected_hash}));
-        }
-    }
+    let status = PeerScope::new(project, &file.asset, peers).scan(
+        PeerPurpose::ExactDuplicate,
+        report,
+        |peer| peer.asset.bytes() == file.asset.bytes()
+            && hash(&peer.asset).is_none_or(|hash| hash == selected_hash),
+        |report, peer, _, identity| {
+            if identity.sha256 == selected_hash {
+                report.finding("exactDuplicate", "Matching SHA‑256 in the Metadata result", Confidence::Computed, "Verified current source bytes",
+                    json!({"versionId": peer.asset.version_id(), "name": peer.asset.name(), "sha256": identity.sha256}));
+            }
+        },
+    );
     report.check(
         "Exact duplicates",
-        if exact_count > MAX_PEERS {
-            "limit"
-        } else {
-            "complete"
+        match status {
+            Status::Limit => "limit",
+            Status::Partial => "partial",
+            _ => "complete",
         },
-        "Compared available stored SHA‑256 values in the current Metadata result.",
+        match status {
+            Status::Limit => "The verification reached its peer, input or time budget.",
+            Status::Partial => "Some possible duplicates could not be verified against their current source.",
+            _ => "Verified the SHA‑256 of candidates with the same size and a matching or unavailable stored hash.",
+        },
     );
     let SourceFile::Managed(asset) = &file.asset else {
         report.check(
@@ -355,60 +361,43 @@ fn similar(
         );
         return Ok(());
     };
-    let start = Instant::now();
-    let mut assumed = 0;
-    let mut unreadable = false;
-    let selected = file.asset.version_id();
-    let selected_hash = report.file_sha256.clone();
-    for peer in peers {
-        if peer.asset.version_id() == selected
-            || (hash(&peer.asset).is_some() && hash(&peer.asset) == selected_hash.as_deref())
-        {
-            continue;
-        }
-        let Some((other_width, other_height)) = image_dimensions(peer) else {
-            continue;
-        };
-        let a = u64::from(width) * u64::from(other_height);
-        let b = u64::from(other_width) * u64::from(height);
-        if a.abs_diff(b) * 100 > a.max(b) * 5 {
-            continue;
-        }
-        assumed += 1;
-        if assumed > MAX_PEERS || start.elapsed() >= Duration::from_secs(3) {
-            break;
-        }
-        let mut candidate = peer.asset.clone();
-        let Ok((candidate_bytes, _)) = deep::verified_bytes(project, &mut candidate) else {
-            unreadable = true;
-            continue;
-        };
-        let Some(right) = image_fingerprint(&candidate_bytes) else {
-            continue;
-        };
-        let distance = (left.bits ^ right.bits).count_ones();
-        let color_distance = left
-            .average
-            .into_iter()
-            .zip(right.average)
-            .map(|(a, b)| a.abs_diff(b))
-            .max()
-            .unwrap_or(0);
-        if distance <= 6 && color_distance <= 24 {
-            report.finding("visuallySimilar", "Possible visual duplicate", Confidence::Hypothesis, "64-bit difference hash and average color",
-                json!({"versionId": candidate.version_id(), "name": candidate.name(), "hammingDistance": distance, "dimensions": [other_width, other_height]}));
-        }
-    }
+    let eligible = |peer: &MetadataFile| {
+        image_dimensions(peer).is_some_and(|(other_width, other_height)| {
+            let a = u64::from(width) * u64::from(other_height);
+            let b = u64::from(other_width) * u64::from(height);
+            a.abs_diff(b) * 100 <= a.max(b) * 5
+        })
+    };
+    let status = PeerScope::new(project, &file.asset, peers).scan(
+        PeerPurpose::Visual,
+        report,
+        eligible,
+        |report, peer, bytes, identity| {
+            let Some(right) = image_fingerprint(bytes) else {
+                return;
+            };
+            let distance = (left.bits ^ right.bits).count_ones();
+            let color_distance = left
+                .average
+                .into_iter()
+                .zip(right.average)
+                .map(|(a, b)| a.abs_diff(b))
+                .max()
+                .unwrap_or(0);
+            if distance <= 6 && color_distance <= 24 {
+                report.finding("visuallySimilar", "Possible visual duplicate", Confidence::Hypothesis, "64-bit difference hash and average color",
+                    json!({"versionId": identity.version_id, "name": peer.asset.name(), "hammingDistance": distance, "dimensions": image_dimensions(peer)}));
+            }
+        },
+    );
     report.check(
         "Visual similarity",
-        if assumed > MAX_PEERS || start.elapsed() >= Duration::from_secs(3) {
-            "limit"
-        } else if unreadable {
-            "partial"
-        } else {
-            "complete"
+        match status {
+            Status::Limit => "limit",
+            Status::Partial => "partial",
+            _ => "complete",
         },
-        "Compared up to 24 PNG, JPEG or WebP candidates of similar aspect ratio from this result.",
+        "Compared verified PNG, JPEG or WebP candidates of similar aspect ratio within the peer budget.",
     );
     Ok(())
 }

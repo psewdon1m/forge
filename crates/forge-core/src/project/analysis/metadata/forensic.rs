@@ -3,6 +3,7 @@ mod comparison;
 mod credentials;
 mod linkability;
 mod pdf_exposure;
+mod peers;
 mod png_comparison;
 mod representations;
 
@@ -15,11 +16,9 @@ use super::*;
 use crate::{local_tool::Scratch, project::privacy::evidence::EvidenceCertainty as Confidence};
 use boundaries::{Kind, Layout};
 pub(super) use credentials::reader_inputs as credential_readers;
+pub(super) use peers::{LinkabilitySource, MAX_PEER_BINDINGS, MAX_PEERS_PER_PURPOSE, PeerPurpose};
 
-const ALGORITHM: &str = "forge.metadata.forensic.v7";
-pub(super) const MAX_LINKABILITY_PEERS: usize = 24;
-pub(super) const MAX_LINKABILITY_BYTES: u64 = 48 * 1024 * 1024;
-pub(super) const MAX_LINKABILITY_FILE: u64 = representations::SOURCE_LIMIT as u64;
+const ALGORITHM: &str = "forge.metadata.forensic.v8";
 const TAIL_LIMIT: usize = 4 * 1024 * 1024;
 const MAX_CANDIDATES: usize = 8;
 
@@ -37,13 +36,6 @@ pub struct ForensicReport {
     findings: Vec<Finding>,
     checks: Vec<Check>,
     recovered: Vec<Recovered>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct LinkabilitySource {
-    pub(super) version_id: Uuid,
-    pub(super) sha256: String,
 }
 
 #[derive(Serialize)]

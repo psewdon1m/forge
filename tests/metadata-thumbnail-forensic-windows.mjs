@@ -100,7 +100,7 @@ try {
   const reports = {};
   for (const [name, bytes] of Object.entries(fixtures)) {
     const report = reports[name] = await request('metadataForensic', select(name));
-    assert.equal(report.algorithm, 'forge.metadata.forensic.v7', name);
+    assert.equal(report.algorithm, 'forge.metadata.forensic.v8', name);
     assert.equal(report.fileSha256, sha(bytes), name);
     assert.deepEqual(await readFile(path.join(project, name)), bytes, name);
     const match = report.findings.find(row => row.code === 'alternateThumbnailAppearance');

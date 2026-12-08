@@ -10,6 +10,7 @@ import electron from 'electron';
 import { PDFDocument } from 'pdf-lib';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
 import { nativeToolPath } from '../apps/desktop/native-tool-path.mjs';
+import { encodeRasterPng } from '../apps/desktop/privacy-raster-sequence.mjs';
 import { chromeCommand, openSpaceNode } from './chrome-command.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -174,7 +175,7 @@ try {
   let sourceScan = await scan(targetId);
   let selected = select(sourceScan, selectedName);
   const raw = await request('metadataForensic', selected);
-  assert.equal(raw.algorithm, 'forge.metadata.forensic.v7');
+  assert.equal(raw.algorithm, 'forge.metadata.forensic.v8');
   assert.equal(raw.fileSha256, sha(first));
   const thumbnailMatches = raw.findings.filter(row => row.code === 'sharedEmbeddedThumbnail');
   const xmpMatches = raw.findings.filter(row => row.code === 'sharedXmpIdentifier');
@@ -301,6 +302,7 @@ try {
   await inspector.getByRole('button', { name: 'Privacy Risks', exact: true }).click();
   const shared = inspector.getByRole('listitem').filter({ hasText: 'The same embedded EXIF thumbnail appears in another file' });
   await expect(shared).toContainText('Computed');
+  await expect(inspector.getByRole('listitem').filter({ hasText: 'Another file has the same verified bytes' })).toContainText('Computed');
   await expect(inspector.getByRole('listitem').filter({ hasText: 'Another file records the same XMP identifier' })).toContainText('Recorded assertion');
   await shared.getByRole('button', { name: 'Review Forensic evidence' }).click();
   await expect(forensic.locator('summary').filter({ hasText: 'Byte-identical EXIF thumbnail in another file' })).toBeVisible();
@@ -319,6 +321,98 @@ try {
   await app.close();
   app = undefined;
   core = new CoreClient(executable);
+
+  const fullTitle = 'Verified complete duplicates';
+  await request('createIn', { parent: run, title: fullTitle });
+  const fullProject = path.join(run, fullTitle);
+  revision = (await request('view')).revision;
+  const fullTarget = await node('metadata', 310);
+  const width = 24, height = 16;
+  const gradient = Buffer.alloc(width * height * 3);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) gradient.set([25 + 7 * x, 35 + 9 * y, 80 + 4 * x], (y * width + x) * 3);
+  }
+  const render = pixels => encodeRasterPng({ width, height, pixels });
+  const exact = render(gradient);
+  const different = Buffer.from(gradient);
+  different[0] += 3;
+  const similar = render(different);
+  const imports = { 'full-first.png': exact, 'full-to-refresh.png': png(null, null), 'visually-related.png': similar };
+  const importPaths = Object.entries(imports).map(([name, bytes]) => [path.join(importedFolder, name), bytes]);
+  await Promise.all(importPaths.map(([name, bytes]) => writeFile(name, bytes)));
+  const { items: importedFiles } = await request('importAssets', { request: { baseRevision: revision, operationId: randomUUID(),
+    position: { x: 0, y: 0 }, paths: importPaths.map(([filename]) => filename) } });
+  assert.equal(importedFiles.filter(item => item.asset).length, 3);
+  const importedAsset = name => importedFiles.find(item => item.asset.name === name).asset;
+  const selectedAsset = importedAsset('full-first.png');
+  const refreshedAsset = importedAsset('full-to-refresh.png');
+  const similarAsset = importedAsset('visually-related.png');
+  const [importRevision, catalog] = await request('importedAssetSources');
+  const { nodeId, schemeId, versionId } = catalog.find(row => row.versionId === refreshedAsset.versionId);
+  const exactPeerPath = path.join(fullProject, 'independent-copy.png');
+  await writeFile(exactPeerPath, exact);
+  const exactPeer = await request('refreshImportedAssets', { request: { source: exactPeerPath,
+    targets: [{ nodeId, schemeId, versionId }], baseRevision: importRevision } });
+  revision = (await request('view')).revision;
+  const duplicates = await node('gallery', 0, {
+    items: [selectedAsset, exactPeer, similarAsset].map(({ assetId, versionId }) => ({ assetId, versionId })),
+  });
+  await connect(duplicates, 'images', fullTarget, 'files');
+  const actual = select(await scan(fullTarget), selectedAsset.name);
+  const full = await request('metadataForensic', actual);
+  const expectBinding = (report, code, purpose, asset) => {
+    assert(report.findings.some(item => item.code === code && item.evidence.versionId === asset.versionId));
+    assert(report.linkabilitySources.some(item => item.purpose === purpose && item.versionId === asset.versionId && item.sha256 === asset.sha256));
+  };
+  expectBinding(full, 'exactDuplicate', 'exactDuplicate', exactPeer);
+  expectBinding(full, 'visuallySimilar', 'visual', similarAsset);
+  assert.equal(full.checks.find(row => row.name === 'Exact duplicates').status, 'complete');
+  const fullSaved = { ...actual, reportKind: 'forensic' };
+  const fullStage = path.join(run, 'complete-duplicate-forensic.json');
+  await writeFile(fullStage, JSON.stringify({ ...full, linkabilitySources: full.linkabilitySources.filter(item => item.purpose !== 'exactDuplicate') }));
+  assert.equal((await rpc('metadataReport', { ...fullSaved, staged: fullStage })).error?.code, 'INVALID_INPUT');
+  await writeFile(fullStage, JSON.stringify(full));
+  const similarPeerPath = path.join(fullProject, 'assets', 'asset-' + similarAsset.versionId + '.png');
+  for (const [source, peerAsset, finding, expected] of [
+    [exactPeerPath, exactPeer, 'exactDuplicate', exact],
+    [similarPeerPath, similarAsset, 'visuallySimilar', similar],
+  ]) {
+    await request('metadataReport', { ...fullSaved, staged: fullStage });
+    assert((await request('metadataReport', fullSaved)).findings.some(item => item.code === finding));
+    const { atime, mtime } = await stat(source);
+    const modified = Buffer.from(await readFile(source));
+    assert.deepEqual(modified, expected);
+    modified[modified.length - 1] ^= 1;
+    try {
+      await writeFile(source, modified);
+      await utimes(source, atime, mtime);
+      assert.equal(await request('metadataReport', fullSaved), null);
+      assert.equal((await rpc('metadataPublicReport', fullSaved)).error?.code, 'METADATA_REPORT_REQUIRED');
+      assert.equal((await rpc('metadataReport', { ...fullSaved, staged: fullStage })).error?.code, 'SOURCE_CHANGED');
+      const current = await request('metadataForensic', actual);
+      assert(!current.findings.some(item => item.code === finding && item.evidence.versionId === peerAsset.versionId));
+      const incomplete = finding === 'exactDuplicate' ? 'Exact duplicates' : 'Visual similarity';
+      assert.equal(current.checks.find(row => row.name === incomplete).status, 'partial');
+    } finally {
+      await writeFile(source, expected);
+      await utimes(source, atime, mtime);
+    }
+  }
+
+  const largeTitle = 'Full duplicate above inspection footprint';
+  await request('createIn', { parent: run, title: largeTitle });
+  const largeProject = path.join(run, largeTitle);
+  const largeNames = ['01-large.png', '02-large.png'];
+  const large = join(exact, Buffer.alloc(8 * 1024 * 1024));
+  await Promise.all(largeNames.map(name => writeFile(path.join(largeProject, name), large)));
+  revision = (await request('view')).revision;
+  const largeDirectory = await node('directory', 0), largeTarget = await node('metadata', 310);
+  await connect(largeDirectory, 'files', largeTarget, 'files');
+  const largeScan = await scan(largeTarget);
+  const largeForensic = await request('metadataForensic', select(largeScan, largeNames[0]));
+  expectBinding(largeForensic, 'exactDuplicate', 'exactDuplicate', file(largeScan, largeNames[1]));
+  assert.equal(largeForensic.checks.find(row => row.name === 'Exact duplicates').status, 'complete');
+
   const budgetTitle = 'Linkability peer budget';
   const budgetFolder = path.join(run, budgetTitle);
   await request('createIn', { parent: run, title: budgetTitle });
@@ -328,15 +422,30 @@ try {
   const budgetDirectory = await node('directory', 0), budgetTarget = await node('metadata', 310);
   await connect(budgetDirectory, 'files', budgetTarget, 'files');
   const budget = await request('metadataForensic', select(await scan(budgetTarget), names[0]));
-  assert.equal(budget.linkabilitySources.length, 24);
+  const embeddedCount = budget.linkabilitySources.filter(item => item.purpose === 'embedded').length;
+  assert.equal(embeddedCount, 24);
   assert.equal(budget.findings.filter(row => row.code === 'sharedEmbeddedThumbnail').length, 24);
   assert.equal(budget.checks.find(row => row.name === 'Shared EXIF thumbnails').status, 'limit');
+  const fullBudgetFolder = path.join(budgetFolder, 'full-files');
+  await mkdir(fullBudgetFolder);
+  const allEqual = png(null, null);
+  await Promise.all(names.map(name => writeFile(path.join(fullBudgetFolder, name), allEqual)));
+  const fullBudgetDirectory = await node('directory', 0, { folder: ['full-files'] });
+  const fullBudgetTarget = await node('metadata', 310);
+  await connect(fullBudgetDirectory, 'files', fullBudgetTarget, 'files');
+  const fullBudget = await request('metadataForensic', select(await scan(fullBudgetTarget), names[0]));
+  const exactCount = fullBudget.linkabilitySources.filter(item => item.purpose === 'exactDuplicate').length;
+  assert.equal(exactCount, 24);
+  assert.equal(fullBudget.findings.filter(row => row.code === 'exactDuplicate').length, 24);
+  assert.equal(fullBudget.checks.find(row => row.name === 'Exact duplicates').status, 'limit');
   await writeFile(path.join(run, 'observations.json'), JSON.stringify({ findings: [...thumbnailMatches, ...xmpMatches, ...matchingMembers],
     sourceProvenance: raw.linkabilitySources, publicJson: JSON.parse(publicJson), loopbackRequests: requests,
-    peerBudget: { sourceFiles: names.length, checked: budget.linkabilitySources.length, coverage: 'limit' } }, null, 2));
+    peerBudget: { sourceFiles: names.length, embeddedChecked: embeddedCount, exactChecked: exactCount, coverage: 'limit' },
+    freshPeerChecks: full.checks, exactDuplicateAboveEightMiB: large.length }, null, 2));
   console.log(JSON.stringify({ outcome: 'PASS', run, installed: Boolean(slot), files: Object.keys(fixtures).length,
     matches: thumbnailMatches.length + xmpMatches.length, peerChangedWithRestoredMtimeInvalidated: true,
     sharedPdfZipAttachment: true, reciprocal: true, staleZipRevoked: true, unsupportedMembersExcluded: true,
+    staleExactAndVisualRevoked: true, unboundExactFindingRejected: true, exactDuplicateAboveEightMiB: true,
     rawIdentifiersAndPeerNamesExcludedFromPublic: true, noUrlRequests: true, boundedPeerRead: true, sourcePreserved: true }));
 } finally {
   await core.close();

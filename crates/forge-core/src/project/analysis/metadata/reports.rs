@@ -7,9 +7,7 @@ use std::{
 use crate::project::privacy::source_snapshot::SourceSnapshot;
 use serde_json::Value;
 
-use super::forensic::{
-    LinkabilitySource, MAX_LINKABILITY_BYTES, MAX_LINKABILITY_FILE, MAX_LINKABILITY_PEERS,
-};
+use super::forensic::{LinkabilitySource, MAX_PEER_BINDINGS, MAX_PEERS_PER_PURPOSE, PeerPurpose};
 use super::public_projection::{PublicReport, ReportKind};
 use super::*;
 
@@ -103,21 +101,15 @@ impl CheckedPeer {
             Some(stored) => {
                 file_stamp(project, &self.asset).is_ok_and(|live| live.as_ref() == Some(stored))
             }
-            None => peer_sha256(project, &mut self.asset.clone())
+            None => peer_sha256(project, &mut self.asset.clone(), MAX_FILE_BYTES)
                 .is_ok_and(|actual| actual == self.sha256),
         }
     }
 }
 
-fn peer_sha256(project: &Project, asset: &mut SourceFile) -> Result<String> {
-    SourceSnapshot::copy(
-        project,
-        asset,
-        &mut io::sink(),
-        MAX_LINKABILITY_FILE,
-        || Ok(()),
-    )
-    .map(|identity| identity.sha256)
+fn peer_sha256(project: &Project, asset: &mut SourceFile, limit: u64) -> Result<String> {
+    SourceSnapshot::copy(project, asset, &mut io::sink(), limit, || Ok(()))
+        .map(|identity| identity.sha256)
 }
 
 fn checked_peers(
@@ -127,25 +119,28 @@ fn checked_peers(
     selected: Uuid,
     report: &Value,
 ) -> Result<Vec<CheckedPeer>> {
-    let Some(inputs) = report.get("linkabilitySources") else {
-        return Ok(Vec::new());
+    let invalid = || Error::Invalid("Invalid linkability sources");
+    let inputs = match report.get("linkabilitySources") {
+        Some(inputs) => inputs
+            .as_array()
+            .filter(|values| values.len() <= MAX_PEER_BINDINGS)
+            .ok_or_else(invalid)?
+            .as_slice(),
+        None => &[],
     };
-    let inputs = inputs
-        .as_array()
-        .filter(|values| values.len() <= MAX_LINKABILITY_PEERS)
-        .ok_or(Error::Invalid("Invalid linkability sources"))?;
     if inputs.is_empty() {
+        validate_cross_file_findings(report, &BTreeSet::new(), &BTreeMap::new())?;
         return Ok(Vec::new());
     }
     let records = AnalysisRecords::new(&project.connection, AnalysisKind::Metadata, target);
-    let mut files: BTreeMap<_, _> = records
+    let files: BTreeMap<_, _> = records
         .result::<Vec<MetadataFile>>(result)?
         .into_iter()
         .map(|entry| (entry.asset.version_id(), entry.asset))
         .collect();
     let mut seen = BTreeSet::new();
-    let mut remaining = MAX_LINKABILITY_BYTES;
-    let mut peers = Vec::with_capacity(inputs.len());
+    let mut budgets = BTreeMap::new();
+    let mut peers = BTreeMap::<Uuid, CheckedPeer>::new();
     let changed = || {
         Error::Link(
             "SOURCE_CHANGED",
@@ -154,23 +149,80 @@ fn checked_peers(
     };
     for raw in inputs {
         let input: LinkabilitySource = serde_json::from_value(raw.clone())?;
-        if input.version_id == selected || !seen.insert(input.version_id) {
-            return Err(Error::Invalid("Invalid linkability sources"));
+        if input.version_id == selected || !seen.insert((input.purpose, input.version_id)) {
+            return Err(invalid());
         }
-        let mut asset = files.remove(&input.version_id).ok_or_else(changed)?;
-        remaining = remaining.checked_sub(asset.bytes()).ok_or(Error::Limit)?;
+        let asset = files.get(&input.version_id).ok_or_else(changed)?;
+        let (count, remaining) = budgets
+            .entry(input.purpose)
+            .or_insert((0, input.purpose.total_bytes()));
+        *count += 1;
+        *remaining = remaining.checked_sub(asset.bytes()).ok_or(Error::Limit)?;
+        if *count > MAX_PEERS_PER_PURPOSE || asset.bytes() > input.purpose.file_limit() {
+            return Err(Error::Limit);
+        }
+        if let Some(existing) = peers.get(&input.version_id) {
+            if existing.sha256 != input.sha256 {
+                return Err(changed());
+            }
+            continue;
+        }
+        let mut asset = asset.clone();
         let stamp = file_stamp(project, &asset).map_err(|_| changed())?;
-        let sha256 = peer_sha256(project, &mut asset).map_err(|_| changed())?;
+        let sha256 =
+            peer_sha256(project, &mut asset, input.purpose.file_limit()).map_err(|_| changed())?;
         if sha256 != input.sha256 || file_stamp(project, &asset).map_err(|_| changed())? != stamp {
             return Err(changed());
         }
-        peers.push(CheckedPeer {
-            asset,
-            stamp,
-            sha256,
-        });
+        peers.insert(
+            input.version_id,
+            CheckedPeer {
+                asset,
+                stamp,
+                sha256,
+            },
+        );
     }
-    Ok(peers)
+    validate_cross_file_findings(report, &seen, &peers)?;
+    Ok(peers.into_values().collect())
+}
+
+fn validate_cross_file_findings(
+    report: &Value,
+    uses: &BTreeSet<(PeerPurpose, Uuid)>,
+    peers: &BTreeMap<Uuid, CheckedPeer>,
+) -> Result<()> {
+    let invalid = || Error::Invalid("Cross-file finding requires verified source bindings");
+    for finding in report
+        .get("findings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let (purpose, field) = match finding.get("code").and_then(Value::as_str) {
+            Some("exactDuplicate") => (PeerPurpose::ExactDuplicate, "versionId"),
+            Some("visuallySimilar") => (PeerPurpose::Visual, "versionId"),
+            Some("sharedEmbeddedThumbnail" | "sharedXmpIdentifier" | "sharedContainerMember") => {
+                (PeerPurpose::Embedded, "peerVersionId")
+            }
+            _ => continue,
+        };
+        let evidence = finding.get("evidence").ok_or_else(invalid)?;
+        let version = report_id(evidence, field).ok_or_else(invalid)?;
+        if !uses.contains(&(purpose, version)) {
+            return Err(invalid());
+        }
+        if purpose == PeerPurpose::ExactDuplicate {
+            let peer = peers.get(&version).ok_or_else(invalid)?;
+            let digest = Some(peer.sha256.as_str());
+            if digest != report_sha256(report)
+                || digest != evidence.get("sha256").and_then(Value::as_str)
+            {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn report_id(report: &Value, name: &str) -> Option<Uuid> {

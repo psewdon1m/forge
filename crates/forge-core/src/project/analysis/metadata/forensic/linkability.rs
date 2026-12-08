@@ -1,24 +1,19 @@
-use std::{
-    borrow::Cow,
-    time::{Duration, Instant},
-};
+use std::{borrow::Cow, time::Instant};
 
 use roxmltree::{Document, ParsingOptions};
 
 use super::{
-    Confidence, ForensicReport, Kind, LinkabilitySource, MAX_LINKABILITY_BYTES,
-    MAX_LINKABILITY_FILE, MetadataFile, Project, SourceFile, Tools, boundaries, comparison, digest,
-    json, representations,
+    Confidence, ForensicReport, Kind, MetadataFile, PeerPurpose, Project, SourceFile, Tools,
+    boundaries, digest, json, peers::PeerScope, representations,
 };
 use crate::{
-    AssetFormat, Error,
+    AssetFormat,
     project::{
         analysis::metadata::intelligence::{self, Status, png},
-        privacy::{jpeg, source_snapshot::SourceSnapshot},
+        privacy::jpeg,
     },
 };
 
-const DEADLINE: Duration = Duration::from_secs(3);
 const THUMBNAIL_CHECK: &str = "Shared EXIF thumbnails";
 const XMP_CHECK: &str = "Shared XMP identifiers";
 const MEMBERS_CHECK: &str = "Shared container members";
@@ -76,7 +71,7 @@ pub(super) fn compare(
     if !images && !matches!(kind, Some(Kind::Pdf | Kind::Zip)) {
         return;
     }
-    if data.len() as u64 > MAX_LINKABILITY_FILE {
+    if data.len() as u64 > PeerPurpose::Embedded.file_limit() {
         let checks: &[_] = if images {
             &[THUMBNAIL_CHECK, XMP_CHECK]
         } else {
@@ -91,12 +86,7 @@ pub(super) fn compare(
         }
         return;
     }
-    let scope = PeerScope {
-        project,
-        selected,
-        peers,
-        deadline: Instant::now() + DEADLINE,
-    };
+    let scope = PeerScope::new(project, selected, peers);
     if images {
         compare_images(&scope, report, kind, data);
     } else {
@@ -135,7 +125,8 @@ fn compare_images(
         return;
     }
 
-    let coverage = scope.scan(report, readable_image, |report, asset, bytes| {
+    let coverage = scope.scan(PeerPurpose::Embedded, report, readable_image, |report, peer, bytes, _| {
+        let asset = &peer.asset;
         let candidate_kind = boundaries::kind(bytes);
         if let Some(selected_bytes) = selected_thumbnail {
             match representations::thumbnail_bytes(candidate_kind, bytes) {
@@ -194,38 +185,44 @@ fn compare_members(scope: &PeerScope<'_>, report: &mut ForensicReport, data: &[u
     );
     let mut coverage = Coverage(status);
     if !selected.is_empty() {
-        let peers = scope.scan(report, readable_container, |report, asset, bytes| {
-            if !matches!(boundaries::kind(bytes), Some(Kind::Pdf | Kind::Zip)) {
-                coverage.record(Status::Partial);
-                return;
-            }
-            let (candidate, status) = intelligence::member_digests(
-                asset.name(),
-                bytes,
-                tools,
-                &mut expanded,
-                scope.deadline,
-            );
-            coverage.merge_if(true, status);
-            let matches: Vec<_> = selected
-                .iter()
-                .filter_map(|(sha256, members)| {
-                    candidate.get(sha256).map(|peer_members| {
+        let peers = scope.scan(
+            PeerPurpose::Embedded,
+            report,
+            readable_container,
+            |report, peer, bytes, _| {
+                let asset = &peer.asset;
+                if !matches!(boundaries::kind(bytes), Some(Kind::Pdf | Kind::Zip)) {
+                    coverage.record(Status::Partial);
+                    return;
+                }
+                let (candidate, status) = intelligence::member_digests(
+                    asset.name(),
+                    bytes,
+                    tools,
+                    &mut expanded,
+                    scope.deadline,
+                );
+                coverage.merge_if(true, status);
+                let matches: Vec<_> = selected
+                    .iter()
+                    .filter_map(|(sha256, members)| {
+                        candidate.get(sha256).map(|peer_members| {
                     json!({ "sha256": sha256, "members": members, "peerMembers": peer_members })
                 })
-                })
-                .collect();
-            if !matches.is_empty() {
-                report.finding(
-                    "sharedContainerMember",
-                    "Identical embedded content in another file",
-                    Confidence::Computed,
-                    "SHA-256 of verified, decoded PDF attachments and ZIP members",
-                    json!({ "peerVersionId": asset.version_id(), "peerName": asset.name(),
+                    })
+                    .collect();
+                if !matches.is_empty() {
+                    report.finding(
+                        "sharedContainerMember",
+                        "Identical embedded content in another file",
+                        Confidence::Computed,
+                        "SHA-256 of verified, decoded PDF attachments and ZIP members",
+                        json!({ "peerVersionId": asset.version_id(), "peerName": asset.name(),
                         "distinctMatches": matches.len(), "matches": matches }),
-                );
-            }
-        });
+                    );
+                }
+            },
+        );
         coverage.merge_if(true, peers);
     }
     let detail = if selected.is_empty() {
@@ -234,74 +231,6 @@ fn compare_members(scope: &PeerScope<'_>, report: &mut ForensicReport, data: &[u
         "Compared decoded, nonempty top-level PDF attachments and ZIP members in this Metadata result."
     };
     coverage.report(report, MEMBERS_CHECK, detail);
-}
-
-struct PeerScope<'a> {
-    project: &'a Project,
-    selected: &'a SourceFile,
-    peers: &'a [MetadataFile],
-    deadline: Instant,
-}
-
-impl PeerScope<'_> {
-    fn scan(
-        &self,
-        report: &mut ForensicReport,
-        eligible: fn(&MetadataFile) -> bool,
-        mut inspect: impl FnMut(&mut ForensicReport, &SourceFile, &[u8]),
-    ) -> Status {
-        let mut coverage = Coverage(Status::Complete);
-        let mut remaining = MAX_LINKABILITY_BYTES;
-        let mut attempted = 0;
-        let selected_version = self.selected.version_id();
-        let selected_digest = report.file_sha256.clone();
-        for peer in self
-            .peers
-            .iter()
-            .filter(|peer| peer.asset.version_id() != selected_version && eligible(peer))
-        {
-            let asset = &peer.asset;
-            let known_hash = comparison::hash(asset);
-            if known_hash.is_some() && known_hash == selected_digest.as_deref() {
-                continue;
-            }
-            if attempted == super::MAX_LINKABILITY_PEERS || Instant::now() >= self.deadline {
-                return Status::Limit;
-            }
-            let size = asset.bytes();
-            if size > remaining || size > MAX_LINKABILITY_FILE {
-                coverage.record(Status::Limit);
-                continue;
-            }
-            remaining -= size;
-            attempted += 1;
-            let mut asset = asset.clone();
-            let snapshot =
-                SourceSnapshot::read(self.project, &mut asset, MAX_LINKABILITY_FILE, || {
-                    if Instant::now() < self.deadline {
-                        Ok(())
-                    } else {
-                        Err(Error::Limit)
-                    }
-                });
-            match snapshot {
-                Ok(snapshot) => {
-                    let (bytes, identity) = snapshot.into_parts();
-                    if selected_digest.as_deref() == Some(identity.sha256.as_str()) {
-                        continue;
-                    }
-                    report.linkability_sources.push(LinkabilitySource {
-                        version_id: identity.version_id,
-                        sha256: identity.sha256,
-                    });
-                    inspect(report, &asset, &bytes);
-                }
-                Err(Error::Limit) => coverage.record(Status::Limit),
-                Err(_) => coverage.record(Status::Partial),
-            }
-        }
-        coverage.0
-    }
 }
 
 fn readable_container(file: &MetadataFile) -> bool {

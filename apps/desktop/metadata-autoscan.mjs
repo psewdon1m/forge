@@ -88,6 +88,10 @@ function collectRisks(item, pass, report) {
         note('sharedContainerMember', 'reviewRepresentations',
           { reportKind: 'forensic', findingCode: finding.code, confidence: finding.confidence });
       }
+      if (finding.code === 'exactDuplicate' && finding.confidence === 'computed') {
+        note('exactDuplicate', 'reviewRepresentations',
+          { reportKind: 'forensic', findingCode: finding.code, confidence: finding.confidence });
+      }
       if (finding.code === 'sharedXmpIdentifier' && finding.confidence === 'recorded') {
         note('sharedXmpIdentifier', 'removeMetadata',
           { reportKind: 'forensic', findingCode: finding.code, confidence: finding.confidence });

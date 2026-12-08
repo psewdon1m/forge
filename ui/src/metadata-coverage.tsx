@@ -24,6 +24,7 @@ const riskNames: Record<string, string> = {
   parserDisagreement: 'Different results from the file parsers',
   sharedEmbeddedThumbnail: 'The same embedded EXIF thumbnail appears in another file',
   sharedContainerMember: 'Another file contains the same embedded content',
+  exactDuplicate: 'Another file has the same verified bytes',
   sharedXmpIdentifier: 'Another file records the same XMP identifier',
 };
 
