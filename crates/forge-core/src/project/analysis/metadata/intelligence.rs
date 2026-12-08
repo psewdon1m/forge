@@ -1,7 +1,10 @@
 mod containers;
+mod issues;
 mod models;
 mod png;
 mod structures;
+
+pub(super) use issues::StructureIssue;
 
 use std::{
     collections::HashMap,
@@ -103,6 +106,10 @@ pub(super) struct Artifact {
     bytes: Option<u64>,
     sha256: Option<String>,
     status: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<StructureIssue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -120,6 +127,8 @@ pub(super) struct Diagnostic {
     analyzer: String,
     status: Status,
     message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<StructureIssue>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -175,12 +184,34 @@ impl Intelligence {
     }
 
     pub(super) fn diagnostic(&mut self, file: &str, analyzer: &str, status: Status, message: &str) {
+        self.add_diagnostic(file, analyzer, status, message, None);
+    }
+
+    pub(super) fn structure_issue(&mut self, file: &str, analyzer: &str, reason: StructureIssue) {
+        self.add_diagnostic(
+            file,
+            analyzer,
+            reason.status(),
+            reason.detail(),
+            Some(reason),
+        );
+    }
+
+    fn add_diagnostic(
+        &mut self,
+        file: &str,
+        analyzer: &str,
+        status: Status,
+        message: &str,
+        reason: Option<StructureIssue>,
+    ) {
         if self.diagnostics.len() < MAX_BLOCKS {
             self.diagnostics.push(Diagnostic {
                 file: file.into(),
                 analyzer: analyzer.into(),
                 status,
                 message: message.into(),
+                reason,
             });
         }
     }
@@ -613,12 +644,8 @@ impl Walk<'_> {
             return Ok(());
         }
         if Instant::now() >= self.deadline {
-            self.report.diagnostic(
-                id,
-                "Structure",
-                Status::Limit,
-                "The structure inspection time budget was reached.",
-            );
+            self.report
+                .structure_issue(id, "Structure", StructureIssue::InspectionTimeout);
             return Ok(());
         }
         let members = if bytes.starts_with(png::SIGNATURE) {
@@ -643,43 +670,50 @@ impl Walk<'_> {
         if let Some(reason) = members.issue {
             self.report.diagnostic(id, analyzer, members.status, reason);
         }
+        for reason in &members.reasons {
+            self.report.structure_issue(id, analyzer, *reason);
+        }
         for (property, value) in std::mem::take(&mut members.facts) {
             self.report.fact(id, analyzer, &property, value);
         }
         let mut partial = false;
         for member in members.take_entries() {
-            if Instant::now() >= self.deadline || self.report.artifacts.len() >= MAX_ARTIFACTS {
-                self.report.diagnostic(
-                    id,
-                    analyzer,
-                    Status::Limit,
-                    "The artifact count or time budget was reached.",
-                );
+            let stop = if Instant::now() >= self.deadline {
+                Some(StructureIssue::InspectionTimeout)
+            } else if self.report.artifacts.len() >= MAX_ARTIFACTS {
+                Some(StructureIssue::ArtifactCountLimit)
+            } else {
+                None
+            };
+            if let Some(reason) = stop {
+                self.report.structure_issue(id, analyzer, reason);
                 partial = true;
                 break;
             }
             let artifact_id = super::digest(
                 format!("{}:{id}:{}:{}", self.source, member.index, member.name).as_bytes(),
             );
-            let mut status = member.status;
+            let mut reason = member.reason;
             let mut data = None;
-            if status == Status::Complete {
-                let max = self.remaining.min(MAX_MEMBER);
-                if depth >= MAX_DEPTH
-                    || member.bytes.is_some_and(|bytes| bytes > max as u64)
-                    || max == 0
-                {
-                    status = Status::Limit;
+            if member.status == Status::Complete {
+                if let Some(limit) = self.member_limit(member.bytes, depth) {
+                    reason = Some(limit);
                 } else {
-                    match members.read(self.tools, &member, max, self.deadline)? {
+                    match members.read(
+                        self.tools,
+                        &member,
+                        self.remaining.min(MAX_MEMBER),
+                        self.deadline,
+                    )? {
                         Ok(bytes) => {
                             self.remaining -= bytes.len();
                             data = Some(bytes);
                         }
-                        Err(error) => status = error,
+                        Err(issue) => reason = Some(issue),
                     }
                 }
             }
+            let status = reason.map_or(member.status, StructureIssue::status);
             partial |= status != Status::Complete;
             self.report.relationships.push(Relationship {
                 from: id.into(),
@@ -692,7 +726,12 @@ impl Walk<'_> {
                 bytes: member.bytes,
                 sha256: data.as_ref().map(|bytes| super::digest(bytes)),
                 status,
+                reason,
+                detail: reason.map(|issue| issue.detail().into()),
             });
+            if let Some(issue) = reason {
+                self.report.structure_issue(&artifact_id, analyzer, issue);
+            }
             if let Some(data) = data {
                 if self.wanted == Some(artifact_id.as_str()) {
                     self.found = Some(data);
@@ -732,6 +771,19 @@ impl Walk<'_> {
             },
         );
         Ok(())
+    }
+
+    fn member_limit(&self, declared: Option<u64>, depth: usize) -> Option<StructureIssue> {
+        if depth >= MAX_DEPTH {
+            Some(StructureIssue::NestedDepthLimit)
+        } else if declared.is_some_and(|bytes| bytes > MAX_MEMBER as u64) {
+            Some(StructureIssue::MemberByteLimit)
+        } else if self.remaining == 0 || declared.is_some_and(|bytes| bytes > self.remaining as u64)
+        {
+            Some(StructureIssue::TotalExpandedByteLimit)
+        } else {
+            None
+        }
     }
 
     fn enrich_embedded(

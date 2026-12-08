@@ -265,10 +265,14 @@ pub fn inspect_structure() -> io::Result<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use lopdf::Object;
     use serde_json::{Value, json};
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     const OBJECT_LIMIT: usize = 256;
     const PAGE_LIMIT: usize = 32;
+    const LINK_LIMIT: usize = 16;
+    const ANCESTOR_LIMIT: usize = 32;
+    const ATTACHMENT_SEARCH_LIMIT: usize = 20_000;
+    const ATTACHMENT_COUNT_LIMIT: usize = 24;
     const TOTAL_ATTACHMENTS: usize = 2 * 1024 * 1024;
     restrict_memory()?;
     let mut bytes = Vec::new();
@@ -279,15 +283,26 @@ pub fn inspect_structure() -> io::Result<()> {
     if bytes.len() as u64 > MAX_PDF_BYTES {
         return Err(io::Error::other("PDF structure length limit"));
     }
-    let document = Document::load_mem_with_options(
+    let document = match Document::load_mem_with_options(
         &bytes,
         LoadOptions {
             strict: true,
             max_decompressed_size: Some(STREAM_LIMIT),
             ..LoadOptions::default()
         },
-    )
-    .map_err(io::Error::other)?;
+    ) {
+        Ok(document) => document,
+        Err(error) => {
+            let failure = if classify(error) == LIMIT {
+                "pdf_parser_limit"
+            } else {
+                "pdf_parse_failed"
+            };
+            return serde_json::to_writer(io::stdout().lock(), &json!({
+                "facts": [], "encrypted": false, "failure": failure, "issues": [], "attachments": [],
+            })).map_err(io::Error::other);
+        }
+    };
     let mut facts = vec![
         ("PDF version", json!(document.version)),
         ("Objects", json!(document.objects.len())),
@@ -296,7 +311,7 @@ pub fn inspect_structure() -> io::Result<()> {
         return serde_json::to_writer(
             io::stdout().lock(),
             &json!({
-                "facts": facts, "encrypted": true, "limited": false, "attachments": []
+                "facts": facts, "encrypted": true, "issues": [], "attachments": []
             }),
         )
         .map_err(io::Error::other);
@@ -324,15 +339,36 @@ pub fn inspect_structure() -> io::Result<()> {
         .collect();
     facts.push(("Object index", json!(object_index)));
     let page_ids: Vec<_> = document.page_iter().take(PAGE_LIMIT + 1).collect();
+    let mut issues = BTreeSet::new();
+    if document.objects.len() > OBJECT_LIMIT {
+        issues.insert("pdf_object_index_limit");
+    }
+    if page_ids.len() > PAGE_LIMIT {
+        issues.insert("pdf_page_index_limit");
+    }
+    if document.objects.len() > ATTACHMENT_SEARCH_LIMIT {
+        issues.insert("pdf_attachment_search_limit");
+    }
     let mut pages = Vec::new();
     for (index, &page) in page_ids.iter().take(PAGE_LIMIT).enumerate() {
         let mut boxes = BTreeMap::new();
         let mut ancestor = Some(page);
-        for _ in 0..32 {
-            let Some(dictionary) = ancestor
-                .and_then(|id| document.get_object(id).ok())
+        let mut visited = BTreeSet::new();
+        while let Some(id) = ancestor {
+            if !visited.insert(id) {
+                issues.insert("pdf_page_tree_cycle");
+                break;
+            }
+            if visited.len() > ANCESTOR_LIMIT {
+                issues.insert("pdf_page_ancestor_limit");
+                break;
+            }
+            let Some(dictionary) = document
+                .get_object(id)
+                .ok()
                 .and_then(|object| object.as_dict().ok())
             else {
+                issues.insert("pdf_page_parent_unreadable");
                 break;
             };
             for name in ["MediaBox", "CropBox", "BleedBox", "TrimBox", "ArtBox"] {
@@ -361,7 +397,7 @@ pub fn inspect_structure() -> io::Result<()> {
                 .and_then(Object::as_reference)
                 .ok();
         }
-        let links: Vec<_> = document
+        let mut links: Vec<_> = document
             .get_page_annotations(page)
             .unwrap_or_default()
             .into_iter()
@@ -377,15 +413,18 @@ pub fn inspect_structure() -> io::Result<()> {
                 let uri = action.get(b"URI").and_then(Object::as_str).ok()?;
                 Some(bounded_pdf_text(uri))
             })
-            .take(16)
+            .take(LINK_LIMIT + 1)
             .collect();
+        if links.len() > LINK_LIMIT {
+            issues.insert("pdf_page_annotation_limit");
+            links.truncate(LINK_LIMIT);
+        }
         pages.push(json!({"page": index + 1, "boxes": boxes, "links": links}));
     }
     facts.push(("Pages inspected", json!(pages)));
     let mut remaining = TOTAL_ATTACHMENTS;
     let mut attachments: Vec<Value> = Vec::new();
-    let mut limited = document.objects.len() > OBJECT_LIMIT || page_ids.len() > PAGE_LIMIT;
-    for object in document.objects.values().take(20_000) {
+    for object in document.objects.values().take(ATTACHMENT_SEARCH_LIMIT) {
         let Ok(dictionary) = object.as_dict() else {
             continue;
         };
@@ -396,8 +435,8 @@ pub fn inspect_structure() -> io::Result<()> {
         else {
             continue;
         };
-        if attachments.len() >= 24 {
-            limited = true;
+        if attachments.len() >= ATTACHMENT_COUNT_LIMIT {
+            issues.insert("pdf_attachment_count_limit");
             break;
         }
         let name = [b"UF".as_slice(), b"F"]
@@ -412,32 +451,54 @@ pub fn inspect_structure() -> io::Result<()> {
                 .and_then(|(_, value)| value.as_stream())
                 .ok()
         });
-        let data = stream.and_then(|stream| {
-            if remaining == 0 {
-                return None;
+        match structure_attachment(stream, remaining) {
+            Ok(data) => {
+                remaining -= data.len();
+                attachments.push(
+                    json!({"name": name, "bytes": data.len(), "data": STANDARD.encode(data)}),
+                );
             }
-            if stream.dict.has(b"Filter") {
-                stream.decompressed_content().ok()
-            } else {
-                Some(stream.content.clone())
+            Err(reason) => {
+                issues.insert(reason);
+                attachments
+                    .push(json!({"name": name, "bytes": null, "data": null, "reason": reason}));
             }
-        });
-        let size = data.as_ref().map(Vec::len);
-        if let Some(data) = data.filter(|data| data.len() <= remaining) {
-            remaining -= data.len();
-            attachments.push(json!({"name": name, "bytes": size, "data": STANDARD.encode(data)}));
-        } else {
-            limited = true;
-            attachments.push(json!({"name": name, "bytes": size, "data": null}));
         }
     }
     serde_json::to_writer(
         io::stdout().lock(),
         &json!({
-            "facts": facts, "encrypted": false, "limited": limited, "attachments": attachments,
+            "facts": facts, "encrypted": false, "issues": issues, "attachments": attachments,
         }),
     )
     .map_err(io::Error::other)
+}
+
+fn structure_attachment(
+    stream: Option<&lopdf::Stream>,
+    remaining: usize,
+) -> std::result::Result<Vec<u8>, &'static str> {
+    let stream = stream.ok_or("pdf_attachment_unreadable")?;
+    if stream.dict.has(b"Filter") {
+        if remaining == 0 {
+            return Err("pdf_attachment_byte_limit");
+        }
+        return stream
+            .decompressed_content_with_limit(remaining)
+            .map_err(|error| match error {
+                lopdf::Error::Decompress(DecompressError::MemoryLimitExceeded { .. }) => {
+                    "pdf_attachment_byte_limit"
+                }
+                lopdf::Error::Decompress(DecompressError::TooManyFilters { .. }) => {
+                    "pdf_attachment_filter_limit"
+                }
+                _ => "pdf_attachment_unreadable",
+            });
+    }
+    if stream.content.len() > remaining {
+        return Err("pdf_attachment_byte_limit");
+    }
+    Ok(stream.content.clone())
 }
 
 fn bounded_pdf_text(bytes: &[u8]) -> String {

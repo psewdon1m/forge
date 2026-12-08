@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use serde_json::json;
 
-use super::{Intelligence, Status, le};
+use super::{Intelligence, StructureIssue, le};
 
 const MAX_DIRECTORIES: usize = 32;
 const MAX_ENTRIES: usize = 512;
@@ -59,51 +59,58 @@ struct Inventory<'a> {
 }
 
 impl Inventory<'_> {
-    fn directory(&mut self, offset: usize) -> Result<(), Status> {
-        if self.active.contains(&offset) || offset < 2 * self.layout.offset_width() {
-            return Err(Status::Malformed);
+    fn directory(&mut self, offset: usize) -> Result<(), StructureIssue> {
+        if self.active.contains(&offset) {
+            return Err(StructureIssue::TiffIfdCycle);
+        }
+        if offset < 2 * self.layout.offset_width() || offset >= self.bytes.len() {
+            return Err(StructureIssue::TiffIfdOffsetInvalid);
         }
         if self.visited.contains(&offset) {
             return Ok(());
         }
         if self.visited.len() == MAX_DIRECTORIES {
-            return Err(Status::Limit);
+            return Err(StructureIssue::TiffIfdCountLimit);
         }
         let bytes = self.bytes;
-        let directory = bytes.get(offset..).ok_or(Status::Malformed)?;
+        let directory = &bytes[offset..];
         let width = self.layout.offset_width();
         let count_width = if self.layout.wide { 8 } else { 2 };
         let entry_width = 4 + 2 * width;
         let entries = self
             .layout
             .number(directory, 0, count_width)
-            .ok_or(Status::Malformed)?;
+            .ok_or(StructureIssue::TiffIfdTableTruncated)?;
         if entries == 0 {
-            return Err(Status::Malformed);
+            return Err(StructureIssue::TiffIfdEmpty);
         }
         let entries_end = entries
             .checked_mul(entry_width)
             .and_then(|length| length.checked_add(count_width))
             .filter(|&end| end <= directory.len())
-            .ok_or(Status::Malformed)?;
+            .ok_or(StructureIssue::TiffIfdTableTruncated)?;
         let next = self
             .layout
             .number(directory, entries_end, width)
-            .ok_or(Status::Malformed)?;
-        if entries > MAX_ENTRIES
-            || !self.report.block(
-                self.file,
-                "TIFF image file directory",
-                offset,
-                entries_end + width,
-            )
-        {
-            return Err(Status::Limit);
+            .ok_or(StructureIssue::TiffIfdTableTruncated)?;
+        if entries > MAX_ENTRIES {
+            return Err(StructureIssue::TiffIfdEntryLimit);
+        }
+        if !self.report.block(
+            self.file,
+            "TIFF image file directory",
+            offset,
+            entries_end + width,
+        ) {
+            return Err(StructureIssue::StructureBlockLimit);
         }
         self.visited.insert(offset);
         self.active.insert(offset);
         for entry in directory[count_width..entries_end].chunks_exact(entry_width) {
-            let tag = self.layout.number(entry, 0, 2).ok_or(Status::Malformed)?;
+            let tag = self
+                .layout
+                .number(entry, 0, 2)
+                .ok_or(StructureIssue::TiffIfdTableTruncated)?;
             if matches!(tag, 330 | 34665 | 34853 | 40965) {
                 self.references(entry, tag == 330)?;
             }
@@ -115,22 +122,22 @@ impl Inventory<'_> {
         Ok(())
     }
 
-    fn references(&mut self, entry: &[u8], array: bool) -> Result<(), Status> {
+    fn references(&mut self, entry: &[u8], array: bool) -> Result<(), StructureIssue> {
         let offset_width = self.layout.offset_width();
         let pointer_width = match self.layout.number(entry, 2, 2) {
             Some(4 | 13) => 4,
             Some(16 | 18) if self.layout.wide => 8,
-            _ => return Err(Status::Malformed),
+            _ => return Err(StructureIssue::TiffIfdReferenceInvalid),
         };
         let count = self
             .layout
             .number(entry, 4, offset_width)
-            .ok_or(Status::Malformed)?;
+            .ok_or(StructureIssue::TiffIfdReferenceInvalid)?;
         if count == 0 || (!array && count != 1) {
-            return Err(Status::Malformed);
+            return Err(StructureIssue::TiffIfdReferenceInvalid);
         }
         if count > MAX_DIRECTORIES {
-            return Err(Status::Limit);
+            return Err(StructureIssue::TiffIfdCountLimit);
         }
         let field = &entry[4 + offset_width..];
         let length = count * pointer_width;
@@ -141,29 +148,33 @@ impl Inventory<'_> {
             let start = self
                 .layout
                 .number(field, 0, offset_width)
-                .ok_or(Status::Malformed)?;
+                .ok_or(StructureIssue::TiffIfdReferenceInvalid)?;
             if start < 2 * offset_width {
-                return Err(Status::Malformed);
+                return Err(StructureIssue::TiffIfdReferenceInvalid);
             }
             bytes
                 .get(start..)
                 .and_then(|view| view.get(..length))
-                .ok_or(Status::Malformed)?
+                .ok_or(StructureIssue::TiffIfdReferenceInvalid)?
         };
         for pointer in offsets.chunks_exact(pointer_width) {
             self.directory(
                 self.layout
                     .number(pointer, 0, pointer_width)
-                    .ok_or(Status::Malformed)?,
+                    .ok_or(StructureIssue::TiffIfdReferenceInvalid)?,
             )?;
         }
         Ok(())
     }
 }
 
-pub(super) fn inspect(report: &mut Intelligence, file: &str, bytes: &[u8]) -> Status {
+pub(super) fn inspect(
+    report: &mut Intelligence,
+    file: &str,
+    bytes: &[u8],
+) -> Result<(), StructureIssue> {
     let Some((layout, root)) = Layout::header(bytes) else {
-        return Status::Malformed;
+        return Err(StructureIssue::TiffHeaderInvalid);
     };
     report.fact(
         file,
@@ -186,5 +197,5 @@ pub(super) fn inspect(report: &mut Intelligence, file: &str, bytes: &[u8]) -> St
         "Image file directories inspected",
         json!(inventory.visited.len()),
     );
-    result.err().unwrap_or(Status::Complete)
+    result
 }

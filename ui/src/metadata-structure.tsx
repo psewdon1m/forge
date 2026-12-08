@@ -112,12 +112,16 @@ export function StructureEvidence({ view, ...selection }: MetadataSelection & { 
         {entry.file === 'root' ? 'File' : report.artifacts.find(item => item.id === entry.file)?.name}
         {' · '}{entry.analyzer}{' · '}{entry.reason ? readerIssueText[entry.reason] : statusText[entry.status]}
       </li>)}</ul>
-      {report.diagnostics.map((entry, index) => <p key={index}><strong>{entry.analyzer}</strong> · {entry.message}</p>)}
+      {report.diagnostics.map((entry, index) => {
+        const asset = report.artifacts.find(item => item.id === entry.file);
+        return <p key={index}><strong>{entry.analyzer}{asset && ' · ' + asset.name}</strong> · {entry.message}</p>;
+      })}
     </> : view === 'Embedded assets' ? <>
       {report.artifacts.length === 0 ? <p>No embedded assets were listed.</p>
         : <AssetTree structure={report} selected={selected} choose={select} />}
       {item && <section aria-label="Selected embedded asset">
         <h3>{item.name}</h3>
+        {item.detail && <p>{item.detail}</p>}
         {item.bytes !== null && <p>{item.bytes.toLocaleString()} bytes</p>}
         {item.sha256 && <p><code>{item.sha256}</code></p>}
         {item.status === 'complete' && <button type="button" disabled={busy} onClick={() => void exportItem(item)}>Export embedded asset</button>}

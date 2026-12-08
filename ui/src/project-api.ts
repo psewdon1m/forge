@@ -332,9 +332,10 @@ export type MetadataStructure = {
     };
   }[];
   blocks: { file: string; kind: string; offset: number; bytes: number }[];
-  artifacts: { id: string; name: string; bytes: number | null; sha256: string | null; status: MetadataStructureStatus }[];
+  artifacts: { id: string; name: string; bytes: number | null; sha256: string | null; status: MetadataStructureStatus;
+    reason?: string; detail?: string }[];
   relationships: { from: string; to: string; kind: string }[];
-  diagnostics: { file: string; analyzer: string; status: MetadataStructureStatus; message: string }[];
+  diagnostics: { file: string; analyzer: string; status: MetadataStructureStatus; message: string; reason?: string }[];
   coverage: { file: string; analyzer: string; status: MetadataStructureStatus; reason?: MetadataReaderIssue }[];
 };
 export type MetadataObservation = {

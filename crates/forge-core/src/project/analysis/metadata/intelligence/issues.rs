@@ -1,0 +1,165 @@
+use serde::{Deserialize, Serialize};
+
+use super::Status;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::project::analysis::metadata) enum StructureIssue {
+    MemberByteLimit,
+    TotalExpandedByteLimit,
+    NestedDepthLimit,
+    DecodedOutputLimit,
+    ArtifactCountLimit,
+    InspectionTimeout,
+    ArchiveDirectoryInvalid,
+    ArchiveMemberUnreadable,
+    ArchiveMemberSizeMismatch,
+    ArchiveReaderMissing,
+    UnsafeMemberPath,
+    UnsupportedMember,
+    TiffHeaderInvalid,
+    TiffIfdCycle,
+    TiffIfdOffsetInvalid,
+    TiffIfdTableTruncated,
+    TiffIfdEmpty,
+    TiffIfdEntryLimit,
+    TiffIfdCountLimit,
+    TiffIfdReferenceInvalid,
+    StructureBlockLimit,
+    PdfInputLimit,
+    PdfParserLimit,
+    PdfParseFailed,
+    PdfWorkerFailed,
+    PdfReaderOutputLimit,
+    PdfObjectIndexLimit,
+    PdfPageIndexLimit,
+    PdfPageAncestorLimit,
+    PdfPageTreeCycle,
+    PdfPageParentUnreadable,
+    PdfPageAnnotationLimit,
+    PdfAttachmentCountLimit,
+    PdfAttachmentSearchLimit,
+    PdfAttachmentByteLimit,
+    PdfAttachmentFilterLimit,
+    PdfAttachmentUnreadable,
+}
+
+impl StructureIssue {
+    pub(super) fn status(self) -> Status {
+        match self {
+            Self::MemberByteLimit
+            | Self::TotalExpandedByteLimit
+            | Self::NestedDepthLimit
+            | Self::DecodedOutputLimit
+            | Self::ArtifactCountLimit
+            | Self::InspectionTimeout
+            | Self::TiffIfdEntryLimit
+            | Self::TiffIfdCountLimit
+            | Self::StructureBlockLimit
+            | Self::PdfInputLimit
+            | Self::PdfParserLimit
+            | Self::PdfReaderOutputLimit
+            | Self::PdfObjectIndexLimit
+            | Self::PdfPageIndexLimit
+            | Self::PdfPageAncestorLimit
+            | Self::PdfPageAnnotationLimit
+            | Self::PdfAttachmentCountLimit
+            | Self::PdfAttachmentSearchLimit
+            | Self::PdfAttachmentByteLimit
+            | Self::PdfAttachmentFilterLimit => Status::Limit,
+            Self::ArchiveDirectoryInvalid
+            | Self::ArchiveMemberUnreadable
+            | Self::ArchiveMemberSizeMismatch
+            | Self::TiffHeaderInvalid
+            | Self::TiffIfdCycle
+            | Self::TiffIfdOffsetInvalid
+            | Self::TiffIfdTableTruncated
+            | Self::TiffIfdEmpty
+            | Self::TiffIfdReferenceInvalid
+            | Self::PdfParseFailed
+            | Self::PdfPageTreeCycle
+            | Self::PdfPageParentUnreadable
+            | Self::PdfAttachmentUnreadable => Status::Malformed,
+            Self::UnsafeMemberPath | Self::UnsupportedMember => Status::Unsupported,
+            Self::ArchiveReaderMissing | Self::PdfWorkerFailed => Status::Unavailable,
+        }
+    }
+
+    pub(in crate::project::analysis::metadata) fn detail(self) -> &'static str {
+        match self {
+            Self::MemberByteLimit => "This member exceeds the per-member expanded-byte limit.",
+            Self::TotalExpandedByteLimit => {
+                "This member exceeds the remaining expanded-byte budget for the source."
+            }
+            Self::NestedDepthLimit => {
+                "The nested representation is beyond the supported extraction depth."
+            }
+            Self::DecodedOutputLimit => {
+                "The reader produced more bytes than the allowed output for this member."
+            }
+            Self::ArtifactCountLimit => "The source has more members than the inventory can list.",
+            Self::InspectionTimeout => "The inspection reached its time limit.",
+            Self::ArchiveDirectoryInvalid => "The ZIP central directory could not be read.",
+            Self::ArchiveMemberUnreadable => {
+                "The member could not be read or failed its integrity check."
+            }
+            Self::ArchiveMemberSizeMismatch => {
+                "The member's available content and declared size disagree."
+            }
+            Self::ArchiveReaderMissing => "The required archive reader is missing.",
+            Self::UnsafeMemberPath => "The member has an unsafe path or is a filesystem link.",
+            Self::UnsupportedMember => "The member representation is not supported by this reader.",
+            Self::TiffHeaderInvalid => {
+                "The TIFF header is incomplete or has invalid offset fields."
+            }
+            Self::TiffIfdCycle => "An IFD pointer loops back to an active TIFF directory.",
+            Self::TiffIfdOffsetInvalid => "An IFD starts outside the TIFF directory area.",
+            Self::TiffIfdTableTruncated => {
+                "The IFD entries or next-directory pointer extend past the available bytes."
+            }
+            Self::TiffIfdEmpty => "The IFD declares no entries.",
+            Self::TiffIfdEntryLimit => "The IFD exceeds the maximum entries per directory.",
+            Self::TiffIfdCountLimit => "The TIFF exceeds the maximum number of directories.",
+            Self::TiffIfdReferenceInvalid => {
+                "An IFD pointer array has an invalid type, count or byte range."
+            }
+            Self::StructureBlockLimit => "The structure map has reached its block limit.",
+            Self::PdfInputLimit => "The PDF exceeds the structure reader's input size limit.",
+            Self::PdfParserLimit => "The PDF parser reached a stream-decoding limit.",
+            Self::PdfParseFailed => "The PDF structure could not be parsed.",
+            Self::PdfWorkerFailed => "The PDF structure worker stopped without a usable result.",
+            Self::PdfReaderOutputLimit => "The PDF structure worker exceeded its output limit.",
+            Self::PdfObjectIndexLimit => {
+                "The PDF structure report lists only the first 256 objects."
+            }
+            Self::PdfPageIndexLimit => "The PDF structure report covers only the first 32 pages.",
+            Self::PdfPageAncestorLimit => {
+                "The PDF page hierarchy exceeds the inherited-property lookup limit."
+            }
+            Self::PdfPageTreeCycle => {
+                "A PDF page points to an ancestor already inspected for that page."
+            }
+            Self::PdfPageParentUnreadable => {
+                "An inherited PDF page property references an unreadable parent."
+            }
+            Self::PdfPageAnnotationLimit => {
+                "The PDF structure report lists at most 16 links per page."
+            }
+            Self::PdfAttachmentCountLimit => {
+                "The PDF structure report lists at most 24 attachments."
+            }
+            Self::PdfAttachmentSearchLimit => {
+                "The search for PDF attachments reached its object budget."
+            }
+            Self::PdfAttachmentByteLimit => {
+                "The PDF attachment exceeds the remaining decoded-byte budget."
+            }
+            Self::PdfAttachmentFilterLimit => {
+                "The PDF attachment exceeds the permitted filter-chain complexity."
+            }
+            Self::PdfAttachmentUnreadable => {
+                "The PDF attachment stream is missing or could not be decoded."
+            }
+        }
+    }
+}

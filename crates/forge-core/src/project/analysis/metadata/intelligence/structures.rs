@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{Intelligence, Status};
+use super::{Intelligence, Status, StructureIssue};
 use crate::{AssetFormat, assets::AssetStore, palette};
 
 pub(super) fn inspect(
@@ -10,17 +10,25 @@ pub(super) fn inspect(
     extension: &str,
     bytes: &[u8],
 ) {
+    if matches!(
+        bytes.get(..4),
+        Some(b"II*\0" | b"MM\0*" | b"II+\0" | b"MM\0+")
+    ) {
+        const TIFF: &str = "TIFF directories";
+        let result = tiff::inspect(report, file, bytes);
+        let status = result.map_or_else(StructureIssue::status, |_| Status::Complete);
+        report.coverage(file, TIFF, status);
+        if let Err(reason) = result {
+            report.structure_issue(file, TIFF, reason);
+        }
+        return;
+    }
     let result = if bytes.starts_with(b"\xff\xd8\xff") {
         Some(("JPEG segments", jpeg(report, file, bytes)))
     } else if bytes.starts_with(b"RIFF") || bytes.starts_with(b"RF64") {
         Some(("RIFF chunks", riff(report, file, bytes)))
     } else if bytes.starts_with(b"\x76\x2f\x31\x01") {
         Some(("OpenEXR headers", exr(report, file, bytes)))
-    } else if matches!(
-        bytes.get(..4),
-        Some(b"II*\0" | b"MM\0*" | b"II+\0" | b"MM\0+")
-    ) {
-        Some(("TIFF directories", tiff::inspect(report, file, bytes)))
     } else if bytes.get(36..40) == Some(b"acsp") && bytes.len() >= 128 {
         report.fact(file, "ICC", "Profile class", json!(code(&bytes[12..16])));
         report.fact(file, "ICC", "Color space", json!(code(&bytes[16..20])));

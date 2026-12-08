@@ -9,7 +9,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{MAX_ARTIFACTS, Status};
+use super::{MAX_ARTIFACTS, Status, StructureIssue};
 use crate::{
     Result,
     local_tool::{Scratch, ToolOutput, run_bounded},
@@ -22,6 +22,7 @@ pub(super) struct Members<'a> {
     pub name: &'static str,
     pub status: Status,
     pub issue: Option<&'static str>,
+    pub reasons: Vec<StructureIssue>,
     pub facts: Vec<(String, Value)>,
     pub entries: Vec<Member>,
     reader: Reader<'a>,
@@ -40,6 +41,7 @@ pub(super) struct Member {
     pub name: String,
     pub bytes: Option<u64>,
     pub status: Status,
+    pub reason: Option<StructureIssue>,
 }
 
 impl<'a> Members<'a> {
@@ -48,6 +50,7 @@ impl<'a> Members<'a> {
             name,
             status: Status::Complete,
             issue: None,
+            reasons: vec![],
             facts: vec![],
             entries: vec![],
             reader,
@@ -75,6 +78,7 @@ impl<'a> Members<'a> {
             name: visible_name(name),
             bytes: content.as_ref().map(|bytes| bytes.len() as u64),
             status,
+            reason: None,
         });
         contents.push(content);
     }
@@ -83,6 +87,14 @@ impl<'a> Members<'a> {
         Self {
             status,
             issue: Some(reason),
+            ..Self::new(name, Reader::Empty)
+        }
+    }
+
+    fn stopped(name: &'static str, reason: StructureIssue) -> Self {
+        Self {
+            status: reason.status(),
+            reasons: vec![reason],
             ..Self::new(name, Reader::Empty)
         }
     }
@@ -97,19 +109,28 @@ impl<'a> Members<'a> {
         member: &Member,
         max: usize,
         deadline: Instant,
-    ) -> Result<std::result::Result<Vec<u8>, Status>> {
+    ) -> Result<std::result::Result<Vec<u8>, StructureIssue>> {
         let data = match &mut self.reader {
             Reader::Zip(archive) => {
-                let Ok(mut file) = archive.by_index(member.index) else {
-                    return Ok(Err(Status::Malformed));
+                let mut file = match archive.by_index(member.index) {
+                    Ok(file) => file,
+                    Err(zip::result::ZipError::UnsupportedArchive(_)) => {
+                        return Ok(Err(StructureIssue::UnsupportedMember));
+                    }
+                    Err(_) => return Ok(Err(StructureIssue::ArchiveMemberUnreadable)),
                 };
                 let mut bytes = Vec::new();
-                if (&mut file)
-                    .take(max as u64 + 1)
-                    .read_to_end(&mut bytes)
-                    .is_err()
-                {
-                    return Ok(Err(Status::Malformed));
+                let mut bounded = (&mut file).take(max as u64 + 1);
+                let mut chunk = [0; 8192];
+                loop {
+                    if Instant::now() >= deadline {
+                        return Ok(Err(StructureIssue::InspectionTimeout));
+                    }
+                    match bounded.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+                        Err(_) => return Ok(Err(StructureIssue::ArchiveMemberUnreadable)),
+                    }
                 }
                 bytes
             }
@@ -131,7 +152,7 @@ impl<'a> Members<'a> {
                     member.name.as_str(),
                 ];
                 let Some(program) = &tools.archive else {
-                    return Ok(Err(Status::Unavailable));
+                    return Ok(Err(StructureIssue::ArchiveReaderMissing));
                 };
                 match run_bounded(
                     program,
@@ -142,10 +163,9 @@ impl<'a> Members<'a> {
                     &mut || Ok(()),
                 )? {
                     ToolOutput::Complete(data) => data,
-                    ToolOutput::OutputLimit | ToolOutput::TimedOut => {
-                        return Ok(Err(Status::Limit));
-                    }
-                    ToolOutput::Failed => return Ok(Err(Status::Malformed)),
+                    ToolOutput::OutputLimit => return Ok(Err(StructureIssue::DecodedOutputLimit)),
+                    ToolOutput::TimedOut => return Ok(Err(StructureIssue::InspectionTimeout)),
+                    ToolOutput::Failed => return Ok(Err(StructureIssue::ArchiveMemberUnreadable)),
                 }
             }
             Reader::Inline(contents) => {
@@ -153,25 +173,25 @@ impl<'a> Members<'a> {
                     .get(member.index)
                     .filter(|data| !data.is_empty() || member.bytes == Some(0))
                 else {
-                    return Ok(Err(Status::Malformed));
+                    return Ok(Err(StructureIssue::ArchiveMemberUnreadable));
                 };
                 let Ok(data) = STANDARD.decode(data) else {
-                    return Ok(Err(Status::Malformed));
+                    return Ok(Err(StructureIssue::ArchiveMemberUnreadable));
                 };
                 data
             }
             Reader::Extracted(contents) => {
                 let Some(data) = contents.get_mut(member.index).and_then(Option::take) else {
-                    return Ok(Err(Status::Malformed));
+                    return Ok(Err(StructureIssue::ArchiveMemberUnreadable));
                 };
                 data
             }
-            Reader::Empty => return Ok(Err(Status::Unsupported)),
+            Reader::Empty => return Ok(Err(StructureIssue::UnsupportedMember)),
         };
         Ok(if data.len() > max {
-            Err(Status::Limit)
+            Err(StructureIssue::DecodedOutputLimit)
         } else if member.bytes.is_some_and(|size| size != data.len() as u64) {
-            Err(Status::Malformed)
+            Err(StructureIssue::ArchiveMemberSizeMismatch)
         } else {
             Ok(data)
         })
@@ -221,6 +241,7 @@ fn push_inline(members: &mut Members<'_>, name: &str, data: &[u8]) {
         name: visible_name(name),
         bytes: Some(data.len() as u64),
         status: Status::Complete,
+        reason: None,
     });
     contents.push(STANDARD.encode(data));
 }
@@ -363,18 +384,21 @@ pub(super) fn safe_member_name(name: &str) -> bool {
 fn zip(bytes: &[u8]) -> Members<'_> {
     const ANALYZER: &str = "ZIP structure";
     let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) else {
-        return Members::skipped(
-            ANALYZER,
-            Status::Malformed,
-            "The ZIP central directory could not be read.",
-        );
+        return Members::stopped(ANALYZER, StructureIssue::ArchiveDirectoryInvalid);
     };
     let count = archive.len();
     let mut members = Members::new(ANALYZER, Reader::Empty);
     for index in 0..count.min(MAX_ARTIFACTS) {
         let Ok(file) = archive.by_index_raw(index) else {
             members.status = Status::Partial;
-            members.issue = Some("An archive member header could not be read.");
+            if !members
+                .reasons
+                .contains(&StructureIssue::ArchiveMemberUnreadable)
+            {
+                members
+                    .reasons
+                    .push(StructureIssue::ArchiveMemberUnreadable);
+            }
             continue;
         };
         if file.is_dir() {
@@ -394,11 +418,12 @@ fn zip(bytes: &[u8]) -> Members<'_> {
             name: visible_name(&name),
             bytes: Some(file.size()),
             status,
+            reason: (status == Status::Unsupported).then_some(StructureIssue::UnsafeMemberPath),
         });
     }
     if count > MAX_ARTIFACTS {
         members.status = Status::Limit;
-        members.issue = Some("The archive exceeds the number of entries inspected per file.");
+        members.reasons.push(StructureIssue::ArtifactCountLimit);
     }
     members
         .facts
@@ -410,10 +435,9 @@ fn zip(bytes: &[u8]) -> Members<'_> {
 fn external<'a>(tools: &Tools, name: &str, bytes: &[u8], deadline: Instant) -> Result<Members<'a>> {
     const ANALYZER: &str = "7-Zip structure";
     let Some(program) = &tools.archive else {
-        return Ok(Members::skipped(
+        return Ok(Members::stopped(
             ANALYZER,
-            Status::Unavailable,
-            "7-Zip is unavailable.",
+            StructureIssue::ArchiveReaderMissing,
         ));
     };
     let scratch = Scratch::new(name, bytes)?;
@@ -464,7 +488,7 @@ fn external<'a>(tools: &Tools, name: &str, bytes: &[u8], deadline: Instant) -> R
     {
         if index >= MAX_ARTIFACTS {
             members.status = Status::Limit;
-            members.issue = Some("The archive exceeds the number of entries inspected per file.");
+            members.reasons.push(StructureIssue::ArtifactCountLimit);
             break;
         }
         let get = |key| {
@@ -494,6 +518,7 @@ fn external<'a>(tools: &Tools, name: &str, bytes: &[u8], deadline: Instant) -> R
             name: visible_name(name),
             bytes: get("Size").and_then(|n| n.parse().ok()),
             status,
+            reason: (status == Status::Unsupported).then_some(StructureIssue::UnsafeMemberPath),
         });
     }
     let mut counts = std::collections::BTreeMap::new();
@@ -503,6 +528,7 @@ fn external<'a>(tools: &Tools, name: &str, bytes: &[u8], deadline: Instant) -> R
     for entry in &mut members.entries {
         if counts[&entry.name] > 1 {
             entry.status = Status::Unsupported;
+            entry.reason = Some(StructureIssue::UnsupportedMember);
         }
     }
     Ok(members)
@@ -512,8 +538,9 @@ fn external<'a>(tools: &Tools, name: &str, bytes: &[u8], deadline: Instant) -> R
 struct PdfTree {
     facts: Vec<(String, Value)>,
     attachments: Vec<PdfAttachment>,
-    limited: bool,
     encrypted: bool,
+    issues: Vec<StructureIssue>,
+    failure: Option<StructureIssue>,
 }
 
 #[derive(Deserialize)]
@@ -521,16 +548,13 @@ struct PdfAttachment {
     name: String,
     bytes: Option<u64>,
     data: Option<String>,
+    reason: Option<StructureIssue>,
 }
 
 fn pdf<'a>(name: &str, bytes: &[u8], deadline: Instant) -> Result<Members<'a>> {
     const ANALYZER: &str = "PDF structure";
     if bytes.len() as u64 > crate::research::MAX_PDF_BYTES {
-        return Ok(Members::skipped(
-            ANALYZER,
-            Status::Limit,
-            "The PDF exceeds the structure worker's input limit.",
-        ));
+        return Ok(Members::stopped(ANALYZER, StructureIssue::PdfInputLimit));
     }
     let scratch = Scratch::new(name, bytes)?;
     let output = run_bounded(
@@ -545,51 +569,60 @@ fn pdf<'a>(name: &str, bytes: &[u8], deadline: Instant) -> Result<Members<'a>> {
         ToolOutput::Complete(bytes) => match serde_json::from_slice(&bytes) {
             Ok(data) => data,
             Err(_) => {
-                return Ok(Members::skipped(
-                    ANALYZER,
-                    Status::Malformed,
-                    "The PDF structure result is invalid.",
-                ));
+                return Ok(Members::stopped(ANALYZER, StructureIssue::PdfWorkerFailed));
             }
         },
-        ToolOutput::OutputLimit | ToolOutput::TimedOut => {
-            return Ok(Members::skipped(
+        ToolOutput::OutputLimit => {
+            return Ok(Members::stopped(
                 ANALYZER,
-                Status::Limit,
-                "The PDF structure worker reached a resource limit.",
+                StructureIssue::PdfReaderOutputLimit,
+            ));
+        }
+        ToolOutput::TimedOut => {
+            return Ok(Members::stopped(
+                ANALYZER,
+                StructureIssue::InspectionTimeout,
             ));
         }
         ToolOutput::Failed => {
-            return Ok(Members::skipped(
-                ANALYZER,
-                Status::Malformed,
-                "The PDF structure could not be parsed.",
-            ));
+            return Ok(Members::stopped(ANALYZER, StructureIssue::PdfWorkerFailed));
         }
     };
+    if let Some(failure) = data.failure {
+        return Ok(Members::stopped(ANALYZER, failure));
+    }
     let mut members = Members::new(ANALYZER, Reader::Empty);
     members.facts = data.facts;
     if data.encrypted {
         members.status = Status::Encrypted;
         members.issue = Some("Encrypted objects require access to the document.");
-    } else if data.limited {
+    } else if data
+        .issues
+        .iter()
+        .any(|reason| reason.status() == Status::Limit)
+    {
         members.status = Status::Limit;
-        members.issue = Some("The PDF object or attachment budget was reached.");
+    } else if !data.issues.is_empty() {
+        members.status = Status::Partial;
     }
+    members.reasons = data.issues;
     let mut contents = Vec::new();
     for (index, attachment) in data.attachments.into_iter().enumerate() {
-        let status = if !safe_member_name(&attachment.name) {
-            Status::Unsupported
-        } else if attachment.data.is_some() {
-            Status::Complete
+        let reason = if !safe_member_name(&attachment.name) {
+            Some(StructureIssue::UnsafeMemberPath)
+        } else if attachment.data.is_none() {
+            attachment
+                .reason
+                .or(Some(StructureIssue::PdfAttachmentUnreadable))
         } else {
-            Status::Limit
+            None
         };
         members.entries.push(Member {
             index,
             name: visible_name(&attachment.name),
             bytes: attachment.bytes,
-            status,
+            status: reason.map_or(Status::Complete, StructureIssue::status),
+            reason,
         });
         contents.push(attachment.data.unwrap_or_default());
     }

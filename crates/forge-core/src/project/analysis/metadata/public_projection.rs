@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{protected, tools::ReaderIssue};
+use super::{intelligence::StructureIssue, protected, tools::ReaderIssue};
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -217,6 +217,8 @@ pub(super) struct PublicReport {
     readers_complete: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     reader_issues: Vec<ReaderGap>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    structure_issues: BTreeSet<StructureIssue>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     counts: Vec<(Measure, u64)>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -257,11 +259,17 @@ impl PublicReport {
             Coverage::Partial
         };
         let mut counts = Vec::new();
+        let mut structure_issues = BTreeSet::new();
         let mut pdf_read_issue = None;
         let mut embedded_path_observed = false;
         let mut download_marker = None;
         match kind {
             ReportKind::Deep => {
+                structure_issues = ["/structure/diagnostics", "/structure/artifacts"]
+                    .into_iter()
+                    .flat_map(|scope| items(report, scope))
+                    .filter_map(|entry| StructureIssue::deserialize(entry.get("reason")?).ok())
+                    .collect();
                 embedded_path_observed =
                     items(report, "/structure/observations")
                         .iter()
@@ -439,6 +447,7 @@ impl PublicReport {
             readers_reported,
             readers_complete,
             reader_issues: reader_gaps(kind, report),
+            structure_issues,
             counts,
             embedded_path_observed,
             download_marker,
@@ -464,6 +473,11 @@ impl PublicReport {
                 "Reader issue",
                 format!("{} · {}", issue.reader, issue.reason.code()),
             );
+        }
+        for issue in &self.structure_issues {
+            if let Ok(Value::String(code)) = serde_json::to_value(issue) {
+                add("Structure issue", format!("{} · {}", code, issue.detail()));
+            }
         }
         for (measure, count) in &self.counts {
             add(measure.label(), count.to_string());
