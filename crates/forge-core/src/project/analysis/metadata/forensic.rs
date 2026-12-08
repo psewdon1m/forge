@@ -1,6 +1,7 @@
 mod boundaries;
 mod comparison;
 mod credentials;
+mod representations;
 
 use std::time::{Duration, Instant};
 
@@ -12,7 +13,7 @@ use crate::{local_tool::Scratch, project::privacy::evidence::EvidenceCertainty a
 use boundaries::{Kind, Layout};
 pub(super) use credentials::reader_inputs as credential_readers;
 
-const ALGORITHM: &str = "forge.metadata.forensic.v1";
+const ALGORITHM: &str = "forge.metadata.forensic.v2";
 const TAIL_LIMIT: usize = 4 * 1024 * 1024;
 const MAX_CANDIDATES: usize = 8;
 
@@ -155,6 +156,7 @@ impl Project {
         let kind = boundaries::kind(&bytes);
         comparison::check_extension(&mut report, saved.asset.name(), kind);
         scan_layout(&mut report, kind, &bytes, &context);
+        representations::compare(&mut report, kind, &bytes);
         credentials::inspect(&mut report, &inspection.mime, saved.asset.name(), &bytes)?;
         if matches!(kind, Some(Kind::Pe)) {
             signature(&mut report, saved.asset.name(), &bytes)?;

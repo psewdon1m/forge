@@ -368,7 +368,8 @@ try {
     picture.preview = Buffer.from(actual.value.png, 'base64');
     checkPng(picture.preview, picture, redacted);
   }
-  assert.equal((await runWorkflow(redaction)).failed, 0);
+  const redactedRun = await runWorkflow(redaction);
+  assert.equal(redactedRun.failed, 0, JSON.stringify(redactedRun));
   await expect.poll(() => page.evaluate(async targetId => {
     const api = window.forge.project;
     const view = await api.view();

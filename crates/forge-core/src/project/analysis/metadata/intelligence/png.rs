@@ -461,6 +461,25 @@ fn inflate(bytes: &[u8], limit: usize, deadline: Instant) -> Result<Vec<u8>, Sta
 }
 
 fn jpeg_thumbnail(tiff: &[u8], limit: usize) -> Result<Option<Range<usize>>, Status> {
+    Ok(exif_thumbnail(tiff, limit)?.map(|item| item.range))
+}
+
+pub(in crate::project::analysis::metadata) struct ExifThumbnail {
+    pub range: Range<usize>,
+    pub needs_alignment: bool,
+}
+
+impl ExifThumbnail {
+    pub(in crate::project::analysis::metadata) fn at(mut self, origin: usize) -> Self {
+        self.range = self.range.start + origin..self.range.end + origin;
+        self
+    }
+}
+
+pub(in crate::project::analysis::metadata) fn exif_thumbnail(
+    tiff: &[u8],
+    limit: usize,
+) -> Result<Option<ExifThumbnail>, Status> {
     use exif::{In, Tag, Value};
     if tiff.len() > MAX_MEMBER {
         return Err(Status::Limit);
@@ -502,5 +521,55 @@ fn jpeg_thumbnail(tiff: &[u8], limit: usize) -> Result<Option<Range<usize>>, Sta
     if jpeg::scan(bytes, |_| Some(())) != Some(size) {
         return Err(Status::Malformed);
     }
-    Ok(Some(start..end))
+    let needs_alignment = exif
+        .get_field(Tag::Orientation, In::THUMBNAIL)
+        .is_some_and(|field| field.value.get_uint(0) != Some(1));
+    Ok(Some(ExifThumbnail {
+        range: start..end,
+        needs_alignment,
+    }))
+}
+
+pub(in crate::project::analysis::metadata) fn exif_thumbnail_range(
+    bytes: &[u8],
+    limit: usize,
+) -> Result<Option<ExifThumbnail>, Status> {
+    let mut offset = SIGNATURE.len();
+    let mut exif = None;
+    let mut animated = false;
+    let mut color_interpretation = false;
+    let mut gamma_or_primaries = false;
+    let mut standard_rgb = false;
+    for _ in 0..super::MAX_BLOCKS {
+        let chunk = Chunk::read(bytes, offset).ok_or(Status::Malformed)?;
+        if !chunk.checksum_ok || (offset == SIGNATURE.len()) != (chunk.kind == b"IHDR") {
+            return Err(Status::Malformed);
+        }
+        offset = chunk.end;
+        match chunk.kind {
+            b"eXIf" => {
+                if exif.replace(chunk).is_some() {
+                    return Err(Status::Malformed);
+                }
+            }
+            b"acTL" => animated = true,
+            b"cICP" => color_interpretation = true,
+            b"cHRM" | b"gAMA" => gamma_or_primaries = true,
+            b"sRGB" => standard_rgb = true,
+            b"IEND" if !chunk.payload.is_empty() => return Err(Status::Malformed),
+            b"IEND" => {
+                if exif.is_some()
+                    && (animated || color_interpretation || gamma_or_primaries && !standard_rgb)
+                {
+                    return Err(Status::Unsupported);
+                }
+                return exif.map_or(Ok(None), |chunk| {
+                    exif_thumbnail(chunk.payload, limit)
+                        .map(|item| item.map(|item| item.at(chunk.offset + 8)))
+                });
+            }
+            _ => {}
+        }
+    }
+    Err(Status::Limit)
 }

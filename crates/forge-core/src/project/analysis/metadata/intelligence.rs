@@ -4,7 +4,7 @@ pub(super) mod heif;
 mod issues;
 mod models;
 mod photoshop;
-mod png;
+pub(super) mod png;
 mod structures;
 pub(super) mod webp;
 

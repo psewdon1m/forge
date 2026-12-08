@@ -230,9 +230,7 @@ fn image_fingerprint(bytes: &[u8]) -> Option<Fingerprint> {
     let mut average = [0; 3];
     let mut values = [0_u32; 72];
     for (index, pixel) in rendered.pixels().enumerate() {
-        let alpha = u32::from(pixel[3]);
-        let rgb = [pixel[0], pixel[1], pixel[2]]
-            .map(|component| (u32::from(component) * alpha + 255 * (255 - alpha)) / 255);
+        let rgb = rgb_over_white(*pixel);
         for (index, component) in rgb.into_iter().enumerate() {
             average[index] += component;
         }
@@ -251,6 +249,12 @@ fn image_fingerprint(bytes: &[u8]) -> Option<Fingerprint> {
         bits,
         average: average.map(|value| value / 72),
     })
+}
+
+pub(super) fn rgb_over_white(pixel: image::Rgba<u8>) -> [u32; 3] {
+    let alpha = u32::from(pixel[3]);
+    [pixel[0], pixel[1], pixel[2]]
+        .map(|component| (u32::from(component) * alpha + 255 * (255 - alpha)) / 255)
 }
 
 pub(super) fn correlate(
