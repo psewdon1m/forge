@@ -547,6 +547,8 @@ enum Command {
         source_version: Uuid,
         regions: Vec<RedactionRegion>,
         approval_token: String,
+        #[serde(default)]
+        context_reviewed: bool,
     },
     RevokeRedaction {
         target_id: Uuid,
@@ -1609,12 +1611,14 @@ fn execute(
                     source_version,
                     regions,
                     approval_token,
+                    context_reviewed,
                 } => {
                     project.approve_redaction(
                         target_id,
                         source_version,
                         regions,
                         &approval_token,
+                        context_reviewed,
                     )?;
                     Ok(json!({}))
                 }

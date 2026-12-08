@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { crc32, deflateSync } from 'node:zlib';
 import electron from 'electron';
 import { _electron, expect } from '@playwright/test';
@@ -33,6 +34,7 @@ const dimensions = { width: 24, height: 16 };
 const reviewed = [{ x0: 4, y0: 3, x1: 12, y1: 11 }];
 let revision;
 let app;
+let jpegRedaction;
 
 function chunk(kind, payload) {
   const tagged = Buffer.concat([Buffer.from(kind), payload]);
@@ -122,6 +124,17 @@ async function avif() {
   return readFile(file);
 }
 
+function blurredJpeg() {
+  const filter = "nullsrc=size=48x32,format=gray,geq=lum='if(between(X,16,31)*between(Y,8,23),230,18)',gblur=sigma=2";
+  const result = spawnSync(nativeToolPath(ffmpeg), ['-hide_banner', '-loglevel', 'error', '-nostdin', '-f', 'lavfi',
+    '-i', filter, '-frames:v', '1', '-threads', '1', '-c:v', 'mjpeg', '-pix_fmt', 'yuvj444p', '-f', 'mjpeg', 'pipe:1'], {
+    timeout: 30_000, windowsHide: true,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr.toString());
+  return result.stdout;
+}
+
 async function request(command) {
   const reply = await core.request(command);
   assert(reply.ok, JSON.stringify(reply.error));
@@ -151,7 +164,9 @@ async function connect(node, output, target, input) {
 const publish = (saver, folder) => core.request({ kind: 'publishVerifiedExport', targetId: saver,
   operationId: randomUUID(), baseRevision: revision, destination: path.join(project, folder) });
 const preview = (targetId, sourceVersion, regions) => request({ kind: 'redactionPreview', targetId, sourceVersion, regions });
-const approve = (targetId, sourceVersion, regions, approvalToken) => core.request({ kind: 'approveRedaction', targetId, sourceVersion, regions, approvalToken });
+const approve = (targetId, sourceVersion, regions, approvalToken, contextReviewed) => core.request({
+  kind: 'approveRedaction', targetId, sourceVersion, regions, approvalToken, contextReviewed,
+});
 const redact = targetId => core.request({ kind: 'runRedaction', targetId, operationId: randomUUID() });
 
 try {
@@ -187,6 +202,7 @@ try {
     regions: [{ x0: 0, y0: 0, x1: 99, y1: 1 }] }), 'REDACTION_MASK_INVALID');
   const before = await preview(node, input.sourceVersion, []);
   const after = await preview(node, input.sourceVersion, reviewed);
+  assert.equal(after.contextReviewRequired, false);
   assert.notEqual(after.approvalToken, before.approvalToken);
   await rejected(approve(node, input.sourceVersion, reviewed, before.approvalToken), 'REDACTION_PLAN_OUTDATED');
   assert((await approve(node, input.sourceVersion, reviewed, after.approvalToken)).ok);
@@ -232,9 +248,65 @@ try {
   assert.deepEqual(await readdir(path.join(project, 'rejected')), []);
   console.log('Verified Saver follows the Cleaner → Redaction lineage and blocks a changed root input.');
 
+  if (ffmpeg) {
+    await mkdir(path.join(project, 'jpeg-source'));
+    await mkdir(path.join(project, 'jpeg-output'));
+    const originalJpeg = blurredJpeg();
+    const jpegPath = path.join(project, 'jpeg-source', 'blurred.jpg');
+    await writeFile(jpegPath, originalJpeg);
+    const jpegSource = await portal('directory', 'Blurred JPEG source', 0, 600, { folder: ['jpeg-source'] });
+    jpegRedaction = await portal('content-redaction', 'JPEG Redaction', 360, 600);
+    const jpegSaver = await portal('saver', 'JPEG Verified Saver', 670, 600, { config: saverConfig('jpeg-output') });
+    await connect(jpegSource, 'files', jpegRedaction, 'files');
+    await connect(jpegRedaction, 'files', jpegSaver, 'files');
+    await connect(jpegRedaction, 'signal', jpegSaver, 'trigger');
+    const { files: [{ sourceVersion }] } = await request({ kind: 'redactionInputs', targetId: jpegRedaction });
+    const narrow = [{ x0: 16, y0: 8, x1: 32, y1: 24 }];
+    const partial = await preview(jpegRedaction, sourceVersion, narrow);
+    assert.equal(partial.contextReviewRequired, true);
+    const full = [{ x0: 24, y0: 0, x1: 48, y1: 32 }, { x0: 0, y0: 0, x1: 24, y1: 32 }];
+    assert.equal((await preview(jpegRedaction, sourceVersion, full)).contextReviewRequired, false);
+    await rejected(approve(jpegRedaction, sourceVersion, narrow, partial.approvalToken), 'REDACTION_CONTEXT_REVIEW_REQUIRED');
+    await rejected(redact(jpegRedaction), 'REDACTION_REVIEW_REQUIRED');
+    assert.deepEqual(await readdir(path.join(project, 'jpeg-output')), []);
+    const expanded = [{ x0: 5, y0: 0, x1: 43, y1: 32 }];
+    await rejected(approve(jpegRedaction, sourceVersion, expanded, partial.approvalToken, true), 'REDACTION_PLAN_OUTDATED');
+    const reviewedJpeg = await preview(jpegRedaction, sourceVersion, expanded);
+    assert.equal(reviewedJpeg.contextReviewRequired, true);
+    const redChannel = (preview, x, y) => {
+      const result = spawnSync(nativeToolPath(ffmpeg), ['-hide_banner', '-loglevel', 'error', '-nostdin', '-f', 'png_pipe',
+        '-i', 'pipe:0', '-frames:v', '1', '-threads', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], {
+        input: Buffer.from(preview.png, 'base64'), timeout: 30_000, windowsHide: true,
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr.toString());
+      assert.equal(result.stdout.length, preview.width * preview.height * 3);
+      return result.stdout[(y * preview.width + x) * 3];
+    };
+    assert(redChannel(partial, 14, 16) > 35, 'The narrow mask must leave the blurred edge visible');
+    assert.equal(redChannel(reviewedJpeg, 14, 16), 0);
+    assert((await approve(jpegRedaction, sourceVersion, expanded, reviewedJpeg.approvalToken, true)).ok);
+    assert.equal((await redact(jpegRedaction)).value.count, 1);
+    assert.equal((await publish(jpegSaver, 'jpeg-output')).value, 1);
+    assert.deepEqual(await readFile(path.join(project, 'jpeg-output', 'publication', 'file-0001.png')), Buffer.from(reviewedJpeg.png, 'base64'));
+    assert.deepEqual(await readFile(jpegPath), originalJpeg);
+    console.log('A partially masked JPEG requires a fresh context review before approval and verified publication.');
+  }
+
   await mkdir(path.join(project, 'desktop'));
   await apply({ kind: 'editWorkflow', id: saver, config: saverConfig('desktop') });
   core.close();
+  if (jpegRedaction) {
+    const db = new DatabaseSync(path.join(project, '.forge', 'workspace.sqlite'));
+    try {
+      const saved = db.prepare('SELECT plan FROM privacy_redaction_plans WHERE target_id = ?').get(jpegRedaction);
+      const legacy = JSON.parse(Buffer.from(saved.plan));
+      assert.equal(legacy.jpegContextReviewVersion, 1);
+      delete legacy.jpegContextReviewVersion;
+      assert.equal(db.prepare('UPDATE privacy_redaction_plans SET plan = ? WHERE target_id = ?')
+        .run(Buffer.from(JSON.stringify(legacy)), jpegRedaction).changes, 1);
+    } finally { db.close(); }
+  }
   app = await _electron.launch({ executablePath: slot ? path.join(slot, 'Forge.exe') : electron,
     args: slot ? [] : [root], env: slot ? { ...process.env, FORGE_INSTALLATION_ROOT: installation } : { ...process.env,
       FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(runDirectory, 'Profile') } });
@@ -288,6 +360,22 @@ try {
   await expect(panel.getByRole('alert')).toHaveCount(0);
   assert.deepEqual(await readFile(path.join(project, 'desktop', 'publication', 'file-0001.png')), directBytes);
   console.log('Desktop approval persists across reopen. Reverse drag on the zoomed, rotated preview produced the same canonical mask and verified bytes.');
+  if (jpegRedaction) {
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
+    await page.getByRole('article', { name: 'JPEG Redaction', exact: true }).dblclick();
+    await expect(panel.getByRole('button', { name: 'Run verified redaction' })).toBeDisabled();
+    await expect(panel.getByRole('heading', { name: '1 mask' })).toBeVisible();
+    await panel.getByRole('button', { name: 'Preview final' }).click();
+    const context = panel.getByRole('checkbox', { name: 'I reviewed the visible area outside the masks' });
+    const approvePreview = panel.getByRole('button', { name: 'Approve final preview' });
+    await expect(context).toBeEnabled();
+    await expect(approvePreview).toBeDisabled();
+    await context.check();
+    await expect(approvePreview).toBeEnabled();
+    await approvePreview.click();
+    await expect(panel.getByRole('button', { name: 'Reopen approval' })).toBeVisible();
+    console.log('Desktop retains masks from a legacy JPEG approval and requires a new context confirmation.');
+  }
   await writeFile(path.join(project, 'sources', 'unreviewed.txt'), 'An extra connected file awaiting approval.');
   const blocked = await page.evaluate(async nodeId => {
     const api = window.forge.project;

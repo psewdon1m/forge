@@ -45,36 +45,6 @@ impl QrReview {
     }
 }
 
-fn intersects(a: RedactionRegion, b: RedactionRegion) -> bool {
-    a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
-}
-
-fn covered(target: RedactionRegion, masks: &[RedactionRegion]) -> bool {
-    let mut scanlines = vec![target.y0];
-    for mask in masks.iter().filter(|mask| intersects(target, **mask)) {
-        scanlines.extend(
-            [mask.y0, mask.y1]
-                .into_iter()
-                .filter(|y| (target.y0..target.y1).contains(y)),
-        );
-    }
-    scanlines.sort_unstable();
-    scanlines.dedup();
-    scanlines.into_iter().all(|y| {
-        let mut end = target.x0;
-        for mask in masks.iter().filter(|mask| (mask.y0..mask.y1).contains(&y)) {
-            if mask.x0 > end {
-                break;
-            }
-            end = end.max(mask.x1);
-            if end >= target.x1 {
-                return true;
-            }
-        }
-        false
-    })
-}
-
 fn projected_box(
     grid: &quircs::Grid,
     padding: f64,
@@ -179,7 +149,7 @@ pub(super) fn inspect(rgb: &[u8], width: u32, height: u32, masks: &[RedactionReg
     masks.sort_unstable_by_key(|mask| mask.x0);
     let touched: Vec<_> = detected
         .iter()
-        .filter(|item| masks.iter().any(|mask| intersects(item.symbol, *mask)))
+        .filter(|item| masks.iter().any(|mask| item.symbol.intersects(*mask)))
         .collect();
     let findings: Vec<_> = detected
         .iter()
@@ -191,7 +161,7 @@ pub(super) fn inspect(rgb: &[u8], width: u32, height: u32, masks: &[RedactionReg
                         .payload_digest
                         .as_ref()
                         .is_some_and(|payload| other.payload_digest.as_ref() == Some(payload))
-            }) && !covered(item.mask, &masks),
+            }) && !item.mask.covered_by(&masks),
         })
         .collect();
     QrReview {
@@ -216,9 +186,9 @@ mod tests {
         };
         let left = RedactionRegion { x1: 20, ..qr };
         let right = RedactionRegion { x0: 20, ..qr };
-        assert!(!covered(qr, &[left]));
-        assert!(!covered(qr, &[left, RedactionRegion { x0: 21, ..right }]));
-        assert!(!covered(qr, &[left, RedactionRegion { y1: 29, ..right }]));
-        assert!(covered(qr, &[left, right]));
+        assert!(!qr.covered_by(&[left]));
+        assert!(!qr.covered_by(&[left, RedactionRegion { x0: 21, ..right }]));
+        assert!(!qr.covered_by(&[left, RedactionRegion { y1: 29, ..right }]));
+        assert!(qr.covered_by(&[left, right]));
     }
 }

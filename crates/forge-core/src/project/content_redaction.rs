@@ -48,6 +48,7 @@ const HEIF_RENDERER: &str = "forge-heif-sdr-v1/png-0.18.1";
 const RAW_PROFILE: &str = "forge.redaction.camera-raw-sensor-sdr.v1";
 const RAW_RENDERER: &str = "forge-camera-raw-sdr-v1/flashraw-0.5.0/png-0.18.1";
 const MAX_FILES: usize = 256;
+const JPEG_CONTEXT_REVIEW_VERSION: u8 = 1;
 
 fn static_render_identity(format: AssetFormat) -> Option<(&'static str, &'static str)> {
     match format {
@@ -103,14 +104,33 @@ struct Plan {
     preview_sha256: String,
     preview_pixel_sha256: String,
     regions: Vec<RedactionRegion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    jpeg_context_review_version: Option<u8>,
 }
 
 impl Plan {
     fn current_renderer(&self, format: AssetFormat) -> bool {
         self.schema_version == 2
+            && self.jpeg_context_review_version
+                == (format == AssetFormat::Jpeg).then_some(JPEG_CONTEXT_REVIEW_VERSION)
             && static_render_identity(format).is_some_and(|(renderer, profile)| {
                 self.renderer_version == renderer && self.render_profile == profile
             })
+    }
+
+    fn requires_context_review(&self) -> bool {
+        if self.jpeg_context_review_version.is_none() || self.regions.is_empty() {
+            return false;
+        }
+        let canvas = RedactionRegion {
+            x0: 0,
+            y0: 0,
+            x1: self.width,
+            y1: self.height,
+        };
+        let mut regions = self.regions.clone();
+        regions.sort_unstable_by_key(|region| region.x0);
+        !canvas.covered_by(&regions)
     }
 
     fn draft_binding(&self) -> Result<String> {
@@ -182,6 +202,7 @@ pub struct RedactionPreview {
     height: u32,
     approval_token: String,
     approval_outdated: bool,
+    context_review_required: bool,
     approved_regions: Option<Vec<RedactionRegion>>,
     draft: drafts::DraftView,
     qr_review: qr::QrReview,
@@ -295,6 +316,7 @@ impl Project {
             height: output.height,
             approval_token: digest(&serde_json::to_vec(&plan)?),
             approval_outdated,
+            context_review_required: plan.requires_context_review(),
             approved_regions,
             draft,
             qr_review,
@@ -307,6 +329,7 @@ impl Project {
         source: Uuid,
         regions: Vec<RedactionRegion>,
         approval_token: &str,
+        context_reviewed: bool,
     ) -> Result<()> {
         let mut file = self.redaction_source(target, source)?;
         let (_, output, plan, qr_review) = render(self, &mut file, regions, || Ok(()))?;
@@ -315,6 +338,12 @@ impl Project {
             return Err(outdated());
         }
         qr_review.require_complete()?;
+        if plan.requires_context_review() && !context_reviewed {
+            return Err(Error::Link(
+                "REDACTION_CONTEXT_REVIEW_REQUIRED",
+                "Review the image outside the masks before approving this JPEG",
+            ));
+        }
         recheck_source(self, &mut file, &plan.source_sha256, || Ok(()))?;
         let key = (target, source, 0);
         self.require_current_draft_regions(key, &plan.draft_binding()?, &plan.regions)?;
@@ -359,9 +388,15 @@ impl Project {
                 .pdf_redaction_digest(target, source.version_id(), renderer)
                 .map(Some);
         }
-        Ok(self
-            .redaction_plan(target, source.version_id())?
+        let saved = self.redaction_plan(target, source.version_id())?;
+        Ok(saved
             .as_deref()
+            .filter(|bytes| {
+                source.format().is_some_and(|format| {
+                    serde_json::from_slice::<Plan>(bytes)
+                        .is_ok_and(|plan| plan.current_renderer(format))
+                })
+            })
             .map(digest))
     }
 
@@ -622,6 +657,8 @@ fn render(
         preview_sha256: digest(&output.bytes),
         preview_pixel_sha256: output.pixel_sha256.clone(),
         regions,
+        jpeg_context_review_version: (format == AssetFormat::Jpeg)
+            .then_some(JPEG_CONTEXT_REVIEW_VERSION),
     };
     Ok((identity, output, plan, qr_review))
 }

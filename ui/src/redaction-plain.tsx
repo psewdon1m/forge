@@ -201,6 +201,7 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageRea
   const [original, setOriginal] = useState<RedactionPreview>();
   const [final, setFinal] = useState<RedactionPreview>();
   const [loaded, setLoaded] = useState('');
+  const [contextReviewed, setContextReviewed] = useState(false);
   const [previewVersion, setPreviewVersion] = useState(0);
   const [draft, setDraft] = useState<RedactionDraft>();
   const [reload, setReload] = useState(0);
@@ -292,6 +293,7 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageRea
         return;
       }
       setLoaded('');
+      setContextReviewed(false);
       setPreviewVersion(value => value + 1);
       setFinal(reply.value);
       setMode(nextMode);
@@ -302,13 +304,16 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageRea
     }
   }
 
+  const readyToApprove = final && !final.qrReview.blocking && final.approvalToken === loaded && mode === 'final'
+    && (!final.contextReviewRequired || contextReviewed);
+
   async function changeApproval(approve: boolean) {
-    if (approve && (!final || final.qrReview.blocking || final.approvalToken !== loaded || mode !== 'final')) return;
+    if (approve && !readyToApprove) return;
     setBusy(true);
     setFailure('');
     const request = { projectId, targetId, sourceVersion, page };
     try {
-      const reply = approve && final ? await api.redactionApprove({ ...request, regions, approvalToken: final.approvalToken })
+      const reply = approve && final ? await api.redactionApprove({ ...request, regions, approvalToken: final.approvalToken, contextReviewed })
         : await api.redactionRevoke(request);
       if (!active.current) return;
       if (!reply.ok) { handleDraftError(reply.error); return; }
@@ -630,8 +635,13 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageRea
       {qrReview?.downsampled && <p>QR detection used a reduced image. Review the full raster for small codes.</p>}
       {qrReview?.limited ? <p role="alert">This page exceeds the QR review limit.</p>
         : mode !== 'edit' && qrReview?.blocking && <p role="alert">Cover each selected QR code and its quiet zone. Review matching codes on this page.</p>}
+      {!approved && mode === 'final' && final?.contextReviewRequired && <div>
+        <p>JPEG compression, blur or resizing can leave sensitive details outside a mask. Inspect the surrounding pixels at full size. If detail remains, edit the masks to cover the whole affected line or area.</p>
+        <label><input type="checkbox" checked={contextReviewed} disabled={disabled || busy || loaded !== final.approvalToken}
+          onChange={event => setContextReviewed(event.currentTarget.checked)} /> I reviewed the visible area outside the masks</label>
+      </div>}
       {!approved ? <button type="button" onClick={() => void changeApproval(true)}
-        disabled={disabled || busy || mode !== 'final' || !final || final.qrReview.blocking || loaded !== final.approvalToken}>Approve final preview</button>
+        disabled={disabled || busy || !readyToApprove}>Approve final preview</button>
         : <button type="button" disabled={disabled || busy || copyOpen} onClick={() => void changeApproval(false)}>Reopen approval</button>}
     </aside>
   </>;

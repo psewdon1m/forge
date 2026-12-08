@@ -215,6 +215,7 @@ export type RedactionInput = { sourceVersion: string; format: AssetFormat | null
 export type RedactionPreview = { png: string; width: number; height: number; approvalToken: string; approvalOutdated: boolean;
   pageCount?: number; approvedRegions?: RedactionRegion[] | null; animated?: boolean; rasterOutput?: 'png' | 'pdf';
   thumbnail?: RedactionThumbnail;
+  contextReviewRequired?: boolean;
   draft: RedactionDraft;
   qrReview: { findings: { mask: RedactionRegion; requiresFullMask: boolean }[]; blocking: boolean; downsampled: boolean; limited: boolean } };
 type RedactionRequest = AnalysisTarget & { sourceVersion: string; page?: number };
@@ -809,7 +810,7 @@ declare global {
         semanticSourcePage(input: AnalysisTarget & { sourceVersion: string; page: number }): Promise<Reply<{ png: string; width: number; height: number }>>;
         semanticApprove(input: AnalysisTarget & { approvalToken: string; riskAccepted: boolean }): Promise<Reply<{ approved: boolean }>>;
         semanticRevoke(input: AnalysisTarget): Promise<Reply<object>>;
-        redactionApprove(input: RedactionRequest & { regions: RedactionRegion[]; approvalToken: string }): Promise<Reply<object>>;
+        redactionApprove(input: RedactionRequest & { regions: RedactionRegion[]; approvalToken: string; contextReviewed?: boolean }): Promise<Reply<object>>;
         redactionRevoke(input: RedactionRequest): Promise<Reply<{ warning?: string | null }>>;
         metadataHistory(input: AnalysisTarget & { before?: number }): Promise<Reply<AnalysisHistoryItem<MetadataSummary>[]>>;
         metadataFiles(input: AnalysisTarget & { resultId: string; offset: number; limit: number }): Promise<Reply<MetadataPage>>;

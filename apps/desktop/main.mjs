@@ -2551,7 +2551,7 @@ bridge('redaction-draft-retention', input => coreRequestWhenAvailable(input, {
 }), { observe: false });
 bridge('redaction-approve', input => withPrivacySlot(input, () => input.page !== undefined ? reviewRedactionDocument(input, true) : coreRequestWhenAvailable(input, {
   kind: 'approveRedaction', targetId: input.targetId, sourceVersion: input.sourceVersion,
-  regions: input.regions, approvalToken: input.approvalToken,
+  regions: input.regions, approvalToken: input.approvalToken, contextReviewed: input.contextReviewed === true,
 })), { observe: false });
 bridge('redaction-revoke', input => coreRequestWhenAvailable(input, {
   kind: input.page === undefined ? 'revokeRedaction' : 'revokeRedactionPdfPage',

@@ -17,6 +17,44 @@ pub struct RedactionRegion {
     pub y1: u32,
 }
 
+impl RedactionRegion {
+    pub(super) fn intersects(self, other: Self) -> bool {
+        self.x0 < other.x1 && other.x0 < self.x1 && self.y0 < other.y1 && other.y0 < self.y1
+    }
+
+    pub(super) fn covered_by(self, regions_sorted_by_x: &[Self]) -> bool {
+        let mut scanlines = vec![self.y0];
+        for region in regions_sorted_by_x
+            .iter()
+            .filter(|region| self.intersects(**region))
+        {
+            scanlines.extend(
+                [region.y0, region.y1]
+                    .into_iter()
+                    .filter(|y| (self.y0..self.y1).contains(y)),
+            );
+        }
+        scanlines.sort_unstable();
+        scanlines.dedup();
+        scanlines.into_iter().all(|y| {
+            let mut end = self.x0;
+            for region in regions_sorted_by_x
+                .iter()
+                .filter(|region| (region.y0..region.y1).contains(&y))
+            {
+                if region.x0 > end {
+                    break;
+                }
+                end = end.max(region.x1);
+                if end >= self.x1 {
+                    return true;
+                }
+            }
+            false
+        })
+    }
+}
+
 pub(super) fn render(source: &[u8], format: AssetFormat) -> Result<(u32, u32, Vec<u8>)> {
     use super::super::metadata_cleaner::raster::decode_png;
     if format == AssetFormat::Png {
