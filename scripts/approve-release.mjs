@@ -46,7 +46,8 @@ if (metadataRuntimeRequired(version)) {
   if (bytes < 1 || bytes > 512 * 1024 * 1024 || descriptor !== canonical(metadataRuntime) || embedded('metadata-runtime.json') !== descriptor ||
       smoke.metadataRuntimeSha256 !== metadataRuntime.sha256 || canonical(smoke.installedMetadataScenarios ?? []) !==
         canonical(['inspection', 'yolox', 'owlvit', 'fullVideo', 'c2pa', 'whisper', 'binaryUsd', 'cleanerSignalSaver',
-          'offlineBilingualOcr', 'redactionQr', 'redactionDrafts', 'redactionSuggestions', 'verifiedRasterProfiles', 'redactionAnimation',
+          'offlineBilingualOcr', 'redactionQr', 'redactionDrafts', 'redactionSourceChangedDuringRender', 'redactionSuggestions',
+          'verifiedRasterProfiles', 'redactionAnimation',
           'highBitTiff', 'avifGrid', 'heicGrid', 'heifPqToSdr', 'heifHlgToSdr', 'heifHlgLarge', 'jpegGainMap', 'cleanerJpegAppearance', 'semanticPolicyRelease',
           'objStaticGeometry', 'objArchiveMaterials', 'fbxStaticGeometry', 'usdStaticGeometry', 'inspectorPdfCoverage', 'inspectorSpeechCoverage',
           'inspectorPngInventory', 'inspectorSourceBinding', 'inspectorReaderCoverage', 'inspectorProtectedFields', 'inspectorStructureLimits',

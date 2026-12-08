@@ -78,9 +78,13 @@ try {
   await wire(targetId, 'metadata', dataset, 'data');
   core.close();
 
+  const expectedProfile = path.join(slot ? path.dirname(installation) : run, 'Profile');
   app = await _electron.launch({ executablePath: slot ? path.join(slot, 'Forge.exe') : electron, args: slot ? [] : [root],
-    env: { ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile') },
+    env: slot ? { ...process.env, FORGE_INSTALLATION_ROOT: installation } : {
+      ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: expectedProfile,
+    },
   });
+  assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), expectedProfile);
   page = await app.firstWindow();
   const window = await app.browserWindow(page);
   await window.evaluate(window => window.webContents.setBackgroundThrottling(false));
@@ -169,7 +173,7 @@ try {
   assert(data.workbook.sheets.some(sheet => sheet.rows.some(row => row.cells[1] === 'Intelligence')));
   assert(!JSON.stringify(data).includes(marker));
 
-  const result = { outcome: 'PASS', run, installed: Boolean(slot), coreSha256: sha(await readFile(executable)),
+  const result = { outcome: 'PASS', run, installed: Boolean(slot), profileIsolated: true, coreSha256: sha(await readFile(executable)),
     files: files.length, initialQueue: Object.fromEntries(Object.entries(queued.stages).map(([pass, entry]) => [pass, entry.status])),
     stageMatrix: matrix, separateViews: Object.keys(separateViews), originalsPreserved: true };
   await writeFile(path.join(run, 'observations.json'), JSON.stringify(result, null, 2) + '\n');

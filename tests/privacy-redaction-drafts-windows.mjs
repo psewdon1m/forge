@@ -372,8 +372,57 @@ try {
   assert.match(report, /Independent verification/u);
   for (const item of ['"binding"', '"x0"', '"canUndo"', '"history"', '"thumbnail"']) assert(!report.includes(item), item);
 
+  // Hold the second page of the publication render after rasterization of the original snapshot.
+  await app.evaluate(({ app }) => {
+    const { promise, resolve } = Promise.withResolvers();
+    const gate = { reached: false, release: () => {
+      app.off('browser-window-created', watch);
+      resolve();
+    } };
+    function watch(_event, renderer) {
+      const contents = renderer.webContents;
+      const execute = contents.executeJavaScript.bind(contents);
+      contents.executeJavaScript = async (script, ...args) => {
+        const result = await execute(script, ...args);
+        if (script.startsWith('window.workflowPdf.raster(...[2,"rgb",') && result?.value) {
+          gate.reached = true;
+          await promise;
+        }
+        return result;
+      };
+    }
+    globalThis.redactionRenderGate = gate;
+    app.on('browser-window-created', watch);
+  });
+  const interruptedRun = page.evaluate(async input => {
+    const api = window.forge.project;
+    const events = [];
+    const stop = api.onWorkflow(event => events.push(event));
+    try {
+      const result = await api.runWorkflow(input);
+      return { result, events };
+    } finally { stop(); }
+  }, { projectId, nodeId: targetId });
+  const changedSource = await fixture(184);
+  try {
+    await expect.poll(() => app.evaluate(() => globalThis.redactionRenderGate.reached), { timeout: 10_000 }).toBe(true);
+    await writeFile(sourceFile, changedSource);
+  } finally {
+    await app.evaluate(() => globalThis.redactionRenderGate.release());
+  }
+  const { result: blocked, events } = await interruptedRun;
+  assert(blocked.ok, JSON.stringify(blocked.error));
+  assert.equal(blocked.value.success, 0);
+  assert.equal(blocked.value.failed, 1);
+  assert.match(events.find(event => event.nodeId === targetId && event.status?.pulse === blocked.value.pulse
+    && event.status.state === 'error')?.status.detail ?? '', /approve the final preview|source or final preview changed/iu);
+  assert(!events.some(event => event.signalDelivery?.pulse === blocked.value.pulse));
+  assert(!events.some(event => event.nodeId === saver && event.status?.pulse === blocked.value.pulse));
+  assert.deepEqual(await readdir(publication), ['file-0001.pdf']);
+  assert.deepEqual(await readFile(path.join(publication, 'file-0001.pdf')), bytes);
+  assert.deepEqual(await readFile(sourceFile), changedSource);
+
   await close();
-  await writeFile(sourceFile, await fixture(184));
   await open();
   await masks(0);
   const replacement = await selection();
@@ -405,7 +454,7 @@ try {
     cancelledCopy: true, staleCopyRejected: true, copiedDraftsSurvivedRestart: true, unchangedCopyPreservedApprovals: true,
     canonicalThumbnails: 4, thumbnailSourceMismatchRejected: true, thumbnailLoadingCancelable: true, partialThumbnailRetry: true,
     privacyQueueSerializesRenderers: true, queuedPreviewCanceled: true, lightweightReadsRemainAvailable: true,
-    exactVerifiedPages: proofs.length }));
+    changedDuringPdfRender: 'blocked before publication signal', exactVerifiedPages: proofs.length }));
 } catch (error) {
   console.error('Private mask draft evidence: ' + run);
   throw error;
