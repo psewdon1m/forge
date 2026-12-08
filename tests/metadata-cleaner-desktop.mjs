@@ -7,6 +7,7 @@ import path from 'node:path';
 import electron from 'electron';
 import { _electron, expect } from '@playwright/test';
 import { PDFDict, PDFDocument, PDFName, PDFOperator, PDFRawStream, PDFString, rgb } from 'pdf-lib';
+import { nativeToolPath } from '../apps/desktop/native-tool-path.mjs';
 import { chromeCommand, openSpaceNode } from './chrome-command.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -79,7 +80,7 @@ try {
   await mkdir(input);
   const media = path.join(input, 'clip-0.MP4');
   const ffmpeg = slot ? path.join(slot, 'resources', 'bin', 'metadata-tools', 'ffmpeg.exe') : process.env.FORGE_MEDIA_FFMPEG;
-  execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=64x48:r=12:d=1',
+  execFileSync(nativeToolPath(ffmpeg), ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=64x48:r=12:d=1',
     '-threads', '1', '-metadata', 'title=' + privateTitle, '-c:v', 'libx264', media], { windowsHide: true, timeout: 25_000 });
   for (let i = 1; i < 6; i++) await copyFile(media, path.join(input, 'clip-' + i + '.MP4'));
   const layered = await PDFDocument.create();
