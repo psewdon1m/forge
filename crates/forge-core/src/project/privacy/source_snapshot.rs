@@ -1,9 +1,12 @@
 use std::io::Write;
 
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::super::{Error, Project, Result, sources::SourceFile};
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(in crate::project) struct SourceIdentity {
     pub version_id: Uuid,
     pub sha256: String,

@@ -9,9 +9,13 @@ pub(crate) const CONVERTER: &str = "forge.converter";
 pub(crate) const COMPRESSOR: &str = "forge.compressor";
 pub(crate) const METADATA_CLEANER: &str = "forge.metadata-cleaner";
 pub(crate) const CONTENT_REDACTION: &str = "forge.content-redaction";
+pub(crate) const SEMANTIC_DEIDENTIFICATION: &str = "forge.semantic-deidentification";
 
 pub(crate) fn privacy_producer(kind: &str) -> bool {
-    matches!(kind, METADATA_CLEANER | CONTENT_REDACTION)
+    matches!(
+        kind,
+        METADATA_CLEANER | CONTENT_REDACTION | SEMANTIC_DEIDENTIFICATION
+    )
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -163,6 +167,7 @@ pub(crate) fn known(kind: &str) -> bool {
                 | COMPRESSOR
                 | METADATA_CLEANER
                 | CONTENT_REDACTION
+                | SEMANTIC_DEIDENTIFICATION
                 | SAVER
                 | EDITOR
                 | LAYOUT
@@ -176,7 +181,14 @@ pub(crate) fn accepts_signal(kind: &str) -> bool {
 pub(crate) fn produces_files(kind: &str) -> bool {
     matches!(
         kind,
-        DOCUMENTS | CONVERTER | COMPRESSOR | METADATA_CLEANER | CONTENT_REDACTION | EDITOR | LAYOUT
+        DOCUMENTS
+            | CONVERTER
+            | COMPRESSOR
+            | METADATA_CLEANER
+            | CONTENT_REDACTION
+            | SEMANTIC_DEIDENTIFICATION
+            | EDITOR
+            | LAYOUT
     )
 }
 
@@ -238,6 +250,9 @@ impl Document {
                 if type_id == METADATA_CLEANER {
                     document.cleaner_mode()?;
                 }
+                if type_id == SEMANTIC_DEIDENTIFICATION {
+                    crate::project::semantic::validate_policy(&document.config)?;
+                }
                 Ok(document)
             }
             _ => Err(Error::Invalid("Choose a workflow object")),
@@ -285,6 +300,10 @@ impl Document {
             document.config = config;
             if matches!(content, Content::Portal { type_id, .. } if type_id == METADATA_CLEANER) {
                 document.cleaner_mode()?;
+            }
+            if matches!(content, Content::Portal { type_id, .. } if type_id == SEMANTIC_DEIDENTIFICATION)
+            {
+                crate::project::semantic::validate_policy(&document.config)?;
             }
         }
         if let Some(output) = output {

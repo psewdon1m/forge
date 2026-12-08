@@ -31,6 +31,13 @@ struct ApprovalWalk {
     verified: HashSet<(Uuid, Uuid)>,
 }
 
+#[derive(Clone, Copy)]
+enum Producer {
+    Cleaner(workflow::CleanerMode),
+    Redaction,
+    Semantic,
+}
+
 impl Project {
     pub fn publish_verified_export(
         &self,
@@ -232,13 +239,17 @@ impl Project {
     fn approved_outputs(
         &self,
         (producer, batch): (Uuid, Uuid),
-    ) -> Result<(Option<workflow::CleanerMode>, Vec<AssetRef>)> {
+    ) -> Result<(Producer, Vec<AssetRef>)> {
         let (mode, outputs) = self
             .redaction_batch(producer, batch)
-            .map(|outputs| (None, outputs))
+            .map(|outputs| (Producer::Redaction, outputs))
+            .or_else(|| {
+                self.semantic_batch(producer, batch)
+                    .map(|outputs| (Producer::Semantic, outputs))
+            })
             .or_else(|| {
                 self.complete_cleaner_batch(producer, batch)
-                    .map(|(mode, outputs)| (Some(mode), outputs))
+                    .map(|(mode, outputs)| (Producer::Cleaner(mode), outputs))
             })
             .ok_or_else(approval_changed)?;
         if outputs.len() > MAX_RELEASE_FILES {
@@ -256,7 +267,7 @@ impl Project {
         checkpoint: &mut impl FnMut() -> Result<()>,
     ) -> Result<()> {
         let (producer, _) = key;
-        let (cleaner_mode, outputs) = self.approved_outputs(key)?;
+        let (kind, outputs) = self.approved_outputs(key)?;
         if outputs.len() != receipts.len() {
             return Err(rejected(
                 "A verified publication must contain the complete approved batch",
@@ -277,41 +288,8 @@ impl Project {
                 "The verification lineage is cyclic or exceeds its depth limit",
             ));
         }
-        let (inputs, unavailable) = if let Some(approved_mode) = cleaner_mode {
-            let (inputs, unavailable, current_mode) = self
-                .cleaner_input(space, producer)
-                .map_err(|_| approval_changed())?;
-            if approved_mode != current_mode {
-                return Err(approval_changed());
-            }
-            (inputs, unavailable)
-        } else {
-            self.redaction_input(space, producer)
-                .map_err(|_| approval_changed())?
-        };
-        let bindings: BTreeMap<_, _> = receipts
-            .iter()
-            .map(|receipt| (receipt.source_version_id, receipt))
-            .collect();
-        if unavailable != 0 || inputs.len() != receipts.len() || bindings.len() != inputs.len() {
-            return Err(approval_changed());
-        }
-        for mut source in inputs {
-            let expected = bindings
-                .get(&source.version_id())
-                .ok_or_else(approval_changed)?;
-            let active_plan = if cleaner_mode.is_none() {
-                Some(
-                    self.redaction_approval_digest(producer, &source)
-                        .map_err(|_| approval_changed())?
-                        .ok_or_else(approval_changed)?,
-                )
-            } else {
-                None
-            };
-            if active_plan != expected.plan_digest {
-                return Err(approval_changed());
-            }
+        let sources = self.bound_release_sources(space, producer, kind, receipts)?;
+        for (mut source, expected_digest) in sources {
             walk.checked_bytes = walk
                 .checked_bytes
                 .checked_add(source.bytes())
@@ -327,7 +305,7 @@ impl Project {
                 &mut *checkpoint,
             )
             .map_err(source_error)?;
-            if actual.sha256 != expected.source_digest {
+            if actual.sha256 != expected_digest {
                 return Err(approval_changed());
             }
             if let SourceFile::Managed(asset) = source
@@ -349,6 +327,81 @@ impl Project {
         walk.visiting.remove(&key);
         walk.verified.insert(key);
         Ok(())
+    }
+
+    fn bound_release_sources<'a>(
+        &self,
+        space: &Space,
+        producer: Uuid,
+        kind: Producer,
+        receipts: &'a [Receipt],
+    ) -> Result<Vec<(SourceFile, &'a str)>> {
+        let (inputs, unavailable) = match kind {
+            Producer::Semantic => {
+                let [receipt] = receipts else {
+                    return Err(approval_changed());
+                };
+                if receipt.semantic_sources.first().is_none_or(|source| {
+                    source.version_id != receipt.source_version_id
+                        || source.sha256 != receipt.source_digest
+                }) {
+                    return Err(approval_changed());
+                }
+                let sources = self
+                    .semantic_release_inputs(
+                        space,
+                        producer,
+                        receipt.plan_digest.as_deref(),
+                        &receipt.semantic_sources,
+                    )
+                    .map_err(|_| approval_changed())?;
+                return Ok(sources
+                    .into_iter()
+                    .zip(&receipt.semantic_sources)
+                    .map(|(file, source)| (file, source.sha256.as_str()))
+                    .collect());
+            }
+            Producer::Cleaner(approved_mode) => {
+                let (inputs, unavailable, current_mode) = self
+                    .cleaner_input(space, producer)
+                    .map_err(|_| approval_changed())?;
+                if approved_mode != current_mode {
+                    return Err(approval_changed());
+                }
+                (inputs, unavailable)
+            }
+            Producer::Redaction => self
+                .redaction_input(space, producer)
+                .map_err(|_| approval_changed())?,
+        };
+        let bindings: BTreeMap<_, _> = receipts
+            .iter()
+            .map(|receipt| (receipt.source_version_id, receipt))
+            .collect();
+        if unavailable != 0 || inputs.len() != receipts.len() || bindings.len() != inputs.len() {
+            return Err(approval_changed());
+        }
+        inputs
+            .into_iter()
+            .map(|source| {
+                let expected = bindings
+                    .get(&source.version_id())
+                    .ok_or_else(approval_changed)?;
+                let active_plan = if matches!(kind, Producer::Redaction) {
+                    Some(
+                        self.redaction_approval_digest(producer, &source)
+                            .map_err(|_| approval_changed())?
+                            .ok_or_else(approval_changed)?,
+                    )
+                } else {
+                    None
+                };
+                if active_plan != expected.plan_digest || !expected.semantic_sources.is_empty() {
+                    return Err(approval_changed());
+                }
+                Ok((source, expected.source_digest.as_str()))
+            })
+            .collect()
     }
 }
 

@@ -222,10 +222,11 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
       { ...signalPort, description: 'Emitted when every input file has been cleaned' },
     ],
   };
-  if (kind === 'contentRedaction') return {
+  if (kind === 'contentRedaction' || kind === 'semanticDeidentification') return {
     inputs: [{ id: 'files', label: 'Files', types: fileCollections, required: true }, signalInput],
     outputs: [
-      { id: 'files', label: 'Files', types: ['FileCollection'], description: 'Rebuilt and independently verified raster files' },
+      { id: 'files', label: 'Files', types: ['FileCollection'], description: kind === 'semanticDeidentification'
+        ? 'One independently verified image-only public summary' : 'Rebuilt and independently verified raster files' },
       { id: 'data', label: 'Data', types: ['MetadataCollection'], description: 'Coverage and verification status for Dataset' },
       { ...signalPort, description: 'Emitted after every approved file passes verification' },
     ],

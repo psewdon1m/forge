@@ -131,6 +131,12 @@ impl Project {
                                 "Content Redaction results",
                                 self.redaction_table(source.id),
                             );
+                        } else if matches!(&source.content, Content::Portal { type_id, .. } if type_id == crate::workflow::SEMANTIC_DEIDENTIFICATION)
+                        {
+                            workbook.append_metadata(
+                                "Semantic De-identification results",
+                                self.semantic_table(source.id),
+                            );
                         } else {
                             workbook.append_metadata(
                                 "Inspection results",

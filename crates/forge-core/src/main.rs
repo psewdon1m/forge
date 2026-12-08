@@ -23,6 +23,7 @@ use forge_core::{
     PreparedRedactionPdf, Project, RedactionRegion, ReplaceAssetRequest, Result, Viewport,
     create_settings_backup, inspect_settings_backup, read_settings_backup,
 };
+use forge_core::{PreparedSemanticPdf, SemanticRender};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -533,6 +534,28 @@ enum Command {
         target_id: Uuid,
         operation_id: Uuid,
         pdfs: Option<BTreeMap<Uuid, PreparedRedactionPdf>>,
+    },
+    SemanticReview {
+        target_id: Uuid,
+    },
+    ReviewSemanticRaster {
+        target_id: Uuid,
+        snapshot: String,
+        render: SemanticRender,
+        approval_token: Option<String>,
+        #[serde(default)]
+        risk_accepted: bool,
+    },
+    RevokeSemanticApproval {
+        target_id: Uuid,
+    },
+    SemanticReleaseWork {
+        target_id: Uuid,
+    },
+    RunSemanticRelease {
+        target_id: Uuid,
+        operation_id: Uuid,
+        prepared: PreparedSemanticPdf,
     },
     RunMetadataCleaner {
         target_id: Uuid,
@@ -1544,6 +1567,37 @@ fn execute(
                     observe(CommandProgress::Workflow { bytes, total })
                 })?}),
                 ),
+                Command::SemanticReview { target_id } => project.semantic_review(target_id),
+                Command::ReviewSemanticRaster {
+                    target_id,
+                    snapshot,
+                    render,
+                    approval_token,
+                    risk_accepted,
+                } => project.review_semantic_raster(
+                    target_id,
+                    &snapshot,
+                    render,
+                    approval_token.as_deref(),
+                    risk_accepted,
+                ),
+                Command::RevokeSemanticApproval { target_id } => {
+                    project.revoke_semantic_approval(target_id)?;
+                    Ok(json!({}))
+                }
+                Command::SemanticReleaseWork { target_id } => {
+                    project.semantic_release_work(target_id)
+                }
+                Command::RunSemanticRelease {
+                    target_id,
+                    operation_id,
+                    prepared,
+                } => {
+                    project.run_semantic_release(target_id, operation_id, prepared, || {
+                        observe_analysis(AnalysisPhase::Working)
+                    })?;
+                    Ok(json!({"count": 1}))
+                }
                 Command::StageCleanerSvg {
                     target_id,
                     source_version,
@@ -1921,6 +1975,7 @@ fn read_input(sender: &SyncSender<io::Result<Option<Incoming>>>) -> io::Result<(
                     Command::RunMetadata { request } => Some((true, request.operation_id)),
                     Command::RunMetadataCleaner { operation_id, .. } => Some((true, *operation_id)),
                     Command::RunRedaction { operation_id, .. } => Some((true, *operation_id)),
+                    Command::RunSemanticRelease { operation_id, .. } => Some((true, *operation_id)),
                     Command::PublishVerifiedExport { operation_id, .. } => {
                         Some((true, *operation_id))
                     }

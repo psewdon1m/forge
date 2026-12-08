@@ -4,10 +4,10 @@ use super::*;
 use crate::directory::DirectoryFile;
 
 fn privacy_assets(project: &Project, type_id: &str, target: Uuid) -> Vec<AssetRef> {
-    if type_id == crate::workflow::CONTENT_REDACTION {
-        project.redaction_assets(target)
-    } else {
-        project.cleaner_assets(target)
+    match type_id {
+        crate::workflow::CONTENT_REDACTION => project.redaction_assets(target),
+        crate::workflow::SEMANTIC_DEIDENTIFICATION => project.semantic_assets(target),
+        _ => project.cleaner_assets(target),
     }
 }
 

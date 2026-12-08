@@ -13,6 +13,7 @@ import { layoutArtifactNames, layoutFrames, writeLayoutJob } from './layout-expo
 import { convertWorkflowMarkdown, convertWorkflowPdf, flattenWorkflowPdf, printWorkflowPdf, rebuildPrivacyRaster, schemePage, textPage, withRedactionDocumentSource } from './workflow-pdf.mjs';
 import { officeInput, officeRuntimeDigest } from './privacy-office.mjs';
 import { staticSvgFormats } from './privacy-svg.mjs';
+import { printSemanticDocument } from './privacy-semantic.mjs';
 import { writeExternalArchive } from './workflow-archive.mjs';
 import { writeProjectHistory } from './project-history.mjs';
 
@@ -27,6 +28,7 @@ const converterType = 'forge.converter';
 const compressorType = 'forge.compressor';
 const cleanerType = 'forge.metadata-cleaner';
 const redactionType = 'forge.content-redaction';
+const semanticType = 'forge.semantic-deidentification';
 const indicatorType = 'forge.indicator';
 const editorType = 'forge.simple-editor';
 const compressible = new Set(['jpg', 'jpeg', 'png', 'webp', ...video]);
@@ -34,7 +36,7 @@ const defaultDocumentaryFolder = '.docs/archive';
 const workflowLabel = node => node.content.typeId === documentsType && node.label === 'Documents' ? 'Documentary' : node.label;
 const historyEvents = new Map([
   [documentsType, 'documentary'], [converterType, 'converter'], [compressorType, 'compressor'], ['forge.saver', 'saver'],
-  [cleanerType, 'metadata-cleaner'], [redactionType, 'content-redaction'], [indicatorType, 'indicator'], ['forge.layout', 'layout-export'],
+  [cleanerType, 'metadata-cleaner'], [redactionType, 'content-redaction'], [semanticType, 'semantic-deidentification'], [indicatorType, 'indicator'], ['forge.layout', 'layout-export'],
 ]);
 const layoutOperations = {
   layoutRenderFrames: 'Render frames',
@@ -75,7 +77,7 @@ const signalModes = new Map([
 ]);
 const legacySignal = 'forge.signal';
 const isSignal = type => type === legacySignal || signalModes.has(type);
-const runnable = new Set([documentsType, converterType, compressorType, cleanerType, redactionType, 'forge.saver',
+const runnable = new Set([documentsType, converterType, compressorType, cleanerType, redactionType, semanticType, 'forge.saver',
   'forge.layout', editorType, legacySignal, ...signalModes.keys()]);
 const filenameExt = value => path.extname(value).slice(1).toLowerCase();
 const nameOf = value => path.basename(value, path.extname(value));
@@ -699,6 +701,24 @@ export class WorkflowRunner {
         for (const link of initial.resolvedLinks ?? initial.space.links) {
           if (link.target.nodeId === id && link.target.portId === relayInput) pendingSources.add(link.source.nodeId);
         }
+      }
+    }
+    if (type === semanticType) {
+      const document = await request({ kind: 'semanticReleaseWork', targetId: node.id });
+      const base = await folderIn(root, ['.forge', 'workflow-work']);
+      const scratch = await mkdtemp(path.join(base, 'semantic-'));
+      const reading = path.join(scratch, 'preview.pdf');
+      const destination = path.join(scratch, 'approved.pdf');
+      const plan = path.join(scratch, 'approved.json');
+      try {
+        const sourceSha256 = await printSemanticDocument(document, reading);
+        await rebuildPrivacyRaster(this.#rendererDirectory, reading, destination, plan, 128 * 1024 * 1024,
+          { sourceSha256, approvedRegions: [[]] });
+        await request({ kind: 'runSemanticRelease', targetId: node.id, operationId: randomUUID(), prepared: { destination, plan } });
+        return 'One verified public summary';
+      } finally {
+        for (const file of [reading, destination, plan]) await unlink(file).catch(() => {});
+        await rmdir(scratch).catch(() => {});
       }
     }
     if (type === redactionType) {

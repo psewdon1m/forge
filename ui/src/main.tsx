@@ -11,7 +11,7 @@ import {
 import {
   Archive, ArchiveRestore, PanelsTopLeft, Activity, ChartSpline, Waves, ChartNoAxesColumn, CircleDot, AudioLines, CalendarDays, CalendarClock, Timer, Bookmark, Files, Zap, FileCog, Package, ArrowDownToLine as SaveToDisk, ArrowDownToLine, ArrowLeft, ArrowUpRight, Box, Columns2, Crosshair, FileText, FolderOpen, GitBranch, Globe, Grid2X2, ListChecks, Maximize,
   Minus, Network, Palette, Play, Plus, SlidersHorizontal, X, Link2, Scan, Square, Spline, ZoomIn, ZoomOut, FilePlus, Folder, History, Info, Lightbulb, Power, Save, SaveAll, Scissors, Copy, ClipboardPaste, Trash2, Undo2, Redo2, RotateCcw, Eraser, Filter, ListFilter,
-  BookOpenText, BrainCircuit, ChartBarStacked, ChartScatter, Clapperboard, FileSearch, Hand, Images, Layers, ScanLine, SquareActivity, StickyNote, Table2, Waypoints, Workflow,
+  BookOpenText, BrainCircuit, ChartBarStacked, ChartScatter, Clapperboard, FileSearch, Hand, Images, Layers, ScanLine, ShieldCheck, SquareActivity, StickyNote, Table2, Waypoints, Workflow,
 } from 'lucide-react';
 import '@fontsource-variable/space-grotesk';
 import '@fontsource/ibm-plex-mono/400.css';
@@ -59,6 +59,7 @@ import { editorImages, legacyEditorCanvas, newEditorCanvas } from './editor-grap
 import { defaultPaletteColors, PaletteCardPreview, PalettePlain, readPaletteColors, useLivePalettes } from './palette-plain';
 import { MetadataCardPreview, MetadataPlain, useLiveMetadata } from './metadata-plain';
 import { RedactionPlain } from './redaction-plain';
+import { SemanticPlain } from './semantic-plain';
 import { ComparisonCardPreview, ComparisonPlain, ComparisonSources } from './comparison-plain';
 import { CanvasFilePreview } from './canvas-file-preview';
 import { EditorCardPreview, type EditorInput } from './editor-card-preview';
@@ -117,6 +118,7 @@ const kindLabel: Record<CardKind, string> = {
   ...audioScopeLabels,
   layout: 'Layout', documents: 'Documentary', converter: 'Converter', compressor: 'Compressor', saver: 'Saver', metadataCleaner: 'Metadata Cleaner',
   contentRedaction: 'Content Redaction',
+  semanticDeidentification: 'Semantic De-identification',
   signalButton: 'Signal Button', signalSchedule: 'Signal Schedule', signalTimer: 'Signal Timer', indicator: 'Indicator', simpleEditor: 'Editor',
   fileTypeFilter: 'File Type Filter', fileExtensionFilter: 'File Extension Filter',
   calendar: 'Calendar', sources: 'Sources', notes: 'Note', asset: 'File', checklist: 'Checklist', directory: 'Directory', gallery: 'Gallery', dataset: 'Dataset', scheme: 'Scheme', site: 'Web', cinemaViewer: 'Cinema Viewer', collection: 'Gallery',
@@ -127,6 +129,7 @@ const kindIcon = {
   frequencySpectrum: ChartSpline, spectrogram: ChartBarStacked, audioWaveform: Waves, oscilloscope: SquareActivity,
   layout: PanelsTopLeft, documents: Files, converter: FileCog, compressor: Package, saver: SaveToDisk, metadataCleaner: Eraser,
   contentRedaction: ScanLine,
+  semanticDeidentification: ShieldCheck,
   signalButton: Zap, signalSchedule: CalendarClock, signalTimer: Timer, indicator: Lightbulb, simpleEditor: SlidersHorizontal,
   fileTypeFilter: Filter, fileExtensionFilter: ListFilter,
   calendar: CalendarDays, sources: Bookmark, notes: StickyNote, asset: FileText, checklist: ListChecks, directory: FolderOpen, gallery: Grid2X2, dataset: Table2, scheme: Network, site: Globe, cinemaViewer: Clapperboard, collection: Images,
@@ -269,7 +272,7 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
     + (filter ? ' file-filter-card' : '')
     + (showOutputRows ? ' card-with-output-list' : '') + (selected ? ' selected' : '')}
     data-space-color={data.color} style={dimensions && { width: dimensions.width, minHeight: dimensions.height }}
-    aria-label={filter || hasGalleryMedia || data.kind === 'metadataCleaner' || data.kind === 'metadata' || data.kind === 'contentRedaction' ? data.title : undefined}>
+    aria-label={filter || hasGalleryMedia || data.kind === 'metadataCleaner' || data.kind === 'metadata' || data.kind === 'contentRedaction' || data.kind === 'semanticDeidentification' ? data.title : undefined}>
     {data.kind === 'analysis' && <SpacePort type="target" />}
     <div className="card-head">
       <Icon size={14} aria-hidden />
@@ -307,6 +310,7 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
           settings={data.workflow.config} disabled={workflow.busy || Boolean(sizing?.disabled)}
           status={workflow.status.get(id)} onSave={config => workflow.save(id, config)} />
         : data.kind === 'contentRedaction' ? <span>{workflow?.status.get(id)?.detail ?? 'Review and approve masks'}</span>
+        : data.kind === 'semanticDeidentification' ? <span>{workflow?.status.get(id)?.detail ?? 'Review and approve the new summary'}</span>
         : data.workflow && workflow && workflowCardOnly(data.kind) ? <WorkflowControls kind={data.kind as WorkflowKind}
           projectId={sizing?.projectId} linkedExportPath={workflow.linkedExportPaths.get(id)}
           settings={data.workflow.config} disabled={workflow.busy || Boolean(sizing?.disabled)}
@@ -2695,6 +2699,14 @@ function Workspace() {
                   status={workflowStatus.get(node.id)} disabled={workflowBusy || pendingWrites > 0 || working}
                   onApprovalChanged={() => setRedactionChanges(current => new Map(current).set(node.id, (current.get(node.id) ?? 0) + 1))}
                   onRun={() => void runWorkflow(node.id)} />
+              : node.data.kind === 'semanticDeidentification'
+                ? <SemanticPlain key={node.id} projectId={projectId.current} targetId={node.id}
+                  inputRevision={JSON.stringify([node.data.workflow?.config.disclosurePolicy, directoryEpoch,
+                    links.filter(link => link.target.nodeId === node.id && link.target.portId === 'files').map(link => [link.id, sourceVersions.get(link.source.nodeId)])])}
+                  status={workflowStatus.get(node.id)} disabled={workflowBusy || pendingWrites > 0 || working}
+                  onSave={policy => saveWorkflow(node.id, { ...node.data.workflow?.config, disclosurePolicy: JSON.stringify(policy) })}
+                  onApprovalChanged={() => setRedactionChanges(current => new Map(current).set(node.id, (current.get(node.id) ?? 0) + 1))}
+                  onRun={() => void runWorkflow(node.id)} />
               : node.data.kind === 'comparison'
                 ? <ComparisonPlain key={node.id} projectId={projectId.current} targetId={node.id} shortcuts={visible} />
                 : <p>{node.data.description}</p>
@@ -2717,7 +2729,7 @@ function Workspace() {
     const sourceVersion = (id: string, source?: CardData) => source?.asset?.versionId ??
       source?.images?.map(item => item.versionId).join(',') ?? source?.editorOutput?.versionId ??
       source?.editorInput?.asset.versionId ??
-      (source?.kind === 'contentRedaction' ? JSON.stringify([
+      (source?.kind === 'contentRedaction' || source?.kind === 'semanticDeidentification' ? JSON.stringify([
         workflowStatus.get(id)?.state === 'running' ? undefined : workflowStatus.get(id)?.pulse, redactionChanges.get(id),
       ]) : undefined) ??
       (source?.kind === 'metadataCleaner' && workflowStatus.get(id)?.state !== 'running' ? workflowStatus.get(id)?.pulse : undefined) ??

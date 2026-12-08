@@ -10,7 +10,7 @@ use crate::{
 };
 
 mod comparison;
-mod document_text;
+pub(super) mod document_text;
 mod metadata;
 mod records;
 mod text_diff;

@@ -1,0 +1,570 @@
+mod facts;
+mod policy;
+
+pub(super) use policy::DisclosurePolicy;
+
+use std::{
+    collections::HashSet,
+    fs::File,
+    io::{self, Seek, Write},
+    path::PathBuf,
+};
+
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    AssetFormat, AssetRef, Content, Error, Project, Result, SourceFile, Space, Uuid,
+    analysis::document_text::semantic_docx_text,
+    digest,
+    metadata_cleaner::{ephemeral, read_bounded},
+    privacy::{
+        receipts::{self, PagePixels, Receipt},
+        source_snapshot::{SourceIdentity, SourceSnapshot},
+    },
+};
+use crate::workflow::{Document, SEMANTIC_DEIDENTIFICATION};
+use facts::{Evidence, Inventory, NeutralDocument, linked_documents, neutral_document};
+
+const MAX_FILES: usize = 32;
+const MAX_TEXT: u64 = 2 * 1024 * 1024;
+const MAX_DOCX: u64 = 8 * 1024 * 1024;
+const MAX_TOTAL: u64 = 32 * 1024 * 1024;
+const RENDERER: &str = "neutral-report-v1/electron-45.4.1/pdfjs-6.5.438";
+
+pub(super) struct Batch {
+    id: Uuid,
+    asset: AssetRef,
+    file: File,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SemanticRender {
+    pub preview_sha256: String,
+    pixels: PagePixels,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreparedSemanticPdf {
+    destination: PathBuf,
+    plan: PathBuf,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SourceReview {
+    source: usize,
+    format: Option<AssetFormat>,
+    coverage: &'static str,
+    evidence: Vec<Evidence>,
+    issue: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Draft {
+    policy: DisclosurePolicy,
+    sources: Vec<SourceReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    document: Option<NeutralDocument>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snapshot: Option<String>,
+    blocked: Option<&'static str>,
+    link_indicators: usize,
+    rare_role: bool,
+    coverage: &'static str,
+    inference_risk: &'static str,
+    counterfactual: &'static str,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Approval {
+    schema_version: u8,
+    renderer: String,
+    snapshot: String,
+    policy_digest: String,
+    sources: Vec<SourceIdentity>,
+    document: NeutralDocument,
+    preview_sha256: String,
+    pixels: PagePixels,
+}
+
+fn review_required() -> Error {
+    Error::Link(
+        "SEMANTIC_REVIEW_REQUIRED",
+        "Approve the new document and its residual inference risk before publication",
+    )
+}
+
+fn outdated() -> Error {
+    Error::Link(
+        "SEMANTIC_APPROVAL_OUTDATED",
+        "The connected sources, policy or rendered report changed. Review it again",
+    )
+}
+
+fn unsupported() -> Error {
+    Error::Link(
+        "SEMANTIC_INPUT_UNSUPPORTED",
+        "The source does not have a complete inventory in the current semantic profile",
+    )
+}
+
+fn valid_hash(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn verify_view(render: &SemanticRender) -> Result<()> {
+    let pixels = &render.pixels;
+    if !valid_hash(&render.preview_sha256)
+        || !valid_hash(&pixels.pixel_sha256)
+        || !(1..=14_400_000).contains(&pixels.width_mpt)
+        || !(1..=14_400_000).contains(&pixels.height_mpt)
+        || !(1..=20_000_000).contains(&(u64::from(pixels.width) * u64::from(pixels.height)))
+    {
+        return Err(outdated());
+    }
+    Ok(())
+}
+
+fn source_limit(format: AssetFormat) -> Result<u64> {
+    match format {
+        AssetFormat::Txt | AssetFormat::Json => Ok(MAX_TEXT),
+        AssetFormat::Docx => Ok(MAX_DOCX),
+        _ => Err(unsupported()),
+    }
+}
+
+pub(crate) fn validate_policy(config: &serde_json::Value) -> Result<()> {
+    DisclosurePolicy::from_config(config).map(|_| ())
+}
+
+fn text(bytes: &[u8]) -> Result<String> {
+    let invalid = || {
+        Error::Link(
+            "SEMANTIC_TEXT_ENCODING",
+            "Choose valid UTF-8 or UTF-16 text with a byte-order mark",
+        )
+    };
+    if let Some((little, rest)) = bytes
+        .strip_prefix(&[0xff, 0xfe])
+        .map(|rest| (true, rest))
+        .or_else(|| bytes.strip_prefix(&[0xfe, 0xff]).map(|rest| (false, rest)))
+    {
+        if !rest.len().is_multiple_of(2) {
+            return Err(invalid());
+        }
+        let units = rest
+            .chunks_exact(2)
+            .map(|pair| {
+                let pair = [pair[0], pair[1]];
+                if little {
+                    u16::from_le_bytes(pair)
+                } else {
+                    u16::from_be_bytes(pair)
+                }
+            })
+            .collect::<Vec<_>>();
+        let decoded = String::from_utf16(&units).map_err(|_| invalid())?;
+        if decoded.contains('\0') {
+            return Err(invalid());
+        }
+        return Ok(decoded);
+    }
+    let decoded = std::str::from_utf8(bytes)
+        .map_err(|_| invalid())?
+        .trim_start_matches('\u{feff}');
+    if decoded.contains('\0') {
+        return Err(invalid());
+    }
+    Ok(decoded.to_owned())
+}
+
+impl Project {
+    fn semantic_input(
+        &self,
+        space: &Space,
+        target: Uuid,
+    ) -> Result<(Vec<SourceFile>, usize, DisclosurePolicy)> {
+        let node = space.nodes.iter().find(|node| node.id == target &&
+            matches!(&node.content, Content::Portal { type_id, schema_version: 1, .. } if type_id == SEMANTIC_DEIDENTIFICATION))
+            .ok_or(Error::Invalid("Choose a Semantic De-identification object"))?;
+        let workflow = Document::from_content(&node.content)?;
+        let policy = DisclosurePolicy::from_config(&workflow.config)?;
+        let (files, unavailable) = self.privacy_linked_inputs(space, target)?;
+        if files.len() > MAX_FILES
+            || files
+                .iter()
+                .map(SourceFile::bytes)
+                .fold(0_u64, u64::saturating_add)
+                > MAX_TOTAL
+        {
+            return Err(Error::Limit);
+        }
+        Ok((files, unavailable, policy))
+    }
+
+    fn semantic_inventory(&self, target: Uuid) -> Result<(Draft, Vec<SourceIdentity>)> {
+        let (space, _, _) = self.read_data_head()?;
+        let (files, unavailable, policy) = self.semantic_input(&space, target)?;
+        let mut identities = Vec::new();
+        let mut inventories: Vec<Inventory> = Vec::new();
+        let mut reports = Vec::new();
+        let mut blocked =
+            (files.is_empty() || unavailable != 0).then_some("SEMANTIC_INPUT_INCOMPLETE");
+        for (index, mut source) in files.into_iter().enumerate() {
+            let format = source.format();
+            let result = (|| {
+                let format = format.ok_or_else(unsupported)?;
+                let (bytes, identity) =
+                    SourceSnapshot::read(self, &mut source, source_limit(format)?, || Ok(()))?
+                        .into_parts();
+                let inventory = match format {
+                    AssetFormat::Docx => {
+                        facts::inventory(&semantic_docx_text(&bytes, &mut || Ok(()))?)?
+                    }
+                    AssetFormat::Json => facts::structured(&text(&bytes)?)?,
+                    _ => facts::inventory(&text(&bytes)?)?,
+                };
+                Ok::<_, Error>((identity, inventory))
+            })();
+            match result {
+                Ok((identity, inventory)) => {
+                    let coverage = if format == Some(AssetFormat::Docx) {
+                        "Final body text"
+                    } else {
+                        "Bounded text profile"
+                    };
+                    reports.push(SourceReview {
+                        source: index + 1,
+                        format,
+                        coverage,
+                        evidence: inventory.evidence.clone(),
+                        issue: None,
+                    });
+                    identities.push(identity);
+                    inventories.push(inventory);
+                }
+                Err(error) => {
+                    blocked.get_or_insert(error.code());
+                    reports.push(SourceReview {
+                        source: index + 1,
+                        format,
+                        coverage: "Incomplete",
+                        evidence: Vec::new(),
+                        issue: Some(error.code()),
+                    });
+                }
+            }
+        }
+        let link_indicators = linked_documents(&inventories);
+        let rare_role = inventories.iter().any(|inventory| inventory.has_rare_role);
+        let coverage = if blocked.is_some() {
+            "Incomplete"
+        } else {
+            "Complete for the supported text profile"
+        };
+        let document = if blocked.is_none() {
+            match neutral_document(&inventories, &policy) {
+                Ok(document) => Some(document),
+                Err(error) => {
+                    blocked = Some(error.code());
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        identities.sort_by_key(|source| source.version_id);
+        let snapshot = document
+            .as_ref()
+            .map(|document| -> Result<String> {
+                Ok(digest(&serde_json::to_vec(&(
+                    RENDERER,
+                    &policy,
+                    &identities,
+                    document,
+                ))?))
+            })
+            .transpose()?;
+        let counterfactual = if snapshot.is_some() {
+            "Passed for the neutral template"
+        } else {
+            "Unavailable"
+        };
+        Ok((
+            Draft {
+                policy,
+                sources: reports,
+                document,
+                snapshot,
+                blocked,
+                link_indicators,
+                rare_role,
+                coverage,
+                inference_risk: "Unknown outside the supplied recipient context",
+                counterfactual,
+            },
+            identities,
+        ))
+    }
+
+    pub fn semantic_review(&self, target: Uuid) -> Result<serde_json::Value> {
+        Ok(serde_json::to_value(self.semantic_inventory(target)?.0)?)
+    }
+
+    pub fn review_semantic_raster(
+        &mut self,
+        target: Uuid,
+        snapshot: &str,
+        render: SemanticRender,
+        approval_token: Option<&str>,
+        risk_accepted: bool,
+    ) -> Result<serde_json::Value> {
+        verify_view(&render)?;
+        let (draft, sources) = self.semantic_inventory(target)?;
+        if draft.snapshot.as_deref() != Some(snapshot) {
+            return Err(outdated());
+        }
+        let approval = Approval {
+            schema_version: 1,
+            renderer: RENDERER.into(),
+            snapshot: snapshot.into(),
+            policy_digest: digest(&serde_json::to_vec(&draft.policy)?),
+            sources,
+            document: draft.document.ok_or_else(review_required)?,
+            preview_sha256: render.preview_sha256,
+            pixels: render.pixels,
+        };
+        let serialized = serde_json::to_vec(&approval)?;
+        let token = digest(&serialized);
+        let saved = self.semantic_approval(target)?;
+        if let Some(expected) = approval_token {
+            if !risk_accepted {
+                return Err(review_required());
+            }
+            if expected != token {
+                return Err(outdated());
+            }
+            if saved.as_deref() != Some(&serialized) {
+                self.connection.execute(
+                    "INSERT INTO privacy_semantic_approvals (target_id, plan) VALUES (?1, ?2) \
+                    ON CONFLICT (target_id) DO UPDATE SET plan = excluded.plan",
+                    params![target.to_string(), serialized],
+                )?;
+                self.semantic_outputs.remove(&target);
+            }
+        }
+        Ok(
+            serde_json::json!({"approvalToken": token, "approved": approval_token.is_some() || saved.as_deref() == Some(&serialized)}),
+        )
+    }
+
+    pub fn revoke_semantic_approval(&mut self, target: Uuid) -> Result<()> {
+        let (space, _, _) = self.read_data_head()?;
+        self.semantic_input(&space, target)?;
+        self.connection.execute(
+            "DELETE FROM privacy_semantic_approvals WHERE target_id = ?1",
+            [target.to_string()],
+        )?;
+        self.semantic_outputs.remove(&target);
+        Ok(())
+    }
+
+    fn semantic_approval(&self, target: Uuid) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT plan FROM privacy_semantic_approvals WHERE target_id = ?1",
+                [target.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    fn current_semantic_approval(
+        &self,
+        space: &Space,
+        target: Uuid,
+    ) -> Result<(Approval, String, Vec<SourceFile>)> {
+        let (mut sources, unavailable, policy) = self.semantic_input(space, target)?;
+        let bytes = self
+            .semantic_approval(target)?
+            .ok_or_else(review_required)?;
+        let approval: Approval = serde_json::from_slice(&bytes).map_err(|_| outdated())?;
+        sources.sort_by_key(SourceFile::version_id);
+        if unavailable != 0
+            || sources.is_empty()
+            || sources.len() != approval.sources.len()
+            || approval.schema_version != 1
+            || approval.renderer != RENDERER
+            || approval.policy_digest != digest(&serde_json::to_vec(&policy)?)
+            || sources
+                .iter()
+                .zip(&approval.sources)
+                .any(|(current, approved)| current.version_id() != approved.version_id)
+        {
+            return Err(outdated());
+        }
+        Ok((approval, digest(&bytes), sources))
+    }
+
+    pub fn semantic_release_work(&self, target: Uuid) -> Result<serde_json::Value> {
+        let (space, _, _) = self.read_data_head()?;
+        let (approval, _, sources) = self.current_semantic_approval(&space, target)?;
+        self.check_semantic_snapshots(sources, &approval.sources, &mut || Ok(()))?;
+        Ok(serde_json::to_value(approval.document)?)
+    }
+
+    fn check_semantic_snapshots(
+        &self,
+        sources: Vec<SourceFile>,
+        input: &[SourceIdentity],
+        checkpoint: &mut impl FnMut() -> Result<()>,
+    ) -> Result<()> {
+        for (mut source, expected) in sources.into_iter().zip(input) {
+            if SourceSnapshot::copy(
+                self,
+                &mut source,
+                &mut io::sink(),
+                MAX_DOCX,
+                &mut *checkpoint,
+            )? != *expected
+            {
+                return Err(outdated());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn run_semantic_release(
+        &mut self,
+        target: Uuid,
+        batch: Uuid,
+        prepared: PreparedSemanticPdf,
+        mut checkpoint: impl FnMut() -> Result<()>,
+    ) -> Result<()> {
+        let (space, _, _) = self.read_data_head()?;
+        let (approval, plan_digest, _) = self.current_semantic_approval(&space, target)?;
+        let rebuilt = read_bounded(&prepared.plan, receipts::MAX_PDF_PLAN_BYTES)?;
+        if serde_json::from_slice::<[PagePixels; 1]>(&rebuilt).map_err(|_| outdated())?
+            != [approval.pixels.clone()]
+        {
+            return Err(outdated());
+        }
+        let pdf = read_bounded(&prepared.destination, receipts::MAX_RASTER_BYTES)?;
+        let asset = AssetRef {
+            asset_id: Uuid::new_v4(),
+            version_id: Uuid::new_v4(),
+            name: "file-0001.pdf".into(),
+            format: AssetFormat::Pdf,
+            bytes: pdf.len() as u64,
+            sha256: digest(&pdf),
+        };
+        let expected = serde_json::to_vec(&[approval.pixels])?;
+        let proof = receipts::verify_pdf(&pdf, &expected, &asset, &mut checkpoint)?;
+        let (space, _, _) = self.read_data_head()?;
+        let (_, current_digest, current_sources) =
+            self.current_semantic_approval(&space, target)?;
+        if current_digest != plan_digest {
+            return Err(outdated());
+        }
+        self.check_semantic_snapshots(current_sources, &approval.sources, &mut checkpoint)?;
+        let mut file = ephemeral()?;
+        file.write_all(&pdf)?;
+        file.rewind()?;
+        checkpoint()?;
+        let primary = approval.sources.first().cloned().ok_or_else(outdated)?;
+        let receipt = Receipt::verified(target, batch, primary, &asset, proof)
+            .bind_semantic_plan(plan_digest, approval.sources);
+        receipts::replace_batch(&self.connection, target, &[receipt])?;
+        self.semantic_outputs.insert(
+            target,
+            Batch {
+                id: batch,
+                asset,
+                file,
+            },
+        );
+        Ok(())
+    }
+
+    pub(super) fn semantic_assets(&self, target: Uuid) -> Vec<AssetRef> {
+        self.semantic_outputs
+            .get(&target)
+            .map(|batch| vec![batch.asset.clone()])
+            .unwrap_or_default()
+    }
+
+    pub(super) fn semantic_batch(&self, target: Uuid, id: Uuid) -> Option<Vec<AssetRef>> {
+        let batch = self.semantic_outputs.get(&target)?;
+        (batch.id == id).then(|| vec![batch.asset.clone()])
+    }
+
+    pub(super) fn semantic_has_version(&self, version: Uuid) -> bool {
+        self.semantic_outputs
+            .values()
+            .any(|batch| batch.asset.version_id == version)
+    }
+
+    pub(super) fn open_semantic_asset(&self, asset: &AssetRef) -> Result<Option<File>> {
+        self.semantic_outputs
+            .values()
+            .find(|batch| &batch.asset == asset)
+            .map(|batch| {
+                let mut file = batch.file.try_clone()?;
+                file.rewind()?;
+                Ok(file)
+            })
+            .transpose()
+    }
+
+    pub(super) fn semantic_release_inputs(
+        &self,
+        space: &Space,
+        target: Uuid,
+        plan_digest: Option<&str>,
+        expected: &[SourceIdentity],
+    ) -> Result<Vec<SourceFile>> {
+        let (approval, digest, sources) = self.current_semantic_approval(space, target)?;
+        let ids: HashSet<_> = expected.iter().map(|source| source.version_id).collect();
+        if plan_digest != Some(digest.as_str())
+            || approval.sources != expected
+            || ids.len() != expected.len()
+        {
+            return Err(outdated());
+        }
+        Ok(sources)
+    }
+
+    pub(super) fn semantic_table(&self, target: Uuid) -> Vec<[String; 5]> {
+        if !self.semantic_outputs.contains_key(&target) {
+            return Vec::new();
+        }
+        [
+            ("Policy", "release-status-anonymous-v1"),
+            ("Coverage", "Supported text profile"),
+            ("Reconstruction", "Allowed facts and fixed template"),
+            ("Counterfactual tests", "Passed for the template"),
+            ("Inference risk", "Reviewed by operator"),
+            ("Approval", "Approved"),
+            ("Independent verification", "Passed"),
+        ]
+        .map(|(field, value)| {
+            [
+                "1".into(),
+                "Result".into(),
+                field.into(),
+                value.into(),
+                "Semantic De-identification".into(),
+            ]
+        })
+        .into()
+    }
+}

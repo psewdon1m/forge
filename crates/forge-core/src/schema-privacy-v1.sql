@@ -21,3 +21,8 @@ CREATE TABLE IF NOT EXISTS privacy_redaction_pdf_pages (
   plan BLOB NOT NULL CHECK (length(plan) BETWEEN 1 AND 32768),
   PRIMARY KEY (target_id, source_version_id, page)
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS privacy_semantic_approvals (
+  target_id TEXT PRIMARY KEY NOT NULL,
+  plan BLOB NOT NULL CHECK (length(plan) BETWEEN 1 AND 32768)
+) STRICT;

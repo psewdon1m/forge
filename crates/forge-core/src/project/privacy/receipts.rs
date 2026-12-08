@@ -175,6 +175,8 @@ pub(in crate::project) struct Receipt {
     approved_digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) plan_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) semantic_sources: Vec<SourceIdentity>,
     execution: String,
     coverage: String,
     verification: String,
@@ -211,6 +213,7 @@ impl Receipt {
             profile: proof.profile.into(),
             approved_digest: proof.approved_digest,
             plan_digest: None,
+            semantic_sources: Vec::new(),
             execution: "Completed".into(),
             coverage: "Complete".into(),
             verification: "Passed".into(),
@@ -219,6 +222,16 @@ impl Receipt {
 
     pub(in crate::project) fn bind_redaction_plan(mut self, plan_digest: String) -> Self {
         self.plan_digest = Some(plan_digest);
+        self
+    }
+
+    pub(in crate::project) fn bind_semantic_plan(
+        mut self,
+        plan_digest: String,
+        sources: Vec<SourceIdentity>,
+    ) -> Self {
+        self.plan_digest = Some(plan_digest);
+        self.semantic_sources = sources;
         self
     }
 

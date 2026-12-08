@@ -193,6 +193,23 @@ export type RedactionInput = { sourceVersion: string; format: AssetFormat | null
 export type RedactionPreview = { png: string; width: number; height: number; approvalToken: string; approvalOutdated: boolean;
   pageCount?: number; approvedRegions?: RedactionRegion[] | null; animated?: boolean; rasterOutput?: 'png' | 'pdf' };
 type RedactionRequest = AnalysisTarget & { sourceVersion: string; page?: number };
+export type SemanticFactClass = 'document.processing_status' | 'document.receipt_confirmation';
+export type SemanticRecipient = 'private-team' | 'trusted-external' | 'public-unknown' | 'known-background-facts';
+export type SemanticBackground = 'unique-processing-event' | 'unique-receipt' | 'known-source-membership';
+export type SemanticPolicy = {
+  policyId: string; audience: string; purpose: string;
+  allowedFacts: SemanticFactClass[]; forbiddenFacts: string[]; recipientKnowledgeModel: SemanticRecipient;
+  knownBackgroundFacts: SemanticBackground[]; outputLanguage: 'ru' | 'en';
+  placeholder: { token: string; lengthMode: string; scope: 'omit' | 'section-if-needed' };
+  [key: string]: unknown;
+};
+export type SemanticReview = {
+  policy: SemanticPolicy; coverage: string; inferenceRisk: string; counterfactual: string;
+  sources: { source: number; format: AssetFormat | null; coverage: string; issue: string | null;
+    evidence: { line: number; excerpt: string; fact: { kind: 'processing' | 'processing-negated' | 'receipt'; value: string | boolean } }[] }[];
+  blocked: string | null; linkIndicators: number; rareRole: boolean;
+  png?: string; approved?: boolean; approvalToken?: string;
+};
 export type AnalysisRun = AnalysisTarget & { operationId: string; baseRevision: number };
 export type EditorSelection = { linkId: string; sourceRevision: string; versionId: string };
 export type EditorOperation =
@@ -739,6 +756,9 @@ declare global {
         metadataCleanerStatus(input: AnalysisTarget): Promise<Reply<{ total: number; last: { id: string; mode: 'balance' | 'full' | 'safe' | 'uncompromising'; total: number; cleaned: number; failed: number } | null }>>;
         redactionInputs(input: AnalysisTarget): Promise<Reply<{ files: RedactionInput[]; unavailable: number }>>;
         redactionPreview(input: RedactionRequest & { regions: RedactionRegion[] }): Promise<Reply<RedactionPreview>>;
+        semanticReview(input: AnalysisTarget): Promise<Reply<SemanticReview>>;
+        semanticApprove(input: AnalysisTarget & { approvalToken: string; riskAccepted: boolean }): Promise<Reply<{ approved: boolean }>>;
+        semanticRevoke(input: AnalysisTarget): Promise<Reply<object>>;
         redactionApprove(input: RedactionRequest & { regions: RedactionRegion[]; approvalToken: string }): Promise<Reply<object>>;
         redactionRevoke(input: RedactionRequest): Promise<Reply<object>>;
         metadataHistory(input: AnalysisTarget & { before?: number }): Promise<Reply<AnalysisHistoryItem<MetadataSummary>[]>>;

@@ -21,6 +21,7 @@ import { DocumentEdits, chooseDocumentEditor, documentEditorFormat } from './doc
 import { GitBindings } from './git-bindings.mjs';
 import { conversionTargets, relativeFolder, saverExportFolder, WorkflowRunner } from './workflow-runner.mjs';
 import { reviewRedactionDocumentPage, withRedactionDocumentSource } from './workflow-pdf.mjs';
+import { printSemanticDocument } from './privacy-semantic.mjs';
 import { layoutRasterArguments } from './workflow-layout.mjs';
 import { layoutImage, layoutImageFormats, layoutMediaFormats } from './layout-media.mjs';
 import { validLayoutExport } from './layout-export-config.mjs';
@@ -2465,6 +2466,41 @@ bridge('redaction-revoke', input => coreRequestWhenAvailable(input, {
   kind: input.page === undefined ? 'revokeRedaction' : 'revokeRedactionPdfPage',
   targetId: input.targetId, sourceVersion: input.sourceVersion, page: input.page,
 }), { observe: false });
+
+bridge('semantic-review', input => reviewSemanticDocument(input), { observe: false });
+bridge('semantic-approve', input => reviewSemanticDocument(input, true), { observe: false });
+bridge('semantic-revoke', input => coreRequestWhenAvailable(input, {
+  kind: 'revokeSemanticApproval', targetId: input.targetId,
+}), { observe: false });
+
+async function reviewSemanticDocument(input, approving = false) {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { targetId, approvalToken, riskAccepted } = input;
+  if (approving && (riskAccepted !== true || !/^[a-f0-9]{64}$/.test(approvalToken ?? ''))) {
+    return projectError('SEMANTIC_REVIEW_REQUIRED', 'Approve the new summary and acknowledge the residual inference risk.');
+  }
+  const draft = await coreRequestWhenAvailable(input, { kind: 'semanticReview', targetId });
+  if (!draft.ok) return draft;
+  if (!draft.value.document) return approving
+    ? projectError('SEMANTIC_APPROVAL_OUTDATED', 'The new summary is no longer available for approval.') : draft;
+  const scratch = await mkdtemp(path.join(tmpdir(), 'forge-semantic-'));
+  const source = path.join(scratch, 'preview.pdf');
+  try {
+    const sha256 = await printSemanticDocument(draft.value.document, source);
+    const { png, render } = await reviewRedactionDocumentPage(rendererDirectory, source, { format: 'pdf', sha256 }, 1, []);
+    if (render.pageCount !== 1) return projectError('COUNTERFACTUAL_LEAK', 'The neutral template no longer fits its fixed page.');
+    const checked = await coreRequestWhenAvailable(input, { kind: 'reviewSemanticRaster', targetId, snapshot: draft.value.snapshot,
+      render: { previewSha256: render.previewSha256, pixels: render.pixels }, ...(approving && { approvalToken, riskAccepted }) });
+    if (!checked.ok || approving) return checked;
+    return { ok: true, value: { ...draft.value, ...checked.value, png } };
+  } catch {
+    return projectError('SEMANTIC_RENDER_UNAVAILABLE', 'The neutral summary could not be rendered completely.');
+  } finally {
+    await unlink(source).catch(() => {});
+    await rmdir(scratch).catch(() => {});
+  }
+}
 
 async function reviewRedactionDocument(input, approving = false) {
   const current = currentAsset(input);

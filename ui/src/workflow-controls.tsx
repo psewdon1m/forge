@@ -9,7 +9,7 @@ import { galleryReads } from './gallery-mosaic';
 export const defaultDocumentaryFolder = '.docs/archive';
 export const workflowTypes = {
   documents: 'forge.documents', converter: 'forge.converter', compressor: 'forge.compressor',
-  metadataCleaner: 'forge.metadata-cleaner', contentRedaction: 'forge.content-redaction',
+  metadataCleaner: 'forge.metadata-cleaner', contentRedaction: 'forge.content-redaction', semanticDeidentification: 'forge.semantic-deidentification',
   layout: 'forge.layout', saver: 'forge.saver', ...signalTypes, simpleEditor: 'forge.simple-editor',
 } as const;
 
