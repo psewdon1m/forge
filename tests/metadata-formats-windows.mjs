@@ -243,9 +243,11 @@ try {
     '=1+1_PRIVATE_CANARY', 'QA_PRIVATE_TAG_NAME', 'PRIVATE_SOURCE_SHA', 'notes.pdf', 'payload.data',
   ];
   const readers = await request({ kind: 'metadataReaderProfiles' });
+  const inspectedSha = checksum(await readFile(path.join(project, 'notes.pdf')));
   for (const kind of ['deep', 'forensic', 'intelligence']) {
+    const versionId = row('notes.pdf').asset.versionId;
     const privateReport = {
-      fileSha256: 'PRIVATE_SOURCE_SHA', trace: canaries,
+      fileSha256: inspectedSha, sourceVersionId: versionId, resultId: current.id, trace: canaries,
       extractors: [{ status: 'complete', tags: { 'XMP:QA_PRIVATE_TAG_NAME': 'C:\\Users\\qa-user\\note' } }],
       checks: [{ name: 'QA_PRIVATE_TAG_NAME', status: 'complete', detail: canaries.join(' ') }],
       findings: [{ title: 'QA_PRIVATE_TAG_NAME', evidence: canaries }],
@@ -253,7 +255,6 @@ try {
       origin: [{ url: 'http://proxy.test.invalid', machine: 'HOST-TEST-123' }],
     };
     const staged = path.join(run, kind + '-private.json');
-    const versionId = row('notes.pdf').asset.versionId;
     await writeFile(staged, JSON.stringify(privateReport));
     const selection = { targetId: target, resultId: current.id, versionId, reportKind: kind };
     assert.match(readers[kind], /^[0-9a-f]{64}$/);
@@ -266,6 +267,7 @@ try {
     assert(safeReport.readersComplete >= 1);
     assert(!canaries.some(value => JSON.stringify(safeReport).includes(value)));
     assert(!JSON.stringify(safeReport).includes(readers[kind]));
+    assert(!JSON.stringify(safeReport).includes(inspectedSha));
   }
   const book = await datasetWorkbook();
   assert.deepEqual(book.workbook.sheets.map(sheet => sheet.name), ['Sheet 1', 'Inspection results']);

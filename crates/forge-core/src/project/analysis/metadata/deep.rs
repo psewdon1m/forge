@@ -7,7 +7,7 @@ use super::intelligence::{self, Intelligence};
 use super::{semantic::copy_verified_media, *};
 use crate::local_tool::{Scratch, ToolOutput, run_bounded};
 
-const ALGORITHM: &str = "forge.metadata.deep.v11";
+const ALGORITHM: &str = "forge.metadata.deep.v12";
 const TOOL_LIMIT: u64 = 2 * 1024 * 1024;
 const TOOL_DEADLINE: Duration = Duration::from_secs(12);
 const MAX_CACHED_BYTES: usize = 4_195_328;
@@ -16,6 +16,8 @@ const MAX_CACHED_BYTES: usize = 4_195_328;
 #[serde(rename_all = "camelCase")]
 pub struct DeepReport {
     algorithm: String,
+    result_id: Uuid,
+    source_version_id: Uuid,
     file_sha256: Option<String>,
     extractors: Vec<Extraction>,
     structure: Intelligence,
@@ -167,7 +169,8 @@ impl Project {
                 "The in-memory binary parser is limited to 128 MiB. Stream and container tags are read separately.");
         } else {
             details::builtin(&mut inspection, &bytes, true);
-            intelligence::analyze(file.name(), &bytes, &tools, &mut structure)?;
+            let source = format!("{version}:{sha256}");
+            intelligence::analyze(file.name(), &bytes, &tools, &source, &mut structure)?;
             structure.metric(
                 "root",
                 "Integrity",
@@ -223,6 +226,8 @@ impl Project {
         }
         let mut report = DeepReport {
             algorithm: ALGORITHM.into(),
+            result_id: result,
+            source_version_id: version,
             file_sha256: Some(sha256),
             extractors,
             structure,
@@ -259,8 +264,9 @@ impl Project {
         destination: &std::path::Path,
     ) -> Result<()> {
         let mut file = self.current_metadata_file(target, result, version)?.asset;
-        let (bytes, _) = verified_bytes(self, &mut file)?;
-        let data = intelligence::extract(file.name(), &bytes, &Tools::detect(), artifact)?;
+        let (bytes, sha256) = verified_bytes(self, &mut file)?;
+        let source = format!("{version}:{sha256}");
+        let data = intelligence::extract(file.name(), &bytes, &Tools::detect(), &source, artifact)?;
         crate::assets::publish_export(destination, |output| {
             use std::io::Write;
             output.write_all(&data)?;

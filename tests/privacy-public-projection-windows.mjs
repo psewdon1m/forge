@@ -153,7 +153,8 @@ async function qualify(suffix, timezone) {
     const inspected = await request({ kind: 'runMetadata', request: { targetId: inspection, operationId: randomUUID(), baseRevision: revision } });
     const { files } = await request({ kind: 'metadataFiles', targetId: inspection, resultId: inspected.id, offset: 0, limit: 10 });
     const selection = { targetId: inspection, resultId: inspected.id, versionId: files[0].asset.versionId, reportKind: 'deep' };
-    const privateReport = { fileSha256: sha(bytes), extractors: [{ status: 'complete', tags: {
+    const privateReport = { fileSha256: sha(bytes), sourceVersionId: selection.versionId, resultId: selection.resultId,
+      extractors: [{ status: 'complete', tags: {
       Creator: forbidden.join(' '), PrivatePath: profile.USERPROFILE,
     } }], sourceName: filename, rawDiagnostic: visibleLabel };
     const staged = path.join(run, `private-${suffix}.json`);

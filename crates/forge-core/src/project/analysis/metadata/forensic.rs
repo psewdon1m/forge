@@ -19,6 +19,8 @@ const MAX_CANDIDATES: usize = 8;
 #[serde(rename_all = "camelCase")]
 pub struct ForensicReport {
     algorithm: &'static str,
+    result_id: Uuid,
+    source_version_id: Uuid,
     file_sha256: Option<String>,
     findings: Vec<Finding>,
     checks: Vec<Check>,
@@ -69,9 +71,11 @@ impl Recovered {
 }
 
 impl ForensicReport {
-    fn new() -> Self {
+    fn new(result_id: Uuid, source_version_id: Uuid) -> Self {
         Self {
             algorithm: ALGORITHM,
+            result_id,
+            source_version_id,
             file_sha256: None,
             findings: Vec::new(),
             checks: Vec::new(),
@@ -113,7 +117,7 @@ impl Project {
         version: Uuid,
     ) -> Result<ForensicReport> {
         let mut saved = self.current_metadata_file(target, result, version)?;
-        let mut report = ForensicReport::new();
+        let mut report = ForensicReport::new(result, version);
         if saved.asset.bytes() > MAX_FILE_BYTES {
             report.check(
                 "Input",

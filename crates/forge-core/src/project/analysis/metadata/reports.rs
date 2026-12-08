@@ -1,20 +1,138 @@
 use std::{collections::BTreeMap, fs::File, path::Path};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::public_projection::{PublicReport, ReportKind};
 use super::*;
 
 const REPORT_LIMIT: u64 = 8 * 1024 * 1024;
 
-fn current_report(bytes: &[u8], profile: &str) -> Result<Option<Value>> {
-    let mut envelope: Value = serde_json::from_slice(bytes)?;
-    if envelope.get("readerProfile").and_then(Value::as_str) != Some(profile) {
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReportEnvelope {
+    reader_profile: String,
+    report: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checked_source: Option<CheckedSource>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct CheckedSource {
+    stamp: Option<String>,
+}
+
+impl CheckedSource {
+    fn verify(
+        project: &Project,
+        asset: &mut SourceFile,
+        result: Uuid,
+        kind: ReportKind,
+        report: &Value,
+    ) -> Result<Self> {
+        let change = || {
+            Error::Link(
+                "SOURCE_CHANGED",
+                "The report was read from a different Metadata source version",
+            )
+        };
+        if report_id(report, "resultId") != Some(result)
+            || report_id(report, "sourceVersionId") != Some(asset.version_id())
+        {
+            return Err(change());
+        }
+        let stamp = file_stamp(project, asset)?;
+        match report_sha256(report) {
+            Some(expected) => {
+                let actual =
+                    semantic::copy_verified_media(project, asset, &mut io::sink(), || Ok(()))?;
+                if actual != expected {
+                    return Err(change());
+                }
+            }
+            None if limit_only(kind, report, asset) => {}
+            None => return Err(change()),
+        }
+        if file_stamp(project, asset)? != stamp {
+            return Err(change());
+        }
+        Ok(Self { stamp })
+    }
+
+    fn matches(&self, project: &Project, asset: &SourceFile, report: &Value) -> bool {
+        if let Some(stored) = &self.stamp {
+            return file_stamp(project, asset).is_ok_and(|live| live.as_ref() == Some(stored));
+        }
+        report_sha256(report).is_none_or(|expected| {
+            semantic::copy_verified_media(project, &mut asset.clone(), &mut io::sink(), || Ok(()))
+                .is_ok_and(|actual| actual == expected)
+        })
+    }
+}
+
+fn report_id(report: &Value, name: &str) -> Option<Uuid> {
+    report.get(name)?.as_str()?.parse().ok()
+}
+
+fn report_sha256(report: &Value) -> Option<&str> {
+    report.get("fileSha256").and_then(Value::as_str)
+}
+
+fn limit_only(kind: ReportKind, report: &Value, asset: &SourceFile) -> bool {
+    matches!(kind, ReportKind::Forensic)
+        && asset.bytes() > MAX_FILE_BYTES
+        && report.get("fileSha256").is_some_and(Value::is_null)
+        && ["findings", "recovered"].iter().all(|key| {
+            report
+                .get(key)
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+        })
+        && report
+            .get("checks")
+            .and_then(Value::as_array)
+            .is_some_and(|checks| {
+                !checks.is_empty()
+                    && checks.iter().all(|item| {
+                        matches!(
+                            item.get("status").and_then(Value::as_str),
+                            Some("limit" | "unavailable" | "unsupported")
+                        )
+                    })
+            })
+}
+
+fn file_stamp(project: &Project, asset: &SourceFile) -> Result<Option<String>> {
+    #[cfg(windows)]
+    {
+        let (_, file) = asset.open_for_inspection(project)?;
+        let (_, stamp) = crate::directory::fingerprint_archive_member(&file)?;
+        Ok(Some(stamp))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (project, asset);
+        Ok(None)
+    }
+}
+
+fn current_report(
+    project: &Project,
+    asset: &SourceFile,
+    bytes: &[u8],
+    profile: &str,
+    kind: ReportKind,
+) -> Result<Option<Value>> {
+    let envelope: ReportEnvelope = serde_json::from_slice(bytes)?;
+    if envelope.reader_profile != profile
+        || (!matches!(kind, ReportKind::Intelligence)
+            && !envelope
+                .checked_source
+                .as_ref()
+                .is_some_and(|source| source.matches(project, asset, &envelope.report)))
+    {
         return Ok(None);
     }
-    Ok(envelope
-        .as_object_mut()
-        .and_then(|value| value.remove("report")))
+    Ok(Some(envelope.report))
 }
 
 impl Project {
@@ -27,11 +145,14 @@ impl Project {
         staged: Option<&Path>,
         expected_readers: Option<&str>,
     ) -> Result<Option<Value>> {
+        let report_kind =
+            ReportKind::parse(kind).ok_or(Error::Invalid("Choose a Metadata report"))?;
         let profiles = Self::metadata_reader_profiles();
         let profile = profiles
             .get(kind)
             .ok_or(Error::Invalid("Choose a Metadata report"))?;
-        self.current_metadata_file(target, result, version)?;
+        let mut asset = self.current_metadata_file(target, result, version)?.asset;
+        let selection_result = result;
         let (target, result, version) =
             (target.to_string(), result.to_string(), version.to_string());
         if let Some(path) = staged {
@@ -52,8 +173,22 @@ impl Project {
             if !report.is_object() {
                 return Err(Error::Invalid("Invalid Metadata report"));
             }
-            let payload =
-                serde_json::to_vec(&json!({ "readerProfile": profile, "report": report }))?;
+            let checked_source = if matches!(report_kind, ReportKind::Intelligence) {
+                None
+            } else {
+                Some(CheckedSource::verify(
+                    self,
+                    &mut asset,
+                    selection_result,
+                    report_kind,
+                    &report,
+                )?)
+            };
+            let payload = serde_json::to_vec(&ReportEnvelope {
+                reader_profile: profile.clone(),
+                report,
+                checked_source,
+            })?;
             if payload.len() as u64 > REPORT_LIMIT {
                 return Err(Error::Limit);
             }
@@ -78,7 +213,7 @@ impl Project {
                 |row| row.get::<_, Vec<u8>>(0),
             )
             .optional()?
-            .map(|payload| current_report(&payload, profile))
+            .map(|payload| current_report(self, &asset, &payload, profile, report_kind))
             .transpose()
             .map(Option::flatten)
     }
@@ -87,7 +222,7 @@ impl Project {
         &self,
         target: Uuid,
         result: Uuid,
-        version: Uuid,
+        asset: &SourceFile,
         number: &str,
         profiles: &BTreeMap<&str, String>,
         output: &mut Vec<[String; 5]>,
@@ -98,7 +233,7 @@ impl Project {
         let mut reports = query.query(params![
             target.to_string(),
             result.to_string(),
-            version.to_string()
+            asset.version_id().to_string()
         ])?;
         while let Some(row) = reports.next()? {
             let name: String = row.get(0)?;
@@ -107,7 +242,9 @@ impl Project {
             else {
                 continue;
             };
-            if let Some(report) = current_report(&row.get::<_, Vec<u8>>(1)?, profile)? {
+            if let Some(report) =
+                current_report(self, asset, &row.get::<_, Vec<u8>>(1)?, profile, kind)?
+            {
                 PublicReport::from_private(kind, &report).append_rows(number, output);
             }
         }

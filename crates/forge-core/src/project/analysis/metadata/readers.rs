@@ -73,10 +73,10 @@ impl Project {
         let speech = env::var("FORGE_INSPECTION_SPEECH_PROFILE").ok();
         // These digests scope the cache, including the tools available to each reader.
         [
-            ("deep", json!(["deep-v2", core, tools.stamp()])),
+            ("deep", json!(["deep-v3", core, tools.stamp()])),
             (
                 "forensic",
-                json!(["forensic-v1", core, credentials, ocr, bundled_runtime]),
+                json!(["forensic-v2", core, credentials, ocr, bundled_runtime]),
             ),
             (
                 "intelligence",

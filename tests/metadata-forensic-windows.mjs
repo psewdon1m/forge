@@ -187,7 +187,16 @@ try {
     assert(tagged.findings.some(item => item.code === 'jpegQuantization' && item.confidence === 'computed'));
     assert(tagged.findings.some(item => item.title === 'Recorded authorship differs' && item.confidence === 'recorded'));
     assert(tagged.findings.some(item => item.title === 'Recorded camera make differs'));
-    assert(tagged.findings.some(item => item.title === 'Recorded capture time differs'));
+    const captureTime = tagged.findings.find(item => item.title === 'Recorded capture time differs');
+    assert.equal(captureTime?.code, 'metadataConflict');
+    assert.equal(captureTime.confidence, 'recorded');
+    assert.equal(captureTime.source, 'ExifTool group-qualified tags');
+    assert.deepEqual(captureTime.evidence.readings.map(({ key, value }) => [
+      key.split(':')[0], key.split(':').at(-1), value,
+    ]), [
+      ['ExifIFD', 'DateTimeOriginal', '2020:01:02 03:04:05'],
+      ['XMP-exif', 'DateTimeOriginal', '2020:01:02 04:04:05'],
+    ]);
     assert(!JSON.stringify(tagged).includes('example.test'));
     const resized = await scan('resized.png');
     assert(resized.findings.some(item => item.code === 'visuallySimilar' &&

@@ -17,7 +17,6 @@ impl Project {
         let mut rows = Vec::new();
         for (index, file) in files.into_iter().enumerate() {
             let number = (index + 1).to_string();
-            let version = file.asset.version_id();
             rows.push([
                 number.clone(),
                 "General".into(),
@@ -25,7 +24,7 @@ impl Project {
                 format!("Source {number}"),
                 "Derived".into(),
             ]);
-            append_file(file, |group, field, value, origin| {
+            append_file(&file, |group, field, value, origin| {
                 rows.push([
                     number.clone(),
                     group.into(),
@@ -37,7 +36,7 @@ impl Project {
             self.append_metadata_reports(
                 target,
                 summary.provenance.id,
-                version,
+                &file.asset,
                 &number,
                 &profiles,
                 &mut rows,
@@ -66,7 +65,7 @@ impl Project {
     }
 }
 
-fn append_file(file: MetadataFile, mut add: impl FnMut(&str, &str, String, &'static str)) {
+fn append_file(file: &MetadataFile, mut add: impl FnMut(&str, &str, String, &'static str)) {
     let MetadataFile {
         asset,
         image,
@@ -89,7 +88,7 @@ fn append_file(file: MetadataFile, mut add: impl FnMut(&str, &str, String, &'sta
         asset.bytes().to_string(),
         "Derived",
     );
-    if let Some(image) = &image {
+    if let Some(image) = image {
         let state = match image.exif {
             ExifStatus::Absent => "None found",
             ExifStatus::Available => "Available",
@@ -118,7 +117,7 @@ fn append_file(file: MetadataFile, mut add: impl FnMut(&str, &str, String, &'sta
         );
     }
     if let Some(inspection) = inspection {
-        if let Some(coverage) = inspection.coverage.source_bytes {
+        if let Some(coverage) = &inspection.coverage.source_bytes {
             add(
                 "Coverage",
                 "Source byte verification",

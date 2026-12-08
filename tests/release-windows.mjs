@@ -1301,7 +1301,8 @@ try {
     const environment = { ...cleanToolEnv, APPDATA: fresh.APPDATA,
       FORGE_TEST_INSTALLATION: installation, FORGE_METADATA_TEST_FIXTURES: fixtures };
     for (const test of ['renderer-assets-desktop', 'metadata-intelligence-desktop', 'metadata-pdf-coverage-desktop',
-      'metadata-speech-coverage-desktop', 'metadata-png-inventory-windows', 'metadata-cleaner-desktop',
+      'metadata-speech-coverage-desktop', 'metadata-png-inventory-windows', 'metadata-source-binding-windows',
+      'metadata-cleaner-desktop',
       'privacy-redaction-qr-windows', 'privacy-redaction-drafts-windows', 'privacy-redaction-suggestions-windows',
       'privacy-redaction-windows', 'privacy-tiff-windows', 'privacy-avif-grid-windows',
       'privacy-heif-hlg-large-windows', 'privacy-jpeg-gain-windows', 'privacy-semantic-windows',
@@ -1324,7 +1325,7 @@ try {
       'c2pa', 'whisper', 'binaryUsd', 'cleanerSignalSaver', 'offlineBilingualOcr', 'redactionQr', 'redactionDrafts', 'redactionSuggestions',
       'verifiedRasterProfiles', 'redactionAnimation', 'highBitTiff', 'avifGrid', 'heicGrid', 'heifPqToSdr', 'heifHlgToSdr', 'heifHlgLarge', 'jpegGainMap', 'semanticPolicyRelease',
       'objStaticGeometry', 'objArchiveMaterials', 'fbxStaticGeometry', 'usdStaticGeometry', 'inspectorPdfCoverage', 'inspectorSpeechCoverage',
-      'inspectorPngInventory'] } : {}),
+      'inspectorPngInventory', 'inspectorSourceBinding'] } : {}),
     installedCargoNotices: { crates: rustNoticeIndex.length, files: rustNoticeIndex.reduce((total, crate) => total + crate.files.length, 0) },
     launchedExactSlotAndCreatedLocalProject: true, runtime: check.electron,
     installedFromLocalDelivery: true, systemNetworkIsolation: 'not-assessed',

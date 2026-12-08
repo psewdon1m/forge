@@ -251,8 +251,10 @@ try {
   await expect(fields().getByRole('button', { name: 'Run Deep scan' })).toHaveCount(0);
   await expect(fields().getByRole('table', { name: 'Binary blocks' })
     .getByRole('rowheader', { name: 'APP1 EXIF' })).toBeVisible();
+  await expect(fields().getByRole('table', { name: 'Binary blocks' })
+    .getByRole('rowheader', { name: 'Unverified JPEG trailing data' })).toBeVisible();
   await fields().getByRole('button', { name: 'Coverage', exact: true }).click();
-  await expect(fields().getByText('File · JPEG segments · Complete', { exact: true })).toBeVisible();
+  await expect(fields().getByText('File · JPEG segments · Partial', { exact: true })).toBeVisible();
   await fields().getByRole('button', { name: 'Embedded assets', exact: true }).click();
   await fields().getByRole('button', { name: /thumbnail.*jpg/i }).click();
   await fields().getByRole('button', { name: 'Export embedded asset' }).click();

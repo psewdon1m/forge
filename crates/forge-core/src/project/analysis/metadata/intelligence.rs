@@ -432,11 +432,13 @@ pub(super) fn analyze(
     name: &str,
     bytes: &[u8],
     tools: &Tools,
+    source: &str,
     report: &mut Intelligence,
 ) -> Result<()> {
     Walk {
         report,
         tools,
+        source,
         deadline: Instant::now() + DEADLINE,
         remaining: MAX_EXPANDED,
         wanted: None,
@@ -525,7 +527,13 @@ fn resolve_dependencies(report: &mut Intelligence) {
     }
 }
 
-pub(super) fn extract(name: &str, bytes: &[u8], tools: &Tools, wanted: &str) -> Result<Vec<u8>> {
+pub(super) fn extract(
+    name: &str,
+    bytes: &[u8],
+    tools: &Tools,
+    source: &str,
+    wanted: &str,
+) -> Result<Vec<u8>> {
     if wanted.len() != 64 || !wanted.bytes().all(|digit| digit.is_ascii_hexdigit()) {
         return Err(Error::Invalid("Choose an embedded asset"));
     }
@@ -533,6 +541,7 @@ pub(super) fn extract(name: &str, bytes: &[u8], tools: &Tools, wanted: &str) -> 
     let mut walk = Walk {
         report: &mut report,
         tools,
+        source,
         deadline: Instant::now() + DEADLINE,
         remaining: MAX_EXPANDED,
         wanted: Some(wanted),
@@ -545,6 +554,7 @@ pub(super) fn extract(name: &str, bytes: &[u8], tools: &Tools, wanted: &str) -> 
 struct Walk<'a> {
     report: &'a mut Intelligence,
     tools: &'a Tools,
+    source: &'a str,
     deadline: Instant,
     remaining: usize,
     wanted: Option<&'a str>,
@@ -602,8 +612,9 @@ impl Walk<'_> {
                 partial = true;
                 break;
             }
-            let artifact_id =
-                super::digest(format!("{id}:{}:{}", member.index, member.name).as_bytes());
+            let artifact_id = super::digest(
+                format!("{}:{id}:{}:{}", self.source, member.index, member.name).as_bytes(),
+            );
             let mut status = member.status;
             let mut data = None;
             if status == Status::Complete {
