@@ -141,10 +141,10 @@ pub(crate) fn psb_display(
     source: &[u8],
     observe: &mut impl FnMut() -> Result<()>,
 ) -> Result<DynamicImage> {
-    photoshop_rgb(source, AssetFormat::Psb, observe).map(DynamicImage::ImageRgb8)
+    single_rgb(source, AssetFormat::Psb, observe).map(DynamicImage::ImageRgb8)
 }
 
-pub(super) fn photoshop_rgb(
+pub(super) fn single_rgb(
     source: &[u8],
     format: AssetFormat,
     observe: &mut impl FnMut() -> Result<()>,
@@ -187,6 +187,9 @@ pub fn run_raster_redaction_worker(
                     |image| rgb_packet(image.width(), image.height(), image.as_raw(), &mut output),
                 )
             }
+            Some("exr") => crate::assets::privacy_exr_display(&bytes).and_then(|image| {
+                rgb_packet(image.width(), image.height(), image.as_raw(), &mut output)
+            }),
             Some("raw") => crate::assets::privacy_raw_display(&bytes).and_then(|image| {
                 let mut packet = Packet::new(&mut output, false)?;
                 packet.page(&image)?;

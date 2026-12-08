@@ -87,6 +87,12 @@ fn impact(format: Option<AssetFormat>) -> Option<Impact> {
             "The saved visible composite",
             "Only the saved composite is rendered. Editable layers are lost.",
         ),
+        Exr => (
+            "PNG",
+            "Source attributes, embedded previews and HDR sample precision",
+            "One supported linear Rec.709 RGB image rendered to sRGB",
+            "Values outside the SDR range are clipped. Other color spaces and additional channels require a different profile.",
+        ),
         Pdf | Docx | Xlsx | Pptx | Odt | Txt | Csv | Tsv | Md | Json => (
             "Image-only PDF",
             "Searchable text layers, editable parts, attachments and active content",

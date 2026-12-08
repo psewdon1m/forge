@@ -8,6 +8,7 @@ import electron from 'electron';
 import { _electron, expect } from '@playwright/test';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
 import { chromeCommand } from './chrome-command.mjs';
+import { exrFixture } from './privacy-exr-fixture.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const executable = process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local', 'bin', 'forge-core.exe');
@@ -146,6 +147,8 @@ try {
   const psd = layeredPhotoshop(true);
   const psb = layeredPhotoshop(true, { large: true });
   const psbPackbits = layeredPhotoshop(true, { large: true, rle: true });
+  const exr = exrFixture();
+  const taggedExr = exrFixture({ id: 'lin_rec709_scene' });
   const portrait = { width: 4, height: 3, orientation: 6, pixels: rgb(4, 3, i => [70 + i, 92, 110 - i]) };
   const rotated = rgb(3, 4, i => {
     const source = (portrait.height - 1 - (i % 3)) * portrait.width + Math.floor(i / 3);
@@ -155,7 +158,8 @@ try {
     { width: 11, height: 7, pixels: rgb(11, 7, () => [192, 37, 13]) }];
   const originals = { '01-oriented.tif': tiff([portrait]), '02-pages.tiff': tiff(pages),
     '03-private-layer.psd': psd.bytes, '04-raw.RAF': camera, '05-single.HEIC': heic,
-    '06-private-layer.psb': psb.bytes, '07-private-packbits.PSB': psbPackbits.bytes };
+    '06-private-layer.psb': psb.bytes, '07-private-packbits.PSB': psbPackbits.bytes,
+    '08-chromaticities.exr': exr.bytes, '09-linear-rec709-id.exr': taggedExr.bytes };
   const cases = [['Safe', 'safe', 'good'], ['Uncompromising', 'uncompromising', 'good'], ['Partial', 'uncompromising', 'partial']];
   for (const folder of ['good', 'partial', ...cases.map(([label]) => 'release-' + label)]) await mkdir(path.join(project, folder));
   for (const [name, bytes] of Object.entries(originals)) await writeFile(path.join(project, 'good', name), bytes);
@@ -169,7 +173,13 @@ try {
   const invalidPsb = Buffer.from(psb.bytes);
   invalidPsb.writeBigUInt64BE(0xffff_ffff_ffff_ffffn, psb.layerLengthOffset);
   await writeFile(path.join(project, 'partial', '06-overflow-layer-size.PSB'), invalidPsb);
-  const inspector = await portal('metadata', 'PSB Metadata Inspection', 680, 0);
+  for (const [name, options] of [
+    ['07-window-mismatch', { cropped: true }], ['08-extra-channel', { extraChannel: true }],
+    ['09-non-finite', { nonfinite: true }], ['10-untagged', { chromaticities: false }],
+    ['11-color-conflict', { id: 'lin_ap1_scene', chromaticities: true }],
+  ]) await writeFile(path.join(project, 'partial', name + '.exr'), exrFixture(options).bytes);
+  await writeFile(path.join(project, 'partial', '12-incomplete-pixels.exr'), exr.bytes.subarray(0, -3));
+  const inspector = await portal('metadata', 'Photo Metadata Inspection', 680, 0);
   for (const [index, [label, mode, folder]] of cases.entries()) {
     const y = 285 * index;
     const directory = await portal('directory', label + ' input', -360, y, { folder: [folder] });
@@ -201,23 +211,27 @@ try {
     const details = { ...selection, resultId: result.value.id };
     const inventory = await api.metadataFiles({ ...details, limit: 16, offset: 0 });
     if (!inventory.ok) return inventory;
-    const files = inventory.value.files.filter(file => file.asset.format === 'psb');
+    const files = inventory.value.files.filter(file => ['psb', 'exr'].includes(file.asset.format));
     return { ok: true, files, previews: await Promise.all(files.map(file =>
       api.metadataPreview({ ...details, versionId: file.asset.versionId }))) };
   }, inspector);
   assert(inspected.ok, JSON.stringify(inspected.error));
-  assert.deepEqual(inspected.files.map(file => [file.image?.width, file.image?.height]), [[psb.width, psb.height], [psb.width, psb.height]]);
+  assert.deepEqual(inspected.files.map(file => [file.asset.format, file.image?.width, file.image?.height]), [
+    ['psb', psb.width, psb.height], ['psb', psb.width, psb.height],
+    ['exr', exr.width, exr.height], ['exr', taggedExr.width, taggedExr.height],
+  ]);
   assert(inspected.previews.every(reply => reply.ok && reply.value?.kind === 'image' && reply.value.src.startsWith('data:image/png;')));
   const first = new Map();
   for (const label of ['Safe', 'Uncompromising']) {
     await desktop.getByRole('article', { name: label + ' Signal', exact: true }).getByRole('button', { name: 'Send signal' }).click();
     const destination = path.join(project, 'release-' + label, 'publication');
-    const names = ['file-0001.png', 'file-0002.pdf', 'file-0003.png', 'file-0004.png', 'file-0005.png', 'file-0006.png', 'file-0007.png'];
+    const names = ['file-0001.png', 'file-0002.pdf', 'file-0003.png', 'file-0004.png', 'file-0005.png',
+      'file-0006.png', 'file-0007.png', 'file-0008.png', 'file-0009.png'];
     await expect.poll(() => readdir(destination).catch(() => []), { timeout: 60_000 }).toEqual(names);
     for (const name of names) {
       const file = path.join(destination, name);
       const bytes = await readFile(file);
-      assert(!bytes.includes(secret) && !bytes.includes('FORGE_PRIVATE_AUTHOR_2197'));
+      assert(!bytes.includes(secret) && !bytes.includes('FORGE_PRIVATE_AUTHOR_2197') && !bytes.includes('PRIVATE_OPENEXR_OWNER_8159'));
       if (label === 'Safe') first.set(name, digest(bytes));
       else assert.equal(digest(bytes), first.get(name));
       if (name.endsWith('.pdf')) {
@@ -234,17 +248,19 @@ try {
         if (name === 'file-0005.png') assert.deepEqual([width, height], [1280, 720]);
         if (name === 'file-0006.png') assert.deepEqual([width, height, pixelSha256], [psb.width, psb.height, digest(psb.pixels)]);
         if (name === 'file-0007.png') assert.deepEqual([width, height, pixelSha256], [psbPackbits.width, psbPackbits.height, digest(psbPackbits.pixels)]);
+        if (name === 'file-0008.png') assert.deepEqual([width, height, pixelSha256], [exr.width, exr.height, digest(exr.pixels)]);
+        if (name === 'file-0009.png') assert.deepEqual([width, height, pixelSha256], [taggedExr.width, taggedExr.height, digest(taggedExr.pixels)]);
       }
     }
   }
   await desktop.getByRole('article', { name: 'Partial Signal', exact: true }).getByRole('button', { name: 'Send signal' }).click();
   await expect(desktop.getByRole('article', { name: 'Partial Cleaner', exact: true }).getByRole('alert'))
-    .toContainText('1 of 6 files cleaned', { timeout: 60_000 });
+    .toContainText('1 of 12 files cleaned', { timeout: 60_000 });
   await assert.rejects(readdir(path.join(project, 'release-Partial', 'publication')), { code: 'ENOENT' });
   for (const [name, bytes] of Object.entries(originals)) assert.equal(digest(await readFile(path.join(project, 'good', name))), digest(bytes));
-  console.log(JSON.stringify({ outcome: 'PASS', run, modes: ['safe', 'uncompromising'], publishedFiles: 14,
-    verifiedFormats: ['TIFF', 'multipage TIFF', 'layered PSD', 'RAF', 'HEIC', 'layered and PackBits PSB'],
-    originalBytesIntact: true, exactPhotoshopAndTiffPixels: true, psbInspectionAndPreview: true, partialInputsBlockedSignal: true }));
+  console.log(JSON.stringify({ outcome: 'PASS', run, modes: ['safe', 'uncompromising'], publishedFiles: 18,
+    verifiedFormats: ['TIFF', 'multipage TIFF', 'layered PSD', 'RAF', 'HEIC', 'layered and PackBits PSB', 'linear Rec.709 EXR'],
+    originalBytesIntact: true, exactExrPhotoshopAndTiffPixels: true, inspectionAndPreview: true, partialInputsBlockedSignal: true }));
 } finally {
   core.close();
   await app?.close();

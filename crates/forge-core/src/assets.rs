@@ -1871,6 +1871,10 @@ pub(crate) fn privacy_raw_display(bytes: &[u8]) -> Result<image::RgbaImage> {
     rendered_images::privacy_raw_display(bytes)
 }
 
+pub(crate) fn privacy_exr_display(bytes: &[u8]) -> Result<image::RgbImage> {
+    rendered_images::privacy_exr_display(bytes)
+}
+
 pub(crate) fn privacy_heif_display(
     bytes: &[u8],
     checkpoint: &mut impl FnMut() -> Result<()>,

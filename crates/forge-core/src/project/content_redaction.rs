@@ -41,12 +41,15 @@ const RENDER_PROFILE: &str = "forge.redaction.static-rgb8-white.v1";
 const RENDERER_VERSION: &str = "forge-raster-v1/image-0.25.10/png-0.18.1";
 const PHOTOSHOP_PROFILE: &str = "forge.redaction.photoshop-rgb8-composite.v1";
 const PHOTOSHOP_RENDERER: &str = "forge-photoshop-rgb8-v1/png-0.18.1";
+const EXR_PROFILE: &str = "forge.redaction.exr-rec709-sdr.v1";
+const EXR_RENDERER: &str = "forge-exr-sdr-v1/exr-1.74.3/png-0.18.1";
 const MAX_FILES: usize = 256;
 
 fn static_render_identity(format: AssetFormat) -> Option<(&'static str, &'static str)> {
     match format {
         AssetFormat::Jpeg | AssetFormat::Png => Some((RENDERER_VERSION, RENDER_PROFILE)),
         AssetFormat::Psd | AssetFormat::Psb => Some((PHOTOSHOP_RENDERER, PHOTOSHOP_PROFILE)),
+        AssetFormat::Exr => Some((EXR_RENDERER, EXR_PROFILE)),
         _ => None,
     }
 }
@@ -573,16 +576,19 @@ fn render(
     let format = source.format().ok_or_else(unsupported)?;
     let (renderer_version, render_profile) =
         static_render_identity(format).ok_or_else(unsupported)?;
-    let photoshop = matches!(format, AssetFormat::Psd | AssetFormat::Psb);
-    let limit = if photoshop {
+    let isolated = matches!(
+        format,
+        AssetFormat::Exr | AssetFormat::Psd | AssetFormat::Psb
+    );
+    let limit = if isolated {
         sequence::MAX_SOURCE_BYTES
     } else {
         receipts::MAX_RASTER_BYTES
     };
     let (bytes, identity) =
         SourceSnapshot::read(project, source, limit, &mut checkpoint)?.into_parts();
-    let (width, height, mut rgb) = if photoshop {
-        let image = sequence::photoshop_rgb(&bytes, format, &mut checkpoint)?;
+    let (width, height, mut rgb) = if isolated {
+        let image = sequence::single_rgb(&bytes, format, &mut checkpoint)?;
         (image.width(), image.height(), image.into_raw())
     } else {
         raster::render(&bytes, format)?

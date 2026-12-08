@@ -387,6 +387,10 @@ fn verified_photo_render(
     }
     let packet =
         sequence::prepare_observed(source, format, observe).map_err(|error| match error {
+            Error::Link(_, _) if format == AssetFormat::Exr => Error::Link(
+                "CLEAN_FORMAT_UNAVAILABLE",
+                "The EXR input is outside the single-image linear Rec.709 RGB profile",
+            ),
             Error::Link(_, _) => Error::Link(
                 "CLEAN_FORMAT_UNAVAILABLE",
                 "The complete visible image or page set is outside the supported photo profile",
@@ -911,6 +915,7 @@ impl Project {
                         AssetFormat::Gif | AssetFormat::Png | AssetFormat::Webp if animation => "Rebuilt each visible state as an opaque APNG. Timing, full play count and any separate poster were verified.",
                         AssetFormat::Gif | AssetFormat::Png | AssetFormat::Webp if states.is_some() => "Rebuilt every displayed state in order as an image-only PDF. Playback timing and looping were discarded.",
                         AssetFormat::Psd | AssetFormat::Psb => "Rebuilt the saved RGB composite as PNG. Editable layers, resources, masks and smart objects were excluded.",
+                        AssetFormat::Exr => "Rebuilt one supported linear Rec.709 RGB image as SDR PNG. Values outside the SDR range were clipped. Source attributes and embedded previews were excluded.",
                         AssetFormat::Raw => "Developed the primary sensor image to SDR PNG. Large images may be reduced. Sensor values, previews and camera tags were excluded.",
                         AssetFormat::Heic => "Rebuilt the single supported SDR HEIC image as PNG. Container metadata was excluded.",
                         _ if output_format == AssetFormat::Wav => "Rebuilt the complete mono or stereo audio as PCM WAVE. Container metadata and attached covers were excluded. The audible content is preserved.",

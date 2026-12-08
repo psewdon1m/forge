@@ -62,6 +62,7 @@ pub(in crate::project) fn verified_photo_profile(format: AssetFormat) -> bool {
     matches!(
         format,
         AssetFormat::Jpeg
+            | AssetFormat::Exr
             | AssetFormat::Raw
             | AssetFormat::Psd
             | AssetFormat::Psb
@@ -130,6 +131,7 @@ mod tests {
 
     #[test]
     fn reading_a_format_does_not_register_a_cleaning_adapter() {
+        assert!(verified_photo_profile(AssetFormat::Exr));
         assert_eq!(CleanerAdapter::for_format(AssetFormat::Exr), None);
         assert_eq!(CleanerAdapter::for_format(AssetFormat::Rar), None);
         assert_eq!(CleanerAdapter::for_format(AssetFormat::Opaque), None);

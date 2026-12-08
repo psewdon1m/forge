@@ -8,6 +8,7 @@ import electron from 'electron';
 import { _electron, expect } from '@playwright/test';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
 import { chromeCommand } from './chrome-command.mjs';
+import { exrFixture } from './privacy-exr-fixture.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const qualification = path.join(root, '.local', 'qualification');
@@ -90,7 +91,11 @@ function verifyPixels(bytes, regions, alpha = true, secret = 29) {
       expected.set(hidden ? [0, 0, 0] : x === 0 && alpha ? [255, 255, 255] : [x === 0 ? secret : 32, 93, 177], (y * width + x) * 3);
     }
   }
-  const worker = spawnSync(executable, ['--verify-privacy-png', String(width), String(height), createHash('sha256').update(expected).digest('hex')], {
+  verifyPng(bytes, width, height, expected);
+}
+
+function verifyPng(bytes, width, height, pixels) {
+  const worker = spawnSync(executable, ['--verify-privacy-png', String(width), String(height), createHash('sha256').update(pixels).digest('hex')], {
     input: bytes, encoding: 'utf8', timeout: 10_000,
   });
   assert.equal(worker.status, 0, worker.error?.message ?? worker.stderr);
@@ -280,7 +285,13 @@ try {
   await request({ kind: 'open', directory: project });
   revision = (await request({ kind: 'view' })).revision;
   for (const directory of ['photoshop', 'photoshop-output']) await mkdir(path.join(project, directory));
-  const photoshopSources = [['source.psd', photoshop(1)], ['source.psb', photoshop(2)]];
+  const exr = exrFixture();
+  const exrMask = { x0: 1, y0: 1, x1: 3, y1: 4 };
+  const redactedExr = Buffer.from(exr.pixels);
+  for (let y = exrMask.y0; y < exrMask.y1; y++) {
+    redactedExr.fill(0, (y * exr.width + exrMask.x0) * 3, (y * exr.width + exrMask.x1) * 3);
+  }
+  const photoshopSources = [['01-source.psd', photoshop(1)], ['02-source.psb', photoshop(2)], ['03-linear.exr', exr.bytes]];
   for (const [name, bytes] of photoshopSources) await writeFile(path.join(project, 'photoshop', name), bytes);
   const photos = await portal('directory', 'Photoshop source', 0, 600, { folder: ['photoshop'] });
   const photoRedaction = await portal('content-redaction', 'Photoshop Redaction', 360, 600);
@@ -288,25 +299,33 @@ try {
   await connect(photos, 'files', photoRedaction, 'files');
   await connect(photoRedaction, 'files', photoSaver, 'files');
   const { files: photoInputs } = await request({ kind: 'redactionInputs', targetId: photoRedaction });
-  assert.equal(photoInputs.length, 2);
-  for (const { sourceVersion } of photoInputs) {
+  assert.equal(photoInputs.length, 3);
+  for (const { sourceVersion, format } of photoInputs) {
+    const regions = format === 'exr' ? [exrMask] : reviewed;
     const before = await preview(photoRedaction, sourceVersion, []);
-    const final = await preview(photoRedaction, sourceVersion, reviewed);
-    verifyPixels(Buffer.from(before.png, 'base64'), [], false);
-    verifyPixels(Buffer.from(final.png, 'base64'), reviewed, false);
-    assert((await approve(photoRedaction, sourceVersion, reviewed, final.approvalToken)).ok);
+    const final = await preview(photoRedaction, sourceVersion, regions);
+    if (format === 'exr') {
+      verifyPng(Buffer.from(before.png, 'base64'), exr.width, exr.height, exr.pixels);
+      verifyPng(Buffer.from(final.png, 'base64'), exr.width, exr.height, redactedExr);
+    } else {
+      verifyPixels(Buffer.from(before.png, 'base64'), [], false);
+      verifyPixels(Buffer.from(final.png, 'base64'), reviewed, false);
+    }
+    assert((await approve(photoRedaction, sourceVersion, regions, final.approvalToken)).ok);
   }
-  assert.equal((await redact(photoRedaction)).value.count, 2);
-  assert.equal((await publish(photoSaver, 'photoshop-output')).value, 2);
+  assert.equal((await redact(photoRedaction)).value.count, 3);
+  assert.equal((await publish(photoSaver, 'photoshop-output')).value, 3);
   const photoshopPublication = path.join(project, 'photoshop-output', 'publication');
-  assert.deepEqual(await readdir(photoshopPublication), ['file-0001.png', 'file-0002.png']);
+  assert.deepEqual(await readdir(photoshopPublication), ['file-0001.png', 'file-0002.png', 'file-0003.png']);
   for (const [i, [name, original]] of photoshopSources.entries()) {
     const bytes = await readFile(path.join(photoshopPublication, `file-000${i + 1}.png`));
-    verifyPixels(bytes, reviewed, false);
+    if (name.endsWith('.exr')) verifyPng(bytes, exr.width, exr.height, redactedExr);
+    else verifyPixels(bytes, reviewed, false);
     assert(!bytes.includes('PRIVATE_PHOTOSHOP_METADATA_CANARY'));
+    assert(!bytes.includes('PRIVATE_OPENEXR_OWNER_8159'));
     assert.deepEqual(await readFile(path.join(project, 'photoshop', name)), original);
   }
-  console.log('PSD and PSB previews and independently verified publications match canonical RGB masks. Original files are unchanged.');
+  console.log('PSD, PSB and EXR previews and independently verified publications match canonical RGB masks. Original files are unchanged.');
   console.log(`Evidence directory: ${runDirectory}`);
 } finally {
   core.close();
