@@ -1,3 +1,5 @@
+mod apng;
+
 use std::{ops::Range, time::Instant};
 
 use flate2::{Crc, Decompress, FlushDecompress, Status as ZlibStatus};
@@ -28,7 +30,8 @@ pub(super) fn inspect<'a>(
         seen_profile: false,
         seen_exif: false,
     };
-    let status = inventory.scan(bytes);
+    let mut animation = apng::Scan::default();
+    let status = inventory.scan(bytes, &mut animation);
     inventory.report.coverage(file, STRUCTURE, status);
     match status {
         Status::Malformed => inventory.report.diagnostic(
@@ -53,6 +56,7 @@ pub(super) fn inspect<'a>(
     {
         inventory.members.status = status;
     }
+    animation.report(&mut inventory, bytes, status);
     (inventory.members, renderable)
 }
 
@@ -97,7 +101,7 @@ struct Inventory<'a, 'b> {
 }
 
 impl Inventory<'_, '_> {
-    fn scan(&mut self, bytes: &[u8]) -> Status {
+    fn scan(&mut self, bytes: &[u8], animation: &mut apng::Scan) -> Status {
         let mut offset = SIGNATURE.len();
         let mut seen_idat = false;
         let mut after_idat = false;
@@ -111,6 +115,7 @@ impl Inventory<'_, '_> {
             let Some(chunk) = Chunk::read(bytes, offset) else {
                 return Status::Malformed;
             };
+            animation.identify(chunk.kind);
             if !chunk.kind.iter().all(u8::is_ascii_alphabetic) {
                 return Status::Malformed;
             }
@@ -153,6 +158,7 @@ impl Inventory<'_, '_> {
             if (offset == SIGNATURE.len()) != (chunk.kind == b"IHDR") {
                 return Status::Malformed;
             }
+            animation.record(&chunk, seen_idat);
             match chunk.kind {
                 b"IHDR"
                     if chunk.payload.len() != 13

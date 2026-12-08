@@ -146,7 +146,7 @@ try {
     assert.deepEqual(await readFile(destination), bytes);
   }
   assert.equal(inventory.structure.artifacts.length, extracted.length);
-  assert.equal(inventory.algorithm, 'forge.metadata.deep.v20');
+  assert.equal(inventory.algorithm, 'forge.metadata.deep.v21');
   const metadata = 'PNG XMP, ICC and EXIF thumbnails';
   assert.equal(status(inventory, metadata), 'complete');
   assert.equal(status(inventory, 'PNG chunks'), 'partial');

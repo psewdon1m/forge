@@ -124,7 +124,7 @@ try {
   const reports = {};
   for (const [name, bytes] of Object.entries(fixtures)) {
     const report = reports[name] = await request('metadataDeep', select(name));
-    assert.equal(report.algorithm, 'forge.metadata.deep.v20');
+    assert.equal(report.algorithm, 'forge.metadata.deep.v21');
     assert.equal(report.fileSha256, sha(bytes), name);
     assert.equal(status(report, 'WebP pixel decoding'), 'unsupported', name);
     const end = observation(report, 'root', 'Declared RIFF bytes') ?? bytes.length;

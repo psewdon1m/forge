@@ -61,6 +61,12 @@ pub(in crate::project::analysis::metadata) enum StructureIssue {
     WebpFrameInvalid,
     WebpMetadataInvalid,
     WebpTrailingData,
+    ApngControlInvalid,
+    ApngSequenceInvalid,
+    ApngGeometryInvalid,
+    ApngFrameCountInvalid,
+    ApngFrameDataInvalid,
+    ApngFrameDecodeInvalid,
     PdfInputLimit,
     PdfParserLimit,
     PdfParseFailed,
@@ -135,6 +141,12 @@ impl StructureIssue {
             | Self::WebpImageInvalid
             | Self::WebpAnimationInvalid
             | Self::WebpFrameInvalid
+            | Self::ApngControlInvalid
+            | Self::ApngSequenceInvalid
+            | Self::ApngGeometryInvalid
+            | Self::ApngFrameCountInvalid
+            | Self::ApngFrameDataInvalid
+            | Self::ApngFrameDecodeInvalid
             | Self::PdfParseFailed
             | Self::PdfPageTreeCycle
             | Self::PdfPageParentUnreadable
@@ -290,6 +302,24 @@ impl StructureIssue {
             }
             Self::WebpTrailingData => {
                 "The file contains bytes after the declared WebP RIFF container."
+            }
+            Self::ApngControlInvalid => {
+                "An APNG animation or frame control chunk is missing, invalid or out of order."
+            }
+            Self::ApngSequenceInvalid => {
+                "An APNG frame control or data sequence number is missing, repeated or out of order."
+            }
+            Self::ApngGeometryInvalid => {
+                "An APNG frame has an invalid size or extends beyond the declared canvas."
+            }
+            Self::ApngFrameCountInvalid => {
+                "The number of APNG frame controls disagrees with the declared frame count."
+            }
+            Self::ApngFrameDataInvalid => {
+                "APNG image data is missing or assigned to the wrong frame."
+            }
+            Self::ApngFrameDecodeInvalid => {
+                "The standalone APNG image representation failed bounded PNG decoding."
             }
             Self::PdfInputLimit => "The PDF exceeds the structure reader's input size limit.",
             Self::PdfParserLimit => "The PDF parser reached a stream-decoding limit.",
