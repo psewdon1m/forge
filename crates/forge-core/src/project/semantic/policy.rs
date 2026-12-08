@@ -27,6 +27,8 @@ pub(super) enum BackgroundFact {
     UniqueProcessingEvent,
     UniqueReceipt,
     KnownSourceMembership,
+    UniqueRoleEvent,
+    KnownLinkedRecords,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]

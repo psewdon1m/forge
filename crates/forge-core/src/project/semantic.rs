@@ -1,4 +1,5 @@
 mod facts;
+mod links;
 mod policy;
 pub(super) mod visual;
 
@@ -25,7 +26,7 @@ use super::{
     },
 };
 use crate::workflow::{Document, SEMANTIC_DEIDENTIFICATION};
-use facts::{Evidence, Inventory, NeutralDocument, linked_documents, neutral_document};
+use facts::{Evidence, NeutralDocument, neutral_document};
 
 const MAX_FILES: usize = 32;
 const MAX_TEXT: u64 = 2 * 1024 * 1024;
@@ -81,6 +82,7 @@ struct Draft {
     rare_role: bool,
     coverage: &'static str,
     inference_risk: &'static str,
+    link_audit: links::Audit,
     counterfactual: &'static str,
     visual_review_required: Vec<VisualReviewPage>,
 }
@@ -106,6 +108,8 @@ struct Approval {
     pixels: PagePixels,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     visual_profile: Option<String>,
+    #[serde(default)]
+    auditor: String,
 }
 
 fn review_required() -> Error {
@@ -231,7 +235,7 @@ impl Project {
         let (space, _, _) = self.read_data_head()?;
         let (files, unavailable, policy) = self.semantic_input(&space, target)?;
         let mut identities = Vec::new();
-        let mut inventories: Vec<Inventory> = Vec::new();
+        let mut inventories = Vec::new();
         let mut reports = Vec::new();
         let mut visual_hashes = Vec::new();
         let mut visual_review_required = Vec::new();
@@ -300,7 +304,7 @@ impl Project {
                         pages: visual.map_or_else(Vec::new, |scan| scan.pages.clone()),
                     });
                     identities.push(identity);
-                    inventories.push(inventory);
+                    inventories.push((index + 1, inventory));
                 }
                 Err(error) => {
                     blocked.get_or_insert(error.code());
@@ -318,8 +322,6 @@ impl Project {
                 }
             }
         }
-        let link_indicators = linked_documents(&inventories);
-        let rare_role = inventories.iter().any(|inventory| inventory.has_rare_role);
         let coverage = if blocked.is_some() {
             "Incomplete"
         } else if !visual_hashes.is_empty() {
@@ -327,36 +329,52 @@ impl Project {
         } else {
             "Complete for the supported text profile"
         };
-        let document = if blocked.is_none() {
+        let (mut document, emitted) = if blocked.is_none() {
             match neutral_document(&inventories, &policy) {
-                Ok(document) => Some(document),
+                Ok((document, emitted)) => (Some(document), emitted),
                 Err(error) => {
                     blocked = Some(error.code());
-                    None
+                    (None, Default::default())
                 }
             }
         } else {
-            None
+            (None, Default::default())
+        };
+        let counterfactual = if document.is_some() {
+            "Passed for the neutral template"
+        } else {
+            "Unavailable"
+        };
+        let link_audit = links::Audit::build(&inventories, &policy, &emitted);
+        let inference_risk = if link_audit.block_reason.is_some() {
+            blocked.get_or_insert("SEMANTIC_LINKABILITY");
+            document = None;
+            "Blocked by the supplied recipient context"
+        } else if link_audit.link_count > 0
+            || link_audit.unique_roles > 0
+            || link_audit.uncertain_visual_clues > 0
+        {
+            "Review required for observed clues"
+        } else {
+            "Inconclusive in the supplied recipient context"
         };
         identities.sort_by_key(|source| source.version_id);
         visual_hashes.sort_by_key(|&(version, _)| version);
         let snapshot = document
             .as_ref()
             .map(|document| -> Result<String> {
-                let state = (RENDERER, &policy, &identities, document);
-                let bytes = if visual_hashes.is_empty() {
-                    serde_json::to_vec(&state)?
-                } else {
-                    serde_json::to_vec(&(state, &visual_hashes))?
-                };
+                let bytes = serde_json::to_vec(&(
+                    RENDERER,
+                    links::PROFILE,
+                    &policy,
+                    &identities,
+                    document,
+                    &visual_hashes,
+                    &link_audit,
+                ))?;
                 Ok(digest(&bytes))
             })
             .transpose()?;
-        let counterfactual = if snapshot.is_some() {
-            "Passed for the neutral template"
-        } else {
-            "Unavailable"
-        };
         Ok((
             Draft {
                 policy,
@@ -364,10 +382,11 @@ impl Project {
                 document,
                 snapshot,
                 blocked,
-                link_indicators,
-                rare_role,
+                link_indicators: link_audit.link_count,
+                rare_role: link_audit.unique_roles > 0,
                 coverage,
-                inference_risk: "Unknown outside the supplied recipient context",
+                inference_risk,
+                link_audit,
                 counterfactual,
                 visual_review_required,
             },
@@ -400,7 +419,7 @@ impl Project {
             ));
         }
         let approval = Approval {
-            schema_version: 1,
+            schema_version: 2,
             renderer: RENDERER.into(),
             snapshot: snapshot.into(),
             policy_digest: digest(&serde_json::to_vec(&draft.policy)?),
@@ -413,6 +432,7 @@ impl Project {
                 .iter()
                 .any(|source| source.version.is_some())
                 .then(|| visual::PROFILE.into()),
+            auditor: links::PROFILE.into(),
         };
         let serialized = serde_json::to_vec(&approval)?;
         let token = digest(&serialized);
@@ -477,8 +497,9 @@ impl Project {
         if unavailable != 0
             || sources.is_empty()
             || sources.len() != approval.sources.len()
-            || approval.schema_version != 1
+            || approval.schema_version != 2
             || approval.renderer != RENDERER
+            || approval.auditor != links::PROFILE
             || approval.visual_profile.as_deref() != has_visual.then_some(visual::PROFILE)
             || approval.policy_digest != digest(&serde_json::to_vec(&policy)?)
             || sources

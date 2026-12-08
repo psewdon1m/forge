@@ -3,7 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::policy::{BackgroundFact, DisclosurePolicy, FactKind, Language, Marker};
+use super::{
+    links::Observations,
+    policy::{DisclosurePolicy, FactKind, Language, Marker},
+};
 use crate::{Error, Result};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -37,6 +40,8 @@ pub(super) struct Evidence {
     pub line: usize,
     pub excerpt: String,
     pub fact: Fact,
+    #[serde(skip)]
+    pub record: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visual: Option<super::visual::Location>,
 }
@@ -44,8 +49,7 @@ pub(super) struct Evidence {
 #[derive(Clone, Default)]
 pub(super) struct Inventory {
     pub evidence: Vec<Evidence>,
-    pub markers: BTreeSet<String>,
-    pub has_rare_role: bool,
+    pub links: Observations,
 }
 
 pub(super) fn language_unsupported() -> Error {
@@ -69,30 +73,29 @@ fn supported_script(ch: char) -> bool {
 }
 
 pub(super) fn inventory(text: &str) -> Result<Inventory> {
+    inventory_with_breaks(text, &BTreeSet::new())
+}
+
+pub(super) fn inventory_with_breaks(
+    text: &str,
+    page_starts: &BTreeSet<usize>,
+) -> Result<Inventory> {
     if !text.chars().all(supported_script) {
         return Err(language_unsupported());
     }
     let mut report = Inventory::default();
     let mut quote = None;
     let mut fence = None;
+    let mut record = 0;
     for (line, original) in text.lines().enumerate() {
-        for token in original.split_whitespace() {
-            let token = token
-                .trim_matches(|ch: char| {
-                    !ch.is_alphanumeric() && !matches!(ch, '@' | '.' | '_' | '-')
-                })
-                .trim_end_matches('.');
-            if token.len() < 256
-                && token
-                    .split_once('@')
-                    .is_some_and(|(local, host)| !local.is_empty() && host.contains('.'))
-            {
-                report.markers.insert(token.to_lowercase());
-            }
+        if page_starts.contains(&line) || line - record >= 16 {
+            record = line;
         }
-        if guarded_context(original, &mut quote, &mut fence) {
+        if original.trim().is_empty() || guarded_context(original, &mut quote, &mut fence) {
+            record = line + 1;
             continue;
         }
+        report.links.observe_text(record, line + 1, original)?;
         for sentence in original
             .split_inclusive(['.', '!', '?', ';', '\u{2026}'])
             .map(str::trim)
@@ -101,20 +104,9 @@ pub(super) fn inventory(text: &str) -> Result<Inventory> {
             let lower = sentence.to_lowercase();
             let collapsed = lower.replace("подтвердил(а)", "подтвердил");
             let words = collapsed.unicode_words().collect::<Vec<_>>();
-            report.has_rare_role |= words
-                .iter()
-                .any(|word| matches!(*word, "единственный" | "единственная" | "sole" | "only"))
-                && words.iter().any(|word| {
-                    matches!(
-                        *word,
-                        "сотрудник"
-                            | "сотрудница"
-                            | "руководитель"
-                            | "director"
-                            | "employee"
-                            | "officer"
-                    )
-                });
+            report
+                .links
+                .observe_role(record, line + 1, sentence, &words)?;
             let evidence = asserted_facts(&words, sentence);
             if !evidence.is_empty() {
                 report
@@ -123,6 +115,7 @@ pub(super) fn inventory(text: &str) -> Result<Inventory> {
                         line: line + 1,
                         excerpt: excerpt(sentence),
                         fact,
+                        record,
                         visual: None,
                     }));
                 if report.evidence.len() > 128 {
@@ -288,6 +281,8 @@ fn asserted_facts(words: &[&str], original: &str) -> Vec<Fact> {
 struct StructuredFacts {
     processing_status: Option<ProcessingStatus>,
     receipt_confirmed: Option<bool>,
+    #[serde(flatten)]
+    attributes: BTreeMap<String, serde_json::Value>,
 }
 
 pub(super) fn structured(text: &str) -> Result<Inventory> {
@@ -299,11 +294,13 @@ pub(super) fn structured(text: &str) -> Result<Inventory> {
     }
     let input: StructuredFacts = serde_json::from_str(text).map_err(|_| unsupported_claim())?;
     let mut report = Inventory::default();
+    report.links.observe_structured(&input.attributes)?;
     if let Some(value) = input.processing_status {
         report.evidence.push(Evidence {
             line: 0,
             excerpt: "processingStatus".into(),
             fact: Fact::Processing(value),
+            record: 0,
             visual: None,
         });
     }
@@ -312,6 +309,7 @@ pub(super) fn structured(text: &str) -> Result<Inventory> {
             line: 0,
             excerpt: "receiptConfirmed".into(),
             fact: Fact::Receipt(value),
+            record: 0,
             visual: None,
         });
     }
@@ -342,10 +340,13 @@ fn reconstruct(graph: AllowedFactGraph, policy: &DisclosurePolicy) -> NeutralDoc
     }
 }
 
-fn project(inventories: &[Inventory], policy: &DisclosurePolicy) -> Result<AllowedFactGraph> {
+fn project<'a>(
+    inventories: impl IntoIterator<Item = &'a Inventory>,
+    policy: &DisclosurePolicy,
+) -> Result<AllowedFactGraph> {
     let mut output = AllowedFactGraph::default();
     let kinds = inventories
-        .iter()
+        .into_iter()
         .flat_map(|item| item.evidence.iter())
         .map(|ev| ev.fact)
         .filter(|fact| policy.allowed_facts.contains(&fact.disclosure_kind()))
@@ -378,36 +379,29 @@ fn project(inventories: &[Inventory], policy: &DisclosurePolicy) -> Result<Allow
 }
 
 pub(super) fn neutral_document(
-    inventories: &[Inventory],
+    inventories: &[(usize, Inventory)],
     policy: &DisclosurePolicy,
-) -> Result<NeutralDocument> {
-    let graph = project(inventories, policy)?;
-    if policy
-        .known_background_facts
-        .contains(&BackgroundFact::KnownSourceMembership)
-        || graph.processing.is_some()
-            && policy
-                .known_background_facts
-                .contains(&BackgroundFact::UniqueProcessingEvent)
-        || graph.receipt_confirmed
-            && policy
-                .known_background_facts
-                .contains(&BackgroundFact::UniqueReceipt)
-    {
-        return Err(Error::Link(
-            "SEMANTIC_LINKABILITY",
-            "The supplied recipient context can link the report to the source",
-        ));
-    }
+) -> Result<(NeutralDocument, BTreeSet<Fact>)> {
+    let graph = project(inventories.iter().map(|(_, item)| item), policy)?;
+    let emitted = graph
+        .processing
+        .map(Fact::Processing)
+        .into_iter()
+        .chain(graph.receipt_confirmed.then_some(Fact::Receipt(true)))
+        .collect();
     let document = reconstruct(graph, policy);
-    let mut variants = inventories.to_vec();
+    let mut variants = inventories
+        .iter()
+        .map(|(_, item)| item.clone())
+        .collect::<Vec<_>>();
     for (index, inventory) in variants.iter_mut().enumerate() {
-        inventory.markers = [format!("changed-{index}-identity@fixture.invalid")].into();
-        inventory.has_rare_role = !inventory.has_rare_role;
+        inventory.links = Observations::default();
         for evidence in &mut inventory.evidence {
             evidence.excerpt = "Changed actor, gender, role, date, source wording and length"
                 .repeat(index % 7 + 1);
             evidence.line += 17;
+            evidence.record += 23;
+            evidence.visual = None;
         }
     }
     if reconstruct(project(&variants, policy)?, policy) != document {
@@ -416,15 +410,5 @@ pub(super) fn neutral_document(
             "The public document depends on protected attributes",
         ));
     }
-    Ok(document)
-}
-
-pub(super) fn linked_documents(inventories: &[Inventory]) -> usize {
-    let mut occurrences = BTreeMap::new();
-    for inventory in inventories {
-        for marker in &inventory.markers {
-            *occurrences.entry(marker).or_insert(0) += 1;
-        }
-    }
-    occurrences.values().filter(|&&count| count > 1).count()
+    Ok((document, emitted))
 }

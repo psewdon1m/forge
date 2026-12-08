@@ -7,15 +7,16 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AssetFormat, Error, Inventory, Project, Result, SourceFile, SourceIdentity, SourceSnapshot,
-    Uuid, digest, facts, outdated, source_limit, unsupported, valid_hash,
+    AssetFormat, Error, Project, Result, SourceFile, SourceIdentity, SourceSnapshot, Uuid, digest,
+    facts::{self, Inventory},
+    outdated, source_limit, unsupported, valid_hash,
 };
 use crate::project::content_redaction::pdf::StagedRedactionDocument;
 
 pub(super) const PROFILE: &str = "visible-rgb-v1/tesseract-7.0.0/tessdata-fast-4.1.0/eng+rus";
 const MAX_PIXELS: u64 = 128_000_000;
 const MAX_TEXT: usize = 256 * 1024;
-const MIN_CONFIDENCE: u8 = 80;
+pub(super) const MIN_CONFIDENCE: u8 = 80;
 
 pub(in crate::project) type Scans = BTreeMap<Uuid, BTreeMap<Uuid, Scan>>;
 
@@ -62,7 +63,7 @@ pub(super) struct Location {
     pub(super) page: u32,
     #[serde(rename = "box")]
     rect: [u32; 4],
-    confidence: u8,
+    pub(super) confidence: u8,
 }
 
 #[derive(Clone, Serialize)]
@@ -143,6 +144,7 @@ impl VisualResult {
         let mut total_pixels = 0;
         let mut source_text = String::new();
         let mut locations = Vec::new();
+        let mut page_starts = BTreeSet::new();
         let mut coverage = Vec::with_capacity(self.page_count);
         for (index, page) in self.pages.into_iter().enumerate() {
             let pixels = u64::from(page.width) * u64::from(page.height);
@@ -158,6 +160,7 @@ impl VisualResult {
             if total_pixels > MAX_PIXELS {
                 return Err(Error::Limit);
             }
+            page_starts.insert(locations.len());
             for (index, line) in page.lines.iter().enumerate() {
                 let [x, y, width, height] = line.rect;
                 if width == 0
@@ -195,7 +198,8 @@ impl VisualResult {
             });
         }
         // Read the whole source in order so quoted or fenced text stays guarded across pages.
-        let mut inventory = facts::inventory(&source_text)?;
+        let mut inventory = facts::inventory_with_breaks(&source_text, &page_starts)?;
+        inventory.links.locate(&locations);
         for evidence in &mut inventory.evidence {
             let (line, location) = &locations[evidence.line - 1];
             if location.confidence < MIN_CONFIDENCE {

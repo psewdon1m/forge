@@ -195,7 +195,8 @@ export type RedactionPreview = { png: string; width: number; height: number; app
 type RedactionRequest = AnalysisTarget & { sourceVersion: string; page?: number };
 export type SemanticFactClass = 'document.processing_status' | 'document.receipt_confirmation';
 export type SemanticRecipient = 'private-team' | 'trusted-external' | 'public-unknown' | 'known-background-facts';
-export type SemanticBackground = 'unique-processing-event' | 'unique-receipt' | 'known-source-membership';
+export type SemanticBackground = 'unique-processing-event' | 'unique-receipt' | 'known-source-membership'
+  | 'unique-role-event' | 'known-linked-records';
 export type SemanticPolicy = {
   policyId: string; audience: string; purpose: string;
   allowedFacts: SemanticFactClass[]; forbiddenFacts: string[]; recipientKnowledgeModel: SemanticRecipient;
@@ -209,11 +210,20 @@ export type SemanticReview = {
     version?: string;
     pages?: { number: number; width: number; height: number; nativeTextDiffers: boolean; lineCount: number }[];
     evidence: { line: number; excerpt: string; fact: { kind: 'processing' | 'processing-negated' | 'receipt'; value: string | boolean };
-      visual?: { page: number; box: [number, number, number, number]; confidence: number } }[] }[];
+      visual?: SemanticVisualLocation }[] }[];
   visualReviewRequired: { sourceVersion: string; page: number; viewed: boolean }[];
   blocked: string | null; linkIndicators: number; rareRole: boolean;
+  linkAudit: {
+    findings: { kind: 'contact' | 'person' | 'personnel-id' | 'event-reference' | 'unique-role'
+        | 'role-and-unit' | 'role-unit-and-age' | 'unit-and-date';
+      relation: 'observed' | 'observed-match' | 'hypothesis';
+      evidence: { source: number; anchors: { line: number; field?: string; excerpt: string; visual?: SemanticVisualLocation }[] }[] }[];
+    components: { sources: number[]; relatedFacts: SemanticFactClass[] }[];
+    omittedFindings: number; uncertainVisualClues: number; blockReason: SemanticBackground | null;
+  };
   png?: string; approved?: boolean; approvalToken?: string;
 };
+type SemanticVisualLocation = { page: number; box: [number, number, number, number]; confidence: number };
 export type AnalysisRun = AnalysisTarget & { operationId: string; baseRevision: number };
 export type EditorSelection = { linkId: string; sourceRevision: string; versionId: string };
 export type EditorOperation =

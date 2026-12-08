@@ -11,7 +11,20 @@ const background = [
   ['unique-processing-event', 'Recipient knows the only matching processing event'],
   ['unique-receipt', 'Recipient knows the only matching receipt'],
   ['known-source-membership', 'Recipient already knows which sources are in this batch'],
+  ['unique-role-event', 'Recipient can link an event to the only person in that role'],
+  ['known-linked-records', 'Recipient knows how the matching records relate'],
 ] as const;
+const clueLabels = {
+  contact: 'Matching contact',
+  person: 'Matching name',
+  'personnel-id': 'Matching personnel ID',
+  'event-reference': 'Matching event reference',
+  'unique-role': 'Unique role',
+  'role-and-unit': 'Matching role and unit',
+  'role-unit-and-age': 'Matching role, unit and age',
+  'unit-and-date': 'Matching unit and event date',
+} as const;
+const relationLabels = { observed: 'Source statement', 'observed-match': 'Exact value match', hypothesis: 'Possible link' } as const;
 const reason: Record<string, string> = {
   SEMANTIC_INPUT_INCOMPLETE: 'Connect a complete set of files.',
   SEMANTIC_INPUT_UNSUPPORTED: 'A connected format is outside the supported semantic profiles.',
@@ -19,6 +32,7 @@ const reason: Record<string, string> = {
   SEMANTIC_OCR_UNAVAILABLE: 'The local English and Russian OCR component is unavailable.',
   SEMANTIC_OCR_INCOMPLETE: 'Local OCR could not finish the visible-page inventory.',
   SEMANTIC_OCR_LOW_CONFIDENCE: 'The OCR confidence of a detected assertion is too low. Provide a clearer source.',
+  SEMANTIC_LINK_INVENTORY_LIMIT: 'The source exceeds the private relationship inventory limit.',
   SEMANTIC_LINKABILITY: 'The supplied recipient context could link this report to the source. Change the disclosure policy before review.',
   UNSUPPORTED_LANGUAGE_FOR_VERIFIED_SEMANTIC_RELEASE: 'An input contains writing outside the supported Russian and English profile.',
   UNSUPPORTED_CLAIM: 'The connected sources do not establish a consistent allowed statement.',
@@ -66,6 +80,8 @@ export function SemanticPlain({ projectId, targetId, inputRevision, disabled, st
   const known = policy.recipientKnowledgeModel === 'known-background-facts';
   const pagesNeeded = review.visualReviewRequired.filter(page => !page.viewed).length;
   const proofSource = review.sources.find(source => source.version === sourcePreview?.sourceVersion);
+  const proofAnchors = review.linkAudit.findings.flatMap(finding => finding.evidence
+    .filter(group => group.source === proofSource?.source).flatMap(group => group.anchors));
   function toggleFact(value: SemanticFactClass, enabled: boolean) {
     setPolicy(current => current && ({ ...current, purpose: 'publish-anonymous-summary',
       allowedFacts: enabled ? [...current.allowedFacts, value].sort() : current.allowedFacts.filter(item => item !== value) }));
@@ -198,7 +214,7 @@ export function SemanticPlain({ projectId, targetId, inputRevision, disabled, st
         <button type="button" onClick={() => { previewRequest.current++; setSourcePreview(undefined); }}>Close private preview</button>
         <div className="semantic-source-image">
           <img alt="Private source page" src={`data:image/png;base64,${sourcePreview.png}`} onLoad={() => showReviewedPage(sourcePreview)} />
-          {proofSource?.evidence.filter(item => item.visual?.page === sourcePreview.page).map(({ visual }, index) => {
+          {[...proofSource?.evidence ?? [], ...proofAnchors].filter(item => item.visual?.page === sourcePreview.page).map(({ visual }, index) => {
             const [x, y, width, height] = visual!.box;
             return <span key={index} aria-hidden="true" style={{
               left: `${x / sourcePreview.width * 100}%`, top: `${y / sourcePreview.height * 100}%`,
@@ -218,6 +234,8 @@ export function SemanticPlain({ projectId, targetId, inputRevision, disabled, st
         <dt>Inference risk</dt><dd>{review.inferenceRisk}</dd></dl>
       {review.rareRole && <p>The source describes a unique role. The public template excludes the role.</p>}
       {review.linkIndicators > 0 && <p>Possible links across sources were found. Consider what the recipient already knows.</p>}
+      <p>External recipient knowledge remains uncertain.</p>
+      <LinkEvidence review={review} disabled={locked} inspect={inspectPage} />
       {review.blocked && <p role="alert">{explain(review.blocked)}</p>}
       {!review.blocked && !review.approved && pagesNeeded > 0 && <p>Inspect {pagesNeeded} source pages supporting the allowed facts before approval.</p>}
       {!review.approved && <label><input type="checkbox" checked={riskAccepted} disabled={locked || dirty || !imageReady}
@@ -229,5 +247,36 @@ export function SemanticPlain({ projectId, targetId, inputRevision, disabled, st
       {status?.detail && <p role={status.state === 'error' ? 'alert' : 'status'}>{status.detail}</p>}
       {failure && <p role="alert">{failure}</p>}
     </section>
+  </section>;
+}
+
+function LinkEvidence({ review, disabled, inspect }: {
+  review: SemanticReview; disabled: boolean; inspect: (sourceVersion: string, page: number) => Promise<void>;
+}) {
+  const audit = review.linkAudit;
+  if (!audit.findings.length && !audit.blockReason && !audit.uncertainVisualClues) return null;
+  return <section className="semantic-link-evidence" aria-label="Private relationship evidence">
+    <h4>Private relationship evidence</h4>
+    {audit.components.map((component, index) => <p key={index}>
+      Possible linked records in sources {component.sources.join(', ')}.
+      {component.relatedFacts.map(fact => ` ${allowed.find(([key]) => key === fact)?.[1]}.`)}
+    </p>)}
+    {audit.findings.map((finding, index) => <details key={index}>
+      <summary>{clueLabels[finding.kind]} · {relationLabels[finding.relation]}</summary>
+      <ul>{finding.evidence.flatMap((group, groupIndex) => group.anchors.map(({ line, field, excerpt, visual }, anchorIndex) => {
+        const version = review.sources.find(source => source.source === group.source)?.version;
+        const place = visual ? `Page or frame ${visual.page}` : field ?? `Line ${line}`;
+        return <li key={`${groupIndex}-${anchorIndex}`}>
+          <strong>Source {group.source} · {place}</strong>
+          {visual && version && <button type="button" disabled={disabled} onClick={() => void inspect(version, visual.page)}>
+            Open evidence page
+          </button>}
+          <p>{excerpt}</p>
+        </li>;
+      }))}</ul>
+    </details>)}
+    {audit.omittedFindings > 0 && <p>{audit.omittedFindings} additional findings were included in the risk assessment.</p>}
+    {audit.uncertainVisualClues > 0 && <p>OCR could not establish {audit.uncertainVisualClues} possible clues with sufficient confidence.</p>}
+    {audit.blockReason && <p>{background.find(([key]) => key === audit.blockReason)?.[1]}.</p>}
   </section>;
 }

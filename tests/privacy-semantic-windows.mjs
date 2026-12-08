@@ -22,7 +22,8 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const policy = { requireVerification: true, policyId: 'privacy.strict-raster.v1',
   policyDigest: 'd822d4e39da38d33496eba08e05689ac77468743d819660a5239c12f24fbbcc6' };
 const canaries = ['PRIVATE_CONTEXT_19', 'PRIVATE_CONTEXT_4388', 'PRIVATE_COMMENT_SECRET', 'PRIVATE_DELETED_WORD_TEXT',
-  'PRIVATE_HIDDEN_ALPHA', 'PRIVATE_SCANNED_BETA', 'PRIVATE_VISIBLE_GAMMA'];
+  'PRIVATE_HIDDEN_ALPHA', 'PRIVATE_SCANNED_BETA', 'PRIVATE_VISIBLE_GAMMA',
+  'PRIVATE_PERSONNEL_617', 'PRIVATE_ROLE_CERAMICS', 'PRIVATE_UNIT_DELTA'];
 const core = new CoreClient(executable);
 let revision;
 let app;
@@ -153,6 +154,17 @@ try {
   await createFolder('ambiguous', { '01-text.txt': 'Did Alice confirm receipt? If processing is complete, proceed.\n«В примере.\nОбработка документа завершена.\nКонец цитаты».\n```\nProcessing is complete.\n```' });
   await createFolder('contradictory', { '01-text.txt': 'Обработка документа завершена. Обработка документа не завершена.' });
   await createFolder('english', { '01-text.txt': 'The recipient confirmed receipt. Document processing is complete.' });
+  const inventory = {
+    '01-action.txt': `Employee ID: ${canaries[7]}\nDocument processing is complete.`,
+    '02-directory.json': JSON.stringify({ employeeId: canaries[7], jobTitle: canaries[8], department: canaries[9] }),
+    '03-receipt.txt': `Должность: ${canaries[8]}\nОтдел: ${canaries[9]}\nПолучение документа подтверждено.`,
+  };
+  await createFolder('linked', inventory);
+  await createFolder('separate-records', { ...inventory,
+    '02-directory.json': Buffer.from(JSON.stringify({ unrelated: 'another fixture' })),
+    '02-intermediate.txt': `Employee ID: ${canaries[7]}\n\nRole: ${canaries[8]}\nUnit: ${canaries[9]}`,
+  });
+  await createFolder('public-linked');
   const withVisual = !!process.env.FORGE_OBJECT_RUNTIME;
   const withoutOcr = process.env.FORGE_SEMANTIC_EXPECT_MISSING_OCR === '1';
   if (withVisual) {
@@ -174,6 +186,7 @@ try {
   assert.deepEqual(firstReview.document, { language: 'ru', processing: 'complete', receiptConfirmed: true, removedSection: false });
   assert.equal(firstReview.linkIndicators, 1);
   assert.equal(firstReview.rareRole, true);
+  assert(firstReview.linkAudit.findings.some(item => item.kind === 'unique-role' && item.evidence[0].source === 1));
   assert.equal(firstReview.sources[2].evidence.length, 1);
   assert(!JSON.stringify(firstReview).includes(canaries[2]) && !JSON.stringify(firstReview).includes(canaries[3]));
   assert.equal((await request({ kind: 'semanticReview', targetId: unknown })).blocked, 'UNSUPPORTED_LANGUAGE_FOR_VERIFIED_SEMANTIC_RELEASE');
@@ -216,6 +229,10 @@ try {
   assert.equal((await request({ kind: 'semanticReview', targetId: known })).blocked, 'SEMANTIC_LINKABILITY');
   const noEvent = { ...firstReview.policy, purpose: 'publish-no-event', allowedFacts: [] };
   const configureKnown = policy => apply({ kind: 'editWorkflow', id: known, config: { disclosurePolicy: JSON.stringify(policy) } });
+  await configureKnown({ ...forbiddenPolicy, knownBackgroundFacts: ['unique-role-event'] });
+  const uniqueRoleBlocked = await request({ kind: 'semanticReview', targetId: known });
+  assert.equal(uniqueRoleBlocked.blocked, 'SEMANTIC_LINKABILITY');
+  assert.equal(uniqueRoleBlocked.linkAudit.blockReason, 'unique-role-event');
   await configureKnown(noEvent);
   assert.deepEqual((await request({ kind: 'semanticReview', targetId: known })).document,
     { language: 'ru', processing: null, receiptConfirmed: false, removedSection: false });
@@ -226,6 +243,39 @@ try {
   const changed = await core.request({ kind: 'apply', request: { operationId: randomUUID(), baseRevision: revision,
     change: { kind: 'editWorkflow', id: first, config: { disclosurePolicy: JSON.stringify(unsupportedPolicy) } } } });
   assert.equal(changed.error?.code, 'POLICY_UNSUPPORTED');
+  const linked = await semanticSource('linked', 'Semantic linked records', 2300);
+  const linkedReview = await request({ kind: 'semanticReview', targetId: linked });
+  assert.deepEqual(linkedReview.document, firstReview.document);
+  assert.equal(linkedReview.inferenceRisk, 'Review required for observed clues');
+  assert.deepEqual(linkedReview.linkAudit.components, [{
+    sources: [1, 2, 3], relatedFacts: ['document.processing_status', 'document.receipt_confirmation'],
+  }]);
+  const employeeLink = linkedReview.linkAudit.findings.find(item => item.kind === 'personnel-id');
+  assert.equal(employeeLink.relation, 'observed-match');
+  assert.deepEqual(employeeLink.evidence.map(item => item.source), [1, 2]);
+  assert.equal(employeeLink.evidence[0].anchors[0].line, 1);
+  assert.equal(employeeLink.evidence[1].anchors[0].field, 'employeeId');
+  const possibleLink = linkedReview.linkAudit.findings.find(item => item.kind === 'role-and-unit');
+  assert.equal(possibleLink.relation, 'hypothesis');
+  assert.deepEqual(possibleLink.evidence.map(item => item.source), [2, 3]);
+  assert(possibleLink.evidence.every(item => item.anchors.length === 2));
+  const separate = await semanticSource('separate-records', 'Distinct records in a source', 2560);
+  const separateReview = await request({ kind: 'semanticReview', targetId: separate });
+  assert.equal(separateReview.linkAudit.components.length, 2);
+  assert(separateReview.linkAudit.components.every(group => group.sources.length === 2));
+  const replaceLinkedPolicy = policy => apply({ kind: 'editWorkflow', id: linked,
+    config: { disclosurePolicy: JSON.stringify(policy) } });
+  await replaceLinkedPolicy({ ...forbiddenPolicy, knownBackgroundFacts: ['known-linked-records'] });
+  const linkedBlocked = await request({ kind: 'semanticReview', targetId: linked });
+  assert.equal(linkedBlocked.blocked, 'SEMANTIC_LINKABILITY');
+  assert.equal(linkedBlocked.linkAudit.blockReason, 'known-linked-records');
+  assert.equal(linkedBlocked.document, undefined);
+  await replaceLinkedPolicy({ ...noEvent, recipientKnowledgeModel: 'known-background-facts', knownBackgroundFacts: ['known-linked-records'] });
+  const generic = await request({ kind: 'semanticReview', targetId: linked });
+  assert.equal(generic.blocked, null);
+  assert(generic.linkAudit.components.every(component => component.relatedFacts.length === 0));
+  await replaceLinkedPolicy(firstReview.policy);
+  await saver(linked, 'Linked release', 'public-linked', 2300);
   const firstSaver = await saver(first, 'First release', 'public-first', 15);
   await saver(second, 'Second release', 'public-second', 325);
   await saver(english, 'English release', 'public-english', 1740);
@@ -252,6 +302,7 @@ try {
   const published = [];
   const cases = [['Semantic first', 'public-first'], ['Semantic second', 'public-second'], ['Semantic English', 'public-english']];
   if (withVisual && !withoutOcr) cases.push(['Semantic visible inputs', 'public-visual']);
+  cases.push(['Semantic linked records', 'public-linked']);
   for (const [index, [label, folder]] of cases.entries()) {
     await page.getByRole('article', { name: label, exact: true }).dblclick();
     const editor = page.getByRole('region', { name: 'Semantic De-identification review' });
@@ -262,6 +313,13 @@ try {
     if (index === 0) {
       await expect(editor.getByText('Possible links across sources were found.', { exact: false })).toBeVisible();
       await expect(editor.getByText('The source describes a unique role.', { exact: false })).toBeVisible();
+    }
+    if (folder === 'public-linked') {
+      const audit = editor.getByRole('region', { name: 'Private relationship evidence' });
+      await expect(audit).toContainText('Possible linked records in sources 1, 2, 3.');
+      await audit.getByText('Matching role and unit · Possible link', { exact: true }).click();
+      await expect(audit.getByText(canaries[8], { exact: true }).first()).toBeVisible();
+      await expect(go).toBeDisabled();
     }
     if (folder === 'public-visual') {
       const review = await page.evaluate(async () => {
@@ -312,6 +370,7 @@ try {
   }
   assert.deepEqual(published[0], published[1]);
   assert.notDeepEqual(published[0], published[2]);
+  assert.deepEqual(published[0], published.at(-1));
   if (withVisual && !withoutOcr) {
     assert.deepEqual(published[0], published[3]);
     const imagePath = path.join(project, 'visual', '02-image.png');
@@ -330,14 +389,29 @@ try {
     await expect(editor.getByRole('img', { name: 'Final public summary' })).toHaveCount(0);
     await page.locator('.plain-header').getByRole('button', { name: 'Back', exact: true }).click();
   }
-  const db = new DatabaseSync(path.join(project, '.forge', 'workspace.sqlite'), { readOnly: true });
+  const db = new DatabaseSync(path.join(project, '.forge', 'workspace.sqlite'));
   let receipt;
   try {
     const row = db.prepare('SELECT receipt FROM privacy_receipts WHERE target_id = ?').get(first);
     receipt = JSON.parse(Buffer.from(row.receipt));
     assert.equal(receipt.semanticSources.length, 3);
     assert.equal(receipt.semanticSources[0].sha256, receipt.sourceDigest);
+    const approved = db.prepare('SELECT plan FROM privacy_semantic_approvals WHERE target_id = ?').get(linked);
+    const planData = Buffer.from(approved.plan);
+    assert(canaries.every(canary => !planData.includes(canary)));
+    const plan = JSON.parse(planData);
+    assert.equal(plan.auditor, 'semantic-linkability-v1');
+    plan.schemaVersion = 1;
+    delete plan.auditor;
+    db.prepare('UPDATE privacy_semantic_approvals SET plan = ? WHERE target_id = ?')
+      .run(Buffer.from(JSON.stringify(plan)), linked);
   } finally { db.close(); }
+  const oldApproval = await page.evaluate(async id => {
+    const api = window.forge.project;
+    const { space } = (await api.view()).value;
+    return api.runWorkflow({ projectId: space.projectId, nodeId: id });
+  }, linked);
+  assert(oldApproval.ok && oldApproval.value.failed === 1, JSON.stringify(oldApproval));
   const firstSources = path.join(project, 'first');
   for (const name of ['01-status.txt', '02-known.json']) {
     const filename = path.join(firstSources, name);
@@ -371,7 +445,10 @@ try {
   assert(changedPolicy.ok && changedPolicy.value.failed === 1, JSON.stringify(changedPolicy));
   console.log(JSON.stringify({ outcome: 'PASS', run, reports: published.length, reportLanguages: ['ru', 'en'], counterfactualByteEquality: true, unsupportedAndContradictoryClaimsBlocked: true,
     knownLinkabilityBlocked: true, privateLinkIndicators: true, hiddenWordPartsExcluded: true, requiredApproval: true, exactApprovedPixels: true,
-    markerPolicyTested: true, nonPrimarySourceMutationBlocked: true, policyRoundTripRequiresNewApproval: true, ...(withVisual && !withoutOcr && {
+    markerPolicyTested: true, nonPrimarySourceMutationBlocked: true, policyRoundTripRequiresNewApproval: true,
+    crossRecordLinks: true, separateRecordsDoNotBridge: true, linkedRiskBlocksUnderKnownContext: true,
+    uniqueRoleRiskBlocksUnderKnownContext: true, privateCluesExcludedFromRelease: true,
+    oldApprovalRequiresLinkAudit: true, ...(withVisual && !withoutOcr && {
       hiddenPdfTextExcluded: true, scannedPageAndImageFacts: true, requiredPrivatePageReview: true,
       incorrectSnapshotIncompleteAndLowConfidenceOcrRejected: true, sourcePixelsExcludedFromRelease: true,
       changedVisualInputBlocked: true, crossPageQuotationExcluded: true,
