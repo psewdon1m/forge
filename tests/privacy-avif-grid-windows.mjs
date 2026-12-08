@@ -369,16 +369,17 @@ try {
     checkPng(picture.preview, picture, redacted);
   }
   assert.equal((await runWorkflow(redaction)).failed, 0);
-  const inspected = await page.evaluate(async targetId => {
+  await expect.poll(() => page.evaluate(async targetId => {
     const api = window.forge.project;
-    const view = (await api.view()).value;
-    const projectId = view.space.projectId;
-    const report = await api.runMetadata({ projectId, targetId, operationId: crypto.randomUUID(), baseRevision: view.revision });
-    if (!report.ok) return report;
-    return api.metadataFiles({ projectId, targetId, resultId: report.value.id, offset: 0, limit: 20 });
-  }, inspector);
-  assert(inspected.ok, JSON.stringify(inspected.error));
-  assert.deepEqual(inspected.value.files.map(file => file.asset.sha256), pictures.map(picture => digest(picture.preview)));
+    const view = await api.view();
+    if (!view.ok) return view.error;
+    const selection = { projectId: view.value.space.projectId, targetId };
+    const report = await api.metadataStatus(selection);
+    if (!report.ok) return report.error;
+    if (report.value.state !== 'current' || !report.value.latest) return report.value.state;
+    const files = await api.metadataFiles({ ...selection, resultId: report.value.latest.id, offset: 0, limit: 20 });
+    return files.ok ? files.value.files.map(file => file.asset.sha256) : files.error;
+  }, inspector), { timeout: 45_000 }).toEqual(pictures.map(picture => digest(picture.preview)));
   for (const folder of ['safe', 'strict', 'redacted']) {
     const publication = path.join(project, folder, 'publication');
     await expect.poll(() => readdir(publication).catch(() => [])).toEqual(outputs);
