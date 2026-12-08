@@ -5,6 +5,7 @@ import path from 'node:path';
 import { bootstrapName, candidateDeliveryFiles, canonical, fileDigest, manifestFor, metadataRuntimeDescriptor, metadataRuntimeName,
   metadataRuntimeRequired, packageName, schemeRequired, verifySchemeManifest } from './release-format.mjs';
 import { gate, loadCatalog, validatePublicPart12Report, verifyFirstReleaseApplicability } from './release-policy.mjs';
+import { officeDescriptorName, validOfficeDescriptor } from '../apps/desktop/office-runtime-contract.mjs';
 
 const [delivery, reportFile, approvalDir, version, commitSha, runId] = process.argv.slice(2);
 if (process.argv.length !== 8 || !/^\d{1,20}$/.test(runId)) throw new Error('Expected candidate paths, version, commit and run');
@@ -32,11 +33,17 @@ if (metadataRuntimeRequired(version)) {
   const descriptor = await read(metadataRuntimeDescriptor);
   const bytes = (await stat(path.join(delivery, name))).size;
   metadataRuntime = { schemaVersion: 1, version, commitSha, bytes, sha256: await digest(name) };
-  const member = 'resources/bin/metadata-runtime.json';
   const archive = path.join(delivery, zip);
-  const embedded = process.platform === 'win32' ? execFileSync('tar.exe', ['-xOf', archive, member], { maxBuffer: 4096 })
-    : execFileSync('unzip', ['-p', archive, member], { maxBuffer: 4096 });
-  if (bytes < 1 || bytes > 512 * 1024 * 1024 || descriptor !== canonical(metadataRuntime) || embedded.toString() !== descriptor ||
+  const embedded = basename => {
+    const member = 'resources/bin/' + basename;
+    return (process.platform === 'win32' ? execFileSync('tar.exe', ['-xOf', archive, member], { maxBuffer: 4096 })
+      : execFileSync('unzip', ['-p', archive, member], { maxBuffer: 4096 })).toString();
+  };
+  const office = JSON.parse(embedded(officeDescriptorName));
+  if (!validOfficeDescriptor(office) || office.commitSha !== commitSha || smoke.officeRuntimeSha256 !== office.sha256) {
+    throw new Error('Office runtime differs from the exact installed candidate');
+  }
+  if (bytes < 1 || bytes > 512 * 1024 * 1024 || descriptor !== canonical(metadataRuntime) || embedded('metadata-runtime.json') !== descriptor ||
       smoke.metadataRuntimeSha256 !== metadataRuntime.sha256 || canonical(smoke.installedMetadataScenarios ?? []) !==
         canonical(['inspection', 'yolox', 'owlvit', 'fullVideo', 'c2pa', 'whisper', 'binaryUsd', 'cleanerSignalSaver', 'offlineBilingualOcr'])) {
     throw new Error('Metadata runtime differs from the exact installed candidate');

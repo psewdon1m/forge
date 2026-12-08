@@ -5,6 +5,7 @@ import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
+import { ensureReleasedOfficeImage, releasedOfficeRuntime } from './office-release.mjs';
 
 const dockerHost = 'npipe:////./pipe/dockerDesktopLinuxEngine';
 const maxPdfBytes = 128 * 1024 * 1024;
@@ -23,14 +24,18 @@ function unavailable() {
 }
 
 export function officeRuntimeDigest() {
-  // A packaged Electron app requires its own authenticated runtime source.
-  if (process.versions.electron && !process.defaultApp) throw unavailable();
+  if (process.versions.electron && !process.defaultApp) {
+    const runtime = releasedOfficeRuntime(process.resourcesPath);
+    if (!runtime) throw unavailable();
+    return runtime.sha256;
+  }
   const image = process.env.FORGE_PRIVACY_OFFICE_IMAGE_ID;
   if (process.platform !== 'win32' || !/^sha256:[a-f0-9]{64}$/.test(image ?? '')) throw unavailable();
   return image.slice(7);
 }
 
-export async function renderOfficeInContainer(format, input, destination, runtimeDigest) {
+export async function renderOfficeInContainer(format, input, destination, runtimeDigest, deadline) {
+  deadline?.throwIfAborted();
   if (!officeInput(format) || runtimeDigest !== officeRuntimeDigest()) throw unavailable();
   const programs = process.env.ProgramFiles;
   const command = programs && path.join(programs, 'Docker', 'Docker', 'resources', 'bin', 'docker.exe');
@@ -38,14 +43,22 @@ export async function renderOfficeInContainer(format, input, destination, runtim
   const name = `forge-privacy-office-${randomUUID()}`;
   const client = ['--host', dockerHost, '--config', path.join(path.dirname(destination), '.office-client')];
   const env = { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR };
+  let image = runtimeDigest;
+  if (process.versions.electron && !process.defaultApp) {
+    const runtime = releasedOfficeRuntime(process.resourcesPath);
+    if (runtime?.sha256 !== runtimeDigest) throw unavailable();
+    try { image = await ensureReleasedOfficeImage(command, client, env, runtime); }
+    catch { throw unavailable(); }
+  }
+  deadline?.throwIfAborted();
   const args = [...client, 'run', '--name', name, '--rm', '--interactive', '--pull', 'never',
     '--network', 'none', '--ipc', 'none', '--read-only', '--user', '65532:65532', '--cap-drop', 'ALL',
     '--security-opt', 'no-new-privileges', '--pids-limit', '96', '--memory', '768m', '--memory-swap', '768m',
     '--cpus', '1.5', '--ulimit', 'fsize=134217728:134217728', '--log-driver', 'none',
     '--tmpfs', '/work:rw,noexec,nosuid,nodev,size=256m,mode=1777', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777',
-    '--init', `sha256:${runtimeDigest}`, format];
+    '--init', `sha256:${image}`, format];
   const processControl = new AbortController();
-  const signal = processControl.signal;
+  const signal = deadline ? AbortSignal.any([deadline, processControl.signal]) : processControl.signal;
   const child = spawn(command, args, { env, signal, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
   const timeout = setTimeout(() => processControl.abort(), 60_000);
   const exit = new Promise((resolve, reject) => {

@@ -13,6 +13,8 @@ import { startUpdateChannel } from './update-channel-fixture.mjs';
 import { resolvedExternalCrates } from '../scripts/cargo-notices.mjs';
 import { xrayRelease } from '../apps/desktop/xray-release.mjs';
 import { bundledExifTool } from '../apps/desktop/bundled-metadata.mjs';
+import { releasedOfficeRuntime } from '../apps/desktop/office-release.mjs';
+import { officeArchiveName } from '../apps/desktop/office-runtime-contract.mjs';
 import { stageMetadataTestFixtures } from '../scripts/stage-metadata-test-fixtures.mjs';
 import {
   bootstrapName, canonical, ed25519PublicHex, fileDigest, manifestDomain, manifestFor, metadataRuntimeName, packageName, rotationDomain, signRecord,
@@ -267,6 +269,7 @@ assert.equal((await PDFDocument.load(await samplePdf.save())).getPageCount(), 1)
 const sbom = JSON.parse(await readFile(path.join(delivery, 'forge-sbom.cdx.json'), 'utf8'));
 const installedMetadataTools = {};
 let metadataRuntimeSha256;
+let officeRuntimeSha256;
 if (candidate) {
   const component = path.join(packagedTools, 'file-intelligence');
   const descriptor = JSON.parse(await readFile(path.join(component, '.forge-runtime.json'), 'utf8'));
@@ -274,6 +277,10 @@ if (candidate) {
   assert.equal(descriptor.sha256, metadataRuntimeSha256);
   assert.equal(descriptor.commitSha, testCommit);
   assert.equal(descriptor.version, workspaceVersion);
+  const office = releasedOfficeRuntime(path.join(slot, 'resources'));
+  assert(office, 'The installed Office descriptor must match the verified Metadata Runtime');
+  officeRuntimeSha256 = await fileDigest(path.join(office.root, officeArchiveName));
+  assert.equal(officeRuntimeSha256, office.sha256);
   const usd = checked(path.join(component, 'openusd', 'python.exe'), ['-I', '-c', 'from pxr import Usd; print(Usd.GetVersion())'], { env: cleanToolEnv });
   assert.match(usd, /\(0, 26, 8\)/);
   assert.match(checked(path.join(component, 'c2patool.exe'), ['--version'], { env: cleanToolEnv }), /0\.29\.0/);
@@ -1308,7 +1315,7 @@ try {
     packageDigestAndEmbeddedCommitRejected: true, existingInstallPreserved: true, rotationHandOffVerified: true,
     installedFontLicenses: bundledFontLicenses.map(([, packaged]) => packaged),
     installedMetadataTools, installedXrayVersion: xrayRelease.version,
-    ...(candidate ? { metadataRuntimeSha256, installedRendererAssetProtocol: true, installedMetadataScenarios: ['inspection', 'yolox', 'owlvit', 'fullVideo',
+    ...(candidate ? { metadataRuntimeSha256, officeRuntimeSha256, installedRendererAssetProtocol: true, installedMetadataScenarios: ['inspection', 'yolox', 'owlvit', 'fullVideo',
       'c2pa', 'whisper', 'binaryUsd', 'cleanerSignalSaver', 'offlineBilingualOcr'] } : {}),
     installedCargoNotices: { crates: rustNoticeIndex.length, files: rustNoticeIndex.reduce((total, crate) => total + crate.files.length, 0) },
     launchedExactSlotAndCreatedLocalProject: true, runtime: check.electron, offNetwork: true,

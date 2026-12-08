@@ -9,13 +9,18 @@ import { unzipSync, zipSync } from 'fflate';
 import { PDFDocument } from 'pdf-lib';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
 import { officeRuntimeDigest, renderOfficeInContainer } from '../apps/desktop/privacy-office.mjs';
+import { releasedOfficeRuntime } from '../apps/desktop/office-release.mjs';
 import { chromeCommand } from './chrome-command.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
+const installation = process.env.FORGE_TEST_INSTALLATION;
+const active = installation && JSON.parse(await readFile(path.join(installation, 'active.json'), 'utf8'));
+const slot = active && path.join(installation, 'slots', active.slot);
 const qualification = path.join(root, '.local', 'qualification');
 await mkdir(qualification, { recursive: true });
 const run = await mkdtemp(path.join(qualification, 'privacy-office-'));
-const executable = process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local', 'bin', 'forge-core.exe');
+const executable = slot ? path.join(slot, 'resources', 'bin', 'forge-core.exe')
+  : process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local', 'bin', 'forge-core.exe');
 const python = process.env.FORGE_TEST_PDF_PYTHON ?? 'python';
 const core = new CoreClient(executable);
 const title = 'Private Office qualification';
@@ -145,11 +150,20 @@ async function approvedPixels(image) {
 }
 
 try {
-  const runtime = officeRuntimeDigest();
-  const image = process.env.FORGE_PRIVACY_OFFICE_IMAGE_ID;
-  delete process.env.FORGE_PRIVACY_OFFICE_IMAGE_ID;
-  try { assert.throws(officeRuntimeDigest, { code: 'REDACTION_OFFICE_RUNTIME_UNAVAILABLE' }); }
-  finally { process.env.FORGE_PRIVACY_OFFICE_IMAGE_ID = image; }
+  const released = slot && releasedOfficeRuntime(path.join(slot, 'resources'));
+  if (slot) assert(released, 'The authenticated Office runtime is installed');
+  const runtime = released ? released.sha256 : officeRuntimeDigest();
+  const docker = path.join(process.env.ProgramFiles, 'Docker', 'Docker', 'resources', 'bin', 'docker.exe');
+  const imagePresent = id => spawnSync(docker, ['--host', 'npipe:////./pipe/dockerDesktopLinuxEngine', 'image', 'inspect', `sha256:${id}`],
+    { windowsHide: true, stdio: 'ignore', timeout: 5_000 }).status === 0;
+  const cold = released && process.env.FORGE_TEST_OFFICE_COLD === '1';
+  if (cold) assert(!released.imageIds.some(imagePresent), 'The signed image must be absent before its first installed use');
+  if (!slot) {
+    const image = process.env.FORGE_PRIVACY_OFFICE_IMAGE_ID;
+    delete process.env.FORGE_PRIVACY_OFFICE_IMAGE_ID;
+    try { assert.throws(officeRuntimeDigest, { code: 'REDACTION_OFFICE_RUNTIME_UNAVAILABLE' }); }
+    finally { process.env.FORGE_PRIVACY_OFFICE_IMAGE_ID = image; }
+  }
   await request({ kind: 'createIn', parent: run, title });
   revision = (await request({ kind: 'view' })).revision;
   for (const folder of [sources, path.join(project, 'unsafe'), path.join(project, 'released')]) await mkdir(folder);
@@ -206,6 +220,7 @@ doc.save(sys.argv[1])`, path.join(sources, names[1])]);
     if (input.format === 'pptx') {
       assert(!Object.keys(unzipSync(bytes)).some(name => /printerSettings|docProps\/thumbnail/.test(name)));
     }
+    if (slot) continue;
     const preview = path.join(run, `renderer-${input.format}.pdf`);
     await renderOfficeInContainer(input.format, bytes, preview, runtime);
     const pages = (await PDFDocument.load(await readFile(preview), { updateMetadata: false })).getPageCount();
@@ -221,7 +236,7 @@ doc.save(sys.argv[1])`, path.join(sources, names[1])]);
     }
     if (input.format === 'odt') assert(visible.includes('ODT PAGE ONE') && visible.includes('ODT PAGE TWO'), visible);
   }
-  console.log('Native previews satisfy the sheet, slide and Writer page inventories.');
+  if (!slot) console.log('Native previews satisfy the sheet, slide and Writer page inventories.');
 
   const fixtures = {
     '01-reviewed.docx': wordFixture({ reviewed: true }),
@@ -277,8 +292,10 @@ doc.save(sys.argv[1])`, path.join(sources, names[1])]);
   }
   core.close();
 
-  app = await _electron.launch({ executablePath: electron, args: [root], env: { ...process.env,
-    FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile') } });
+  app = await _electron.launch({ executablePath: slot ? path.join(slot, 'Forge.exe') : electron, args: slot ? [] : [root],
+    env: slot ? { ...process.env, FORGE_INSTALLATION_ROOT: installation, FORGE_PRIVACY_OFFICE_IMAGE_ID: 'sha256:' + '0'.repeat(64) } : {
+      ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile'),
+    } });
   const page = await app.firstWindow();
   const win = await app.browserWindow(page);
   await win.evaluate(window => { window.show(); window.webContents.setBackgroundThrottling(false); });
@@ -386,7 +403,9 @@ doc.save(sys.argv[1])`, path.join(sources, names[1])]);
   for (const [name, bytes] of Object.entries(fixtures)) {
     assert.equal(digest(await readFile(path.join(project, 'cleaner-input', name))), digest(bytes), name);
   }
+  if (released) assert(released.imageIds.some(imagePresent), 'The image used by the installed app is covered by the descriptor');
   console.log(JSON.stringify({ outcome: 'PASS', run, officeRuntime: runtime, formats: inputs.map(item => item.format),
+    ...(released ? { packagedRuntime: true, ...(cold ? { coldOfflineImport: true } : {}) } : {}),
     pages: inputs.map(item => expectedPages[item.format]), hiddenSheetsAndCells: 'excluded', cachedCellsOutsidePrintRange: 'preserved', hiddenSlidesAndNotes: 'excluded',
     missingCacheAndExternalLinks: 'refused', originalFiles: 'untouched', exactApprovedPixels: true,
     cleanerModes: ['safe', 'uncompromising'], publishedCleanerPdfs: wanted.length * 2,

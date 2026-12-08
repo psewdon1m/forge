@@ -168,14 +168,14 @@ async function renderDocumentPages(rendererDirectory, source, { format, sha256, 
   const bytes = await readStagedDocument(source, stagedSha256 ?? sha256, office ? 32 * 1024 * 1024 : maxLiteralBytes);
   const intermediate = source + '.pdf';
   try {
-    const pdfSha256 = office ? await renderOfficeInContainer(format, bytes, intermediate, runtimeSha256)
+    const pdfSha256 = office ? await renderOfficeInContainer(format, bytes, intermediate, runtimeSha256, deadline)
       : await printWorkflowPdf(literalDocumentMarkup(bytes), intermediate);
     return await renderPrivacyPages(rendererDirectory, intermediate, pdfSha256, (count, raster, signal) => {
       if (expectedPages !== undefined && expectedPages !== count) {
         throw pdfError('RENDER_MISMATCH', 'The Office preview did not contain every expected visible slide.');
       }
       return render(count, raster, signal);
-    }, expectedSheets);
+    }, expectedSheets, deadline);
   } finally { await unlink(intermediate).catch(() => {}); }
 }
 
