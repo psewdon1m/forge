@@ -2,10 +2,14 @@ mod gain_map;
 
 use std::ops::Range;
 
+use crate::project::{Error, Result};
+
 pub(in crate::project) use gain_map::{declares_gain_map, gain_map};
 
 const MPF: &[u8] = b"MPF\0";
 const ISO_GAIN_MAP: &[u8] = b"urn:iso:std:iso:ts:21496:-1\0";
+const ICC: &[u8] = b"ICC_PROFILE\0";
+const MAX_ICC_BYTES: usize = 1024 * 1024;
 
 pub(in crate::project) struct Segment<'a> {
     pub code: u8,
@@ -67,4 +71,66 @@ pub(in crate::project) fn is_single(bytes: &[u8]) -> bool {
         0xe2 if marker.payload.starts_with(MPF) || marker.payload.starts_with(ISO_GAIN_MAP) => None,
         _ => Some(()),
     }) == Some(bytes.len())
+}
+
+pub(in crate::project) fn rgb_icc_profile(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    let mut chunks = [None; u8::MAX as usize];
+    let mut expected = None;
+    let mut profile_size = 0;
+    let mut components = None;
+    let end = scan(bytes, |segment| {
+        if matches!(segment.code, 0xc0..=0xc2) {
+            let channels = *segment.payload.get(5)?;
+            if components.replace(channels).is_some() {
+                return None;
+            }
+        }
+        if segment.code != 0xe2 {
+            return Some(());
+        }
+        let Some(data) = segment.payload.strip_prefix(ICC) else {
+            return Some(());
+        };
+        let (&number, remaining) = data.split_first()?;
+        let (&count, payload) = remaining.split_first()?;
+        if !segment.before_scan
+            || number == 0
+            || number > count
+            || payload.is_empty()
+            || expected.is_some_and(|previous| previous != count)
+        {
+            return None;
+        }
+        let slot = &mut chunks[usize::from(number - 1)];
+        if slot.replace(payload).is_some() {
+            return None;
+        }
+        expected = Some(count);
+        profile_size += payload.len();
+        (profile_size <= MAX_ICC_BYTES).then_some(())
+    });
+    if profile_size > MAX_ICC_BYTES {
+        return Err(Error::Limit);
+    }
+    if end != Some(bytes.len()) {
+        return Err(Error::AssetIntegrity);
+    }
+    let Some(count) = expected else {
+        return Ok(None);
+    };
+    if components != Some(3) {
+        return Err(Error::AssetIntegrity);
+    }
+    let mut profile = Vec::with_capacity(profile_size);
+    for part in &chunks[..usize::from(count)] {
+        profile.extend_from_slice(part.ok_or(Error::AssetIntegrity)?);
+    }
+    if profile.len() < 132
+        || u32::from_be_bytes(profile[..4].try_into().unwrap()) as usize != profile.len()
+        || &profile[16..20] != b"RGB "
+        || &profile[36..40] != b"acsp"
+    {
+        return Err(Error::AssetIntegrity);
+    }
+    Ok(Some(profile))
 }

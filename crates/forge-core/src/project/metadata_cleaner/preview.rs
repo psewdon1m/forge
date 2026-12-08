@@ -64,9 +64,9 @@ fn impact(format: Option<AssetFormat>) -> Option<Impact> {
         Svg | Svgz => return Some(STILL_RASTER),
         Jpeg => (
             "PNG",
-            "Source metadata, embedded previews and any HDR gain map",
-            "Visible SDR pixels with orientation applied",
-            "Supported JPEGs with HDR gain maps are rebuilt from the SDR base. The alternate HDR rendition is lost.",
+            "Source metadata, the original ICC profile, embedded previews and any HDR gain map",
+            "Visible SDR pixels with EXIF orientation applied and supported RGB ICC color converted to sRGB",
+            "EXIF orientation is applied to the pixels. Supported embedded RGB ICC profiles are converted to sRGB. With a supported gain map, the alternate HDR rendition is lost.",
         ),
         Heic | Avif => (
             "PNG",

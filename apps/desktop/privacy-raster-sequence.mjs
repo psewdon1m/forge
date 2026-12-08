@@ -7,7 +7,9 @@ function invalid() {
 export function readRasterSequence(bytes) {
   if (bytes.length < 8 || bytes.toString('ascii', 0, 4) !== 'FRG1') throw invalid();
   const flags = bytes.readUInt32BE(4);
-  if (flags > 1) throw invalid();
+  const animated = flags === 1;
+  const jpegFlags = 0b1110;
+  if (!animated && (flags & ~jpegFlags) !== 0) throw invalid();
   const pages = [];
   for (let offset = 8; offset < bytes.length;) {
     if (offset + 8 > bytes.length || pages.length === 128) throw invalid();
@@ -19,8 +21,8 @@ export function readRasterSequence(bytes) {
     if (offset > bytes.length) throw invalid();
     pages.push({ width, height, widthMpt: width * 750, heightMpt: height * 750, pixels: bytes.subarray(start, offset) });
   }
-  if (!pages.length) throw invalid();
-  return { pages, animated: Boolean(flags), output: flags || pages.length > 1 ? 'pdf' : 'png' };
+  if (!pages.length || (flags & jpegFlags) !== 0 && pages.length !== 1) throw invalid();
+  return { pages, animated, output: animated || pages.length > 1 ? 'pdf' : 'png' };
 }
 
 export function maskRasterState(page, regions = []) {

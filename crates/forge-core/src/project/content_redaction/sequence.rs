@@ -23,6 +23,11 @@ pub(in crate::project) const MAX_RAW_SOURCE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_STATES: u32 = 128;
 const ARGUMENT: &str = "--render-privacy-raster";
+pub(super) const ANIMATED: u32 = 1;
+const JPEG_GAIN_MAP: u32 = 2;
+const JPEG_ICC: u32 = 4;
+const JPEG_ORIENTATION: u32 = 8;
+const JPEG_FLAGS: u32 = JPEG_GAIN_MAP | JPEG_ICC | JPEG_ORIENTATION;
 pub(super) const TIFF_RENDERER: &str = "forge-tiff-visible-pages-v2/tiff-0.11.3";
 pub(super) const PREVIOUS_TIFF_RENDERER: &str = "forge-tiff-visible-pages-v1/tiff-0.11.3";
 
@@ -207,11 +212,24 @@ pub fn run_raster_redaction_worker(
 
 fn still(bytes: &[u8], format: AssetFormat, output: impl Write) -> Result<()> {
     let image = raster::render(bytes, format)?;
-    rgb_packet(image.width, image.height, &image.rgb, output)
+    let flags = (u32::from(image.jpeg.gain_map) * JPEG_GAIN_MAP)
+        | (u32::from(image.jpeg.icc_converted) * JPEG_ICC)
+        | (u32::from(image.jpeg.orientation_applied) * JPEG_ORIENTATION);
+    rgb_packet_with_flags(image.width, image.height, &image.rgb, flags, output)
 }
 
 fn rgb_packet(width: u32, height: u32, rgb: &[u8], output: impl Write) -> Result<()> {
-    let mut packet = Packet::new(output, false)?;
+    rgb_packet_with_flags(width, height, rgb, 0, output)
+}
+
+fn rgb_packet_with_flags(
+    width: u32,
+    height: u32,
+    rgb: &[u8],
+    flags: u32,
+    output: impl Write,
+) -> Result<()> {
+    let mut packet = Packet::with_flags(output, flags)?;
     packet.start_page(width, height)?;
     packet.output.write_all(rgb)?;
     packet.finish(Some(1))
@@ -225,6 +243,7 @@ pub(in crate::project) struct RenderedPage<'a> {
 
 pub(in crate::project) struct RenderedSequence<'a> {
     pub animated: bool,
+    pub jpeg: raster::JpegRendering,
     pub pages: Vec<RenderedPage<'a>>,
 }
 
@@ -235,7 +254,7 @@ pub(super) struct PacketPage {
 }
 
 pub(in crate::project) fn read_packet(packet: &[u8]) -> Result<RenderedSequence<'_>> {
-    let (animated, layout) = packet_layout(packet)?;
+    let (flags, layout) = packet_layout(packet)?;
     let pages = layout
         .into_iter()
         .map(|page| RenderedPage {
@@ -244,16 +263,23 @@ pub(in crate::project) fn read_packet(packet: &[u8]) -> Result<RenderedSequence<
             rgb: &packet[page.pixels],
         })
         .collect();
-    Ok(RenderedSequence { animated, pages })
+    Ok(RenderedSequence {
+        animated: flags == ANIMATED,
+        jpeg: raster::JpegRendering {
+            gain_map: flags & JPEG_GAIN_MAP != 0,
+            icc_converted: flags & JPEG_ICC != 0,
+            orientation_applied: flags & JPEG_ORIENTATION != 0,
+        },
+        pages,
+    })
 }
 
-pub(super) fn packet_layout(packet: &[u8]) -> Result<(bool, Vec<PacketPage>)> {
+pub(super) fn packet_layout(packet: &[u8]) -> Result<(u32, Vec<PacketPage>)> {
     let (header, mut remaining) = packet.split_at_checked(8).ok_or_else(unsupported)?;
-    let animated = match header {
-        b"FRG1\0\0\0\0" => false,
-        b"FRG1\0\0\0\x01" => true,
-        _ => return Err(unsupported()),
-    };
+    let flags = u32::from_be_bytes(header[4..].try_into().unwrap());
+    if &header[..4] != b"FRG1" || (flags != ANIMATED && flags & !JPEG_FLAGS != 0) {
+        return Err(unsupported());
+    }
     let mut pages = Vec::new();
     while !remaining.is_empty() {
         if pages.len() == MAX_STATES as usize {
@@ -274,10 +300,10 @@ pub(super) fn packet_layout(packet: &[u8]) -> Result<(bool, Vec<PacketPage>)> {
         });
         remaining = rest;
     }
-    if pages.is_empty() {
+    if pages.is_empty() || flags & JPEG_FLAGS != 0 && pages.len() != 1 {
         return Err(unsupported());
     }
-    Ok((animated, pages))
+    Ok((flags, pages))
 }
 
 struct Packet<W> {
@@ -287,9 +313,13 @@ struct Packet<W> {
 }
 
 impl<W: Write> Packet<W> {
-    fn new(mut output: W, animated: bool) -> Result<Self> {
+    fn new(output: W, animated: bool) -> Result<Self> {
+        Self::with_flags(output, u32::from(animated))
+    }
+
+    fn with_flags(mut output: W, flags: u32) -> Result<Self> {
         output.write_all(b"FRG1")?;
-        output.write_all(&u32::from(animated).to_be_bytes())?;
+        output.write_all(&flags.to_be_bytes())?;
         Ok(Self {
             output,
             pages: 0,

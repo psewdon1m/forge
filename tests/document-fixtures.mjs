@@ -1,4 +1,18 @@
+import assert from 'node:assert/strict';
 import { crc32 } from 'node:zlib';
+
+export function pdfAuthorRevision(bytes, author) {
+  const trailer = /trailer\s*<<([\s\S]*?)>>\s*startxref\s*(\d+)\s*%%EOF\s*$/u.exec(bytes.toString('latin1'));
+  assert(trailer);
+  const objectCount = Number(/\/Size (\d+)/u.exec(trailer[1])[1]);
+  const root = /\/Root (\d+ \d+ R)/u.exec(trailer[1])[1];
+  assert.match(author, /^[A-Z_ ]+$/u);
+  const entry = `\n${objectCount} 0 obj\n<< /Author (${author}) >>\nendobj\n`;
+  const appendix = `xref\n${objectCount} 1\n${String(bytes.length + 1).padStart(10, '0')} 00000 n \n`
+    + `trailer\n<< /Size ${objectCount + 1} /Root ${root} /Info ${objectCount} 0 R /Prev ${trailer[2]} >>\n`
+    + `startxref\n${bytes.length + Buffer.byteLength(entry)}\n%%EOF\n`;
+  return Buffer.concat([bytes, Buffer.from(entry + appendix)]);
+}
 
 export function onePagePdf(text, { width = 500, height = 200 } = {}) {
   const stream = 'BT /F1 24 Tf 35 110 Td (' + text + ') Tj ET';

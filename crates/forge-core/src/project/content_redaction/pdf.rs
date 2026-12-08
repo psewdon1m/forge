@@ -743,8 +743,8 @@ impl Project {
         })?;
         let mut packet = sequence::prepare_observed(&bytes, format, checkpoint)?;
         drop(bytes);
-        let (animated, layout) = sequence::packet_layout(&packet)?;
-        if !animated || layout.len() != approved.len() {
+        let (flags, layout) = sequence::packet_layout(&packet)?;
+        if flags != sequence::ANIMATED || layout.len() != approved.len() {
             return Err(render_mismatch());
         }
         for (state, plan) in layout.into_iter().zip(approved) {

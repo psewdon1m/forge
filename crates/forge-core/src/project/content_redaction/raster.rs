@@ -1,6 +1,6 @@
 use std::io::Cursor;
 
-use image::{DynamicImage, ImageDecoder};
+use image::{DynamicImage, ImageDecoder, metadata::Orientation};
 use serde::{Deserialize, Serialize};
 
 use super::{Error, Result};
@@ -61,7 +61,14 @@ pub(super) struct Still {
     pub width: u32,
     pub height: u32,
     pub rgb: Vec<u8>,
-    pub jpeg_gain_map: bool,
+    pub jpeg: JpegRendering,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::project) struct JpegRendering {
+    pub gain_map: bool,
+    pub icc_converted: bool,
+    pub orientation_applied: bool,
 }
 
 pub(super) fn render(source: &[u8], format: AssetFormat) -> Result<Still> {
@@ -75,7 +82,7 @@ pub(super) fn render(source: &[u8], format: AssetFormat) -> Result<Still> {
             width,
             height,
             rgb,
-            jpeg_gain_map: false,
+            jpeg: JpegRendering::default(),
         });
     }
     if format != AssetFormat::Jpeg {
@@ -91,6 +98,7 @@ pub(super) fn render(source: &[u8], format: AssetFormat) -> Result<Still> {
             true,
         )
     };
+    let profile = jpeg::rgb_icc_profile(source)?;
     let mut decoder = image_reader(Cursor::new(source), format)?
         .into_decoder()
         .map_err(|_| Error::AssetIntegrity)?;
@@ -98,14 +106,12 @@ pub(super) fn render(source: &[u8], format: AssetFormat) -> Result<Still> {
     if u64::from(width) * u64::from(height) > MAX_CANONICAL_PAGE_PIXELS {
         return Err(Error::Limit);
     }
-    let profile = decoder.icc_profile().map_err(|_| Error::AssetIntegrity)?;
-    if profile
-        .as_ref()
-        .is_some_and(|bytes| !jpeg_gain_map || bytes.len() > 1024 * 1024)
-    {
-        return Err(super::unsupported());
-    }
     let orientation = decoder.orientation().map_err(|_| Error::AssetIntegrity)?;
+    let jpeg = JpegRendering {
+        gain_map: jpeg_gain_map,
+        icc_converted: profile.is_some(),
+        orientation_applied: orientation != Orientation::NoTransforms,
+    };
     let mut image = DynamicImage::from_decoder(decoder).map_err(|_| Error::AssetIntegrity)?;
     image.apply_orientation(orientation);
     let rgb = image.into_rgb8();
@@ -120,7 +126,7 @@ pub(super) fn render(source: &[u8], format: AssetFormat) -> Result<Still> {
         width,
         height,
         rgb,
-        jpeg_gain_map,
+        jpeg,
     })
 }
 

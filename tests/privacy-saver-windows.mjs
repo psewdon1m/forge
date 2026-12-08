@@ -6,15 +6,20 @@ import { DatabaseSync } from 'node:sqlite';
 import { crc32, deflateSync } from 'node:zlib';
 import electron from 'electron';
 import { _electron, expect } from '@playwright/test';
-import { PDFDocument, PDFName, rgb } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFNumber, PDFRawStream, rgb } from 'pdf-lib';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
 import { chromeCommand } from './chrome-command.mjs';
+import { pdfAuthorRevision } from './document-fixtures.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
+const installation = process.env.FORGE_TEST_INSTALLATION;
+const active = installation && JSON.parse(await readFile(path.join(installation, 'active.json'), 'utf8'));
+const slot = active && path.join(installation, 'slots', active.slot);
 const qualification = path.join(root, '.local', 'qualification');
 await mkdir(qualification, { recursive: true });
 const run = await mkdtemp(path.join(qualification, 'privacy-saver-'));
-const core = new CoreClient(process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local', 'bin', 'forge-core.exe'));
+const core = new CoreClient(slot ? path.join(slot, 'resources', 'bin', 'forge-core.exe') :
+  process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local', 'bin', 'forge-core.exe'));
 const title = 'Verified Export Qualification';
 const project = path.join(run, title);
 const sources = path.join(project, 'files');
@@ -185,9 +190,10 @@ try {
   await configure(cleaner, legacy);
   await configure(saver, { folder: 'desktop-release' });
   core.close();
-  app = await _electron.launch({ executablePath: electron, args: [root], env: {
-    ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile'),
-  } });
+  app = await _electron.launch({ executablePath: slot ? path.join(slot, 'Forge.exe') : electron, args: slot ? [] : [root],
+    env: slot ? { ...process.env, FORGE_INSTALLATION_ROOT: installation } : {
+      ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile'),
+    } });
   const page = await app.firstWindow();
   const window = await app.browserWindow(page);
   await window.evaluate(win => { win.show(); win.webContents.setBackgroundThrottling(false); });
@@ -223,14 +229,19 @@ try {
   await mkdir(approved);
   await writeFile(path.join(approved, 'One.png'), source);
   await writeFile(path.join(approved, 'Two.png'), png(privateValue, 12));
-  const document = await PDFDocument.create();
+  const document = await PDFDocument.create({ updateMetadata: false });
   document.setAuthor(privateValue);
   await document.attach(Buffer.from(privateValue), 'unpublished.txt');
+  document.addJavaScript('PRIVATE_SCRIPT_NAME', '/* PRIVATE_SCRIPT_COMMENT */');
   for (const [width, height] of [[88, 52], [64, 84]]) {
     const sheet = document.addPage([width, height]);
     sheet.drawRectangle({ x: 5, y: 5, width: 20, height: 25, color: rgb(0.2, 0.4, 0.6) });
   }
-  const inputPdf = await document.save();
+  const field = document.getForm().createTextField('PRIVATE_FIELD_NAME');
+  field.addToPage(document.getPage(0), { x: 38, y: 14, width: 42, height: 18, backgroundColor: rgb(0.9, 0.1, 0.8) });
+  field.setText('OK');
+  const inputPdf = pdfAuthorRevision(Buffer.from(await document.save({ useObjectStreams: false })), 'PRIVATE_CURRENT_AUTHOR');
+  for (const marker of ['/AcroForm', '/JavaScript', '/EmbeddedFiles', '/Prev']) assert(inputPdf.includes(marker), marker);
   const approvedPdf = path.join(approved, 'Paper.pdf');
   await writeFile(approvedPdf, inputPdf);
   const changed = await page.evaluate(async folder => {
@@ -249,17 +260,31 @@ try {
   const publishedPdf = publishedNames.find(name => /^file-000\d\.pdf$/u.test(name));
   assert(publishedPdf);
   const outputPdf = await readFile(path.join(desktopOutput, publishedPdf));
-  assert(!outputPdf.includes(privateValue));
+  for (const marker of [privateValue, 'PRIVATE_', 'unpublished.txt', '/AcroForm', '/JavaScript', '/EmbeddedFiles', '/Prev', '/Annots', '/Font', '/Info']) {
+    assert(!outputPdf.includes(marker), marker);
+  }
   const rebuilt = await PDFDocument.load(outputPdf, { updateMetadata: false });
   assert.deepEqual(rebuilt.getPages().map(sheet => sheet.getSize()), [{ width: 88, height: 52 }, { width: 64, height: 84 }]);
   assert.equal(rebuilt.getAuthor(), undefined);
   assert.equal(rebuilt.catalog.has(PDFName.of('Names')), false);
-  assert.deepEqual(await readFile(approvedPdf), Buffer.from(inputPdf));
+  const images = rebuilt.context.enumerateIndirectObjects().map(([, object]) => object)
+    .filter(object => object instanceof PDFRawStream && object.dict.get(PDFName.of('Subtype'))?.toString() === '/Image');
+  assert.equal(images.length, 2);
+  const painted = images[0];
+  const width = painted.dict.lookup(PDFName.of('Width'), PDFNumber).asNumber();
+  const height = painted.dict.lookup(PDFName.of('Height'), PDFNumber).asNumber();
+  const x = Math.floor(width * 70 / 88), y = Math.floor(height * 26 / 52);
+  const pixelOffset = (y * width + x) * 3;
+  const [red, green, blue] = painted.getContents().subarray(pixelOffset, pixelOffset + 3);
+  assert(red > 215 && green < 60 && blue > 170, 'The form background must survive as visible pixels');
+  assert.deepEqual(await readFile(approvedPdf), inputPdf);
   await writeFile(path.join(run, 'observed.json'), JSON.stringify({ verifiedFiles: 3, verifiedPdfPages: 2, currentGraph: true, partialSignalBlocked: true,
     staleSourceBlocked: true, wrongPolicyBlocked: true, ordinarySaverBlocked: true, sidecarCollisionBlocked: true,
     changedBytesBlocked: true, queuedCancellationBlocked: true, legacyDowngradeBlocked: true, linkedFileBlocked: true,
-    migrationExplicit: true, desktopPublication: desktopOutput }, null, 2));
-  console.log(JSON.stringify({ outcome: 'PASS', run, verifiedFiles: 3, verifiedPdfPages: 2, explicitMigration: true, workflowSignal: true }));
+    migrationExplicit: true, pdfFormAppearancePreserved: true, pdfActionsAttachmentsAndHistoryExcluded: true,
+    desktopPublication: desktopOutput }, null, 2));
+  console.log(JSON.stringify({ outcome: 'PASS', run, installed: Boolean(slot), verifiedFiles: 3, verifiedPdfPages: 2,
+    explicitMigration: true, workflowSignal: true, pdfFormAppearancePreserved: true, pdfActionsAttachmentsAndHistoryExcluded: true }));
 } finally {
   core.close();
   if (app) await app.close();

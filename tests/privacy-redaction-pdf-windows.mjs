@@ -8,6 +8,7 @@ import { _electron, expect } from '@playwright/test';
 import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
 import { chromeCommand } from './chrome-command.mjs';
+import { pdfAuthorRevision } from './document-fixtures.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const qualification = path.join(root, '.local', 'qualification');
@@ -46,16 +47,7 @@ async function fixture(rotation = 90) {
     page.drawRectangle({ x: index === 2 ? 11 : 3, y: index === 2 ? 15 : 3, width: 6, height: 6, color: rgb(0.17, 0.67, 0.45) });
   }
   const bytes = Buffer.from(await document.save({ useObjectStreams: false }));
-  const text = bytes.toString('latin1');
-  const trailer = /trailer\s*<<([\s\S]*?)>>\s*startxref\s*(\d+)\s*%%EOF\s*$/u.exec(text);
-  assert(trailer);
-  const objectCount = Number(/\/Size (\d+)/u.exec(trailer[1])[1]);
-  const rootRef = /\/Root (\d+ \d+ R)/u.exec(trailer[1])[1];
-  const change = `\n${objectCount} 0 obj\n<< /Author (PRIVATE_CURRENT_AUTHOR) >>\nendobj\n`;
-  const appendix = `xref\n${objectCount} 1\n${String(bytes.length + 1).padStart(10, '0')} 00000 n \n`
-    + `trailer\n<< /Size ${objectCount + 1} /Root ${rootRef} /Info ${objectCount} 0 R /Prev ${trailer[2]} >>\n`
-    + `startxref\n${bytes.length + Buffer.byteLength(change)}\n%%EOF\n`;
-  return Buffer.concat([bytes, Buffer.from(change + appendix)]);
+  return pdfAuthorRevision(bytes, 'PRIVATE_CURRENT_AUTHOR');
 }
 
 async function request(command) {

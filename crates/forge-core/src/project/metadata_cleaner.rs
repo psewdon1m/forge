@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::content_redaction::sequence;
+use super::content_redaction::{JpegRendering, sequence};
 use super::privacy::{
     animation, archive as verified_archive, av,
     budget::BatchBudget,
@@ -27,7 +27,6 @@ use super::privacy::{
         verified_photo_profile, verified_raster_sequence_profile, verified_static_scene_profile,
     },
     coverage::CoverageStatus,
-    jpeg,
     receipts::{self, PagePixels, Receipt},
     scene,
     source_snapshot::SourceSnapshot,
@@ -93,7 +92,7 @@ pub(super) struct CleanerOptions {
 #[derive(Clone, Copy)]
 enum RasterImpact {
     ToneMapped(&'static str),
-    JpegGainMap,
+    Jpeg(JpegRendering),
 }
 
 enum ArtifactPlan {
@@ -126,6 +125,7 @@ struct Entry {
     verified_output: Option<AssetFormat>,
     verified_animation: bool,
     verified_states: Option<usize>,
+    jpeg: Option<JpegRendering>,
     private_output: bool,
     skipped: BTreeMap<String, u32>,
 }
@@ -381,7 +381,6 @@ fn verified_photo_render(
             },
         ));
     }
-    let has_gain_map = format == AssetFormat::Jpeg && jpeg::gain_map(source).is_some();
     let packet =
         sequence::prepare_observed(source, format, observe).map_err(|error| match error {
             Error::Link(_, _) if format == AssetFormat::Exr => Error::Link(
@@ -419,7 +418,7 @@ fn verified_photo_render(
                 width,
                 height,
                 pixel_sha256,
-                impact: has_gain_map.then_some(RasterImpact::JpegGainMap),
+                impact: (format == AssetFormat::Jpeg).then_some(RasterImpact::Jpeg(rendered.jpeg)),
             },
         ));
     }
@@ -794,6 +793,7 @@ impl Project {
                 verified_output: None,
                 verified_animation: false,
                 verified_states: None,
+                jpeg: None,
                 private_output: false,
                 skipped: BTreeMap::new(),
             };
@@ -903,6 +903,9 @@ impl Project {
                     entry.verified_output = Some(output_format);
                     entry.verified_states = states;
                     entry.verified_animation = animation;
+                    if let Some(RasterImpact::Jpeg(jpeg)) = impact {
+                        entry.jpeg = Some(jpeg);
+                    }
                     if animation {
                         entry.policy = receipts::ANIMATION_POLICY_ID;
                     }
@@ -923,9 +926,9 @@ impl Project {
                         format!(
                             "Tone-mapped 10-bit {transfer} HDR to 8-bit sRGB PNG. Highlights and wide-gamut colors can change. Container metadata was excluded."
                         ),
-                        Some(RasterImpact::JpegGainMap) =>
+                        Some(RasterImpact::Jpeg(jpeg)) if jpeg.gain_map =>
                             "Rebuilt the SDR base as sRGB PNG. The HDR gain map and alternate HDR rendition were excluded.".into(),
-                        None => match format {
+                        _ => match format {
                         AssetFormat::Fbx => "Rebuilt the supported static FBX scene as GLB. Local transforms, geometry and supported vertex attributes were verified.",
                         AssetFormat::Usd => "Rebuilt the supported single-layer USD scene as GLB. Local transforms, geometry and supported vertex attributes were verified. The source layer and package were excluded.",
                         AssetFormat::Obj => "Rebuilt the supported OBJ polygons as self-contained GLB. Source comments, labels and unreferenced geometry data were excluded.",
@@ -1115,6 +1118,7 @@ impl Project {
                 verified_output: None,
                 verified_animation: false,
                 verified_states: None,
+                jpeg: None,
                 private_output: false,
                 skipped: BTreeMap::new(),
             });
@@ -1280,6 +1284,26 @@ impl Project {
                 }
                 if let Some(states) = item.verified_states {
                     add("Result", "Verified pages or states", &states.to_string());
+                }
+                if let Some(jpeg) = item.jpeg {
+                    add(
+                        "Render",
+                        "EXIF orientation",
+                        if jpeg.orientation_applied {
+                            "Applied to the output pixels"
+                        } else {
+                            "Decoded pixel layout preserved"
+                        },
+                    );
+                    add(
+                        "Render",
+                        "ICC color profile",
+                        if jpeg.icc_converted {
+                            "Embedded RGB profile converted to sRGB pixels. The source ICC profile was discarded."
+                        } else {
+                            "No embedded ICC profile was used"
+                        },
+                    );
                 }
                 if item.private_output {
                     add("Result", "Private partial output", "zip");
