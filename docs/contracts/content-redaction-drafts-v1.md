@@ -6,6 +6,8 @@ By default, mask drafts live in memory until the project closes. **Keep mask dra
 
 A draft belongs to one node, source version, and page or display state. Its binding includes the verified source digest, renderer, raster dimensions, and, for paginated sources, the unmasked pixel digest and runtime identity. Draft writes carry the revision of the state they edited. Changing the source or writing from an older draft view requires rereading the current preview.
 
+When a verified page preview changes its approval binding, Core retires the document's active page approvals. The Outdated markers carry a new approval epoch and survive reopening the project. Verified Saver requires a complete active document plan, so it cannot reuse the preceding receipt. Returning to the earlier density or pixel layout still requires fresh previews and approval. Tokens issued before retirement cannot authorize that review.
+
 **Copy to…** applies the selected rectangle to the chosen pages or all other states of the same source in canonical pixel coordinates. If any destination is out of bounds, the whole operation stops. A successful copy adds one undo step to each changed draft and revokes its approval. A destination with the same rectangle and a current approval keeps its approval.
 
 Page and state thumbnails are small RGB previews of the canonical render. The open page supplies its thumbnail automatically. **Load thumbnails** prepares the rest in one private render session. The thumbnail count reflects available previews, and each page keeps its own approval status. Thumbnail loading is cancelable. If a batch reaches its resource limit or encounters a render error, the thumbnails already prepared stay available for that source.

@@ -66,9 +66,12 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
   const pages = Array.from({ length: file?.pageCount ?? 0 }, (_, index) => index + 1);
   const missingThumbnails = pages.filter(number => !thumbnails?.images[number]);
   const locked = disabled || changingRetention || reviewJobBusy || loadingThumbnails;
-  const sourceOutdated = (version: string) => outdated.some(id => id.startsWith(`${version}:`));
+  const pageOutdated = (input: RedactionInput, number: number) => input.outdatedPages?.includes(number)
+    || outdated.includes(pageKey(input.sourceVersion, number));
+  const sourceOutdated = (input: RedactionInput) => !!input.outdatedPages?.length
+    || outdated.some(id => id.startsWith(`${input.sourceVersion}:`));
   const allApproved = files.length > 0 && !unavailable && files.every(input =>
-    input.supported && sourceComplete(input) && !sourceOutdated(input.sourceVersion));
+    input.supported && sourceComplete(input) && !sourceOutdated(input));
   async function setRetention(keep: boolean) {
     if (!api || changingRetention) return;
     setChangingRetention(true);
@@ -120,7 +123,7 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
       {files.map((input, index) => <button key={input.sourceVersion} type="button" disabled={locked}
         aria-pressed={file?.sourceVersion === input.sourceVersion} onClick={() => { setPicked(input.sourceVersion); setPickedPage(1); }}>
         <strong>Source {index + 1}{input.format ? ` · ${input.format.toUpperCase()}` : ''}</strong>
-        <span>{!input.supported ? 'Unsupported' : sourceOutdated(input.sourceVersion) ? 'Outdated'
+        <span>{!input.supported ? 'Unsupported' : sourceOutdated(input) ? 'Outdated'
           : sourceComplete(input) ? 'Approved' : input.pageCount ? `${input.reviewedPages?.length ?? 0} of ${input.pageCount} ${input.animated ? 'states' : 'pages'} approved` : 'Needs review'}</span>
       </button>)}
       {file && page !== undefined && pages.length > 0 && <>
@@ -129,7 +132,7 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
             {thumbnails?.images[number] && <img className="redaction-thumbnail" alt="" data-testid="redaction-page-thumbnail"
               src={`data:image/png;base64,${thumbnails.images[number]}`} />}
             <strong>{file.animated ? 'State' : 'Page'} {number}</strong>
-            <span>{outdated.includes(pageKey(file.sourceVersion, number)) ? 'Outdated'
+            <span>{pageOutdated(file, number) ? 'Outdated'
               : file.reviewedPages?.includes(number) ? 'Approved' : 'Needs review'}</span>
           </button>)}
         </nav>
@@ -156,17 +159,18 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
     </aside>
     {file && (file.supported ? <RedactionReview key={`${previewGeneration}:${inputRevision}:${pageKey(file.sourceVersion, page)}`} input={file} page={page}
       projectId={projectId} targetId={targetId} disabled={disabled || changingRetention || loadingThumbnails} preserveAnimation={preserveAnimation}
+      pageApprovalOutdated={page !== undefined && pageOutdated(file, page)}
       onPageReady={preview => {
         if (page !== undefined && preview.thumbnail) rememberThumbnails({
           source: preview.thumbnail.source, thumbnails: [{ page, png: preview.thumbnail.png }],
         });
         if (preview.pageCount) setInputs(previous => previous && ({ ...previous, files: previous.files.map(value =>
-          value.sourceVersion === file.sourceVersion ? { ...value, pageCount: preview.pageCount, animated: preview.animated } : value) }));
+          value.sourceVersion === file.sourceVersion ? { ...value, pageCount: preview.pageCount, animated: preview.animated,
+            outdatedPages: preview.outdatedPages,
+            reviewedPages: value.reviewedPages?.filter(number => !preview.outdatedPages?.includes(number)) } : value) }));
       }}
       onOutdated={setOutdated} onReviewBusy={setReviewJobBusy} onCopied={changedPages => {
         if (!changedPages.length) return;
-        const keys = new Set(changedPages.map(number => pageKey(file.sourceVersion, number)));
-        setOutdated(previous => previous.filter(key => !keys.has(key)));
         setInputs(previous => previous && ({ ...previous, files: previous.files.map(value =>
           value.sourceVersion === file.sourceVersion
             ? { ...value, reviewedPages: value.reviewedPages?.filter(number => !changedPages.includes(number)) }
@@ -180,7 +184,7 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
             if (page === undefined) return { ...value, regions };
             const reviewedPages = (value.reviewedPages ?? []).filter(number => number !== page);
             if (regions !== null) reviewedPages.push(page);
-            return { ...value, reviewedPages };
+            return { ...value, reviewedPages, outdatedPages: value.outdatedPages?.filter(number => number !== page) };
           }),
         }));
         onApprovalChanged();
@@ -188,13 +192,14 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
   </section>;
 }
 
-function RedactionReview({ input, page, projectId, targetId, disabled, preserveAnimation, onPageReady, onOutdated, onApproval, onReviewBusy, onCopied }: {
+function RedactionReview({ input, page, projectId, targetId, disabled, preserveAnimation, pageApprovalOutdated, onPageReady, onOutdated, onApproval, onReviewBusy, onCopied }: {
   input: RedactionInput;
   page?: number;
   projectId: string;
   targetId: string;
   disabled: boolean;
   preserveAnimation: boolean;
+  pageApprovalOutdated: boolean;
   onPageReady: (preview: RedactionPreview) => void;
   onOutdated: (update: (versions: string[]) => string[]) => void;
   onApproval: (regions: RedactionRegion[] | null) => void;
@@ -203,7 +208,7 @@ function RedactionReview({ input, page, projectId, targetId, disabled, preserveA
 }) {
   const api = window.forge!.project;
   const { sourceVersion } = input;
-  const approved = page === undefined ? input.regions !== null : Boolean(input.reviewedPages?.includes(page));
+  const approved = page === undefined ? input.regions !== null : Boolean(input.reviewedPages?.includes(page)) && !pageApprovalOutdated;
   const [original, setOriginal] = useState<RedactionPreview>();
   const [final, setFinal] = useState<RedactionPreview>();
   const [loaded, setLoaded] = useState('');
@@ -293,6 +298,7 @@ function RedactionReview({ input, page, projectId, targetId, disabled, preserveA
       const reply = await api.redactionPreview({ projectId, targetId, sourceVersion, page, regions, operationId });
       if (!active.current) return;
       if (!reply.ok) { setFailure(reply.error.message); return; }
+      if (reply.value.outdatedPages?.length) reportPageReady(reply.value);
       if (reply.value.approvalOutdated) onOutdated(current => [...new Set([...current, pageKey(sourceVersion, page)])]);
       if (reply.value.draft.binding !== draft.binding || reply.value.draft.revision !== draft.revision) {
         reloadOriginal('The source preview or mask draft changed. Review the current image.');

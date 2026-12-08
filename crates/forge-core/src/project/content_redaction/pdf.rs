@@ -22,7 +22,7 @@ use crate::{
         },
     },
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 pub(super) fn document_renderer(format: AssetFormat) -> Option<&'static str> {
@@ -107,6 +107,8 @@ pub struct PreparedRedactionPdf {
 pub struct PdfRedactionReview {
     approval_token: String,
     approval_outdated: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    outdated_pages: Vec<u32>,
     approved_regions: Option<Vec<RedactionRegion>>,
     draft: drafts::DraftView,
     qr_review: qr::QrReview,
@@ -449,11 +451,17 @@ impl Project {
             original_pixel_sha256: Some(original_pixel_sha256.clone()),
         };
         let bytes = serde_json::to_vec(&plan)?;
-        let approval_token = digest(&bytes);
-        let saved: Option<Vec<u8>> = self.connection.query_row(
-            "SELECT plan FROM privacy_redaction_pdf_pages WHERE target_id = ?1 AND source_version_id = ?2 AND page = ?3",
-            params![target.to_string(), source.to_string(), page], |row| row.get(0),
-        ).optional()?;
+        let target_id = target.to_string();
+        let source_id = source.to_string();
+        let (saved, mut review_epoch): (Option<Vec<u8>>, Option<String>) =
+            self.connection.query_row(
+                "SELECT (SELECT plan FROM privacy_redaction_pdf_pages
+                     WHERE target_id = ?1 AND source_version_id = ?2 AND page = ?3),
+                    (SELECT review_epoch FROM privacy_redaction_outdated_pages
+                     WHERE target_id = ?1 AND source_version_id = ?2 AND page = ?3)",
+                params![target_id, source_id, page],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
         let approved = saved
             .as_deref()
             .and_then(|value| serde_json::from_slice::<PagePlan>(value).ok());
@@ -467,20 +475,63 @@ impl Project {
         };
         let previous = view.compatible_approval(approved.as_ref());
         let mut scope = view.scope(previous)?;
-        let approval_outdated = saved.is_some() && !scope.approved;
+        let approval_outdated = review_epoch.is_some() || (saved.is_some() && !scope.approved);
         let key = (target, source, page);
+        let stale_plan = saved.as_deref().filter(|_| {
+            !scope.approved
+                && approved
+                    .as_ref()
+                    .is_some_and(|plan| plan.current(source, page, renderer))
+        });
+        if let Some(stale_plan) = stale_plan {
+            // The saved document plan shares a rendering context across pages.
+            // Retire it atomically so neither Saver nor an older Core can use it.
+            let tx = self.connection.transaction()?;
+            let epoch = Uuid::new_v4().to_string();
+            let retired = tx.execute(
+                "INSERT INTO privacy_redaction_outdated_pages (target_id, source_version_id, page, review_epoch)
+                 SELECT target_id, source_version_id, page, ?5 FROM privacy_redaction_pdf_pages
+                 WHERE target_id = ?1 AND source_version_id = ?2 AND EXISTS (
+                   SELECT 1 FROM privacy_redaction_pdf_pages
+                   WHERE target_id = ?1 AND source_version_id = ?2 AND page = ?3 AND plan = ?4
+                 ) ON CONFLICT(target_id, source_version_id, page) DO UPDATE SET review_epoch = excluded.review_epoch",
+                params![target_id, source_id, page, stale_plan, epoch],
+            )?;
+            if retired != 0 {
+                tx.execute(
+                    "DELETE FROM privacy_redaction_pdf_pages WHERE target_id = ?1 AND source_version_id = ?2",
+                    params![target_id, source_id],
+                )?;
+                review_epoch = Some(epoch);
+            }
+            tx.commit()?;
+            if retired != 0 {
+                self.redaction_outputs.remove(&target);
+            }
+        }
+        // An earlier preview token cannot reopen a retired plan even if its pixels return.
+        let approval_token = match &review_epoch {
+            Some(epoch) => digest(&serde_json::to_vec(&(epoch, &plan))?),
+            None => digest(&bytes),
+        };
         if let Some(token) = token {
             if token != approval_token {
                 return Err(render_mismatch());
             }
             qr_review.require_complete()?;
             self.require_current_draft_regions(key, &scope.binding, &plan.regions)?;
-            if saved.as_deref() != Some(&bytes) {
-                self.connection.execute(
+            if saved.as_deref() != Some(&bytes) || review_epoch.is_some() {
+                let tx = self.connection.transaction()?;
+                tx.execute(
                     "INSERT INTO privacy_redaction_pdf_pages (target_id, source_version_id, page, plan) VALUES (?1, ?2, ?3, ?4)
                      ON CONFLICT(target_id, source_version_id, page) DO UPDATE SET plan = excluded.plan",
-                    params![target.to_string(), source.to_string(), page, bytes],
+                    params![target_id, source_id, page, bytes],
                 )?;
+                tx.execute(
+                    "DELETE FROM privacy_redaction_outdated_pages WHERE target_id = ?1 AND source_version_id = ?2 AND page = ?3",
+                    params![target_id, source_id, page],
+                )?;
+                tx.commit()?;
                 self.redaction_outputs.remove(&target);
             }
         }
@@ -495,6 +546,7 @@ impl Project {
         Ok(PdfRedactionReview {
             approval_token,
             approval_outdated,
+            outdated_pages: self.outdated_redaction_pages(target, source)?,
             approved_regions,
             draft,
             qr_review,
@@ -591,6 +643,17 @@ impl Project {
             self.redaction_outputs.remove(&target);
         }
         Ok(self.retain_reopened_masks((target, source, page)))
+    }
+
+    pub(super) fn outdated_redaction_pages(&self, target: Uuid, source: Uuid) -> Result<Vec<u32>> {
+        let mut query = self.connection.prepare(
+            "SELECT page FROM privacy_redaction_outdated_pages
+             WHERE target_id = ?1 AND source_version_id = ?2 ORDER BY page",
+        )?;
+        let rows = query.query_map(params![target.to_string(), source.to_string()], |row| {
+            row.get(0)
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     fn pdf_plans(&self, target: Uuid, source: Uuid) -> Result<BTreeMap<u32, PagePlan>> {

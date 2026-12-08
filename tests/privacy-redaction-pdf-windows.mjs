@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import electron from 'electron';
 import { _electron, expect } from '@playwright/test';
@@ -88,7 +88,21 @@ async function capture(image) {
   });
 }
 
+async function stagePdfRenderer() {
+  const directory = path.join(run, 'renderer');
+  await cp(process.env.FORGE_DEV_RENDERER_DIR ?? path.join(root, 'dist'), directory, { recursive: true });
+  const entry = await readFile(path.join(directory, 'workflow-pdf.html'), 'utf8');
+  const asset = entry.match(/<script type="module" crossorigin src="\.\/assets\/(workflow-pdf-[a-z0-9_-]+\.js)">/iu)?.[1];
+  assert(asset, 'The PDF renderer entry must identify a bundled module');
+  const file = path.join(directory, 'assets', asset);
+  const original = await readFile(file, 'utf8');
+  const density = /Math\.min\(200\s*\/\s*72,\s*4096\s*\//gu;
+  assert.equal([...original.matchAll(density)].length, 1, 'Change only the PDF viewport density');
+  return { directory, file, original, highDensity: original.replace(density, 'Math.min(300/72,4096/') };
+}
+
 try {
+  const renderer = await stagePdfRenderer();
   await request({ kind: 'createIn', parent: run, title });
   revision = (await request({ kind: 'view' })).revision;
   for (const directory of ['sources', 'released', 'rejected']) await mkdir(path.join(project, directory));
@@ -108,7 +122,7 @@ try {
   assert.equal(initial.files[0].supported, true);
   core.close();
   app = await _electron.launch({ executablePath: electron, args: [root], env: { ...process.env,
-    FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile') } });
+    FORGE_DEV_RENDERER_DIR: renderer.directory, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile') } });
   const page = await app.firstWindow();
   const window = await app.browserWindow(page);
   await window.evaluate(win => { win.show(); win.webContents.setBackgroundThrottling(false); });
@@ -127,12 +141,13 @@ try {
   const runButton = panel.getByRole('button', { name: 'Run verified redaction' });
   const firstPage = panel.getByRole('button', { name: 'Page 1 Needs review' });
   await expect(firstPage).toBeVisible({ timeout: 15_000 });
-  const expected = [];
-  for (let number = 1; number <= 3; number++) {
-    if (number !== 1) await panel.getByRole('button', { name: `Page ${number} Needs review` }).click();
+  async function approvePage(number, state) {
+    await panel.getByRole('button', { name: new RegExp(`^Page ${number} `) }).click();
+    await expect(panel.getByRole('button', { name: `Page ${number} ${state}`, exact: true })).toBeVisible({ timeout: 15_000 });
     await expect.poll(() => originalImg.evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true);
     const before = await capture(originalImg);
     if (number !== 3) {
+      await expect(canvas).toHaveClass(/editable/);
       const bounds = await canvas.boundingBox();
       await page.mouse.move(bounds.x + bounds.width * 0.82, bounds.y + bounds.height * 0.68);
       await page.mouse.down();
@@ -152,17 +167,80 @@ try {
       assert.deepEqual(pixel(final, 0.05, 0.95), pixel(before, 0.05, 0.95));
     } else assert.deepEqual(final, before);
     const [widthMpt, heightMpt] = number === 2 ? [72_000, 108_000] : [108_000, 72_000];
-    expected.push({ width: final.width, height: final.height, widthMpt, heightMpt, pixelSha256: sha(Buffer.from(final.pixels)) });
     await approve.click();
     await expect(panel.getByRole('button', { name: `Page ${number} Approved` })).toBeVisible({ timeout: 15_000 });
     if (number !== 3) await expect(runButton).toBeDisabled();
-    if (number === 1) assert.deepEqual(await readdir(path.join(project, 'released')), []);
+    return { width: final.width, height: final.height, widthMpt, heightMpt, pixelSha256: sha(Buffer.from(final.pixels)) };
   }
+  let expected = [];
+  for (const number of [1, 2, 3]) expected.push(await approvePage(number, 'Needs review'));
+  const reviewInput = await page.evaluate(async ({ targetId, sourceVersion }) => {
+    const { value: { space: { projectId } } } = await window.forge.project.view();
+    return { projectId, targetId, sourceVersion, page: 1, regions: [] };
+  }, { targetId: node, sourceVersion });
+  const review = () => page.evaluate(input => window.forge.project.redactionPreview({ ...input, operationId: crypto.randomUUID() }), reviewInput);
+  const formerPreview = await review();
+  assert(formerPreview.ok, JSON.stringify(formerPreview.error));
+  assert.equal(formerPreview.value.approvalOutdated, false);
+  assert.deepEqual(await readdir(path.join(project, 'released')), []);
+  await runButton.click();
+  await expect.poll(() => readdir(publication).catch(() => []), { timeout: 30_000 }).toEqual(['file-0001.pdf']);
+  await expect(runButton).toBeEnabled();
+  const firstOutput = await readFile(output);
+  await rename(publication, path.join(run, 'before-density-change'));
+
+  await writeFile(renderer.file, renderer.highDensity);
+  await runButton.click();
+  await expect(panel.getByRole('alert').filter({ hasText: 'The rendered PDF pages differ from the approved previews' }))
+    .toBeVisible({ timeout: 20_000 });
+  assert.deepEqual(await readdir(path.join(project, 'released')), []);
+  await panel.getByRole('button', { name: 'Page 1 Approved', exact: true }).click();
+  await expect(panel.getByRole('button', { name: 'Page 1 Outdated', exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(runButton).toBeDisabled();
+  const { width: oldWidth, height: oldHeight } = expected[0];
+  const newWidth = Math.ceil(108 * (300 / 72));
+  const newHeight = Math.ceil(72 * (300 / 72));
+  await expect.poll(() => originalImg.evaluate(img => img.naturalWidth)).toBe(newWidth);
+  const currentGeometry = await capture(originalImg);
+  assert.deepEqual([oldWidth, oldHeight], [300, 200]);
+  assert.deepEqual([currentGeometry.width, currentGeometry.height], [newWidth, newHeight]);
+  assert.deepEqual(await readFile(source), original);
+
+  const currentProject = await page.evaluate(async ({ targetId, saverId }) => {
+    const api = window.forge.project;
+    const { value: { space: { projectId } } } = await api.view();
+    const inputs = await api.redactionInputs({ projectId, targetId });
+    const republish = await api.runWorkflow({ projectId, nodeId: saverId });
+    return { inputs, republish };
+  }, { targetId: node, saverId: saver });
+  assert(currentProject.inputs.ok, JSON.stringify(currentProject.inputs.error));
+  assert.deepEqual(currentProject.inputs.value.files[0].reviewedPages ?? [], []);
+  assert.deepEqual(currentProject.inputs.value.files[0].outdatedPages, [1, 2, 3]);
+  assert.equal(currentProject.republish.value?.failed, 1, JSON.stringify(currentProject.republish.error));
+  assert.deepEqual(await readdir(path.join(project, 'released')), []);
+
+  await writeFile(renderer.file, renderer.original);
+  const restored = await review();
+  assert(restored.ok, JSON.stringify(restored.error));
+  assert.equal(restored.value.approvalOutdated, true);
+  assert.equal(restored.value.width, oldWidth);
+  assert.notEqual(restored.value.approvalToken, formerPreview.value.approvalToken);
+  const replay = await page.evaluate(input => window.forge.project.redactionApprove(input), {
+    ...reviewInput, approvalToken: formerPreview.value.approvalToken,
+  });
+  assert.equal(replay.error?.code, 'RENDER_MISMATCH');
+  await writeFile(renderer.file, renderer.highDensity);
+  await panel.getByRole('button', { name: 'Page 2 Outdated', exact: true }).click();
+  await expect(panel.getByRole('button', { name: 'Page 2 Outdated', exact: true })).toBeVisible({ timeout: 20_000 });
+
+  expected = [];
+  for (const number of [1, 2, 3]) expected.push(await approvePage(number, 'Outdated'));
   await expect(runButton).toBeEnabled();
   await runButton.click();
   await expect.poll(async () => readFile(output).then(bytes => bytes.length, () => 0), { timeout: 30_000 }).toBeGreaterThan(0);
   await expect(runButton).toBeEnabled();
   const released = await readFile(output);
+  assert.notEqual(sha(released), sha(firstOutput));
   assert.deepEqual(await readdir(publication), ['file-0001.pdf']);
   assert.deepEqual(await readFile(source), original);
   assert.equal((await PDFDocument.load(released, { updateMetadata: false })).getPageCount(), 3);
@@ -216,7 +294,9 @@ try {
   assert.equal(stale.error?.code, 'RELEASE_GATE_REJECTED');
   assert.deepEqual(await readdir(path.join(project, 'rejected')), []);
   console.log(JSON.stringify({ outcome: 'PASS', run, reviewedPages: 3, maskedPages: 2, exactPreviewPixels: true, textExtraction: 'empty',
-    attachmentAndPreviousRevision: 'absent', mismatchedRerender: 'rejected', changedSourceGeometry: 'rejected', changedAfterStaging: 'rejected' }));
+    attachmentAndPreviousRevision: 'absent', mismatchedRerender: 'rejected', changedSourceGeometry: 'rejected', changedAfterStaging: 'rejected',
+    changedDpiSameSource: { from: [oldWidth, oldHeight], to: [currentGeometry.width, currentGeometry.height], sourceSha256: sha(original),
+      stalePublicationRejected: true, formerDensityDoesNotRestoreApproval: true, oldTokenRejected: true, publishedAfterReapproval: true } }));
 } finally {
   core.close();
   await app?.close();

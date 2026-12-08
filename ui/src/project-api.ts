@@ -211,9 +211,9 @@ export type RedactionSuggestions = {
 export type RedactionThumbnail = { source: string; png: string };
 export type RedactionThumbnails = { source: string; thumbnails: { page: number; png: string }[]; stopped?: 'render' | 'limit' };
 export type RedactionInput = { sourceVersion: string; format: AssetFormat | null; supported: boolean; paginated: boolean; regions: RedactionRegion[] | null;
-  pageCount?: number; reviewedPages?: number[]; animated?: boolean; animationRelease?: boolean };
+  pageCount?: number; reviewedPages?: number[]; outdatedPages?: number[]; animated?: boolean; animationRelease?: boolean };
 export type RedactionPreview = { png: string; width: number; height: number; approvalToken: string; approvalOutdated: boolean;
-  pageCount?: number; approvedRegions?: RedactionRegion[] | null; animated?: boolean; rasterOutput?: 'png' | 'pdf';
+  pageCount?: number; outdatedPages?: number[]; approvedRegions?: RedactionRegion[] | null; animated?: boolean; rasterOutput?: 'png' | 'pdf';
   thumbnail?: RedactionThumbnail;
   contextReviewRequired?: boolean;
   draft: RedactionDraft;

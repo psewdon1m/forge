@@ -242,6 +242,8 @@ struct ReviewInput {
     page_count: Option<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     reviewed_pages: Vec<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    outdated_pages: Vec<u32>,
     animation_release: bool,
 }
 
@@ -306,6 +308,11 @@ impl Project {
                     regions,
                     page_count,
                     reviewed_pages,
+                    outdated_pages: if renderer.is_some() {
+                        self.outdated_redaction_pages(target, source_version)?
+                    } else {
+                        Vec::new()
+                    },
                     animation_release,
                 })
             })

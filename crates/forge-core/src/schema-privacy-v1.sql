@@ -22,6 +22,14 @@ CREATE TABLE IF NOT EXISTS privacy_redaction_pdf_pages (
   PRIMARY KEY (target_id, source_version_id, page)
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS privacy_redaction_outdated_pages (
+  target_id TEXT NOT NULL,
+  source_version_id TEXT NOT NULL,
+  page INTEGER NOT NULL CHECK (page BETWEEN 1 AND 128),
+  review_epoch TEXT NOT NULL CHECK (length(review_epoch) = 36),
+  PRIMARY KEY (target_id, source_version_id, page)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS privacy_redaction_draft_settings (
   target_id TEXT PRIMARY KEY NOT NULL
 ) STRICT;
