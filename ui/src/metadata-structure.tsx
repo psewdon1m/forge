@@ -65,27 +65,13 @@ function Observations({ structure, selected }: { structure: MetadataStructure; s
 }
 
 export function StructureEvidence({ view, ...selection }: MetadataSelection & { view: StructureView }) {
-  const [deep, setReport] = useMetadataReport(selection, 'deep');
+  const [deep] = useMetadataReport(selection, 'deep');
   const report = deep?.structure;
   const [selected, select] = useState('root');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const item = report?.artifacts.find(item => item.id === selected);
   const blocks = report?.blocks.filter(block => block.file === selected) ?? [];
-
-  async function scan() {
-    setBusy(true);
-    setMessage('');
-    try {
-      const result = await window.forge?.project.metadataDeep(selection);
-      if (result?.ok && result.value.structure) setReport(result.value);
-      else setMessage(result && !result.ok ? result.error.message : 'Structure inspection is unavailable.');
-    } catch {
-      setMessage('Could not read the structure.');
-    } finally {
-      setBusy(false);
-    }
-  }
 
   async function exportItem(artifact: Artifact) {
     setBusy(true);
@@ -104,7 +90,6 @@ export function StructureEvidence({ view, ...selection }: MetadataSelection & { 
   }
 
   return <section className="metadata-report metadata-evidence" aria-label={view} aria-busy={busy}>
-    {!report && <button type="button" disabled={busy} onClick={() => void scan()}>Run Deep scan</button>}
     {busy && <p role="status">Working…</p>}
     {message && <p role="status">{message}</p>}
     {report && (view === 'Coverage' ? <>

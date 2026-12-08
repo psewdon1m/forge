@@ -32,24 +32,27 @@ function failed(reply) {
 function initial(file) {
   const stages = queued();
   stages.basic = progress(file.issue ? 'partial' : 'ready');
-  const risks = new Map();
+  const basicRisks = new Map();
   function note(kind, action) {
-    risks.set(kind, { kind, observedBy: 'basic', action });
+    basicRisks.set(kind, { kind, observedBy: 'basic', action });
   }
   if (file.inspection?.location || file.image?.locationAvailable) note('location', 'removeMetadata');
   if (file.inspection?.embeddedImage) note('alternateImage', 'reviewRepresentations');
   if (file.inspection?.fields?.some(field => /serial number|device identifier/i.test(field.label))) {
     note('deviceIdentifier', 'removeMetadata');
   }
-  return { stages, risks };
+  return { stages, risksByPass: new Map([['basic', basicRisks]]) };
 }
 
 function collectRisks(item, pass, report) {
   const stage = item.stages[pass].status;
+  const risks = new Map();
+  item.risksByPass.set(pass, risks);
   const note = (kind, action) => {
-    if (!item.risks.has(kind)) item.risks.set(kind, { kind, observedBy: pass, action });
+    risks.set(kind, { kind, observedBy: pass, action });
   };
-  if (['partial', 'unavailable', 'failed', 'unsupported'].includes(stage)) note('unexaminedSurface', 'reviewCoverage');
+  if (['partial', 'unavailable', 'failed', 'unsupported', 'canceled'].includes(stage)) note('unexaminedSurface', 'reviewCoverage');
+  if (pass === 'origin' && report?.recorded) note('importObservation', 'reviewProvenance');
   if (pass === 'deep' && report) {
     if (report.structure?.artifacts?.length) note('embeddedResource', 'reviewRepresentations');
     if (report.extractors?.some(reader => reader.protectedPathTags?.length) ||
@@ -76,6 +79,22 @@ function collectRisks(item, pass, report) {
   }
 }
 
+function currentRisks(item) {
+  const observed = new Map();
+  for (const risks of item?.risksByPass.values() ?? []) {
+    for (const [kind, risk] of risks) {
+      if (!observed.has(kind)) observed.set(kind, risk);
+    }
+  }
+  return [...observed.values()];
+}
+
+function finishRisks(item) {
+  const partial = passes.some(kind => kind !== 'privacyRisk' && item.stages[kind].status !== 'ready');
+  item.stages.privacyRisk = progress(partial ? 'partial' : 'ready',
+    'Findings describe observed risks. Uninspected surfaces may contain additional information.');
+}
+
 function applyResult(item, pass, reply) {
   if (!reply.ok) {
     for (const kind of grouped(pass)) item.stages[kind] = progress(failed(reply), 'The local pass could not finish.');
@@ -85,7 +104,6 @@ function applyResult(item, pass, reply) {
   const report = reply.value;
   if (pass === 'origin') {
     item.stages.origin = report.status;
-    if (report.recorded) item.risks.set('importObservation', { kind: 'importObservation', observedBy: 'origin', action: 'reviewProvenance' });
   } else if (pass === 'deep') {
     const extractors = report.extractors ?? [];
     const external = new Set(extractors.map(reader => reader.tool));
@@ -153,8 +171,17 @@ export class MetadataAutoScan {
       stages: item?.stages ?? (job.issue
         ? Object.fromEntries(passes.map(pass => [pass, job.issue]))
         : queued()),
-      risks: [...item?.risks.values() ?? []],
+      risks: currentRisks(item),
     };
+  }
+
+  replaceReport({ projectId, targetId, resultId, versionId }, pass, reply) {
+    const job = this.#jobs.get(targetId);
+    if (job?.projectId !== projectId || job.resultId !== resultId) return;
+    const item = job.versions.get(versionId);
+    if (!item) return;
+    applyResult(item, pass, reply);
+    if (item.stages.privacyRisk.status === 'ready' || item.stages.privacyRisk.status === 'partial') finishRisks(item);
   }
 
   async foreground(run) {
@@ -209,8 +236,7 @@ export class MetadataAutoScan {
 
   #fail(job) {
     job.issue = progress('failed', 'The local analysis queue could not finish.');
-    if (job.current) {
-      const { item } = job.current;
+    for (const item of job.versions.values()) {
       for (const pass of passes) {
         if (['queued', 'running'].includes(item.stages[pass].status)) item.stages[pass] = job.issue;
       }
@@ -239,6 +265,9 @@ export class MetadataAutoScan {
         }
         job.page = page.value.files;
         job.offset = page.value.nextOffset;
+        for (const file of job.page) {
+          job.versions.set(file.asset.versionId, initial(file));
+        }
       }
       const file = job.page.shift();
       if (!file) {
@@ -247,8 +276,7 @@ export class MetadataAutoScan {
         return;
       }
       const versionId = file.asset.versionId;
-      const item = initial(file);
-      job.versions.set(versionId, item);
+      const item = job.versions.get(versionId);
       job.current = { versionId, item, step: 0, bytes: file.asset.bytes };
     }
 
@@ -281,9 +309,7 @@ export class MetadataAutoScan {
     }
     current.step++;
     if (current.step === steps.length) {
-      const partial = passes.some(kind => kind !== 'privacyRisk' && item.stages[kind].status !== 'ready');
-      item.stages.privacyRisk = progress(partial ? 'partial' : 'ready',
-        'Findings describe observed risks. Uninspected surfaces may contain additional information.');
+      finishRisks(item);
       job.completed++;
       job.current = undefined;
       if (!job.page.length && job.offset === null) job.finished = true;

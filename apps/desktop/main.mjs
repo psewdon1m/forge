@@ -2484,6 +2484,7 @@ async function publishMetadataReport(input, kind, reply, expectedReaders, signal
     await writeFile(staging, JSON.stringify(payload), { flag: 'wx', mode: 0o600 });
     const stored = await savedMetadataReport(input, kind, staging, signal, expectedReaders);
     if (!stored.ok) return stored;
+    if (!signal) metadataAutoScan.replaceReport(input, kind, reply);
     notifyMetadataReports(input.projectId);
     return reply;
   } finally {
@@ -2886,7 +2887,10 @@ bridge('metadata-intelligence', input => metadataAutoScan.foreground(async () =>
   try { await installedMetadata?.ensure(); }
   catch { return projectError('METADATA_RUNTIME_UNAVAILABLE', 'Forge could not install the signed Metadata runtime. Retry with an internet connection or run the full Forge installer.'); }
   const active = currentAsset(input);
-  return active.ok ? runMetadataReport(input, 'intelligence', () => metadataIntelligence.run(input)) : active;
+  const options = input.defaultProfile === true
+    ? { ...input, fullVideo: false, language: 'auto', transcribe: true, objectQueries: [], speechLimitMs: undefined }
+    : input;
+  return active.ok ? runMetadataReport(input, 'intelligence', () => metadataIntelligence.run(options)) : active;
 }));
 bridge('metadata-intelligence-cancel', input => {
   const current = currentAsset(input);

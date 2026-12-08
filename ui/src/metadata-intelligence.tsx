@@ -33,7 +33,9 @@ function trackCoverage(track: Track) {
   ].filter(Boolean).join(' · ');
 }
 
-export function IntelligenceEvidence({ video, image, ...selection }: MetadataSelection & { video: boolean; image: boolean }) {
+export function IntelligenceEvidence({ video, image, canRerun, automaticRunning, ...selection }: MetadataSelection & {
+  video: boolean; image: boolean; canRerun: boolean; automaticRunning: boolean;
+}) {
   const [report, setReport] = useMetadataReport(selection, 'intelligence');
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -53,7 +55,7 @@ export function IntelligenceEvidence({ video, image, ...selection }: MetadataSel
     !query || unit.text.toLowerCase().includes(query.toLowerCase())).slice(0, count) ?? [];
 
   const { projectId, targetId, resultId, versionId } = selection;
-  const analyzing = busy || progress !== null;
+  const analyzing = busy || automaticRunning || progress !== null;
   useEffect(() => {
     let live = true;
     const update = async () => {
@@ -74,6 +76,7 @@ export function IntelligenceEvidence({ video, image, ...selection }: MetadataSel
       const speechLimitMs = fullVideo && transcribe && speechScope === 'sample' ? 30_000 : undefined;
       const result = await window.forge?.project.metadataIntelligence({
         ...selection, language, transcribe, fullVideo, visualMode, objectQueries, speechLimitMs,
+        defaultProfile: !transcribe && !fullVideo && objectQueries.length === 0,
       });
       if (result?.ok) { setReport(result.value); setQuery(''); setFocused(undefined); setCount(12); }
       else setMessage(result?.error.message ?? 'Intelligence analysis is unavailable.');
@@ -108,9 +111,9 @@ export function IntelligenceEvidence({ video, image, ...selection }: MetadataSel
             placeholder="helmet, American flag" onChange={event => setObjectLabels(event.target.value)} />
         </label>}
         <div className="metadata-report-actions">
-          <button type="button" disabled={analyzing || saving} onClick={() => void analyze(false)}>
-            {report ? 'Analyze again' : 'Analyze content'}
-          </button>
+          {(canRerun || image && !!objectLabels.trim()) && <button type="button" disabled={analyzing || saving} onClick={() => void analyze(false)}>
+            {image && objectLabels.trim() ? 'Find specified objects' : 'Analyze again'}
+          </button>}
           {analyzing && <button type="button" onClick={() => void window.forge?.project.cancelMetadataIntelligence(selection)}>Cancel analysis</button>}
           {report && <button type="button" disabled={analyzing || saving} onClick={() => void save()}>Export content analysis summary</button>}
         </div>

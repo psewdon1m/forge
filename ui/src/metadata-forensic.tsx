@@ -70,7 +70,7 @@ function PdfLayerEvidence({ pdfLayers, pdfLayerImages }: MetadataForensic) {
   </section>;
 }
 
-export function ForensicEvidence(selection: MetadataSelection) {
+export function ForensicEvidence({ canRerun, ...selection }: MetadataSelection & { canRerun: boolean }) {
   const [report, setReport] = useMetadataReport(selection, 'forensic');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -107,10 +107,10 @@ export function ForensicEvidence(selection: MetadataSelection) {
 
   return <section className="metadata-report" aria-label="Forensic analysis" aria-busy={busy}>
     <div className="metadata-report-actions">
-      <button type="button" disabled={busy} data-help="Check signatures, file structure and recoverable resources. For PDF, also compare embedded images with visible pages."
+      {canRerun && <button type="button" disabled={busy} data-help="Check signatures, file structure and recoverable resources for this version."
         onClick={() => void run()}>
-        {busy && !report ? 'Analyzing…' : report ? 'Run again' : 'Run forensic scan'}
-      </button>
+        Re-run Forensic
+      </button>}
       {report && <button type="button" disabled={busy} onClick={() => void exportReport()}>Export evidence summary</button>}
     </div>
     <p className="metadata-report-message" role="status">{message}</p>

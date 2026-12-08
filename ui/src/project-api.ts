@@ -834,7 +834,8 @@ declare global {
         onMetadataReport(listener: (projectId: string) => void): () => void;
         metadataForensic(input: MetadataSelection): Promise<Reply<MetadataForensic>>;
         metadataIntelligence(input: MetadataSelection & { language: 'auto' | 'en' | 'ru'; transcribe: boolean;
-          fullVideo?: boolean; visualMode?: 'everyFrame' | 'sampled'; objectQueries?: string[]; speechLimitMs?: number }): Promise<Reply<MetadataIntelligence>>;
+          fullVideo?: boolean; visualMode?: 'everyFrame' | 'sampled'; objectQueries?: string[];
+          speechLimitMs?: number; defaultProfile?: boolean }): Promise<Reply<MetadataIntelligence>>;
         cancelMetadataIntelligence(input: MetadataSelection): Promise<Reply<null>>;
         metadataIntelligenceProgress(input: MetadataSelection): Promise<Reply<MetadataIntelligenceProgress | null>>;
         exportMetadataVideoTimeline(input: MetadataSelection): Promise<Reply<boolean>>;

@@ -81,7 +81,7 @@ export const nodeChapters: DocChapter[] = [
     summary: 'Inspect file metadata, compare media, and analyze color, luminance or sound.',
     articles: [
       node('metadata', 'Metadata Inspection', 'metadata', 'Read technical fields and embedded information from connected files.',
-        ['Connect Files from a File, Gallery, Directory, Pool or a compatible Editor output. Open Metadata Inspection, then choose a file. Each extended report reads the selected file version.',
+        ['Connect Files from a File, Gallery, Directory, Pool or a compatible Editor output. Analysis starts automatically for each current file version. Open Metadata Inspection and choose a file to follow each pass.',
           'Look in General and the format-specific tabs for details such as dimensions, codecs, frame rate, bit depth, color information, camera tags or creator software. A PDF can report Figma, for example, when its creator metadata contains that name.',
           'Metadata Inspection keeps your tab preference as you browse files. If a file has no fields for that tab, the inspector opens an available tab for that file.',
           'Native readers, FFprobe and ExifTool contribute different fields. RAW capture fields and metadata from an embedded JPEG are shown separately when present. Available cover art or embedded previews can also appear.',
@@ -93,13 +93,13 @@ export const nodeChapters: DocChapter[] = [
         keywords: 'deep raw tags embedded assets origin sidecar zone identifier motw forensic verify c2pa provenance signature sha256',
         sections: [
           { title: 'Tags and structure', terms: [
-            ['Raw tags', 'Run Deep scan to see the original values grouped by extractor. Large files can report stream and container tags even when the binary parser reaches its limit. Use Raw tag on an individual field to find its extractor entry.'],
+            ['Raw tags', 'The automatic Deep pass groups original values by extractor. Large files can report stream and container tags even when the binary parser reaches its limit. Use Raw tag on an individual field to find its extractor entry.'],
             ['Reports and Dataset', 'Deep, Forensic and Intelligence evidence is saved for the selected version and is available in the Inspector. The linked Dataset and JSON summaries contain coverage and counts. Video coverage events can be exported separately as JSONL.'],
-            ['Structure and Embedded assets', 'Run Deep scan to inspect blocks, streams, parts or embedded resources where the format exposes them. Select a complete embedded asset to export it. Coverage shows which analyzers succeeded, reached a limit, or could not read the format.'],
+            ['Structure and Embedded assets', 'Follow the status of blocks, streams, parts and embedded resources in each tab. Select a complete embedded asset to export it. Coverage shows which analyzers succeeded, reached a limit, or could not read the format.'],
             ['Origin', 'Read observed dates, sidecars and the Windows Zone.Identifier stream from the imported source. These are filesystem observations recorded at import or refresh. An absent observation can mean the source did not supply it.'],
           ] },
           { title: 'Forensic and C2PA', terms: [
-            ['Run Forensic scan', 'Review findings, coverage and recovered resources. Observed, computed, recorded, verified and hypothesis indicate how each finding was established. Use the check details to judge what the scan could examine.'],
+            ['Forensic', 'Review findings, coverage and recovered resources as the automatic pass completes. Observed, computed, recorded, verified and hypothesis indicate how each finding was established. Use the check details to judge what the scan could examine.'],
             ['PDF page layers', 'Forensic compares a page-sized embedded raster with the visible page on up to eight pages. Inspect changed regions side by side, with a split or with opacity. OCR helps identify fields. Use the paired images to confirm the readings. A flattened page can be reported as a single raster with no separate overlays.'],
             ['C2PA', 'A valid asset binding ties the manifest to this version of the file. Forge reports whether it also trusts the signer. Invalid binding, missing manifests and incomplete verification have distinct meanings. An unsigned file has no signed proof of origin in this check.'],
             ['Export', 'Save the Forensic report as JSON or export an available recovered resource. The checks and exports are tied to the verified file version. Reopen the report after changing the selected version.'],
@@ -112,9 +112,9 @@ export const nodeChapters: DocChapter[] = [
         summary: 'Extract text and find objects, speech and subtitle cues in the selected file version.',
         keywords: 'yolox owl-vit ocr whisper transcript full video subtitle speech frames tracks jsonl object detection',
         sections: [
-          { title: 'Analyze content', paragraphs: [
-            'Start with Analyze content to read the supported material. In images, the default local YOLOX model detects known objects. Enter up to eight comma-separated English descriptions to search with OWL-ViT. OCR uses bundled English and Russian models and can also use available Windows OCR languages.',
-            'The automatic PDF scan examines up to 128 pages and attempts OCR on up to 16 pages without selectable text. A manual content scan examines up to eight PDF pages and attempts OCR on up to four. Check coverage shows the page counts and explains any limits or read failures.',
+          { title: 'Automatic content analysis', paragraphs: [
+            'In images, the default local YOLOX model detects known objects. Enter up to eight comma-separated English descriptions and select Find specified objects to search with OWL-ViT. OCR uses bundled English and Russian models and can also use available Windows OCR languages.',
+            'The standard PDF scan examines up to 128 pages and attempts OCR on up to 16 pages without selectable text. Check coverage shows the page counts and explains any limits or read failures.',
             'The standard media scan reads a bounded sample, such as the first 45 seconds of the first audio or text subtitle stream. Use Show evidence to inspect the text or location behind a result.',
           ] },
           { title: 'Analyze full video', steps: [

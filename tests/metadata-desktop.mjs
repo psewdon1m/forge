@@ -102,6 +102,9 @@ async function launch() {
     executablePath, args: [root],
     env: { ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: profile },
   });
+  const window = await app.browserWindow(await app.firstWindow());
+  await window.evaluate(window => window.webContents.setBackgroundThrottling(false));
+  await window.dispose();
   await app.evaluate(({ dialog }, locations) => {
     globalThis.metadataPicker = [];
     dialog.showOpenDialog = async (_owner, options) => ({
@@ -235,7 +238,7 @@ try {
   }, { timeout: 12_000 }).toBe('https://example.test/updated.jpg');
   assert.equal((await view()).revision, first.projectRevision);
   await fields().getByRole('button', { name: 'Raw tags', exact: true }).click();
-  await fields().getByRole('button', { name: /^(Run Deep scan|Read Deep result again)$/u }).click();
+  await fields().getByRole('button', { name: 'Re-run Deep' }).click();
   await fields().getByRole('button', { name: 'Export inspection summary' }).click();
   await expect(fields().getByText('Inspection summary exported.', { exact: true })).toBeVisible();
   const exported = await readFile(path.join(run, 'metadata-raw.json'), 'utf8');
@@ -248,7 +251,7 @@ try {
     await expect(fields().getByText(/forge-test-raw-identifier/u)).toBeVisible();
   }
   await fields().getByRole('button', { name: 'Structure', exact: true }).click();
-  await expect(fields().getByRole('button', { name: 'Run Deep scan' })).toHaveCount(0);
+  await expect(fields().getByRole('status', { name: 'Structure status' })).toContainText('Partial');
   await expect(fields().getByRole('table', { name: 'Binary blocks' })
     .getByRole('rowheader', { name: 'APP1 EXIF' })).toBeVisible();
   await expect(fields().getByRole('table', { name: 'Binary blocks' })
@@ -262,10 +265,10 @@ try {
   assert.deepEqual(await readFile(path.join(run, 'embedded.jpg')), images[1]);
   await fields().getByRole('button', { name: 'Forensic', exact: true }).click();
   const forensic = fields().getByRole('region', { name: 'Forensic analysis' });
-  await forensic.getByRole('button', { name: /^(Run forensic scan|Run again)$/u }).click();
+  await forensic.getByRole('button', { name: 'Re-run Forensic' }).click();
   await expect(forensic.locator('summary').filter({ hasText: 'Bytes after the logical file end' })).toContainText('Observed', { timeout: 15_000 });
   await expect(forensic.getByText(/^Zone\.Identifier present · changed/)).toBeVisible();
-  const runAgain = await forensic.getByRole('button', { name: 'Run again' }).boundingBox();
+  const runAgain = await forensic.getByRole('button', { name: 'Re-run Forensic' }).boundingBox();
   const forensicExport = await forensic.getByRole('button', { name: 'Export evidence summary' }).boundingBox();
   assert(forensicExport.x - (runAgain.x + runAgain.width) >= 7);
   await forensic.getByRole('button', { name: /^Export recovered-\d+\.png$/ }).click();

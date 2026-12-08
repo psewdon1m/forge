@@ -395,7 +395,6 @@ try {
     await page.getByRole('button', { name: '17-c2pa.jpg', exact: true }).click();
     await inspector.getByRole('button', { name: 'Forensic', exact: true }).click();
     const forensic = inspector.getByRole('region', { name: 'Forensic analysis' });
-    await forensic.getByRole('button', { name: /^(Run forensic scan|Run again)$/u }).click();
     await expect(forensic.locator('summary').filter({ hasText: 'C2PA cryptographic validation' })).toContainText('Valid asset binding, signer untrusted', { timeout: 25_000 });
   }
   const actual = await page.evaluate(input => window.forge.project.datasetWorkbook(input), linkedTable);

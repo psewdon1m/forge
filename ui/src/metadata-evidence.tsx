@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { MetadataDeepStatus, MetadataImportOrigin, MetadataObservation, MetadataSelection } from './project-api';
 import { readerIssueText, useMetadataReport } from './metadata-report';
 import './metadata-evidence.css';
@@ -48,11 +48,13 @@ function ProtectedTag({ selection, fileSha256, reader, tag }: {
   </li>;
 }
 
-export function RawMetadata({ projectId, targetId, resultId, versionId, sourceTag }: MetadataSelection & { sourceTag?: string }) {
+export function RawMetadata({ projectId, targetId, resultId, versionId, sourceTag, canRerun }: MetadataSelection & {
+  sourceTag?: string; canRerun: boolean;
+}) {
   const [report, setReport] = useMetadataReport({ projectId, targetId, resultId, versionId }, 'deep');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  const scan = useCallback(async () => {
+  async function scan() {
     const api = window.forge?.project;
     if (!api) return;
     setBusy(true);
@@ -66,7 +68,7 @@ export function RawMetadata({ projectId, targetId, resultId, versionId, sourceTa
     } finally {
       setBusy(false);
     }
-  }, [projectId, targetId, resultId, versionId, setReport]);
+  }
 
   async function exportReport() {
     setBusy(true);
@@ -83,7 +85,7 @@ export function RawMetadata({ projectId, targetId, resultId, versionId, sourceTa
   }
 
   return <section className="metadata-evidence" aria-label="Raw metadata" aria-busy={busy}>
-    <button type="button" disabled={busy} onClick={() => void scan()}>{report ? 'Read Deep result again' : 'Run Deep scan'}</button>
+    {canRerun && <button type="button" disabled={busy} onClick={() => void scan()}>Re-run Deep</button>}
     {report && <button type="button" disabled={busy} onClick={() => void exportReport()}>Export inspection summary</button>}
     {busy && <p role="status">Reading metadata…</p>}
     {message && <p role="status">{message}</p>}

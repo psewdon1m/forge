@@ -63,6 +63,19 @@ test('version-scoped background passes page the source and record independently 
     ]);
     queue.observe(target, { id: 'result', itemCount: 2 });
     assert.equal(read(queue).completed, 2);
+
+    const selection = { ...target, resultId: 'result', versionId: 'asset' };
+    queue.replaceReport({ ...selection, resultId: 'obsolete' }, 'forensic', ok(report('forensic')));
+    assert.equal(read(queue).stages.forensic.status, 'unavailable');
+    queue.replaceReport(selection, 'forensic', ok({ checks: [{ status: 'complete' }],
+      findings: [{ code: 'trailingData' }] }));
+    assert.equal(read(queue).stages.forensic.status, 'ready');
+    assert(read(queue).risks.some(risk => risk.kind === 'trailingData'));
+    queue.replaceReport(selection, 'forensic', ok(report('forensic')));
+    assert(!read(queue).risks.some(risk => risk.kind === 'trailingData'));
+    assert(read(queue).risks.some(risk => risk.kind === 'location'));
+    assert(read(queue).risks.some(risk => risk.kind === 'unexaminedSurface' && risk.observedBy === 'deep'));
+    assert.equal(read(queue).completed, 2);
   } finally {
     queue.clear();
   }
@@ -118,6 +131,37 @@ test('interactive scans suspend automatic work and automatic passes retry after 
     assert.equal(attempts, 2);
     assert.equal(read(queue).stages.intelligence.status, 'ready');
   } finally {
+    queue.clear();
+  }
+});
+
+test('a canceled Intelligence pass preserves completed evidence and lets the next file run', async () => {
+  let cancelIntelligence;
+  const queue = new MetadataAutoScan({
+    files: () => ok({ files: [file('asset'), file('next')], nextOffset: null }),
+    run(pass, { versionId }) {
+      if (pass === 'intelligence' && versionId === 'asset') {
+        return new Promise(resolve => {
+          cancelIntelligence = () => resolve({ ok: false, error: { code: 'SEMANTIC_CANCELED' } });
+        });
+      }
+      return ok(report(pass));
+    },
+  }, { delay: 1 });
+  try {
+    queue.observe(target, { id: 'result', itemCount: 2 });
+    await until(() => cancelIntelligence);
+    assert.equal(read(queue, 'next').stages.basic.status, 'ready');
+    assert.equal(read(queue, 'next').stages.intelligence.status, 'queued');
+    assert.equal(read(queue).stages.forensic.status, 'ready');
+    cancelIntelligence();
+    await until(() => read(queue)?.finished);
+    assert.equal(read(queue).stages.forensic.status, 'ready');
+    assert.equal(read(queue).stages.intelligence.status, 'canceled');
+    assert(read(queue).risks.some(item => item.kind === 'unexaminedSurface'));
+    assert.equal(read(queue, 'next').stages.intelligence.status, 'ready');
+  } finally {
+    cancelIntelligence?.();
     queue.clear();
   }
 });

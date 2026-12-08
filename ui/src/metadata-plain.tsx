@@ -8,9 +8,9 @@ import { ImportedOrigin, RawMetadata } from './metadata-evidence';
 import { ForensicEvidence } from './metadata-forensic';
 import { IntelligenceEvidence } from './metadata-intelligence';
 import { StructureEvidence } from './metadata-structure';
-import { MetadataAutoCoverage } from './metadata-coverage';
+import { MetadataAutoCoverage, MetadataPassStatus, useAutoStatus } from './metadata-coverage';
 import { PrivatePathValue } from './metadata-private-value';
-import type { AnalysisTarget, ExifLocation, MetadataArchiveEntry, MetadataCollection, MetadataDistribution, MetadataField, MetadataFile, MetadataSummary } from './project-api';
+import type { AnalysisTarget, ExifLocation, MetadataArchiveEntry, MetadataAutoPass, MetadataCollection, MetadataDistribution, MetadataField, MetadataFile, MetadataSummary } from './project-api';
 
 type ResultSelection = AnalysisTarget & { resultId: string };
 const pageSize = 24;
@@ -221,6 +221,11 @@ const metadataGroupHelp: Record<string, string> = {
   Intelligence: 'Analyze text, objects and supported media tracks locally.',
 };
 
+const metadataGroupPass: Partial<Record<string, MetadataAutoPass>> = {
+  General: 'basic', 'Raw tags': 'rawTags', Structure: 'structure', 'Embedded assets': 'embeddedAssets',
+  Origin: 'origin', Forensic: 'forensic', Intelligence: 'intelligence',
+};
+
 function FileFields({ file, selection, canReveal, collection, group, setGroup }: {
   file: MetadataFile; selection: ResultSelection; canReveal: boolean; collection?: MetadataCollection;
   group: string; setGroup: (name: string) => void;
@@ -247,6 +252,12 @@ function FileFields({ file, selection, canReveal, collection, group, setGroup }:
   const archiveCount = Number(fields.find(field => field.group === 'Archive' && field.label === 'Archive entries')?.value ?? 0);
   const key = selection.resultId + file.asset.versionId;
   const evidenceSelection = { ...selection, versionId: file.asset.versionId };
+  const auto = useAutoStatus(evidenceSelection, canReveal);
+  const pass = metadataGroupPass[active];
+  const canRerun = (kind: MetadataAutoPass) => {
+    const status = auto?.stages[kind].status;
+    return status !== undefined && status !== 'queued' && status !== 'running';
+  };
   return <section aria-label="Selected file fields" className="metadata-fields">
     <div className="metadata-overview">
       <MetadataHero key={key} file={file} selection={selection} />
@@ -260,15 +271,18 @@ function FileFields({ file, selection, canReveal, collection, group, setGroup }:
         setGroup(name);
       }}>{name}</button>)}
     </div>
-    {active === 'Raw tags' ? <RawMetadata key={key} {...evidenceSelection} sourceTag={focusedTag?.key === key ? focusedTag.tag : undefined} />
+    {canReveal && pass && <MetadataPassStatus pass={pass} status={auto} />}
+    {active === 'Raw tags' ? <RawMetadata key={key} {...evidenceSelection} canRerun={canRerun('deep')}
+      sourceTag={focusedTag?.key === key ? focusedTag.tag : undefined} />
       : active === 'Origin' ? <ImportedOrigin key={key} {...evidenceSelection} />
-      : active === 'Forensic' ? <ForensicEvidence key={key} {...evidenceSelection} />
-      : active === 'Intelligence' ? <IntelligenceEvidence key={key} {...evidenceSelection}
+      : active === 'Forensic' ? <ForensicEvidence key={key} {...evidenceSelection} canRerun={canRerun('forensic')} />
+      : active === 'Intelligence' ? <IntelligenceEvidence key={key} {...evidenceSelection} canRerun={canRerun('intelligence')}
+        automaticRunning={auto?.stages.intelligence.status === 'running'}
         video={file.inspection?.mime?.startsWith('video/') === true}
         image={file.inspection?.mime?.startsWith('image/') === true} />
-      : active === 'Privacy Risks' ? <MetadataAutoCoverage key={key} risks {...evidenceSelection} />
+      : active === 'Privacy Risks' ? <MetadataAutoCoverage key={key} risks status={auto} />
       : active === 'Coverage' ? <div key={key} className="metadata-report">
-        <MetadataAutoCoverage {...evidenceSelection} />
+        <MetadataAutoCoverage status={auto} />
         <StructureEvidence view={active} {...evidenceSelection} />
       </div>
       : active === 'Structure' || active === 'Embedded assets'

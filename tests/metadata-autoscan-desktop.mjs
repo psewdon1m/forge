@@ -170,6 +170,11 @@ try {
     assert(!JSON.stringify(projected).includes('VISIBLE RECEIPT'));
     assert.equal((await value('metadataStatus', target)).latest.id, selected.resultId);
   }
+  const repeated = await value('metadataIntelligence', { ...selected, language: 'auto', transcribe: false, defaultProfile: true });
+  assert(repeated.units.some(unit => unit.location.page === 9 && unit.text.includes(canary)));
+  assert.equal(repeated.checks.find(check => check.name === 'PDF pages')?.coverage.visited, scan ? 10 : 9);
+  if (scan) assert(repeated.units.some(unit => unit.location.page === 10 && unit.method === 'portableOcr'));
+
   await openSpaceNode(page, page.locator('.react-flow__node[data-id="' + targetId + '"]'));
   const panel = page.getByRole('region', { name: 'Metadata inspector' });
   await panel.getByRole('button', { name: 'Coverage', exact: true }).click();
@@ -187,7 +192,8 @@ try {
   assert(next.units.every(item => !item.text.includes(canary)));
   await writeFile(path.join(run, 'observed.json'), JSON.stringify({ first: selected, second: updated, coverage: checked }, null, 2));
   console.log(JSON.stringify({ outcome: 'PASS', run, automaticPasses: true, sourceReplacement: true, restrictedDataset: true,
-    pdfPages: scan ? 10 : 9, ...(scan && { readerUpgrade: { sameSource: true, savedDeepReused: true, oldProjectionRemoved: true,
+    pdfPages: scan ? 10 : 9, defaultRerunKeepsPdfBudget: true,
+    ...(scan && { readerUpgrade: { sameSource: true, savedDeepReused: true, oldProjectionRemoved: true,
       portableOcrPage: 10 } }) }));
 } finally {
   core.close();

@@ -109,7 +109,7 @@ export class MetadataIntelligence {
           value => { job.progress = value; });
       } else {
         report = await analyzeContent(reviewed, units, signals, source, directory,
-          { ...input, objectQueries, embeddedPreview, automatic: upstream !== undefined }, signal, this.#services);
+          { ...input, objectQueries, embeddedPreview, automatic: upstream !== undefined || input.defaultProfile === true }, signal, this.#services);
       }
       signal.throwIfAborted();
       const current = await this.#services.validate(input);

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { MetadataAutoStatus, MetadataSelection } from './project-api';
+import type { MetadataAutoPass, MetadataAutoStatus, MetadataSelection } from './project-api';
 
 const stageNames = {
   basic: 'Basic', origin: 'Origin', deep: 'Deep', rawTags: 'Raw tags', structure: 'Structure',
@@ -27,11 +27,11 @@ const riskActions: Record<string, string> = {
   reviewProvenance: 'Review provenance', reviewContent: 'Review the visible or audible content',
 };
 
-function useAutoStatus({ projectId, targetId, resultId, versionId }: MetadataSelection) {
-  const [snapshot, setSnapshot] = useState<{ versionId: string; resultId: string; status: MetadataAutoStatus | null }>();
+export function useAutoStatus({ projectId, targetId, resultId, versionId }: MetadataSelection, enabled: boolean) {
+  const [snapshot, setSnapshot] = useState<{ selection: MetadataSelection; status: MetadataAutoStatus | null }>();
   useEffect(() => {
     const api = window.forge?.project;
-    if (!api) return;
+    if (!enabled || !api) return;
     let active = true;
     let timer: number | undefined;
     let readId = 0;
@@ -40,25 +40,35 @@ function useAutoStatus({ projectId, targetId, resultId, versionId }: MetadataSel
       const id = ++readId;
       const result = await api?.metadataAutoStatus({ projectId, targetId, resultId, versionId }).catch(() => undefined);
       if (!active || id !== readId) return;
-      if (result?.ok) setSnapshot({ resultId, versionId, status: result.value });
+      if (result?.ok) setSnapshot({ selection: { projectId, targetId, resultId, versionId }, status: result.value });
       timer = window.setTimeout(read, result?.ok && result.value?.finished ? 6000 : 750);
     }
     void read();
     const remove = api.onMetadataReport(changed => { if (changed === projectId) void read(); });
     return () => { active = false; window.clearTimeout(timer); remove(); };
-  }, [projectId, targetId, resultId, versionId]);
-  return snapshot?.versionId === versionId && snapshot.resultId === resultId ? snapshot.status : undefined;
+  }, [enabled, projectId, targetId, resultId, versionId]);
+  const current = snapshot?.selection;
+  return enabled && current?.projectId === projectId && current.targetId === targetId
+    && current.resultId === resultId && current.versionId === versionId ? snapshot?.status : undefined;
 }
 
-export function MetadataAutoCoverage({ risks, ...selection }: MetadataSelection & { risks?: boolean }) {
-  const status = useAutoStatus(selection);
+export function MetadataPassStatus({ pass, status }: {
+  pass: MetadataAutoPass; status: MetadataAutoStatus | null | undefined;
+}) {
+  const stage = status?.stages[pass];
+  return <p className="metadata-report-message" role="status" aria-label={stageNames[pass] + ' status'}>
+    {stage ? stateNames[stage.status] : 'Waiting for analysis'}
+    {stage?.detail && ' · ' + stage.detail}
+  </p>;
+}
+
+export function MetadataAutoCoverage({ risks, status }: { risks?: boolean; status: MetadataAutoStatus | null | undefined }) {
   if (!status) return <p role="status">Waiting for the current analysis queue…</p>;
 
   if (risks) {
     const scan = status.stages.privacyRisk;
     return <section className="metadata-evidence" aria-label="Privacy risks">
-      <p role="status">{stateNames[scan.status]}</p>
-      {scan.detail && <p>{scan.detail}</p>}
+      <MetadataPassStatus pass="privacyRisk" status={status} />
       {!!status.risks.length && <ul>{status.risks.map(risk => <li key={risk.kind}>
         <strong>{riskNames[risk.kind] ?? risk.kind}</strong>
         {' · '}{stageNames[risk.observedBy]}{' · '}{riskActions[risk.action]}
