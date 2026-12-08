@@ -21,6 +21,9 @@ const run = await mkdtemp(path.join(parent, 'pdf-parser-comparison-'));
 const title = 'PDF parser comparison';
 const project = path.join(run, title);
 const exportPath = path.join(run, 'summary.json');
+const readerEntry = path.join(run, 'workflow-pdf.html');
+await writeFile(readerEntry, '<script type="module" src="reader-a.js"></script>');
+process.env.FORGE_METADATA_PDF_RENDERER = readerEntry;
 const core = new CoreClient(executable);
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -60,6 +63,12 @@ try {
     assert(result.ok, JSON.stringify(result.error));
     return result.value;
   };
+  const before = await request('metadataReaderProfiles');
+  await writeFile(readerEntry, '<script type="module" src="reader-b.js"></script>');
+  const after = await request('metadataReaderProfiles');
+  assert.notEqual(before.forensic, after.forensic);
+  assert.equal(before.intelligence, after.intelligence);
+  assert.equal(before.deep, after.deep);
   await request('createIn', { parent: run, title });
   const view = await request('view');
   const projectId = view.space.projectId;
@@ -159,7 +168,7 @@ try {
   await writeFile(path.join(run, 'observations.json'), JSON.stringify(reports, null, 2));
   console.log(JSON.stringify({ outcome: 'PASS', run, installed: Boolean(slot), fixtures: files.length,
     strictVerifierAccepted: true, observedPageCountDisagreement: true, boundedGeometry: true,
-    publicEvidenceExcluded: true, sourcePreserved: true }));
+    publicEvidenceExcluded: true, sourcePreserved: true, rendererEntryChangeInvalidatesForensic: true }));
 } finally {
   await core.close();
   await app?.close();

@@ -134,7 +134,7 @@ try {
   const reports = {};
   async function scan(name) {
     const report = await request({ kind: 'metadataForensic', ...selection(name) });
-    assert.equal(report.algorithm, 'forge.metadata.forensic.v4');
+    assert.equal(report.algorithm, 'forge.metadata.forensic.v5');
     reports[name] = report;
     return report;
   }

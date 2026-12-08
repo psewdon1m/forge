@@ -6,28 +6,28 @@ use std::{
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::privacy_png_worker::{check_rgb_stream, read_chunk};
+use super::privacy_png_worker::{SIGNATURE, read_chunk, rgb_stream_digest};
 
 pub(super) const ARGUMENT: &str = "--verify-privacy-apng";
 const PROFILE: &str = "forge.privacy.rgb8-apng.v1";
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 const MAX_PLAN: usize = 32 * 1024;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Plan {
-    width: u32,
-    height: u32,
-    plays: u32,
-    poster_sha256: Option<String>,
-    frames: Vec<Frame>,
+pub(super) struct Plan {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) plays: u32,
+    pub(super) poster_sha256: Option<String>,
+    pub(super) frames: Vec<Frame>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Frame {
-    delay: [u16; 2],
-    pixel_sha256: String,
+pub(super) struct Frame {
+    pub(super) delay: [u16; 2],
+    pub(super) pixel_sha256: String,
 }
 
 fn invalid() -> io::Error {
@@ -53,7 +53,9 @@ pub(super) fn run(mut arguments: impl Iterator<Item = OsString>) -> io::Result<(
         return Err(invalid());
     }
     let expected: Plan = serde_json::from_slice(&plan).map_err(|_| invalid())?;
-    verify(&bytes, &expected)?;
+    if read_profile(&bytes)? != expected {
+        return Err(invalid());
+    }
     serde_json::to_writer(
         io::stdout().lock(),
         &serde_json::json!({ "profile": PROFILE,
@@ -91,24 +93,25 @@ impl<'a> Reader<'a> {
         Ok(data)
     }
 
-    fn control(&mut self, plan: &Plan, frame: &Frame) -> io::Result<()> {
+    fn control(&mut self, width: u32, height: u32) -> io::Result<[u16; 2]> {
         let controlled = self.take(b"fcTL")?;
         let data = self.sequence(controlled)?;
         if data.len() != 22
-            || integer(&data[..4]) != plan.width
-            || integer(&data[4..8]) != plan.height
+            || integer(&data[..4]) != width
+            || integer(&data[4..8]) != height
             || data[8..16] != [0; 8]
-            || data[16..18] != frame.delay[0].to_be_bytes()
-            || data[18..20] != frame.delay[1].to_be_bytes()
-            || frame.delay[1] == 0
+            || data[18..20] == [0; 2]
             || data[20..22] != [0; 2]
         {
             return Err(invalid());
         }
-        Ok(())
+        Ok([
+            u16::from_be_bytes(data[16..18].try_into().unwrap()),
+            u16::from_be_bytes(data[18..20].try_into().unwrap()),
+        ])
     }
 
-    fn image(&mut self, kind: &[u8; 4], plan: &Plan, pixels: &str) -> io::Result<()> {
+    fn image(&mut self, kind: &[u8; 4], width: u32, height: u32) -> io::Result<String> {
         let mut compressed = Vec::new();
         while self.remaining.get(4..8) == Some(kind) {
             let chunk = self.take(kind)?;
@@ -125,14 +128,33 @@ impl<'a> Reader<'a> {
         if compressed.is_empty() {
             return Err(invalid());
         }
-        check_rgb_stream(&compressed, plan.width, plan.height, pixels).map(|_| ())
+        rgb_stream_digest(&compressed, width, height)
     }
 }
 
-fn verify(bytes: &[u8], expected: &Plan) -> io::Result<()> {
-    let frames = expected.frames.len();
-    let states = frames + usize::from(expected.poster_sha256.is_some());
-    let (width, height) = (expected.width, expected.height);
+pub(super) fn read_profile(bytes: &[u8]) -> io::Result<Plan> {
+    if bytes.len() > MAX_BYTES {
+        return Err(invalid());
+    }
+    let mut reader = Reader {
+        remaining: bytes.strip_prefix(SIGNATURE).ok_or_else(invalid)?,
+        next_seq: 0,
+    };
+    let header = reader.take(b"IHDR")?;
+    if header.len() != 13 || header[8..] != [8, 2, 0, 0, 0] {
+        return Err(invalid());
+    }
+    let (width, height) = (integer(&header[..4]), integer(&header[4..8]));
+    let control = reader.take(b"acTL")?;
+    if control.len() != 8 {
+        return Err(invalid());
+    }
+    let frames = integer(&control[..4]) as usize;
+    let plays = integer(&control[4..]);
+    let has_poster = reader.remaining.get(4..8) == Some(b"IDAT");
+    let states = frames
+        .checked_add(usize::from(has_poster))
+        .ok_or_else(invalid)?;
     let pixels = u64::from(width) * u64::from(height);
     if frames == 0
         || states > 128
@@ -143,40 +165,30 @@ fn verify(bytes: &[u8], expected: &Plan) -> io::Result<()> {
     {
         return Err(invalid());
     }
-    let mut reader = Reader {
-        remaining: bytes
-            .strip_prefix(b"\x89PNG\r\n\x1a\n")
-            .ok_or_else(invalid)?,
-        next_seq: 0,
-    };
-    let header = reader.take(b"IHDR")?;
-    if header.len() != 13
-        || header[8..] != [8, 2, 0, 0, 0]
-        || (integer(&header[..4]), integer(&header[4..8])) != (width, height)
-    {
-        return Err(invalid());
-    }
-    let control = reader.take(b"acTL")?;
-    if control.len() != 8
-        || integer(&control[..4]) as usize != frames
-        || integer(&control[4..]) != expected.plays
-    {
-        return Err(invalid());
-    }
-    if let Some(poster) = &expected.poster_sha256 {
-        reader.image(b"IDAT", expected, poster)?;
-    }
-    for (index, frame) in expected.frames.iter().enumerate() {
-        reader.control(expected, frame)?;
-        let kind = if index == 0 && expected.poster_sha256.is_none() {
+    let poster_sha256 = has_poster
+        .then(|| reader.image(b"IDAT", width, height))
+        .transpose()?;
+    let mut decoded = Vec::with_capacity(frames);
+    for index in 0..frames {
+        let delay = reader.control(width, height)?;
+        let kind = if index == 0 && !has_poster {
             b"IDAT"
         } else {
             b"fdAT"
         };
-        reader.image(kind, expected, &frame.pixel_sha256)?;
+        decoded.push(Frame {
+            delay,
+            pixel_sha256: reader.image(kind, width, height)?,
+        });
     }
     if !reader.take(b"IEND")?.is_empty() || !reader.remaining.is_empty() {
         return Err(invalid());
     }
-    Ok(())
+    Ok(Plan {
+        width,
+        height,
+        plays,
+        poster_sha256,
+        frames: decoded,
+    })
 }

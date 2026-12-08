@@ -68,6 +68,7 @@ if (!packaged) {
 }
 const rendererDirectory = (!packaged && process.env.FORGE_DEV_RENDERER_DIR) || path.join(root, 'dist');
 if (!path.isAbsolute(rendererDirectory)) throw new Error('Invalid Forge renderer directory');
+process.env.FORGE_METADATA_PDF_RENDERER = path.join(rendererDirectory, 'workflow-pdf.html');
 const entry = rendererPage('index.html');
 const coreExecutable = packaged
   ? path.join(process.resourcesPath, 'bin', 'forge-core.exe')

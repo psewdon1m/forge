@@ -36,6 +36,7 @@ mod privacy_apng_worker;
 mod privacy_av_worker;
 mod privacy_glb_worker;
 mod privacy_pdf_worker;
+mod privacy_png_comparison;
 mod privacy_png_worker;
 mod privacy_zip_worker;
 #[cfg(windows)]
@@ -2321,6 +2322,9 @@ fn main() -> io::Result<()> {
     }
     if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_png_worker::ARGUMENT)) {
         return privacy_png_worker::run(worker_args);
+    }
+    if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_png_comparison::ARGUMENT)) {
+        return privacy_png_comparison::run(worker_args);
     }
     if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_apng_worker::ARGUMENT)) {
         return privacy_apng_worker::run(worker_args);

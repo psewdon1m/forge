@@ -9,19 +9,19 @@ use sha2::{Digest, Sha256};
 
 pub const ARGUMENT: &str = "--verify-privacy-png";
 const PROFILE: &str = "forge.privacy.rgb8-png.v1";
-const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+pub(super) const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 const MAX_PIXELS: u64 = 20_000_000;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct VerifiedPng {
+pub(super) struct VerifiedPng {
     profile: &'static str,
-    width: u32,
-    height: u32,
+    pub(super) width: u32,
+    pub(super) height: u32,
     bytes: usize,
     sha256: String,
-    pixel_sha256: String,
+    pub(super) pixel_sha256: String,
 }
 
 fn invalid(message: &'static str) -> io::Error {
@@ -83,6 +83,17 @@ pub(super) fn check_embedded(
 
 fn verify(bytes: &[u8], width: u32, height: u32, expected_pixels: &str) -> io::Result<VerifiedPng> {
     check_dimensions(width, height)?;
+    let result = read_profile(bytes, Some((width, height)))?;
+    if result.pixel_sha256 != expected_pixels {
+        return Err(invalid("OUTPUT_CONTENT_MISMATCH"));
+    }
+    Ok(result)
+}
+
+pub(super) fn read_profile(
+    bytes: &[u8],
+    expected_size: Option<(u32, u32)>,
+) -> io::Result<VerifiedPng> {
     if bytes.len() > MAX_BYTES {
         return Err(invalid("RESOURCE_BUDGET_EXCEEDED"));
     }
@@ -93,7 +104,7 @@ fn verify(bytes: &[u8], width: u32, height: u32, expected_pixels: &str) -> io::R
     }
     let checked_width = u32::from_be_bytes(header[..4].try_into().unwrap());
     let checked_height = u32::from_be_bytes(header[4..8].try_into().unwrap());
-    if (checked_width, checked_height) != (width, height) {
+    if expected_size.is_some_and(|size| size != (checked_width, checked_height)) {
         return Err(invalid("OUTPUT_CONTENT_MISMATCH"));
     }
     let mut compressed = Vec::new();
@@ -105,23 +116,18 @@ fn verify(bytes: &[u8], width: u32, height: u32, expected_pixels: &str) -> io::R
             _ => return Err(malformed()),
         }
     }
-    let pixel_sha256 = check_rgb_stream(&compressed, width, height, expected_pixels)?;
+    let pixel_sha256 = rgb_stream_digest(&compressed, checked_width, checked_height)?;
     Ok(VerifiedPng {
         profile: PROFILE,
-        width,
-        height,
+        width: checked_width,
+        height: checked_height,
         bytes: bytes.len(),
         sha256: format!("{:x}", Sha256::digest(bytes)),
         pixel_sha256,
     })
 }
 
-pub(super) fn check_rgb_stream(
-    compressed: &[u8],
-    width: u32,
-    height: u32,
-    expected_pixels: &str,
-) -> io::Result<String> {
+pub(super) fn rgb_stream_digest(compressed: &[u8], width: u32, height: u32) -> io::Result<String> {
     check_dimensions(width, height)?;
     let stride = width as usize * 3 + 1;
     let filtered_bytes = stride * height as usize;
@@ -137,11 +143,7 @@ pub(super) fn check_rgb_stream(
     {
         return Err(malformed());
     }
-    let pixel_sha256 = restore_pixel_digest(&mut filtered[..filtered_bytes], stride)?;
-    if pixel_sha256 != expected_pixels {
-        return Err(invalid("OUTPUT_CONTENT_MISMATCH"));
-    }
-    Ok(pixel_sha256)
+    restore_pixel_digest(&mut filtered[..filtered_bytes], stride)
 }
 
 pub(super) fn read_chunk<'a>(remaining: &mut &'a [u8]) -> io::Result<(&'a [u8; 4], &'a [u8])> {

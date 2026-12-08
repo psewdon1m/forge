@@ -67,6 +67,11 @@ impl Project {
             .map(|manifest| digest(&manifest));
         let core = reader_file_stamp(core.as_deref());
         let ocr = local_files(runtime, OCR);
+        let pdf_renderer = env::var_os("FORGE_METADATA_PDF_RENDERER")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .and_then(|path| reader_manifest(&path))
+            .map(|bytes| digest(&bytes));
         let tools = Tools::detect();
         let credentials = credential_readers().map(|path| reader_file_stamp(path.as_deref()));
         let media = executable("FORGE_MEDIA_FFMPEG", "ffmpeg");
@@ -77,9 +82,10 @@ impl Project {
             (
                 "forensic",
                 json!([
-                    "forensic-v6",
+                    "forensic-v7",
                     core,
                     credentials,
+                    pdf_renderer,
                     ocr,
                     bundled_runtime,
                     reader_file_stamp(tools.exiftool.as_deref())

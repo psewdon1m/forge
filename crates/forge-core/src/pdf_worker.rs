@@ -178,7 +178,7 @@ fn launch_limits(child: &Child) -> Result<std::os::windows::io::OwnedHandle> {
     Ok(job)
 }
 
-fn restrict_memory() -> io::Result<()> {
+pub(super) fn restrict_memory() -> io::Result<()> {
     #[cfg(unix)]
     {
         let limits = libc::rlimit {

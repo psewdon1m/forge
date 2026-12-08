@@ -2,6 +2,7 @@ mod boundaries;
 mod comparison;
 mod credentials;
 mod pdf_exposure;
+mod png_comparison;
 mod representations;
 
 use std::time::{Duration, Instant};
@@ -14,7 +15,7 @@ use crate::{local_tool::Scratch, project::privacy::evidence::EvidenceCertainty a
 use boundaries::{Kind, Layout};
 pub(super) use credentials::reader_inputs as credential_readers;
 
-const ALGORITHM: &str = "forge.metadata.forensic.v4";
+const ALGORITHM: &str = "forge.metadata.forensic.v5";
 const TAIL_LIMIT: usize = 4 * 1024 * 1024;
 const MAX_CANDIDATES: usize = 8;
 
@@ -163,6 +164,9 @@ impl Project {
         representations::compare(&mut report, kind, &bytes);
         if kind == Some(Kind::Pdf) {
             pdf_exposure::inspect(&mut report, saved.asset.name(), &bytes)?;
+        }
+        if kind == Some(Kind::Png) {
+            png_comparison::inspect(&mut report, saved.asset.name(), &bytes)?;
         }
         credentials::inspect(&mut report, &inspection.mime, saved.asset.name(), &bytes)?;
         if matches!(kind, Some(Kind::Pe)) {
