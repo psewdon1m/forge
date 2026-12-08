@@ -43,6 +43,18 @@ pub(in crate::project::analysis::metadata) enum StructureIssue {
     HeifItemProtected,
     HeifExternalResource,
     HeifInventoryLimit,
+    ExrHeaderInvalid,
+    ExrProfileUnsupported,
+    ExrChannelListInvalid,
+    ExrPreviewInvalid,
+    ExrPreviewEncodingFailed,
+    ExrChunkCountInvalid,
+    ExrChunkTableInvalid,
+    ExrChunkPartInvalid,
+    ExrChunkCoordinatesInvalid,
+    ExrChunkRangeInvalid,
+    ExrChunkOverlap,
+    ExrInventoryLimit,
     PdfInputLimit,
     PdfParserLimit,
     PdfParseFailed,
@@ -74,6 +86,7 @@ impl StructureIssue {
             | Self::TiffIfdCountLimit
             | Self::StructureBlockLimit
             | Self::HeifInventoryLimit
+            | Self::ExrInventoryLimit
             | Self::PdfInputLimit
             | Self::PdfParserLimit
             | Self::PdfReaderOutputLimit
@@ -103,12 +116,25 @@ impl StructureIssue {
             | Self::HeifItemReferencesInvalid
             | Self::HeifDerivationCycle
             | Self::HeifItemLocationInvalid
+            | Self::ExrHeaderInvalid
+            | Self::ExrChannelListInvalid
+            | Self::ExrPreviewInvalid
+            | Self::ExrChunkCountInvalid
+            | Self::ExrChunkTableInvalid
+            | Self::ExrChunkPartInvalid
+            | Self::ExrChunkCoordinatesInvalid
+            | Self::ExrChunkRangeInvalid
+            | Self::ExrChunkOverlap
             | Self::PdfParseFailed
             | Self::PdfPageTreeCycle
             | Self::PdfPageParentUnreadable
             | Self::PdfAttachmentUnreadable => Status::Malformed,
-            Self::UnsafeMemberPath | Self::UnsupportedMember => Status::Unsupported,
-            Self::ArchiveReaderMissing | Self::PdfWorkerFailed => Status::Unavailable,
+            Self::UnsafeMemberPath | Self::UnsupportedMember | Self::ExrProfileUnsupported => {
+                Status::Unsupported
+            }
+            Self::ArchiveReaderMissing | Self::PdfWorkerFailed | Self::ExrPreviewEncodingFailed => {
+                Status::Unavailable
+            }
             Self::PhotoshopDescriptorUnsupported
             | Self::PhotoshopLinkUnresolved
             | Self::HeifItemProfileUnsupported
@@ -204,6 +230,36 @@ impl StructureIssue {
             }
             Self::HeifInventoryLimit => {
                 "The HEIF item inventory reached its item, extent, property, or relationship limit."
+            }
+            Self::ExrHeaderInvalid => "An OpenEXR header attribute, name or boundary is invalid.",
+            Self::ExrProfileUnsupported => {
+                "The OpenEXR version, flags or pixel storage profile are unsupported."
+            }
+            Self::ExrChannelListInvalid => {
+                "An OpenEXR channel list is incomplete or has an invalid entry."
+            }
+            Self::ExrPreviewInvalid => {
+                "OpenEXR preview dimensions and available RGBA bytes do not agree."
+            }
+            Self::ExrPreviewEncodingFailed => "The OpenEXR preview could not be encoded as PNG.",
+            Self::ExrChunkCountInvalid => {
+                "The OpenEXR chunk count is missing or disagrees with the stored geometry and compression."
+            }
+            Self::ExrChunkTableInvalid => {
+                "An OpenEXR chunk offset table extends past the available bytes."
+            }
+            Self::ExrChunkPartInvalid => {
+                "An OpenEXR chunk belongs to a different part than its table entry."
+            }
+            Self::ExrChunkCoordinatesInvalid => {
+                "An OpenEXR chunk does not match its table entry scan line or tile coordinates."
+            }
+            Self::ExrChunkRangeInvalid => {
+                "An OpenEXR chunk points into the headers, is missing or extends past the available bytes."
+            }
+            Self::ExrChunkOverlap => "OpenEXR chunk offsets or byte ranges overlap.",
+            Self::ExrInventoryLimit => {
+                "The OpenEXR part, channel, view, resource or chunk inventory reached its limit."
             }
             Self::PdfInputLimit => "The PDF exceeds the structure reader's input size limit.",
             Self::PdfParserLimit => "The PDF parser reached a stream-decoding limit.",

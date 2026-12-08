@@ -1,4 +1,5 @@
 mod containers;
+pub(super) mod exr;
 pub(super) mod heif;
 mod issues;
 mod models;
@@ -677,6 +678,9 @@ impl Walk<'_> {
             Some(members)
         } else if bytes.starts_with(b"8BPS") {
             Some(photoshop::inspect(self.report, id, bytes, self.deadline))
+        } else if bytes.starts_with(exr::SIGNATURE) {
+            let budget = if depth < MAX_DEPTH { self.remaining } else { 0 };
+            Some(exr::inspect(self.report, id, bytes, budget, self.deadline))
         } else if heif::recognized(bytes) {
             let extension = suffix(name);
             structures::inspect(self.report, id, name, &extension, bytes);

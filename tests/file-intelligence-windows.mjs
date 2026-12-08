@@ -227,7 +227,8 @@ try {
   const document = await deep('structure.pdf');
   assert(observation(document, 'Object index').length >= 7);
   assert.deepEqual(observation(document, 'Pages inspected')[0].boxes.CropBox, [10, 10, 300, 400]);
-  assert.deepEqual(observation(document, 'Pages inspected')[0].links, ['https://example.test/source']);
+  assert.deepEqual(observation(document, 'Pages inspected')[0].links, ['Private URL present']);
+  assert(!JSON.stringify(document).includes('https://example.test/source'));
   const attachment = document.artifacts.find(item => item.name === 'attached.txt');
   assert.equal(attachment.sha256, sha('hello'));
   const gltf = await deep('scene.gltf');
@@ -257,6 +258,7 @@ try {
     const exr = await deep('sample.exr');
     const channels = observation(exr, 'Part 1 · channels');
     assert(channels.some(channel => channel.name === 'G' && channel.sampleType === 'FLOAT'));
+    assert(exr.coverage.some(entry => entry.analyzer === 'OpenEXR chunk layout' && entry.status === 'complete'));
     const tiff = await deep('sample.tiff');
     assert(tiff.blocks.some(block => block.kind === 'TIFF image file directory' && block.offset > 0));
   }

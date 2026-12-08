@@ -27,8 +27,6 @@ pub(super) fn inspect(
         Some(("JPEG segments", jpeg(report, file, bytes)))
     } else if bytes.starts_with(b"RIFF") || bytes.starts_with(b"RF64") {
         Some(("RIFF chunks", riff(report, file, bytes)))
-    } else if bytes.starts_with(b"\x76\x2f\x31\x01") {
-        Some(("OpenEXR headers", exr(report, file, bytes)))
     } else if bytes.get(36..40) == Some(b"acsp") && bytes.len() >= 128 {
         report.fact(file, "ICC", "Profile class", json!(code(&bytes[12..16])));
         report.fact(file, "ICC", "Color space", json!(code(&bytes[16..20])));
@@ -327,105 +325,6 @@ pub(super) fn bmff_box(bytes: &[u8], start: usize, end: usize) -> Option<BmffBox
         end: start + size,
         data,
     })
-}
-
-fn c_string<'a>(bytes: &'a [u8], offset: &mut usize) -> Option<&'a [u8]> {
-    let data = bytes.get(*offset..)?;
-    let end = data.iter().take(256).position(|byte| *byte == 0)?;
-    *offset += end + 1;
-    Some(&data[..end])
-}
-
-fn channels(bytes: &[u8]) -> Vec<Value> {
-    let mut offset = 0;
-    let mut values = Vec::new();
-    while let Some(name) = c_string(bytes, &mut offset) {
-        if name.is_empty() || values.len() >= 64 {
-            break;
-        }
-        let (Some(sample), Some(x), Some(y)) = (
-            le::<4>(bytes, offset),
-            le::<4>(bytes, offset + 8),
-            le::<4>(bytes, offset + 12),
-        ) else {
-            break;
-        };
-        let sample = match u32::from_le_bytes(sample) {
-            0 => "UINT",
-            1 => "HALF",
-            2 => "FLOAT",
-            _ => "Unknown",
-        };
-        values.push(json!({"name": code(name), "sampleType": sample, "sampling": [u32::from_le_bytes(x), u32::from_le_bytes(y)]}));
-        offset += 16;
-    }
-    values
-}
-
-fn exr_value(kind: &[u8], value: &[u8]) -> Value {
-    match (kind, value.len()) {
-        (b"chlist", _) => json!(channels(value)),
-        (b"box2i", 16) => json!(
-            value
-                .chunks_exact(4)
-                .map(|item| i32::from_le_bytes(item.try_into().expect("four bytes")))
-                .collect::<Vec<_>>()
-        ),
-        (b"int", 4) => json!(i32::from_le_bytes(value.try_into().expect("four bytes"))),
-        (b"float", 4) => json!(f32::from_le_bytes(value.try_into().expect("four bytes"))),
-        (b"double", 8) => json!(f64::from_le_bytes(value.try_into().expect("eight bytes"))),
-        (b"string", len) if len <= 512 => json!(code(value)),
-        _ => json!({"type": code(kind), "bytes": value.len()}),
-    }
-}
-
-fn exr(report: &mut Intelligence, file: &str, bytes: &[u8]) -> Status {
-    let Some(version) = le::<4>(bytes, 4).map(u32::from_le_bytes) else {
-        return Status::Malformed;
-    };
-    let multipart = version & 0x1000 != 0;
-    report.fact(file, "OpenEXR", "Version", json!(version & 0xff));
-    report.fact(file, "OpenEXR", "Multipart", json!(multipart));
-    report.fact(
-        file,
-        "OpenEXR",
-        "Deep or non-image",
-        json!(version & 0x0800 != 0),
-    );
-    let mut offset = 8;
-    for part in 1..=32 {
-        loop {
-            let start = offset;
-            let Some(name) = c_string(bytes, &mut offset) else {
-                return Status::Malformed;
-            };
-            if name.is_empty() {
-                if !multipart || bytes.get(offset) == Some(&0) {
-                    report.fact(file, "OpenEXR", "Parts", json!(part));
-                    return Status::Complete;
-                }
-                break;
-            }
-            let Some(kind) = c_string(bytes, &mut offset) else {
-                return Status::Malformed;
-            };
-            let Some(size) = le::<4>(bytes, offset).map(u32::from_le_bytes) else {
-                return Status::Malformed;
-            };
-            let size = size as usize;
-            offset += 4;
-            let Some(value) = bytes.get(offset..offset + size) else {
-                return Status::Malformed;
-            };
-            offset += size;
-            let name = format!("Part {part} · {}", code(name));
-            if !report.block(file, &name, start, offset - start) {
-                return Status::Limit;
-            }
-            report.fact(file, "OpenEXR", &name, exr_value(kind, value));
-        }
-    }
-    Status::Limit
 }
 
 fn pe(report: &mut Intelligence, file: &str, bytes: &[u8]) -> Status {
