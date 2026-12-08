@@ -23,7 +23,7 @@ use forge_core::{
     PreparedRedactionPdf, Project, RedactionRegion, ReplaceAssetRequest, Result, Viewport,
     create_settings_backup, inspect_settings_backup, read_settings_backup,
 };
-use forge_core::{PreparedSemanticPdf, SemanticRender};
+use forge_core::{PreparedSemanticPdf, SemanticRender, VisualResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -537,6 +537,30 @@ enum Command {
     },
     SemanticReview {
         target_id: Uuid,
+    },
+    SemanticVisualInputs {
+        target_id: Uuid,
+    },
+    StageSemanticVisual {
+        target_id: Uuid,
+        source_version: Uuid,
+        destination: PathBuf,
+    },
+    RecordSemanticVisual {
+        target_id: Uuid,
+        source_version: Uuid,
+        result: VisualResult,
+    },
+    SemanticVisualProof {
+        target_id: Uuid,
+        source_version: Uuid,
+        page: u32,
+    },
+    MarkSemanticVisualViewed {
+        target_id: Uuid,
+        source_version: Uuid,
+        page: u32,
+        sha256: String,
     },
     ReviewSemanticRaster {
         target_id: Uuid,
@@ -1568,6 +1592,45 @@ fn execute(
                 })?}),
                 ),
                 Command::SemanticReview { target_id } => project.semantic_review(target_id),
+                Command::SemanticVisualInputs { target_id } => {
+                    Ok(json!(project.semantic_visual_inputs(target_id)?))
+                }
+                Command::StageSemanticVisual {
+                    target_id,
+                    source_version,
+                    destination,
+                } => Ok(json!(project.stage_semantic_visual(
+                    target_id,
+                    source_version,
+                    &destination
+                )?)),
+                Command::RecordSemanticVisual {
+                    target_id,
+                    source_version,
+                    result,
+                } => {
+                    project.record_semantic_visual(target_id, source_version, result)?;
+                    Ok(json!({}))
+                }
+                Command::SemanticVisualProof {
+                    target_id,
+                    source_version,
+                    page,
+                } => project.semantic_visual_proof(target_id, source_version, page),
+                Command::MarkSemanticVisualViewed {
+                    target_id,
+                    source_version,
+                    page,
+                    sha256,
+                } => {
+                    project.mark_semantic_visual_viewed(
+                        target_id,
+                        source_version,
+                        page,
+                        &sha256,
+                    )?;
+                    Ok(json!({}))
+                }
                 Command::ReviewSemanticRaster {
                     target_id,
                     snapshot,

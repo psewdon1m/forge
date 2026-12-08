@@ -20,7 +20,7 @@ import { bundledExifTool } from './bundled-metadata.mjs';
 import { DocumentEdits, chooseDocumentEditor, documentEditorFormat } from './document-edits.mjs';
 import { GitBindings } from './git-bindings.mjs';
 import { conversionTargets, relativeFolder, saverExportFolder, WorkflowRunner } from './workflow-runner.mjs';
-import { reviewRedactionDocumentPage, withRedactionDocumentSource } from './workflow-pdf.mjs';
+import { reviewRedactionDocumentPage, reviewSemanticVisual, scanSemanticVisual, withRedactionDocumentSource } from './workflow-pdf.mjs';
 import { printSemanticDocument } from './privacy-semantic.mjs';
 import { layoutRasterArguments } from './workflow-layout.mjs';
 import { layoutImage, layoutImageFormats, layoutMediaFormats } from './layout-media.mjs';
@@ -2472,6 +2472,73 @@ bridge('semantic-approve', input => reviewSemanticDocument(input, true), { obser
 bridge('semantic-revoke', input => coreRequestWhenAvailable(input, {
   kind: 'revokeSemanticApproval', targetId: input.targetId,
 }), { observe: false });
+bridge('semantic-source-page', input => reviewSemanticSourcePage(input), { observe: false });
+
+const semanticVisualScans = new Map();
+
+async function withSemanticVisualSource(input, sourceVersion, use) {
+  const scratch = await mkdtemp(path.join(tmpdir(), 'forge-semantic-source-'));
+  try {
+    return await withRedactionDocumentSource(path.join(scratch, 'source.snapshot'), async destination => {
+      const staged = await coreRequestWhenAvailable(input, {
+        kind: 'stageSemanticVisual', targetId: input.targetId, sourceVersion, destination,
+      });
+      if (!staged.ok) throw Object.assign(new Error(staged.error.message), { code: staged.error.code, reply: staged });
+      return staged.value;
+    }, use);
+  } finally { await rmdir(scratch).catch(() => {}); }
+}
+
+function scanSemanticSources(input) {
+  const key = input.projectId + '/' + input.targetId;
+  if (semanticVisualScans.has(key)) return semanticVisualScans.get(key);
+  const scan = (async () => {
+    const targetId = input.targetId;
+    const missing = await coreRequestWhenAvailable(input, { kind: 'semanticVisualInputs', targetId });
+    if (!missing.ok) return missing;
+    const issues = new Map();
+    const runtime = path.join(objectRuntime, 'ocr');
+    const available = ['tesseract.cjs', 'eng.traineddata', 'rus.traineddata'].every(file => existsSync(path.join(runtime, file)));
+    const deadline = AbortSignal.timeout(180_000);
+    for (const sourceVersion of missing.value) {
+      if (!available) {
+        issues.set(sourceVersion, 'SEMANTIC_OCR_UNAVAILABLE');
+        continue;
+      }
+      try {
+        deadline.throwIfAborted();
+        const result = await withSemanticVisualSource(input, sourceVersion, (source, snapshot) =>
+          scanSemanticVisual(rendererDirectory, source, snapshot, runtime, deadline));
+        const recorded = await coreRequestWhenAvailable(input, { kind: 'recordSemanticVisual', targetId, sourceVersion, result });
+        if (!recorded.ok) issues.set(sourceVersion, recorded.error.code);
+      } catch (error) {
+        issues.set(sourceVersion, error.code ?? 'SEMANTIC_OCR_INCOMPLETE');
+      }
+    }
+    return { ok: true, value: issues };
+  })().finally(() => semanticVisualScans.delete(key));
+  semanticVisualScans.set(key, scan);
+  return scan;
+}
+
+async function reviewSemanticSourcePage(input) {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { targetId, sourceVersion, page } = input;
+  if (!Number.isSafeInteger(page) || page < 1 || page > 128) {
+    return projectError('INVALID_INPUT', 'Choose an inventoried source page.');
+  }
+  const proof = await coreRequestWhenAvailable(input, { kind: 'semanticVisualProof', targetId, sourceVersion, page });
+  if (!proof.ok) return proof;
+  try {
+    const { pixelSha256, ...image } = await withSemanticVisualSource(input, sourceVersion, (source, snapshot) =>
+      reviewSemanticVisual(rendererDirectory, source, snapshot, page, proof.value));
+    const marked = await coreRequestWhenAvailable(input, { kind: 'markSemanticVisualViewed', targetId, sourceVersion, page, sha256: pixelSha256 });
+    return marked.ok ? { ok: true, value: image } : marked;
+  } catch (error) {
+    return error.reply ?? projectError('SEMANTIC_VISUAL_PREVIEW_UNAVAILABLE', 'The inventoried page could not be reproduced.');
+  }
+}
 
 async function reviewSemanticDocument(input, approving = false) {
   const current = currentAsset(input);
@@ -2480,8 +2547,18 @@ async function reviewSemanticDocument(input, approving = false) {
   if (approving && (riskAccepted !== true || !/^[a-f0-9]{64}$/.test(approvalToken ?? ''))) {
     return projectError('SEMANTIC_REVIEW_REQUIRED', 'Approve the new summary and acknowledge the residual inference risk.');
   }
+  const scan = approving ? null : await scanSemanticSources(input);
+  if (scan && !scan.ok) return scan;
   const draft = await coreRequestWhenAvailable(input, { kind: 'semanticReview', targetId });
   if (!draft.ok) return draft;
+  if (scan?.value.size) {
+    for (const source of draft.value.sources) {
+      if (source.issue === 'SEMANTIC_VISUAL_REVIEW_NEEDED') source.issue = scan.value.get(source.version) ?? source.issue;
+    }
+    if (draft.value.blocked === 'SEMANTIC_VISUAL_REVIEW_NEEDED') {
+      draft.value.blocked = draft.value.sources.find(source => scan.value.has(source.version))?.issue ?? draft.value.blocked;
+    }
+  }
   if (!draft.value.document) return approving
     ? projectError('SEMANTIC_APPROVAL_OUTDATED', 'The new summary is no longer available for approval.') : draft;
   const scratch = await mkdtemp(path.join(tmpdir(), 'forge-semantic-'));

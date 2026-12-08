@@ -145,8 +145,23 @@ impl Project {
         destination: &Path,
     ) -> Result<StagedRedactionDocument> {
         let (mut file, format, renderer) = self.redaction_document(target, source)?;
+        self.stage_privacy_document(
+            &mut file,
+            format,
+            sequence::renderer(format) == Some(renderer),
+            destination,
+        )
+    }
+
+    pub(in crate::project) fn stage_privacy_document(
+        &self,
+        file: &mut SourceFile,
+        format: AssetFormat,
+        raster_sequence: bool,
+        destination: &Path,
+    ) -> Result<StagedRedactionDocument> {
         if svg::supported(format) {
-            let source = svg::stage(self, &mut file, format, destination)?;
+            let source = svg::stage(self, file, format, destination)?;
             return Ok(StagedRedactionDocument {
                 format,
                 sha256: source.sha256,
@@ -157,9 +172,9 @@ impl Project {
                 svg_viewport: Some(source.viewport),
             });
         }
-        if sequence::renderer(format) == Some(renderer) {
+        if raster_sequence {
             let (bytes, identity) =
-                SourceSnapshot::read(self, &mut file, sequence::MAX_SOURCE_BYTES, || Ok(()))?
+                SourceSnapshot::read(self, file, sequence::MAX_SOURCE_BYTES, || Ok(()))?
                     .into_parts();
             let packet = sequence::prepare(&bytes, format)?;
             publish_export(destination, |output| Ok(output.write_all(&packet)?))?;
@@ -175,8 +190,7 @@ impl Project {
         }
         if format == AssetFormat::Docx {
             let (bytes, identity) =
-                SourceSnapshot::read(self, &mut file, word::MAX_DOCX_BYTES, || Ok(()))?
-                    .into_parts();
+                SourceSnapshot::read(self, file, word::MAX_DOCX_BYTES, || Ok(()))?.into_parts();
             word::verify_package(&bytes)?;
             publish_export(destination, |output| Ok(output.write_all(&bytes)?))?;
             return Ok(StagedRedactionDocument {
@@ -191,8 +205,7 @@ impl Project {
         }
         if office::supported(format) {
             let (bytes, identity) =
-                SourceSnapshot::read(self, &mut file, office::MAX_OFFICE_BYTES, || Ok(()))?
-                    .into_parts();
+                SourceSnapshot::read(self, file, office::MAX_OFFICE_BYTES, || Ok(()))?.into_parts();
             let document = office::prepare(format, &bytes)?;
             let input = document.bytes.as_deref().unwrap_or(&bytes);
             publish_export(destination, |output| Ok(output.write_all(input)?))?;
@@ -213,7 +226,7 @@ impl Project {
         };
         let mut digest = String::new();
         publish_export(destination, |output| {
-            digest = SourceSnapshot::copy(self, &mut file, output, limit, || Ok(()))?.sha256;
+            digest = SourceSnapshot::copy(self, file, output, limit, || Ok(()))?.sha256;
             Ok(())
         })?;
         Ok(StagedRedactionDocument {

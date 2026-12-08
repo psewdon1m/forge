@@ -54,7 +54,7 @@ export function encodeRasterPng({ width, height, pixels }) {
   const rowBytes = width * 3;
   const filtered = Buffer.alloc((rowBytes + 1) * height);
   for (let y = 0; y < height; y++) {
-    pixels.copy(filtered, (rowBytes + 1) * y + 1, rowBytes * y, rowBytes * (y + 1));
+    filtered.set(pixels.subarray(rowBytes * y, rowBytes * (y + 1)), (rowBytes + 1) * y + 1);
   }
   return Buffer.concat([
     Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header),

@@ -2,7 +2,7 @@ import { BrowserWindow } from 'electron';
 import { createHash } from 'node:crypto';
 import { open, unlink, writeFile } from 'node:fs/promises';
 import { withDocumentRenderer } from './document-renderer.mjs';
-import { recognizePdfPage } from './workflow-ocr.mjs';
+import { recognizePdfPage, recognizeVisiblePage } from './workflow-ocr.mjs';
 import { writePrivacyPdf } from './privacy-pdf.mjs';
 import { encodeRasterPng, maskRasterState, readRasterSequence } from './privacy-raster-sequence.mjs';
 import { literalDocumentMarkup, maxLiteralBytes } from './privacy-literal.mjs';
@@ -86,8 +86,7 @@ function pdfError(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
-async function renderPrivacyPages(rendererDirectory, source, sourceSha256, render, expectedSheets) {
-  const signal = AbortSignal.timeout(60_000);
+async function renderPrivacyPages(rendererDirectory, source, sourceSha256, render, expectedSheets, signal = AbortSignal.timeout(60_000)) {
   return withDocumentRenderer(rendererDirectory, 'workflow-pdf.html', source, async ({ size, evaluate }) => {
     async function invoke(method, args) {
       const result = await evaluate('window.workflowPdf.' + method + '(...' + JSON.stringify(args) + ')');
@@ -108,7 +107,7 @@ async function renderPrivacyPages(rendererDirectory, source, sourceSha256, rende
       const image = await invoke('raster', [number, format, ...(regions ? [regions] : [])]);
       return { width: image.pixelWidth, height: image.pixelHeight, widthMpt: Math.round(image.width * 1000),
         heightMpt: Math.round(image.height * 1000), pixels: image.bytes, preview: image.preview };
-    }, signal);
+    }, signal, { nativeTextDiffers: (number, visible) => invoke('nativeTextDiffers', [number, visible]) });
   }, { label: 'Privacy PDF rendering', timeout: 25_000, signal, temporarySourceSha256: sourceSha256 });
 }
 
@@ -139,17 +138,18 @@ function renderRasterStates({ pages, animated, output }, render, signal) {
   }, signal, { rasterOutput: output, animated });
 }
 
-async function renderDocumentPages(rendererDirectory, source, { format, sha256, stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence, svgViewport }, render) {
+async function renderDocumentPages(rendererDirectory, source, { format, sha256, stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence, svgViewport }, render, deadline) {
   if (svgViewport) {
-    const signal = AbortSignal.timeout(30_000);
+    const timeout = AbortSignal.timeout(30_000);
+    const signal = deadline ? AbortSignal.any([deadline, timeout]) : timeout;
     const page = await renderStaticSvg(rendererDirectory, source, stagedSha256, svgViewport, signal);
     return renderRasterStates({ pages: [page], animated: false, output: 'png' }, render, signal);
   }
   if (rasterSequence) {
     const bytes = await readStagedDocument(source, stagedSha256, 128 * 1024 * 1024);
-    return renderRasterStates(readRasterSequence(bytes), render, AbortSignal.timeout(60_000));
+    return renderRasterStates(readRasterSequence(bytes), render, deadline ?? AbortSignal.timeout(60_000));
   }
-  if (format === 'pdf') return renderPrivacyPages(rendererDirectory, source, sha256, render);
+  if (format === 'pdf') return renderPrivacyPages(rendererDirectory, source, sha256, render, undefined, deadline);
   if (format === 'docx') return renderPrivacyWordPages(rendererDirectory, source, sha256, render);
   const office = officeInput(format);
   if (!office && !['txt', 'md', 'csv', 'tsv', 'json'].includes(format)) throw pdfError('REDACTION_RENDER_UNSUPPORTED', 'A complete rendering profile is unavailable.');
@@ -165,6 +165,47 @@ async function renderDocumentPages(rendererDirectory, source, { format, sha256, 
       return render(count, raster, signal);
     }, expectedSheets);
   } finally { await unlink(intermediate).catch(() => {}); }
+}
+
+const semanticOcrProfile = 'visible-rgb-v1/tesseract-7.0.0/tessdata-fast-4.1.0/eng+rus';
+
+export async function scanSemanticVisual(rendererDirectory, source, snapshot, runtime, deadline) {
+  return renderDocumentPages(rendererDirectory, source, snapshot, async (pageCount, raster, signal, presentation) => {
+    const pages = [];
+    let pixels = 0;
+    let textBytes = 0;
+    for (let number = 1; number <= pageCount; number++) {
+      signal.throwIfAborted();
+      const page = await raster(number, 'rgb');
+      pixels += page.width * page.height;
+      if (pixels > 128_000_000) throw pdfError('LIMIT', 'The source exceeds the visible OCR pixel limit.');
+      const lines = await recognizeVisiblePage(encodeRasterPng(page), runtime, signal);
+      const visible = lines.map(line => line.text).join('\n');
+      textBytes += Buffer.byteLength(visible) + 1;
+      if (textBytes > 256 * 1024) throw pdfError('LIMIT', 'The source exceeds the visible OCR text limit.');
+      if (lines.some(line => Buffer.byteLength(line.text) > 2048)) {
+        throw pdfError('SEMANTIC_OCR_INCOMPLETE', 'A visible line exceeds the OCR evidence limit.');
+      }
+      const nativeTextDiffers = await presentation?.nativeTextDiffers?.(number, visible) ?? false;
+      pages.push({ number, width: page.width, height: page.height, pixelSha256: byteDigest(page.pixels),
+        nativeTextDiffers, lines });
+    }
+    signal.throwIfAborted();
+    return { profile: semanticOcrProfile, sha256: snapshot.sha256, pageCount, pages };
+  }, deadline);
+}
+
+export async function reviewSemanticVisual(rendererDirectory, source, snapshot, number, proof) {
+  if (snapshot.sha256 !== proof.sha256) throw pdfError('SOURCE_CHANGED', 'The visible source changed.');
+  return renderDocumentPages(rendererDirectory, source, snapshot, async (count, raster) => {
+    if (count !== proof.pageCount) throw pdfError('SOURCE_CHANGED', 'The visible page count changed.');
+    const page = await raster(number, 'rgb');
+    const pixelSha256 = byteDigest(page.pixels);
+    if (pixelSha256 !== proof.pixelSha256) throw pdfError('SOURCE_CHANGED', 'The visible source page changed.');
+    const png = encodeRasterPng(page);
+    if (png.length > 24 * 1024 * 1024) throw pdfError('LIMIT', 'The visible source preview exceeds the size limit.');
+    return { png: png.toString('base64'), pixelSha256, width: page.width, height: page.height };
+  });
 }
 
 export async function reviewRedactionDocumentPage(rendererDirectory, source, snapshot, page, regions) {

@@ -1,5 +1,6 @@
 mod facts;
 mod policy;
+pub(super) mod visual;
 
 pub(super) use policy::DisclosurePolicy;
 
@@ -60,6 +61,10 @@ struct SourceReview {
     coverage: &'static str,
     evidence: Vec<Evidence>,
     issue: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<Uuid>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pages: Vec<visual::PageCoverage>,
 }
 
 #[derive(Serialize)]
@@ -77,6 +82,15 @@ struct Draft {
     coverage: &'static str,
     inference_risk: &'static str,
     counterfactual: &'static str,
+    visual_review_required: Vec<VisualReviewPage>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VisualReviewPage {
+    source_version: Uuid,
+    page: u32,
+    viewed: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -90,6 +104,8 @@ struct Approval {
     document: NeutralDocument,
     preview_sha256: String,
     pixels: PagePixels,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    visual_profile: Option<String>,
 }
 
 fn review_required() -> Error {
@@ -137,6 +153,7 @@ fn source_limit(format: AssetFormat) -> Result<u64> {
     match format {
         AssetFormat::Txt | AssetFormat::Json => Ok(MAX_TEXT),
         AssetFormat::Docx => Ok(MAX_DOCX),
+        format if visual::supported(format) => Ok(MAX_TOTAL),
         _ => Err(unsupported()),
     }
 }
@@ -216,12 +233,26 @@ impl Project {
         let mut identities = Vec::new();
         let mut inventories: Vec<Inventory> = Vec::new();
         let mut reports = Vec::new();
+        let mut visual_hashes = Vec::new();
+        let mut visual_review_required = Vec::new();
         let mut blocked =
             (files.is_empty() || unavailable != 0).then_some("SEMANTIC_INPUT_INCOMPLETE");
         for (index, mut source) in files.into_iter().enumerate() {
             let format = source.format();
+            let version = source.version_id();
             let result = (|| {
                 let format = format.ok_or_else(unsupported)?;
+                if visual::supported(format) {
+                    let identity = SourceSnapshot::copy(
+                        self,
+                        &mut source,
+                        &mut io::sink(),
+                        source_limit(format)?,
+                        || Ok(()),
+                    )?;
+                    let scan = self.semantic_visual_scan(target, &identity)?;
+                    return Ok((identity, scan.inventory.clone(), Some(scan)));
+                }
                 let (bytes, identity) =
                     SourceSnapshot::read(self, &mut source, source_limit(format)?, || Ok(()))?
                         .into_parts();
@@ -232,11 +263,29 @@ impl Project {
                     AssetFormat::Json => facts::structured(&text(&bytes)?)?,
                     _ => facts::inventory(&text(&bytes)?)?,
                 };
-                Ok::<_, Error>((identity, inventory))
+                Ok::<_, Error>((identity, inventory, None))
             })();
             match result {
-                Ok((identity, inventory)) => {
-                    let coverage = if format == Some(AssetFormat::Docx) {
+                Ok((identity, inventory, visual)) => {
+                    let coverage = if let Some(scan) = visual {
+                        visual_hashes.push((version, &scan.hash));
+                        let pages = inventory
+                            .evidence
+                            .iter()
+                            .filter(|item| {
+                                policy.allowed_facts.contains(&item.fact.disclosure_kind())
+                            })
+                            .filter_map(|item| item.visual.as_ref().map(|place| place.page))
+                            .collect::<std::collections::BTreeSet<_>>();
+                        visual_review_required.extend(pages.into_iter().map(|page| {
+                            VisualReviewPage {
+                                source_version: version,
+                                page,
+                                viewed: self.semantic_visual_viewed(target, version, page),
+                            }
+                        }));
+                        "Visible pages and states scanned with local OCR"
+                    } else if format == Some(AssetFormat::Docx) {
                         "Final body text"
                     } else {
                         "Bounded text profile"
@@ -247,6 +296,8 @@ impl Project {
                         coverage,
                         evidence: inventory.evidence.clone(),
                         issue: None,
+                        version: visual.map(|_| version),
+                        pages: visual.map_or_else(Vec::new, |scan| scan.pages.clone()),
                     });
                     identities.push(identity);
                     inventories.push(inventory);
@@ -259,6 +310,10 @@ impl Project {
                         coverage: "Incomplete",
                         evidence: Vec::new(),
                         issue: Some(error.code()),
+                        version: format
+                            .filter(|&format| visual::supported(format))
+                            .map(|_| version),
+                        pages: Vec::new(),
                     });
                 }
             }
@@ -267,6 +322,8 @@ impl Project {
         let rare_role = inventories.iter().any(|inventory| inventory.has_rare_role);
         let coverage = if blocked.is_some() {
             "Incomplete"
+        } else if !visual_hashes.is_empty() {
+            "Complete for the supported text and visible-page OCR profiles"
         } else {
             "Complete for the supported text profile"
         };
@@ -282,15 +339,17 @@ impl Project {
             None
         };
         identities.sort_by_key(|source| source.version_id);
+        visual_hashes.sort_by_key(|&(version, _)| version);
         let snapshot = document
             .as_ref()
             .map(|document| -> Result<String> {
-                Ok(digest(&serde_json::to_vec(&(
-                    RENDERER,
-                    &policy,
-                    &identities,
-                    document,
-                ))?))
+                let state = (RENDERER, &policy, &identities, document);
+                let bytes = if visual_hashes.is_empty() {
+                    serde_json::to_vec(&state)?
+                } else {
+                    serde_json::to_vec(&(state, &visual_hashes))?
+                };
+                Ok(digest(&bytes))
             })
             .transpose()?;
         let counterfactual = if snapshot.is_some() {
@@ -310,6 +369,7 @@ impl Project {
                 coverage,
                 inference_risk: "Unknown outside the supplied recipient context",
                 counterfactual,
+                visual_review_required,
             },
             identities,
         ))
@@ -332,6 +392,13 @@ impl Project {
         if draft.snapshot.as_deref() != Some(snapshot) {
             return Err(outdated());
         }
+        if approval_token.is_some() && draft.visual_review_required.iter().any(|page| !page.viewed)
+        {
+            return Err(Error::Link(
+                "SEMANTIC_VISUAL_PAGE_NOT_REVIEWED",
+                "Open every source page that supports an allowed assertion before approval",
+            ));
+        }
         let approval = Approval {
             schema_version: 1,
             renderer: RENDERER.into(),
@@ -341,6 +408,11 @@ impl Project {
             document: draft.document.ok_or_else(review_required)?,
             preview_sha256: render.preview_sha256,
             pixels: render.pixels,
+            visual_profile: draft
+                .sources
+                .iter()
+                .any(|source| source.version.is_some())
+                .then(|| visual::PROFILE.into()),
         };
         let serialized = serde_json::to_vec(&approval)?;
         let token = digest(&serialized);
@@ -399,11 +471,15 @@ impl Project {
             .ok_or_else(review_required)?;
         let approval: Approval = serde_json::from_slice(&bytes).map_err(|_| outdated())?;
         sources.sort_by_key(SourceFile::version_id);
+        let has_visual = sources
+            .iter()
+            .any(|source| source.format().is_some_and(visual::supported));
         if unavailable != 0
             || sources.is_empty()
             || sources.len() != approval.sources.len()
             || approval.schema_version != 1
             || approval.renderer != RENDERER
+            || approval.visual_profile.as_deref() != has_visual.then_some(visual::PROFILE)
             || approval.policy_digest != digest(&serde_json::to_vec(&policy)?)
             || sources
                 .iter()
@@ -429,13 +505,9 @@ impl Project {
         checkpoint: &mut impl FnMut() -> Result<()>,
     ) -> Result<()> {
         for (mut source, expected) in sources.into_iter().zip(input) {
-            if SourceSnapshot::copy(
-                self,
-                &mut source,
-                &mut io::sink(),
-                MAX_DOCX,
-                &mut *checkpoint,
-            )? != *expected
+            let limit = source_limit(source.format().ok_or_else(unsupported)?)?;
+            if SourceSnapshot::copy(self, &mut source, &mut io::sink(), limit, &mut *checkpoint)?
+                != *expected
             {
                 return Err(outdated());
             }

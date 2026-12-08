@@ -1,5 +1,5 @@
 mod office;
-mod pdf;
+pub(super) mod pdf;
 pub(super) mod raster;
 mod sequence;
 mod word;

@@ -13,7 +13,7 @@ use tiff::{
     tags::Tag,
 };
 
-use super::{AssetFormat, Error, Project, Result, SourceFile, unsupported};
+use super::{AssetFormat, Error, Project, Result, SourceFile, raster, unsupported};
 use crate::{
     local_tool::{Scratch, ToolOutput, run_bounded},
     project::metadata_cleaner::ephemeral,
@@ -59,13 +59,13 @@ fn png_is_animated(input: &mut (impl Read + Seek), length: u64) -> io::Result<bo
     let mut offset = 8;
     for _ in 0..4096 {
         if offset + 12 > length {
-            break;
+            return Ok(false);
         }
         input.read_exact(&mut header)?;
         let size = u64::from(u32::from_be_bytes(header[..4].try_into().unwrap()));
         offset += size + 12;
         if offset > length {
-            break;
+            return Ok(false);
         }
         match &header[4..] {
             b"acTL" => return Ok(true),
@@ -75,7 +75,10 @@ fn png_is_animated(input: &mut (impl Read + Seek), length: u64) -> io::Result<bo
             }
         }
     }
-    Ok(false)
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "too many PNG chunks before image data",
+    ))
 }
 
 pub(super) fn prepare(source: &[u8], format: AssetFormat) -> Result<Vec<u8>> {
@@ -113,7 +116,11 @@ pub fn run_raster_redaction_worker(
         Err(Error::Limit)
     } else {
         match format {
-            Some("png") => animation::apng(&bytes, &mut output),
+            Some("png") if png_is_animated(&mut Cursor::new(&bytes), bytes.len() as u64)? => {
+                animation::apng(&bytes, &mut output)
+            }
+            Some("png") => still(&bytes, AssetFormat::Png, &mut output),
+            Some("jpg" | "jpeg") => still(&bytes, AssetFormat::Jpeg, &mut output),
             Some("gif") => animation::gif(&bytes, &mut output),
             Some("webp") => animation::webp(&bytes, &mut output),
             Some("tiff") => tiff(&bytes, &mut output),
@@ -126,6 +133,14 @@ pub fn run_raster_redaction_worker(
         Err(_) => 2,
     }])?;
     output.flush()
+}
+
+fn still(bytes: &[u8], format: AssetFormat, output: impl Write) -> Result<()> {
+    let (width, height, rgb) = raster::render(bytes, format)?;
+    let mut packet = Packet::new(output, false)?;
+    packet.start_page(width, height)?;
+    packet.output.write_all(&rgb)?;
+    packet.finish(Some(1))
 }
 
 struct Packet<W> {
@@ -147,14 +162,7 @@ impl<W: Write> Packet<W> {
 
     fn page(&mut self, rgba: &RgbaImage) -> Result<()> {
         let (width, height) = rgba.dimensions();
-        check_dimensions(width, height)?;
-        self.pages += 1;
-        self.bytes += 8 + u64::from(width) * u64::from(height) * 3;
-        if self.pages > MAX_STATES || self.bytes > MAX_BYTES {
-            return Err(Error::Limit);
-        }
-        self.output.write_all(&width.to_be_bytes())?;
-        self.output.write_all(&height.to_be_bytes())?;
+        self.start_page(width, height)?;
         let mut row = Vec::with_capacity(width as usize * 3);
         for pixels in rgba.as_raw().chunks_exact(width as usize * 4) {
             row.clear();
@@ -166,6 +174,18 @@ impl<W: Write> Packet<W> {
             }
             self.output.write_all(&row)?;
         }
+        Ok(())
+    }
+
+    fn start_page(&mut self, width: u32, height: u32) -> Result<()> {
+        check_dimensions(width, height)?;
+        self.pages += 1;
+        self.bytes += 8 + u64::from(width) * u64::from(height) * 3;
+        if self.pages > MAX_STATES || self.bytes > MAX_BYTES {
+            return Err(Error::Limit);
+        }
+        self.output.write_all(&width.to_be_bytes())?;
+        self.output.write_all(&height.to_be_bytes())?;
         Ok(())
     }
 

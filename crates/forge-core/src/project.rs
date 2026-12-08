@@ -50,7 +50,7 @@ pub use metadata_cleaner::{FlattenedCleanerPdf, PreparedCleanerRaster};
 mod privacy;
 mod research;
 pub(crate) mod semantic;
-pub use semantic::{PreparedSemanticPdf, SemanticRender};
+pub use semantic::{PreparedSemanticPdf, SemanticRender, visual::VisualResult};
 mod sources;
 mod workflow;
 pub use analysis::{
@@ -190,6 +190,7 @@ pub struct Project {
     cleaner_outputs: std::collections::HashMap<Uuid, metadata_cleaner::Batch>,
     redaction_outputs: std::collections::HashMap<Uuid, content_redaction::Batch>,
     semantic_outputs: std::collections::HashMap<Uuid, semantic::Batch>,
+    semantic_visual: semantic::visual::Scans,
     _lock: File,
 }
 
@@ -539,6 +540,7 @@ impl Project {
             cleaner_outputs: std::collections::HashMap::new(),
             redaction_outputs: std::collections::HashMap::new(),
             semantic_outputs: std::collections::HashMap::new(),
+            semantic_visual: semantic::visual::Scans::new(),
             _lock: lock,
         };
         let (space, _, _) = project.read_head()?;
@@ -1001,6 +1003,8 @@ impl Project {
         self.semantic_outputs.retain(|id, _| {
             !stale_semantic.contains(id) && state.nodes.iter().any(|node| node.id == *id)
         });
+        self.semantic_visual
+            .retain(|id, _| state.nodes.iter().any(|node| node.id == *id));
         Ok(revision)
     }
 

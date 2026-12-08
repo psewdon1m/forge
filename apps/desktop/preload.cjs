@@ -211,6 +211,7 @@ contextBridge.exposeInMainWorld('forge', {
     redactionInputs: input => ipcRenderer.invoke('forge:project:redaction-inputs', input),
     redactionPreview: input => ipcRenderer.invoke('forge:project:redaction-preview', input),
     semanticReview: input => ipcRenderer.invoke('forge:project:semantic-review', input),
+    semanticSourcePage: input => ipcRenderer.invoke('forge:project:semantic-source-page', input),
     semanticApprove: input => ipcRenderer.invoke('forge:project:semantic-approve', input),
     semanticRevoke: input => ipcRenderer.invoke('forge:project:semantic-revoke', input),
     redactionApprove: input => ipcRenderer.invoke('forge:project:redaction-approve', input),

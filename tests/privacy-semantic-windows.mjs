@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import electron from 'electron';
 import { _electron, expect } from '@playwright/test';
 import { zipSync } from 'fflate';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, rgb } from 'pdf-lib';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
 import { chromeCommand } from './chrome-command.mjs';
 
@@ -21,7 +21,8 @@ const project = path.join(run, title);
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const policy = { requireVerification: true, policyId: 'privacy.strict-raster.v1',
   policyDigest: 'd822d4e39da38d33496eba08e05689ac77468743d819660a5239c12f24fbbcc6' };
-const canaries = ['PRIVATE_CONTEXT_19', 'PRIVATE_CONTEXT_4388', 'PRIVATE_COMMENT_SECRET', 'PRIVATE_DELETED_WORD_TEXT'];
+const canaries = ['PRIVATE_CONTEXT_19', 'PRIVATE_CONTEXT_4388', 'PRIVATE_COMMENT_SECRET', 'PRIVATE_DELETED_WORD_TEXT',
+  'PRIVATE_HIDDEN_ALPHA', 'PRIVATE_SCANNED_BETA', 'PRIVATE_VISIBLE_GAMMA'];
 const core = new CoreClient(executable);
 let revision;
 let app;
@@ -98,6 +99,39 @@ async function verifyPdf(bytes, approved) {
   assert(!bytes.includes('/ActualText') && !bytes.includes('/Author') && !bytes.includes('/Font') && !bytes.includes('/Metadata'));
 }
 
+async function rasterFixture(sentence, privateLabel, withFace = false) {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([500, 260]);
+  page.drawText(sentence, { x: 30, y: 175, size: 23 });
+  page.drawText(privateLabel, { x: 30, y: 135, size: 18 });
+  if (withFace) {
+    page.drawCircle({ x: 252, y: 72, size: 45, color: rgb(0.93, 0.77, 0.55) });
+    page.drawCircle({ x: 239, y: 83, size: 4, color: rgb(0.1, 0.13, 0.17) });
+    page.drawCircle({ x: 265, y: 83, size: 4, color: rgb(0.1, 0.13, 0.17) });
+    page.drawLine({ start: { x: 242, y: 57 }, end: { x: 262, y: 57 }, thickness: 3 });
+  }
+  const rendered = spawnSync('pdftoppm', ['-png', '-r', '200', '-singlefile', '-'], {
+    input: Buffer.from(await pdf.save()), timeout: 20_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true,
+  });
+  assert.ifError(rendered.error);
+  assert.equal(rendered.status, 0, rendered.stderr?.toString());
+  assert(rendered.stdout.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])));
+  return rendered.stdout;
+}
+
+async function visualFixtures() {
+  const pdf = await PDFDocument.create({ updateMetadata: false });
+  const hidden = pdf.addPage([500, 260]);
+  hidden.drawText('Document processing was declined. ' + canaries[4], { x: 30, y: 175, size: 14 });
+  hidden.drawRectangle({ x: 0, y: 0, width: 500, height: 260, color: rgb(1, 1, 1) });
+  const scanned = await pdf.embedPng(await rasterFixture('Document processing is complete.', canaries[5]));
+  pdf.addPage([500, 260]).drawImage(scanned, { x: 0, y: 0, width: 500, height: 260 });
+  return {
+    '01-input.pdf': await pdf.save(),
+    '02-image.png': await rasterFixture('The recipient confirmed receipt.', canaries[6], true),
+  };
+}
+
 try {
   await request({ kind: 'createIn', parent: run, title });
   revision = (await request({ kind: 'view' })).revision;
@@ -119,6 +153,12 @@ try {
   await createFolder('ambiguous', { '01-text.txt': 'Did Alice confirm receipt? If processing is complete, proceed.\n«В примере.\nОбработка документа завершена.\nКонец цитаты».\n```\nProcessing is complete.\n```' });
   await createFolder('contradictory', { '01-text.txt': 'Обработка документа завершена. Обработка документа не завершена.' });
   await createFolder('english', { '01-text.txt': 'The recipient confirmed receipt. Document processing is complete.' });
+  const withVisual = !!process.env.FORGE_OBJECT_RUNTIME;
+  const withoutOcr = process.env.FORGE_SEMANTIC_EXPECT_MISSING_OCR === '1';
+  if (withVisual) {
+    await createFolder('visual', await visualFixtures());
+    await createFolder('public-visual');
+  }
   await createFolder('public-first');
   await createFolder('public-second');
   await createFolder('public-english');
@@ -144,6 +184,32 @@ try {
     { config: { disclosurePolicy: JSON.stringify({ ...firstReview.policy, outputLanguage: 'en' }) } });
   assert.deepEqual((await request({ kind: 'semanticReview', targetId: english })).document,
     { language: 'en', processing: 'complete', receiptConfirmed: true, removedSection: false });
+  let visual;
+  if (withVisual) {
+    visual = await semanticSource('visual', 'Semantic visible inputs', 2030);
+    const missing = await request({ kind: 'semanticVisualInputs', targetId: visual });
+    assert.equal(missing.length, 2);
+    assert.equal((await request({ kind: 'semanticReview', targetId: visual })).blocked, 'SEMANTIC_VISUAL_REVIEW_NEEDED');
+    const fixture = await readFile(path.join(project, 'visual', '01-input.pdf'));
+    const profile = 'visible-rgb-v1/tesseract-7.0.0/tessdata-fast-4.1.0/eng+rus';
+    const page = { number: 1, width: 150, height: 120, pixelSha256: '1'.repeat(64), nativeTextDiffers: false,
+      lines: [{ text: 'Document processing is complete.', box: [6, 8, 120, 20], confidence: 40 }] };
+    const record = (pages, pageCount, sha256 = digest(fixture)) => core.request({
+      kind: 'recordSemanticVisual', targetId: visual, sourceVersion: missing[0],
+      result: { sha256, profile, pageCount, pages },
+    });
+    assert.equal((await record([page], 2)).error?.code, 'SEMANTIC_OCR_INCOMPLETE');
+    assert.equal((await record([page], 1)).error?.code, 'SEMANTIC_OCR_LOW_CONFIDENCE');
+    assert.equal((await record([page], 1, 'f'.repeat(64))).error?.code, 'SEMANTIC_APPROVAL_OUTDATED');
+    const quoted = text => [{ ...page.lines[0], text, confidence: 97 }];
+    const recordedQuote = await record([
+      { ...page, lines: quoted('«Начало цитаты.') },
+      { ...page, number: 2, lines: quoted('Обработка документа завершена.') },
+    ], 2);
+    assert(recordedQuote.ok, JSON.stringify(recordedQuote.error));
+    assert.equal((await request({ kind: 'semanticReview', targetId: visual })).sources[0].evidence.length, 0);
+    await saver(visual, 'Visual release', 'public-visual', 2030);
+  }
   const forbiddenPolicy = { ...firstReview.policy, recipientKnowledgeModel: 'known-background-facts', knownBackgroundFacts: ['unique-receipt'] };
   const known = await semanticSource('first', 'Known unique receipt', 1450,
     { config: { disclosurePolicy: JSON.stringify(forbiddenPolicy) } });
@@ -184,16 +250,51 @@ try {
   await assert.rejects(readdir(path.join(project, 'public-first', 'publication')), { code: 'ENOENT' });
 
   const published = [];
-  for (const [index, [label, folder]] of [['Semantic first', 'public-first'], ['Semantic second', 'public-second'], ['Semantic English', 'public-english']].entries()) {
+  const cases = [['Semantic first', 'public-first'], ['Semantic second', 'public-second'], ['Semantic English', 'public-english']];
+  if (withVisual && !withoutOcr) cases.push(['Semantic visible inputs', 'public-visual']);
+  for (const [index, [label, folder]] of cases.entries()) {
     await page.getByRole('article', { name: label, exact: true }).dblclick();
     const editor = page.getByRole('region', { name: 'Semantic De-identification review' });
     const preview = editor.getByRole('img', { name: 'Final public summary' });
     const go = editor.getByRole('button', { name: 'Run verified de-identification' });
-    await expect(preview).toBeVisible();
+    await expect(preview).toBeVisible({ timeout: 45_000 });
     await expect(go).toBeDisabled();
     if (index === 0) {
       await expect(editor.getByText('Possible links across sources were found.', { exact: false })).toBeVisible();
       await expect(editor.getByText('The source describes a unique role.', { exact: false })).toBeVisible();
+    }
+    if (folder === 'public-visual') {
+      const review = await page.evaluate(async () => {
+        const api = window.forge.project;
+        const { space } = (await api.view()).value;
+        const targetId = space.nodes.find(node => node.label === 'Semantic visible inputs').id;
+        const input = { projectId: space.projectId, targetId };
+        const result = await api.semanticReview(input);
+        if (!result.ok) return result;
+        return { ...result.value, attempted: await api.semanticApprove({
+          ...input, approvalToken: result.value.approvalToken, riskAccepted: true,
+        }) };
+      });
+      assert.equal(review.attempted.error?.code, 'SEMANTIC_VISUAL_PAGE_NOT_REVIEWED');
+      assert.deepEqual(review.sources.map(source => source.pages.map(item => item.number)), [[1, 2], [1]]);
+      assert.equal(review.sources[0].pages[0].lineCount, 0);
+      assert.equal(review.sources[0].pages[0].nativeTextDiffers, true);
+      assert.equal(review.sources[0].evidence[0].visual.page, 2);
+      assert.equal(review.sources[1].evidence[0].visual.page, 1);
+      assert(!JSON.stringify(review.sources).includes(canaries[4]));
+      const confirm = editor.getByRole('button', { name: 'Approve public summary' });
+      await editor.getByLabel('I reviewed the allowed facts and residual inference risk.').check();
+      await expect(confirm).toBeDisabled();
+      for (const [source, num] of [['Source 1 · PDF', 2], ['Source 2 · PNG', 1]]) {
+        await editor.getByText(source, { exact: true }).click();
+        await editor.getByRole('button', { name: 'Inspect page ' + num, exact: true }).click();
+        const proof = editor.getByRole('img', { name: 'Private source page' });
+        await expect(proof).toBeVisible();
+        const proofImage = await proof.getAttribute('src');
+        await writeFile(path.join(run, 'private-fixture-page-' + num + '.png'), Buffer.from(proofImage.split(',')[1], 'base64'));
+        await editor.getByRole('button', { name: 'Close private preview' }).click();
+      }
+      await expect(confirm).toBeEnabled();
     }
     const approved = await pixels(preview);
     const previewBytes = await preview.getAttribute('src');
@@ -211,6 +312,24 @@ try {
   }
   assert.deepEqual(published[0], published[1]);
   assert.notDeepEqual(published[0], published[2]);
+  if (withVisual && !withoutOcr) {
+    assert.deepEqual(published[0], published[3]);
+    const imagePath = path.join(project, 'visual', '02-image.png');
+    await writeFile(imagePath, Buffer.concat([await readFile(imagePath), Buffer.from('changed after OCR')]));
+    const changed = await page.evaluate(async id => {
+      const api = window.forge.project;
+      const { space } = (await api.view()).value;
+      return api.runWorkflow({ projectId: space.projectId, nodeId: id });
+    }, visual);
+    assert(changed.ok && changed.value.failed === 1, JSON.stringify(changed));
+  } else if (withVisual) {
+    await page.getByRole('article', { name: 'Semantic visible inputs', exact: true }).dblclick();
+    const editor = page.getByRole('region', { name: 'Semantic De-identification review' });
+    await expect(editor.getByRole('alert')).toContainText('The local English and Russian OCR component is unavailable.');
+    await expect(editor.getByRole('button', { name: 'Approve public summary' })).toBeDisabled();
+    await expect(editor.getByRole('img', { name: 'Final public summary' })).toHaveCount(0);
+    await page.locator('.plain-header').getByRole('button', { name: 'Back', exact: true }).click();
+  }
   const db = new DatabaseSync(path.join(project, '.forge', 'workspace.sqlite'), { readOnly: true });
   let receipt;
   try {
@@ -250,9 +369,13 @@ try {
     return api.runWorkflow({ projectId: view.space.projectId, nodeId: id });
   }, { id: second, policy: secondReview.policy });
   assert(changedPolicy.ok && changedPolicy.value.failed === 1, JSON.stringify(changedPolicy));
-  console.log(JSON.stringify({ outcome: 'PASS', run, reports: 3, reportLanguages: ['ru', 'en'], counterfactualByteEquality: true, unsupportedAndContradictoryClaimsBlocked: true,
+  console.log(JSON.stringify({ outcome: 'PASS', run, reports: published.length, reportLanguages: ['ru', 'en'], counterfactualByteEquality: true, unsupportedAndContradictoryClaimsBlocked: true,
     knownLinkabilityBlocked: true, privateLinkIndicators: true, hiddenWordPartsExcluded: true, requiredApproval: true, exactApprovedPixels: true,
-    markerPolicyTested: true, nonPrimarySourceMutationBlocked: true, policyRoundTripRequiresNewApproval: true }));
+    markerPolicyTested: true, nonPrimarySourceMutationBlocked: true, policyRoundTripRequiresNewApproval: true, ...(withVisual && !withoutOcr && {
+      hiddenPdfTextExcluded: true, scannedPageAndImageFacts: true, requiredPrivatePageReview: true,
+      incorrectSnapshotIncompleteAndLowConfidenceOcrRejected: true, sourcePixelsExcludedFromRelease: true,
+      changedVisualInputBlocked: true, crossPageQuotationExcluded: true,
+    }), ...(withVisual && withoutOcr && { missingOcrBlockedVisualRelease: true, textReleaseStillAvailable: true }) }));
 } finally {
   core.close();
   await app?.close();

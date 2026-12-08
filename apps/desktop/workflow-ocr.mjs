@@ -87,10 +87,13 @@ try {
 } finally { $file.Dispose() }
 `, 'utf16le').toString('base64');
 
-async function bundledOcr(runtime, image, signal) {
-  const worker = new Worker(new URL('./workflow-ocr-worker.mjs', import.meta.url), { workerData: { runtime, image } });
+async function bundledOcr(runtime, image, signal, strict = false) {
+  const worker = new Worker(new URL('./workflow-ocr-worker.mjs', import.meta.url), {
+    workerData: { runtime, image, strict },
+    ...(strict ? { env: {}, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 128 } } : {}),
+  });
   try {
-    const deadline = AbortSignal.timeout(8_000);
+    const deadline = AbortSignal.timeout(strict ? 12_000 : 8_000);
     const [lines] = await once(worker, 'message', { signal: signal ? AbortSignal.any([signal, deadline]) : deadline });
     return { language: 'en+ru', method: 'portableOcr', ocrStatus: 'complete', lines, faces: [], faceStatus: 'unsupported' };
   } catch {
@@ -99,6 +102,19 @@ async function bundledOcr(runtime, image, signal) {
   } finally {
     await worker.terminate();
   }
+}
+
+export async function recognizeVisiblePage(png, runtime, signal) {
+  const completeRuntime = runtime && ['tesseract.cjs', 'eng.traineddata', 'rus.traineddata']
+    .every(file => existsSync(path.join(runtime, file)));
+  if (!completeRuntime) {
+    throw Object.assign(new Error('The local English and Russian OCR component is unavailable'), { code: 'SEMANTIC_OCR_UNAVAILABLE' });
+  }
+  if (png.length <= 16 * 1024 * 1024) {
+    const result = await bundledOcr(runtime, png, signal, true);
+    if (result) return result.lines;
+  }
+  throw Object.assign(new Error('The visible page could not be inventoried completely by local OCR'), { code: 'SEMANTIC_OCR_INCOMPLETE' });
 }
 
 export async function recognizePdfPage(rasterize, directory, { structured = false, faces = false, signal, runtime } = {}) {

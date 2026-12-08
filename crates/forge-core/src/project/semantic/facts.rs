@@ -23,7 +23,7 @@ pub(super) enum Fact {
 }
 
 impl Fact {
-    fn disclosure_kind(self) -> FactKind {
+    pub(super) fn disclosure_kind(self) -> FactKind {
         match self {
             Self::Processing(_) | Self::ProcessingNegated(_) => FactKind::ProcessingStatus,
             Self::Receipt(_) => FactKind::ReceiptConfirmation,
@@ -37,6 +37,8 @@ pub(super) struct Evidence {
     pub line: usize,
     pub excerpt: String,
     pub fact: Fact,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visual: Option<super::visual::Location>,
 }
 
 #[derive(Clone, Default)]
@@ -121,6 +123,7 @@ pub(super) fn inventory(text: &str) -> Result<Inventory> {
                         line: line + 1,
                         excerpt: excerpt(sentence),
                         fact,
+                        visual: None,
                     }));
                 if report.evidence.len() > 128 {
                     return Err(Error::Limit);
@@ -301,6 +304,7 @@ pub(super) fn structured(text: &str) -> Result<Inventory> {
             line: 0,
             excerpt: "processingStatus".into(),
             fact: Fact::Processing(value),
+            visual: None,
         });
     }
     if let Some(value) = input.receipt_confirmed {
@@ -308,6 +312,7 @@ pub(super) fn structured(text: &str) -> Result<Inventory> {
             line: 0,
             excerpt: "receiptConfirmed".into(),
             fact: Fact::Receipt(value),
+            visual: None,
         });
     }
     Ok(report)

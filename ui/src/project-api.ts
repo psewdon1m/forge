@@ -206,7 +206,11 @@ export type SemanticPolicy = {
 export type SemanticReview = {
   policy: SemanticPolicy; coverage: string; inferenceRisk: string; counterfactual: string;
   sources: { source: number; format: AssetFormat | null; coverage: string; issue: string | null;
-    evidence: { line: number; excerpt: string; fact: { kind: 'processing' | 'processing-negated' | 'receipt'; value: string | boolean } }[] }[];
+    version?: string;
+    pages?: { number: number; width: number; height: number; nativeTextDiffers: boolean; lineCount: number }[];
+    evidence: { line: number; excerpt: string; fact: { kind: 'processing' | 'processing-negated' | 'receipt'; value: string | boolean };
+      visual?: { page: number; box: [number, number, number, number]; confidence: number } }[] }[];
+  visualReviewRequired: { sourceVersion: string; page: number; viewed: boolean }[];
   blocked: string | null; linkIndicators: number; rareRole: boolean;
   png?: string; approved?: boolean; approvalToken?: string;
 };
@@ -757,6 +761,7 @@ declare global {
         redactionInputs(input: AnalysisTarget): Promise<Reply<{ files: RedactionInput[]; unavailable: number }>>;
         redactionPreview(input: RedactionRequest & { regions: RedactionRegion[] }): Promise<Reply<RedactionPreview>>;
         semanticReview(input: AnalysisTarget): Promise<Reply<SemanticReview>>;
+        semanticSourcePage(input: AnalysisTarget & { sourceVersion: string; page: number }): Promise<Reply<{ png: string; width: number; height: number }>>;
         semanticApprove(input: AnalysisTarget & { approvalToken: string; riskAccepted: boolean }): Promise<Reply<{ approved: boolean }>>;
         semanticRevoke(input: AnalysisTarget): Promise<Reply<object>>;
         redactionApprove(input: RedactionRequest & { regions: RedactionRegion[]; approvalToken: string }): Promise<Reply<object>>;

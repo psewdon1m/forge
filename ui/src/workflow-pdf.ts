@@ -8,7 +8,7 @@ declare global {
   interface Window {
     workflowPdfSource: { read(start: number, end: number): Promise<Uint8Array> };
     workflowPdf: { open: typeof open; page: typeof convertPage; layers: typeof compareLayers;
-      raster: typeof rasterPage; worksheetPages: typeof worksheetPages };
+      raster: typeof rasterPage; worksheetPages: typeof worksheetPages; nativeTextDiffers: typeof nativeTextDiffers };
   }
 }
 
@@ -133,6 +133,29 @@ function compareLayers(number: number, limit: number) {
   });
 }
 
+function nativeTextDiffers(number: number, visible: string) {
+  return reply(async () => {
+    const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    const page = await pdf.getPage(number);
+    const stream = page.streamTextContent().getReader();
+    let text = '';
+    try {
+      for (;;) {
+        const entry = await stream.read();
+        if (entry.done) break;
+        for (const item of entry.value.items) {
+          if ('str' in item) text += item.str;
+          if (text.length > 256 * 1024) throw new Error('The PDF text comparison exceeds the inventory limit.');
+        }
+      }
+      return normalize(text) !== normalize(visible);
+    } finally {
+      await stream.cancel().catch(() => {});
+      page.cleanup();
+    }
+  });
+}
+
 function rasterPage(number: number, format: 'png' | 'rgb' | 'review' = 'png', regions?: RedactionRegion[]) {
   return reply(async () => {
     const page = await pdf.getPage(number);
@@ -155,4 +178,4 @@ function worksheetPages() {
   });
 }
 
-window.workflowPdf = { open, page: convertPage, layers: compareLayers, raster: rasterPage, worksheetPages };
+window.workflowPdf = { open, page: convertPage, layers: compareLayers, raster: rasterPage, worksheetPages, nativeTextDiffers };

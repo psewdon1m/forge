@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { SemanticBackground, SemanticFactClass, SemanticPolicy, SemanticRecipient, SemanticReview } from './project-api';
 import type { WorkflowStatus } from './workflow-controls';
 import './semantic-plain.css';
@@ -14,13 +14,18 @@ const background = [
 ] as const;
 const reason: Record<string, string> = {
   SEMANTIC_INPUT_INCOMPLETE: 'Connect a complete set of files.',
-  SEMANTIC_INPUT_UNSUPPORTED: 'A connected format is outside the supported text profile.',
+  SEMANTIC_INPUT_UNSUPPORTED: 'A connected format is outside the supported semantic profiles.',
+  SEMANTIC_VISUAL_REVIEW_NEEDED: 'Scan all visible pages or frames before review.',
+  SEMANTIC_OCR_UNAVAILABLE: 'The local English and Russian OCR component is unavailable.',
+  SEMANTIC_OCR_INCOMPLETE: 'Local OCR could not finish the visible-page inventory.',
+  SEMANTIC_OCR_LOW_CONFIDENCE: 'The OCR confidence of a detected assertion is too low. Provide a clearer source.',
   SEMANTIC_LINKABILITY: 'The supplied recipient context could link this report to the source. Change the disclosure policy before review.',
   UNSUPPORTED_LANGUAGE_FOR_VERIFIED_SEMANTIC_RELEASE: 'An input contains writing outside the supported Russian and English profile.',
   UNSUPPORTED_CLAIM: 'The connected sources do not establish a consistent allowed statement.',
   DOCX_UNREADABLE: 'The Word document needs a profile for its additional content or layout.',
 };
 const explain = (code: string) => reason[code] ?? code.replaceAll('_', ' ').toLowerCase();
+type SourcePreview = { sourceVersion: string; page: number; png: string; width: number; height: number };
 
 export function SemanticPlain({ projectId, targetId, inputRevision, disabled, status, onSave, onApprovalChanged, onRun }: {
   projectId: string; targetId: string; inputRevision: string; disabled: boolean; status?: WorkflowStatus;
@@ -34,6 +39,8 @@ export function SemanticPlain({ projectId, targetId, inputRevision, disabled, st
   const [imageReady, setImageReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
+  const [sourcePreview, setSourcePreview] = useState<SourcePreview>();
+  const previewRequest = useRef(0);
 
   useEffect(() => {
     let current = true;
@@ -41,6 +48,8 @@ export function SemanticPlain({ projectId, targetId, inputRevision, disabled, st
     setImageReady(false);
     setRiskAccepted(false);
     setFailure('');
+    setSourcePreview(undefined);
+    previewRequest.current++;
     api.semanticReview({ projectId, targetId }).then(reply => {
       if (!current) return;
       if (reply.ok) {
@@ -55,6 +64,8 @@ export function SemanticPlain({ projectId, targetId, inputRevision, disabled, st
   const dirty = JSON.stringify(policy) !== JSON.stringify(review.policy);
   const locked = disabled || busy;
   const known = policy.recipientKnowledgeModel === 'known-background-facts';
+  const pagesNeeded = review.visualReviewRequired.filter(page => !page.viewed).length;
+  const proofSource = review.sources.find(source => source.version === sourcePreview?.sourceVersion);
   function toggleFact(value: SemanticFactClass, enabled: boolean) {
     setPolicy(current => current && ({ ...current, purpose: 'publish-anonymous-summary',
       allowedFacts: enabled ? [...current.allowedFacts, value].sort() : current.allowedFacts.filter(item => item !== value) }));
@@ -92,6 +103,23 @@ export function SemanticPlain({ projectId, targetId, inputRevision, disabled, st
       onApprovalChanged();
     } catch { setFailure('Could not reopen the approval.'); }
     finally { setBusy(false); }
+  }
+  async function inspectPage(sourceVersion: string, page: number) {
+    const request = ++previewRequest.current;
+    setSourcePreview(undefined);
+    setFailure('');
+    try {
+      const reply = await api.semanticSourcePage({ projectId, targetId, sourceVersion, page });
+      if (request !== previewRequest.current) return;
+      if (reply.ok) setSourcePreview({ sourceVersion, page, ...reply.value });
+      else setFailure(reply.error.message);
+    } catch { if (request === previewRequest.current) setFailure('Could not open the private source page.'); }
+  }
+  function showReviewedPage({ sourceVersion, page }: SourcePreview) {
+    setReview(current => current && ({ ...current,
+      visualReviewRequired: current.visualReviewRequired.map(entry =>
+        entry.sourceVersion === sourceVersion && entry.page === page ? { ...entry, viewed: true } : entry),
+    }));
   }
 
   return <section className="semantic-plain" aria-label="Semantic De-identification review">
@@ -144,13 +172,41 @@ export function SemanticPlain({ projectId, targetId, inputRevision, disabled, st
         {review.sources.map(source => <details key={source.source}>
           <summary>Source {source.source}{source.format ? ` · ${source.format.toUpperCase()}` : ''}</summary>
           <p>{source.issue ? explain(source.issue) : source.coverage}</p>
-          {source.evidence.length ? <ul>{source.evidence.map(({ line, excerpt, fact }, index) => <li key={index}>
-            {line > 0 ? `Line ${line}: ` : ''}{excerpt} <span>({fact.kind}, {String(fact.value)})</span>
+          {source.pages && source.version && <>
+            <p>{source.pages.length} pages or frames scanned. {source.pages.filter(page => page.lineCount === 0).length} with no recognized text.</p>
+            {source.pages.some(page => page.nativeTextDiffers) && <p>The PDF text layer differs from visible OCR on at least one page.</p>}
+            <label>Inspect a private source page
+              <select disabled={locked} value={sourcePreview && sourcePreview.sourceVersion === source.version ? sourcePreview.page : ''}
+                onChange={event => void inspectPage(source.version!, Number(event.currentTarget.value))}>
+                <option value="" disabled>Choose page or frame</option>
+                {source.pages.map(page => <option key={page.number} value={page.number}>{page.number}</option>)}
+              </select>
+            </label>
+          </>}
+          {source.evidence.length ? <ul>{source.evidence.map(({ line, excerpt, fact, visual }, index) => <li key={index}>
+            {visual && source.version
+              ? <button type="button" disabled={locked} onClick={() => void inspectPage(source.version!, visual.page)}>Inspect page {visual.page}</button>
+              : line > 0 && <span>Line {line} · </span>}
+            {visual && <span> OCR {visual.confidence}% · </span>}{excerpt} <span>({fact.kind}, {String(fact.value)})</span>
           </li>)}</ul> : <p>No supported assertion found.</p>}
         </details>)}
       </section>
     </div>
     <section className="semantic-preview" aria-label="New public document">
+      {sourcePreview && <section className="semantic-source-preview" aria-label="Private source preview">
+        <h3>Private source {proofSource?.source} · Page or frame {sourcePreview.page}</h3>
+        <button type="button" onClick={() => { previewRequest.current++; setSourcePreview(undefined); }}>Close private preview</button>
+        <div className="semantic-source-image">
+          <img alt="Private source page" src={`data:image/png;base64,${sourcePreview.png}`} onLoad={() => showReviewedPage(sourcePreview)} />
+          {proofSource?.evidence.filter(item => item.visual?.page === sourcePreview.page).map(({ visual }, index) => {
+            const [x, y, width, height] = visual!.box;
+            return <span key={index} aria-hidden="true" style={{
+              left: `${x / sourcePreview.width * 100}%`, top: `${y / sourcePreview.height * 100}%`,
+              width: `${width / sourcePreview.width * 100}%`, height: `${height / sourcePreview.height * 100}%`,
+            }} />;
+          })}
+        </div>
+      </section>}
       <h3>New public document</h3>
       {dirty ? <p>Save the policy to review the revised report.</p>
         : review.png ? <img key={review.approvalToken} alt="Final public summary" src={`data:image/png;base64,${review.png}`} onLoad={() => setImageReady(true)} />
@@ -163,9 +219,10 @@ export function SemanticPlain({ projectId, targetId, inputRevision, disabled, st
       {review.rareRole && <p>The source describes a unique role. The public template excludes the role.</p>}
       {review.linkIndicators > 0 && <p>Possible links across sources were found. Consider what the recipient already knows.</p>}
       {review.blocked && <p role="alert">{explain(review.blocked)}</p>}
+      {!review.blocked && !review.approved && pagesNeeded > 0 && <p>Inspect {pagesNeeded} source pages supporting the allowed facts before approval.</p>}
       {!review.approved && <label><input type="checkbox" checked={riskAccepted} disabled={locked || dirty || !imageReady}
         onChange={event => setRiskAccepted(event.currentTarget.checked)} /> I reviewed the allowed facts and residual inference risk.</label>}
-      <button type="button" disabled={locked || dirty || !imageReady || (!review.approved && !riskAccepted)}
+      <button type="button" disabled={locked || dirty || !imageReady || (!review.approved && (!riskAccepted || pagesNeeded > 0))}
         onClick={() => void (review.approved ? reopen() : approve())}>{review.approved ? 'Reopen approval' : 'Approve public summary'}</button>
       <button type="button" disabled={locked || dirty || !imageReady || !review.approved} onClick={onRun}>Run verified de-identification</button>
       <button type="button" disabled={locked || dirty} onClick={() => setAttempt(value => value + 1)}>Refresh review</button>
