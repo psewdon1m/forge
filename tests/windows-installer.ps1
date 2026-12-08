@@ -3,24 +3,37 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string]$Version,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$PackageSha256,
     [string]$PreviousDelivery,
-    [switch]$RequireOffline
+    [switch]$RequireOffline,
+    [string]$OfflineIsolationExceptionReason,
+    [string]$NativeInstallEvidence
 )
 
 $ErrorActionPreference = 'Stop'
 $networkChecks = [Collections.Generic.List[string]]::new()
-function Confirm-Offline([string]$Checkpoint) {
-    if (!$RequireOffline) { return }
-    $connected = @([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object {
+function Get-ActiveNonLoopbackCount {
+    return @([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object {
         $_.OperationalStatus -eq [System.Net.NetworkInformation.OperationalStatus]::Up -and
         $_.NetworkInterfaceType -ne [System.Net.NetworkInformation.NetworkInterfaceType]::Loopback
-    })
-    if ($connected.Count) {
+    }).Count
+}
+
+function Confirm-Offline([string]$Checkpoint) {
+    if (!$RequireOffline) { return }
+    if (Get-ActiveNonLoopbackCount) {
         throw "Offline qualification requires a Windows environment with no active non-loopback adapters ($Checkpoint)."
     }
     $networkChecks.Add($Checkpoint)
 }
 
-Confirm-Offline 'preflight'
+$recordException = $PSBoundParameters.ContainsKey('OfflineIsolationExceptionReason')
+if ($recordException) {
+    if (!$RequireOffline -or $PreviousDelivery -or [string]::IsNullOrWhiteSpace($OfflineIsolationExceptionReason) -or !$NativeInstallEvidence) {
+        throw 'The offline isolation exception requires -RequireOffline, a reason, and native install evidence for the same installer. Wizard upgrades require their own verification.'
+    }
+} else {
+    if ($NativeInstallEvidence) { throw 'Native install evidence is used only with the explicit offline isolation exception.' }
+    Confirm-Offline 'preflight'
+}
 $installerPath = (Resolve-Path -LiteralPath $Installer).ProviderPath
 $metadata = (Get-Item -LiteralPath $installerPath).VersionInfo
 $fileVersion = @($metadata.FileMajorPart, $metadata.FileMinorPart, $metadata.FileBuildPart, $metadata.FilePrivatePart) -join '.'
@@ -28,6 +41,38 @@ $productVersion = $metadata.ProductVersion.TrimEnd()
 if ($fileVersion -ne "$Version.0" -or $productVersion -ne $Version) {
     throw "Unexpected installer file version $fileVersion and product version $productVersion."
 }
+
+if ($recordException) {
+    $connected = Get-ActiveNonLoopbackCount
+    if (!$connected) { throw 'Offline network preflight passed. Run the installer qualification with -RequireOffline.' }
+    $installerSha256 = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $evidencePath = (Resolve-Path -LiteralPath $NativeInstallEvidence).ProviderPath
+    $evidence = Get-Content -Raw -LiteralPath $evidencePath | ConvertFrom-Json
+    if ($evidence.nativeInstallAt -isnot [bool] -or !$evidence.nativeInstallAt -or
+        $evidence.revision -cnotmatch '^[0-9a-f]{40}$' -or $evidence.packageSha256 -cne $PackageSha256 -or
+        $evidence.wizardSha256 -cne $installerSha256) {
+        throw 'Native install evidence must verify the exact Windows package and installer.'
+    }
+    [ordered]@{
+        outcome = 'WAIVED'
+        check = 'isolatedOfflineGraphicalInstaller'
+        scope = 'local-privacy-pipeline-qualification'
+        reasonCode = 'ISOLATED_OFFLINE_WINDOWS_UNAVAILABLE'
+        reason = $OfflineIsolationExceptionReason.Trim()
+        revision = $evidence.revision
+        version = $Version
+        packageSha256 = $PackageSha256
+        installerSha256 = $installerSha256
+        nativeInstallEvidenceSha256 = (Get-FileHash -LiteralPath $evidencePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        windowsBuild = [Environment]::OSVersion.Version.Build
+        observedAtUtc = [DateTime]::UtcNow.ToString('o')
+        activeNonLoopbackAdapters = $connected
+        systemNetworkIsolation = 'unavailable-on-test-host'
+        wizardExecuted = $false
+    } | ConvertTo-Json -Compress
+    return
+}
+
 $appId = '{738940DB-1491-459D-92DF-8571C6C3460C}_is1'
 $uninstall = "HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/$appId"
 $desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Forge.lnk'
