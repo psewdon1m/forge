@@ -65,8 +65,8 @@ fn impact(format: Option<AssetFormat>) -> Option<Impact> {
         Avif => (
             "PNG",
             "Container metadata and source AV1 structures",
-            "One explicitly tagged opaque SDR primary frame",
-            "Grid images, animation, auxiliary images, color transforms and HDR require a different profile.",
+            "One supported opaque SDR picture, including eligible grids",
+            "Animation, auxiliary images, color transforms and HDR require a different profile.",
         ),
         Gif => return Some(ANIMATION_PDF),
         Png | Webp => (

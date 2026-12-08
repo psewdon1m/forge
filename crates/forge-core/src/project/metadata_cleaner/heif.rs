@@ -1,4 +1,5 @@
 mod avif;
+mod grid;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -13,6 +14,25 @@ struct BoxData<'a> {
     kind: [u8; 4],
     data: &'a [u8],
     span: Range<usize>,
+}
+
+struct Item {
+    kind: [u8; 4],
+    hidden: bool,
+}
+
+enum Picture {
+    Single((u32, u32)),
+    AvifGrid(grid::Layout),
+}
+
+pub(in crate::project) struct AvifGridInfo {
+    pub width: u32,
+    pub height: u32,
+    pub rows: usize,
+    pub columns: usize,
+    pub coded_tiles: usize,
+    pub full_range: bool,
 }
 
 fn unsupported() -> Error {
@@ -85,11 +105,14 @@ fn full_box(bytes: &[u8]) -> Result<&[u8]> {
     bytes.strip_prefix(&[0; 4]).ok_or_else(unsupported)
 }
 
-fn items(data: &[u8], primary: u16, primary_kind: [u8; 4]) -> Result<BTreeMap<u16, [u8; 4]>> {
+fn items(data: &[u8]) -> Result<BTreeMap<u16, Item>> {
     let mut data = full_box(data)?;
     let count = usize::from(u16::from_be_bytes(take(&mut data)?));
     let entries = boxes(data)?;
-    if entries.len() != count || !(1..=32).contains(&count) {
+    if count > 96 {
+        return Err(Error::Limit);
+    }
+    if entries.len() != count || count == 0 {
         return Err(unsupported());
     }
     let mut ids = BTreeMap::new();
@@ -106,24 +129,24 @@ fn items(data: &[u8], primary: u16, primary_kind: [u8; 4]) -> Result<BTreeMap<u1
             || flags3 > 1
             || protection != 0
             || id == 0
-            || ids.insert(id, kind).is_some()
+            || ids
+                .insert(
+                    id,
+                    Item {
+                        kind,
+                        hidden: flags3 == 1,
+                    },
+                )
+                .is_some()
             || !data.contains(&0)
-            || if id == primary {
-                kind != primary_kind || flags3 != 0
-            } else {
-                !matches!(&kind, b"Exif" | b"mime")
-            }
         {
             return Err(unsupported());
         }
     }
-    if !ids.contains_key(&primary) {
-        return Err(unsupported());
-    }
     Ok(ids)
 }
 
-fn references(data: Option<&[u8]>, primary: u16, ids: &BTreeMap<u16, [u8; 4]>) -> Result<()> {
+fn references(data: Option<&[u8]>, primary: u16, ids: &BTreeMap<u16, Item>) -> Result<()> {
     let mut related = BTreeSet::new();
     if let Some(data) = data {
         for item in boxes(full_box(data)?)? {
@@ -152,7 +175,7 @@ fn references(data: Option<&[u8]>, primary: u16, ids: &BTreeMap<u16, [u8; 4]>) -
 fn locations<'a>(
     source: &'a [u8],
     data: &[u8],
-    ids: &BTreeMap<u16, [u8; 4]>,
+    ids: &BTreeMap<u16, Item>,
     media: &[Range<usize>],
 ) -> Result<Option<&'a [u8]>> {
     let mut data = full_box(data)?;
@@ -176,7 +199,7 @@ fn locations<'a>(
         let reference = u16::from_be_bytes(take(&mut data)?);
         let base = uint(&mut data, base_offset)?;
         let extent_count = u16::from_be_bytes(take(&mut data)?);
-        let kind = ids.get(&id).ok_or_else(unsupported)?;
+        let kind = &ids.get(&id).ok_or_else(unsupported)?.kind;
         if reference != 0 || !seen.insert(id) || !(1..=16).contains(&extent_count) {
             return Err(unsupported());
         }
@@ -207,24 +230,31 @@ fn locations<'a>(
             }
         }
         if kind == b"Exif" {
-            let mut metadata = exif.as_slice();
-            let offset = u32::from_be_bytes(take(&mut metadata)?) as usize;
-            let tiff = metadata.get(offset..).ok_or_else(unsupported)?.to_vec();
-            let tags = exif::Reader::new()
-                .read_raw(tiff)
-                .map_err(|_| unsupported())?;
-            if tags
-                .get_field(exif::Tag::Orientation, exif::In::PRIMARY)
-                .is_some_and(|value| value.value.get_uint(0) != Some(1))
-            {
-                return Err(unsupported());
-            }
+            check_exif(&exif)?;
         }
     }
     if !data.is_empty() {
         return Err(unsupported());
     }
     Ok(single_av1)
+}
+
+fn check_exif(mut metadata: &[u8]) -> Result<()> {
+    if metadata.len() > 256 * 1024 {
+        return Err(Error::Limit);
+    }
+    let offset = u32::from_be_bytes(take(&mut metadata)?) as usize;
+    let tiff = metadata.get(offset..).ok_or_else(unsupported)?.to_vec();
+    let tags = exif::Reader::new()
+        .read_raw(tiff)
+        .map_err(|_| unsupported())?;
+    if tags
+        .get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+        .is_some_and(|value| value.value.get_uint(0) != Some(1))
+    {
+        return Err(unsupported());
+    }
+    Ok(())
 }
 
 fn properties(data: &[u8], primary: u16, av1: Option<&[u8]>) -> Result<(u32, u32)> {
@@ -282,16 +312,7 @@ fn properties(data: &[u8], primary: u16, av1: Option<&[u8]>) -> Result<(u32, u32
                 av1_config = Some(property.data.try_into().map_err(|_| unsupported())?);
             }
             b"pixi" if full_box(property.data)? == [3, 8, 8, 8] => {}
-            b"colr"
-                if matches!(
-                    property.data,
-                    b"nclx\0\x01\0\x0d\0\x01\0" | b"nclx\0\x01\0\x0d\0\x01\x80"
-                ) =>
-            {
-                color = Some(avif::Color {
-                    full_range: property.data[10] == 0x80,
-                })
-            }
+            b"colr" => color = Some(avif::Color::from_nclx(property.data).ok_or_else(unsupported)?),
             _ => return Err(unsupported()),
         }
     }
@@ -319,7 +340,7 @@ fn properties(data: &[u8], primary: u16, av1: Option<&[u8]>) -> Result<(u32, u32
     Ok((width, height))
 }
 
-fn canvas(bytes: &[u8], format: AssetFormat) -> Result<(u32, u32)> {
+fn canvas(bytes: &[u8], format: AssetFormat) -> Result<Picture> {
     let root = boxes(bytes)?;
     if root.first().map(|item| item.kind) != Some(*b"ftyp")
         || root
@@ -357,7 +378,7 @@ fn canvas(bytes: &[u8], format: AssetFormat) -> Result<(u32, u32)> {
     if meta.iter().any(|item| {
         !matches!(
             &item.kind,
-            b"hdlr" | b"pitm" | b"iloc" | b"iinf" | b"iref" | b"iprp"
+            b"hdlr" | b"pitm" | b"iloc" | b"iinf" | b"iref" | b"iprp" | b"idat"
         )
     }) {
         return Err(unsupported());
@@ -371,27 +392,48 @@ fn canvas(bytes: &[u8], format: AssetFormat) -> Result<(u32, u32)> {
             .try_into()
             .map_err(|_| unsupported())?,
     );
-    let ids = items(only(&meta, *b"iinf")?, primary, primary_kind)?;
-    let mut refs = meta.iter().filter(|entry| entry.kind == *b"iref");
-    references(refs.next().map(|entry| entry.data), primary, &ids)?;
-    if refs.next().is_some() {
-        return Err(unsupported());
-    }
+    let ids = items(only(&meta, *b"iinf")?)?;
+    let primary_item = ids
+        .get(&primary)
+        .filter(|item| !item.hidden)
+        .ok_or_else(unsupported)?;
     let media = root
         .iter()
         .filter(|item| item.kind == *b"mdat")
         .map(|item| item.span.clone())
         .collect::<Vec<_>>();
+    if primary_item.kind == *b"grid" && format == AssetFormat::Avif {
+        return grid::parse(bytes, &meta, primary, &ids, &media).map(Picture::AvifGrid);
+    }
+    if primary_item.kind != primary_kind
+        || ids.len() > 32
+        || meta.iter().any(|item| item.kind == *b"idat")
+        || ids
+            .iter()
+            .any(|(&id, item)| id != primary && !matches!(&item.kind, b"Exif" | b"mime"))
+    {
+        return Err(unsupported());
+    }
+    let mut refs = meta.iter().filter(|entry| entry.kind == *b"iref");
+    references(refs.next().map(|entry| entry.data), primary, &ids)?;
+    if refs.next().is_some() {
+        return Err(unsupported());
+    }
     let av1 = locations(bytes, only(&meta, *b"iloc")?, &ids, &media)?;
-    properties(only(&meta, *b"iprp")?, primary, av1)
+    properties(only(&meta, *b"iprp")?, primary, av1).map(Picture::Single)
 }
 
 pub(in crate::project) fn render(
     bytes: &[u8],
     format: AssetFormat,
     observe: &mut impl FnMut() -> Result<()>,
-) -> Result<RgbImage> {
-    let dimensions = canvas(bytes, format)?;
+) -> Result<(RgbImage, bool)> {
+    let dimensions = match canvas(bytes, format)? {
+        Picture::Single(dimensions) => dimensions,
+        Picture::AvifGrid(layout) => {
+            return grid::decode(bytes, layout, observe).map(|pixels| (pixels, true));
+        }
+    };
     let pixels = crate::assets::privacy_heif_display(bytes, format, observe)
         .map_err(|error| match error {
             Error::Invalid(_) => Error::Link(
@@ -407,5 +449,12 @@ pub(in crate::project) fn render(
             "The decoded HEIF canvas differs from the declared primary image",
         ));
     }
-    Ok(pixels)
+    Ok((pixels, false))
+}
+
+pub(in crate::project) fn avif_grid_info(bytes: &[u8]) -> Option<AvifGridInfo> {
+    match canvas(bytes, AssetFormat::Avif).ok()? {
+        Picture::AvifGrid(layout) => Some(layout.info()),
+        Picture::Single(_) => None,
+    }
 }

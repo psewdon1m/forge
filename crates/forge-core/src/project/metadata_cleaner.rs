@@ -353,7 +353,7 @@ fn verified_photo_render(
     observe: &mut impl FnMut() -> Result<()>,
 ) -> Result<(AssetFormat, Vec<u8>, ArtifactPlan)> {
     if matches!(format, AssetFormat::Heic | AssetFormat::Avif) {
-        let rgb = heif::render(source, format, observe)?;
+        let (rgb, _) = heif::render(source, format, observe)?;
         let raster::PngRebuild {
             bytes,
             width,
@@ -906,7 +906,7 @@ impl Project {
                         AssetFormat::Exr => "Rebuilt one supported linear Rec.709 RGB image as SDR PNG. Values outside the SDR range were clipped. Source attributes and embedded previews were excluded.",
                         AssetFormat::Raw => "Developed the primary sensor image to SDR PNG. Large images may be reduced. Sensor values, previews and camera tags were excluded.",
                         AssetFormat::Heic => "Rebuilt the single supported SDR HEIC image as PNG. Container metadata was excluded.",
-                        AssetFormat::Avif => "Rebuilt one supported opaque SDR AVIF image as PNG. Container metadata and source AV1 structures were excluded.",
+                        AssetFormat::Avif => "Rebuilt the supported opaque SDR AVIF picture as PNG. Container metadata and source AV1 structures were excluded.",
                         _ if output_format == AssetFormat::Wav => "Rebuilt the complete mono or stereo audio as PCM WAVE. Container metadata and attached covers were excluded. The audible content is preserved.",
                         _ if output_format == AssetFormat::Mkv => "Rebuilt the supported SDR picture and sound as FFV1 and PCM Matroska. Every frame and audio sample was verified. Container metadata, chapters and approved auxiliary tracks were excluded.",
                         _ => "Rebuilt the visible image from opaque RGB pixels.",

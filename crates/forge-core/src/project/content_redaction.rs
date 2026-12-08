@@ -45,6 +45,8 @@ const EXR_PROFILE: &str = "forge.redaction.exr-rec709-sdr.v1";
 const EXR_RENDERER: &str = "forge-exr-sdr-v1/exr-1.74.3/png-0.18.1";
 const HEIF_PROFILE: &str = "forge.redaction.heif-sdr-primary.v1";
 const HEIF_RENDERER: &str = "forge-heif-sdr-v1/png-0.18.1";
+const AVIF_GRID_PROFILE: &str = "forge.redaction.avif-sdr-grid.v1";
+const AVIF_GRID_RENDERER: &str = "forge-avif-grid-sdr-v1/png-0.18.1";
 const RAW_PROFILE: &str = "forge.redaction.camera-raw-sensor-sdr.v1";
 const RAW_RENDERER: &str = "forge-camera-raw-sdr-v1/flashraw-0.5.0/png-0.18.1";
 const MAX_FILES: usize = 256;
@@ -116,9 +118,11 @@ impl Plan {
         self.schema_version == 2
             && self.jpeg_context_review_version
                 == (format == AssetFormat::Jpeg).then_some(JPEG_CONTEXT_REVIEW_VERSION)
-            && static_render_identity(format).is_some_and(|(renderer, profile)| {
+            && (static_render_identity(format).is_some_and(|(renderer, profile)| {
                 self.renderer_version == renderer && self.render_profile == profile
-            })
+            }) || (format == AssetFormat::Avif
+                && self.renderer_version == AVIF_GRID_RENDERER
+                && self.render_profile == AVIF_GRID_PROFILE))
     }
 
     fn requires_context_review(&self) -> bool {
@@ -655,7 +659,7 @@ fn render(
     mut checkpoint: impl FnMut() -> Result<()>,
 ) -> Result<(SourceIdentity, PngRebuild, Plan, qr::QrReview)> {
     let format = source.format().ok_or_else(unsupported)?;
-    let (renderer_version, render_profile) =
+    let (mut renderer_version, mut render_profile) =
         static_render_identity(format).ok_or_else(unsupported)?;
     let standard = matches!(format, AssetFormat::Jpeg | AssetFormat::Png);
     let limit = match format {
@@ -669,12 +673,17 @@ fn render(
         raster::render(&bytes, format)?
     } else {
         let image = if matches!(format, AssetFormat::Heic | AssetFormat::Avif) {
-            super::metadata_cleaner::heif::render(&bytes, format, &mut checkpoint).map_err(
-                |error| match error {
-                    Error::Link("CLEAN_FORMAT_UNAVAILABLE", _) => unsupported(),
-                    error => error,
-                },
-            )?
+            let (image, grid) =
+                super::metadata_cleaner::heif::render(&bytes, format, &mut checkpoint).map_err(
+                    |error| match error {
+                        Error::Link("CLEAN_FORMAT_UNAVAILABLE", _) => unsupported(),
+                        error => error,
+                    },
+                )?;
+            if grid {
+                (renderer_version, render_profile) = (AVIF_GRID_RENDERER, AVIF_GRID_PROFILE);
+            }
+            image
         } else {
             sequence::single_rgb(&bytes, format, &mut checkpoint)?
         };

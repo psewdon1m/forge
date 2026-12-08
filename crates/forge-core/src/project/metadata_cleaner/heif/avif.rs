@@ -1,5 +1,18 @@
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Color {
     pub(super) full_range: bool,
+}
+
+impl Color {
+    pub(super) fn from_nclx(value: &[u8]) -> Option<Self> {
+        matches!(
+            value,
+            b"nclx\0\x01\0\x0d\0\x01\0" | b"nclx\0\x01\0\x0d\0\x01\x80"
+        )
+        .then(|| Self {
+            full_range: value[10] == 0x80,
+        })
+    }
 }
 
 struct Bits<'a> {
