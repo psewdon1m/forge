@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Error, Project, RedactionRegion, Result, Uuid, raster, require_redaction_node};
+use super::{Error, Project, RedactionRegion, Result, Uuid, raster, redaction_content};
 
 const MAX_SCOPES: usize = 256;
 const MAX_DRAFTS: usize = 1024;
@@ -473,7 +473,7 @@ impl Project {
 
     pub fn set_redaction_draft_retention(&mut self, target: Uuid, keep: bool) -> Result<()> {
         let (space, _, _) = self.read_data_head()?;
-        require_redaction_node(&space, target)?;
+        redaction_content(&space, target)?;
         if keep == self.keeps_redaction_drafts(target)? {
             return Ok(());
         }

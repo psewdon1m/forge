@@ -1319,7 +1319,7 @@ try {
     installedMetadataTools, installedXrayVersion: xrayRelease.version,
     ...(candidate ? { metadataRuntimeSha256, officeRuntimeSha256, installedRendererAssetProtocol: true, installedMetadataScenarios: ['inspection', 'yolox', 'owlvit', 'fullVideo',
       'c2pa', 'whisper', 'binaryUsd', 'cleanerSignalSaver', 'offlineBilingualOcr', 'redactionQr', 'redactionDrafts', 'redactionSuggestions',
-      'verifiedRasterProfiles', 'semanticPolicyRelease'] } : {}),
+      'verifiedRasterProfiles', 'redactionAnimation', 'semanticPolicyRelease'] } : {}),
     installedCargoNotices: { crates: rustNoticeIndex.length, files: rustNoticeIndex.reduce((total, crate) => total + crate.files.length, 0) },
     launchedExactSlotAndCreatedLocalProject: true, runtime: check.electron,
     installedFromLocalDelivery: true, systemNetworkIsolation: 'not-assessed',

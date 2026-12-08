@@ -438,7 +438,7 @@ impl Project {
                     .ok_or_else(approval_changed)?;
                 let active_plan = if matches!(kind, Producer::Redaction) {
                     Some(
-                        self.redaction_approval_digest(producer, &source)
+                        self.redaction_approval_digest(space, producer, &source)
                             .map_err(|_| approval_changed())?
                             .ok_or_else(approval_changed)?,
                     )

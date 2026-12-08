@@ -15,12 +15,14 @@ const contains = (a: RedactionRegion, b: RedactionRegion) => a.x0 <= b.x0 && a.x
 const sourceComplete = (input: RedactionInput) => input.paginated
   ? !!input.pageCount && input.reviewedPages?.length === input.pageCount : input.regions !== null;
 
-export function RedactionPlain({ projectId, targetId, inputRevision, status, disabled, onApprovalChanged, onRun }: {
+export function RedactionPlain({ projectId, targetId, inputRevision, status, disabled, preserveAnimation, onPreserveAnimation, onApprovalChanged, onRun }: {
   projectId: string;
   targetId: string;
   inputRevision: string;
   status?: WorkflowStatus;
   disabled: boolean;
+  preserveAnimation: boolean;
+  onPreserveAnimation: (preserve: boolean) => Promise<boolean>;
   onApprovalChanged: () => void;
   onRun: () => void;
 }) {
@@ -142,6 +144,9 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
       </>}
       {unavailable > 0 && <p role="alert">{unavailable} connected files are unavailable.</p>}
       {!files.length && <p>Connect a supported image, PDF, office document or text file to review it.</p>}
+      {files.some(input => input.paginated && (input.format === 'gif' || input.format === 'png' || input.format === 'webp'))
+        && <label><input type="checkbox" checked={preserveAnimation} disabled={locked}
+          onChange={event => void onPreserveAnimation(event.currentTarget.checked)} /> Preserve animation</label>}
       <label><input type="checkbox" checked={inputs.keepDrafts} disabled={locked}
         onChange={event => void setRetention(event.currentTarget.checked)} /> Keep mask drafts in this project</label>
       {retentionError && <p role="alert">{retentionError}</p>}
@@ -150,7 +155,7 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
       {status?.detail && <p role={status.state === 'error' ? 'alert' : 'status'}>{status.detail}</p>}
     </aside>
     {file && (file.supported ? <RedactionReview key={`${previewGeneration}:${inputRevision}:${pageKey(file.sourceVersion, page)}`} input={file} page={page}
-      projectId={projectId} targetId={targetId} disabled={disabled || changingRetention || loadingThumbnails}
+      projectId={projectId} targetId={targetId} disabled={disabled || changingRetention || loadingThumbnails} preserveAnimation={preserveAnimation}
       onPageReady={preview => {
         if (page !== undefined && preview.thumbnail) rememberThumbnails({
           source: preview.thumbnail.source, thumbnails: [{ page, png: preview.thumbnail.png }],
@@ -183,12 +188,13 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
   </section>;
 }
 
-function RedactionReview({ input, page, projectId, targetId, disabled, onPageReady, onOutdated, onApproval, onReviewBusy, onCopied }: {
+function RedactionReview({ input, page, projectId, targetId, disabled, preserveAnimation, onPageReady, onOutdated, onApproval, onReviewBusy, onCopied }: {
   input: RedactionInput;
   page?: number;
   projectId: string;
   targetId: string;
   disabled: boolean;
+  preserveAnimation: boolean;
   onPageReady: (preview: RedactionPreview) => void;
   onOutdated: (update: (versions: string[]) => string[]) => void;
   onApproval: (regions: RedactionRegion[] | null) => void;
@@ -536,7 +542,9 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageRea
         <button type="button" disabled={!canEdit || !draft?.canUndo} onClick={() => void editDraft({ kind: 'undo' })}>Undo mask change</button>
         <button type="button" disabled={!canEdit || !draft?.canRedo} onClick={() => void editDraft({ kind: 'redo' })}>Redo mask change</button>
       </div>
-      {page !== undefined && (original?.animated ? <p>Review every displayed frame and any separate poster image. The PDF uses one page per state. Animation timing and looping are removed.</p>
+      {page !== undefined && (original?.animated ? <p>Review every displayed frame and any separate poster image. {preserveAnimation
+        ? 'Verified APNG preserves frame timing and the number of plays. Release requires a Saver policy that allows APNG.'
+        : 'The PDF uses one page per state. Animation timing and looping are removed.'}</p>
         : original?.rasterOutput === 'png' ? <p>The approved image will be published as a new PNG.</p>
         : original?.rasterOutput === 'pdf' ? <p>Review every image page before publishing the PDF.</p>
         : input.format === 'pdf' ? <p>Review the default layer view and visible annotation appearances. Each page requires approval.</p>

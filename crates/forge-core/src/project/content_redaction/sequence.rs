@@ -4,6 +4,7 @@ pub(in crate::project) use animation::{Playback, playback};
 
 use std::{
     io::{self, Cursor, Read, Seek, SeekFrom, Write},
+    ops::Range,
     process::Stdio,
     time::Duration,
 };
@@ -229,7 +230,26 @@ pub(in crate::project) struct RenderedSequence<'a> {
     pub pages: Vec<RenderedPage<'a>>,
 }
 
+pub(super) struct PacketPage {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Range<usize>,
+}
+
 pub(in crate::project) fn read_packet(packet: &[u8]) -> Result<RenderedSequence<'_>> {
+    let (animated, layout) = packet_layout(packet)?;
+    let pages = layout
+        .into_iter()
+        .map(|page| RenderedPage {
+            width: page.width,
+            height: page.height,
+            rgb: &packet[page.pixels],
+        })
+        .collect();
+    Ok(RenderedSequence { animated, pages })
+}
+
+pub(super) fn packet_layout(packet: &[u8]) -> Result<(bool, Vec<PacketPage>)> {
     let (header, mut remaining) = packet.split_at_checked(8).ok_or_else(unsupported)?;
     let animated = match header {
         b"FRG1\0\0\0\0" => false,
@@ -245,16 +265,21 @@ pub(in crate::project) fn read_packet(packet: &[u8]) -> Result<RenderedSequence<
         let width = u32::from_be_bytes(header[..4].try_into().unwrap());
         let height = u32::from_be_bytes(header[4..].try_into().unwrap());
         check_dimensions(width, height)?;
-        let (rgb, rest) = rest
+        let start = packet.len() - rest.len();
+        let (_, rest) = rest
             .split_at_checked(width as usize * height as usize * 3)
             .ok_or_else(unsupported)?;
-        pages.push(RenderedPage { width, height, rgb });
+        pages.push(PacketPage {
+            width,
+            height,
+            pixels: start..packet.len() - rest.len(),
+        });
         remaining = rest;
     }
     if pages.is_empty() {
         return Err(unsupported());
     }
-    Ok(RenderedSequence { animated, pages })
+    Ok((animated, pages))
 }
 
 struct Packet<W> {

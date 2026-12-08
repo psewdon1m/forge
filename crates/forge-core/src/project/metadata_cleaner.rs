@@ -23,8 +23,8 @@ use super::privacy::{
     animation, archive as verified_archive, av,
     budget::BatchBudget,
     capability_registry::{
-        CleanerAdapter, verified_av_profile, verified_document_profile, verified_photo_profile,
-        verified_raster_sequence_profile, verified_static_scene_profile,
+        CleanerAdapter, verified_animation_profile, verified_av_profile, verified_document_profile,
+        verified_photo_profile, verified_raster_sequence_profile, verified_static_scene_profile,
     },
     coverage::CoverageStatus,
     receipts::{self, PagePixels, Receipt},
@@ -383,7 +383,10 @@ fn verified_photo_render(
             _ => error,
         })?;
     let rendered = sequence::read_packet(&packet)?;
-    if animation_enabled && (rendered.animated || format == AssetFormat::Gif) {
+    if animation_enabled
+        && verified_animation_profile(format)
+        && (rendered.animated || format == AssetFormat::Gif)
+    {
         let states = rendered.pages.len();
         let playback = sequence::playback(format, source)?;
         let (bytes, plan) = animation::encode(rendered, playback, observe)?;
@@ -628,7 +631,7 @@ impl Project {
                 *format == AssetFormat::Png || verified_raster_sequence_profile(*format)
             })
             .ok_or_else(unsupported)?;
-        if options.animation_enabled && format != AssetFormat::Tiff
+        if options.animation_enabled && verified_animation_profile(format)
             || !sequence::source_supported(self, &source, format)
         {
             return Ok(serde_json::Value::Null);

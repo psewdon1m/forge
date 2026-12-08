@@ -82,13 +82,16 @@ fn outdated() -> Error {
     )
 }
 
-fn require_redaction_node(space: &Space, target: Uuid) -> Result<()> {
-    if space.nodes.iter().any(|node| node.id == target &&
-        matches!(&node.content, Content::Portal { type_id, schema_version: 1, .. } if type_id == CONTENT_REDACTION)) {
-        Ok(())
-    } else {
-        Err(Error::Invalid("Choose a Content Redaction object"))
-    }
+fn redaction_content(space: &Space, target: Uuid) -> Result<&Content> {
+    space.nodes.iter().find(|node| node.id == target &&
+        matches!(&node.content, Content::Portal { type_id, schema_version: 1, .. } if type_id == CONTENT_REDACTION))
+        .map(|node| &node.content)
+        .ok_or(Error::Invalid("Choose a Content Redaction object"))
+}
+
+fn preserve_animation(space: &Space, target: Uuid) -> Result<bool> {
+    let document = crate::workflow::Document::from_content(redaction_content(space, target)?)?;
+    Ok(document.config["preserveAnimation"].as_bool() == Some(true))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -165,6 +168,7 @@ enum Verification {
         pixel_sha256: String,
     },
     Pdf(Vec<u8>),
+    Apng(Vec<u8>),
 }
 
 pub(super) struct Batch {
@@ -192,6 +196,7 @@ struct ReviewInput {
     page_count: Option<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     reviewed_pages: Vec<u32>,
+    animation_release: bool,
 }
 
 #[derive(Serialize)]
@@ -214,7 +219,7 @@ impl Project {
         space: &Space,
         target: Uuid,
     ) -> Result<(Vec<SourceFile>, usize)> {
-        require_redaction_node(space, target)?;
+        redaction_content(space, target)?;
         let (files, unavailable) = self.privacy_linked_inputs(space, target)?;
         if files.len() + unavailable > MAX_FILES {
             return Err(Error::Limit);
@@ -225,6 +230,7 @@ impl Project {
     pub fn redaction_inputs(&self, target: Uuid) -> Result<RedactionInputs> {
         let (space, _, _) = self.read_data_head()?;
         let (files, unavailable) = self.redaction_input(&space, target)?;
+        let preserve_animation = preserve_animation(&space, target)?;
         let files = files
             .iter()
             .map(|file| {
@@ -239,11 +245,12 @@ impl Project {
                     })
                     .map(|plan| plan.regions);
                 let renderer = self.redaction_page_renderer(file);
-                let (page_count, reviewed_pages) = if let Some(renderer) = renderer {
-                    self.pdf_page_status(target, source_version, renderer)?
-                } else {
-                    (None, Vec::new())
-                };
+                let (page_count, reviewed_pages, animation_release) =
+                    if let Some(renderer) = renderer {
+                        self.pdf_page_status(target, file, renderer, preserve_animation)?
+                    } else {
+                        (None, Vec::new(), false)
+                    };
                 Ok(ReviewInput {
                     source_version,
                     format,
@@ -253,6 +260,7 @@ impl Project {
                     regions,
                     page_count,
                     reviewed_pages,
+                    animation_release,
                 })
             })
             .collect::<Result<_>>()?;
@@ -380,12 +388,13 @@ impl Project {
 
     pub(super) fn redaction_approval_digest(
         &self,
+        space: &Space,
         target: Uuid,
         source: &SourceFile,
     ) -> Result<Option<String>> {
         if let Some(renderer) = self.redaction_page_renderer(source) {
             return self
-                .pdf_redaction_digest(target, source.version_id(), renderer)
+                .pdf_redaction_digest(target, source, renderer, preserve_animation(space, target)?)
                 .map(Some);
         }
         let saved = self.redaction_plan(target, source.version_id())?;
@@ -438,6 +447,7 @@ impl Project {
     ) -> Result<usize> {
         let (space, _, _) = self.read_data_head()?;
         let (mut sources, unavailable) = self.redaction_input(&space, target)?;
+        let preserve_animation = preserve_animation(&space, target)?;
         if sources.is_empty() || unavailable != 0 {
             return Err(review_required());
         }
@@ -456,10 +466,15 @@ impl Project {
                 return Err(Error::Limit);
             }
             let prepared = if let Some(renderer) = self.redaction_page_renderer(source) {
-                let pdf = pdfs
-                    .and_then(|inputs| inputs.get(&source.version_id()))
-                    .ok_or_else(review_required)?;
-                self.prepare_redacted_pdf(target, source, pdf, renderer, &mut checkpoint)?
+                let document = pdfs.and_then(|inputs| inputs.get(&source.version_id()));
+                self.prepare_redacted_pages(
+                    target,
+                    source,
+                    document,
+                    renderer,
+                    preserve_animation,
+                    &mut checkpoint,
+                )?
             } else {
                 self.prepare_redacted_image(target, source, &mut checkpoint)?
             };
@@ -469,10 +484,15 @@ impl Project {
             if output_bytes > receipts::MAX_RELEASE_BYTES {
                 return Err(Error::Limit);
             }
+            let suffix = if matches!(&prepared.verification, Verification::Apng(_)) {
+                "apng"
+            } else {
+                prepared.format.suffix()
+            };
             let asset = AssetRef {
                 asset_id: Uuid::new_v4(),
                 version_id: Uuid::new_v4(),
-                name: format!("file-{:04}.{}", index + 1, prepared.format.suffix()),
+                name: format!("file-{:04}.{suffix}", index + 1),
                 format: prepared.format,
                 bytes: prepared.bytes.len() as u64,
                 sha256: digest(&prepared.bytes),
@@ -494,6 +514,9 @@ impl Project {
                 )?,
                 Verification::Pdf(expected) => {
                     receipts::verify_pdf(&prepared.bytes, &expected, &asset, &mut checkpoint)?
+                }
+                Verification::Apng(expected) => {
+                    receipts::verify_apng(&prepared.bytes, &expected, &asset, &mut checkpoint)?
                 }
             };
             receipts_out.push(
@@ -579,18 +602,35 @@ impl Project {
             .iter()
             .enumerate()
             .flat_map(|(index, asset)| {
+                let animated = asset.format == AssetFormat::Png && asset.name.ends_with(".apng");
                 [
-                    ("File", "Format", asset.format.suffix()),
+                    (
+                        "File",
+                        "Format",
+                        if animated {
+                            "apng"
+                        } else {
+                            asset.format.suffix()
+                        },
+                    ),
                     (
                         "Result",
                         "Policy",
-                        receipts::public_policy_label(receipts::POLICY_ID),
+                        receipts::public_policy_label(if animated {
+                            receipts::ANIMATION_POLICY_ID
+                        } else {
+                            receipts::POLICY_ID
+                        }),
                     ),
                     ("Result", "Execution", "Completed"),
                     (
                         "Result",
                         "Coverage",
-                        "Complete for the approved raster pages",
+                        if animated {
+                            "All approved animation states and playback timing"
+                        } else {
+                            "Complete for the approved raster pages"
+                        },
                     ),
                     ("Result", "Independent verification", "Passed"),
                 ]

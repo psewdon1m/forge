@@ -9,6 +9,7 @@ import electron from 'electron';
 import { _electron, expect } from '@playwright/test';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
 import { nativeToolPath } from '../apps/desktop/native-tool-path.mjs';
+import { encodeRasterPng } from '../apps/desktop/privacy-raster-sequence.mjs';
 import { chromeCommand } from './chrome-command.mjs';
 import { exrFixture } from './privacy-exr-fixture.mjs';
 
@@ -30,6 +31,8 @@ const opaquePath = path.join(project, 'opaque', 'upstream-source.png');
 const strict = { cleanerOptionsSchemaVersion: 2, mode: 'uncompromising' };
 const saverConfig = folder => ({ folder, requireVerification: true, policyId: 'privacy.strict-raster.v1',
   policyDigest: 'd822d4e39da38d33496eba08e05689ac77468743d819660a5239c12f24fbbcc6' });
+const animationPolicy = { policyId: 'privacy.verified-animations.v1',
+  policyDigest: '7af0c1d687488798f2d4cbb118dec207ae2b9fbc94da12b6a656cefe18070a40' };
 const dimensions = { width: 24, height: 16 };
 const reviewed = [{ x0: 4, y0: 3, x1: 12, y1: 11 }];
 let revision;
@@ -133,6 +136,40 @@ function blurredJpeg() {
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr.toString());
   return result.stdout;
+}
+
+function twoFrameGif(waitForInput = false) {
+  const header = Buffer.from('47494638396101000100800000206080e14811', 'hex');
+  const frame = (index, packed, delay) => Buffer.from([0x21, 0xf9, 4, packed, delay, 0, 0, 0,
+    0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, index === 0 ? 0x44 : 0x4c, 1, 0]);
+  return Buffer.concat([header, frame(0, 4, 7), frame(1, waitForInput ? 6 : 4, 9), Buffer.from([0x3b])]);
+}
+
+async function approveGifStates(targetId, sourceVersion, bytes, maskSecondFrame) {
+  const checksum = value => createHash('sha256').update(value).digest('hex');
+  const colors = [Buffer.from([32, 96, 128]), Buffer.from([225, 72, 17])];
+  const frames = [];
+  for (const [index, rgb] of colors.entries()) {
+    const originalRaster = path.join(runDirectory, `${sourceVersion}-${index}.rgb`);
+    await writeFile(originalRaster, rgb);
+    const binding = { kind: 'reviewRedactionPdf', targetId, sourceVersion, originalRaster };
+    const makeRender = pixels => ({ page: index + 1, pageCount: colors.length, sourceSha256: checksum(bytes),
+      previewSha256: checksum(encodeRasterPng({ width: 1, height: 1, pixels })), rasterOutput: 'pdf',
+      pixels: { width: 1, height: 1, widthMpt: 750, heightMpt: 750, pixelSha256: checksum(pixels) },
+    });
+    const initial = await request({ ...binding, regions: [], render: makeRender(rgb) });
+    const regions = index === 1 && maskSecondFrame ? [{ x0: 0, y0: 0, x1: 1, y1: 1 }] : [];
+    const render = regions.length ? makeRender(Buffer.alloc(3)) : makeRender(rgb);
+    let token = initial.approvalToken;
+    if (regions.length) {
+      await request({ kind: 'editRedactionDraft', targetId, sourceVersion, page: index + 1,
+        binding: initial.draft.binding, revision: initial.draft.revision, action: { kind: 'replace', regions } });
+      token = (await request({ ...binding, regions, render })).approvalToken;
+    }
+    await request({ ...binding, regions, render, approvalToken: token });
+    frames.push({ delay: [index === 0 ? 7 : 9, 100], pixelSha256: render.pixels.pixelSha256 });
+  }
+  return { width: 1, height: 1, plays: 1, posterSha256: null, frames };
 }
 
 async function request(command) {
@@ -247,6 +284,55 @@ try {
   await rejected(publish(chainSaver, 'rejected'), 'RELEASE_GATE_REJECTED');
   assert.deepEqual(await readdir(path.join(project, 'rejected')), []);
   console.log('Verified Saver follows the Cleaner → Redaction lineage and blocks a changed root input.');
+
+  await mkdir(path.join(project, 'animations'));
+  await mkdir(path.join(project, 'animation-output'));
+  const gif = twoFrameGif();
+  const gifPath = path.join(project, 'animations', '01.gif');
+  await writeFile(gifPath, gif);
+  const animationInput = await portal('directory', 'Animated source', 0, 920, { folder: ['animations'] });
+  const animationRedaction = await portal('content-redaction', 'Animation Redaction', 360, 920, { config: { preserveAnimation: true } });
+  const animationSaver = await portal('saver', 'Animation Verified Saver', 670, 920,
+    { config: { ...saverConfig('animation-output'), ...animationPolicy } });
+  const animationInspection = await portal('metadata', 'Animation Inspection', 980, 920);
+  await connect(animationInput, 'files', animationRedaction, 'files');
+  await connect(animationRedaction, 'files', animationSaver, 'files');
+  await connect(animationRedaction, 'signal', animationSaver, 'trigger');
+  await connect(animationRedaction, 'files', animationInspection, 'files');
+  const { files: [animationFile] } = await request({ kind: 'redactionInputs', targetId: animationRedaction });
+  const playbackProof = await approveGifStates(animationRedaction, animationFile.sourceVersion, gif, true);
+  assert.equal((await redact(animationRedaction)).value.count, 1);
+  const animationReport = await request({ kind: 'runMetadata', request: {
+    targetId: animationInspection, operationId: randomUUID(), baseRevision: revision,
+  } });
+  const { files: [inspectedApng] } = await request({ kind: 'metadataFiles', targetId: animationInspection,
+    resultId: animationReport.id, offset: 0, limit: 1 });
+  assert.equal(inspectedApng.asset.name, 'file-0001.apng');
+  assert.equal((await publish(animationSaver, 'animation-output')).value, 1);
+  const apng = await readFile(path.join(project, 'animation-output', 'publication', 'file-0001.apng'));
+  assert.equal(inspectedApng.asset.sha256, createHash('sha256').update(apng).digest('hex'));
+  const playbackPlan = Buffer.from(JSON.stringify(playbackProof));
+  const playbackPlanLength = Buffer.alloc(4);
+  playbackPlanLength.writeUInt32BE(playbackPlan.length);
+  const verifiedPlayback = spawnSync(nativeToolPath(executable), ['--verify-privacy-apng'], {
+    input: Buffer.concat([playbackPlanLength, playbackPlan, apng]), encoding: 'utf8', timeout: 10_000,
+  });
+  assert.ifError(verifiedPlayback.error);
+  assert.equal(verifiedPlayback.status, 0, verifiedPlayback.stderr);
+  assert.equal(JSON.parse(verifiedPlayback.stdout).sha256, createHash('sha256').update(apng).digest('hex'));
+  const waitingGif = twoFrameGif(true);
+  const waitingPath = path.join(project, 'animations', '02.gif');
+  await writeFile(waitingPath, waitingGif);
+  const { files: animationInputs } = await request({ kind: 'redactionInputs', targetId: animationRedaction });
+  const waitingInput = animationInputs.find(file => file.sourceVersion !== animationFile.sourceVersion);
+  assert(waitingInput);
+  await approveGifStates(animationRedaction, waitingInput.sourceVersion, waitingGif, false);
+  await rejected(redact(animationRedaction), 'REDACTION_ANIMATION_TIMING_UNSUPPORTED');
+  await rejected(publish(animationSaver, 'rejected'), 'RELEASE_GATE_REJECTED');
+  assert.deepEqual(await readdir(path.join(project, 'rejected')), []);
+  assert.deepEqual(await readFile(gifPath), gif);
+  assert.deepEqual(await readFile(waitingPath), waitingGif);
+  console.log('Verified animation preserves approved frame pixels and declared playback. Inspector and Saver agree on the artifact. A GIF that waits for user input blocks the batch.');
 
   if (ffmpeg) {
     await mkdir(path.join(project, 'jpeg-source'));

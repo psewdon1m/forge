@@ -2694,6 +2694,8 @@ function Workspace() {
                 ? <MetadataPlain key={node.id} projectId={projectId.current} targetId={node.id} result={metadataResults.get(node.id)} />
               : node.data.kind === 'contentRedaction'
                 ? <RedactionPlain key={node.id} projectId={projectId.current} targetId={node.id}
+                  preserveAnimation={node.data.workflow?.config.preserveAnimation === true}
+                  onPreserveAnimation={preserveAnimation => saveWorkflow(node.id, { ...node.data.workflow?.config, preserveAnimation })}
                   inputRevision={JSON.stringify([directoryEpoch, links.filter(link => link.target.nodeId === node.id && link.target.portId === 'files')
                     .map(link => [link.id, sourceVersions.get(link.source.nodeId)])])}
                   status={workflowStatus.get(node.id)} disabled={workflowBusy || pendingWrites > 0 || working}

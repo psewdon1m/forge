@@ -14,7 +14,9 @@ use crate::{
     project::{
         metadata_cleaner::read_bounded,
         privacy::{
+            animation,
             budget::{BatchBudget, MAX_CANONICAL_PAGE_PIXELS, MAX_CANONICAL_PAGES},
+            capability_registry::verified_animation_profile,
             receipts::{self, PagePixels},
             svg,
         },
@@ -149,6 +151,21 @@ impl PagePlan {
             && self.render.page == page
             && self.original_pixel_sha256.as_deref().is_some_and(is_digest)
     }
+
+    fn releases_animation(&self, preserve: bool, format: Option<AssetFormat>) -> bool {
+        preserve
+            && format.is_some_and(verified_animation_profile)
+            && self.render.raster_output == Some(AssetFormat::Pdf)
+    }
+}
+
+fn page_approval_digest(plans: &[PagePlan], animated: bool) -> Result<String> {
+    let bytes = if animated {
+        serde_json::to_vec(&(animation::PROFILE, plans))?
+    } else {
+        serde_json::to_vec(plans)?
+    };
+    Ok(digest(&bytes))
 }
 
 impl DocumentRaster {
@@ -531,18 +548,22 @@ impl Project {
     pub(super) fn pdf_page_status(
         &self,
         target: Uuid,
-        source: Uuid,
+        source: &SourceFile,
         renderer: &str,
-    ) -> Result<(Option<u32>, Vec<u32>)> {
+        preserve: bool,
+    ) -> Result<(Option<u32>, Vec<u32>, bool)> {
         let mut count = None;
         let mut reviewed = Vec::new();
-        for (page, plan) in self.pdf_plans(target, source)? {
-            if plan.current(source, page, renderer) {
+        let mut animation_release = false;
+        let version = source.version_id();
+        for (page, plan) in self.pdf_plans(target, version)? {
+            if plan.current(version, page, renderer) {
                 count = Some(plan.render.page_count);
                 reviewed.push(page);
+                animation_release |= plan.releases_animation(preserve, source.format());
             }
         }
-        Ok((count, reviewed))
+        Ok((count, reviewed, animation_release))
     }
 
     pub fn revoke_redaction_pdf_page(
@@ -621,23 +642,31 @@ impl Project {
     pub(super) fn pdf_redaction_digest(
         &self,
         target: Uuid,
-        source: Uuid,
+        source: &SourceFile,
         renderer: &str,
+        preserve: bool,
     ) -> Result<String> {
-        Ok(digest(&serde_json::to_vec(
-            &self.complete_pdf_plan(target, source, renderer)?,
-        )?))
+        let approved = self.complete_pdf_plan(target, source.version_id(), renderer)?;
+        page_approval_digest(
+            &approved,
+            approved[0].releases_animation(preserve, source.format()),
+        )
     }
 
-    pub(super) fn prepare_redacted_pdf(
+    pub(super) fn prepare_redacted_pages(
         &self,
         target: Uuid,
         source: &mut SourceFile,
-        rendered: &PreparedRedactionPdf,
+        rendered: Option<&PreparedRedactionPdf>,
         renderer: &str,
+        preserve: bool,
         checkpoint: &mut impl FnMut() -> Result<()>,
     ) -> Result<Prepared> {
         let approved = self.complete_pdf_plan(target, source.version_id(), renderer)?;
+        if approved[0].releases_animation(preserve, source.format()) {
+            return self.prepare_redacted_animation(source, &approved, checkpoint);
+        }
+        let rendered = rendered.ok_or_else(review_required)?;
         let identity = SourceSnapshot::copy(
             self,
             source,
@@ -678,8 +707,58 @@ impl Project {
             identity,
             bytes,
             format,
-            approval_digest: digest(&serde_json::to_vec(&approved)?),
+            approval_digest: page_approval_digest(&approved, false)?,
             verification,
+        })
+    }
+
+    fn prepare_redacted_animation(
+        &self,
+        source: &mut SourceFile,
+        approved: &[PagePlan],
+        checkpoint: &mut impl FnMut() -> Result<()>,
+    ) -> Result<Prepared> {
+        let format = source.format().ok_or_else(unsupported)?;
+        let (bytes, identity) =
+            SourceSnapshot::read(self, source, sequence::MAX_SOURCE_BYTES, &mut *checkpoint)?
+                .into_parts();
+        if identity.sha256 != approved[0].render.source_sha256 {
+            return Err(outdated());
+        }
+        let playback = sequence::playback(format, &bytes).map_err(|error| match error {
+            Error::Link("CLEAN_ANIMATION_TIMING_UNSUPPORTED", message) => {
+                Error::Link("REDACTION_ANIMATION_TIMING_UNSUPPORTED", message)
+            }
+            other => other,
+        })?;
+        let mut packet = sequence::prepare_observed(&bytes, format, checkpoint)?;
+        drop(bytes);
+        let (animated, layout) = sequence::packet_layout(&packet)?;
+        if !animated || layout.len() != approved.len() {
+            return Err(render_mismatch());
+        }
+        for (state, plan) in layout.into_iter().zip(approved) {
+            checkpoint()?;
+            let rgb = &mut packet[state.pixels];
+            let expected = &plan.render.pixels;
+            if (state.width, state.height) != (expected.width, expected.height)
+                || plan.original_pixel_sha256.as_deref() != Some(digest(rgb).as_str())
+            {
+                return Err(render_mismatch());
+            }
+            raster::mask(rgb, state.width, state.height, &plan.regions)?;
+            if digest(rgb) != expected.pixel_sha256 {
+                return Err(render_mismatch());
+            }
+        }
+        let (bytes, expected) =
+            animation::encode(sequence::read_packet(&packet)?, playback, checkpoint)?;
+        Ok(Prepared {
+            identity,
+            bytes,
+            format: AssetFormat::Png,
+            approval_digest: page_approval_digest(approved, true)?,
+            verification: super::Verification::Apng(expected),
         })
     }
 }

@@ -78,6 +78,13 @@ pub(in crate::project) fn verified_raster_sequence_profile(format: AssetFormat) 
     )
 }
 
+pub(in crate::project) fn verified_animation_profile(format: AssetFormat) -> bool {
+    matches!(
+        format,
+        AssetFormat::Png | AssetFormat::Gif | AssetFormat::Webp
+    )
+}
+
 pub(in crate::project) fn verified_static_scene_profile(format: AssetFormat) -> bool {
     matches!(format, AssetFormat::Gltf | AssetFormat::Glb)
 }

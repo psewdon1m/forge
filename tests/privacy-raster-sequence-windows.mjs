@@ -25,6 +25,11 @@ const unsafe = path.join(project, 'unsafe');
 const extras = path.join(project, 'cleaner-extras');
 const cleanerUnsafe = path.join(project, 'cleaner-unsafe');
 const publication = path.join(project, 'released', 'publication');
+const animationPublication = path.join(project, 'released-apng', 'publication');
+const rasterPolicy = { requireVerification: true, policyId: 'privacy.strict-raster.v1',
+  policyDigest: 'd822d4e39da38d33496eba08e05689ac77468743d819660a5239c12f24fbbcc6' };
+const animationPolicy = { requireVerification: true, policyId: 'privacy.verified-animations.v1',
+  policyDigest: '7af0c1d687488798f2d4cbb118dec207ae2b9fbc94da12b6a656cefe18070a40' };
 const archivePolicy = { requireVerification: true, policyId: 'privacy.verified-archives.v1',
   policyDigest: 'a228dd16adbe58bf1a258c0df2f7b2baab485056b0c228fc3277ca0ecde8d8fd' };
 const fixtures = [
@@ -78,6 +83,15 @@ function be32(value) {
 function pngChunk(type, data) {
   const chunk = Buffer.concat([Buffer.from(type), data]);
   return Buffer.concat([be32(data.length), chunk, be32(crc32(chunk))]);
+}
+function declaredApngDelays(bytes) {
+  const delays = [];
+  for (let offset = 8; offset < bytes.length; offset += 12 + bytes.readUInt32BE(offset)) {
+    if (bytes.toString('ascii', offset + 4, offset + 8) === 'fcTL') {
+      delays.push([bytes.readUInt16BE(offset + 28), bytes.readUInt16BE(offset + 30) || 100]);
+    }
+  }
+  return delays;
 }
 function pngInputs() {
   const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -135,7 +149,7 @@ async function capture(image) {
 try {
   await request({ kind: 'createIn', parent: run, title });
   revision = (await request({ kind: 'view' })).revision;
-  for (const directory of [sources, unsafe, extras, cleanerUnsafe, path.join(project, 'released'), path.join(project, 'cleaned'), path.join(project, 'blocked')]) await mkdir(directory);
+  for (const directory of [sources, unsafe, extras, cleanerUnsafe, ...['released', 'released-apng', 'cleaned', 'blocked'].map(name => path.join(project, name))]) await mkdir(directory);
   tool(python, ['-c', `from pathlib import Path
 from PIL import Image, ImageDraw
 import sys
@@ -180,12 +194,13 @@ many[0].save(target/'over-budget.gif',save_all=True,append_images=many[1:],durat
   const rejected = await portal('directory', 'Incomplete states', 0, 370, { folder: ['unsafe'] });
   const node = await portal('content-redaction', 'Content Redaction', 350, 0);
   const negative = await portal('content-redaction', 'Blocked state files', 350, 370);
-  const saver = await portal('saver', 'Verified Saver', 700, 0, { config: { folder: 'released', requireVerification: true,
-    policyId: 'privacy.strict-raster.v1', policyDigest: 'd822d4e39da38d33496eba08e05689ac77468743d819660a5239c12f24fbbcc6' } });
+  const saver = await portal('saver', 'Verified Saver', 700, 0, { config: { folder: 'released', ...rasterPolicy } });
+  const redactionData = await portal('dataset', 'Raster redaction results', 1020, 0);
   await wire(input, 'files', node, 'files');
   await wire(rejected, 'files', negative, 'files');
   await wire(node, 'files', saver, 'files');
   await wire(node, 'signal', saver, 'trigger');
+  await wire(node, 'data', redactionData, 'data');
   const extraInput = await portal('directory', 'Extra raster files', 0, 620, { folder: ['cleaner-extras'] });
   const cleaner = await portal('metadata-cleaner', 'Raster Cleaner', 350, 620, { config: { cleanerOptionsSchemaVersion: 2,
     mode: 'uncompromising', rebuildZipMembers: true } });
@@ -367,6 +382,74 @@ many[0].save(target/'over-budget.gif',save_all=True,append_images=many[1:],durat
     assert.deepEqual(await readFile(path.join(sources, fixtures[index].name)), originals[index]);
   }
 
+  const changeSaverPolicy = policy => page.evaluate(async ({ saver, policy }) => {
+    const api = window.forge.project;
+    const { space, revision } = (await api.view()).value;
+    return api.apply({ projectId: space.projectId, operationId: crypto.randomUUID(), baseRevision: revision,
+      change: { kind: 'editWorkflow', id: saver, config: { folder: 'released-apng', ...policy } } });
+  }, { saver, policy });
+  const runWorkflow = target => page.evaluate(async nodeId => {
+    const api = window.forge.project;
+    const { space } = (await api.view()).value;
+    return api.runWorkflow({ projectId: space.projectId, nodeId });
+  }, target);
+  const playback = editor.getByRole('checkbox', { name: 'Preserve animation' });
+  await playback.click();
+  await expect(playback).toBeChecked();
+  await expect(editor.getByText(/Verified APNG preserves frame timing/)).toBeVisible();
+  assert((await changeSaverPolicy(rasterPolicy)).ok);
+  const stalePdf = await runWorkflow(saver);
+  assert(stalePdf.ok && stalePdf.value.failed === 1, JSON.stringify(stalePdf));
+  assert.deepEqual(await readdir(path.dirname(animationPublication)), []);
+  const blockedApng = await runWorkflow(node);
+  assert(blockedApng.ok && blockedApng.value.success === 1 && blockedApng.value.failed === 1, JSON.stringify(blockedApng));
+  assert.deepEqual(await readdir(path.dirname(animationPublication)), []);
+  assert((await changeSaverPolicy(animationPolicy)).ok);
+  const publishedApng = await runWorkflow(saver);
+  assert(publishedApng.ok && publishedApng.value.success === 1 && publishedApng.value.failed === 0, JSON.stringify(publishedApng));
+  const animationNames = names.map((name, index) => fixtures[index].animated ? name.replace(/\.pdf$/u, '.apng') : name);
+  assert.deepEqual(await readdir(animationPublication), animationNames);
+  const apngDelays = declaredApngDelays(originals[1]);
+  assert.deepEqual(apngDelays.map(([numerator, denominator]) => numerator / denominator), [0.025, 0.05, 0.1]);
+  const expectedPlayback = [
+    { plays: 3, delays: [[7, 100], [9, 100], [4, 100], [10, 100]] },
+    { plays: 4, delays: apngDelays, poster: true },
+    { plays: 1, delays: [[7, 100], [9, 100], [9, 200]] },
+    null, null,
+    { plays: 1, delays: [[7, 100], [9, 100], [9, 200]] },
+  ];
+  for (const [index, name] of animationNames.entries()) {
+    const bytes = await readFile(path.join(animationPublication, name));
+    const expected = expectedPlayback[index];
+    if (!expected) {
+      assert.deepEqual(bytes, await readFile(path.join(publication, names[index])));
+      continue;
+    }
+    const [{ width, height }] = approved[index];
+    const offset = expected.poster ? 1 : 0;
+    const plan = Buffer.from(JSON.stringify({ width, height, plays: expected.plays,
+      posterSha256: expected.poster ? approved[index][0].pixelSha256 : null,
+      frames: expected.delays.map((delay, frame) => ({ delay, pixelSha256: approved[index][frame + offset].pixelSha256 })),
+    }));
+    const verification = JSON.parse(tool(executable, ['--verify-privacy-apng'], {
+      input: Buffer.concat([be32(plan.length), plan, bytes]), encoding: 'utf8',
+    }));
+    assert.equal(verification.sha256, digest(bytes));
+    assert(!bytes.includes('HOST-TEST-123'));
+  }
+  const animationData = await page.evaluate(async nodeId => {
+    const api = window.forge.project;
+    const { space } = (await api.view()).value;
+    return (await api.datasetWorkbook({ projectId: space.projectId, nodeId })).value;
+  }, redactionData);
+  assert.match(JSON.stringify(animationData), /All approved animation states and playback timing/u);
+  assert(!JSON.stringify(animationData).includes('HOST-TEST-123'));
+  await playback.click();
+  await expect(playback).not.toBeChecked();
+  const staleApng = await runWorkflow(saver);
+  assert(staleApng.ok && staleApng.value.failed === 1, JSON.stringify(staleApng));
+  console.log('Opt-in APNG matches approved frame and poster pixels and exact declared playback. Default Saver and stale PDF and APNG receipts blocked release.');
+
   const runCleaner = nodeId => page.evaluate(async node => {
     const api = window.forge.project;
     const { space } = (await api.view()).value;
@@ -416,7 +499,8 @@ many[0].save(target/'over-budget.gif',save_all=True,append_images=many[1:],durat
   console.log(JSON.stringify({ outcome: 'PASS', run, files: names, approvedStates: approved.map(pages => pages.length),
     gifMaskCopiedToAllStates: true, gifThumbnails: 4, apngPosterAndDisposal: true, negative: blocked, allOriginalsIntact: true, exactPixelsVerified: true,
     cleanerOutputs: cleanNames, cleanedNestedSequences: 3, reorderedStatesRejected: true, singleFrameApngAndGifAsPdf: true,
-    hiddenRgbAndTextRemoved: true, noReleaseSignalOnFourIncompleteSources: true }));
+    hiddenRgbAndTextRemoved: true, noReleaseSignalOnFourIncompleteSources: true,
+    redactedApngOutputs: animationNames, exactApprovedPlayback: true, rejectedIncompatibleSaverAndStaleReceipts: true }));
 } finally {
   core.close();
   await app?.close();

@@ -770,7 +770,7 @@ export class WorkflowRunner {
         ? file.reviewedPages?.length !== file.pageCount || !file.pageCount : file.regions === null))) {
         throw workflowError('REDACTION_REVIEW_REQUIRED', 'Review and approve the final preview for every connected file and page.');
       }
-      const documents = files.filter(file => file.paginated);
+      const documents = files.filter(file => file.paginated && !file.animationRelease);
       const run = pdfs => request({ kind: 'runRedaction', targetId: node.id, operationId: randomUUID(), pdfs }, {
         onProgress: ({ bytes, total }) => {
           const fraction = documents.length ? 0.5 + 0.5 * bytes / total : bytes / total;
