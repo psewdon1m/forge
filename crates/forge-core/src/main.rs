@@ -2354,6 +2354,10 @@ fn main() -> io::Result<()> {
     {
         return pdf_worker::inspect_structure();
     }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--inspect-pdf-exposure"))
+    {
+        return pdf_worker::inspect_exposure();
+    }
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new(pdf_worker::CLEAN_ARGUMENT))
     {

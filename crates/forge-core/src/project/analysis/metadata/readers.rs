@@ -77,7 +77,7 @@ impl Project {
             (
                 "forensic",
                 json!([
-                    "forensic-v4",
+                    "forensic-v5",
                     core,
                     credentials,
                     ocr,

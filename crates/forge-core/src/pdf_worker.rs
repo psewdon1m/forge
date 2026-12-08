@@ -1,3 +1,7 @@
+mod exposure;
+
+pub use exposure::inspect_exposure;
+
 use std::{
     io::{self, Read, Write},
     process::{Child, Command, Stdio},
