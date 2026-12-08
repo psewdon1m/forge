@@ -1,0 +1,218 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { deflateSync } from 'node:zlib';
+import electron from 'electron';
+import { _electron, expect } from '@playwright/test';
+import { CoreClient } from '../apps/desktop/core-client.mjs';
+import { chromeCommand } from './chrome-command.mjs';
+
+const root = path.resolve(import.meta.dirname, '..');
+const executable = process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local', 'bin', 'forge-core.exe');
+const temporary = path.join(root, '.local', 'qualification');
+await mkdir(temporary, { recursive: true });
+const run = await mkdtemp(path.join(temporary, 'privacy-cleaner-photo-'));
+const title = 'Verified photo qualification';
+const project = path.join(run, title);
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const secret = Buffer.from('PRIVATE_PHOTO_AUTHOR_835729\0');
+const policy = { requireVerification: true, policyId: 'privacy.strict-raster.v1',
+  policyDigest: 'd822d4e39da38d33496eba08e05689ac77468743d819660a5239c12f24fbbcc6' };
+const core = new CoreClient(executable);
+let app;
+let revision;
+
+function rgb(width, height, color) {
+  return Buffer.from(Array.from({ length: width * height }, (_, i) => color(i)).flat());
+}
+const be16 = n => { const bytes = Buffer.alloc(2); bytes.writeUInt16BE(n); return bytes; };
+const be32 = n => { const bytes = Buffer.alloc(4); bytes.writeUInt32BE(n); return bytes; };
+const withLength = bytes => Buffer.concat([be32(bytes.length), bytes]);
+const photoshopBlock = (id, bytes) => Buffer.concat([
+  Buffer.from('8BIM'), be16(id), Buffer.alloc(2), withLength(bytes), Buffer.alloc(bytes.length % 2),
+]);
+
+function layeredPsd(merged, malformed = false) {
+  const width = 12, height = 8;
+  const pixels = rgb(width, height, i => [40, 60 + i, 178]);
+  const planes = Buffer.concat([0, 1, 2].map(channel => Buffer.from(pixels.filter((_, i) => i % 3 === channel))));
+  const difference = Buffer.from(planes);
+  for (let i = difference.length - 1; i > 0; i--) {
+    if (i % width) difference[i] = difference[i] - difference[i - 1];
+  }
+  const header = Buffer.concat([Buffer.from('8BPS'), be16(1), Buffer.alloc(6), be16(3),
+    be32(height), be32(width), be16(8), be16(3)]);
+  const resources = Buffer.concat([
+    photoshopBlock(1057, Buffer.concat([be32(1), Buffer.from([Number(merged)]), be32(0), be32(0), be32(1)])),
+    photoshopBlock(1060, secret),
+  ]);
+  const hiddenChannel = Buffer.concat([be16(0), Buffer.alloc(width * height, 237)]);
+  const extra = Buffer.concat([be32(0), be32(0), Buffer.from([6]), Buffer.from('Hidden'), Buffer.alloc(1)]);
+  const layer = Buffer.concat([be16(1), be32(0), be32(0), be32(height), be32(width), be16(3),
+    ...[0, 1, 2].flatMap(channel => [be16(channel), be32(hiddenChannel.length)]),
+    Buffer.from('8BIMnorm'), Buffer.from([255, 0, 2, 0]), withLength(extra),
+    hiddenChannel, hiddenChannel, hiddenChannel]);
+  const layers = Buffer.concat([withLength(layer), be32(0)]);
+  const encoded = deflateSync(difference);
+  return { width, height, pixels, bytes: Buffer.concat([header, be32(0), withLength(resources),
+    withLength(layers), be16(3), malformed ? encoded.subarray(0, -2) : encoded]) };
+}
+
+function tiff(pages) {
+  const header = Buffer.from([73, 73, 42, 0, 8, 0, 0, 0]);
+  const ifdSize = 2 + 12 * 12 + 4;
+  let payloadOffset = header.length + ifdSize * pages.length;
+  const tables = [];
+  const attachments = [];
+  for (const [index, { width, height, pixels, orientation = 1 }] of pages.entries()) {
+    const tags = [
+      [256, 4, 1, width], [257, 4, 1, height], [258, 3, 3, payloadOffset], [259, 3, 1, 1],
+      [262, 3, 1, 2], [270, 2, secret.length, payloadOffset + 6], [273, 4, 1, payloadOffset + 6 + secret.length],
+      [274, 3, 1, orientation], [277, 3, 1, 3], [278, 4, 1, height], [279, 4, 1, pixels.length], [284, 3, 1, 1],
+    ];
+    const ifd = Buffer.alloc(ifdSize);
+    ifd.writeUInt16LE(tags.length);
+    tags.forEach(([tag, type, count, value], offset) => {
+      const position = 2 + offset * 12;
+      ifd.writeUInt16LE(tag, position);
+      ifd.writeUInt16LE(type, position + 2);
+      ifd.writeUInt32LE(count, position + 4);
+      ifd.writeUInt32LE(value, position + 8);
+    });
+    if (index + 1 < pages.length) ifd.writeUInt32LE(header.length + (index + 1) * ifdSize, ifd.length - 4);
+    const payload = Buffer.concat([Buffer.from([8, 0, 8, 0, 8, 0]), secret, pixels]);
+    tables.push(ifd);
+    attachments.push(payload);
+    payloadOffset += payload.length;
+  }
+  return Buffer.concat([header, ...tables, ...attachments]);
+}
+
+async function request(command) {
+  const reply = await core.request(command);
+  assert(reply.ok, JSON.stringify(reply.error));
+  return reply.value;
+}
+async function apply(change) {
+  revision = (await request({ kind: 'apply', request: { baseRevision: revision, operationId: randomUUID(), change } })).revision;
+}
+async function portal(type, label, x, y, payload = {}) {
+  const id = randomUUID();
+  await apply({ kind: 'add', node: { id, label, position: { x, y }, content: {
+    kind: 'portal', typeId: 'forge.' + type, schemaVersion: 1, plainId: randomUUID(), payload: JSON.stringify(payload),
+  } } });
+  return id;
+}
+async function wire(nodeId, portId, target, input) {
+  await apply({ kind: 'connect', id: randomUUID(), source: { nodeId, portId }, target: { nodeId: target, portId: input } });
+}
+function verify(args, bytes) {
+  const result = spawnSync(executable, args, {
+    input: bytes, encoding: 'utf8', maxBuffer: 1024 * 1024, timeout: 30_000, windowsHide: true,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+async function pngProof(file) {
+  return app.evaluate(async ({ nativeImage }, filename) => {
+    const image = nativeImage.createFromPath(filename);
+    const { width, height } = image.getSize();
+    const bgra = image.toBitmap();
+    const rgb = Buffer.alloc(width * height * 3);
+    for (let i = 0, j = 0; i < bgra.length; i += 4, j += 3) {
+      rgb[j] = bgra[i + 2];
+      rgb[j + 1] = bgra[i + 1];
+      rgb[j + 2] = bgra[i];
+    }
+    const hash = await crypto.subtle.digest('SHA-256', rgb);
+    return { width, height, pixelSha256: Buffer.from(hash).toString('hex') };
+  }, file);
+}
+
+try {
+  await request({ kind: 'createIn', parent: run, title });
+  revision = (await request({ kind: 'view' })).revision;
+  const camera = await readFile(process.env.FORGE_CLEANER_PHOTO_RAW);
+  const heic = await readFile(process.env.FORGE_CLEANER_PHOTO_HEIC);
+  const psd = layeredPsd(true);
+  const portrait = { width: 4, height: 3, orientation: 6, pixels: rgb(4, 3, i => [70 + i, 92, 110 - i]) };
+  const rotated = rgb(3, 4, i => {
+    const source = (portrait.height - 1 - (i % 3)) * portrait.width + Math.floor(i / 3);
+    return [...portrait.pixels.subarray(source * 3, source * 3 + 3)];
+  });
+  const pages = [{ width: 19, height: 13, pixels: rgb(19, 13, () => [19, 65, 192]) },
+    { width: 11, height: 7, pixels: rgb(11, 7, () => [192, 37, 13]) }];
+  const originals = { '01-oriented.tif': tiff([portrait]), '02-pages.tiff': tiff(pages),
+    '03-private-layer.psd': psd.bytes, '04-raw.RAF': camera, '05-single.HEIC': heic };
+  const cases = [['Safe', 'safe', 'good'], ['Uncompromising', 'uncompromising', 'good'], ['Partial', 'uncompromising', 'partial']];
+  for (const folder of ['good', 'partial', ...cases.map(([label]) => 'release-' + label)]) await mkdir(path.join(project, folder));
+  for (const [name, bytes] of Object.entries(originals)) await writeFile(path.join(project, 'good', name), bytes);
+  const badHeic = Buffer.from(heic);
+  badHeic.write('irot', badHeic.indexOf('ispe'), 4, 'ascii');
+  await writeFile(path.join(project, 'partial', '01-good.TIFF'), originals['01-oriented.tif']);
+  await writeFile(path.join(project, 'partial', '02-no-composite.psd'), layeredPsd(false).bytes);
+  await writeFile(path.join(project, 'partial', '03-truncated-composite.psd'), layeredPsd(true, true).bytes);
+  await writeFile(path.join(project, 'partial', '04-unverified-rotation.HEIC'), badHeic);
+  for (const [index, [label, mode, folder]] of cases.entries()) {
+    const y = 285 * index;
+    const directory = await portal('directory', label + ' input', -360, y, { folder: [folder] });
+    const cleaner = await portal('metadata-cleaner', label + ' Cleaner', 0, y,
+      { config: { cleanerOptionsSchemaVersion: 2, mode } });
+    const saver = await portal('saver', label + ' output', 360, y, { config: { ...policy, folder: 'release-' + label } });
+    const button = await portal('signal-button', label + ' Signal', -360, y - 105);
+    await wire(directory, 'files', cleaner, 'files');
+    await wire(button, 'signal', cleaner, 'trigger');
+    await wire(cleaner, 'files', saver, 'files');
+    await wire(cleaner, 'signal', saver, 'trigger');
+  }
+  core.close();
+  app = await _electron.launch({ executablePath: electron, args: [root], env: {
+    ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile'),
+  } });
+  const desktop = await app.firstWindow();
+  await app.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, project);
+  await chromeCommand(desktop, 'File', 'Projects');
+  await desktop.getByRole('button', { name: 'Open project', exact: true }).click();
+  await desktop.getByRole('button', { name: 'Fit all', exact: true }).click();
+  const first = new Map();
+  for (const label of ['Safe', 'Uncompromising']) {
+    await desktop.getByRole('article', { name: label + ' Signal', exact: true }).getByRole('button', { name: 'Send signal' }).click();
+    const destination = path.join(project, 'release-' + label, 'publication');
+    const names = ['file-0001.png', 'file-0002.pdf', 'file-0003.png', 'file-0004.png', 'file-0005.png'];
+    await expect.poll(() => readdir(destination).catch(() => []), { timeout: 60_000 }).toEqual(names);
+    for (const name of names) {
+      const file = path.join(destination, name);
+      const bytes = await readFile(file);
+      assert(!bytes.includes(secret) && !bytes.includes('FORGE_PRIVATE_AUTHOR_2197'));
+      if (label === 'Safe') first.set(name, digest(bytes));
+      else assert.equal(digest(bytes), first.get(name));
+      if (name.endsWith('.pdf')) {
+        const manifest = Buffer.from(JSON.stringify(pages.map(({ width, height, pixels }) => ({
+          width, height, widthMpt: width * 750, heightMpt: height * 750, pixelSha256: digest(pixels),
+        }))));
+        assert.equal(verify(['--verify-privacy-pdf'], Buffer.concat([be32(manifest.length), manifest, bytes])).sha256, digest(bytes));
+      } else {
+        const { width, height, pixelSha256 } = await pngProof(file);
+        assert.equal(verify(['--verify-privacy-png', String(width), String(height), pixelSha256], bytes).sha256, digest(bytes));
+        if (name === 'file-0001.png') assert.deepEqual([width, height, pixelSha256], [3, 4, digest(rotated)]);
+        if (name === 'file-0003.png') assert.deepEqual([width, height, pixelSha256], [psd.width, psd.height, digest(psd.pixels)]);
+        if (name === 'file-0004.png') assert(width * height > 1_000_000);
+        if (name === 'file-0005.png') assert.deepEqual([width, height], [1280, 720]);
+      }
+    }
+  }
+  await desktop.getByRole('article', { name: 'Partial Signal', exact: true }).getByRole('button', { name: 'Send signal' }).click();
+  await expect(desktop.getByRole('article', { name: 'Partial Cleaner', exact: true }).getByRole('alert'))
+    .toContainText('1 of 4 files cleaned', { timeout: 60_000 });
+  await assert.rejects(readdir(path.join(project, 'release-Partial', 'publication')), { code: 'ENOENT' });
+  for (const [name, bytes] of Object.entries(originals)) assert.equal(digest(await readFile(path.join(project, 'good', name))), digest(bytes));
+  console.log(JSON.stringify({ outcome: 'PASS', run, modes: ['safe', 'uncompromising'], publishedFiles: 10,
+    verifiedFormats: ['TIFF', 'multipage TIFF', 'layered PSD', 'RAF', 'HEIC'],
+    originalBytesIntact: true, exactPsdAndTiffPixels: true, partialInputsBlockedSignal: true }));
+} finally {
+  core.close();
+  await app?.close();
+}

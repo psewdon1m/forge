@@ -1,0 +1,341 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
+
+use super::{Error, Result};
+
+struct BoxData<'a> {
+    kind: [u8; 4],
+    data: &'a [u8],
+    span: Range<usize>,
+}
+
+fn unsupported() -> Error {
+    Error::Link(
+        "CLEAN_FORMAT_UNAVAILABLE",
+        "The file is outside the verified single-image SDR HEIC profile",
+    )
+}
+
+fn take<const N: usize>(input: &mut &[u8]) -> Result<[u8; N]> {
+    let (head, tail) = input.split_at_checked(N).ok_or_else(unsupported)?;
+    *input = tail;
+    Ok(head.try_into().unwrap())
+}
+
+fn uint(input: &mut &[u8], size: usize) -> Result<u64> {
+    let (bytes, tail) = input.split_at_checked(size).ok_or_else(unsupported)?;
+    *input = tail;
+    Ok(bytes
+        .iter()
+        .fold(0_u64, |value, &byte| value << 8 | u64::from(byte)))
+}
+
+fn boxes(mut bytes: &[u8]) -> Result<Vec<BoxData<'_>>> {
+    let mut result = Vec::new();
+    let mut offset = 0;
+    while !bytes.is_empty() {
+        if result.len() >= 256 {
+            return Err(Error::Limit);
+        }
+        let size = u32::from_be_bytes(take(&mut bytes)?);
+        let kind = take(&mut bytes)?;
+        let (head, payload) = match size {
+            0 => (8, bytes.len()),
+            1 => (
+                16,
+                usize::try_from(u64::from_be_bytes(take(&mut bytes)?))
+                    .ok()
+                    .and_then(|length| length.checked_sub(16))
+                    .ok_or_else(unsupported)?,
+            ),
+            size => (8, (size as usize).checked_sub(8).ok_or_else(unsupported)?),
+        };
+        let (data, tail) = bytes.split_at_checked(payload).ok_or_else(unsupported)?;
+        let end = offset + head + payload;
+        result.push(BoxData {
+            kind,
+            data,
+            span: offset + head..end,
+        });
+        bytes = tail;
+        offset = end;
+    }
+    Ok(result)
+}
+
+fn only<'a>(boxes: &[BoxData<'a>], kind: [u8; 4]) -> Result<&'a [u8]> {
+    let mut matches = boxes
+        .iter()
+        .filter(|item| item.kind == kind)
+        .map(|item| item.data);
+    let value = matches.next().ok_or_else(unsupported)?;
+    if matches.next().is_some() {
+        return Err(unsupported());
+    }
+    Ok(value)
+}
+
+fn full_box(bytes: &[u8]) -> Result<&[u8]> {
+    bytes.strip_prefix(&[0; 4]).ok_or_else(unsupported)
+}
+
+fn items(data: &[u8], primary: u16) -> Result<BTreeMap<u16, [u8; 4]>> {
+    let mut data = full_box(data)?;
+    let count = usize::from(u16::from_be_bytes(take(&mut data)?));
+    let entries = boxes(data)?;
+    if entries.len() != count || !(1..=32).contains(&count) {
+        return Err(unsupported());
+    }
+    let mut ids = BTreeMap::new();
+    for entry in entries {
+        let mut data = entry.data;
+        let [version, flags1, flags2, flags3] = take(&mut data)?;
+        let id = u16::from_be_bytes(take(&mut data)?);
+        let protection = u16::from_be_bytes(take(&mut data)?);
+        let kind = take(&mut data)?;
+        if entry.kind != *b"infe"
+            || version != 2
+            || flags1 != 0
+            || flags2 != 0
+            || flags3 > 1
+            || protection != 0
+            || id == 0
+            || ids.insert(id, kind).is_some()
+            || !data.contains(&0)
+            || if id == primary {
+                kind != *b"hvc1" || flags3 != 0
+            } else {
+                !matches!(&kind, b"Exif" | b"mime")
+            }
+        {
+            return Err(unsupported());
+        }
+    }
+    if !ids.contains_key(&primary) {
+        return Err(unsupported());
+    }
+    Ok(ids)
+}
+
+fn references(data: Option<&[u8]>, primary: u16, ids: &BTreeMap<u16, [u8; 4]>) -> Result<()> {
+    let mut related = BTreeSet::new();
+    if let Some(data) = data {
+        for item in boxes(full_box(data)?)? {
+            let mut entry = item.data;
+            let from = u16::from_be_bytes(take(&mut entry)?);
+            let count = u16::from_be_bytes(take(&mut entry)?);
+            let to = u16::from_be_bytes(take(&mut entry)?);
+            if item.kind != *b"cdsc"
+                || to != primary
+                || count != 1
+                || from == primary
+                || !ids.contains_key(&from)
+                || !related.insert(from)
+                || !entry.is_empty()
+            {
+                return Err(unsupported());
+            }
+        }
+    }
+    if related.len() + 1 != ids.len() {
+        return Err(unsupported());
+    }
+    Ok(())
+}
+
+fn locations(
+    source: &[u8],
+    data: &[u8],
+    ids: &BTreeMap<u16, [u8; 4]>,
+    media: &[Range<usize>],
+) -> Result<()> {
+    let mut data = full_box(data)?;
+    let [widths, base] = take(&mut data)?;
+    let [offset, length, base_offset] = [widths >> 4, widths & 15, base >> 4].map(usize::from);
+    if base & 15 != 0
+        || ![offset, length, base_offset]
+            .iter()
+            .all(|size| matches!(size, 0 | 4 | 8))
+    {
+        return Err(unsupported());
+    }
+    let count = usize::from(u16::from_be_bytes(take(&mut data)?));
+    if count != ids.len() {
+        return Err(unsupported());
+    }
+    let mut seen = BTreeSet::new();
+    for _ in 0..count {
+        let id = u16::from_be_bytes(take(&mut data)?);
+        let reference = u16::from_be_bytes(take(&mut data)?);
+        let base = uint(&mut data, base_offset)?;
+        let extent_count = u16::from_be_bytes(take(&mut data)?);
+        let kind = ids.get(&id).ok_or_else(unsupported)?;
+        if reference != 0 || !seen.insert(id) || !(1..=16).contains(&extent_count) {
+            return Err(unsupported());
+        }
+        let mut exif = Vec::new();
+        for _ in 0..extent_count {
+            let start = base
+                .checked_add(uint(&mut data, offset)?)
+                .ok_or_else(unsupported)?;
+            let bytes = uint(&mut data, length)?;
+            let end = start.checked_add(bytes).ok_or_else(unsupported)?;
+            if bytes == 0
+                || !media
+                    .iter()
+                    .any(|range| start >= range.start as u64 && end <= range.end as u64)
+            {
+                return Err(unsupported());
+            }
+            if kind == b"Exif" {
+                if exif.len() as u64 + bytes > 256 * 1024 {
+                    return Err(Error::Limit);
+                }
+                exif.extend_from_slice(&source[start as usize..end as usize]);
+            }
+        }
+        if kind == b"Exif" {
+            let mut metadata = exif.as_slice();
+            let offset = u32::from_be_bytes(take(&mut metadata)?) as usize;
+            let tiff = metadata.get(offset..).ok_or_else(unsupported)?.to_vec();
+            let tags = exif::Reader::new()
+                .read_raw(tiff)
+                .map_err(|_| unsupported())?;
+            if tags
+                .get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+                .is_some_and(|value| value.value.get_uint(0) != Some(1))
+            {
+                return Err(unsupported());
+            }
+        }
+    }
+    if !data.is_empty() {
+        return Err(unsupported());
+    }
+    Ok(())
+}
+
+fn properties(data: &[u8], primary: u16) -> Result<(u32, u32)> {
+    let containers = boxes(data)?;
+    if containers.len() != 2 {
+        return Err(unsupported());
+    }
+    let properties = boxes(only(&containers, *b"ipco")?)?;
+    if !(2..=4).contains(&properties.len()) {
+        return Err(unsupported());
+    }
+    let mut map = full_box(only(&containers, *b"ipma")?)?;
+    let count = u32::from_be_bytes(take(&mut map)?);
+    let id = u16::from_be_bytes(take(&mut map)?);
+    let [length] = take(&mut map)?;
+    if count != 1
+        || id != primary
+        || usize::from(length) != properties.len()
+        || map.len() != properties.len()
+        || map
+            .iter()
+            .map(|&association| association & 127)
+            .collect::<BTreeSet<_>>()
+            != (1..=length).collect()
+    {
+        return Err(unsupported());
+    }
+    let mut size = None;
+    let mut kinds = BTreeSet::new();
+    for property in properties {
+        if !kinds.insert(property.kind) {
+            return Err(unsupported());
+        }
+        match &property.kind {
+            b"ispe" => {
+                let mut data = full_box(property.data)?;
+                size = Some((
+                    u32::from_be_bytes(take(&mut data)?),
+                    u32::from_be_bytes(take(&mut data)?),
+                ));
+                if !data.is_empty() {
+                    return Err(unsupported());
+                }
+            }
+            b"hvcC"
+                if property.data.len() >= 23
+                    && property.data[0] == 1
+                    && property.data[16] & 3 == 1
+                    && property.data[17] & 7 == 0
+                    && property.data[18] & 7 == 0 => {}
+            b"pixi" if full_box(property.data)? == [3, 8, 8, 8] => {}
+            b"colr"
+                if matches!(
+                    property.data,
+                    b"nclx\0\x01\0\x0d\0\x01\0" | b"nclx\0\x01\0\x0d\0\x01\x80"
+                ) => {}
+            _ => return Err(unsupported()),
+        }
+    }
+    if !kinds.contains(b"hvcC") {
+        return Err(unsupported());
+    }
+    let (width, height) = size.ok_or_else(unsupported)?;
+    if !(1..=19_200).contains(&width)
+        || !(1..=19_200).contains(&height)
+        || u64::from(width) * u64::from(height) > 16_000_000
+    {
+        return Err(Error::Limit);
+    }
+    Ok((width, height))
+}
+
+pub(super) fn canvas(bytes: &[u8]) -> Result<(u32, u32)> {
+    let root = boxes(bytes)?;
+    if root.first().map(|item| item.kind) != Some(*b"ftyp")
+        || root
+            .iter()
+            .any(|item| !matches!(&item.kind, b"ftyp" | b"meta" | b"mdat" | b"free" | b"skip"))
+    {
+        return Err(unsupported());
+    }
+    let brand = only(&root, *b"ftyp")?;
+    if brand.len() < 8
+        || brand.len() % 4 != 0
+        || !matches!(&brand[..4], b"heic" | b"mif1")
+        || !brand[8..]
+            .chunks_exact(4)
+            .all(|value| matches!(value, b"heic" | b"mif1"))
+        || !(&brand[..4] == b"heic" || brand[8..].chunks_exact(4).any(|value| value == b"heic"))
+    {
+        return Err(unsupported());
+    }
+    let meta = boxes(full_box(only(&root, *b"meta")?)?)?;
+    if meta.iter().any(|item| {
+        !matches!(
+            &item.kind,
+            b"hdlr" | b"pitm" | b"iloc" | b"iinf" | b"iref" | b"iprp"
+        )
+    }) {
+        return Err(unsupported());
+    }
+    let handler = full_box(only(&meta, *b"hdlr")?)?;
+    if handler.get(4..8) != Some(b"pict") {
+        return Err(unsupported());
+    }
+    let primary = u16::from_be_bytes(
+        full_box(only(&meta, *b"pitm")?)?
+            .try_into()
+            .map_err(|_| unsupported())?,
+    );
+    let ids = items(only(&meta, *b"iinf")?, primary)?;
+    let mut refs = meta.iter().filter(|entry| entry.kind == *b"iref");
+    references(refs.next().map(|entry| entry.data), primary, &ids)?;
+    if refs.next().is_some() {
+        return Err(unsupported());
+    }
+    let media = root
+        .iter()
+        .filter(|item| item.kind == *b"mdat")
+        .map(|item| item.span.clone())
+        .collect::<Vec<_>>();
+    locations(bytes, only(&meta, *b"iloc")?, &ids, &media)?;
+    properties(only(&meta, *b"iprp")?, primary)
+}

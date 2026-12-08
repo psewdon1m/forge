@@ -491,6 +491,11 @@ enum Command {
         source_version: Uuid,
         destination: PathBuf,
     },
+    StageCleanerTiff {
+        target_id: Uuid,
+        source_version: Uuid,
+        destination: PathBuf,
+    },
     RedactionInputs {
         target_id: Uuid,
     },
@@ -1666,6 +1671,11 @@ fn execute(
                     source_version,
                     destination,
                 } => project.stage_cleaner_svg(target_id, source_version, &destination),
+                Command::StageCleanerTiff {
+                    target_id,
+                    source_version,
+                    destination,
+                } => project.stage_cleaner_tiff(target_id, source_version, &destination),
                 Command::RunMetadataCleaner {
                     target_id,
                     operation_id,

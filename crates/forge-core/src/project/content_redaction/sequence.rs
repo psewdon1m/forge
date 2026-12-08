@@ -19,7 +19,8 @@ use crate::{
     project::metadata_cleaner::ephemeral,
 };
 
-pub(super) const MAX_SOURCE_BYTES: u64 = 32 * 1024 * 1024;
+pub(in crate::project) const MAX_SOURCE_BYTES: u64 = 32 * 1024 * 1024;
+pub(in crate::project) const MAX_RAW_SOURCE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_STATES: u32 = 128;
 const ARGUMENT: &str = "--render-privacy-raster";
@@ -82,6 +83,14 @@ fn png_is_animated(input: &mut (impl Read + Seek), length: u64) -> io::Result<bo
 }
 
 pub(super) fn prepare(source: &[u8], format: AssetFormat) -> Result<Vec<u8>> {
+    prepare_observed(source, format, &mut || Ok(()))
+}
+
+pub(in crate::project) fn prepare_observed(
+    source: &[u8],
+    format: AssetFormat,
+    observe: &mut impl FnMut() -> Result<()>,
+) -> Result<Vec<u8>> {
     let scratch = Scratch::empty("render.bin")?;
     let mut input = ephemeral()?;
     input.write_all(source)?;
@@ -92,7 +101,7 @@ pub(super) fn prepare(source: &[u8], format: AssetFormat) -> Result<Vec<u8>> {
         &[ARGUMENT, format.suffix()],
         Stdio::from(input),
         (Duration::from_secs(30), MAX_BYTES + 1),
-        &mut || Ok(()),
+        observe,
     )?;
     match tool {
         ToolOutput::Complete(mut bytes) => match bytes.pop() {
@@ -110,9 +119,14 @@ pub fn run_raster_redaction_worker(
     input: impl Read,
     mut output: impl Write,
 ) -> io::Result<()> {
+    let limit = if format == Some("raw") {
+        MAX_RAW_SOURCE_BYTES
+    } else {
+        MAX_SOURCE_BYTES
+    };
     let mut bytes = Vec::new();
-    input.take(MAX_SOURCE_BYTES + 1).read_to_end(&mut bytes)?;
-    let result = if bytes.len() as u64 > MAX_SOURCE_BYTES {
+    input.take(limit + 1).read_to_end(&mut bytes)?;
+    let result = if bytes.len() as u64 > limit {
         Err(Error::Limit)
     } else {
         match format {
@@ -124,6 +138,16 @@ pub fn run_raster_redaction_worker(
             Some("gif") => animation::gif(&bytes, &mut output),
             Some("webp") => animation::webp(&bytes, &mut output),
             Some("tiff") => tiff(&bytes, &mut output),
+            Some("psd") => {
+                crate::project::metadata_cleaner::composite::render(&bytes).and_then(|image| {
+                    rgb_packet(image.width(), image.height(), image.as_raw(), &mut output)
+                })
+            }
+            Some("raw") => crate::assets::privacy_raw_display(&bytes).and_then(|image| {
+                let mut packet = Packet::new(&mut output, false)?;
+                packet.page(&image)?;
+                packet.finish(Some(1))
+            }),
             _ => Err(unsupported()),
         }
     };
@@ -137,10 +161,45 @@ pub fn run_raster_redaction_worker(
 
 fn still(bytes: &[u8], format: AssetFormat, output: impl Write) -> Result<()> {
     let (width, height, rgb) = raster::render(bytes, format)?;
+    rgb_packet(width, height, &rgb, output)
+}
+
+fn rgb_packet(width: u32, height: u32, rgb: &[u8], output: impl Write) -> Result<()> {
     let mut packet = Packet::new(output, false)?;
     packet.start_page(width, height)?;
-    packet.output.write_all(&rgb)?;
+    packet.output.write_all(rgb)?;
     packet.finish(Some(1))
+}
+
+pub(in crate::project) struct RenderedPage<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: &'a [u8],
+}
+
+pub(in crate::project) fn still_pages(packet: &[u8]) -> Result<Vec<RenderedPage<'_>>> {
+    let mut remaining = packet
+        .strip_prefix(b"FRG1\0\0\0\0")
+        .ok_or_else(unsupported)?;
+    let mut pages = Vec::new();
+    while !remaining.is_empty() {
+        if pages.len() == MAX_STATES as usize {
+            return Err(Error::Limit);
+        }
+        let (header, rest) = remaining.split_at_checked(8).ok_or_else(unsupported)?;
+        let width = u32::from_be_bytes(header[..4].try_into().unwrap());
+        let height = u32::from_be_bytes(header[4..].try_into().unwrap());
+        check_dimensions(width, height)?;
+        let (rgb, rest) = rest
+            .split_at_checked(width as usize * height as usize * 3)
+            .ok_or_else(unsupported)?;
+        pages.push(RenderedPage { width, height, rgb });
+        remaining = rest;
+    }
+    if pages.is_empty() {
+        return Err(unsupported());
+    }
+    Ok(pages)
 }
 
 struct Packet<W> {

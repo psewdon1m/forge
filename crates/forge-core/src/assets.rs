@@ -1841,6 +1841,17 @@ pub(crate) fn rendered_image_metadata(
     }
 }
 
+pub(crate) fn privacy_raw_display(bytes: &[u8]) -> Result<image::RgbaImage> {
+    rendered_images::privacy_raw_display(bytes)
+}
+
+pub(crate) fn privacy_heif_display(
+    bytes: &[u8],
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<DynamicImage> {
+    formats::decode_privacy_heif(bytes, checkpoint)
+}
+
 pub(crate) fn decode_image(
     input: impl BufRead + Seek,
     format: AssetFormat,

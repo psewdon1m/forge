@@ -811,7 +811,8 @@ export class WorkflowRunner {
             if (layout && (!layoutMediaFormats.includes(file.format) || !layoutSources.has(layoutKey(file)))) continue;
             if (cleaner) {
               const svg = config.cleanerOptionsSchemaVersion === 2 && staticSvgFormats.includes(file.format);
-              if (svg ? file.bytes > 8 * 1024 * 1024 : file.format !== 'pdf' || file.bytes > 128 * 1024 * 1024) continue;
+              const tiff = config.cleanerOptionsSchemaVersion === 2 && file.format === 'tiff';
+              if (svg ? file.bytes > 8 * 1024 * 1024 : tiff ? file.bytes > 32 * 1024 * 1024 : file.format !== 'pdf' || file.bytes > 128 * 1024 * 1024) continue;
             }
             if (rules) {
               const extension = filenameExt(file.name);
@@ -845,7 +846,7 @@ export class WorkflowRunner {
         }
         for (const [index, { link, sourceRevision, versionId, format }] of stagedFiles.entries()) {
           const source = path.join(scratch, `source-${index}.snapshot`);
-          const destination = path.join(scratch, `rendered-${index}.${format === 'pdf' ? 'pdf' : 'png'}`);
+          const destination = path.join(scratch, `rendered-${index}.${format === 'pdf' || format === 'tiff' ? 'pdf' : 'png'}`);
           const plan = verified ? path.join(scratch, `plan-${index}.json`) : undefined;
           try {
             if (staticSvgFormats.includes(format)) {
@@ -855,6 +856,16 @@ export class WorkflowRunner {
                   remaining -= await rebuildPrivacyRaster(this.#rendererDirectory, sourceFile, destination, plan,
                     Math.min(128 * 1024 * 1024, remaining), { format, sourceSha256: sha256, stagedSha256, svgViewport: viewport });
                   preparedRasters[versionId] = { sha256, destination, plan };
+                });
+              continue;
+            }
+            if (format === 'tiff') {
+              await withRedactionDocumentSource(source,
+                destination => request({ kind: 'stageCleanerTiff', targetId: node.id, sourceVersion: versionId, destination }),
+                async (sourceFile, { sha256, stagedSha256 }) => {
+                  remaining -= await rebuildPrivacyRaster(this.#rendererDirectory, sourceFile, destination, plan,
+                    Math.min(128 * 1024 * 1024, remaining), { format, sourceSha256: sha256, stagedSha256, rasterSequence: true });
+                  preparedRasters[versionId] = { sha256, destination };
                 });
               continue;
             }

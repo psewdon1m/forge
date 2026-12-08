@@ -597,6 +597,33 @@ pub(super) fn decode_raw(
         .ok_or_else(invalid_raw)
 }
 
+pub(super) fn privacy_raw_display(bytes: &[u8]) -> Result<RgbaImage> {
+    let raw = open_raw(bytes)?;
+    let crop = raw.frame_info().crop;
+    let options = DecodeOptions {
+        output: OutputFormat::Rgba8,
+        threads: Some(1),
+        demosaic: if u64::from(crop.width) * u64::from(crop.height) <= 16_000_000 {
+            Demosaic::Bilinear
+        } else {
+            Demosaic::HalfSize
+        },
+        color_space: flashraw::ColorSpace::Srgb,
+        limits: raw_limits(),
+        corruption_policy: CorruptionPolicy::Strict,
+        preview_fallback: false,
+        ..DecodeOptions::default()
+    };
+    let frame = raw.decode(options).map_err(|_| invalid_raw())?;
+    if frame.source != flashraw::FrameSource::Sensor || !frame.warnings.is_empty() {
+        return Err(invalid_raw());
+    }
+    let RawPixelData::U8(pixels) = frame.data else {
+        return Err(invalid_raw());
+    };
+    RgbaImage::from_raw(frame.width, frame.height, pixels).ok_or_else(invalid_raw)
+}
+
 pub(super) fn raw_metadata(
     bytes: &[u8],
     max_exif_bytes: usize,

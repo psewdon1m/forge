@@ -1,7 +1,7 @@
 mod office;
 pub(super) mod pdf;
 pub(super) mod raster;
-mod sequence;
+pub(super) mod sequence;
 mod word;
 
 use std::{

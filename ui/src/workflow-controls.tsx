@@ -230,7 +230,7 @@ export function MetadataCleanerPreview({ projectId, targetId, revision, active, 
       </select>
     </label>}
     {migration !== undefined && createPortal(<ProjectDialog title={legacy ? 'Migrate Metadata Cleaner' : 'Change cleaning profile'}
-      description="Supported opaque PNG and static SVG or SVGZ become RGB8 PNG. The vector canvas uses a white background. PDF becomes image-only PDF and loses selectable text, forms, and attachments. Outputs use neutral names and require Verified Export in Saver."
+      description="Supported still images become RGB8 PNG. TIFF with multiple pages and PDF become image-only PDF. PSD loses editable layers. RAW becomes an SDR sensor render and may be reduced. Only single-image SDR HEIC is supported. Outputs use neutral names and require Verified Export in Saver."
       onClose={() => setMigration(undefined)}>
       <label>New cleaning profile
         <select value={migration} disabled={disabled || running}

@@ -1,5 +1,7 @@
 mod camera;
+pub(super) mod composite;
 mod containers;
+mod heif;
 mod images;
 mod media;
 mod models;
@@ -13,9 +15,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use super::content_redaction::sequence;
 use super::privacy::{
     budget::BatchReadBudget,
-    capability_registry::CleanerAdapter,
+    capability_registry::{CleanerAdapter, verified_photo_profile},
     coverage::CoverageStatus,
     receipts::{self, PagePixels, Receipt},
     source_snapshot::SourceSnapshot,
@@ -146,6 +149,99 @@ fn unsupported() -> Error {
     )
 }
 
+fn verified_photo_render(
+    format: AssetFormat,
+    source: &[u8],
+    source_sha256: &str,
+    prepared: Option<&PreparedCleanerRaster>,
+    observe: &mut impl FnMut() -> Result<()>,
+) -> Result<(AssetFormat, Vec<u8>, RasterPlan)> {
+    if format == AssetFormat::Heic {
+        let canvas = heif::canvas(source)?;
+        let rgb = crate::assets::privacy_heif_display(source, observe)
+            .map_err(|error| match error {
+                Error::Invalid(_) => Error::Link(
+                    "CLEAN_FORMAT_UNAVAILABLE",
+                    "A complete SDR HEIC decode is unavailable",
+                ),
+                error => error,
+            })?
+            .into_rgb8();
+        if rgb.dimensions() != canvas {
+            return Err(Error::Link(
+                "CLEAN_FORMAT_UNAVAILABLE",
+                "The decoded HEIC canvas differs from the declared primary image",
+            ));
+        }
+        let raster::PngRebuild {
+            bytes,
+            width,
+            height,
+            pixel_sha256,
+        } = raster::encode_rgb(rgb.width(), rgb.height(), rgb.as_raw())?;
+        return Ok((
+            AssetFormat::Png,
+            bytes,
+            RasterPlan::Png {
+                width,
+                height,
+                pixel_sha256,
+            },
+        ));
+    }
+    let packet =
+        sequence::prepare_observed(source, format, observe).map_err(|error| match error {
+            Error::Link(_, _) => Error::Link(
+                "CLEAN_FORMAT_UNAVAILABLE",
+                "The complete visible image or page set is outside the supported photo profile",
+            ),
+            _ => error,
+        })?;
+    let pages = sequence::still_pages(&packet)?;
+    if let [page] = pages.as_slice() {
+        let raster::PngRebuild {
+            bytes,
+            width,
+            height,
+            pixel_sha256,
+        } = raster::encode_rgb(page.width, page.height, page.rgb)?;
+        return Ok((
+            AssetFormat::Png,
+            bytes,
+            RasterPlan::Png {
+                width,
+                height,
+                pixel_sha256,
+            },
+        ));
+    }
+    let pdf = prepared
+        .filter(|_| format == AssetFormat::Tiff)
+        .ok_or(Error::Link(
+            "CLEAN_TIFF_RENDER_FAILED",
+            "No complete image-only PDF was built for the TIFF page set",
+        ))?;
+    if pdf.sha256 != source_sha256 {
+        return Err(Error::AssetIntegrity);
+    }
+    let plan = pages
+        .iter()
+        .map(|page| PagePixels {
+            width: page.width,
+            height: page.height,
+            width_mpt: page.width * 750,
+            height_mpt: page.height * 750,
+            pixel_sha256: digest(page.rgb),
+        })
+        .collect::<Vec<_>>();
+    let bytes = read_bounded(&pdf.destination, receipts::MAX_RASTER_BYTES)?;
+    Ok((
+        AssetFormat::Pdf,
+        bytes,
+        RasterPlan::Pdf(serde_json::to_vec(&plan)?),
+    ))
+}
+
 fn verified_svg_render(
     prepared: Option<&PreparedCleanerRaster>,
     source_sha256: &str,
@@ -269,6 +365,32 @@ impl Project {
         )?)?)
     }
 
+    pub fn stage_cleaner_tiff(
+        &self,
+        target: Uuid,
+        version: Uuid,
+        destination: &Path,
+    ) -> Result<serde_json::Value> {
+        let (space, _, _) = self.read_data_head()?;
+        let (files, _, mode) = self.cleaner_input(&space, target)?;
+        if !mode.versioned() {
+            return Err(unsupported());
+        }
+        let mut source = files
+            .into_iter()
+            .find(|file| file.version_id() == version && file.format() == Some(AssetFormat::Tiff))
+            .ok_or(Error::Link(
+                "SOURCE_CHANGED",
+                "The connected TIFF source changed",
+            ))?;
+        Ok(serde_json::to_value(self.stage_privacy_document(
+            &mut source,
+            AssetFormat::Tiff,
+            true,
+            destination,
+        )?)?)
+    }
+
     pub fn run_metadata_cleaner(
         &mut self,
         target: Uuid,
@@ -341,11 +463,16 @@ impl Project {
                 if mode.versioned() {
                     if !matches!(format, AssetFormat::Png | AssetFormat::Pdf)
                         && !svg::supported(format)
+                        && !verified_photo_profile(format)
                     {
                         return Err(unsupported());
                     }
                     let limit = raster_budget.next_limit().min(if svg::supported(format) {
                         svg::MAX_BYTES
+                    } else if format == AssetFormat::Raw {
+                        sequence::MAX_RAW_SOURCE_BYTES
+                    } else if verified_photo_profile(format) {
+                        sequence::MAX_SOURCE_BYTES
                     } else {
                         receipts::MAX_RASTER_BYTES
                     });
@@ -377,6 +504,14 @@ impl Project {
                         let (bytes, plan) =
                             verified_svg_render(rendered, &identity.sha256, svg.viewport)?;
                         (AssetFormat::Png, bytes, plan)
+                    } else if verified_photo_profile(format) {
+                        verified_photo_render(
+                            format,
+                            &source,
+                            &identity.sha256,
+                            prepared_rasters.and_then(|rasters| rasters.get(&identity.version_id)),
+                            &mut || observe(start + 25, total_units),
+                        )?
                     } else {
                         let raster::PngRebuild {
                             bytes,
@@ -429,9 +564,14 @@ impl Project {
                     verified.push(Receipt::verified(target, run, identity, &asset, proof));
                     entry.state = CleanerEntryState::Cleaned;
                     entry.verified = true;
-                    entry.detail = if format == AssetFormat::Pdf {
-                        "Rebuilt the visible pages as image-only PDF. The text layer, editable objects and attachments were excluded."
-                    } else { "Rebuilt the visible image from opaque RGB pixels." }.into();
+                    entry.detail = match format {
+                        AssetFormat::Pdf => "Rebuilt the visible pages as image-only PDF. The text layer, editable objects and attachments were excluded.",
+                        AssetFormat::Tiff if output_format == AssetFormat::Pdf => "Rebuilt all supported TIFF pages as an image-only PDF.",
+                        AssetFormat::Psd => "Rebuilt the saved RGB composite as PNG. Editable layers, resources, masks and smart objects were excluded.",
+                        AssetFormat::Raw => "Developed the primary sensor image to SDR PNG. Large images may be reduced. Sensor values, previews and camera tags were excluded.",
+                        AssetFormat::Heic => "Rebuilt the single supported SDR HEIC image as PNG. Container metadata was excluded.",
+                        _ => "Rebuilt the visible image from opaque RGB pixels.",
+                    }.into();
                     return Ok(CleanedFile { asset, handle });
                 }
                 let adapter = CleanerAdapter::for_format(format).ok_or_else(unsupported)?;
