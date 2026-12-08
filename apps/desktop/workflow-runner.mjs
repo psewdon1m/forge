@@ -12,6 +12,7 @@ import { layoutExportPlan } from './layout-export-config.mjs';
 import { layoutArtifactNames, layoutFrames, writeLayoutJob } from './layout-export.mjs';
 import { convertWorkflowMarkdown, convertWorkflowPdf, flattenWorkflowPdf, printWorkflowPdf, rebuildPrivacyRaster, schemePage, textPage, withRedactionDocumentSource } from './workflow-pdf.mjs';
 import { officeInput, officeRuntimeDigest } from './privacy-office.mjs';
+import { literalDocumentInput, maxLiteralBytes } from './privacy-literal.mjs';
 import { staticSvgFormats } from './privacy-svg.mjs';
 import { prepareSemanticReport } from './privacy-semantic.mjs';
 import { writeExternalArchive } from './workflow-archive.mjs';
@@ -52,6 +53,20 @@ const encoders = {
   webm: ['-c:v', 'libvpx-vp9', '-c:a', 'libopus'], wav: ['-c:a', 'pcm_s16le'],
   flac: ['-c:a', 'flac'], mp3: ['-c:a', 'libmp3lame'], aac: ['-c:a', 'aac'], m4a: ['-c:a', 'aac'],
 };
+
+function cleanerDocumentInput(format) {
+  return format === 'docx' || officeInput(format) || literalDocumentInput(format);
+}
+
+function cleanerRenderInputLimit(format, verified) {
+  if (format === 'pdf') return 128 * 1024 * 1024;
+  if (!verified) return 0;
+  if (staticSvgFormats.includes(format)) return 8 * 1024 * 1024;
+  if (literalDocumentInput(format)) return maxLiteralBytes;
+  if (format === 'tiff' || cleanerDocumentInput(format)) return 32 * 1024 * 1024;
+  return 0;
+}
+
 export function conversionTargets(source) {
   if (source === 'pdf') return ['png', 'jpeg', 'txt', 'md', 'docx'];
   if (text.includes(source)) return [...text, 'pdf'].filter(target => target !== source);
@@ -810,9 +825,8 @@ export class WorkflowRunner {
           for (const file of page.items) {
             if (layout && (!layoutMediaFormats.includes(file.format) || !layoutSources.has(layoutKey(file)))) continue;
             if (cleaner) {
-              const svg = config.cleanerOptionsSchemaVersion === 2 && staticSvgFormats.includes(file.format);
-              const tiff = config.cleanerOptionsSchemaVersion === 2 && file.format === 'tiff';
-              if (svg ? file.bytes > 8 * 1024 * 1024 : tiff ? file.bytes > 32 * 1024 * 1024 : file.format !== 'pdf' || file.bytes > 128 * 1024 * 1024) continue;
+              const limit = cleanerRenderInputLimit(file.format, config.cleanerOptionsSchemaVersion === 2);
+              if (!limit || file.bytes > limit) continue;
             }
             if (rules) {
               const extension = filenameExt(file.name);
@@ -846,7 +860,7 @@ export class WorkflowRunner {
         }
         for (const [index, { link, sourceRevision, versionId, format }] of stagedFiles.entries()) {
           const source = path.join(scratch, `source-${index}.snapshot`);
-          const destination = path.join(scratch, `rendered-${index}.${format === 'pdf' || format === 'tiff' ? 'pdf' : 'png'}`);
+          const destination = path.join(scratch, `rendered-${index}.${staticSvgFormats.includes(format) ? 'png' : 'pdf'}`);
           const plan = verified ? path.join(scratch, `plan-${index}.json`) : undefined;
           try {
             if (staticSvgFormats.includes(format)) {
@@ -866,6 +880,18 @@ export class WorkflowRunner {
                   remaining -= await rebuildPrivacyRaster(this.#rendererDirectory, sourceFile, destination, plan,
                     Math.min(128 * 1024 * 1024, remaining), { format, sourceSha256: sha256, stagedSha256, rasterSequence: true });
                   preparedRasters[versionId] = { sha256, destination };
+                });
+              continue;
+            }
+            if (cleanerDocumentInput(format)) {
+              await withRedactionDocumentSource(source,
+                destination => request({ kind: 'stageCleanerDocument', targetId: node.id, sourceVersion: versionId, destination }),
+                async (sourceFile, snapshot) => {
+                  const { sha256, stagedSha256, expectedPages, expectedSheets } = snapshot;
+                  const runtimeSha256 = officeInput(format) ? officeRuntimeDigest() : undefined;
+                  remaining -= await rebuildPrivacyRaster(this.#rendererDirectory, sourceFile, destination, plan,
+                    Math.min(128 * 1024 * 1024, remaining), { format, sourceSha256: sha256, stagedSha256, expectedPages, expectedSheets, runtimeSha256 });
+                  preparedRasters[versionId] = { sha256, stagedSha256, destination, plan };
                 });
               continue;
             }

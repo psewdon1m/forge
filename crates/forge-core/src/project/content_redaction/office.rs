@@ -13,24 +13,24 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use super::{AssetFormat, Error, Result, raster};
 
-pub(super) const MAX_OFFICE_BYTES: u64 = 32 * 1024 * 1024;
+pub(in crate::project) const MAX_OFFICE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_EXPANDED_BYTES: u64 = 64 * 1024 * 1024;
 type Parts = BTreeMap<String, Vec<u8>>;
 
-pub(super) struct RenderInput {
+pub(in crate::project) struct RenderInput {
     pub bytes: Option<Vec<u8>>,
     pub pages: Option<u32>,
     pub sheets: Option<Vec<String>>,
 }
 
-pub(super) fn supported(format: AssetFormat) -> bool {
+pub(in crate::project) fn supported(format: AssetFormat) -> bool {
     matches!(
         format,
         AssetFormat::Xlsx | AssetFormat::Pptx | AssetFormat::Odt
     )
 }
 
-pub(super) fn prepare(format: AssetFormat, source: &[u8]) -> Result<RenderInput> {
+pub(in crate::project) fn prepare(format: AssetFormat, source: &[u8]) -> Result<RenderInput> {
     let mut parts = read_package(source, format)?;
     let stripped = strip_print_metadata(format, &mut parts)?;
     validate_package(format, &parts)?;
@@ -291,7 +291,7 @@ fn validate_package(format: AssetFormat, parts: &Parts) -> Result<()> {
     Ok(())
 }
 
-fn write_package(parts: Parts) -> Result<Vec<u8>> {
+pub(super) fn write_package(parts: Parts) -> Result<Vec<u8>> {
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     for (name, bytes) in parts {
@@ -312,7 +312,7 @@ fn worksheet_part(path: &str) -> bool {
         .is_some_and(|leaf| !leaf.contains('/') && leaf.ends_with(".xml"))
 }
 
-fn attr(element: &BytesStart<'_>, key: &str) -> Result<Option<String>> {
+pub(super) fn attr(element: &BytesStart<'_>, key: &str) -> Result<Option<String>> {
     let value = element.try_get_attribute(key).map_err(|_| unsupported())?;
     value
         .map(|attribute| unescape(attribute.value.as_ref()))
@@ -453,7 +453,10 @@ fn visible_slides(parts: &Parts) -> Result<u32> {
     Ok(visible)
 }
 
-fn prune(xml: &[u8], mut omit: impl FnMut(&BytesStart<'_>) -> Result<bool>) -> Result<Vec<u8>> {
+pub(super) fn prune(
+    xml: &[u8],
+    mut omit: impl FnMut(&BytesStart<'_>) -> Result<bool>,
+) -> Result<Vec<u8>> {
     let mut input = Reader::from_reader(xml);
     let mut output = Writer::new(Vec::with_capacity(xml.len()));
     let mut dropped = 0usize;

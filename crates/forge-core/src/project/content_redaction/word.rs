@@ -1,5 +1,7 @@
+mod final_view;
+
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     io::{Cursor, Read},
 };
 
@@ -13,6 +15,9 @@ use super::{AssetFormat, Error, Result, raster};
 
 pub(super) const MAX_DOCX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_EXPANDED_BYTES: u64 = 64 * 1024 * 1024;
+type Parts = BTreeMap<String, Vec<u8>>;
+
+pub(in crate::project) use final_view::prepare_cleaner;
 
 fn unavailable() -> Error {
     Error::Link(
@@ -22,13 +27,16 @@ fn unavailable() -> Error {
 }
 
 pub(super) fn verify_package(bytes: &[u8]) -> Result<()> {
+    verify_parts(&read_package(bytes, supported_part)?)
+}
+
+fn read_package(bytes: &[u8], accepts: impl Fn(&str) -> bool) -> Result<Parts> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|_| unavailable())?;
     if archive.len() > 1024 {
         return Err(Error::Limit);
     }
     let mut folded_names = HashSet::new();
-    let mut files = HashSet::new();
-    let mut references = Vec::new();
+    let mut parts = Parts::new();
     let mut remaining = MAX_EXPANDED_BYTES;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|_| unavailable())?;
@@ -50,7 +58,7 @@ pub(super) fn verify_package(bytes: &[u8]) -> Result<()> {
         if size > 16 * 1024 * 1024 {
             return Err(Error::Limit);
         }
-        if !supported_part(&name) {
+        if !accepts(&name) {
             return Err(unavailable());
         }
         let mut content = Vec::new();
@@ -58,22 +66,29 @@ pub(super) fn verify_package(bytes: &[u8]) -> Result<()> {
         if content.len() as u64 != size {
             return Err(unavailable());
         }
+        parts.insert(name, content);
+    }
+    Ok(parts)
+}
+
+fn verify_parts(parts: &Parts) -> Result<()> {
+    let mut references = Vec::new();
+    for (name, content) in parts {
         if name.ends_with(".xml") || name.ends_with(".rels") {
-            verify_xml(&name, &content, &mut references)?;
+            verify_xml(name, content, &mut references)?;
         } else {
             let format = if name.ends_with(".png") {
                 AssetFormat::Png
             } else {
                 AssetFormat::Jpeg
             };
-            raster::render(&content, format).map_err(|_| unavailable())?;
+            raster::render(content, format).map_err(|_| unavailable())?;
         }
-        files.insert(name);
     }
     if ["[Content_Types].xml", "_rels/.rels", "word/document.xml"]
         .iter()
-        .any(|part| !files.contains(*part))
-        || references.iter().any(|target| !files.contains(target))
+        .any(|part| !parts.contains_key(*part))
+        || references.iter().any(|target| !parts.contains_key(target))
     {
         return Err(unavailable());
     }
@@ -137,8 +152,10 @@ fn verify_xml(part: &str, xml: &[u8], references: &mut Vec<String>) -> Result<()
                 | "AlternateContent" | "fldChar" | "fldSimple" | "instrText" | "delInstrText"
                 | "embedRegular" | "embedBold" | "embedItalic" | "embedBoldItalic"
                 | "attachedTemplate" | "dataBinding" | "sdt" | "ins" | "del" | "moveFrom"
-                | "moveTo" | "footnoteReference" | "endnoteReference" | "commentReference"
-                | "vanish" => return Err(unavailable()),
+                | "moveTo" | "pPrChange" | "rPrChange" | "sectPrChange" | "tblPrChange"
+                | "tblGridChange" | "trPrChange" | "tcPrChange" | "cellIns" | "cellDel"
+                | "cellMerge" | "delText" | "footnoteReference" | "endnoteReference"
+                | "commentReference" | "vanish" => return Err(unavailable()),
                 _ => {}
             },
             _ => {}
@@ -147,6 +164,14 @@ fn verify_xml(part: &str, xml: &[u8], references: &mut Vec<String>) -> Result<()
 }
 
 fn relationship(part: &str, element: &BytesStart<'_>) -> Result<String> {
+    let package_name = relationship_path(part, element)?;
+    if !supported_part(&package_name) {
+        return Err(unavailable());
+    }
+    Ok(package_name)
+}
+
+fn relationship_path(part: &str, element: &BytesStart<'_>) -> Result<String> {
     let mut target = None;
     for attr in element.attributes() {
         let attr = attr.map_err(|_| unavailable())?;
@@ -176,15 +201,11 @@ fn relationship(part: &str, element: &BytesStart<'_>) -> Result<String> {
     {
         return Err(unavailable());
     }
-    let package_name = if let Some(rooted) = target.strip_prefix('/') {
+    Ok(if let Some(rooted) = target.strip_prefix('/') {
         rooted.into()
     } else if part.starts_with("word/") {
         format!("word/{target}")
     } else {
         target
-    };
-    if !supported_part(&package_name) {
-        return Err(unavailable());
-    }
-    Ok(package_name)
+    })
 }

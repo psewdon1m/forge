@@ -5,7 +5,7 @@ import { withDocumentRenderer } from './document-renderer.mjs';
 import { recognizePdfPage, recognizeVisiblePage } from './workflow-ocr.mjs';
 import { writePrivacyPdf } from './privacy-pdf.mjs';
 import { encodeRasterPng, maskRasterState, readRasterSequence } from './privacy-raster-sequence.mjs';
-import { literalDocumentMarkup, maxLiteralBytes } from './privacy-literal.mjs';
+import { literalDocumentInput, literalDocumentMarkup, maxLiteralBytes } from './privacy-literal.mjs';
 import { renderPrivacyWordPages } from './privacy-word.mjs';
 import { officeInput, officeRuntimeDigest, renderOfficeInContainer } from './privacy-office.mjs';
 import { renderStaticSvg } from './privacy-svg.mjs';
@@ -160,9 +160,9 @@ async function renderDocumentPages(rendererDirectory, source, { format, sha256, 
     return renderRasterStates(readRasterSequence(bytes), render, deadline ?? AbortSignal.timeout(60_000));
   }
   if (format === 'pdf') return renderPrivacyPages(rendererDirectory, source, sha256, render, undefined, deadline);
-  if (format === 'docx') return renderPrivacyWordPages(rendererDirectory, source, sha256, render);
+  if (format === 'docx') return renderPrivacyWordPages(rendererDirectory, source, stagedSha256 ?? sha256, render);
   const office = officeInput(format);
-  if (!office && !['txt', 'md', 'csv', 'tsv', 'json'].includes(format)) throw pdfError('REDACTION_RENDER_UNSUPPORTED', 'A complete rendering profile is unavailable.');
+  if (!office && !literalDocumentInput(format)) throw pdfError('REDACTION_RENDER_UNSUPPORTED', 'A complete rendering profile is unavailable.');
   const bytes = await readStagedDocument(source, stagedSha256 ?? sha256, office ? 32 * 1024 * 1024 : maxLiteralBytes);
   const intermediate = source + '.pdf';
   try {

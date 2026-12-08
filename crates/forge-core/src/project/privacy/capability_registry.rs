@@ -73,6 +73,21 @@ pub(in crate::project) fn verified_static_scene_profile(format: AssetFormat) -> 
     matches!(format, AssetFormat::Gltf | AssetFormat::Glb)
 }
 
+pub(in crate::project) fn verified_document_profile(format: AssetFormat) -> bool {
+    matches!(
+        format,
+        AssetFormat::Txt
+            | AssetFormat::Md
+            | AssetFormat::Csv
+            | AssetFormat::Tsv
+            | AssetFormat::Json
+            | AssetFormat::Docx
+            | AssetFormat::Xlsx
+            | AssetFormat::Pptx
+            | AssetFormat::Odt
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

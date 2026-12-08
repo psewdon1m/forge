@@ -61,6 +61,45 @@ function odt({ external = false } = {}) {
   });
 }
 
+function wordFixture({ reviewed = false, visibleObject = false } = {}) {
+  const word = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const body = '<w:r><w:t>VISIBLE WORD FINAL</w:t></w:r>';
+  const text = reviewed
+    ? `<w:commentRangeStart w:id="3"/><w:del w:id="1" w:author="PRIVATE AUTHOR"><w:r><w:delText>PRIVATE OLD TEXT</w:delText></w:r></w:del><w:ins w:id="2" w:author="PRIVATE EDITOR">${body}</w:ins><w:commentRangeEnd w:id="3"/><w:r><w:commentReference w:id="3"/></w:r>`
+    : body + '<w:r/>';
+  const relationship = (id, type, target) => `<Relationship Id="${id}" Type="${r}/${type}" Target="${target}"/>`;
+  const parts = {
+    '[Content_Types].xml': `<Types xmlns="${pkg}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>${reviewed ? '<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/><Override PartName="/word/embeddings/sheet.xlsx" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/>' : ''}</Types>`,
+    '_rels/.rels': `<Relationships xmlns="${pkg}/relationships">${relationship('rId1', 'officeDocument', 'word/document.xml')}</Relationships>`,
+    'word/document.xml': `<w:document xmlns:w="${word}" xmlns:r="${r}"><w:body><w:p>${text}${visibleObject ? '<w:r><w:object r:id="rId7"/></w:r>' : ''}</w:p><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>`,
+  };
+  if (reviewed) {
+    parts['word/_rels/document.xml.rels'] = `<Relationships xmlns="${pkg}/relationships">${relationship('rId6', 'comments', 'comments.xml')}${relationship('rId7', 'package', 'embeddings/sheet.xlsx')}</Relationships>`;
+    parts['word/comments.xml'] = `<w:comments xmlns:w="${word}"><w:comment w:id="3"><w:p><w:r><w:t>PRIVATE COMMENT</w:t></w:r></w:p></w:comment></w:comments>`;
+    parts['word/embeddings/sheet.xlsx'] = workbook();
+  }
+  return zipSync(Object.fromEntries(Object.entries(parts).map(([name, content]) => [name, Buffer.from(content)])));
+}
+
+function externalWorkbook() {
+  const parts = unzipSync(workbook());
+  parts['xl/externalLinks/externalLink1.xml'] = Buffer.from(`<externalLink xmlns="${sheet}" xmlns:r="${r}"><externalBook r:id="rId1"/></externalLink>`);
+  parts['xl/worksheets/sheet1.xml'] = Buffer.from(Buffer.from(parts['xl/worksheets/sheet1.xml']).toString().replace('100+200', '[1]Private!A1'));
+  return zipSync(parts);
+}
+
+async function cleanerGraph(input, mode, folder, row) {
+  await mkdir(path.join(project, folder));
+  const cleaner = await portal('metadata-cleaner', `Cleaner ${folder}`, 350, row,
+    { config: { cleanerOptionsSchemaVersion: 2, mode } });
+  const saver = await portal('saver', `Saver ${folder}`, 700, row, { config: { folder, requireVerification: true,
+    policyId: 'privacy.strict-raster.v1', policyDigest: 'd822d4e39da38d33496eba08e05689ac77468743d819660a5239c12f24fbbcc6' } });
+  await connect(input, 'files', cleaner, 'files');
+  await connect(cleaner, 'files', saver, 'files');
+  await connect(cleaner, 'signal', saver, 'trigger');
+  return cleaner;
+}
+
 async function request(command) {
   const response = await core.request(command);
   assert(response.ok, JSON.stringify(response.error));
@@ -183,6 +222,59 @@ doc.save(sys.argv[1])`, path.join(sources, names[1])]);
     if (input.format === 'odt') assert(visible.includes('ODT PAGE ONE') && visible.includes('ODT PAGE TWO'), visible);
   }
   console.log('Native previews satisfy the sheet, slide and Writer page inventories.');
+
+  const fixtures = {
+    '01-reviewed.docx': wordFixture({ reviewed: true }),
+    '02-final.docx': wordFixture(),
+    '03-workbook.xlsx': originals[0],
+    '04-slides.pptx': originals[1],
+    '05-pages.odt': originals[2],
+    '06-text.txt': Buffer.from('Hello from a UTF-16 document.\r\nLiteral text.\t123', 'utf16le'),
+    '07-markdown.md': Buffer.from('# literal Markdown\n<img src="https://example.invalid/never">'),
+    '08-values.csv': Buffer.from('name,value\nx,=SUM(1;2)'),
+    '09-values.tsv': Buffer.from('name\tvalue\nx\t@FORMULA(1)'),
+    '10-values.json': Buffer.from('{"unsafe":"<script>literal marker</script>"}'),
+  };
+  fixtures['06-text.txt'] = Buffer.concat([Buffer.from([0xff, 0xfe]), fixtures['06-text.txt']]);
+  const blockedFixtures = {
+    '01-visible.txt': Buffer.from('one successful file'),
+    '02-active-object.docx': wordFixture({ reviewed: true, visibleObject: true }),
+    '03-unknown-cache.xlsx': workbook(false),
+    '04-external-formula.xlsx': externalWorkbook(),
+  };
+  for (const [folder, files] of [['cleaner-input', fixtures], ['cleaner-limited', blockedFixtures]]) {
+    await mkdir(path.join(project, folder));
+    for (const [name, bytes] of Object.entries(files)) await writeFile(path.join(project, folder, name), bytes);
+  }
+  const goodInput = await portal('directory', 'Cleaner documents', 0, 650, { folder: ['cleaner-input'] });
+  const badInput = await portal('directory', 'Some documents need review', 0, 970, { folder: ['cleaner-limited'] });
+  const safe = await cleanerGraph(goodInput, 'safe', 'cleaner-safe', 650);
+  const strict = await cleanerGraph(goodInput, 'uncompromising', 'cleaner-strict', 810);
+  const limited = await cleanerGraph(badInput, 'uncompromising', 'cleaner-partial', 970);
+  const documentInput = async (node, name) => {
+    const graph = (await request({ kind: 'view' })).space;
+    const linkId = graph.links.find(link => link.target.nodeId === node && link.target.portId === 'files').id;
+    const assets = await request({ kind: 'linkedAssets', targetId: node, linkId, offset: 0, limit: 100 });
+    const file = assets.items.find(item => item.name === name || item.relativePath?.at(-1) === name);
+    assert(file, `File ${name} was not listed: ${JSON.stringify(assets.items)}`);
+    return file.versionId;
+  };
+  const stagedWord = path.join(run, 'cleaner-staged.docx');
+  const snapshot = await request({ kind: 'stageCleanerDocument', targetId: safe,
+    sourceVersion: await documentInput(safe, '01-reviewed.docx'), destination: stagedWord });
+  const stagedWordBytes = await readFile(stagedWord);
+  assert.equal(snapshot.sha256, digest(fixtures['01-reviewed.docx']));
+  assert.equal(snapshot.stagedSha256, digest(stagedWordBytes));
+  const wordParts = unzipSync(stagedWordBytes);
+  assert(!wordParts['word/comments.xml'] && !wordParts['word/embeddings/sheet.xlsx']);
+  const wordText = Buffer.from(wordParts['word/document.xml']).toString();
+  assert(wordText.includes('VISIBLE WORD FINAL') && !/PRIVATE|w:ins\b|w:del\b|w:comment\w+/u.test(wordText));
+  for (const [name, reason] of [['02-active-object.docx', 'REDACTION_OFFICE_UNSUPPORTED'],
+    ['03-unknown-cache.xlsx', 'REDACTION_FORMULA_REVIEW_REQUIRED'], ['04-external-formula.xlsx', 'REDACTION_OFFICE_UNSUPPORTED']]) {
+    const reply = await core.request({ kind: 'stageCleanerDocument', targetId: limited,
+      sourceVersion: await documentInput(limited, name), destination: path.join(run, 'cleaner-must-not-stage') });
+    assert.equal(reply.error?.code, reason, JSON.stringify(reply));
+  }
   core.close();
 
   app = await _electron.launch({ executablePath: electron, args: [root], env: { ...process.env,
@@ -251,9 +343,54 @@ doc.save(sys.argv[1])`, path.join(sources, names[1])]);
     assert.deepEqual(await readFile(path.join(sources, names[index])), originals[index]);
     tool(process.env.FORGE_TEST_PDFTOPPM ?? 'pdftoppm', ['-r', '96', '-png', output, path.join(run, `published-${inputs[index].format}`)]);
   }
+  await page.locator('.plain-header').getByRole('button', { name: 'Back', exact: true }).click();
+  const executeCleaner = async nodeId => {
+    const result = await page.evaluate(async id => {
+      const api = window.forge.project;
+      const { space } = (await api.view()).value;
+      return api.runWorkflow({ projectId: space.projectId, nodeId: id });
+    }, nodeId);
+    assert(result.ok, JSON.stringify(result));
+    return result.value;
+  };
+  const wanted = Array.from({ length: Object.keys(fixtures).length }, (_, i) => `file-${String(i + 1).padStart(4, '0')}.pdf`);
+  const layouts = [1, 1, 3, 2, 2, 1, 1, 1, 1, 1];
+  const release = (folder, name) => path.join(project, folder, 'publication', name);
+  for (const [node, folder] of [[safe, 'cleaner-safe'], [strict, 'cleaner-strict']]) {
+    const result = await executeCleaner(node);
+    assert.equal(result.failed, 0, JSON.stringify(result));
+    await expect.poll(() => readdir(release(folder, '')).catch(() => []), { timeout: 60_000 }).toEqual(wanted);
+    for (const [index, name] of wanted.entries()) {
+      const out = release(folder, name);
+      const bytes = await readFile(out);
+      const pdf = await PDFDocument.load(bytes, { updateMetadata: false });
+      assert.equal(pdf.getPageCount(), layouts[index], name);
+      assert.equal(text(out).trim(), '', name);
+      for (const tag of ['/Outlines', '/EmbeddedFiles', '/Metadata', '/Annots', '/Font']) assert(!bytes.includes(tag), tag);
+      if (folder === 'cleaner-strict') assert.deepEqual(bytes, await readFile(release('cleaner-safe', name)), name);
+    }
+    assert.deepEqual(await readFile(release(folder, wanted[0])), await readFile(release(folder, wanted[1])));
+  }
+  const refused = await executeCleaner(limited);
+  assert.equal(refused.failed, 1, JSON.stringify(refused));
+  const limitedNode = page.locator(`.react-flow__node[data-id="${limited}"]`);
+  await expect(limitedNode.getByRole('alert')).toContainText('1 of 4 files cleaned');
+  const summary = await page.evaluate(async targetId => {
+    const api = window.forge.project;
+    const { space } = (await api.view()).value;
+    return api.metadataCleanerStatus({ projectId: space.projectId, targetId });
+  }, limited);
+  assert(summary.ok, JSON.stringify(summary));
+  assert.deepEqual([summary.value.last.cleaned, summary.value.last.failed], [1, 3]);
+  await assert.rejects(readdir(release('cleaner-partial', '')), { code: 'ENOENT' });
+  for (const [name, bytes] of Object.entries(fixtures)) {
+    assert.equal(digest(await readFile(path.join(project, 'cleaner-input', name))), digest(bytes), name);
+  }
   console.log(JSON.stringify({ outcome: 'PASS', run, officeRuntime: runtime, formats: inputs.map(item => item.format),
     pages: inputs.map(item => expectedPages[item.format]), hiddenSheetsAndCells: 'excluded', cachedCellsOutsidePrintRange: 'preserved', hiddenSlidesAndNotes: 'excluded',
-    missingCacheAndExternalLinks: 'refused', originalFiles: 'untouched', exactApprovedPixels: true }));
+    missingCacheAndExternalLinks: 'refused', originalFiles: 'untouched', exactApprovedPixels: true,
+    cleanerModes: ['safe', 'uncompromising'], publishedCleanerPdfs: wanted.length * 2,
+    cleanerRemovedReviewAndUnreferencedSpreadsheet: true, samePixelsAsFinalWord: true, cleanerPartialBlockedSignal: true }));
 } finally {
   core.close();
   await app?.close();

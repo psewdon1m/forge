@@ -175,7 +175,7 @@ try {
   await writeFile(original, png(privateValue.replace('CANARY', 'MUTATE'), 8));
   await rejected(publish(alternative));
   assert.deepEqual(await readdir(alternative), []);
-  await writeFile(path.join(sources, 'unavailable.txt'), 'Outside the verified profile.');
+  await writeFile(path.join(sources, 'invalid-encoding.txt'), Buffer.from([0xff, 0xfe, 0x41]));
   const partial = await clean();
   assert.equal(partial.cleaned, 2);
   assert.equal(partial.failed, 1);

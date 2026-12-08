@@ -1,6 +1,7 @@
 mod camera;
 pub(super) mod composite;
 mod containers;
+mod documents;
 mod heif;
 mod images;
 mod media;
@@ -18,7 +19,10 @@ use std::{
 use super::content_redaction::sequence;
 use super::privacy::{
     budget::BatchReadBudget,
-    capability_registry::{CleanerAdapter, verified_photo_profile, verified_static_scene_profile},
+    capability_registry::{
+        CleanerAdapter, verified_document_profile, verified_photo_profile,
+        verified_static_scene_profile,
+    },
     coverage::CoverageStatus,
     receipts::{self, PagePixels, Receipt},
     scene,
@@ -54,6 +58,7 @@ pub struct CleanerStatus {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PreparedCleanerRaster {
     sha256: String,
+    staged_sha256: Option<String>,
     destination: PathBuf,
     plan: Option<PathBuf>,
 }
@@ -393,6 +398,31 @@ impl Project {
         )?)?)
     }
 
+    pub fn stage_cleaner_document(
+        &self,
+        target: Uuid,
+        version: Uuid,
+        destination: &Path,
+    ) -> Result<serde_json::Value> {
+        let (space, _, _) = self.read_data_head()?;
+        let (files, _, mode) = self.cleaner_input(&space, target)?;
+        if !mode.versioned() {
+            return Err(unsupported());
+        }
+        let mut source = files
+            .into_iter()
+            .find(|file| file.version_id() == version)
+            .ok_or(Error::Link(
+                "SOURCE_CHANGED",
+                "The connected document changed",
+            ))?;
+        let format = source
+            .format()
+            .filter(|&format| verified_document_profile(format))
+            .ok_or_else(unsupported)?;
+        documents::stage(self, &mut source, format, destination)
+    }
+
     pub fn run_metadata_cleaner(
         &mut self,
         target: Uuid,
@@ -464,10 +494,12 @@ impl Project {
                 }
                 if mode.versioned() {
                     let scene_input = verified_static_scene_profile(format);
+                    let document_input = verified_document_profile(format);
                     if !matches!(format, AssetFormat::Png | AssetFormat::Pdf)
                         && !svg::supported(format)
                         && !verified_photo_profile(format)
                         && !scene_input
+                        && !document_input
                     {
                         return Err(unsupported());
                     }
@@ -479,6 +511,8 @@ impl Project {
                         sequence::MAX_SOURCE_BYTES
                     } else if scene_input {
                         scene::MAX_SOURCE
+                    } else if document_input {
+                        documents::source_limit(format)
                     } else {
                         receipts::MAX_RASTER_BYTES
                     });
@@ -493,20 +527,24 @@ impl Project {
                             observe(start + 25, total_units)
                         })?;
                         (AssetFormat::Glb, output, ArtifactPlan::Glb(plan))
-                    } else if format == AssetFormat::Pdf {
-                        drop(source);
+                    } else if format == AssetFormat::Pdf || document_input {
+                        let doc = document_input
+                            .then(|| documents::prepare(format, &source))
+                            .transpose()?;
                         let (pdf, plan_file) = prepared_rasters
                             .and_then(|pdfs| pdfs.get(&identity.version_id))
                             .and_then(|pdf| pdf.plan.as_deref().map(|plan| (pdf, plan)))
-                            .ok_or(Error::Link(
-                                "CLEAN_PDF_RENDER_FAILED",
-                                "No complete verified page plan was available for this PDF",
-                            ))?;
-                        if pdf.sha256 != identity.sha256 {
+                            .ok_or_else(documents::render_failed)?;
+                        let staged_sha256 = doc.as_ref().map(|doc| doc.staged_digest(&source));
+                        if pdf.sha256 != identity.sha256 || pdf.staged_sha256 != staged_sha256 {
                             return Err(Error::AssetIntegrity);
                         }
-                        let bytes = read_bounded(&pdf.destination, receipts::MAX_RASTER_BYTES)?;
                         let plan = read_bounded(plan_file, receipts::MAX_PDF_PLAN_BYTES)?;
+                        if let Some(doc) = doc {
+                            doc.check_page_plan(&plan)?;
+                        }
+                        drop(source);
+                        let bytes = read_bounded(&pdf.destination, receipts::MAX_RASTER_BYTES)?;
                         (AssetFormat::Pdf, bytes, ArtifactPlan::Pdf(plan))
                     } else if svg::supported(format) {
                         let svg = svg::prepare(format, &source)?;
@@ -581,6 +619,8 @@ impl Project {
                     entry.detail = match format {
                         AssetFormat::Gltf | AssetFormat::Glb => "Rebuilt the static mesh, scene graph and opaque textures as a self-contained GLB. Names, extras and unused binary bytes were excluded.",
                         AssetFormat::Pdf => "Rebuilt the visible pages as image-only PDF. The text layer, editable objects and attachments were excluded.",
+                        AssetFormat::Docx | AssetFormat::Xlsx | AssetFormat::Pptx | AssetFormat::Odt => "Rebuilt the supported visible Office pages as image-only PDF. Editable content, review data and package members were excluded.",
+                        AssetFormat::Txt | AssetFormat::Md | AssetFormat::Csv | AssetFormat::Tsv | AssetFormat::Json => "Rendered the decoded text literally as image-only PDF. The output has no selectable text or active content.",
                         AssetFormat::Tiff if output_format == AssetFormat::Pdf => "Rebuilt all supported TIFF pages as an image-only PDF.",
                         AssetFormat::Psd => "Rebuilt the saved RGB composite as PNG. Editable layers, resources, masks and smart objects were excluded.",
                         AssetFormat::Raw => "Developed the primary sensor image to SDR PNG. Large images may be reduced. Sensor values, previews and camera tags were excluded.",
@@ -711,6 +751,7 @@ impl Project {
                         Error::Link(
                             "CLEAN_FORMAT_UNAVAILABLE"
                             | "CLEAN_SCENE_UNSUPPORTED"
+                            | "REDACTION_OFFICE_UNSUPPORTED"
                             | "SVG_RENDER_UNSUPPORTED",
                             _,
                         ) => CleanerEntryState::Unsupported,

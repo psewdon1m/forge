@@ -1,5 +1,9 @@
 export const maxLiteralBytes = 2 * 1024 * 1024;
 
+export function literalDocumentInput(format) {
+  return ['txt', 'md', 'csv', 'tsv', 'json'].includes(format);
+}
+
 export function literalDocumentMarkup(bytes) {
   if (bytes.byteLength > maxLiteralBytes) {
     throw Object.assign(new Error('The text source exceeds the rendering limit.'), { code: 'LIMIT' });

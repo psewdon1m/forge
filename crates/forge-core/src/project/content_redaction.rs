@@ -1,8 +1,8 @@
-mod office;
+pub(super) mod office;
 pub(super) mod pdf;
 pub(super) mod raster;
 pub(super) mod sequence;
-mod word;
+pub(super) mod word;
 
 use std::{
     collections::BTreeMap,
