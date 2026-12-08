@@ -18,6 +18,8 @@ pub struct Workbook {
 pub(crate) struct Worksheet {
     pub(crate) name: String,
     pub(crate) header: bool,
+    #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) public_report: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) source_link_id: Option<Uuid>,
     pub(super) columns: Vec<Column>,
@@ -128,6 +130,7 @@ impl Worksheet {
         Self {
             name,
             header,
+            public_report: false,
             source_link_id: None,
             columns: data.columns,
             rows: data.rows,

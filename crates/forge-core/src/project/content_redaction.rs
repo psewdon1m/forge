@@ -467,7 +467,11 @@ impl Project {
             .flat_map(|(index, asset)| {
                 [
                     ("File", "Format", asset.format.suffix()),
-                    ("Result", "Policy", receipts::POLICY_ID),
+                    (
+                        "Result",
+                        "Policy",
+                        receipts::public_policy_label(receipts::POLICY_ID),
+                    ),
                     ("Result", "Execution", "Completed"),
                     (
                         "Result",
@@ -482,7 +486,7 @@ impl Project {
                         group.into(),
                         field.into(),
                         value.into(),
-                        "Content Redaction".into(),
+                        "Derived".into(),
                     ]
                 })
             })

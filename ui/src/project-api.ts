@@ -31,6 +31,7 @@ export type DatasetSheet = {
   name: string; header: boolean; columns: DatasetColumn[]; rows: { id: string; cells: string[] }[];
   widths?: Record<number, number>; heights?: Record<number, number>;
   sourceLinkId?: string;
+  publicReport?: true;
   attachments?: DatasetAttachment[];
 };
 export type DatasetWorkbook = { title: string; sheets: DatasetSheet[] };

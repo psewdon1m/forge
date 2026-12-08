@@ -653,8 +653,8 @@ impl Project {
             return Vec::new();
         }
         [
-            ("Policy", "release-status-anonymous-v1"),
-            ("Coverage", "Supported text profile"),
+            ("Policy", "Reviewed disclosure"),
+            ("Coverage", "Supported reconstruction profile"),
             ("Reconstruction", "Allowed facts and fixed template"),
             ("Counterfactual tests", "Passed for the template"),
             ("Inference risk", "Reviewed by operator"),
@@ -667,7 +667,7 @@ impl Project {
                 "Result".into(),
                 field.into(),
                 value.into(),
-                "Semantic De-identification".into(),
+                "Derived".into(),
             ]
         })
         .into()

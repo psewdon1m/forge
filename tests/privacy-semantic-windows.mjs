@@ -6,7 +6,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import electron from 'electron';
 import { _electron, expect } from '@playwright/test';
-import { zipSync } from 'fflate';
+import { unzipSync, zipSync } from 'fflate';
 import { PDFDocument, rgb } from 'pdf-lib';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
 import { chromeCommand } from './chrome-command.mjs';
@@ -203,6 +203,8 @@ try {
   await createFolder('public-english');
   await createFolder('stale');
   const first = await semanticSource('first', 'Semantic first', 15);
+  const report = await portal('dataset', 'Public results', 1010, 15);
+  await wire(first, 'data', report, 'data');
   const second = await semanticSource('second', 'Semantic second', 325);
   const unknown = await semanticSource('unknown', 'Unknown language', 640);
   const ambiguous = await semanticSource('ambiguous', 'Unconfirmed claims', 910);
@@ -449,6 +451,36 @@ try {
   assert.deepEqual(published[0], published[1]);
   assert.notDeepEqual(published[0], published[2]);
   assert.deepEqual(published[0], published.at(-1));
+  const publicWorkbook = await page.evaluate(async nodeId => {
+    const api = window.forge.project;
+    const { space } = (await api.view()).value;
+    return (await api.datasetWorkbook({ projectId: space.projectId, nodeId })).value.workbook;
+  }, report);
+  const publicTab = publicWorkbook.sheets.find(tab => tab.publicReport);
+  assert.equal(publicTab.name, 'Disclosure review');
+  assert(publicTab.rows.some(row => row.cells[2] === 'Policy' && row.cells[3] === 'Reviewed disclosure'));
+  const exportedReport = path.join(run, 'disclosure.xlsx');
+  await app.evaluate(({ dialog }, filePath) => {
+    dialog.showSaveDialog = async (_window, options) => {
+      globalThis.lastPublicReportName = options.defaultPath;
+      return { canceled: false, filePath };
+    };
+  }, exportedReport);
+  await page.locator(`.react-flow__node[data-id="${report}"]`).dblclick();
+  const table = page.getByRole('region', { name: 'Dataset table' });
+  const tableName = table.getByRole('textbox', { name: 'Table name' });
+  await tableName.fill('HOST-TEST-123 local table title');
+  await tableName.press('Enter');
+  await table.getByRole('button', { name: 'Disclosure review', exact: true }).click();
+  await table.getByRole('button', { name: 'Export', exact: true }).click();
+  await expect.poll(() => readFile(exportedReport).then(bytes => bytes.length, () => 0)).toBeGreaterThan(0);
+  assert.equal(await app.evaluate(() => globalThis.lastPublicReportName), 'report.xlsx');
+  for (const [name, part] of Object.entries(unzipSync(await readFile(exportedReport)))) {
+    const xml = Buffer.from(part).toString('utf8');
+    assert(!name.startsWith('docProps/') && !canaries.some(canary => xml.includes(canary)));
+    assert.doesNotMatch(xml, /Semantic De-identification|release-status-anonymous-v1|HOST-TEST-123|TargetMode="External"/u);
+  }
+  await page.locator('.plain-header').getByRole('button', { name: 'Back', exact: true }).click();
   if (withVisual && !withoutOcr) {
     assert.deepEqual(published[0], published[3]);
     const imagePath = path.join(project, 'visual', '02-image.png');
@@ -533,7 +565,7 @@ try {
     markerPolicyTested: true, nonPrimarySourceMutationBlocked: true, policyRoundTripRequiresNewApproval: true,
     crossRecordLinks: true, separateRecordsDoNotBridge: true, linkedRiskBlocksUnderKnownContext: true,
     uniqueRoleRiskBlocksUnderKnownContext: true, privateCluesExcludedFromRelease: true,
-    oldApprovalRequiresLinkAudit: true, ...(withVisual && !withoutOcr && {
+    oldApprovalRequiresLinkAudit: true, neutralPublicWorkbookAndDefaultName: true, ...(withVisual && !withoutOcr && {
       hiddenPdfTextExcluded: true, scannedPageAndImageFacts: true, requiredPrivatePageReview: true,
       incorrectSnapshotIncompleteAndLowConfidenceOcrRejected: true, sourcePixelsExcludedFromRelease: true,
       changedVisualInputBlocked: true, crossPageQuotationExcluded: true,

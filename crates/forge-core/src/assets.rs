@@ -1579,6 +1579,21 @@ pub(crate) fn publish_export(
     destination: &Path,
     write: impl FnOnce(&mut File) -> Result<()>,
 ) -> Result<()> {
+    publish_staged_export(destination, ".forge-export-", write)
+}
+
+pub(crate) fn publish_public_report(
+    destination: &Path,
+    write: impl FnOnce(&mut File) -> Result<()>,
+) -> Result<()> {
+    publish_staged_export(destination, ".report-", write)
+}
+
+fn publish_staged_export(
+    destination: &Path,
+    staging_prefix: &str,
+    write: impl FnOnce(&mut File) -> Result<()>,
+) -> Result<()> {
     let filename = source_name(destination)?;
     let parent = destination
         .parent()
@@ -1589,7 +1604,7 @@ pub(crate) fn publish_export(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    let staged = format!(".forge-export-{}.part", Uuid::new_v4());
+    let staged = format!("{staging_prefix}{}.part", Uuid::new_v4());
     let mut options = OpenOptions::new();
     options
         .write(true)

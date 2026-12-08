@@ -5,7 +5,12 @@ use crate::{Error, Result, checklist::Checklist, palette::Swatch};
 use uuid::Uuid;
 
 impl Workbook {
-    pub(crate) fn append_metadata(&mut self, name: &str, records: Vec<[String; 5]>) {
+    pub(crate) fn append_metadata(
+        &mut self,
+        name: &str,
+        records: Vec<[String; 5]>,
+        public_report: bool,
+    ) {
         let rows = records
             .into_iter()
             .enumerate()
@@ -14,7 +19,7 @@ impl Workbook {
                 cells: cells.into(),
             })
             .collect();
-        self.append_rows(
+        let sheet = self.append_rows(
             name,
             [
                 ("File #", ColumnKind::Number),
@@ -25,6 +30,7 @@ impl Workbook {
             ],
             rows,
         );
+        sheet.public_report = public_report;
     }
 
     pub(crate) fn append_palette(&mut self, name: &str, colors: &[Swatch]) -> Result<()> {
@@ -157,7 +163,7 @@ impl Workbook {
         name: &str,
         columns: impl IntoIterator<Item = (&'static str, ColumnKind)>,
         rows: Vec<Row>,
-    ) {
+    ) -> &mut workbook::Worksheet {
         self.append_sheet(workbook::Worksheet::from_table(
             workbook::source_sheet_name(name),
             true,
@@ -173,5 +179,6 @@ impl Workbook {
                 workbook: None,
             },
         ));
+        self.sheets.last_mut().expect("a worksheet was appended")
     }
 }

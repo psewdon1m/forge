@@ -1937,12 +1937,25 @@ impl Project {
             .extension()
             .and_then(|part| part.to_str())
             .map(str::to_ascii_lowercase);
-        crate::assets::publish_export(destination, |file| match extension.as_deref() {
+        let write = |file: &mut cap_std::fs::File| match extension.as_deref() {
             Some("xlsx") => workbook.export_xlsx(file),
             Some("csv") => workbook.export_sheet(sheet, dataset::Delimiter::Comma, file),
             Some("tsv") => workbook.export_sheet(sheet, dataset::Delimiter::Tab, file),
             _ => Err(Error::Invalid("Choose .csv, .tsv or .xlsx for the export")),
-        })
+        };
+        let public_report = if extension.as_deref() == Some("xlsx") {
+            workbook.sheets.iter().any(|sheet| sheet.public_report)
+        } else {
+            workbook
+                .sheets
+                .get(sheet)
+                .is_some_and(|sheet| sheet.public_report)
+        };
+        if public_report {
+            crate::assets::publish_public_report(destination, write)
+        } else {
+            crate::assets::publish_export(destination, write)
+        }
     }
 
     pub fn dataset_attachment_preview(

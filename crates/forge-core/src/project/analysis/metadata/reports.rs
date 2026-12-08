@@ -98,8 +98,12 @@ impl Project {
                 "Read the current inspection report before exporting its summary",
             ))?;
         let kind = ReportKind::parse(kind).ok_or(Error::Invalid("Choose a Metadata report"))?;
-        Ok(serde_json::to_value(PublicReport::from_private(
-            kind, &report,
-        ))?)
+        let public = PublicReport::from_private(kind, &report);
+        let mut rows = Vec::new();
+        public.append_rows("", &mut rows);
+        crate::project::privacy::public_report::check_fields(
+            rows.iter().flatten().map(String::as_str),
+        )?;
+        Ok(serde_json::to_value(public)?)
     }
 }

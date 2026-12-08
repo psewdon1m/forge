@@ -1173,9 +1173,14 @@ impl Project {
         Ok(Some(handle))
     }
 
-    pub(super) fn cleaner_table(&self, target: Uuid) -> Vec<[String; 5]> {
+    pub(super) fn cleaner_table(&self, target: Uuid, versioned: bool) -> (Vec<[String; 5]>, bool) {
         let mut rows = Vec::new();
+        let mut public = versioned;
         if let Some(batch) = self.cleaner_outputs.get(&target) {
+            public |= batch.summary.mode.versioned();
+            if public && !batch.summary.mode.versioned() {
+                return (rows, public);
+            }
             for (index, item) in batch.report.iter().enumerate() {
                 let number = (index + 1).to_string();
                 let mut add = |group: &str, field: &str, value: &str| {
@@ -1184,14 +1189,27 @@ impl Project {
                         group.into(),
                         field.into(),
                         value.into(),
-                        "Metadata Cleaner".into(),
+                        if public {
+                            "Derived"
+                        } else {
+                            "Metadata Cleaner"
+                        }
+                        .into(),
                     ]);
                 };
                 add("File", "Name", &item.name);
                 add("File", "Format", &item.format);
                 add("File", "Mode", batch.summary.mode.label());
                 add("File", "Status", item.state.label());
-                add("Result", "Policy", item.policy);
+                add(
+                    "Result",
+                    "Policy",
+                    if public {
+                        receipts::public_policy_label(item.policy)
+                    } else {
+                        item.policy
+                    },
+                );
                 add("Result", "Execution", item.state.execution());
                 add(
                     "Result",
@@ -1266,7 +1284,7 @@ impl Project {
                 }
             }
         }
-        rows
+        (rows, public)
     }
 }
 

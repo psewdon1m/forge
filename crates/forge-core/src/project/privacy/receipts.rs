@@ -440,6 +440,17 @@ pub(in crate::project) fn producer_policy(format: AssetFormat) -> (&'static str,
     }
 }
 
+pub(in crate::project) fn public_policy_label(id: &str) -> &'static str {
+    match id {
+        POLICY_ID => "Raster and page reconstruction",
+        ANIMATION_POLICY_ID => "Animation reconstruction",
+        SCENE_POLICY_ID => "Static scene reconstruction",
+        AV_POLICY_ID => "Audio and video reconstruction",
+        ZIP_POLICY_ID => "Archive reconstruction",
+        _ => "Restricted reconstruction",
+    }
+}
+
 pub(in crate::project) fn replace_batch(
     connection: &Connection,
     target: Uuid,

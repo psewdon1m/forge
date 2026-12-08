@@ -1,4 +1,4 @@
-use std::io::Cursor;
+use std::{collections::HashSet, io::Cursor};
 
 use calamine::{Data, DataRef, Reader, ReaderRef, Xlsx};
 use quick_xml::{Reader as XmlReader, Writer as XmlWriter, events::Event};
@@ -236,21 +236,56 @@ impl Workbook {
         let bytes = book
             .save_to_buffer()
             .map_err(|_| Error::Invalid("Could not write the Excel workbook"))?;
-        write_xlsx_without_properties(&bytes, output)
+        let public_report = self.sheets.iter().any(|sheet| sheet.public_report);
+        write_xlsx_without_properties(&bytes, output, public_report)
     }
 }
 
-fn write_xlsx_without_properties(bytes: &[u8], output: &mut impl Write) -> Result<()> {
+fn public_workbook_part(name: &str) -> bool {
+    matches!(
+        name,
+        "[Content_Types].xml"
+            | "_rels/.rels"
+            | "xl/workbook.xml"
+            | "xl/_rels/workbook.xml.rels"
+            | "xl/styles.xml"
+            | "xl/sharedStrings.xml"
+            | "xl/theme/theme1.xml"
+    ) || name
+        .strip_prefix("xl/worksheets/sheet")
+        .and_then(|name| name.strip_suffix(".xml"))
+        .is_some_and(|index| !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn write_xlsx_without_properties(
+    bytes: &[u8],
+    output: &mut impl Write,
+    public_report: bool,
+) -> Result<()> {
     let failed = || Error::Invalid("Could not assemble the Excel workbook");
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| failed())?;
     let mut writer = zip::ZipWriter::new_stream(output);
+    let options =
+        zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default());
+    let mut public_parts = HashSet::new();
     for index in 0..archive.len() {
-        let file = archive.by_index(index).map_err(|_| failed())?;
+        let mut file = archive.by_index(index).map_err(|_| failed())?;
         let name = file.name().map_err(|_| failed())?.into_owned();
+        if name.starts_with("docProps/") {
+            continue;
+        }
+        if public_report && (!public_workbook_part(&name) || !public_parts.insert(name.clone())) {
+            return Err(failed());
+        }
         let (element, attribute) = match name.as_str() {
             "[Content_Types].xml" => ("Override", "PartName"),
             "_rels/.rels" => ("Relationship", "Target"),
-            value if value.starts_with("docProps/") => continue,
+            "xl/_rels/workbook.xml.rels" if public_report => ("Relationship", "Target"),
+            _ if public_report => {
+                writer.start_file(name, options).map_err(|_| failed())?;
+                std::io::copy(&mut file, &mut writer)?;
+                continue;
+            }
             _ => {
                 writer.raw_copy_file(file).map_err(|_| failed())?;
                 continue;
@@ -269,18 +304,37 @@ fn write_xlsx_without_properties(bytes: &[u8], output: &mut impl Write) -> Resul
             if matches!(event, Event::Eof) {
                 break;
             }
+            if public_report
+                && matches!(&event, Event::Start(node) if node.local_name().as_ref() == element)
+            {
+                return Err(failed());
+            }
             if let Event::Empty(node) = &event
                 && node.local_name().as_ref() == element
             {
-                let value = node.try_get_attribute(attribute).map_err(|_| failed())?;
-                if value.is_some_and(|value| {
-                    value
-                        .value
-                        .strip_prefix('/')
-                        .unwrap_or(&value.value)
-                        .starts_with("docProps/")
-                }) {
+                let target = node.try_get_attribute(attribute).map_err(|_| failed())?;
+                let relative = target
+                    .as_ref()
+                    .map(|target| target.value.strip_prefix('/').unwrap_or(&target.value));
+                if relative.is_some_and(|target| target.starts_with("docProps/")) {
                     continue;
+                }
+                if public_report {
+                    let target = relative.ok_or_else(failed)?;
+                    let internal_target =
+                        if name != "xl/_rels/workbook.xml.rels" || target.starts_with("xl/") {
+                            public_workbook_part(target)
+                        } else {
+                            public_workbook_part(&format!("xl/{target}"))
+                        };
+                    if !internal_target
+                        || node
+                            .try_get_attribute("TargetMode")
+                            .map_err(|_| failed())?
+                            .is_some_and(|value| value.value.as_ref() != "Internal")
+                    {
+                        return Err(failed());
+                    }
                 }
             }
             filtered.write_event(event)?;
@@ -293,11 +347,44 @@ fn write_xlsx_without_properties(bytes: &[u8], output: &mut impl Write) -> Resul
         {
             return Err(failed());
         }
-        let options =
-            zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default());
         writer.start_file(name, options).map_err(|_| failed())?;
         writer.write_all(&filtered)?;
     }
     writer.finish().map_err(|_| failed())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod public_report_tests {
+    use super::*;
+
+    #[test]
+    fn public_workbook_refuses_unmanaged_parts_and_external_links() {
+        for (name, content) in [
+            ("xl/externalLinks/externalLink1.xml", r#"<externalLink />"#),
+            (
+                "xl/_rels/workbook.xml.rels",
+                r#"<Relationships><Relationship Target="https://proxy.test.invalid/report" TargetMode="External"/></Relationships>"#,
+            ),
+            (
+                "_rels/.rels",
+                r#"<Relationships><Relationship Target="xl/workbook.xml" TargetMode="External"/></Relationships>"#,
+            ),
+            (
+                "[Content_Types].xml",
+                r#"<Types><Override PartName="/xl/private.xml" ContentType="application/xml"/></Types>"#,
+            ),
+        ] {
+            let mut source = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            source
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            source.write_all(content.as_bytes()).unwrap();
+            let bytes = source.finish().unwrap().into_inner();
+            assert!(
+                write_xlsx_without_properties(&bytes, &mut Vec::new(), true).is_err(),
+                "{name}"
+            );
+        }
+    }
 }

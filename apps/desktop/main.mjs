@@ -2781,7 +2781,7 @@ async function exportMetadataReport(input, kind, title, filename) {
   let staging;
   let staged;
   try {
-    staging = await mkdtemp(path.join(path.dirname(selected.filePath), '.forge-export-'));
+    staging = await mkdtemp(path.join(path.dirname(selected.filePath), '.report-'));
     staged = path.join(staging, 'metadata.json');
     await writeFile(staged, JSON.stringify(result.value, null, 2) + '\n', { flag: 'wx', flush: true });
     await link(staged, selected.filePath);
