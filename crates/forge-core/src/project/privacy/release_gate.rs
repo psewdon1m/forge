@@ -13,7 +13,10 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{
-    super::{LinkedCollection, Project, SourceFile, Space, linked_source},
+    super::{
+        LinkedCollection, Project, SourceFile, Space, linked_source,
+        metadata_cleaner::CleanerOptions,
+    },
     receipts::{
         self, MAX_RASTER_BYTES, MAX_RELEASE_BYTES, POLICY_DIGEST, POLICY_ID, Receipt, rejected,
     },
@@ -33,6 +36,9 @@ const MEDIA_POLICY_DIGEST: &str =
 const ARCHIVE_POLICY_ID: &str = "privacy.verified-archives.v1";
 const ARCHIVE_POLICY_DIGEST: &str =
     "a228dd16adbe58bf1a258c0df2f7b2baab485056b0c228fc3277ca0ecde8d8fd";
+const ANIMATION_POLICY_ID: &str = "privacy.verified-animations.v1";
+const ANIMATION_POLICY_DIGEST: &str =
+    "7af0c1d687488798f2d4cbb118dec207ae2b9fbc94da12b6a656cefe18070a40";
 
 #[derive(Default)]
 struct ApprovalWalk {
@@ -43,7 +49,7 @@ struct ApprovalWalk {
 
 #[derive(Clone, Copy)]
 enum Producer {
-    Cleaner(workflow::CleanerMode),
+    Cleaner(CleanerOptions),
     Redaction,
     Semantic,
 }
@@ -68,7 +74,9 @@ impl Project {
         let document = workflow::Document::from_content(&saver.content)?;
         let config = &document.config;
         let policy = (config["policyId"].as_str(), config["policyDigest"].as_str());
-        let allow_archive = policy == (Some(ARCHIVE_POLICY_ID), Some(ARCHIVE_POLICY_DIGEST));
+        let allow_animation = policy == (Some(ANIMATION_POLICY_ID), Some(ANIMATION_POLICY_DIGEST));
+        let allow_archive =
+            allow_animation || policy == (Some(ARCHIVE_POLICY_ID), Some(ARCHIVE_POLICY_DIGEST));
         let allow_media =
             allow_archive || policy == (Some(MEDIA_POLICY_ID), Some(MEDIA_POLICY_DIGEST));
         let allow_scene =
@@ -100,8 +108,20 @@ impl Project {
             ));
         }
         let mut batches: BTreeMap<(Uuid, Uuid), Vec<Receipt>> = BTreeMap::new();
-        for asset in &assets {
+        let mut names = Vec::with_capacity(assets.len());
+        for (index, asset) in assets.iter().enumerate() {
             let receipt = receipts::for_asset(&self.connection, asset)?;
+            if receipt.animated_png() && !allow_animation {
+                return Err(rejected(
+                    "Choose the verified publication policy that allows animated PNG",
+                ));
+            }
+            let suffix = if receipt.animated_png() {
+                "apng"
+            } else {
+                asset.format.suffix()
+            };
+            names.push(format!("file-{:04}.{suffix}", index + 1));
             batches
                 .entry((receipt.target_id, receipt.batch_id))
                 .or_default()
@@ -126,11 +146,6 @@ impl Project {
             ));
         }
         let folder = Dir::open_ambient_dir(&destination, ambient_authority())?;
-        let names: Vec<_> = assets
-            .iter()
-            .enumerate()
-            .map(|(index, asset)| format!("file-{:04}.{}", index + 1, asset.format.suffix()))
-            .collect();
         match folder.open_dir_nofollow(PUBLICATION) {
             Ok(previous) => {
                 let identity = directory_identity(&previous)?;
@@ -395,16 +410,11 @@ impl Project {
                     .map(|(file, source)| (file, source.sha256.as_str()))
                     .collect());
             }
-            Producer::Cleaner(approved_mode) => {
-                let (inputs, unavailable, current_mode, zip_enabled) = self
+            Producer::Cleaner(approved_options) => {
+                let (inputs, unavailable, current_options) = self
                     .cleaner_input(space, producer)
                     .map_err(|_| approval_changed())?;
-                if approved_mode != current_mode
-                    || (!zip_enabled
-                        && receipts
-                            .iter()
-                            .any(|receipt| receipt.format == AssetFormat::Zip))
-                {
+                if approved_options != current_options {
                     return Err(approval_changed());
                 }
                 (inputs, unavailable)

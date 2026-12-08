@@ -24,6 +24,9 @@ pub(in crate::project) const MAX_RELEASE_BYTES: u64 = 512 * 1024 * 1024;
 const PROFILE_PNG: &str = "forge.privacy.rgb8-png.v1";
 const PROFILE_PDF: &str = "forge.privacy.rgb8-image-pdf.v1";
 const PROFILE_GLB: &str = "forge.privacy.static-glb-rgb8.v1";
+pub(in crate::project) const ANIMATION_POLICY_ID: &str = "privacy.strict-animation.v1";
+const ANIMATION_POLICY_DIGEST: &str =
+    "c78646500d0003640bdc8ee8f52d93b6a696aa5244ca80dfb3766dc48d06c662";
 const SCENE_POLICY_ID: &str = "privacy.strict-scene.v1";
 // SHA-256 of the producer policy ID and the artifact profile, each followed by LF.
 const SCENE_POLICY_DIGEST: &str =
@@ -242,6 +245,25 @@ pub(in crate::project) fn verify_zip(
     )
 }
 
+pub(in crate::project) fn verify_apng(
+    bytes: &[u8],
+    plan: &[u8],
+    asset: &AssetRef,
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<VerifiedArtifact> {
+    if plan.len() as u64 > super::animation::MAX_PLAN || bytes.len() as u64 > MAX_RASTER_BYTES {
+        return Err(Error::Limit);
+    }
+    verify_framed(
+        bytes,
+        plan,
+        asset,
+        super::animation::PROFILE,
+        (&["--verify-privacy-apng"], 30),
+        checkpoint,
+    )
+}
+
 fn verify_framed(
     bytes: &[u8],
     plan: &[u8],
@@ -322,6 +344,10 @@ impl Receipt {
         self.version_id
     }
 
+    pub(super) fn animated_png(&self) -> bool {
+        self.profile == super::animation::PROFILE
+    }
+
     pub(in crate::project) fn source_digest(&self) -> &str {
         &self.source_digest
     }
@@ -333,7 +359,7 @@ impl Receipt {
         asset: &AssetRef,
         proof: VerifiedArtifact,
     ) -> Self {
-        let (policy_id, policy_digest) = producer_policy(asset.format);
+        let (policy_id, policy_digest) = proof_policy(asset.format, proof.profile);
         Self {
             schema_version: 1,
             target_id,
@@ -372,7 +398,7 @@ impl Receipt {
     }
 
     fn matches(&self, asset: &AssetRef) -> bool {
-        let (policy_id, policy_digest) = producer_policy(asset.format);
+        let (policy_id, policy_digest) = proof_policy(asset.format, &self.profile);
         self.schema_version == 1
             && self.version_id == asset.version_id
             && self.policy_id == policy_id
@@ -383,6 +409,7 @@ impl Receipt {
             && matches!(
                 (self.format, self.profile.as_str()),
                 (AssetFormat::Png, PROFILE_PNG)
+                    | (AssetFormat::Png, super::animation::PROFILE)
                     | (AssetFormat::Pdf, PROFILE_PDF)
                     | (AssetFormat::Glb, PROFILE_GLB)
                     | (AssetFormat::Wav, super::av::WAVE_PROFILE)
@@ -395,6 +422,13 @@ impl Receipt {
             && self.approved_digest.len() == 64
             && self.source_digest.len() == 64
     }
+}
+
+fn proof_policy(format: AssetFormat, profile: &str) -> (&'static str, &'static str) {
+    if profile == super::animation::PROFILE {
+        return (ANIMATION_POLICY_ID, ANIMATION_POLICY_DIGEST);
+    }
+    producer_policy(format)
 }
 
 pub(in crate::project) fn producer_policy(format: AssetFormat) -> (&'static str, &'static str) {
@@ -429,14 +463,16 @@ pub(in crate::project) fn replace_batch(
 }
 
 pub(super) fn for_asset(connection: &Connection, asset: &AssetRef) -> Result<Receipt> {
-    let (_, policy_digest) = producer_policy(asset.format);
-    let bytes: Option<Vec<u8>> = connection.query_row(
-        "SELECT receipt FROM privacy_receipts WHERE version_id = ?1 AND output_digest = ?2 AND policy_digest = ?3",
-        params![asset.version_id.to_string(), asset.sha256, policy_digest], |row| row.get(0),
+    let row: Option<(Vec<u8>, String)> = connection.query_row(
+        "SELECT receipt, policy_digest FROM privacy_receipts WHERE version_id = ?1 AND output_digest = ?2",
+        params![asset.version_id.to_string(), asset.sha256], |row| Ok((row.get(0)?, row.get(1)?)),
     ).optional()?;
-    let receipt = bytes
-        .as_deref()
-        .and_then(|bytes| serde_json::from_slice::<Receipt>(bytes).ok())
+    let receipt = row
+        .and_then(|(bytes, policy)| {
+            serde_json::from_slice::<Receipt>(&bytes)
+                .ok()
+                .filter(|receipt| receipt.policy_digest == policy)
+        })
         .filter(|receipt| receipt.matches(asset))
         .ok_or_else(|| {
             rejected("A current, complete verification receipt is required for every file")

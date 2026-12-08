@@ -60,12 +60,13 @@ function cleanerDocumentInput(format) {
 
 const cleanerRasterSequenceFormats = new Set(['png', 'gif', 'webp', 'tiff']);
 
-function cleanerRenderInputLimit(format, verified, rebuildZip) {
+function cleanerRenderInputLimit(format, verified, rebuildZip, preserveAnimation) {
   if (format === 'pdf') return 128 * 1024 * 1024;
   if (!verified) return 0;
   if (format === 'zip' && rebuildZip) return 64 * 1024 * 1024;
   if (staticSvgFormats.includes(format)) return 8 * 1024 * 1024;
   if (literalDocumentInput(format)) return maxLiteralBytes;
+  if (preserveAnimation && cleanerRasterSequenceFormats.has(format) && format !== 'tiff') return 0;
   if (cleanerRasterSequenceFormats.has(format) || cleanerDocumentInput(format)) return 32 * 1024 * 1024;
   return 0;
 }
@@ -829,7 +830,8 @@ export class WorkflowRunner {
           for (const file of page.items) {
             if (layout && (!layoutMediaFormats.includes(file.format) || !layoutSources.has(layoutKey(file)))) continue;
             if (cleaner) {
-              const limit = cleanerRenderInputLimit(file.format, config.cleanerOptionsSchemaVersion === 2, config.rebuildZipMembers === true);
+              const limit = cleanerRenderInputLimit(file.format, config.cleanerOptionsSchemaVersion === 2,
+                config.rebuildZipMembers === true, config.preserveAnimation === true);
               if (!limit || file.bytes > limit) continue;
             }
             if (rules) {

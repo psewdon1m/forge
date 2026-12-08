@@ -31,6 +31,7 @@ use uuid::Uuid;
 #[cfg(windows)]
 mod open_with;
 mod pdf_worker;
+mod privacy_apng_worker;
 mod privacy_av_worker;
 mod privacy_glb_worker;
 mod privacy_pdf_worker;
@@ -2237,6 +2238,9 @@ fn main() -> io::Result<()> {
     }
     if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_png_worker::ARGUMENT)) {
         return privacy_png_worker::run(worker_args);
+    }
+    if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_apng_worker::ARGUMENT)) {
+        return privacy_apng_worker::run(worker_args);
     }
     if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_pdf_worker::ARGUMENT)) {
         return privacy_pdf_worker::run(worker_args);

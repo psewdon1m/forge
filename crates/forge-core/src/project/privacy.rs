@@ -1,3 +1,4 @@
+pub(super) mod animation;
 pub(super) mod archive;
 pub(super) mod av;
 pub(super) mod budget;

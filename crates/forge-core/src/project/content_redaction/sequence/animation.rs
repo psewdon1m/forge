@@ -7,10 +7,68 @@ use image::{
 };
 
 use super::{Error, MAX_STATES, Packet, Result, check_dimensions, invalid, unsupported};
+use crate::AssetFormat;
 use crate::project::metadata_cleaner::raster::check_color_and_orientation;
 
+pub(in crate::project) struct Playback {
+    pub plays: u32,
+    pub poster: bool,
+    pub delays: Vec<[u16; 2]>,
+}
+
+fn unsupported_timing() -> Error {
+    Error::Link(
+        "CLEAN_ANIMATION_TIMING_UNSUPPORTED",
+        "The source timing cannot be reproduced exactly in APNG",
+    )
+}
+
+pub(in crate::project) fn playback(format: AssetFormat, source: &[u8]) -> Result<Playback> {
+    match format {
+        AssetFormat::Png => apng_inventory(source),
+        AssetFormat::Gif => {
+            let inventory = gif_inventory(source)?;
+            if !inventory.reproducible {
+                return Err(unsupported_timing());
+            }
+            Ok(Playback {
+                plays: inventory.plays.unwrap_or(1),
+                poster: false,
+                delays: inventory.delays,
+            })
+        }
+        AssetFormat::Webp => {
+            let (plays, frames) = webp_inventory(source)?;
+            let plays = plays.ok_or_else(unsupported_timing)?;
+            let delays = frames
+                .iter()
+                .map(|frame| webp_delay(little_u24(&frame[12..15])))
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Playback {
+                plays: u32::from(plays),
+                poster: false,
+                delays,
+            })
+        }
+        _ => Err(unsupported_timing()),
+    }
+}
+
+fn webp_delay(milliseconds: u32) -> Result<[u16; 2]> {
+    let (mut divisor, mut remainder) = (milliseconds, 1000);
+    while remainder != 0 {
+        (divisor, remainder) = (remainder, divisor % remainder);
+    }
+    Ok([
+        (milliseconds / divisor)
+            .try_into()
+            .map_err(|_| unsupported_timing())?,
+        (1000 / divisor) as u16,
+    ])
+}
+
 pub(super) fn gif(source: &[u8], output: impl Write) -> Result<()> {
-    let count = gif_frames(source)?;
+    let count = gif_inventory(source)?.delays.len() as u32;
     let mut decoder = GifDecoder::new(Cursor::new(source)).map_err(invalid)?;
     let (width, height) = decoder.dimensions();
     check_dimensions(width, height)?;
@@ -20,7 +78,13 @@ pub(super) fn gif(source: &[u8], output: impl Write) -> Result<()> {
     frames(decoder, output, count, count > 1)
 }
 
-fn gif_frames(source: &[u8]) -> Result<u32> {
+struct GifInventory {
+    plays: Option<u32>,
+    reproducible: bool,
+    delays: Vec<[u16; 2]>,
+}
+
+fn gif_inventory(source: &[u8]) -> Result<GifInventory> {
     let mut bytes = source;
     let header = take(&mut bytes, 13)?;
     if !matches!(&header[..6], b"GIF87a" | b"GIF89a") {
@@ -30,10 +94,18 @@ fn gif_frames(source: &[u8]) -> Result<u32> {
     let height = u32::from(little_u16(&header[8..10]));
     check_dimensions(width, height)?;
     gif_palette(&mut bytes, header[10])?;
-    let mut count = 0;
+    let mut inventory = GifInventory {
+        plays: None,
+        reproducible: true,
+        delays: Vec::new(),
+    };
+    let mut delay = None;
     loop {
         match take(&mut bytes, 1)?[0] {
-            0x3b if bytes.is_empty() && count > 0 => return Ok(count),
+            0x3b if bytes.is_empty() && !inventory.delays.is_empty() => {
+                inventory.reproducible &= delay.is_none();
+                return Ok(inventory);
+            }
             0x2c => {
                 let frame = take(&mut bytes, 9)?;
                 let x = u32::from(little_u16(&frame[..2]));
@@ -48,8 +120,8 @@ fn gif_frames(source: &[u8]) -> Result<u32> {
                     return Err(unsupported());
                 }
                 gif_subblocks(&mut bytes)?;
-                count += 1;
-                if count > MAX_STATES {
+                inventory.delays.push([delay.take().unwrap_or(0), 100]);
+                if inventory.delays.len() > MAX_STATES as usize {
                     return Err(Error::Limit);
                 }
             }
@@ -59,12 +131,29 @@ fn gif_frames(source: &[u8]) -> Result<u32> {
                     if control[0] != 4 || control[5] != 0 || (control[1] >> 2) & 7 > 3 {
                         return Err(unsupported());
                     }
+                    inventory.reproducible &= control[1] & 2 == 0 && delay.is_none();
+                    delay = Some(little_u16(&control[2..4]));
                 }
                 0xff => {
-                    if take(&mut bytes, 1)?[0] != 11 || take(&mut bytes, 11)? == b"ICCRGBG1012" {
+                    if take(&mut bytes, 1)?[0] != 11 {
                         return Err(unsupported());
                     }
-                    gif_subblocks(&mut bytes)?;
+                    match take(&mut bytes, 11)? {
+                        b"ICCRGBG1012" => return Err(unsupported()),
+                        b"NETSCAPE2.0" | b"ANIMEXTS1.0" => {
+                            if let [3, 1, low, high, 0, rest @ ..] = bytes {
+                                inventory.reproducible &=
+                                    inventory.plays.is_none() && inventory.delays.is_empty();
+                                let repeats = u32::from(u16::from_le_bytes([*low, *high]));
+                                inventory.plays = Some(if repeats == 0 { 0 } else { repeats + 1 });
+                                bytes = rest;
+                            } else {
+                                inventory.reproducible = false;
+                                gif_subblocks(&mut bytes)?;
+                            }
+                        }
+                        _ => gif_subblocks(&mut bytes)?,
+                    }
                 }
                 0xfe => gif_subblocks(&mut bytes)?,
                 // The GIF text extension is a separate display state.
@@ -106,7 +195,7 @@ fn little_u32(bytes: &[u8]) -> u32 {
 }
 
 pub(super) fn webp(source: &[u8], output: impl Write) -> Result<()> {
-    let animation = webp_anim_frames(source)?;
+    let (_, animation) = webp_inventory(source)?;
     let mut decoder = WebPDecoder::new(Cursor::new(source)).map_err(invalid)?;
     let (width, height) = decoder.dimensions();
     check_dimensions(width, height)?;
@@ -129,7 +218,7 @@ pub(super) fn webp(source: &[u8], output: impl Write) -> Result<()> {
     packet.finish(Some(1))
 }
 
-fn webp_anim_frames(mut bytes: &[u8]) -> Result<Vec<&[u8]>> {
+fn webp_inventory(mut bytes: &[u8]) -> Result<(Option<u16>, Vec<&[u8]>)> {
     let size = bytes.len() as u64;
     let header = take(&mut bytes, 12)?;
     if &header[..4] != b"RIFF"
@@ -140,12 +229,14 @@ fn webp_anim_frames(mut bytes: &[u8]) -> Result<Vec<&[u8]>> {
     }
     let mut frames = Vec::new();
     let mut stills = 0;
-    let mut animation = false;
+    let mut plays = None;
     while !bytes.is_empty() {
         let (kind, chunk) = webp_chunk(&mut bytes)?;
         match &kind {
-            b"ANIM" if !animation && frames.is_empty() && chunk.len() == 6 => animation = true,
-            b"ANMF" if animation && chunk.len() >= 16 => {
+            b"ANIM" if plays.is_none() && frames.is_empty() && chunk.len() == 6 => {
+                plays = Some(little_u16(&chunk[4..6]))
+            }
+            b"ANMF" if plays.is_some() && chunk.len() >= 16 => {
                 frames.push(chunk);
                 if frames.len() > MAX_STATES as usize {
                     return Err(Error::Limit);
@@ -156,10 +247,10 @@ fn webp_anim_frames(mut bytes: &[u8]) -> Result<Vec<&[u8]>> {
             _ => return Err(unsupported()),
         }
     }
-    if animation && !frames.is_empty() && stills == 0
-        || !animation && frames.is_empty() && stills == 1
+    if plays.is_some() && !frames.is_empty() && stills == 0
+        || plays.is_none() && frames.is_empty() && stills == 1
     {
-        Ok(frames)
+        Ok((plays, frames))
     } else {
         Err(unsupported())
     }
@@ -304,31 +395,73 @@ pub(super) fn apng(source: &[u8], output: impl Write) -> Result<()> {
     }
     reader.finish().map_err(invalid)?;
     check_color_and_orientation(reader.info()).map_err(invalid)?;
-    check_apng_inventory(source, animation.num_frames)?;
+    let inventory = apng_inventory(source)?;
+    if inventory.plays != animation.num_plays
+        || inventory.poster != poster
+        || inventory.delays.len() != animation.num_frames as usize
+    {
+        return Err(unsupported());
+    }
     packet.finish(Some(count))
 }
 
-fn check_apng_inventory(mut bytes: &[u8], expected: u32) -> Result<()> {
+fn apng_inventory(mut bytes: &[u8]) -> Result<Playback> {
     take(&mut bytes, 8)?;
-    let mut control = false;
+    let mut control = None;
     let mut image = false;
-    let mut frames = 0;
+    let mut poster = false;
+    let mut delays = Vec::new();
+    let mut seq = 0u32;
     loop {
         let header = take(&mut bytes, 8)?;
         let size = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
-        take(&mut bytes, size.checked_add(4).ok_or(Error::Limit)?)?;
+        let data = take(&mut bytes, size)?;
+        take(&mut bytes, 4)?;
         match &header[4..] {
-            b"acTL" if !control && !image && size == 8 => control = true,
-            b"IDAT" if control => image = true,
-            b"fcTL" if control && size == 26 => frames += 1,
-            b"fdAT" if image && frames > 0 && size >= 4 => {}
-            b"IEND" if image && size == 0 && frames == expected && bytes.is_empty() => {
-                return Ok(());
+            b"acTL" if control.is_none() && !image && size == 8 => {
+                let frames = be_u32(&data[..4]);
+                if !(1..=MAX_STATES).contains(&frames) {
+                    return Err(unsupported());
+                }
+                control = Some((frames, be_u32(&data[4..])));
+            }
+            b"IDAT" if control.is_some() => {
+                if !image {
+                    poster = delays.is_empty();
+                    image = true;
+                }
+            }
+            b"fcTL" if control.is_some() && size == 26 && be_u32(&data[..4]) == seq => {
+                if delays.len() >= MAX_STATES as usize || !image && !delays.is_empty() {
+                    return Err(unsupported());
+                }
+                let numerator = u16::from_be_bytes(data[20..22].try_into().unwrap());
+                let denominator = u16::from_be_bytes(data[22..24].try_into().unwrap());
+                delays.push([numerator, if denominator == 0 { 100 } else { denominator }]);
+                seq += 1;
+            }
+            b"fdAT" if image && !delays.is_empty() && size >= 4 && be_u32(&data[..4]) == seq => {
+                seq += 1
+            }
+            b"IEND" if image && size == 0 && bytes.is_empty() => {
+                let (frames, plays) = control.ok_or_else(unsupported)?;
+                if frames as usize != delays.len() {
+                    return Err(unsupported());
+                }
+                return Ok(Playback {
+                    plays,
+                    poster,
+                    delays,
+                });
             }
             b"acTL" | b"IDAT" | b"fcTL" | b"fdAT" | b"IEND" => return Err(unsupported()),
             _ => {}
         }
     }
+}
+
+fn be_u32(bytes: &[u8]) -> u32 {
+    u32::from_be_bytes(bytes.try_into().unwrap())
 }
 
 fn paint(

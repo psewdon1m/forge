@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use super::{CleanerMode, leaf_limit, verified_archive};
+use super::{CleanerMode, CleanerOptions, leaf_limit, verified_archive};
 use crate::{AssetFormat, project::SourceFile};
 
 pub(super) const SIGNATURE_WARNING: &str =
@@ -32,7 +32,33 @@ pub(super) const STILL_RASTER: Impact = Impact {
     warning: "Transparency is flattened. Color and orientation transforms may affect the render.",
 };
 
-pub(super) fn impact(format: Option<AssetFormat>) -> Option<Impact> {
+pub(super) const VERIFIED_ANIMATION: Impact = Impact {
+    output: "APNG",
+    excluded: "Source metadata, original compressed frame data and transparency",
+    preserved: "Every verified displayed state, exact frame delays, full play count and any separate poster",
+    warning: "Verified APNG preserves playback settings and uses an opaque canvas.",
+};
+
+pub(super) fn planned_impact(
+    format: Option<AssetFormat>,
+    options: CleanerOptions,
+) -> Option<Impact> {
+    if options.animation_enabled {
+        match format {
+            Some(AssetFormat::Gif) => return Some(VERIFIED_ANIMATION),
+            Some(AssetFormat::Png | AssetFormat::Webp) => {
+                return Some(Impact {
+                    output: "PNG or APNG",
+                    ..VERIFIED_ANIMATION
+                });
+            }
+            _ => {}
+        }
+    }
+    impact(format)
+}
+
+fn impact(format: Option<AssetFormat>) -> Option<Impact> {
     use AssetFormat::*;
     let (output, excluded, preserved, warning) = match format? {
         Jpeg | Svg | Svgz | Heic => return Some(STILL_RASTER),
@@ -123,12 +149,7 @@ pub(super) struct Plan {
     formats: Vec<FormatPlan>,
 }
 
-pub(super) fn plan(
-    files: &[SourceFile],
-    unavailable: usize,
-    mode: CleanerMode,
-    zip_enabled: bool,
-) -> Plan {
+pub(super) fn plan(files: &[SourceFile], unavailable: usize, options: CleanerOptions) -> Plan {
     let mut formats = BTreeMap::new();
     let mut candidates = 0;
     let mut blocked = unavailable;
@@ -148,7 +169,7 @@ pub(super) fn plan(
         known_input_bytes = known_input_bytes.saturating_add(file.bytes());
         let format = file.format();
         let input = format.map_or("Unknown", AssetFormat::suffix);
-        let planned = impact(format);
+        let planned = planned_impact(format, options);
         let row = formats.entry(input).or_insert_with(|| FormatPlan {
             input,
             output: planned.map(|impact| impact.output),
@@ -156,7 +177,7 @@ pub(super) fn plan(
             ..Default::default()
         });
         let reason = match format {
-            Some(AssetFormat::Zip) if !zip_enabled => Some("ZIP rebuild is disabled"),
+            Some(AssetFormat::Zip) if !options.zip_enabled => Some("ZIP rebuild is disabled"),
             Some(AssetFormat::Zip) if file.bytes() > verified_archive::MAX_SOURCE => {
                 Some("Input exceeds the ZIP size limit")
             }
@@ -176,7 +197,7 @@ pub(super) fn plan(
             row.candidates += 1;
             candidates += 1;
         }
-        if format == Some(AssetFormat::Zip) && mode == CleanerMode::Uncompromising {
+        if format == Some(AssetFormat::Zip) && options.mode == CleanerMode::Uncompromising {
             row.warning = Some(
                 "Every member must be rebuilt and verified. A skipped member blocks this ZIP.",
             );

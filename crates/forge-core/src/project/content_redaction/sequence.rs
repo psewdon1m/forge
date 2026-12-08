@@ -1,5 +1,7 @@
 mod animation;
 
+pub(in crate::project) use animation::{Playback, playback};
+
 use std::{
     io::{self, Cursor, Read, Seek, SeekFrom, Write},
     process::Stdio,

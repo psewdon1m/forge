@@ -105,13 +105,31 @@ fn verify(bytes: &[u8], width: u32, height: u32, expected_pixels: &str) -> io::R
             _ => return Err(malformed()),
         }
     }
+    let pixel_sha256 = check_rgb_stream(&compressed, width, height, expected_pixels)?;
+    Ok(VerifiedPng {
+        profile: PROFILE,
+        width,
+        height,
+        bytes: bytes.len(),
+        sha256: format!("{:x}", Sha256::digest(bytes)),
+        pixel_sha256,
+    })
+}
+
+pub(super) fn check_rgb_stream(
+    compressed: &[u8],
+    width: u32,
+    height: u32,
+    expected_pixels: &str,
+) -> io::Result<String> {
+    check_dimensions(width, height)?;
     let stride = width as usize * 3 + 1;
     let filtered_bytes = stride * height as usize;
     // One spare byte permits detection of excess decompressed output.
     let mut filtered = vec![0; filtered_bytes + 1];
     let mut decoder = Decompress::new(true);
     let status = decoder
-        .decompress(&compressed, &mut filtered, FlushDecompress::Finish)
+        .decompress(compressed, &mut filtered, FlushDecompress::Finish)
         .map_err(|_| malformed())?;
     if status != Status::StreamEnd
         || decoder.total_in() != compressed.len() as u64
@@ -123,17 +141,10 @@ fn verify(bytes: &[u8], width: u32, height: u32, expected_pixels: &str) -> io::R
     if pixel_sha256 != expected_pixels {
         return Err(invalid("OUTPUT_CONTENT_MISMATCH"));
     }
-    Ok(VerifiedPng {
-        profile: PROFILE,
-        width,
-        height,
-        bytes: bytes.len(),
-        sha256: format!("{:x}", Sha256::digest(bytes)),
-        pixel_sha256,
-    })
+    Ok(pixel_sha256)
 }
 
-fn read_chunk<'a>(remaining: &mut &'a [u8]) -> io::Result<(&'a [u8; 4], &'a [u8])> {
+pub(super) fn read_chunk<'a>(remaining: &mut &'a [u8]) -> io::Result<(&'a [u8; 4], &'a [u8])> {
     let bytes = *remaining;
     let header = bytes.get(..8).ok_or_else(malformed)?;
     let length = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;

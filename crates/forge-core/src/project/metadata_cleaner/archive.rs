@@ -4,8 +4,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    CleanerMode, PreparedCleanerRaster, documents, leaf_limit, output_asset, rebuild_leaf,
-    stage_sequence, verified_raster_sequence_profile, verify_artifact,
+    CleanerMode, CleanerOptions, PreparedCleanerRaster, documents, leaf_limit, output_asset,
+    rebuild_leaf, stage_sequence, verified_raster_sequence_profile, verify_artifact,
 };
 use crate::{
     AssetFormat, Error, Result,
@@ -153,7 +153,11 @@ impl<F: FnMut() -> Result<()>> Rebuild<'_, F> {
             &bytes,
             &digest(&bytes),
             prepared,
-            self.mode,
+            CleanerOptions {
+                mode: self.mode,
+                zip_enabled: false,
+                animation_enabled: false,
+            },
             &mut self.observe,
         )?;
         self.remaining = self

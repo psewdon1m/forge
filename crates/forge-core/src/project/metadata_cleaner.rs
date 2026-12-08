@@ -20,7 +20,7 @@ use std::{
 
 use super::content_redaction::sequence;
 use super::privacy::{
-    archive as verified_archive, av,
+    animation, archive as verified_archive, av,
     budget::BatchReadBudget,
     capability_registry::{
         CleanerAdapter, verified_av_profile, verified_document_profile, verified_photo_profile,
@@ -82,6 +82,13 @@ struct CleanedFile {
     handle: NativeFile,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct CleanerOptions {
+    mode: CleanerMode,
+    zip_enabled: bool,
+    animation_enabled: bool,
+}
+
 enum ArtifactPlan {
     Png {
         width: u32,
@@ -90,6 +97,10 @@ enum ArtifactPlan {
     },
     Pdf(Vec<u8>),
     RasterSequence(Vec<PagePixels>),
+    Apng {
+        plan: Vec<u8>,
+        states: usize,
+    },
     Glb(Vec<u8>),
     Media(Vec<u8>),
     Zip(Vec<u8>),
@@ -105,6 +116,7 @@ struct Entry {
     policy: &'static str,
     expected: Option<preview::Impact>,
     verified_output: Option<AssetFormat>,
+    verified_animation: bool,
     verified_states: Option<usize>,
     private_output: bool,
     skipped: BTreeMap<String, u32>,
@@ -178,15 +190,19 @@ fn rebuild_leaf(
     source: &[u8],
     sha256: &str,
     prepared: Option<&PreparedCleanerRaster>,
-    mode: CleanerMode,
+    options: CleanerOptions,
     observe: &mut impl FnMut() -> Result<()>,
 ) -> Result<(AssetFormat, Vec<u8>, ArtifactPlan)> {
     if source.len() as u64 > leaf_limit(format).ok_or_else(unsupported)? {
         return Err(Error::Limit);
     }
     if verified_av_profile(format) {
-        let (format, bytes, plan) =
-            av::rebuild(format, source, mode == CleanerMode::Uncompromising, observe)?;
+        let (format, bytes, plan) = av::rebuild(
+            format,
+            source,
+            options.mode == CleanerMode::Uncompromising,
+            observe,
+        )?;
         Ok((format, bytes, ArtifactPlan::Media(plan)))
     } else if verified_static_scene_profile(format) {
         let (bytes, plan) = scene::rebuild(format, source, observe)?;
@@ -215,7 +231,14 @@ fn rebuild_leaf(
     } else if verified_photo_profile(format)
         || format == AssetFormat::Png && sequence::png_has_animation_chunks(source)
     {
-        verified_photo_render(format, source, sha256, prepared, observe)
+        verified_photo_render(
+            format,
+            source,
+            sha256,
+            prepared,
+            options.animation_enabled,
+            observe,
+        )
     } else {
         let raster::PngRebuild {
             bytes,
@@ -256,6 +279,7 @@ fn verify_artifact(
         ArtifactPlan::RasterSequence(pages) => {
             receipts::verify_pdf(bytes, &serde_json::to_vec(&pages)?, asset, observe)?
         }
+        ArtifactPlan::Apng { plan, .. } => receipts::verify_apng(bytes, &plan, asset, observe)?,
         ArtifactPlan::Glb(plan) => receipts::verify_glb(bytes, &plan, asset, observe)?,
         ArtifactPlan::Media(plan) => receipts::verify_av(bytes, &plan, asset, observe)?,
         ArtifactPlan::Zip(plan) => receipts::verify_zip(bytes, &plan, asset, observe)?,
@@ -276,6 +300,7 @@ fn output_asset(index: usize, format: AssetFormat, bytes: &[u8]) -> AssetRef {
 }
 
 pub(super) struct Batch {
+    options: CleanerOptions,
     files: Vec<CleanedFile>,
     report: Vec<Entry>,
     summary: CleanerSummary,
@@ -324,6 +349,7 @@ fn verified_photo_render(
     source: &[u8],
     source_sha256: &str,
     prepared: Option<&PreparedCleanerRaster>,
+    animation_enabled: bool,
     observe: &mut impl FnMut() -> Result<()>,
 ) -> Result<(AssetFormat, Vec<u8>, ArtifactPlan)> {
     if format == AssetFormat::Heic {
@@ -368,6 +394,12 @@ fn verified_photo_render(
             _ => error,
         })?;
     let rendered = sequence::read_packet(&packet)?;
+    if animation_enabled && (rendered.animated || format == AssetFormat::Gif) {
+        let states = rendered.pages.len();
+        let playback = sequence::playback(format, source)?;
+        let (bytes, plan) = animation::encode(rendered, playback, observe)?;
+        return Ok((AssetFormat::Png, bytes, ArtifactPlan::Apng { plan, states }));
+    }
     if !raster_sequence_pdf(format, &rendered) {
         let page = &rendered.pages[0];
         let raster::PngRebuild {
@@ -463,16 +495,21 @@ impl Project {
         &self,
         space: &Space,
         target: Uuid,
-    ) -> Result<(Vec<SourceFile>, usize, CleanerMode, bool)> {
+    ) -> Result<(Vec<SourceFile>, usize, CleanerOptions)> {
         let node = space.nodes.iter().find(|node| node.id == target &&
             matches!(&node.content, Content::Portal { type_id, schema_version: 1, .. } if type_id == METADATA_CLEANER))
             .ok_or(Error::Invalid("Choose a Metadata Cleaner object"))?;
         let document = workflow::Document::from_content(&node.content)?;
         let mode = document.cleaner_mode()?;
-        let zip_enabled =
-            mode.versioned() && document.config["rebuildZipMembers"].as_bool() == Some(true);
+        let options = CleanerOptions {
+            mode,
+            zip_enabled: mode.versioned()
+                && document.config["rebuildZipMembers"].as_bool() == Some(true),
+            animation_enabled: mode.versioned()
+                && document.config["preserveAnimation"].as_bool() == Some(true),
+        };
         let (files, unavailable) = self.privacy_linked_inputs(space, target)?;
-        Ok((files, unavailable, mode, zip_enabled))
+        Ok((files, unavailable, options))
     }
 
     pub(super) fn privacy_linked_inputs(
@@ -508,16 +545,17 @@ impl Project {
 
     pub fn metadata_cleaner_status(&self, target: Uuid) -> Result<CleanerStatus> {
         let (space, _, _) = self.read_data_head()?;
-        let (files, unavailable, mode, zip_enabled) = self.cleaner_input(&space, target)?;
+        let (files, unavailable, options) = self.cleaner_input(&space, target)?;
         Ok(CleanerStatus {
             total: files.len() + unavailable,
             last: self
                 .cleaner_outputs
                 .get(&target)
                 .map(|batch| batch.summary.clone()),
-            plan: mode
+            plan: options
+                .mode
                 .versioned()
-                .then(|| preview::plan(&files, unavailable, mode, zip_enabled)),
+                .then(|| preview::plan(&files, unavailable, options)),
         })
     }
 
@@ -528,8 +566,8 @@ impl Project {
         destination: &Path,
     ) -> Result<serde_json::Value> {
         let (space, _, _) = self.read_data_head()?;
-        let (files, _, mode, _) = self.cleaner_input(&space, target)?;
-        if !mode.versioned() {
+        let (files, _, options) = self.cleaner_input(&space, target)?;
+        if !options.mode.versioned() {
             return Err(unsupported());
         }
         let mut source = files
@@ -558,8 +596,8 @@ impl Project {
         destination: &Path,
     ) -> Result<serde_json::Value> {
         let (space, _, _) = self.read_data_head()?;
-        let (files, _, mode, _) = self.cleaner_input(&space, target)?;
-        if !mode.versioned() {
+        let (files, _, options) = self.cleaner_input(&space, target)?;
+        if !options.mode.versioned() {
             return Err(unsupported());
         }
         let mut source = files
@@ -584,8 +622,8 @@ impl Project {
         destination: &Path,
     ) -> Result<serde_json::Value> {
         let (space, _, _) = self.read_data_head()?;
-        let (files, _, mode, _) = self.cleaner_input(&space, target)?;
-        if !mode.versioned() {
+        let (files, _, options) = self.cleaner_input(&space, target)?;
+        if !options.mode.versioned() {
             return Err(unsupported());
         }
         let mut source = files
@@ -601,7 +639,9 @@ impl Project {
                 *format == AssetFormat::Png || verified_raster_sequence_profile(*format)
             })
             .ok_or_else(unsupported)?;
-        if !sequence::source_supported(self, &source, format) {
+        if options.animation_enabled && format != AssetFormat::Tiff
+            || !sequence::source_supported(self, &source, format)
+        {
             return Ok(serde_json::Value::Null);
         }
         let (bytes, identity) =
@@ -623,8 +663,8 @@ impl Project {
         destination: &Path,
     ) -> Result<serde_json::Value> {
         let (space, _, _) = self.read_data_head()?;
-        let (files, _, mode, _) = self.cleaner_input(&space, target)?;
-        if !mode.versioned() {
+        let (files, _, options) = self.cleaner_input(&space, target)?;
+        if !options.mode.versioned() {
             return Err(unsupported());
         }
         let mut source = files
@@ -648,8 +688,8 @@ impl Project {
         destination: &Path,
     ) -> Result<serde_json::Value> {
         let (space, _, _) = self.read_data_head()?;
-        let (files, _, _, zip_enabled) = self.cleaner_input(&space, target)?;
-        if !zip_enabled {
+        let (files, _, options) = self.cleaner_input(&space, target)?;
+        if !options.zip_enabled {
             return Err(archive::opt_in());
         }
         let mut source = files
@@ -681,7 +721,8 @@ impl Project {
         mut observe: impl FnMut(u64, u64) -> Result<()>,
     ) -> Result<CleanerSummary> {
         let (space, _, _) = self.read_data_head()?;
-        let (inputs, unavailable, mode, zip_enabled) = self.cleaner_input(&space, target)?;
+        let (inputs, unavailable, options) = self.cleaner_input(&space, target)?;
+        let mode = options.mode;
         let total = inputs.len() + unavailable;
         if total == 0 {
             self.cleaner_outputs.remove(&target);
@@ -691,6 +732,7 @@ impl Project {
             ));
         }
         let mut batch = Batch {
+            options,
             files: Vec::new(),
             report: Vec::new(),
             summary: CleanerSummary {
@@ -741,9 +783,10 @@ impl Project {
                 },
                 expected: mode
                     .versioned()
-                    .then(|| preview::impact(input.format()))
+                    .then(|| preview::planned_impact(input.format(), options))
                     .flatten(),
                 verified_output: None,
+                verified_animation: false,
                 verified_states: None,
                 private_output: false,
                 skipped: BTreeMap::new(),
@@ -759,7 +802,7 @@ impl Project {
                     let zip_input = format == AssetFormat::Zip;
                     if zip_input {
                         entry.policy = receipts::producer_policy(AssetFormat::Zip).0;
-                        if !zip_enabled {
+                        if !options.zip_enabled {
                             return Err(archive::opt_in());
                         }
                     } else if verified_av_profile(format) {
@@ -823,14 +866,19 @@ impl Project {
                         &source,
                         &identity.sha256,
                         prepared,
-                        mode,
+                        options,
                         &mut || observe(start + 25, total_units),
                     )?;
                     let states = match &plan {
                         ArtifactPlan::RasterSequence(pages) => Some(pages.len()),
+                        ArtifactPlan::Apng { states, .. } => Some(*states),
                         _ => None,
                     };
-                    let asset = output_asset(index, output_format, &bytes);
+                    let animation = matches!(&plan, ArtifactPlan::Apng { .. });
+                    let mut asset = output_asset(index, output_format, &bytes);
+                    if animation {
+                        asset.name = format!("file-{:04}.apng", index + 1);
+                    }
                     let (handle, proof) = verify_artifact(&asset, &bytes, plan, &mut || {
                         observe(start + 80, total_units)
                     })?;
@@ -838,11 +886,17 @@ impl Project {
                     entry.state = CleanerEntryState::Cleaned;
                     entry.verified_output = Some(output_format);
                     entry.verified_states = states;
+                    entry.verified_animation = animation;
+                    if animation {
+                        entry.policy = receipts::ANIMATION_POLICY_ID;
+                    }
                     if matches!(
                         format,
                         AssetFormat::Gif | AssetFormat::Png | AssetFormat::Webp
                     ) {
-                        entry.expected = Some(if states.is_some() {
+                        entry.expected = Some(if animation {
+                            preview::VERIFIED_ANIMATION
+                        } else if states.is_some() {
                             preview::ANIMATION_PDF
                         } else {
                             preview::STILL_RASTER
@@ -854,6 +908,7 @@ impl Project {
                         AssetFormat::Docx | AssetFormat::Xlsx | AssetFormat::Pptx | AssetFormat::Odt => "Rebuilt the supported visible Office pages as image-only PDF. Editable content, review data and package members were excluded.",
                         AssetFormat::Txt | AssetFormat::Md | AssetFormat::Csv | AssetFormat::Tsv | AssetFormat::Json => "Rendered the decoded text literally as image-only PDF. The output has no selectable text or active content.",
                         AssetFormat::Tiff if output_format == AssetFormat::Pdf => "Rebuilt all supported TIFF pages as an image-only PDF.",
+                        AssetFormat::Gif | AssetFormat::Png | AssetFormat::Webp if animation => "Rebuilt each visible state as an opaque APNG. Timing, full play count and any separate poster were verified.",
                         AssetFormat::Gif | AssetFormat::Png | AssetFormat::Webp if states.is_some() => "Rebuilt every displayed state in order as an image-only PDF. Playback timing and looping were discarded.",
                         AssetFormat::Psd => "Rebuilt the saved RGB composite as PNG. Editable layers, resources, masks and smart objects were excluded.",
                         AssetFormat::Raw => "Developed the primary sensor image to SDR PNG. Large images may be reduced. Sensor values, previews and camera tags were excluded.",
@@ -1027,6 +1082,7 @@ impl Project {
                 },
                 expected: None,
                 verified_output: None,
+                verified_animation: false,
                 verified_states: None,
                 private_output: false,
                 skipped: BTreeMap::new(),
@@ -1034,10 +1090,8 @@ impl Project {
             batch.summary.failed += unavailable;
         }
         let (current, _, _) = self.read_data_head()?;
-        let (files, absent, current_mode, current_zip_enabled) =
-            self.cleaner_input(&current, target)?;
-        if current_mode != mode
-            || current_zip_enabled != zip_enabled
+        let (files, absent, current_options) = self.cleaner_input(&current, target)?;
+        if current_options != options
             || absent != unavailable
             || files.len() != inputs.len()
             || files.iter().zip(&inputs).any(|(a, b)| !a.same_version(b))
@@ -1091,7 +1145,7 @@ impl Project {
         &self,
         target: Uuid,
         id: Uuid,
-    ) -> Option<(CleanerMode, Vec<AssetRef>)> {
+    ) -> Option<(CleanerOptions, Vec<AssetRef>)> {
         let batch = self.cleaner_outputs.get(&target)?;
         (batch.summary.id == id
             && batch.summary.failed == 0
@@ -1099,7 +1153,7 @@ impl Project {
             && batch.summary.total == batch.files.len())
         .then(|| {
             (
-                batch.summary.mode,
+                batch.options,
                 batch.files.iter().map(|file| file.asset.clone()).collect(),
             )
         })
@@ -1143,6 +1197,9 @@ impl Project {
                     "Result",
                     "Coverage",
                     match item.verified_output {
+                        Some(_) if item.verified_animation => {
+                            "Complete for the verified animation profile"
+                        }
                         Some(AssetFormat::Glb) => "Complete for the verified scene profile",
                         Some(AssetFormat::Wav | AssetFormat::Mkv) => {
                             "Complete for the verified media profile"
@@ -1162,7 +1219,15 @@ impl Project {
                     },
                 );
                 if let Some(output) = item.verified_output {
-                    add("Result", "Output format", output.suffix());
+                    add(
+                        "Result",
+                        "Output format",
+                        if item.verified_animation {
+                            "apng"
+                        } else {
+                            output.suffix()
+                        },
+                    );
                 }
                 if let Some(states) = item.verified_states {
                     add("Result", "Verified pages or states", &states.to_string());

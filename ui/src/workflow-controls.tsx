@@ -36,6 +36,10 @@ const publicationPolicies = {
     policyId: 'privacy.verified-archives.v1',
     policyDigest: 'a228dd16adbe58bf1a258c0df2f7b2baab485056b0c228fc3277ca0ecde8d8fd',
   },
+  animations: {
+    policyId: 'privacy.verified-animations.v1',
+    policyDigest: '7af0c1d687488798f2d4cbb118dec207ae2b9fbc94da12b6a656cefe18070a40',
+  },
 };
 export type LinkedExportPath = { folder: string; key: string };
 export type ConverterFormat = { source: string; targets: string[] };
@@ -169,6 +173,7 @@ export function WorkflowControls({ kind, settings, status, disabled, onSave, onR
               <option value="artifacts">PNG, image-only PDF and GLB</option>
               <option value="media">PNG, image-only PDF, GLB, WAV and MKV</option>
               <option value="archives">PNG, image-only PDF, GLB, WAV, MKV and ZIP</option>
+              <option value="animations">All verified formats including APNG</option>
             </select></label>
             <small>Publishes a complete verified batch into the publication folder with neutral file names.</small></>
           : <>{field('prefix', 'Prefix')}{field('suffix', 'Suffix')}</>}
@@ -262,6 +267,10 @@ export function MetadataCleanerPreview({ projectId, targetId, revision, active, 
         <option value="safe">Safe</option>
         <option value="uncompromising">Uncompromising</option>
       </select>
+    </label>}
+    {!legacy && <label className="workflow-option" data-help="Rebuilds connected GIF, animated PNG and animated WebP as opaque APNG with verified timing and loops. Requires an APNG-enabled Saver policy. Animated files inside ZIP are still converted to PDF.">
+      <input type="checkbox" checked={settings.preserveAnimation === true} disabled={disabled || running}
+        onChange={event => void onSave({ ...settings, preserveAnimation: event.currentTarget.checked })} /> Preserve animation
     </label>}
     {!legacy && <label className="workflow-option" data-help="Rebuilds supported ZIP members under neutral names and flattens folders inside each archive. Office and text files become image-only PDFs. Safe can keep a private subset. Uncompromising requires every member.">
       <input type="checkbox" checked={settings.rebuildZipMembers === true} disabled={disabled || running}
