@@ -1,3 +1,4 @@
+pub(super) mod drafts;
 pub(super) mod office;
 pub(super) mod pdf;
 mod qr;
@@ -30,6 +31,7 @@ use super::{
 use crate::workflow::CONTENT_REDACTION;
 use serde::{Deserialize, Serialize};
 
+pub use drafts::RedactionDraftAction;
 pub use pdf::{PdfRedactionRender, PreparedRedactionPdf};
 pub use raster::RedactionRegion;
 pub use sequence::run_raster_redaction_worker;
@@ -60,6 +62,15 @@ fn outdated() -> Error {
     )
 }
 
+fn require_redaction_node(space: &Space, target: Uuid) -> Result<()> {
+    if space.nodes.iter().any(|node| node.id == target &&
+        matches!(&node.content, Content::Portal { type_id, schema_version: 1, .. } if type_id == CONTENT_REDACTION)) {
+        Ok(())
+    } else {
+        Err(Error::Invalid("Choose a Content Redaction object"))
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Plan {
@@ -80,6 +91,17 @@ impl Plan {
         self.schema_version == 2
             && self.renderer_version == RENDERER_VERSION
             && self.render_profile == RENDER_PROFILE
+    }
+
+    fn draft_binding(&self) -> Result<String> {
+        Ok(digest(&serde_json::to_vec(&(
+            &self.renderer_version,
+            &self.render_profile,
+            self.source_version,
+            &self.source_sha256,
+            self.width,
+            self.height,
+        ))?))
     }
 }
 
@@ -115,6 +137,7 @@ pub(super) struct Batch {
 pub struct RedactionInputs {
     files: Vec<ReviewInput>,
     unavailable: usize,
+    keep_drafts: bool,
 }
 
 #[derive(Serialize)]
@@ -140,6 +163,7 @@ pub struct RedactionPreview {
     approval_token: String,
     approval_outdated: bool,
     approved_regions: Option<Vec<RedactionRegion>>,
+    draft: drafts::DraftView,
     qr_review: qr::QrReview,
 }
 
@@ -149,10 +173,7 @@ impl Project {
         space: &Space,
         target: Uuid,
     ) -> Result<(Vec<SourceFile>, usize)> {
-        if !space.nodes.iter().any(|node| node.id == target &&
-            matches!(&node.content, Content::Portal { type_id, schema_version: 1, .. } if type_id == CONTENT_REDACTION)) {
-            return Err(Error::Invalid("Choose a Content Redaction object"));
-        }
+        require_redaction_node(space, target)?;
         let (files, unavailable) = self.privacy_linked_inputs(space, target)?;
         if files.len() + unavailable > MAX_FILES {
             return Err(Error::Limit);
@@ -191,7 +212,11 @@ impl Project {
                 })
             })
             .collect::<Result<_>>()?;
-        Ok(RedactionInputs { files, unavailable })
+        Ok(RedactionInputs {
+            files,
+            unavailable,
+            keep_drafts: self.keeps_redaction_drafts(target)?,
+        })
     }
 
     fn redaction_source(&self, target: Uuid, source: Uuid) -> Result<SourceFile> {
@@ -204,7 +229,7 @@ impl Project {
     }
 
     pub fn redaction_preview(
-        &self,
+        &mut self,
         target: Uuid,
         source: Uuid,
         regions: Vec<RedactionRegion>,
@@ -227,13 +252,25 @@ impl Project {
             });
         let approval_outdated =
             saved.is_some() && !draft.as_ref().is_some_and(Plan::current_renderer);
+        let approved_regions = draft.map(|plan| plan.regions);
+        let draft = self.register_redaction_draft(
+            (target, source, 0),
+            drafts::DraftScope {
+                binding: plan.draft_binding()?,
+                width: plan.width,
+                height: plan.height,
+                baseline: approved_regions.clone().unwrap_or_default(),
+                approved: saved.is_some() && !approval_outdated,
+            },
+        )?;
         Ok(RedactionPreview {
             png: STANDARD.encode(output.bytes),
             width: output.width,
             height: output.height,
             approval_token: digest(&serde_json::to_vec(&plan)?),
             approval_outdated,
-            approved_regions: draft.map(|plan| plan.regions),
+            approved_regions,
+            draft,
             qr_review,
         })
     }
@@ -253,6 +290,8 @@ impl Project {
         }
         qr_review.require_complete()?;
         recheck_source(self, &mut file, &plan.source_sha256, || Ok(()))?;
+        let key = (target, source, 0);
+        self.require_current_draft_regions(key, &plan.draft_binding()?, &plan.regions)?;
         if self.redaction_plan(target, source)?.as_deref() != Some(&bytes) {
             self.connection.execute(
                 "INSERT INTO privacy_redaction_plans (target_id, source_version_id, plan) VALUES (?1, ?2, ?3)
@@ -261,10 +300,11 @@ impl Project {
             )?;
             self.redaction_outputs.remove(&target);
         }
+        self.redaction_drafts.set_approved(key, true);
         Ok(())
     }
 
-    pub fn revoke_redaction(&mut self, target: Uuid, source: Uuid) -> Result<()> {
+    pub fn revoke_redaction(&mut self, target: Uuid, source: Uuid) -> Result<Option<&'static str>> {
         self.redaction_source(target, source)?;
         let removed = self.connection.execute(
             "DELETE FROM privacy_redaction_plans WHERE target_id = ?1 AND source_version_id = ?2",
@@ -273,7 +313,7 @@ impl Project {
         if removed != 0 {
             self.redaction_outputs.remove(&target);
         }
-        Ok(())
+        Ok(self.retain_reopened_masks((target, source, 0)))
     }
 
     fn redaction_plan(&self, target: Uuid, source: Uuid) -> Result<Option<Vec<u8>>> {

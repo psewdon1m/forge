@@ -27,6 +27,8 @@
 .redaction-sources button[aria-pressed] span { font-size: 0.82rem; }
 .redaction-pages { display: grid; align-content: start; gap: 0.3rem; max-height: 48vh; padding-inline-start: 0.8rem; overflow: auto; }
 .redaction-tools { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.redaction-mask-tools { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+.redaction-masks input[type='number'] { width: 4rem; }
 .redaction-masks h3, .redaction-masks p, .redaction-sources p, .redaction-center p { margin: 0; }
 .redaction-masks ol { margin: 0; padding-left: 1.4rem; }
 .redaction-masks li button { margin-left: 0.22rem; }

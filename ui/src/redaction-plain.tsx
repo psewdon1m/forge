@@ -1,5 +1,5 @@
-import { useEffect, useEffectEvent, useRef, useState, type PointerEvent } from 'react';
-import type { RedactionInput, RedactionPreview, RedactionRegion } from './project-api';
+import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import type { RedactionDraft, RedactionDraftAction, RedactionInput, RedactionPreview, RedactionRegion } from './project-api';
 import type { WorkflowStatus } from './workflow-controls';
 import './redaction-plain.css';
 
@@ -22,10 +22,12 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
   onApprovalChanged: () => void;
   onRun: () => void;
 }) {
-  const [inputs, setInputs] = useState<{ revision: string; files: RedactionInput[]; unavailable: number }>();
+  const [inputs, setInputs] = useState<{ revision: string; files: RedactionInput[]; unavailable: number; keepDrafts: boolean }>();
   const [picked, setPicked] = useState<string>();
   const [pickedPage, setPickedPage] = useState(1);
   const [failure, setFailure] = useState('');
+  const [changingRetention, setChangingRetention] = useState(false);
+  const [retentionError, setRetentionError] = useState('');
   const [outdated, setOutdated] = useState<string[]>([]);
   const api = window.forge?.project;
   useEffect(() => {
@@ -48,6 +50,17 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
   const sourceOutdated = (version: string) => outdated.some(id => id.startsWith(`${version}:`));
   const allApproved = files.length > 0 && !unavailable && files.every(input =>
     input.supported && sourceComplete(input) && !sourceOutdated(input.sourceVersion));
+  async function setRetention(keep: boolean) {
+    if (!api || changingRetention) return;
+    setChangingRetention(true);
+    setRetentionError('');
+    try {
+      const reply = await api.redactionDraftRetention({ projectId, targetId, keep });
+      if (reply.ok) setInputs(previous => previous && ({ ...previous, keepDrafts: keep }));
+      else setRetentionError(reply.error.message);
+    } catch { setRetentionError('Could not change how the project keeps mask drafts.'); }
+    finally { setChangingRetention(false); }
+  }
   return <section className="redaction-plain" aria-label="Content Redaction review">
     <aside className="redaction-sources" aria-label="Source files">
       {files.map((input, index) => <button key={input.sourceVersion} type="button" disabled={disabled}
@@ -68,12 +81,15 @@ export function RedactionPlain({ projectId, targetId, inputRevision, status, dis
       </nav>}
       {unavailable > 0 && <p role="alert">{unavailable} connected files are unavailable.</p>}
       {!files.length && <p>Connect a supported image, PDF, office document or text file to review it.</p>}
-      <button type="button" disabled={disabled || !allApproved} onClick={onRun}>Run verified redaction</button>
+      <label><input type="checkbox" checked={inputs.keepDrafts} disabled={disabled || changingRetention}
+        onChange={event => void setRetention(event.currentTarget.checked)} /> Keep mask drafts in this project</label>
+      {retentionError && <p role="alert">{retentionError}</p>}
+      <button type="button" disabled={disabled || changingRetention || !allApproved} onClick={onRun}>Run verified redaction</button>
       {status?.state === 'running' && <progress aria-label="Verifying redaction" max={1} value={status.redaction?.fraction} />}
       {status?.detail && <p role={status.state === 'error' ? 'alert' : 'status'}>{status.detail}</p>}
     </aside>
     {file && (file.supported ? <RedactionReview key={`${inputRevision}:${pageKey(file.sourceVersion, page)}`} input={file} page={page}
-      projectId={projectId} targetId={targetId} disabled={disabled}
+      projectId={projectId} targetId={targetId} disabled={disabled || changingRetention}
       onPageCount={(count, animated) => setInputs(previous => previous && ({ ...previous, files: previous.files.map(value =>
         value.sourceVersion === file.sourceVersion ? { ...value, pageCount: count, animated } : value) }))}
       onOutdated={setOutdated} onApproval={regions => {
@@ -109,7 +125,10 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
   const [final, setFinal] = useState<RedactionPreview>();
   const [loaded, setLoaded] = useState('');
   const [previewVersion, setPreviewVersion] = useState(0);
-  const [regions, setRegions] = useState(input.regions ?? []);
+  const [draft, setDraft] = useState<RedactionDraft>();
+  const [reload, setReload] = useState(0);
+  const [expansion, setExpansion] = useState('4');
+  const regions = draft?.regions ?? input.regions ?? [];
   const [mode, setMode] = useState<Mode>('edit');
   const [failure, setFailure] = useState('');
   const [busy, setBusy] = useState(false);
@@ -132,13 +151,13 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
       if (reply.ok) {
         setOriginal(reply.value);
         if (reply.value.pageCount) reportPageCount(reply.value.pageCount, reply.value.animated);
-        if (reply.value.approvedRegions) setRegions(reply.value.approvedRegions);
+        setDraft(reply.value.draft);
         if (reply.value.approvalOutdated) onOutdated(current => [...new Set([...current, pageKey(sourceVersion, page)])]);
       }
       else setFailure(reply.error.message);
     }).catch(() => { if (current) setFailure('Could not render the source.'); });
     return () => { current = false; active.current = false; };
-  }, [api, projectId, targetId, sourceVersion, page, onOutdated]);
+  }, [api, projectId, targetId, sourceVersion, page, onOutdated, reload]);
 
   useEffect(() => {
     if (!viewport.current || !original) return;
@@ -152,6 +171,7 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
   }, [original, rotation]);
 
   async function review(nextMode: 'final' | 'difference') {
+    if (!draft) return;
     setBusy(true);
     setFailure('');
     try {
@@ -159,6 +179,10 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
       if (!active.current) return;
       if (!reply.ok) { setFailure(reply.error.message); return; }
       if (reply.value.approvalOutdated) onOutdated(current => [...new Set([...current, pageKey(sourceVersion, page)])]);
+      if (reply.value.draft.binding !== draft.binding || reply.value.draft.revision !== draft.revision) {
+        reloadOriginal('The source preview or mask draft changed. Review the current image.');
+        return;
+      }
       setLoaded('');
       setPreviewVersion(value => value + 1);
       setFinal(reply.value);
@@ -176,11 +200,70 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
       const reply = approve && final ? await api.redactionApprove({ ...request, regions, approvalToken: final.approvalToken })
         : await api.redactionRevoke(request);
       if (!active.current) return;
-      if (!reply.ok) { setFailure(reply.error.message); return; }
+      if (!reply.ok) { handleDraftError(reply.error); return; }
       onApproval(approve ? regions : null);
       if (!approve) setMode('edit');
+      if ('warning' in reply.value && typeof reply.value.warning === 'string') setFailure(reply.value.warning);
     } catch { if (active.current) setFailure('Could not save the review.'); }
     finally { if (active.current) setBusy(false); }
+  }
+
+  function reloadOriginal(message: string) {
+    setFailure(message);
+    setOriginal(undefined);
+    setDraft(undefined);
+    setFinal(undefined);
+    setMode('edit');
+    setReload(value => value + 1);
+  }
+
+  function handleDraftError(error: { code: string; message: string }) {
+    if (error.code === 'REDACTION_DRAFT_CHANGED') reloadOriginal(error.message);
+    else setFailure(error.message);
+  }
+
+  async function editDraft(action: RedactionDraftAction) {
+    if (!canEdit || !draft) return;
+    setBusy(true);
+    setFailure('');
+    try {
+      const reply = await api.redactionEditDraft({ projectId, targetId, sourceVersion, page,
+        binding: draft.binding, revision: draft.revision, action });
+      if (!active.current) return;
+      if (reply.ok) {
+        setDraft(reply.value);
+        setFinal(undefined);
+      } else handleDraftError(reply.error);
+    } catch { if (active.current) setFailure('Could not update the mask draft.'); }
+    finally { if (active.current) setBusy(false); }
+  }
+
+  function historyShortcut(event: KeyboardEvent) {
+    if ((!event.ctrlKey && !event.metaKey) || event.altKey || (event.target instanceof HTMLInputElement)) return;
+    const key = event.key.toLowerCase();
+    if (key !== 'z' && key !== 'y') return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) void editDraft({ kind: key === 'y' || event.shiftKey ? 'redo' : 'undo' });
+  }
+
+  function duplicate(region: RedactionRegion) {
+    if (!original || regions.length >= 256) return;
+    const offset = (start: number, end: number, size: number) => end < size ? Math.min(12, size - end) : -Math.min(12, start);
+    const x = offset(region.x0, region.x1, original.width);
+    const y = offset(region.y0, region.y1, original.height);
+    if (x || y) void editDraft({ kind: 'replace', regions: [...regions, { x0: region.x0 + x, y0: region.y0 + y, x1: region.x1 + x, y1: region.y1 + y }] });
+  }
+
+  function expand(index: number) {
+    if (!original) return;
+    const padding = Number(expansion);
+    if (!Number.isSafeInteger(padding) || padding < 1 || padding > 1024) return;
+    const { width, height } = original;
+    void editDraft({ kind: 'replace', regions: regions.map((region, i) => i === index ? {
+      x0: Math.max(0, region.x0 - padding), y0: Math.max(0, region.y0 - padding),
+      x1: Math.min(width, region.x1 + padding), y1: Math.min(height, region.y1 + padding),
+    } : region) });
   }
 
   function pixel(event: PointerEvent): Point | undefined {
@@ -205,7 +288,7 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
     if (region.x1 > region.x0 && region.y1 > region.y0) return region;
   }
 
-  const canEdit = mode === 'edit' && !busy && !disabled && !approved;
+  const canEdit = mode === 'edit' && !!draft && !busy && !disabled && !approved;
   const qrReview = final?.qrReview ?? original?.qrReview;
   const width = (original?.width ?? 0) * fit * zoom;
   const height = (original?.height ?? 0) * fit * zoom;
@@ -214,7 +297,7 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
     : rotation === 180 ? `translate(${width}px, ${height}px) rotate(180deg)`
     : rotation === 270 ? `translateY(${width}px) rotate(270deg)` : undefined;
   return <>
-    <div className="redaction-center">
+    <div className="redaction-center" onKeyDown={historyShortcut}>
       <div className="redaction-tools" aria-label="Review display">
         <button type="button" disabled={!original || busy} aria-pressed={mode === 'edit'} onClick={() => setMode('edit')}>Edit selection</button>
         <button type="button" disabled={!original || busy || disabled} aria-pressed={mode === 'final'} onClick={() => void review('final')}>Preview final</button>
@@ -227,12 +310,13 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
       <div className="redaction-viewport" ref={viewport}>
         {original && <div className="redaction-stage" style={{ width: turned ? height : width, height: turned ? width : height }}>
           <div className={'redaction-image' + (canEdit ? ' editable' : '')} ref={image} style={{ width, height, transform }}
-            data-testid="redaction-canvas"
+            data-testid="redaction-canvas" tabIndex={0} aria-label="Mask canvas"
             onPointerDown={event => {
               if (!canEdit || anchor.current || !event.isPrimary || event.button !== 0 || regions.length >= 256) return;
               const point = pixel(event);
               if (!point) return;
               anchor.current = { point, pointerId: event.pointerId };
+              event.currentTarget.focus({ preventScroll: true });
               event.currentTarget.setPointerCapture(event.pointerId);
             }}
             onPointerMove={event => { if (anchor.current?.pointerId === event.pointerId) setDragRegion(selection(event)); }}
@@ -242,7 +326,7 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
               const region = selection(event);
               anchor.current = null;
               setDragRegion(undefined);
-              if (region && canEdit) setRegions(items => [...items, region]);
+              if (region && canEdit) void editDraft({ kind: 'replace', regions: [...regions, region] });
             }}>
             {(mode !== 'final' || !final) && <img alt="Canonical source preview" src={pngSource(original)} draggable={false} />}
             {mode !== 'edit' && final && <img key={mode + previewVersion} alt="Final redaction preview" src={pngSource(final)} draggable={false}
@@ -257,9 +341,13 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
       {busy && <p role="status">Updating review…</p>}
       {failure && <p role="alert">{failure}</p>}
     </div>
-    <aside className="redaction-masks" aria-label="Masks and approval">
+    <aside className="redaction-masks" aria-label="Masks and approval" onKeyDown={historyShortcut}>
       <h3>{regions.length} {regions.length === 1 ? 'mask' : 'masks'}</h3>
       {!approved && <p>Draw rectangles over the entire sensitive area. Review surrounding pixels, including blur, reflections and partially visible text or codes.</p>}
+      <div className="redaction-mask-tools">
+        <button type="button" disabled={!canEdit || !draft?.canUndo} onClick={() => void editDraft({ kind: 'undo' })}>Undo mask change</button>
+        <button type="button" disabled={!canEdit || !draft?.canRedo} onClick={() => void editDraft({ kind: 'redo' })}>Redo mask change</button>
+      </div>
       {page !== undefined && (original?.animated ? <p>Review every displayed frame and any separate poster image. The PDF uses one page per state. Animation timing and looping are removed.</p>
         : original?.rasterOutput === 'png' ? <p>The approved image will be published as a new PNG.</p>
         : original?.rasterOutput === 'pdf' ? <p>Review every image page before publishing the PDF.</p>
@@ -268,16 +356,24 @@ function RedactionReview({ input, page, projectId, targetId, disabled, onPageCou
         : input.format === 'xlsx' ? <p>Review every page of every visible sheet. Formula cells show their stored results.</p>
         : input.format === 'pptx' ? <p>Review each visible slide. Speaker notes are excluded.</p>
         : <p>Text is shown literally. Review each page before approving.</p>)}
+      {!approved && regions.length > 0 && <label>Expansion (px) <input type="number" min={1} max={1024} value={expansion}
+        disabled={!canEdit} onChange={event => setExpansion(event.currentTarget.value)} /></label>}
       {regions.length > 0 && <ol>{regions.map((region, index) => <li key={index}>
         <span>{region.x1 - region.x0} × {region.y1 - region.y0} px</span>
-        {!approved && <button type="button" disabled={!canEdit} aria-label={`Remove mask ${index + 1}`}
-          onClick={() => setRegions(items => items.filter((_, i) => i !== index))}>Remove</button>}
+        {!approved && <div className="redaction-mask-tools">
+          <button type="button" disabled={!canEdit} aria-label={`Remove mask ${index + 1}`}
+            onClick={() => void editDraft({ kind: 'replace', regions: regions.filter((_, i) => i !== index) })}>Remove</button>
+          <button type="button" disabled={!canEdit || regions.length >= 256 || (region.x1 - region.x0 === original?.width && region.y1 - region.y0 === original?.height)}
+            aria-label={`Duplicate mask ${index + 1}`} onClick={() => duplicate(region)}>Duplicate</button>
+          <button type="button" disabled={!canEdit || !/^[1-9]\d{0,3}$/.test(expansion) || Number(expansion) > 1024}
+            aria-label={`Expand mask ${index + 1}`} onClick={() => expand(index)}>Expand</button>
+        </div>}
       </li>)}</ol>}
       {qrReview?.findings.length ? <section className="redaction-qr" aria-label="QR code suggestions">
         <h4>QR codes</h4>
         <ul>{qrReview.findings.map(({ mask, requiresFullMask }, index) => <li key={index}>
           <button type="button" disabled={!canEdit || regions.length >= 256 || regions.some(region => sameRegion(region, mask))}
-            onClick={() => setRegions(items => [...items, mask])}>Mask full QR code {index + 1}</button>
+            onClick={() => void editDraft({ kind: 'replace', regions: [...regions, mask] })}>Mask full QR code {index + 1}</button>
           {requiresFullMask && <span> Required</span>}
         </li>)}</ul>
       </section> : null}

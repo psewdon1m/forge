@@ -54,9 +54,9 @@ pub use project::{
     EditTextAssetRequest, EditorExportRequest, EditorPreviewRequest, FlattenedCleanerPdf,
     LinkedText, MetadataRequest, MetadataSummary, PaletteFrame, PaletteRequest, PaletteStatus,
     PaletteSummary, PdfRedactionRender, PreparedCleanerArchive, PreparedCleanerRaster,
-    PreparedRedactionPdf, Project, ProjectView, RedactionRegion, RefreshImportedAssets,
-    ReplaceAssetRequest, ResearchStatus, RevisionEntry, SettingsBackupInfo, create_settings_backup,
-    inspect_settings_backup, read_settings_backup,
+    PreparedRedactionPdf, Project, ProjectView, RedactionDraftAction, RedactionRegion,
+    RefreshImportedAssets, ReplaceAssetRequest, ResearchStatus, RevisionEntry, SettingsBackupInfo,
+    create_settings_backup, inspect_settings_backup, read_settings_backup,
 };
 pub use project::{PreparedSemanticPdf, SemanticRender, VisualResult};
 pub use project::{

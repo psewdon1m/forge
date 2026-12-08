@@ -6,7 +6,7 @@ use std::{
 
 use super::{
     AssetFormat, Error, Prepared, Project, RedactionRegion, Result, SourceFile, SourceSnapshot,
-    Uuid, digest, office, outdated, qr, raster, recheck_source, review_required, sequence,
+    Uuid, digest, drafts, office, outdated, qr, raster, recheck_source, review_required, sequence,
     unsupported, word,
 };
 use crate::{
@@ -84,6 +84,7 @@ pub struct PdfRedactionReview {
     approval_token: String,
     approval_outdated: bool,
     approved_regions: Option<Vec<RedactionRegion>>,
+    draft: drafts::DraftView,
     qr_review: qr::QrReview,
 }
 
@@ -125,6 +126,25 @@ impl PagePlan {
             && self.source_version == source
             && self.render.page == page
             && self.original_pixel_sha256.as_deref().is_some_and(is_digest)
+    }
+
+    fn draft_binding(&self) -> Result<String> {
+        let render = &self.render;
+        let pixels = &render.pixels;
+        Ok(digest(&serde_json::to_vec(&(
+            &self.renderer,
+            self.source_version,
+            render.page,
+            render.page_count,
+            &render.source_sha256,
+            &render.runtime_sha256,
+            &self.original_pixel_sha256,
+            render.raster_output,
+            pixels.width,
+            pixels.height,
+            pixels.width_mpt,
+            pixels.height_mpt,
+        ))?))
     }
 }
 
@@ -345,11 +365,14 @@ impl Project {
                 previous.current(source, page, renderer)
                     && previous.original_pixel_sha256 == plan.original_pixel_sha256
             });
+        let key = (target, source, page);
+        let binding = plan.draft_binding()?;
         if let Some(token) = token {
             if token != approval_token {
                 return Err(render_mismatch());
             }
             qr_review.require_complete()?;
+            self.require_current_draft_regions(key, &binding, &plan.regions)?;
             if saved.as_deref() != Some(&bytes) {
                 self.connection.execute(
                     "INSERT INTO privacy_redaction_pdf_pages (target_id, source_version_id, page, plan) VALUES (?1, ?2, ?3, ?4)
@@ -359,10 +382,27 @@ impl Project {
                 self.redaction_outputs.remove(&target);
             }
         }
+        let approved_regions = if token.is_some() {
+            Some(plan.regions)
+        } else {
+            draft.map(|plan| plan.regions)
+        };
+        let approved = token.is_some() || saved.is_some() && !approval_outdated;
+        let draft = self.register_redaction_draft(
+            key,
+            drafts::DraftScope {
+                binding,
+                width,
+                height,
+                baseline: approved_regions.clone().unwrap_or_default(),
+                approved,
+            },
+        )?;
         Ok(PdfRedactionReview {
             approval_token,
             approval_outdated,
-            approved_regions: draft.map(|plan| plan.regions),
+            approved_regions,
+            draft,
             qr_review,
         })
     }
@@ -389,7 +429,7 @@ impl Project {
         target: Uuid,
         source: Uuid,
         page: u32,
-    ) -> Result<()> {
+    ) -> Result<Option<&'static str>> {
         self.redaction_document(target, source)?;
         let removed = self.connection.execute(
             "DELETE FROM privacy_redaction_pdf_pages WHERE target_id = ?1 AND source_version_id = ?2 AND page = ?3",
@@ -398,7 +438,7 @@ impl Project {
         if removed != 0 {
             self.redaction_outputs.remove(&target);
         }
-        Ok(())
+        Ok(self.retain_reopened_masks((target, source, page)))
     }
 
     fn pdf_plans(&self, target: Uuid, source: Uuid) -> Result<BTreeMap<u32, PagePlan>> {

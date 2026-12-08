@@ -1300,7 +1300,8 @@ try {
     const fixtures = await stageMetadataTestFixtures(path.join(run, 'metadata-fixtures'));
     const environment = { ...cleanToolEnv, APPDATA: fresh.APPDATA,
       FORGE_TEST_INSTALLATION: installation, FORGE_METADATA_TEST_FIXTURES: fixtures };
-    for (const test of ['renderer-assets-desktop', 'metadata-intelligence-desktop', 'metadata-cleaner-desktop', 'privacy-redaction-qr-windows']) {
+    for (const test of ['renderer-assets-desktop', 'metadata-intelligence-desktop', 'metadata-cleaner-desktop',
+      'privacy-redaction-qr-windows', 'privacy-redaction-drafts-windows']) {
       execFileSync(process.execPath, ['tests/' + test + '.mjs'], {
         cwd: root, env: environment, stdio: 'inherit', windowsHide: true, timeout: 12 * 60_000,
       });
@@ -1316,7 +1317,7 @@ try {
     installedFontLicenses: bundledFontLicenses.map(([, packaged]) => packaged),
     installedMetadataTools, installedXrayVersion: xrayRelease.version,
     ...(candidate ? { metadataRuntimeSha256, officeRuntimeSha256, installedRendererAssetProtocol: true, installedMetadataScenarios: ['inspection', 'yolox', 'owlvit', 'fullVideo',
-      'c2pa', 'whisper', 'binaryUsd', 'cleanerSignalSaver', 'offlineBilingualOcr', 'redactionQr'] } : {}),
+      'c2pa', 'whisper', 'binaryUsd', 'cleanerSignalSaver', 'offlineBilingualOcr', 'redactionQr', 'redactionDrafts'] } : {}),
     installedCargoNotices: { crates: rustNoticeIndex.length, files: rustNoticeIndex.reduce((total, crate) => total + crate.files.length, 0) },
     launchedExactSlotAndCreatedLocalProject: true, runtime: check.electron, offNetwork: true,
     ...(customInstall ? { customInstallerDestination: true } : {}),

@@ -45,7 +45,9 @@ mod live_editor;
 mod metadata_cleaner;
 #[doc(hidden)]
 pub use content_redaction::run_raster_redaction_worker;
-pub use content_redaction::{PdfRedactionRender, PreparedRedactionPdf, RedactionRegion};
+pub use content_redaction::{
+    PdfRedactionRender, PreparedRedactionPdf, RedactionDraftAction, RedactionRegion,
+};
 pub use metadata_cleaner::{FlattenedCleanerPdf, PreparedCleanerArchive, PreparedCleanerRaster};
 #[doc(hidden)]
 pub use privacy::archive::verify as verify_privacy_zip;
@@ -194,6 +196,7 @@ pub struct Project {
     editor_outputs: std::collections::HashMap<Uuid, live_editor::Output>,
     cleaner_outputs: std::collections::HashMap<Uuid, metadata_cleaner::Batch>,
     redaction_outputs: std::collections::HashMap<Uuid, content_redaction::Batch>,
+    redaction_drafts: content_redaction::drafts::DraftStore,
     semantic_outputs: std::collections::HashMap<Uuid, semantic::Batch>,
     semantic_visual: semantic::visual::Scans,
     _lock: File,
@@ -544,6 +547,7 @@ impl Project {
             editor_outputs: std::collections::HashMap::new(),
             cleaner_outputs: std::collections::HashMap::new(),
             redaction_outputs: std::collections::HashMap::new(),
+            redaction_drafts: Default::default(),
             semantic_outputs: std::collections::HashMap::new(),
             semantic_visual: semantic::visual::Scans::new(),
             _lock: lock,

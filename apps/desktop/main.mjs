@@ -2493,6 +2493,13 @@ bridge('redaction-inputs', input => coreRequestWhenAvailable(input, {
 bridge('redaction-preview', input => input.page !== undefined ? reviewRedactionDocument(input) : coreRequestWhenAvailable(input, {
   kind: 'redactionPreview', targetId: input.targetId, sourceVersion: input.sourceVersion, regions: input.regions,
 }), { observe: false });
+bridge('redaction-edit-draft', input => coreRequestWhenAvailable(input, {
+  kind: 'editRedactionDraft', targetId: input.targetId, sourceVersion: input.sourceVersion, page: input.page,
+  binding: input.binding, revision: input.revision, action: input.action,
+}), { observe: false });
+bridge('redaction-draft-retention', input => coreRequestWhenAvailable(input, {
+  kind: 'setRedactionDraftRetention', targetId: input.targetId, keep: input.keep,
+}), { observe: false });
 bridge('redaction-approve', input => input.page !== undefined ? reviewRedactionDocument(input, true) : coreRequestWhenAvailable(input, {
   kind: 'approveRedaction', targetId: input.targetId, sourceVersion: input.sourceVersion,
   regions: input.regions, approvalToken: input.approvalToken,

@@ -20,8 +20,9 @@ use forge_core::{
     ComparisonSide, DirectoryChange, DirectorySelection, EditRequest, EditTextAssetRequest,
     EditorExportRequest, EditorPreviewRequest, Error, ImportProgress, ImportRequest,
     MetadataRequest, PaletteRequest, PdfRedactionRender, PreparedCleanerArchive,
-    PreparedCleanerRaster, PreparedRedactionPdf, Project, RedactionRegion, ReplaceAssetRequest,
-    Result, Viewport, create_settings_backup, inspect_settings_backup, read_settings_backup,
+    PreparedCleanerRaster, PreparedRedactionPdf, Project, RedactionDraftAction, RedactionRegion,
+    ReplaceAssetRequest, Result, Viewport, create_settings_backup, inspect_settings_backup,
+    read_settings_backup,
 };
 use forge_core::{PreparedSemanticPdf, SemanticRender, VisualResult};
 use serde::{Deserialize, Serialize};
@@ -522,6 +523,18 @@ enum Command {
         target_id: Uuid,
         source_version: Uuid,
         regions: Vec<RedactionRegion>,
+    },
+    EditRedactionDraft {
+        target_id: Uuid,
+        source_version: Uuid,
+        page: Option<u32>,
+        binding: String,
+        revision: String,
+        action: RedactionDraftAction,
+    },
+    SetRedactionDraftRetention {
+        target_id: Uuid,
+        keep: bool,
     },
     ApproveRedaction {
         target_id: Uuid,
@@ -1555,6 +1568,25 @@ fn execute(
                     source_version,
                     regions,
                 )?)?),
+                Command::EditRedactionDraft {
+                    target_id,
+                    source_version,
+                    page,
+                    binding,
+                    revision,
+                    action,
+                } => Ok(serde_json::to_value(project.edit_redaction_draft(
+                    target_id,
+                    source_version,
+                    page,
+                    &binding,
+                    &revision,
+                    action,
+                )?)?),
+                Command::SetRedactionDraftRetention { target_id, keep } => {
+                    project.set_redaction_draft_retention(target_id, keep)?;
+                    Ok(json!({}))
+                }
                 Command::ApproveRedaction {
                     target_id,
                     source_version,
@@ -1572,10 +1604,7 @@ fn execute(
                 Command::RevokeRedaction {
                     target_id,
                     source_version,
-                } => {
-                    project.revoke_redaction(target_id, source_version)?;
-                    Ok(json!({}))
-                }
+                } => Ok(json!({ "warning": project.revoke_redaction(target_id, source_version)? })),
                 Command::StageRedactionDocument {
                     target_id,
                     source_version,
@@ -1604,10 +1633,9 @@ fn execute(
                     target_id,
                     source_version,
                     page,
-                } => {
-                    project.revoke_redaction_pdf_page(target_id, source_version, page)?;
-                    Ok(json!({}))
-                }
+                } => Ok(
+                    json!({ "warning": project.revoke_redaction_pdf_page(target_id, source_version, page)? }),
+                ),
                 Command::PdfRedactionWork {
                     target_id,
                     source_version,
