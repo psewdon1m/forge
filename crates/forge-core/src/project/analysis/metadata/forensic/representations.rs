@@ -14,7 +14,7 @@ use crate::{
 use image::{DynamicImage, ImageDecoder, RgbaImage, imageops::FilterType, metadata::Orientation};
 
 const CHECK: &str = "EXIF thumbnail appearance";
-const SOURCE_LIMIT: usize = 8 * 1024 * 1024;
+pub(super) const SOURCE_LIMIT: usize = 8 * 1024 * 1024;
 const THUMBNAIL_LIMIT: usize = 4 * 1024 * 1024;
 const PIXEL_LIMIT: u64 = 8 * 1024 * 1024;
 const SAMPLE_SIDE: u32 = 32;
@@ -33,10 +33,7 @@ pub(super) fn compare(report: &mut ForensicReport, kind: Option<Kind>, bytes: &[
         );
         return;
     }
-    let range = match format {
-        AssetFormat::Jpeg => jpeg_thumbnail_range(bytes),
-        _ => png::exif_thumbnail_range(bytes, THUMBNAIL_LIMIT),
-    };
+    let range = thumbnail_range(kind, bytes, true);
     let preview_span = match range {
         Ok(Some(preview_span)) => preview_span,
         Ok(None) => {
@@ -130,6 +127,26 @@ pub(super) fn compare(report: &mut ForensicReport, kind: Option<Kind>, bytes: &[
             }),
         );
     }
+}
+
+fn thumbnail_range(
+    kind: Option<Kind>,
+    bytes: &[u8],
+    appearance: bool,
+) -> Result<Option<ExifThumbnail>, Status> {
+    match kind {
+        Some(Kind::Jpeg) => jpeg_thumbnail_range(bytes),
+        Some(Kind::Png) => png::exif_thumbnail_range(bytes, THUMBNAIL_LIMIT, appearance),
+        _ => Err(Status::Unsupported),
+    }
+}
+
+pub(super) fn thumbnail_bytes(kind: Option<Kind>, bytes: &[u8]) -> Result<Option<&[u8]>, Status> {
+    Ok(thumbnail_range(kind, bytes, false)?.map(|span| &bytes[span.range]))
+}
+
+pub(super) fn validate_thumbnail(bytes: &[u8]) -> Result<(), Status> {
+    Raster::read(bytes, AssetFormat::Jpeg).map(|_| ())
 }
 
 fn jpeg_thumbnail_range(bytes: &[u8]) -> Result<Option<ExifThumbnail>, Status> {

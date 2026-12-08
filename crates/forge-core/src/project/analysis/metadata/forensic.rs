@@ -1,6 +1,7 @@
 mod boundaries;
 mod comparison;
 mod credentials;
+mod linkability;
 mod pdf_exposure;
 mod png_comparison;
 mod representations;
@@ -15,7 +16,10 @@ use crate::{local_tool::Scratch, project::privacy::evidence::EvidenceCertainty a
 use boundaries::{Kind, Layout};
 pub(super) use credentials::reader_inputs as credential_readers;
 
-const ALGORITHM: &str = "forge.metadata.forensic.v5";
+const ALGORITHM: &str = "forge.metadata.forensic.v6";
+pub(super) const MAX_LINKABILITY_PEERS: usize = 24;
+pub(super) const MAX_LINKABILITY_BYTES: u64 = 48 * 1024 * 1024;
+pub(super) const MAX_LINKABILITY_FILE: u64 = representations::SOURCE_LIMIT as u64;
 const TAIL_LIMIT: usize = 4 * 1024 * 1024;
 const MAX_CANDIDATES: usize = 8;
 
@@ -28,9 +32,18 @@ pub struct ForensicReport {
     file_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pdf_page_tree: Option<pdf_exposure::PageTree>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    linkability_sources: Vec<LinkabilitySource>,
     findings: Vec<Finding>,
     checks: Vec<Check>,
     recovered: Vec<Recovered>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct LinkabilitySource {
+    pub(super) version_id: Uuid,
+    pub(super) sha256: String,
 }
 
 #[derive(Serialize)]
@@ -86,6 +99,7 @@ impl ForensicReport {
             source_version_id,
             file_sha256: None,
             pdf_page_tree: None,
+            linkability_sources: Vec::new(),
             findings: Vec::new(),
             checks: Vec::new(),
             recovered: Vec::new(),
@@ -198,6 +212,7 @@ impl Project {
         }
         let records = AnalysisRecords::new(&self.connection, AnalysisKind::Metadata, target);
         let peers = records.result::<Vec<MetadataFile>>(result)?;
+        linkability::compare(self, &mut report, &saved.asset, kind, &bytes, &peers);
         comparison::correlate(self, &saved, &bytes, &peers, &mut report)?;
         Ok(report)
     }

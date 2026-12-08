@@ -1,7 +1,15 @@
-use std::{collections::BTreeMap, fs::File, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    path::Path,
+};
 
+use crate::project::privacy::source_snapshot::SourceSnapshot;
 use serde_json::Value;
 
+use super::forensic::{
+    LinkabilitySource, MAX_LINKABILITY_BYTES, MAX_LINKABILITY_FILE, MAX_LINKABILITY_PEERS,
+};
 use super::public_projection::{PublicReport, ReportKind};
 use super::*;
 
@@ -19,12 +27,22 @@ struct ReportEnvelope {
 #[derive(Deserialize, Serialize)]
 struct CheckedSource {
     stamp: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    peers: Vec<CheckedPeer>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct CheckedPeer {
+    asset: SourceFile,
+    stamp: Option<String>,
+    sha256: String,
 }
 
 impl CheckedSource {
     fn verify(
         project: &Project,
         asset: &mut SourceFile,
+        target: Uuid,
         result: Uuid,
         kind: ReportKind,
         report: &Value,
@@ -55,18 +73,104 @@ impl CheckedSource {
         if file_stamp(project, asset)? != stamp {
             return Err(change());
         }
-        Ok(Self { stamp })
+        let peers = if matches!(kind, ReportKind::Forensic) {
+            checked_peers(project, target, result, asset.version_id(), report)?
+        } else {
+            Vec::new()
+        };
+        Ok(Self { stamp, peers })
     }
 
     fn matches(&self, project: &Project, asset: &SourceFile, report: &Value) -> bool {
-        if let Some(stored) = &self.stamp {
-            return file_stamp(project, asset).is_ok_and(|live| live.as_ref() == Some(stored));
-        }
-        report_sha256(report).is_none_or(|expected| {
-            semantic::copy_verified_media(project, &mut asset.clone(), &mut io::sink(), || Ok(()))
+        let matches = match &self.stamp {
+            Some(stored) => {
+                file_stamp(project, asset).is_ok_and(|live| live.as_ref() == Some(stored))
+            }
+            None => report_sha256(report).is_none_or(|expected| {
+                semantic::copy_verified_media(project, &mut asset.clone(), &mut io::sink(), || {
+                    Ok(())
+                })
                 .is_ok_and(|actual| actual == expected)
-        })
+            }),
+        };
+        matches && self.peers.iter().all(|peer| peer.matches(project))
     }
+}
+
+impl CheckedPeer {
+    fn matches(&self, project: &Project) -> bool {
+        match &self.stamp {
+            Some(stored) => {
+                file_stamp(project, &self.asset).is_ok_and(|live| live.as_ref() == Some(stored))
+            }
+            None => peer_sha256(project, &mut self.asset.clone())
+                .is_ok_and(|actual| actual == self.sha256),
+        }
+    }
+}
+
+fn peer_sha256(project: &Project, asset: &mut SourceFile) -> Result<String> {
+    SourceSnapshot::copy(
+        project,
+        asset,
+        &mut io::sink(),
+        MAX_LINKABILITY_FILE,
+        || Ok(()),
+    )
+    .map(|identity| identity.sha256)
+}
+
+fn checked_peers(
+    project: &Project,
+    target: Uuid,
+    result: Uuid,
+    selected: Uuid,
+    report: &Value,
+) -> Result<Vec<CheckedPeer>> {
+    let Some(inputs) = report.get("linkabilitySources") else {
+        return Ok(Vec::new());
+    };
+    let inputs = inputs
+        .as_array()
+        .filter(|values| values.len() <= MAX_LINKABILITY_PEERS)
+        .ok_or(Error::Invalid("Invalid linkability sources"))?;
+    if inputs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let records = AnalysisRecords::new(&project.connection, AnalysisKind::Metadata, target);
+    let mut files: BTreeMap<_, _> = records
+        .result::<Vec<MetadataFile>>(result)?
+        .into_iter()
+        .map(|entry| (entry.asset.version_id(), entry.asset))
+        .collect();
+    let mut seen = BTreeSet::new();
+    let mut remaining = MAX_LINKABILITY_BYTES;
+    let mut peers = Vec::with_capacity(inputs.len());
+    let changed = || {
+        Error::Link(
+            "SOURCE_CHANGED",
+            "A file used for cross-file comparison changed during inspection",
+        )
+    };
+    for raw in inputs {
+        let input: LinkabilitySource = serde_json::from_value(raw.clone())?;
+        if input.version_id == selected || !seen.insert(input.version_id) {
+            return Err(Error::Invalid("Invalid linkability sources"));
+        }
+        let mut asset = files.remove(&input.version_id).ok_or_else(changed)?;
+        remaining = remaining.checked_sub(asset.bytes()).ok_or(Error::Limit)?;
+        let stamp = file_stamp(project, &asset).map_err(|_| changed())?;
+        let sha256 = peer_sha256(project, &mut asset).map_err(|_| changed())?;
+        if sha256 != input.sha256 || file_stamp(project, &asset).map_err(|_| changed())? != stamp {
+            return Err(changed());
+        }
+        peers.push(CheckedPeer {
+            asset,
+            stamp,
+            sha256,
+        });
+    }
+    Ok(peers)
 }
 
 fn report_id(report: &Value, name: &str) -> Option<Uuid> {
@@ -152,6 +256,7 @@ impl Project {
             .get(kind)
             .ok_or(Error::Invalid("Choose a Metadata report"))?;
         let mut asset = self.current_metadata_file(target, result, version)?.asset;
+        let selection_target = target;
         let selection_result = result;
         let (target, result, version) =
             (target.to_string(), result.to_string(), version.to_string());
@@ -179,6 +284,7 @@ impl Project {
                 Some(CheckedSource::verify(
                     self,
                     &mut asset,
+                    selection_target,
                     selection_result,
                     report_kind,
                     &report,

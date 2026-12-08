@@ -533,6 +533,7 @@ pub(in crate::project::analysis::metadata) fn exif_thumbnail(
 pub(in crate::project::analysis::metadata) fn exif_thumbnail_range(
     bytes: &[u8],
     limit: usize,
+    appearance: bool,
 ) -> Result<Option<ExifThumbnail>, Status> {
     let mut offset = SIGNATURE.len();
     let mut exif = None;
@@ -558,7 +559,8 @@ pub(in crate::project::analysis::metadata) fn exif_thumbnail_range(
             b"sRGB" => standard_rgb = true,
             b"IEND" if !chunk.payload.is_empty() => return Err(Status::Malformed),
             b"IEND" => {
-                if exif.is_some()
+                if appearance
+                    && exif.is_some()
                     && (animated || color_interpretation || gamma_or_primaries && !standard_rgb)
                 {
                     return Err(Status::Unsupported);
@@ -569,6 +571,41 @@ pub(in crate::project::analysis::metadata) fn exif_thumbnail_range(
                 });
             }
             _ => {}
+        }
+    }
+    Err(Status::Limit)
+}
+
+pub(in crate::project::analysis::metadata) fn xmp_packet(
+    bytes: &[u8],
+    limit: usize,
+    deadline: Instant,
+) -> Result<Option<Vec<u8>>, Status> {
+    let mut offset = SIGNATURE.len();
+    let mut packet = None;
+    for _ in 0..super::MAX_BLOCKS {
+        if Instant::now() >= deadline {
+            return Err(Status::Limit);
+        }
+        let chunk = Chunk::read(bytes, offset).ok_or(Status::Malformed)?;
+        if !chunk.checksum_ok || (offset == SIGNATURE.len()) != (chunk.kind == b"IHDR") {
+            return Err(Status::Malformed);
+        }
+        offset = chunk.end;
+        if matches!(chunk.kind, b"tEXt" | b"zTXt" | b"iTXt")
+            && let Some(text) = chunk.payload.strip_prefix(XMP_KEYWORD)
+        {
+            if packet.is_some() {
+                return Err(Status::Partial);
+            }
+            packet = Some(xmp_payload(chunk.kind, text, limit, deadline)?);
+        }
+        if chunk.kind == b"IEND" {
+            return if chunk.payload.is_empty() {
+                Ok(packet)
+            } else {
+                Err(Status::Malformed)
+            };
         }
     }
     Err(Status::Limit)

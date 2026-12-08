@@ -22,12 +22,18 @@ const riskNames: Record<string, string> = {
   redactionExposure: 'Possible cover over earlier PDF content',
   thumbnailAppearanceMismatch: 'Possible difference between the image and its embedded preview',
   parserDisagreement: 'Different results from the file parsers',
+  sharedEmbeddedThumbnail: 'The same embedded EXIF thumbnail appears in another file',
+  sharedXmpIdentifier: 'Another file records the same XMP identifier',
 };
 
 const riskActions: Record<string, string> = {
   removeMetadata: 'Review metadata removal', reviewRepresentations: 'Review embedded representations',
   reviewCoverage: 'Check coverage before publication', rebuild: 'Review a fresh reconstruction',
   reviewProvenance: 'Review provenance', reviewContent: 'Review the visible or audible content',
+};
+
+const riskConfidence = {
+  hypothesis: 'Hypothesis', observed: 'Observed', computed: 'Computed', recorded: 'Recorded assertion',
 };
 
 export function useAutoStatus({ projectId, targetId, resultId, versionId }: MetadataSelection, enabled: boolean) {
@@ -79,8 +85,7 @@ export function MetadataAutoCoverage({ risks, status, openForensic }: {
       {!!status.risks.length && <ul>{status.risks.map(risk => <li key={risk.kind}>
         <strong>{riskNames[risk.kind] ?? risk.kind}</strong>
         {' · '}{stageNames[risk.observedBy]}{' · '}{riskActions[risk.action]}
-        {risk.evidence?.confidence === 'hypothesis' && ' · Hypothesis'}
-        {risk.evidence?.confidence === 'observed' && ' · Observed'}
+        {risk.evidence && ' · ' + riskConfidence[risk.evidence.confidence]}
         {risk.evidence?.reportKind === 'forensic' && openForensic && <>
           {' · '}<button type="button" onClick={openForensic}>Review Forensic evidence</button>
         </>}

@@ -80,6 +80,14 @@ function collectRisks(item, pass, report) {
         note('thumbnailAppearanceMismatch', 'reviewRepresentations',
           { reportKind: 'forensic', findingCode: finding.code, confidence: finding.confidence });
       }
+      if (finding.code === 'sharedEmbeddedThumbnail' && finding.confidence === 'computed') {
+        note('sharedEmbeddedThumbnail', 'reviewRepresentations',
+          { reportKind: 'forensic', findingCode: finding.code, confidence: finding.confidence });
+      }
+      if (finding.code === 'sharedXmpIdentifier' && finding.confidence === 'recorded') {
+        note('sharedXmpIdentifier', 'removeMetadata',
+          { reportKind: 'forensic', findingCode: finding.code, confidence: finding.confidence });
+      }
     }
     if (report.recovered?.length) note('recoverableResource', 'reviewRepresentations');
   }

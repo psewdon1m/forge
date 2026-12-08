@@ -182,7 +182,7 @@ fn dates_differ(a: &str, b: &str) -> bool {
     }
 }
 
-fn hash(file: &SourceFile) -> Option<&str> {
+pub(super) fn hash(file: &SourceFile) -> Option<&str> {
     match file {
         SourceFile::Managed(asset) => Some(&asset.sha256),
         SourceFile::Directory(file) => file.sha256.as_deref(),
