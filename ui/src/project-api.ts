@@ -236,6 +236,7 @@ export type SemanticReview = {
     version?: string;
     pages?: { number: number; width: number; height: number; nativeTextDiffers: boolean; lineCount: number }[];
     evidence: { line: number; excerpt: string; fact: { kind: 'processing' | 'processing-negated' | 'receipt'; value: string | boolean };
+      assertion?: { language: 'ru' | 'en'; antecedentLine?: number; antecedentVisual?: SemanticVisualLocation };
       visual?: SemanticVisualLocation }[] }[];
   visualReviewRequired: { sourceVersion: string; page: number; viewed: boolean }[];
   blocked: string | null; linkIndicators: number; rareRole: boolean;

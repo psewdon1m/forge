@@ -1,3 +1,4 @@
+mod assertion;
 mod counterfactual;
 mod facts;
 mod links;
@@ -77,6 +78,7 @@ struct Draft {
     rare_role: bool,
     coverage: &'static str,
     inference_risk: &'static str,
+    assertion_profile: &'static str,
     link_audit: links::Audit,
     counterfactual: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -109,6 +111,8 @@ struct Approval {
     auditor: String,
     #[serde(default)]
     counterfactual_profile: String,
+    #[serde(default)]
+    assertion_profile: String,
     #[serde(default)]
     artifact_sha256: String,
 }
@@ -310,13 +314,6 @@ impl Project {
                 }
             }
         }
-        let coverage = if blocked.is_some() {
-            "Incomplete"
-        } else if !visual_hashes.is_empty() {
-            "Complete for the supported text and visible-page OCR profiles"
-        } else {
-            "Complete for the supported text profile"
-        };
         let (mut document, emitted, mut counterfactual_variants) = if blocked.is_none() {
             match neutral_document(&inventories, &policy) {
                 Ok((document, emitted, variants)) => (Some(document), emitted, Some(variants)),
@@ -342,6 +339,15 @@ impl Project {
         } else {
             "Inconclusive in the supplied recipient context"
         };
+        let coverage = if blocked == Some("UNSUPPORTED_CLAIM") {
+            "Inconclusive for the supported assertion profile"
+        } else if blocked.is_some() {
+            "Incomplete"
+        } else if !visual_hashes.is_empty() {
+            "Complete for the supported text and visible-page OCR profiles"
+        } else {
+            "Complete for the supported text profile"
+        };
         identities.sort_by_key(|source| source.version_id);
         visual_hashes.sort_by_key(|&(version, _)| version);
         let snapshot = document
@@ -351,6 +357,7 @@ impl Project {
                     RENDERER,
                     links::PROFILE,
                     counterfactual::PROFILE,
+                    assertion::PROFILE,
                     &policy,
                     &identities,
                     document,
@@ -379,6 +386,7 @@ impl Project {
                 rare_role: link_audit.unique_roles > 0,
                 coverage,
                 inference_risk,
+                assertion_profile: assertion::PROFILE,
                 link_audit,
                 counterfactual,
                 counterfactual_variants,
@@ -414,7 +422,7 @@ impl Project {
         let document = draft.document.ok_or_else(review_required)?;
         let render = render.verify(document)?;
         let approval = Approval {
-            schema_version: 3,
+            schema_version: 4,
             renderer: RENDERER.into(),
             snapshot: snapshot.into(),
             policy_digest: digest(&serde_json::to_vec(&draft.policy)?),
@@ -429,6 +437,7 @@ impl Project {
                 .then(|| visual::PROFILE.into()),
             auditor: links::PROFILE.into(),
             counterfactual_profile: counterfactual::PROFILE.into(),
+            assertion_profile: assertion::PROFILE.into(),
             artifact_sha256: render.artifact_sha256,
         };
         let serialized = serde_json::to_vec(&approval)?;
@@ -496,10 +505,11 @@ impl Project {
         if unavailable != 0
             || sources.is_empty()
             || sources.len() != approval.sources.len()
-            || approval.schema_version != 3
+            || approval.schema_version != 4
             || approval.renderer != RENDERER
             || approval.auditor != links::PROFILE
             || approval.counterfactual_profile != counterfactual::PROFILE
+            || approval.assertion_profile != assertion::PROFILE
             || !valid_hash(&approval.artifact_sha256)
             || approval.visual_profile.as_deref() != has_visual.then_some(visual::PROFILE)
             || approval.policy_digest != digest(&serde_json::to_vec(&policy)?)

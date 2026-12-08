@@ -212,15 +212,26 @@ impl VisualResult {
         // Read the whole source in order so quoted or fenced text stays guarded across pages.
         let mut inventory = facts::inventory_with_breaks(&source_text, &page_starts)?;
         inventory.links.locate(&locations);
-        for evidence in &mut inventory.evidence {
-            let (line, location) = &locations[evidence.line - 1];
+        let checked_location = |line: usize| {
+            let (page_line, location) = &locations[line - 1];
             if location.confidence < MIN_CONFIDENCE {
                 return Err(Error::Link(
                     "SEMANTIC_OCR_LOW_CONFIDENCE",
                     "An apparent assertion has insufficient OCR confidence. Provide a clearer source",
                 ));
             }
-            evidence.line = *line;
+            Ok((*page_line, location))
+        };
+        for evidence in &mut inventory.evidence {
+            let (line, location) = checked_location(evidence.line)?;
+            if let Some(assertion) = evidence.assertion.as_mut()
+                && let Some(antecedent) = assertion.antecedent_line
+            {
+                let (page_line, antecedent_location) = checked_location(antecedent)?;
+                assertion.antecedent_line = Some(page_line);
+                assertion.antecedent_visual = Some(antecedent_location.clone());
+            }
+            evidence.line = line;
             evidence.visual = Some(location.clone());
         }
         Ok(Scan {

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import electron from 'electron';
 import { _electron, expect } from '@playwright/test';
+import { createCanvas } from '@napi-rs/canvas';
 import { unzipSync, zipSync } from 'fflate';
 import { PDFDocument, rgb } from 'pdf-lib';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
@@ -105,24 +106,31 @@ async function verifyPdf(bytes, approved) {
   assert(!bytes.includes('/ActualText') && !bytes.includes('/Author') && !bytes.includes('/Font') && !bytes.includes('/Metadata'));
 }
 
-async function rasterFixture(sentence, privateLabel, withFace = false) {
-  const pdf = await PDFDocument.create();
-  const page = pdf.addPage([500, 260]);
-  page.drawText(sentence, { x: 30, y: 175, size: 23 });
-  page.drawText(privateLabel, { x: 30, y: 135, size: 18 });
+function rasterFixture(sentence, privateLabel, withFace = false) {
+  const canvas = createCanvas(1400, 728);
+  const context = canvas.getContext('2d');
+  context.scale(2.8, 2.8);
+  context.fillStyle = 'white';
+  context.fillRect(0, 0, 500, 260);
+  context.fillStyle = 'black';
+  context.font = '23px Arial';
+  sentence.split('\n').forEach((line, index) => context.fillText(line, 30, 62 + index * 32));
+  context.font = '18px Arial';
+  context.fillText(privateLabel, 30, 133);
   if (withFace) {
-    page.drawCircle({ x: 252, y: 72, size: 45, color: rgb(0.93, 0.77, 0.55) });
-    page.drawCircle({ x: 239, y: 83, size: 4, color: rgb(0.1, 0.13, 0.17) });
-    page.drawCircle({ x: 265, y: 83, size: 4, color: rgb(0.1, 0.13, 0.17) });
-    page.drawLine({ start: { x: 242, y: 57 }, end: { x: 262, y: 57 }, thickness: 3 });
+    context.fillStyle = '#edc58c';
+    context.beginPath();
+    context.arc(252, 192, 45, 0, 2 * Math.PI);
+    context.fill();
+    context.fillStyle = '#1a212b';
+    for (const x of [239, 265]) {
+      context.beginPath();
+      context.arc(x, 181, 4, 0, 2 * Math.PI);
+      context.fill();
+    }
+    context.fillRect(242, 205, 20, 3);
   }
-  const rendered = spawnSync('pdftoppm', ['-png', '-r', '200', '-singlefile', '-'], {
-    input: Buffer.from(await pdf.save()), timeout: 20_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true,
-  });
-  assert.ifError(rendered.error);
-  assert.equal(rendered.status, 0, rendered.stderr?.toString());
-  assert(rendered.stdout.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])));
-  return rendered.stdout;
+  return canvas.toBuffer('image/png');
 }
 
 async function visualFixtures() {
@@ -130,11 +138,11 @@ async function visualFixtures() {
   const hidden = pdf.addPage([500, 260]);
   hidden.drawText('Document processing was declined. ' + canaries[4], { x: 30, y: 175, size: 14 });
   hidden.drawRectangle({ x: 0, y: 0, width: 500, height: 260, color: rgb(1, 1, 1) });
-  const scanned = await pdf.embedPng(await rasterFixture('Document processing is complete.', canaries[5]));
+  const scanned = await pdf.embedPng(rasterFixture('Document processing is complete.', canaries[5]));
   pdf.addPage([500, 260]).drawImage(scanned, { x: 0, y: 0, width: 500, height: 260 });
   return {
     '01-input.pdf': await pdf.save(),
-    '02-image.png': await rasterFixture('The recipient confirmed receipt.', canaries[6], true),
+    '02-image.png': rasterFixture('Alice is the recipient.\nShe confirmed receipt.', canaries[6], true),
   };
 }
 
@@ -176,13 +184,46 @@ try {
     '03-body.docx': docx('Обработка документа завершена.', 'person19@example.invalid'),
   });
   await createFolder('second', {
-    '01-status.txt': `Получатель Александрова подтвердила получение документа.\n${canaries[1]} private-a private-b private-c private-d\nperson43@example.invalid`,
+    '01-status.txt': `Александрова — получатель.\nОна подтвердила получение документа 12 ноября.\n${canaries[1]} private-a private-b private-c private-d\nperson43@example.invalid`,
     '02-known.json': JSON.stringify({ processingStatus: 'complete', privateName: 'Александрова', sourceIds: [0, 1, 2, 3, 4] }),
     '03-body.docx': docx('Обработка документа завершена.', 'person43@example.invalid'),
   });
   await createFolder('unknown', { '01-uncovered.txt': '受領を確認した。' });
   await createFolder('ambiguous', { '01-text.txt': 'Did Alice confirm receipt? If processing is complete, proceed.\n«В примере.\nОбработка документа завершена.\nКонец цитаты».\n```\nProcessing is complete.\n```' });
   await createFolder('contradictory', { '01-text.txt': 'Обработка документа завершена. Обработка документа не завершена.' });
+  const assertionFixtures = [
+    ['instruction', 'Print processing is complete. Запишите обработка документа завершена.'],
+    ['reported', 'The example states processing is complete. В письме указано получение подтверждено.'],
+    ['subordinate', 'That processing is complete remains unverified. Осталось узнать, завершена ли обработка документа.'],
+    ['conditional', 'Unless processing is complete, do not continue. Получатель Иванов подтвердил получение, если подпись верна.'],
+    ['example-section', '# Example\n\nProcessing is complete.\n\nПолучение подтверждено.'],
+    ['past-only', 'Document processing was in progress.'],
+    ['unbound', 'She confirmed receipt. Он подтвердил получение.'],
+    ['separate', 'Alice is the recipient.\n\nShe confirmed receipt.'],
+    ['new-subject', 'Alice is the recipient. Bob is available. She confirmed receipt.'],
+    ['multiple-subjects', 'Alice is the recipient. Bob is the recipient. She confirmed receipt.'],
+    ['contradictory-ru', 'Обработка документа завершена. Получатель Иванов подтвердил получение.\nИванов не подтвердил получение.'],
+    ['contradictory-en', 'Document processing is complete. The recipient confirmed receipt.\nThe recipient did not confirm receipt.'],
+    ['typed-ru', 'Иванова — получатель. Она подтвердила получение документа 12 ноября.\nОбработка документа завершена.'],
+    ['typed-en', 'Alice is the recipient. She confirmed receipt of the document.\nDocument processing is complete.'],
+    ['verified-section', '# Example\nProcessing was declined.\n# Final status\nProcessing was completed.\nThe recipient confirmed the receipt.'],
+  ];
+  for (const [name, statement] of assertionFixtures) {
+    await createFolder(`assertion-${name}`, { '01-text.txt': statement });
+    const node = await semanticSource(`assertion-${name}`, `Assertion ${name}`, 2510);
+    const review = await request({ kind: 'semanticReview', targetId: node });
+    assert.equal(review.assertionProfile, 'semantic-assertion-ru-en-v1', name);
+    if (name.startsWith('typed-') || name === 'verified-section') {
+      assert.deepEqual(review.document, { language: 'ru', processing: 'complete', receiptConfirmed: true, removedSection: false }, name);
+      const receipt = review.sources[0].evidence.find(ev => ev.fact.kind === 'receipt');
+      assert.deepEqual(receipt.assertion, name === 'verified-section'
+        ? { language: 'en' } : { language: name.slice(-2), antecedentLine: 1 }, name);
+    } else {
+      assert.equal(review.blocked, 'UNSUPPORTED_CLAIM', name);
+      assert.equal(review.document, undefined, name);
+      assert.equal(review.coverage, 'Inconclusive for the supported assertion profile', name);
+    }
+  }
   await createFolder('english', { '01-text.txt': 'The recipient confirmed receipt. Document processing is complete.' });
   await createFolder('pending-status', { '01-status.json': JSON.stringify({ processingStatus: 'pending' }) });
   await createFolder('declined-status', { '01-status.json': JSON.stringify({ processingStatus: 'declined' }) });
@@ -197,7 +238,7 @@ try {
     '02-intermediate.txt': `Employee ID: ${canaries[7]}\n\nRole: ${canaries[8]}\nUnit: ${canaries[9]}`,
   });
   await createFolder('public-linked');
-  const withVisual = !!process.env.FORGE_OBJECT_RUNTIME;
+  const withVisual = Boolean(slot || process.env.FORGE_OBJECT_RUNTIME);
   const withoutOcr = process.env.FORGE_SEMANTIC_EXPECT_MISSING_OCR === '1';
   if (withVisual) {
     await createFolder('visual', await visualFixtures());
@@ -217,6 +258,8 @@ try {
   const firstReview = await request({ kind: 'semanticReview', targetId: first });
   const secondReview = await request({ kind: 'semanticReview', targetId: second });
   assert.deepEqual(firstReview.document, secondReview.document);
+  assert(secondReview.sources.some(source => source.evidence.some(ev =>
+    ev.fact.kind === 'receipt' && ev.assertion?.antecedentLine === 1)));
   assert.deepEqual(firstReview.document, { language: 'ru', processing: 'complete', receiptConfirmed: true, removedSection: false });
   assert.equal(firstReview.linkIndicators, 1);
   assert.equal(firstReview.rareRole, true);
@@ -249,6 +292,26 @@ try {
     assert.equal((await record([page], 1)).error?.code, 'SEMANTIC_OCR_LOW_CONFIDENCE');
     assert.equal((await record([page], 1, 'f'.repeat(64))).error?.code, 'SEMANTIC_APPROVAL_OUTDATED');
     const quoted = text => [{ ...page.lines[0], text, confidence: 97 }];
+    const introduced = { ...page.lines[0], text: 'Alice is the recipient.', box: [6, 8, 120, 20] };
+    const confirmed = { ...page.lines[0], text: 'She confirmed receipt.', confidence: 97, box: [6, 32, 120, 20] };
+    assert.equal((await record([{ ...page, lines: [introduced, confirmed] }], 1)).error?.code,
+      'SEMANTIC_OCR_LOW_CONFIDENCE');
+    const recordedAcrossPages = await record([
+      { ...page, lines: [{ ...introduced, confidence: 97 }] },
+      { ...page, number: 2, lines: [confirmed] },
+    ], 2);
+    assert.equal(recordedAcrossPages.ok, true, JSON.stringify(recordedAcrossPages.error));
+    const acrossPages = await request({ kind: 'semanticReview', targetId: visual });
+    assert.equal(acrossPages.sources.find(source => source.version === missing[0]).evidence.length, 0);
+    const recordedSamePage = await record([
+      { ...page, lines: [{ ...introduced, confidence: 97 }, confirmed] },
+    ], 1);
+    assert.equal(recordedSamePage.ok, true, JSON.stringify(recordedSamePage.error));
+    const samePage = await request({ kind: 'semanticReview', targetId: visual });
+    const samePageReceipt = samePage.sources.find(source => source.version === missing[0]).evidence[0];
+    assert.equal(samePageReceipt.assertion.antecedentLine, 1);
+    assert.equal(samePageReceipt.assertion.antecedentVisual.confidence, 97);
+    assert.equal(samePageReceipt.visual.page, samePageReceipt.assertion.antecedentVisual.page);
     const recordedQuote = await record([
       { ...page, lines: quoted('«Начало цитаты.') },
       { ...page, number: 2, lines: quoted('Обработка документа завершена.') },
@@ -317,7 +380,7 @@ try {
   await saver(english, 'English release', 'public-english', 1740);
   const signal = await portal('signal-button', 'Try unapproved release', 0, -200);
   await wire(signal, 'signal', first, 'trigger');
-  console.log('Policy, private source inventory, contradictory assertions and known recipient risk checks passed.');
+  console.log('Policy, clause-scoped assertions, private source inventory and known recipient risks passed.');
   core.close();
 
   app = await _electron.launch({ executablePath: slot ? path.join(slot, 'Forge.exe') : electron,
@@ -390,6 +453,11 @@ try {
       await expect(editor.getByText('Possible links across sources were found.', { exact: false })).toBeVisible();
       await expect(editor.getByText('The source describes a unique role.', { exact: false })).toBeVisible();
     }
+    if (folder === 'public-second') {
+      const evidence = editor.getByRole('region', { name: 'Private source evidence' });
+      await evidence.getByText('Source 1 · TXT', { exact: true }).click();
+      await expect(evidence.getByText('Recipient introduced on line 1', { exact: false })).toBeVisible();
+    }
     if (folder === 'public-linked') {
       const audit = editor.getByRole('region', { name: 'Private relationship evidence' });
       await expect(audit).toContainText('Possible linked records in sources 1, 2, 3.');
@@ -415,6 +483,7 @@ try {
       assert.equal(review.sources[0].pages[0].nativeTextDiffers, true);
       assert.equal(review.sources[0].evidence[0].visual.page, 2);
       assert.equal(review.sources[1].evidence[0].visual.page, 1);
+      assert.equal(review.sources[1].evidence[0].assertion.antecedentVisual.page, 1);
       assert(!JSON.stringify(review.sources).includes(canaries[4]));
       const confirm = editor.getByRole('button', { name: 'Approve public summary' });
       await editor.getByLabel('I reviewed the allowed facts and residual inference risk.').check();
@@ -518,12 +587,12 @@ try {
     assert(canaries.every(canary => !planData.includes(canary)));
     const plan = JSON.parse(planData);
     assert.equal(plan.auditor, 'semantic-linkability-v1');
-    assert.equal(plan.schemaVersion, 3);
+    assert.equal(plan.schemaVersion, 4);
     assert.equal(plan.counterfactualProfile, 'semantic-counterfactual-render-v1');
+    assert.equal(plan.assertionProfile, 'semantic-assertion-ru-en-v1');
     assert.equal(plan.artifactSha256, digest(published.at(-1)));
-    plan.schemaVersion = 2;
-    delete plan.counterfactualProfile;
-    delete plan.artifactSha256;
+    plan.schemaVersion = 3;
+    delete plan.assertionProfile;
     db.prepare('UPDATE privacy_semantic_approvals SET plan = ? WHERE target_id = ?')
       .run(Buffer.from(JSON.stringify(plan)), linked);
   } finally { db.close(); }
@@ -565,16 +634,17 @@ try {
   }, { id: second, policy: secondReview.policy });
   assert(changedPolicy.ok && changedPolicy.value.failed === 1, JSON.stringify(changedPolicy));
   console.log(JSON.stringify({ outcome: 'PASS', installed: Boolean(slot), run, reports: published.length, reportLanguages: ['ru', 'en'], counterfactualByteEquality: true, unsupportedAndContradictoryClaimsBlocked: true,
+    clauseCases: assertionFixtures.length, explicitAndPronominalEvidenceProduceSameBytes: true,
     changedRenderedClaimRejected: true, counterfactualPaginationAndGeometryRejected: true,
     badVariantBlocksApprovalAndPublish: true, approvedPdfHashBound: true, additionalTemplatesVerified: true,
     knownLinkabilityBlocked: true, privateLinkIndicators: true, hiddenWordPartsExcluded: true, requiredApproval: true, exactApprovedPixels: true,
     markerPolicyTested: true, nonPrimarySourceMutationBlocked: true, policyRoundTripRequiresNewApproval: true,
     crossRecordLinks: true, separateRecordsDoNotBridge: true, linkedRiskBlocksUnderKnownContext: true,
     uniqueRoleRiskBlocksUnderKnownContext: true, privateCluesExcludedFromRelease: true,
-    oldApprovalRequiresLinkAudit: true, neutralPublicWorkbookAndDefaultName: true, ...(withVisual && !withoutOcr && {
+    oldApprovalRequiresAssertionProfile: true, neutralPublicWorkbookAndDefaultName: true, ...(withVisual && !withoutOcr && {
       hiddenPdfTextExcluded: true, scannedPageAndImageFacts: true, requiredPrivatePageReview: true,
       incorrectSnapshotIncompleteAndLowConfidenceOcrRejected: true, sourcePixelsExcludedFromRelease: true,
-      changedVisualInputBlocked: true, crossPageQuotationExcluded: true,
+      changedVisualInputBlocked: true, crossPageQuotationExcluded: true, boundedVisualAntecedentEvidence: true,
     }), ...(withVisual && withoutOcr && { missingOcrBlockedVisualRelease: true, textReleaseStillAvailable: true }) }));
 } finally {
   core.close();

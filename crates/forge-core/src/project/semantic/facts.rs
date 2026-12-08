@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
+    assertion::{self, Context, Provenance},
     counterfactual::{self, Variant},
     links::Observations,
     policy::{DisclosurePolicy, FactKind, Language, Marker},
@@ -41,6 +42,8 @@ pub(super) struct Evidence {
     pub line: usize,
     pub excerpt: String,
     pub fact: Fact,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assertion: Option<Provenance>,
     #[serde(skip)]
     pub record: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -88,19 +91,32 @@ pub(super) fn inventory_with_breaks(
     let mut quote = None;
     let mut fence = None;
     let mut record = 0;
+    let mut syntax = Context::default();
+    let mut nonassertive_section = false;
     for (line, original) in text.lines().enumerate() {
         if page_starts.contains(&line) || line - record >= 16 {
             record = line;
+            syntax = Context::default();
         }
         if original.trim().is_empty() || guarded_context(original, &mut quote, &mut fence) {
             record = line + 1;
+            syntax = Context::default();
+            continue;
+        }
+        if let Some(nonassertive) = assertion::section(original) {
+            nonassertive_section = nonassertive;
+            record = line + 1;
+            syntax = Context::default();
+            continue;
+        }
+        if nonassertive_section {
             continue;
         }
         report.links.observe_text(record, line + 1, original)?;
         for sentence in original
-            .split_inclusive(['.', '!', '?', ';', '\u{2026}'])
+            .split_inclusive(['.', '!', '?', '\u{2026}'])
             .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.ends_with('?'))
+            .filter(|s| !s.is_empty())
         {
             let lower = sentence.to_lowercase();
             let collapsed = lower.replace("подтвердил(а)", "подтвердил");
@@ -108,17 +124,15 @@ pub(super) fn inventory_with_breaks(
             report
                 .links
                 .observe_role(record, line + 1, sentence, &words)?;
-            let evidence = asserted_facts(&words, sentence);
-            if !evidence.is_empty() {
-                report
-                    .evidence
-                    .extend(evidence.into_iter().map(|fact| Evidence {
-                        line: line + 1,
-                        excerpt: excerpt(sentence),
-                        fact,
-                        record,
-                        visual: None,
-                    }));
+            if let Some((fact, assertion)) = syntax.assertion(sentence, line + 1) {
+                report.evidence.push(Evidence {
+                    line: line + 1,
+                    excerpt: excerpt(sentence),
+                    fact,
+                    assertion: Some(assertion),
+                    record,
+                    visual: None,
+                });
                 if report.evidence.len() > 128 {
                     return Err(Error::Limit);
                 }
@@ -171,112 +185,6 @@ fn excerpt(value: &str) -> String {
         .collect()
 }
 
-fn occurs(words: &[&str], pattern: &[&str]) -> bool {
-    words.windows(pattern.len()).any(|window| window == pattern)
-}
-
-fn asserted_facts(words: &[&str], original: &str) -> Vec<Fact> {
-    if original.contains(['"', '«', '»', '“', '”', '`'])
-        || words.iter().any(|word| {
-            matches!(
-                *word,
-                "if" | "whether"
-                    | "might"
-                    | "could"
-                    | "may"
-                    | "hypothetical"
-                    | "example"
-                    | "claimed"
-                    | "allegedly"
-                    | "reported"
-                    | "expected"
-                    | "draft"
-                    | "если"
-                    | "предположим"
-                    | "возможно"
-                    | "пример"
-                    | "заявил"
-                    | "якобы"
-                    | "ожидается"
-                    | "планируется"
-                    | "проверить"
-                    | "уточнить"
-                    | "цитата"
-            )
-        })
-    {
-        return Vec::new();
-    }
-    let positive_words = words
-        .iter()
-        .copied()
-        .filter(|word| {
-            !matches!(
-                *word,
-                "не" | "нет" | "not" | "no" | "never" | "without" | "без"
-            )
-        })
-        .collect::<Vec<_>>();
-    let negated = positive_words.len() != words.len();
-    let mut facts = Vec::new();
-    let receipt = [
-        &["подтвердил", "получение"][..],
-        &["подтвердила", "получение"],
-        &["подтвердили", "получение"],
-        &["получение", "документа", "подтверждено"],
-        &["получение", "подтверждено"],
-        &["confirmed", "receipt"],
-        &["receipt", "was", "confirmed"],
-        &["receipt", "is", "confirmed"],
-        &["receipt", "confirmed"],
-        &["получение", "не", "подтверждено"],
-        &["receipt", "was", "not", "confirmed"],
-    ]
-    .iter()
-    .any(|phrase| occurs(words, phrase));
-    if receipt {
-        facts.push(Fact::Receipt(!negated));
-    }
-    for (status, phrases) in [
-        (
-            ProcessingStatus::Complete,
-            [
-                &["обработка", "документа", "завершена"][..],
-                &["обработка", "завершена"],
-                &["processing", "is", "complete"],
-                &["processing", "was", "completed"],
-            ],
-        ),
-        (
-            ProcessingStatus::Pending,
-            [
-                &["обработка", "документа", "продолжается"][..],
-                &["обработка", "продолжается"],
-                &["processing", "is", "pending"],
-                &["processing", "is", "in", "progress"],
-            ],
-        ),
-        (
-            ProcessingStatus::Declined,
-            [
-                &["обработка", "документа", "отклонена"][..],
-                &["обработка", "отклонена"],
-                &["processing", "was", "declined"],
-                &["processing", "was", "rejected"],
-            ],
-        ),
-    ] {
-        if phrases.iter().any(|phrase| occurs(&positive_words, phrase)) {
-            facts.push(if negated {
-                Fact::ProcessingNegated(status)
-            } else {
-                Fact::Processing(status)
-            });
-        }
-    }
-    facts
-}
-
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct StructuredFacts {
@@ -301,6 +209,7 @@ pub(super) fn structured(text: &str) -> Result<Inventory> {
             line: 0,
             excerpt: "processingStatus".into(),
             fact: Fact::Processing(value),
+            assertion: None,
             record: 0,
             visual: None,
         });
@@ -310,6 +219,7 @@ pub(super) fn structured(text: &str) -> Result<Inventory> {
             line: 0,
             excerpt: "receiptConfirmed".into(),
             fact: Fact::Receipt(value),
+            assertion: None,
             record: 0,
             visual: None,
         });

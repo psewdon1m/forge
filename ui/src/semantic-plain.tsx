@@ -81,8 +81,11 @@ export function SemanticPlain({ projectId, targetId, inputRevision, disabled, st
   const known = policy.recipientKnowledgeModel === 'known-background-facts';
   const pagesNeeded = review.visualReviewRequired.filter(page => !page.viewed).length;
   const proofSource = review.sources.find(source => source.version === sourcePreview?.sourceVersion);
-  const proofAnchors = review.linkAudit.findings.flatMap(finding => finding.evidence
-    .filter(group => group.source === proofSource?.source).flatMap(group => group.anchors));
+  const proofLocations = [
+    ...(proofSource?.evidence.flatMap(({ visual, assertion }) => [visual, assertion?.antecedentVisual]) ?? []),
+    ...review.linkAudit.findings.flatMap(finding => finding.evidence
+      .filter(group => group.source === proofSource?.source).flatMap(group => group.anchors.map(anchor => anchor.visual))),
+  ];
   function toggleFact(value: SemanticFactClass, enabled: boolean) {
     setPolicy(current => current && ({ ...current, purpose: 'publish-anonymous-summary',
       allowedFacts: enabled ? [...current.allowedFacts, value].sort() : current.allowedFacts.filter(item => item !== value) }));
@@ -200,11 +203,14 @@ export function SemanticPlain({ projectId, targetId, inputRevision, disabled, st
               </select>
             </label>
           </>}
-          {source.evidence.length ? <ul>{source.evidence.map(({ line, excerpt, fact, visual }, index) => <li key={index}>
+          {source.evidence.length ? <ul>{source.evidence.map(({ line, excerpt, fact, visual, assertion }, index) => <li key={index}>
             {visual && source.version
               ? <button type="button" disabled={locked} onClick={() => void inspectPage(source.version!, visual.page)}>Inspect page {visual.page}</button>
               : line > 0 && <span>Line {line} · </span>}
             {visual && <span> OCR {visual.confidence}% · </span>}{excerpt} <span>({fact.kind}, {String(fact.value)})</span>
+            {assertion?.antecedentLine !== undefined && <span> · Recipient introduced on line {assertion.antecedentLine}
+              {assertion.antecedentVisual && ` of page ${assertion.antecedentVisual.page} · OCR ${assertion.antecedentVisual.confidence}%`}
+            </span>}
           </li>)}</ul> : <p>No supported assertion found.</p>}
         </details>)}
       </section>
@@ -215,8 +221,9 @@ export function SemanticPlain({ projectId, targetId, inputRevision, disabled, st
         <button type="button" onClick={() => { previewRequest.current++; setSourcePreview(undefined); }}>Close private preview</button>
         <div className="semantic-source-image">
           <img alt="Private source page" src={`data:image/png;base64,${sourcePreview.png}`} onLoad={() => showReviewedPage(sourcePreview)} />
-          {[...proofSource?.evidence ?? [], ...proofAnchors].filter(item => item.visual?.page === sourcePreview.page).map(({ visual }, index) => {
-            const [x, y, width, height] = visual!.box;
+          {proofLocations.map((visual, index) => {
+            if (visual?.page !== sourcePreview.page) return null;
+            const [x, y, width, height] = visual.box;
             return <span key={index} aria-hidden="true" style={{
               left: `${x / sourcePreview.width * 100}%`, top: `${y / sourcePreview.height * 100}%`,
               width: `${width / sourcePreview.width * 100}%`, height: `${height / sourcePreview.height * 100}%`,
