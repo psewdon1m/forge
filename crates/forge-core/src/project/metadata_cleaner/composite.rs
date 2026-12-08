@@ -212,27 +212,28 @@ pub(in crate::project) fn render(bytes: &[u8], large: bool) -> Result<RgbImage> 
     let rgb: Vec<u8> = (0..pixels)
         .flat_map(|i| [channels[i], channels[i + pixels], channels[i + 2 * pixels]])
         .collect();
-    let rgb = match profile {
-        Some(profile) => {
-            let profile = ColorProfile::new_from_slice(profile).map_err(|_| unsupported())?;
-            if profile.color_space != DataColorSpace::Rgb {
-                return Err(unsupported());
-            }
-            let transform = profile
-                .create_transform_8bit(
-                    Layout::Rgb,
-                    &ColorProfile::new_srgb(),
-                    Layout::Rgb,
-                    TransformOptions::default(),
-                )
-                .map_err(|_| unsupported())?;
-            let mut output = vec![0; rgb.len()];
-            transform
-                .transform(&rgb, &mut output)
-                .map_err(|_| unsupported())?;
-            output
-        }
-        None => rgb,
+    let rgb = if let Some(profile) = profile {
+        rgb_to_srgb(&rgb, profile).ok_or_else(unsupported)?
+    } else {
+        rgb
     };
     RgbImage::from_raw(width as u32, height as u32, rgb).ok_or_else(unsupported)
+}
+
+pub(in crate::project) fn rgb_to_srgb(rgb: &[u8], profile: &[u8]) -> Option<Vec<u8>> {
+    let profile = ColorProfile::new_from_slice(profile).ok()?;
+    if profile.color_space != DataColorSpace::Rgb {
+        return None;
+    }
+    let transform = profile
+        .create_transform_8bit(
+            Layout::Rgb,
+            &ColorProfile::new_srgb(),
+            Layout::Rgb,
+            TransformOptions::default(),
+        )
+        .ok()?;
+    let mut output = vec![0; rgb.len()];
+    transform.transform(rgb, &mut output).ok()?;
+    Some(output)
 }

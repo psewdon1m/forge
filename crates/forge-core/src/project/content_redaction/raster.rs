@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{Error, Result};
 use crate::{
-    AssetFormat, assets::image_reader, project::privacy::budget::MAX_CANONICAL_PAGE_PIXELS,
+    AssetFormat,
+    assets::image_reader,
+    project::privacy::{budget::MAX_CANONICAL_PAGE_PIXELS, jpeg},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -55,17 +57,40 @@ impl RedactionRegion {
     }
 }
 
-pub(super) fn render(source: &[u8], format: AssetFormat) -> Result<(u32, u32, Vec<u8>)> {
+pub(super) struct Still {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<u8>,
+    pub jpeg_gain_map: bool,
+}
+
+pub(super) fn render(source: &[u8], format: AssetFormat) -> Result<Still> {
     use super::super::metadata_cleaner::raster::decode_png;
     if format == AssetFormat::Png {
-        return decode_png(source, true).map_err(|error| match error {
+        let (width, height, rgb) = decode_png(source, true).map_err(|error| match error {
             Error::Link("CLEAN_FORMAT_UNAVAILABLE", _) => super::unsupported(),
             _ => error,
+        })?;
+        return Ok(Still {
+            width,
+            height,
+            rgb,
+            jpeg_gain_map: false,
         });
     }
-    if format != AssetFormat::Jpeg || !single_jpeg(source) {
+    if format != AssetFormat::Jpeg {
         return Err(super::unsupported());
     }
+    let (source, jpeg_gain_map) = if single_jpeg(source) {
+        (source, false)
+    } else {
+        (
+            jpeg::gain_map(source)
+                .ok_or_else(super::unsupported)?
+                .primary,
+            true,
+        )
+    };
     let mut decoder = image_reader(Cursor::new(source), format)?
         .into_decoder()
         .map_err(|_| Error::AssetIntegrity)?;
@@ -73,10 +98,10 @@ pub(super) fn render(source: &[u8], format: AssetFormat) -> Result<(u32, u32, Ve
     if u64::from(width) * u64::from(height) > MAX_CANONICAL_PAGE_PIXELS {
         return Err(Error::Limit);
     }
-    if decoder
-        .icc_profile()
-        .map_err(|_| Error::AssetIntegrity)?
-        .is_some()
+    let profile = decoder.icc_profile().map_err(|_| Error::AssetIntegrity)?;
+    if profile
+        .as_ref()
+        .is_some_and(|bytes| !jpeg_gain_map || bytes.len() > 1024 * 1024)
     {
         return Err(super::unsupported());
     }
@@ -84,61 +109,23 @@ pub(super) fn render(source: &[u8], format: AssetFormat) -> Result<(u32, u32, Ve
     let mut image = DynamicImage::from_decoder(decoder).map_err(|_| Error::AssetIntegrity)?;
     image.apply_orientation(orientation);
     let rgb = image.into_rgb8();
-    Ok((rgb.width(), rgb.height(), rgb.into_raw()))
+    let (width, height) = rgb.dimensions();
+    let rgb = if let Some(profile) = profile {
+        super::super::metadata_cleaner::composite::rgb_to_srgb(rgb.as_raw(), &profile)
+            .ok_or_else(super::unsupported)?
+    } else {
+        rgb.into_raw()
+    };
+    Ok(Still {
+        width,
+        height,
+        rgb,
+        jpeg_gain_map,
+    })
 }
 
-pub(in crate::project) fn single_jpeg(mut input: &[u8]) -> bool {
-    let Some(rest) = input.strip_prefix(&[0xff, 0xd8]) else {
-        return false;
-    };
-    input = rest;
-    let mut scanning = false;
-    let mut saw_scan = false;
-    loop {
-        if scanning {
-            let Some(marker) = input.iter().position(|&byte| byte == 0xff) else {
-                return false;
-            };
-            input = &input[marker..];
-        }
-        let Some(mut rest) = input.strip_prefix(&[0xff]) else {
-            return false;
-        };
-        while let Some(after_fill) = rest.strip_prefix(&[0xff]) {
-            rest = after_fill;
-        }
-        let Some((&marker, rest)) = rest.split_first() else {
-            return false;
-        };
-        input = rest;
-        if scanning && matches!(marker, 0 | 0xd0..=0xd7) {
-            continue;
-        }
-        match marker {
-            0xd9 => return saw_scan && input.is_empty(),
-            0 | 0xd0..=0xd8 => return false,
-            _ => {}
-        }
-        let [high, low, ..] = input else {
-            return false;
-        };
-        let length = usize::from(u16::from_be_bytes([*high, *low]));
-        if length < 2 {
-            return false;
-        }
-        let Some(payload) = input.get(2..length) else {
-            return false;
-        };
-        if marker == 0xe2
-            && (payload.starts_with(b"MPF\0")
-                || payload.starts_with(b"urn:iso:std:iso:ts:21496:-1\0"))
-        {
-            return false;
-        }
-        scanning = marker == 0xda;
-        saw_scan |= scanning;
-        input = &input[length..];
-    }
+pub(in crate::project) fn single_jpeg(input: &[u8]) -> bool {
+    jpeg::is_single(input)
 }
 
 pub(super) fn mask(
@@ -212,7 +199,12 @@ mod tests {
                     255,
                 ])
                 .unwrap();
-            let (width, height, mut rgb) = render(&input, AssetFormat::Png).unwrap();
+            let Still {
+                width,
+                height,
+                mut rgb,
+                ..
+            } = render(&input, AssetFormat::Png).unwrap();
             mask(
                 &mut rgb,
                 width,
@@ -240,7 +232,9 @@ mod tests {
         image::codecs::jpeg::JpegEncoder::new(&mut input)
             .encode(&[90; 18], 3, 2, image::ExtendedColorType::Rgb8)
             .unwrap();
-        let (width, height, rgb) = render(&input, AssetFormat::Jpeg).unwrap();
+        let Still {
+            width, height, rgb, ..
+        } = render(&input, AssetFormat::Jpeg).unwrap();
         let bytes = encode_rgb(width, height, &rgb).unwrap().bytes;
         assert_eq!(
             png::Decoder::new(Cursor::new(&bytes))

@@ -27,6 +27,7 @@ use super::privacy::{
         verified_photo_profile, verified_raster_sequence_profile, verified_static_scene_profile,
     },
     coverage::CoverageStatus,
+    jpeg,
     receipts::{self, PagePixels, Receipt},
     scene,
     source_snapshot::SourceSnapshot,
@@ -89,12 +90,18 @@ pub(super) struct CleanerOptions {
     animation_enabled: bool,
 }
 
+#[derive(Clone, Copy)]
+enum RasterImpact {
+    ToneMapped(&'static str),
+    JpegGainMap,
+}
+
 enum ArtifactPlan {
     Png {
         width: u32,
         height: u32,
         pixel_sha256: String,
-        hdr_transfer: Option<&'static str>,
+        impact: Option<RasterImpact>,
     },
     Pdf(Vec<u8>),
     RasterSequence(Vec<PagePixels>),
@@ -254,7 +261,7 @@ fn rebuild_leaf(
                 width,
                 height,
                 pixel_sha256,
-                hdr_transfer: None,
+                impact: None,
             },
         ))
     }
@@ -370,10 +377,11 @@ fn verified_photo_render(
                 width,
                 height,
                 pixel_sha256,
-                hdr_transfer: profile.hdr_transfer(),
+                impact: profile.hdr_transfer().map(RasterImpact::ToneMapped),
             },
         ));
     }
+    let has_gain_map = format == AssetFormat::Jpeg && jpeg::gain_map(source).is_some();
     let packet =
         sequence::prepare_observed(source, format, observe).map_err(|error| match error {
             Error::Link(_, _) if format == AssetFormat::Exr => Error::Link(
@@ -411,7 +419,7 @@ fn verified_photo_render(
                 width,
                 height,
                 pixel_sha256,
-                hdr_transfer: None,
+                impact: has_gain_map.then_some(RasterImpact::JpegGainMap),
             },
         ));
     }
@@ -483,7 +491,7 @@ fn verified_svg_render(
             width: page.width,
             height: page.height,
             pixel_sha256: page.pixel_sha256,
-            hdr_transfer: None,
+            impact: None,
         },
     ))
 }
@@ -873,8 +881,8 @@ impl Project {
                         _ => None,
                     };
                     let animation = matches!(&plan, ArtifactPlan::Apng { .. });
-                    let hdr_transfer = match &plan {
-                        ArtifactPlan::Png { hdr_transfer, .. } => *hdr_transfer,
+                    let impact = match &plan {
+                        ArtifactPlan::Png { impact, .. } => *impact,
                         _ => None,
                     };
                     let mut asset = output_asset(index, output_format, &bytes);
@@ -904,12 +912,14 @@ impl Project {
                             preview::STILL_RASTER
                         });
                     }
-                    entry.detail = if let Some(transfer) = hdr_transfer {
+                    entry.detail = match impact {
+                        Some(RasterImpact::ToneMapped(transfer)) =>
                         format!(
                             "Tone-mapped 10-bit {transfer} HDR to 8-bit sRGB PNG. Highlights and wide-gamut colors can change. Container metadata was excluded."
-                        )
-                    } else {
-                        match format {
+                        ),
+                        Some(RasterImpact::JpegGainMap) =>
+                            "Rebuilt the SDR base as sRGB PNG. The HDR gain map and alternate HDR rendition were excluded.".into(),
+                        None => match format {
                         AssetFormat::Gltf | AssetFormat::Glb => "Rebuilt the static mesh, scene graph and opaque textures as a self-contained GLB. Names, extras and unused binary bytes were excluded.",
                         AssetFormat::Pdf => "Rebuilt the visible pages as image-only PDF. The text layer, editable objects and attachments were excluded.",
                         AssetFormat::Docx | AssetFormat::Xlsx | AssetFormat::Pptx | AssetFormat::Odt => "Rebuilt the supported visible Office pages as image-only PDF. Editable content, review data and package members were excluded.",
@@ -924,7 +934,7 @@ impl Project {
                         _ if output_format == AssetFormat::Wav => "Rebuilt the complete mono or stereo audio as PCM WAVE. Container metadata and attached covers were excluded. The audible content is preserved.",
                         _ if output_format == AssetFormat::Mkv => "Rebuilt the supported SDR picture and sound as FFV1 and PCM Matroska. Every frame and audio sample was verified. Container metadata, chapters and approved auxiliary tracks were excluded.",
                         _ => "Rebuilt the visible image from opaque RGB pixels.",
-                    }.into()
+                    }.into(),
                     };
                     return Ok(Some(CleanedFile { asset, handle }));
                 }

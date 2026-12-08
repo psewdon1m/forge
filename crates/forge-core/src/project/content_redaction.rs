@@ -39,6 +39,8 @@ pub use sequence::run_raster_redaction_worker;
 
 const RENDER_PROFILE: &str = "forge.redaction.static-rgb8-white.v1";
 const RENDERER_VERSION: &str = "forge-raster-v1/image-0.25.10/png-0.18.1";
+const JPEG_GAIN_MAP_PROFILE: &str = "forge.redaction.jpeg-gain-map-sdr-base.v1";
+const JPEG_GAIN_MAP_RENDERER: &str = "forge-jpeg-gain-map-base-v1/image-0.25.10/moxcms-0.8.1";
 const PHOTOSHOP_PROFILE: &str = "forge.redaction.photoshop-rgb8-composite.v1";
 const PHOTOSHOP_RENDERER: &str = "forge-photoshop-rgb8-v1/png-0.18.1";
 const EXR_PROFILE: &str = "forge.redaction.exr-rec709-sdr.v1";
@@ -85,6 +87,10 @@ fn pq_render_identity(format: AssetFormat) -> Option<(&'static str, &'static str
 fn hlg_render_identity(format: AssetFormat) -> Option<(&'static str, &'static str)> {
     matches!(format, AssetFormat::Avif | AssetFormat::Heic)
         .then_some((HEIF_HLG_RENDERER, HEIF_HLG_PROFILE))
+}
+
+fn jpeg_gain_map_identity(format: AssetFormat) -> Option<(&'static str, &'static str)> {
+    (format == AssetFormat::Jpeg).then_some((JPEG_GAIN_MAP_RENDERER, JPEG_GAIN_MAP_PROFILE))
 }
 
 fn unsupported() -> Error {
@@ -147,6 +153,7 @@ impl Plan {
                 .chain(grid_render_identity(format))
                 .chain(pq_render_identity(format))
                 .chain(hlg_render_identity(format))
+                .chain(jpeg_gain_map_identity(format))
                 .any(|(renderer, profile)| {
                     self.renderer_version == renderer && self.render_profile == profile
                 })
@@ -697,7 +704,12 @@ fn render(
     let (bytes, identity) =
         SourceSnapshot::read(project, source, limit, &mut checkpoint)?.into_parts();
     let (width, height, mut rgb) = if standard {
-        raster::render(&bytes, format)?
+        let image = raster::render(&bytes, format)?;
+        if image.jpeg_gain_map {
+            (renderer_version, render_profile) =
+                jpeg_gain_map_identity(format).ok_or_else(unsupported)?;
+        }
+        (image.width, image.height, image.rgb)
     } else {
         let image = if matches!(format, AssetFormat::Heic | AssetFormat::Avif) {
             use super::metadata_cleaner::heif::RenderProfile;

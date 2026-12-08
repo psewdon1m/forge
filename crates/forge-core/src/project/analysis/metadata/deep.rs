@@ -7,7 +7,7 @@ use super::intelligence::{self, Intelligence};
 use super::{semantic::copy_verified_media, *};
 use crate::local_tool::{Scratch, ToolOutput, run_bounded};
 
-const ALGORITHM: &str = "forge.metadata.deep.v9";
+const ALGORITHM: &str = "forge.metadata.deep.v10";
 const TOOL_LIMIT: u64 = 2 * 1024 * 1024;
 const TOOL_DEADLINE: Duration = Duration::from_secs(12);
 const MAX_CACHED_BYTES: usize = 4_195_328;

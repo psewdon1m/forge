@@ -61,7 +61,13 @@ pub(super) fn planned_impact(
 fn impact(format: Option<AssetFormat>) -> Option<Impact> {
     use AssetFormat::*;
     let (output, excluded, preserved, warning) = match format? {
-        Jpeg | Svg | Svgz => return Some(STILL_RASTER),
+        Svg | Svgz => return Some(STILL_RASTER),
+        Jpeg => (
+            "PNG",
+            "Source metadata, embedded previews and any HDR gain map",
+            "Visible SDR pixels with orientation applied",
+            "Supported JPEGs with HDR gain maps are rebuilt from the SDR base. The alternate HDR rendition is lost.",
+        ),
         Heic | Avif => (
             "PNG",
             "Container metadata and original coded data",

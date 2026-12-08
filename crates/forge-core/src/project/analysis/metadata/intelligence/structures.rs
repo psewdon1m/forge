@@ -171,53 +171,84 @@ fn png(report: &mut Intelligence, file: &str, bytes: &[u8]) -> Status {
 }
 
 fn jpeg(report: &mut Intelligence, file: &str, bytes: &[u8]) -> Status {
-    report.block(file, "SOI", 0, 2);
-    let mut offset = 2;
-    while bytes.get(offset) == Some(&0xff) {
-        let start = offset;
-        while bytes.get(offset) == Some(&0xff) {
-            offset += 1;
+    use crate::project::privacy::jpeg;
+
+    let mut limited = !report.block(file, "SOI", 0, 2);
+    let mut image_scan = None;
+    let mut gain_declaration = false;
+    let end = jpeg::scan(bytes, |marker| {
+        if let Some(start) = image_scan.take() {
+            limited |= !report.block(file, "Image scan", start, marker.span.start - start);
         }
-        let Some(&marker) = bytes.get(offset) else {
-            return Status::Malformed;
-        };
-        if marker == 0xd9 {
-            report.block(file, "EOI", start, offset + 1 - start);
-            return Status::Complete;
+        let data = marker.payload;
+        if marker.code == 0xe1 {
+            gain_declaration |= jpeg::declares_gain_map(data);
         }
-        let Some(size) = le::<2>(bytes, offset + 1).map(u16::from_be_bytes) else {
-            return Status::Malformed;
-        };
-        let size = usize::from(size);
-        if size < 2 || offset + 1 + size > bytes.len() {
-            return Status::Malformed;
-        }
-        let end = offset + 1 + size;
-        let data = &bytes[offset + 3..end];
-        let kind = match marker {
+        let kind = match marker.code {
             0xe0 if data.starts_with(b"JFIF\0") => "APP0 JFIF".into(),
             0xe1 if data.starts_with(b"Exif\0\0") => "APP1 EXIF".into(),
             0xe1 if data.starts_with(b"http://ns.adobe.com/xap/") => "APP1 XMP".into(),
             0xe2 if data.starts_with(b"ICC_PROFILE\0") => "APP2 ICC".into(),
             0xe2 if data.starts_with(b"MPF\0") => "APP2 MPF".into(),
+            0xe2 if data.starts_with(b"urn:iso:std:iso:ts:21496:-1\0") => "APP2 ISO 21496-1".into(),
             0xda => "SOS".into(),
             0xdb => "DQT".into(),
             0xc4 => "DHT".into(),
-            _ => format!("Marker FF{marker:02X}"),
+            code => format!("Marker FF{code:02X}"),
         };
-        if !report.block(file, &kind, start, end - start) {
-            return Status::Limit;
+        limited |= !report.block(file, &kind, marker.span.start, marker.span.len());
+        if marker.code == 0xda {
+            image_scan = Some(marker.span.end);
         }
-        if marker == 0xda {
-            return if report.block(file, "Image scan", end, bytes.len() - end) {
-                Status::Complete
-            } else {
-                Status::Limit
-            };
-        }
-        offset = end;
+        (!limited).then_some(())
+    });
+    if limited {
+        return Status::Limit;
     }
-    Status::Malformed
+    let Some(end) = end else {
+        return Status::Malformed;
+    };
+    if let Some(start) = image_scan {
+        limited |= !report.block(file, "Image scan", start, end - 2 - start);
+    }
+    limited |= !report.block(file, "EOI", end - 2, 2);
+    let status = if end == bytes.len() && gain_declaration {
+        report.fact(
+            file,
+            "JPEG",
+            "HDR gain-map declaration without an auxiliary image",
+            json!(true),
+        );
+        Status::Partial
+    } else if end == bytes.len() {
+        Status::Complete
+    } else if let Some(gain) = jpeg::gain_map(bytes) {
+        limited |= !report.block(
+            file,
+            "HDR gain-map JPEG",
+            gain.auxiliary.start,
+            gain.auxiliary.len(),
+        );
+        report.fact(file, "JPEG", "HDR gain map", json!(true));
+        report.fact(
+            file,
+            "JPEG",
+            "Gain-map JPEG bytes",
+            json!(gain.auxiliary.len()),
+        );
+        report.fact(file, "JPEG", "ISO 21496-1 gain map", json!(gain.iso));
+        report.fact(file, "JPEG", "XMP gain map", json!(gain.xmp));
+        Status::Complete
+    } else {
+        limited |= !report.block(
+            file,
+            "Unverified JPEG trailing data",
+            end,
+            bytes.len() - end,
+        );
+        Status::Partial
+    };
+    if limited { Status::Limit } else { status }
 }
 
 fn riff(report: &mut Intelligence, file: &str, bytes: &[u8]) -> Status {

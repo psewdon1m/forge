@@ -206,8 +206,8 @@ pub fn run_raster_redaction_worker(
 }
 
 fn still(bytes: &[u8], format: AssetFormat, output: impl Write) -> Result<()> {
-    let (width, height, rgb) = raster::render(bytes, format)?;
-    rgb_packet(width, height, &rgb, output)
+    let image = raster::render(bytes, format)?;
+    rgb_packet(image.width, image.height, &image.rgb, output)
 }
 
 fn rgb_packet(width: u32, height: u32, rgb: &[u8], output: impl Write) -> Result<()> {
