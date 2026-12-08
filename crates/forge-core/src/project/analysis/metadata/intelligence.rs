@@ -1,5 +1,6 @@
 mod containers;
 mod models;
+mod png;
 mod structures;
 
 use std::{
@@ -564,10 +565,21 @@ impl Walk<'_> {
             );
             return Ok(());
         }
-        let extension = suffix(name);
-        structures::inspect(self.report, id, name, &extension, bytes);
-        models::inspect(self.report, id, &extension, bytes);
-        let Some(mut members) = containers::members(self.tools, name, bytes, self.deadline)? else {
+        let members = if bytes.starts_with(png::SIGNATURE) {
+            let budget = if depth < MAX_DEPTH { self.remaining } else { 0 };
+            let (members, can_render) = png::inspect(self.report, id, bytes, budget, self.deadline);
+            if id == "root" && self.wanted.is_none() && can_render && Instant::now() < self.deadline
+            {
+                structures::image_metrics(self.report, name, bytes);
+            }
+            Some(members)
+        } else {
+            let extension = suffix(name);
+            structures::inspect(self.report, id, name, &extension, bytes);
+            models::inspect(self.report, id, &extension, bytes);
+            containers::members(self.tools, name, bytes, self.deadline)?
+        };
+        let Some(mut members) = members else {
             return Ok(());
         };
         let analyzer = members.name;

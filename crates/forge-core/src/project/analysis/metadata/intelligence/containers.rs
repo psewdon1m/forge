@@ -31,6 +31,7 @@ enum Reader<'a> {
     Zip(Box<Zip<'a>>),
     External(Scratch),
     Inline(Vec<String>),
+    Extracted(Vec<Option<Vec<u8>>>),
     Empty,
 }
 
@@ -51,6 +52,31 @@ impl<'a> Members<'a> {
             entries: vec![],
             reader,
         }
+    }
+
+    pub(super) fn extracted(name: &'static str) -> Self {
+        Self::new(name, Reader::Extracted(Vec::new()))
+    }
+
+    pub(super) fn add_extracted(
+        &mut self,
+        name: &str,
+        result: std::result::Result<Vec<u8>, Status>,
+    ) {
+        let Reader::Extracted(contents) = &mut self.reader else {
+            return;
+        };
+        let (content, status) = match result {
+            Ok(bytes) => (Some(bytes), Status::Complete),
+            Err(status) => (None, status),
+        };
+        self.entries.push(Member {
+            index: contents.len(),
+            name: visible_name(name),
+            bytes: content.as_ref().map(|bytes| bytes.len() as u64),
+            status,
+        });
+        contents.push(content);
     }
 
     fn skipped(name: &'static str, status: Status, reason: &'static str) -> Self {
@@ -134,6 +160,12 @@ impl<'a> Members<'a> {
                 };
                 data
             }
+            Reader::Extracted(contents) => {
+                let Some(data) = contents.get_mut(member.index).and_then(Option::take) else {
+                    return Ok(Err(Status::Malformed));
+                };
+                data
+            }
             Reader::Empty => return Ok(Err(Status::Unsupported)),
         };
         Ok(if data.len() > max {
@@ -173,11 +205,6 @@ pub(super) fn members<'a>(
     if bytes.starts_with(b"\xff\xd8\xff") {
         return Ok(jpeg_thumbnail(bytes)
             .map(|bytes| inline("JPEG EXIF thumbnail", "thumbnail.jpg", bytes)));
-    }
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Ok(
-            png_profile(bytes).map(|bytes| inline("PNG color profile", "profile.icc", bytes))
-        );
     }
     if bytes.starts_with(b"glTF") || name.to_ascii_lowercase().ends_with(".gltf") {
         return Ok(gltf_images(bytes));
@@ -245,33 +272,6 @@ fn jpeg_thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
         let length = field(Tag::JPEGInterchangeFormatLength)?;
         let image = tiff.get(start..start.checked_add(length)?)?;
         return image.starts_with(b"\xff\xd8\xff").then(|| image.to_vec());
-    }
-    None
-}
-
-fn png_profile(bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut offset = 8;
-    for _ in 0..128 {
-        let size = u32::from_be_bytes(super::structures::le(bytes, offset)?) as usize;
-        let code = bytes.get(offset + 4..offset + 8)?;
-        let data = bytes.get(offset + 8..offset + 8 + size)?;
-        if code == b"iCCP" {
-            let zero = data.iter().take(80).position(|byte| *byte == 0)?;
-            if data.get(zero + 1) != Some(&0) {
-                return None;
-            }
-            let mut profile = Vec::new();
-            flate2::read::ZlibDecoder::new(data.get(zero + 2..)?)
-                .take(super::MAX_MEMBER as u64 + 1)
-                .read_to_end(&mut profile)
-                .ok()?;
-            return (profile.len() <= super::MAX_MEMBER && profile.get(36..40) == Some(b"acsp"))
-                .then_some(profile);
-        }
-        if code == b"IDAT" || code == b"IEND" {
-            break;
-        }
-        offset += 12 + size;
     }
     None
 }

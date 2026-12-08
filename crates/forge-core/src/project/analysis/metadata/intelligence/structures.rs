@@ -10,9 +10,7 @@ pub(super) fn inspect(
     extension: &str,
     bytes: &[u8],
 ) {
-    let result = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some(("PNG chunks", png(report, file, bytes)))
-    } else if bytes.starts_with(b"\xff\xd8\xff") {
+    let result = if bytes.starts_with(b"\xff\xd8\xff") {
         Some(("JPEG segments", jpeg(report, file, bytes)))
     } else if bytes.starts_with(b"RIFF") || bytes.starts_with(b"RF64") {
         Some(("RIFF chunks", riff(report, file, bytes)))
@@ -138,36 +136,6 @@ fn code(bytes: &[u8]) -> String {
         .chars()
         .map(|ch| if ch.is_control() { '�' } else { ch })
         .collect()
-}
-
-fn png(report: &mut Intelligence, file: &str, bytes: &[u8]) -> Status {
-    let mut offset = 8;
-    while let (Some(size), Some(kind)) = (le::<4>(bytes, offset), le::<4>(bytes, offset + 4)) {
-        let size = u32::from_be_bytes(size) as usize;
-        let Some(end) = offset
-            .checked_add(12 + size)
-            .filter(|end| *end <= bytes.len())
-        else {
-            return Status::Malformed;
-        };
-        if !report.block(file, &code(&kind), offset, end - offset) {
-            return Status::Limit;
-        }
-        if &kind == b"acTL" && size == 8 {
-            let frames = u32::from_be_bytes(le(bytes, offset + 8).expect("checked chunk"));
-            let plays = u32::from_be_bytes(le(bytes, offset + 12).expect("checked chunk"));
-            report.fact(file, "PNG", "Animation frames", json!(frames));
-            report.fact(file, "PNG", "Animation plays", json!(plays));
-        }
-        if &kind == b"IEND" {
-            if end < bytes.len() && !report.block(file, "Trailing bytes", end, bytes.len() - end) {
-                return Status::Limit;
-            }
-            return Status::Complete;
-        }
-        offset = end;
-    }
-    Status::Malformed
 }
 
 fn jpeg(report: &mut Intelligence, file: &str, bytes: &[u8]) -> Status {
@@ -606,7 +574,7 @@ fn structured_text(report: &mut Intelligence, file: &str, extension: &str, bytes
     Status::Complete
 }
 
-fn image_metrics(report: &mut Intelligence, name: &str, bytes: &[u8]) {
+pub(super) fn image_metrics(report: &mut Intelligence, name: &str, bytes: &[u8]) {
     let Ok(format) = AssetFormat::from_path(std::path::Path::new(name)) else {
         return;
     };
