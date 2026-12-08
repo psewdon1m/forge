@@ -3,7 +3,7 @@ mod camera;
 pub(super) mod composite;
 mod containers;
 mod documents;
-mod heif;
+pub(super) mod heif;
 mod images;
 pub(super) mod media;
 mod models;
@@ -353,22 +353,7 @@ fn verified_photo_render(
     observe: &mut impl FnMut() -> Result<()>,
 ) -> Result<(AssetFormat, Vec<u8>, ArtifactPlan)> {
     if matches!(format, AssetFormat::Heic | AssetFormat::Avif) {
-        let canvas = heif::canvas(source, format)?;
-        let rgb = crate::assets::privacy_heif_display(source, format, observe)
-            .map_err(|error| match error {
-                Error::Invalid(_) => Error::Link(
-                    "CLEAN_FORMAT_UNAVAILABLE",
-                    "A complete SDR HEIF decode is unavailable",
-                ),
-                error => error,
-            })?
-            .into_rgb8();
-        if rgb.dimensions() != canvas {
-            return Err(Error::Link(
-                "CLEAN_FORMAT_UNAVAILABLE",
-                "The decoded HEIF canvas differs from the declared primary image",
-            ));
-        }
+        let rgb = heif::render(source, format, observe)?;
         let raster::PngRebuild {
             bytes,
             width,

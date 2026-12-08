@@ -21,7 +21,7 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const secret = Buffer.from('PRIVATE_PHOTO_AUTHOR_835729\0');
 const policy = { requireVerification: true, policyId: 'privacy.strict-raster.v1',
   policyDigest: 'd822d4e39da38d33496eba08e05689ac77468743d819660a5239c12f24fbbcc6' };
-const core = new CoreClient(executable);
+let core = new CoreClient(executable);
 let app;
 let revision;
 
@@ -140,8 +140,8 @@ function verify(args, bytes) {
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
 }
-async function pngProof(file) {
-  return app.evaluate(async ({ nativeImage }, filename) => {
+async function pngProof(file, region) {
+  return app.evaluate(async ({ nativeImage }, { filename, mask }) => {
     const image = nativeImage.createFromPath(filename);
     const { width, height } = image.getSize();
     const bgra = image.toBitmap();
@@ -151,9 +151,14 @@ async function pngProof(file) {
       rgb[j + 1] = bgra[i + 1];
       rgb[j + 2] = bgra[i];
     }
+    if (mask) {
+      for (let y = mask.y0; y < mask.y1; y++) {
+        rgb.fill(0, (y * width + mask.x0) * 3, (y * width + mask.x1) * 3);
+      }
+    }
     const hash = await crypto.subtle.digest('SHA-256', rgb);
     return { width, height, pixelSha256: Buffer.from(hash).toString('hex') };
-  }, file);
+  }, { filename: file, mask: region });
 }
 
 try {
@@ -290,6 +295,54 @@ try {
     .toContainText('1 of 16 files cleaned', { timeout: 60_000 });
   await assert.rejects(readdir(path.join(project, 'release-Partial', 'publication')), { code: 'ENOENT' });
   for (const [name, bytes] of Object.entries(originals)) assert.equal(digest(await readFile(path.join(project, 'good', name))), digest(bytes));
+
+  const region = { x0: 4, y0: 3, x1: 12, y1: 11 };
+  const published = path.join(project, 'release-Safe', 'publication');
+  const sources = [
+    ['heic', '01-source.HEIC', heic, await pngProof(path.join(published, 'file-0005.png'), region)],
+    ['avif', '02-source.avif', avifWithPrivateBox, await pngProof(path.join(published, 'file-0010.png'), region)],
+  ];
+  await app.close();
+  app = undefined;
+  core = new CoreClient(executable);
+  await request({ kind: 'open', directory: project });
+  revision = (await request({ kind: 'view' })).revision;
+  for (const folder of ['redaction-input', 'release-HeifRedaction']) await mkdir(path.join(project, folder));
+  for (const [, name, bytes] of sources) await writeFile(path.join(project, 'redaction-input', name), bytes);
+  const input = await portal('directory', 'HEIF input', 0, 0, { folder: ['redaction-input'] });
+  const redaction = await portal('content-redaction', 'HEIF redaction', 0, 0);
+  const saver = await portal('saver', 'HEIF verified output', 0, 0, { config: { ...policy, folder: 'release-HeifRedaction' } });
+  await wire(input, 'files', redaction, 'files');
+  await wire(redaction, 'files', saver, 'files');
+  const { files } = await request({ kind: 'redactionInputs', targetId: redaction });
+  assert.equal(files.length, sources.length);
+  const approved = new Map();
+  const regions = [region];
+  for (const { format, sourceVersion } of files) {
+    const [, , , { width, height, pixelSha256 }] = sources.find(([kind]) => kind === format);
+    const result = await request({ kind: 'redactionPreview', targetId: redaction, sourceVersion, regions });
+    const bytes = Buffer.from(result.png, 'base64');
+    verify(['--verify-privacy-png', String(width), String(height), pixelSha256], bytes);
+    await request({ kind: 'approveRedaction', targetId: redaction, sourceVersion, regions, approvalToken: result.approvalToken });
+    approved.set(format, bytes);
+  }
+  assert.equal((await request({ kind: 'runRedaction', targetId: redaction, operationId: randomUUID() })).count, 2);
+  const destination = path.join(project, 'release-HeifRedaction');
+  assert.equal(await request({ kind: 'publishVerifiedExport', targetId: saver, baseRevision: revision, operationId: randomUUID(), destination }), 2);
+  assert.deepEqual(await readdir(path.join(destination, 'publication')), ['file-0001.png', 'file-0002.png']);
+  for (const [i, [format, name, original]] of sources.entries()) {
+    assert.deepEqual(await readFile(path.join(destination, 'publication', `file-000${i + 1}.png`)), approved.get(format));
+    assert.deepEqual(await readFile(path.join(project, 'redaction-input', name)), original);
+  }
+  await writeFile(path.join(project, 'redaction-input', '03-inconsistent-color.avif'), colorConflict);
+  const { files: updated } = await request({ kind: 'redactionInputs', targetId: redaction });
+  const rejected = updated.find(file => !files.some(approvedFile => approvedFile.sourceVersion === file.sourceVersion));
+  assert(rejected);
+  const badPreview = await core.request({ kind: 'redactionPreview', targetId: redaction, sourceVersion: rejected.sourceVersion, regions });
+  assert.equal(badPreview.error?.code, 'REDACTION_RENDER_UNSUPPORTED');
+  const badRun = await core.request({ kind: 'runRedaction', targetId: redaction, operationId: randomUUID() });
+  assert.equal(badRun.ok, false);
+  console.log('HEIC and AVIF Redaction previews and publications match the masked Cleaner RGB. The unsupported addition blocked the next run.');
   console.log(JSON.stringify({ outcome: 'PASS', run, modes: ['safe', 'uncompromising'], publishedFiles: 22,
     verifiedFormats: ['TIFF', 'multipage TIFF', 'layered PSD', 'RAF', 'HEIC', 'layered and PackBits PSB', 'linear Rec.709 EXR', 'opaque SDR AVIF'],
     originalBytesIntact: true, exactExrPhotoshopAndTiffPixels: true, inspectionAndPreview: true, partialInputsBlockedSignal: true }));

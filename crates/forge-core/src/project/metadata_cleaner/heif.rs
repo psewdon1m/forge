@@ -5,6 +5,8 @@ use std::{
     ops::Range,
 };
 
+use image::RgbImage;
+
 use super::{AssetFormat, Error, Result};
 
 struct BoxData<'a> {
@@ -317,7 +319,7 @@ fn properties(data: &[u8], primary: u16, av1: Option<&[u8]>) -> Result<(u32, u32
     Ok((width, height))
 }
 
-pub(super) fn canvas(bytes: &[u8], format: AssetFormat) -> Result<(u32, u32)> {
+fn canvas(bytes: &[u8], format: AssetFormat) -> Result<(u32, u32)> {
     let root = boxes(bytes)?;
     if root.first().map(|item| item.kind) != Some(*b"ftyp")
         || root
@@ -382,4 +384,28 @@ pub(super) fn canvas(bytes: &[u8], format: AssetFormat) -> Result<(u32, u32)> {
         .collect::<Vec<_>>();
     let av1 = locations(bytes, only(&meta, *b"iloc")?, &ids, &media)?;
     properties(only(&meta, *b"iprp")?, primary, av1)
+}
+
+pub(in crate::project) fn render(
+    bytes: &[u8],
+    format: AssetFormat,
+    observe: &mut impl FnMut() -> Result<()>,
+) -> Result<RgbImage> {
+    let dimensions = canvas(bytes, format)?;
+    let pixels = crate::assets::privacy_heif_display(bytes, format, observe)
+        .map_err(|error| match error {
+            Error::Invalid(_) => Error::Link(
+                "CLEAN_FORMAT_UNAVAILABLE",
+                "A complete SDR HEIF decode is unavailable",
+            ),
+            error => error,
+        })?
+        .into_rgb8();
+    if pixels.dimensions() != dimensions {
+        return Err(Error::Link(
+            "CLEAN_FORMAT_UNAVAILABLE",
+            "The decoded HEIF canvas differs from the declared primary image",
+        ));
+    }
+    Ok(pixels)
 }
