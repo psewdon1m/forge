@@ -219,8 +219,6 @@ pub(crate) fn run_bounded(
         .stderr(Stdio::null());
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
         for name in ["SystemRoot", "WINDIR"] {
             if let Some(value) = std::env::var_os(name) {
                 command.env(name, value);
@@ -232,18 +230,16 @@ pub(crate) fn run_bounded(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+    #[cfg(windows)]
+    let (mut child, job) = match WindowsWorkerJob::new(384 * 1024 * 1024, 512 * 1024 * 1024, 4)
+        .and_then(|job| job.spawn(&mut command).map(|child| (child, job)))
+    {
+        Ok(running) => running,
+        Err(_) => return Ok(ToolOutput::Failed),
+    };
+    #[cfg(not(windows))]
     let Ok(mut child) = command.spawn() else {
         return Ok(ToolOutput::Failed);
-    };
-    #[cfg(windows)]
-    let job = match WindowsWorkerJob::new(384 * 1024 * 1024, 512 * 1024 * 1024, 4)
-        .and_then(|job| job.assign(&child).map(|()| job))
-    {
-        Ok(job) => job,
-        Err(_) => {
-            terminate(&mut child);
-            return Ok(ToolOutput::Failed);
-        }
     };
     let stdout = child.stdout.take().expect("piped stdout");
     let start = Instant::now();
@@ -339,13 +335,100 @@ impl WindowsWorkerJob {
         Ok(Self(job))
     }
 
-    fn assign(&self, child: &Child) -> io::Result<()> {
-        use std::os::windows::io::AsRawHandle;
+    fn spawn(&self, command: &mut Command) -> io::Result<Child> {
+        use std::os::windows::{io::AsRawHandle, process::CommandExt};
         use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-        if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), child.as_raw_handle()) } == 0 {
-            return Err(io::Error::last_os_error());
+        use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+        let mut child = command
+            .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
+            .spawn()?;
+        let result =
+            if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), child.as_raw_handle()) }
+                == 0
+            {
+                Err(io::Error::last_os_error())
+            } else {
+                resume_startup_thread(child.id())
+            };
+        if let Err(error) = result {
+            terminate(&mut child);
+            return Err(error);
         }
-        Ok(())
+        Ok(child)
+    }
+}
+
+#[cfg(windows)]
+fn resume_startup_thread(pid: u32) -> io::Result<()> {
+    use std::{
+        mem::{offset_of, size_of},
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    };
+    use windows_sys::Win32::{
+        Foundation::{ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
+                Thread32Next,
+            },
+            Threading::{
+                GetProcessIdOfThread, OpenThread, ResumeThread, THREAD_QUERY_LIMITED_INFORMATION,
+                THREAD_SUSPEND_RESUME,
+            },
+        },
+    };
+    let unavailable =
+        || io::Error::other("The Windows worker has no unique suspended startup thread");
+    // On the workspace's Rust 1.94 toolchain, Child keeps the initial thread handle private.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+    let full_size = size_of::<THREADENTRY32>() as u32;
+    let owner_end = (offset_of!(THREADENTRY32, th32OwnerProcessID) + size_of::<u32>()) as u32;
+    let mut entry = THREADENTRY32 {
+        dwSize: full_size,
+        ..Default::default()
+    };
+    if unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut thread_id = None;
+    loop {
+        if entry.dwSize >= owner_end
+            && entry.th32OwnerProcessID == pid
+            && thread_id.replace(entry.th32ThreadID).is_some()
+        {
+            return Err(unavailable());
+        }
+        entry.dwSize = full_size;
+        if unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) } == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+                break;
+            }
+            return Err(error);
+        }
+    }
+    let thread = unsafe {
+        OpenThread(
+            THREAD_QUERY_LIMITED_INFORMATION | THREAD_SUSPEND_RESUME,
+            0,
+            thread_id.ok_or_else(unavailable)?,
+        )
+    };
+    if thread.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
+    if unsafe { GetProcessIdOfThread(thread.as_raw_handle()) } != pid {
+        return Err(unavailable());
+    }
+    match unsafe { ResumeThread(thread.as_raw_handle()) } {
+        1 => Ok(()),
+        u32::MAX => Err(io::Error::last_os_error()),
+        _ => Err(unavailable()),
     }
 }
 
@@ -377,7 +460,8 @@ mod tests {
     }
 
     fn probe(job: &WindowsWorkerJob) -> (Child, Receiver<bool>) {
-        let mut child = Command::new(std::env::current_exe().unwrap())
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
             .args([
                 "--ignored",
                 "--exact",
@@ -385,13 +469,8 @@ mod tests {
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        if let Err(error) = job.assign(&child) {
-            terminate(&mut child);
-            panic!("Test worker could not enter its Windows job: {error}");
-        }
+            .stderr(Stdio::null());
+        let mut child = job.spawn(&mut command).unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let (sender, receiver) = mpsc::channel();
         thread::spawn(move || {
