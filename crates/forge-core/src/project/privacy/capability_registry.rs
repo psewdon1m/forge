@@ -88,6 +88,21 @@ pub(in crate::project) fn verified_document_profile(format: AssetFormat) -> bool
     )
 }
 
+pub(in crate::project) fn verified_av_profile(format: AssetFormat) -> bool {
+    matches!(
+        format,
+        AssetFormat::Wav
+            | AssetFormat::Flac
+            | AssetFormat::Mp3
+            | AssetFormat::Aac
+            | AssetFormat::M4a
+            | AssetFormat::Mp4
+            | AssetFormat::Mov
+            | AssetFormat::Mkv
+            | AssetFormat::Webm
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -27,6 +27,9 @@ const MIXED_POLICY_ID: &str = "privacy.verified-artifacts.v1";
 // SHA-256 of the publication policy ID followed by its two producer policy IDs, one per line.
 const MIXED_POLICY_DIGEST: &str =
     "2a263b442f5d77f0541e755c6308774a54d764c650ec5b3dad8a65a479f841a9";
+const MEDIA_POLICY_ID: &str = "privacy.verified-media.v1";
+const MEDIA_POLICY_DIGEST: &str =
+    "fe7c009b5cf59fcf24d10f8393f4e770c3b20351f25ed3e468204d471c78025c";
 
 #[derive(Default)]
 struct ApprovalWalk {
@@ -62,7 +65,9 @@ impl Project {
         let document = workflow::Document::from_content(&saver.content)?;
         let config = &document.config;
         let policy = (config["policyId"].as_str(), config["policyDigest"].as_str());
-        let allow_scene = policy == (Some(MIXED_POLICY_ID), Some(MIXED_POLICY_DIGEST));
+        let allow_media = policy == (Some(MEDIA_POLICY_ID), Some(MEDIA_POLICY_DIGEST));
+        let allow_scene =
+            allow_media || policy == (Some(MIXED_POLICY_ID), Some(MIXED_POLICY_DIGEST));
         if config["requireVerification"].as_bool() != Some(true)
             || !allow_scene && policy != (Some(POLICY_ID), Some(POLICY_DIGEST))
         {
@@ -70,6 +75,15 @@ impl Project {
         }
 
         let assets = self.release_assets(&space, target)?;
+        if !allow_media
+            && assets
+                .iter()
+                .any(|asset| matches!(asset.format, AssetFormat::Wav | AssetFormat::Mkv))
+        {
+            return Err(rejected(
+                "Choose the verified publication policy that allows audio and video",
+            ));
+        }
         if !allow_scene && assets.iter().any(|asset| asset.format == AssetFormat::Glb) {
             return Err(rejected(
                 "Choose the verified publication policy that allows 3D scenes",

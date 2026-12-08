@@ -23,6 +23,15 @@ const artifactPublicationPolicy = {
   policyId: 'privacy.verified-artifacts.v1',
   policyDigest: '2a263b442f5d77f0541e755c6308774a54d764c650ec5b3dad8a65a479f841a9',
 };
+const mediaPublicationPolicy = {
+  policyId: 'privacy.verified-media.v1',
+  policyDigest: 'fe7c009b5cf59fcf24d10f8393f4e770c3b20351f25ed3e468204d471c78025c',
+};
+const publicationPolicies = {
+  raster: strictPublicationPolicy,
+  artifacts: artifactPublicationPolicy,
+  media: mediaPublicationPolicy,
+};
 export type LinkedExportPath = { folder: string; key: string };
 export type ConverterFormat = { source: string; targets: string[] };
 type Progress = {
@@ -137,22 +146,23 @@ export function WorkflowControls({ kind, settings, status, disabled, onSave, onR
         <label className="workflow-option"><input type="checkbox" checked={config.requireVerification === true}
           onChange={event => {
             const requireVerification = event.currentTarget.checked;
-            const policy = config.policyId === artifactPublicationPolicy.policyId ? artifactPublicationPolicy : strictPublicationPolicy;
+            const policy = Object.values(publicationPolicies).find(policy => policy.policyId === config.policyId) ?? strictPublicationPolicy;
             const updated = { ...config, ...policy, requireVerification };
             setDraft(updated);
             saveDraft(updated);
           }} /> Verified Export</label>
         {config.requireVerification === true
           ? <><label>Verified formats
-            <select value={config.policyId === artifactPublicationPolicy.policyId ? 'artifacts' : 'raster'}
+            <select value={Object.entries(publicationPolicies).find(([, policy]) => policy.policyId === config.policyId)?.[0] ?? 'raster'}
               onChange={event => {
-                const policy = event.currentTarget.value === 'artifacts' ? artifactPublicationPolicy : strictPublicationPolicy;
+                const policy = publicationPolicies[event.currentTarget.value as keyof typeof publicationPolicies];
                 const updated = { ...config, ...policy };
                 setDraft(updated);
                 saveDraft(updated);
               }}>
               <option value="raster">PNG and image-only PDF</option>
               <option value="artifacts">PNG, image-only PDF and GLB</option>
+              <option value="media">PNG, image-only PDF, GLB, WAV and MKV</option>
             </select></label>
             <small>Publishes a complete verified batch into the publication folder with neutral file names.</small></>
           : <>{field('prefix', 'Prefix')}{field('suffix', 'Suffix')}</>}

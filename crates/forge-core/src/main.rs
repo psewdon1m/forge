@@ -31,6 +31,7 @@ use uuid::Uuid;
 #[cfg(windows)]
 mod open_with;
 mod pdf_worker;
+mod privacy_av_worker;
 mod privacy_glb_worker;
 mod privacy_pdf_worker;
 mod privacy_png_worker;
@@ -2216,6 +2217,9 @@ fn main() -> io::Result<()> {
     }
     if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_glb_worker::ARGUMENT)) {
         return privacy_glb_worker::run(worker_args);
+    }
+    if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_av_worker::ARGUMENT)) {
+        return privacy_av_worker::run(worker_args);
     }
     #[cfg(windows)]
     if let Some(result) = project_usage::command(std::env::args_os().skip(1)) {

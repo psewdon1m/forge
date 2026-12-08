@@ -4,7 +4,7 @@ mod containers;
 mod documents;
 mod heif;
 mod images;
-mod media;
+pub(super) mod media;
 mod models;
 mod photo_crop;
 pub(super) mod raster;
@@ -18,9 +18,10 @@ use std::{
 
 use super::content_redaction::sequence;
 use super::privacy::{
+    av,
     budget::BatchReadBudget,
     capability_registry::{
-        CleanerAdapter, verified_document_profile, verified_photo_profile,
+        CleanerAdapter, verified_av_profile, verified_document_profile, verified_photo_profile,
         verified_static_scene_profile,
     },
     coverage::CoverageStatus,
@@ -78,6 +79,7 @@ enum ArtifactPlan {
     },
     Pdf(Vec<u8>),
     Glb(Vec<u8>),
+    Media(Vec<u8>),
 }
 
 struct Entry {
@@ -87,7 +89,8 @@ struct Entry {
     reason_code: Option<&'static str>,
     detail: String,
     removed: BTreeMap<String, u32>,
-    verified: bool,
+    policy: &'static str,
+    verified_output: Option<AssetFormat>,
 }
 
 #[derive(Clone, Copy)]
@@ -483,7 +486,12 @@ impl Project {
                 reason_code: None,
                 detail: String::new(),
                 removed: BTreeMap::new(),
-                verified: false,
+                policy: if mode.versioned() {
+                    receipts::POLICY_ID
+                } else {
+                    "Legacy format adapter"
+                },
+                verified_output: None,
             };
             let result = (|| -> Result<CleanedFile> {
                 let format = input.format().ok_or_else(unsupported)?;
@@ -495,11 +503,18 @@ impl Project {
                 if mode.versioned() {
                     let scene_input = verified_static_scene_profile(format);
                     let document_input = verified_document_profile(format);
+                    let av_input = verified_av_profile(format);
+                    if av_input {
+                        entry.policy = receipts::producer_policy(AssetFormat::Wav).0;
+                    } else if scene_input {
+                        entry.policy = receipts::producer_policy(AssetFormat::Glb).0;
+                    }
                     if !matches!(format, AssetFormat::Png | AssetFormat::Pdf)
                         && !svg::supported(format)
                         && !verified_photo_profile(format)
                         && !scene_input
                         && !document_input
+                        && !av_input
                     {
                         return Err(unsupported());
                     }
@@ -513,6 +528,8 @@ impl Project {
                         scene::MAX_SOURCE
                     } else if document_input {
                         documents::source_limit(format)
+                    } else if av_input {
+                        av::MAX_BYTES
                     } else {
                         receipts::MAX_RASTER_BYTES
                     });
@@ -522,7 +539,15 @@ impl Project {
                     .into_parts();
                     raster_budget.charge(source.len() as u64)?;
                     observe(start + 25, total_units)?;
-                    let (output_format, bytes, plan) = if scene_input {
+                    let (output_format, bytes, plan) = if av_input {
+                        let (format, bytes, plan) = av::rebuild(
+                            format,
+                            &source,
+                            mode == CleanerMode::Uncompromising,
+                            &mut || observe(start + 25, total_units),
+                        )?;
+                        (format, bytes, ArtifactPlan::Media(plan))
+                    } else if scene_input {
                         let (output, plan) = scene::rebuild(format, &source, &mut || {
                             observe(start + 25, total_units)
                         })?;
@@ -611,11 +636,14 @@ impl Project {
                         ArtifactPlan::Glb(plan) => {
                             receipts::verify_glb(&bytes, &plan, &asset, checkpoint)?
                         }
+                        ArtifactPlan::Media(plan) => {
+                            receipts::verify_av(&bytes, &plan, &asset, checkpoint)?
+                        }
                     };
                     handle.rewind()?;
                     verified.push(Receipt::verified(target, run, identity, &asset, proof));
                     entry.state = CleanerEntryState::Cleaned;
-                    entry.verified = true;
+                    entry.verified_output = Some(output_format);
                     entry.detail = match format {
                         AssetFormat::Gltf | AssetFormat::Glb => "Rebuilt the static mesh, scene graph and opaque textures as a self-contained GLB. Names, extras and unused binary bytes were excluded.",
                         AssetFormat::Pdf => "Rebuilt the visible pages as image-only PDF. The text layer, editable objects and attachments were excluded.",
@@ -625,6 +653,8 @@ impl Project {
                         AssetFormat::Psd => "Rebuilt the saved RGB composite as PNG. Editable layers, resources, masks and smart objects were excluded.",
                         AssetFormat::Raw => "Developed the primary sensor image to SDR PNG. Large images may be reduced. Sensor values, previews and camera tags were excluded.",
                         AssetFormat::Heic => "Rebuilt the single supported SDR HEIC image as PNG. Container metadata was excluded.",
+                        _ if output_format == AssetFormat::Wav => "Rebuilt the complete mono or stereo audio as PCM WAVE. Container metadata and attached covers were excluded. The audible content is preserved.",
+                        _ if output_format == AssetFormat::Mkv => "Rebuilt the supported SDR picture and sound as FFV1 and PCM Matroska. Every frame and audio sample was verified. Container metadata, chapters and approved auxiliary tracks were excluded.",
                         _ => "Rebuilt the visible image from opaque RGB pixels.",
                     }.into();
                     return Ok(CleanedFile { asset, handle });
@@ -751,6 +781,7 @@ impl Project {
                         Error::Link(
                             "CLEAN_FORMAT_UNAVAILABLE"
                             | "CLEAN_SCENE_UNSUPPORTED"
+                            | "CLEAN_AV_UNSUPPORTED"
                             | "REDACTION_OFFICE_UNSUPPORTED"
                             | "SVG_RENDER_UNSUPPORTED",
                             _,
@@ -778,7 +809,12 @@ impl Project {
                 reason_code: Some("ASSET_UNAVAILABLE"),
                 detail: format!("{unavailable} source files could not be read"),
                 removed: BTreeMap::new(),
-                verified: false,
+                policy: if mode.versioned() {
+                    receipts::POLICY_ID
+                } else {
+                    "Legacy format adapter"
+                },
+                verified_output: None,
             });
             batch.summary.failed += unavailable;
         }
@@ -884,30 +920,32 @@ impl Project {
                 add("File", "Format", &item.format);
                 add("File", "Mode", batch.summary.mode.label());
                 add("File", "Status", item.state.label());
-                add(
-                    "Result",
-                    "Policy",
-                    if batch.summary.mode.versioned() {
-                        receipts::POLICY_ID
-                    } else {
-                        "Legacy format adapter"
-                    },
-                );
+                add("Result", "Policy", item.policy);
                 add("Result", "Execution", item.state.execution());
                 add(
                     "Result",
                     "Coverage",
-                    if item.verified {
-                        "Complete for the verified raster profile"
-                    } else {
-                        item.state.coverage().label()
+                    match item.verified_output {
+                        Some(AssetFormat::Glb) => "Complete for the verified scene profile",
+                        Some(AssetFormat::Wav | AssetFormat::Mkv) => {
+                            "Complete for the verified media profile"
+                        }
+                        Some(_) => "Complete for the verified raster profile",
+                        None => item.state.coverage().label(),
                     },
                 );
                 add(
                     "Result",
                     "Independent verification",
-                    if item.verified { "Passed" } else { "Not run" },
+                    if item.verified_output.is_some() {
+                        "Passed"
+                    } else {
+                        "Not run"
+                    },
                 );
+                if let Some(output) = item.verified_output {
+                    add("Result", "Output format", output.suffix());
+                }
                 if let Some(reason_code) = item.reason_code {
                     add("Result", "Reason code", reason_code);
                 }

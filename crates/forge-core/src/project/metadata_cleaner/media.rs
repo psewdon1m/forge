@@ -113,7 +113,7 @@ pub(super) fn flac(bytes: &[u8], mode: CleanerMode) -> Result<Cleaned> {
 
 const DEMUXERS: &str = "mov,matroska,mp3,aac";
 
-fn tool(
+pub(in crate::project) fn tool(
     path: &Path,
     scratch: &Scratch,
     input: &Path,

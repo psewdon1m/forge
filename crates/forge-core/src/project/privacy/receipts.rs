@@ -28,6 +28,8 @@ const SCENE_POLICY_ID: &str = "privacy.strict-scene.v1";
 // SHA-256 of the producer policy ID and the artifact profile, each followed by LF.
 const SCENE_POLICY_DIGEST: &str =
     "45878f751b3fb43915f989f9622d3e70615f8a33c6f1874444def1752e63651e";
+const AV_POLICY_ID: &str = "privacy.strict-av.v1";
+const AV_POLICY_DIGEST: &str = "9f46fae7e7476c0880b8b28bf8754f099e53d1f2fd92e377f672a721ff004d15";
 pub(in crate::project) const MAX_PDF_PLAN_BYTES: u64 = 32 * 1024;
 
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -159,7 +161,7 @@ pub(in crate::project) fn verify_pdf(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SceneVerdict {
+struct ArtifactVerdict {
     profile: String,
     sha256: String,
     bytes: u64,
@@ -175,6 +177,56 @@ pub(in crate::project) fn verify_glb(
     if plan.len() as u64 > super::scene::MAX_PLAN || bytes.len() as u64 > MAX_RASTER_BYTES {
         return Err(Error::Limit);
     }
+    verify_framed(
+        bytes,
+        plan,
+        asset,
+        PROFILE_GLB,
+        (&["--verify-privacy-glb"], 30),
+        checkpoint,
+    )
+}
+
+pub(in crate::project) fn verify_av(
+    bytes: &[u8],
+    plan: &[u8],
+    asset: &AssetRef,
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<VerifiedArtifact> {
+    if plan.len() as u64 > super::av::MAX_PLAN || bytes.len() as u64 > super::av::MAX_BYTES {
+        return Err(Error::Limit);
+    }
+    if asset.format == AssetFormat::Mkv {
+        let ffmpeg = crate::local_tool::executable("FORGE_MEDIA_FFMPEG", "ffmpeg")
+            .ok_or_else(unavailable)?;
+        let ffmpeg = ffmpeg.to_str().ok_or_else(unavailable)?;
+        return verify_framed(
+            bytes,
+            plan,
+            asset,
+            super::av::VIDEO_PROFILE,
+            (&["--verify-privacy-av", ffmpeg], 260),
+            checkpoint,
+        );
+    }
+    verify_framed(
+        bytes,
+        plan,
+        asset,
+        super::av::WAVE_PROFILE,
+        (&["--verify-privacy-av"], 30),
+        checkpoint,
+    )
+}
+
+fn verify_framed(
+    bytes: &[u8],
+    plan: &[u8],
+    asset: &AssetRef,
+    profile: &'static str,
+    command: (&[&str], u64),
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<VerifiedArtifact> {
     let executable = std::env::current_exe()?;
     let scratch = Scratch::empty("verification.bin")?;
     let mut input = OpenOptions::new()
@@ -189,25 +241,25 @@ pub(in crate::project) fn verify_glb(
     let payload = run_raw(
         &executable,
         &scratch.directory,
-        &["--verify-privacy-glb"],
+        command.0,
         Stdio::from(input),
-        (Duration::from_secs(30), 8192),
+        (Duration::from_secs(command.1), 8192),
         checkpoint,
     )?
     .ok_or_else(unavailable)?;
-    let result: SceneVerdict = serde_json::from_slice(&payload).map_err(|_| unavailable())?;
+    let result: ArtifactVerdict = serde_json::from_slice(&payload).map_err(|_| unavailable())?;
     let approved_digest = digest(plan);
-    if result.profile != PROFILE_GLB
+    if result.profile != profile
         || result.sha256 != asset.sha256
         || result.bytes != asset.bytes
         || result.approved_digest != approved_digest
     {
         return Err(rejected(
-            "The independent scene verification did not match the output",
+            "The independent artifact verification did not match the output",
         ));
     }
     Ok(VerifiedArtifact {
-        profile: PROFILE_GLB,
+        profile,
         approved_digest,
     })
 }
@@ -310,6 +362,8 @@ impl Receipt {
                 (AssetFormat::Png, PROFILE_PNG)
                     | (AssetFormat::Pdf, PROFILE_PDF)
                     | (AssetFormat::Glb, PROFILE_GLB)
+                    | (AssetFormat::Wav, super::av::WAVE_PROFILE)
+                    | (AssetFormat::Mkv, super::av::VIDEO_PROFILE)
             )
             && self.execution == "Completed"
             && self.coverage == "Complete"
@@ -319,11 +373,11 @@ impl Receipt {
     }
 }
 
-fn producer_policy(format: AssetFormat) -> (&'static str, &'static str) {
-    if format == AssetFormat::Glb {
-        (SCENE_POLICY_ID, SCENE_POLICY_DIGEST)
-    } else {
-        (POLICY_ID, POLICY_DIGEST)
+pub(in crate::project) fn producer_policy(format: AssetFormat) -> (&'static str, &'static str) {
+    match format {
+        AssetFormat::Glb => (SCENE_POLICY_ID, SCENE_POLICY_DIGEST),
+        AssetFormat::Mkv | AssetFormat::Wav => (AV_POLICY_ID, AV_POLICY_DIGEST),
+        _ => (POLICY_ID, POLICY_DIGEST),
     }
 }
 

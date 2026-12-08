@@ -42,6 +42,7 @@ pub use model::{
 };
 #[doc(hidden)]
 pub use project::run_raster_redaction_worker;
+pub use project::verify_privacy_av;
 #[doc(hidden)]
 pub use project::verify_privacy_glb;
 pub use project::workflow_zip;
