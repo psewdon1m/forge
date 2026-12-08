@@ -32,6 +32,7 @@ pub(super) fn metadata_conflicts(
     status: deep::Status,
 ) {
     let Some(tags) = tags.and_then(Json::as_object) else {
+        let reason = status.reason();
         let status = match status {
             deep::Status::NotApplicable => "unsupported",
             deep::Status::Unavailable => "unavailable",
@@ -40,10 +41,11 @@ pub(super) fn metadata_conflicts(
             }
             _ => "partial",
         };
-        report.check(
+        report.check_with_reason(
             "Metadata conflicts",
             status,
             "The embedded tag extractor returned no usable fields.",
+            reason,
         );
         return;
     };

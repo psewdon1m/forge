@@ -1,5 +1,9 @@
-use serde::Serialize;
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use super::tools::ReaderIssue;
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -169,6 +173,40 @@ impl Measure {
     }
 }
 
+#[derive(Eq, Ord, PartialEq, PartialOrd, Serialize)]
+struct ReaderGap {
+    reader: &'static str,
+    reason: ReaderIssue,
+}
+
+fn reader_gaps(kind: ReportKind, report: &Value) -> Vec<ReaderGap> {
+    let rows = match kind {
+        ReportKind::Deep => items(report, "/extractors"),
+        ReportKind::Forensic => items(report, "/checks"),
+        ReportKind::Intelligence => return Vec::new(),
+    };
+    rows.iter()
+        .filter_map(|row| {
+            let reader = match kind {
+                ReportKind::Deep => match row.get("tool")?.as_str()? {
+                    "ExifTool" => "ExifTool",
+                    "FFprobe" => "FFprobe",
+                    "FFprobe frame sample" => "FFprobe frame sample",
+                    _ => return None,
+                },
+                ReportKind::Forensic if row.get("name")?.as_str()? == "Metadata conflicts" => {
+                    "ExifTool"
+                }
+                _ => return None,
+            };
+            let reason = ReaderIssue::deserialize(row.get("reason")?).ok()?;
+            Some(ReaderGap { reader, reason })
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct PublicReport {
@@ -177,6 +215,8 @@ pub(super) struct PublicReport {
     coverage: Coverage,
     readers_reported: usize,
     readers_complete: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    reader_issues: Vec<ReaderGap>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     counts: Vec<(Measure, u64)>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -383,6 +423,7 @@ impl PublicReport {
             coverage,
             readers_reported,
             readers_complete,
+            reader_issues: reader_gaps(kind, report),
             counts,
             embedded_path_observed,
             download_marker,
@@ -403,6 +444,12 @@ impl PublicReport {
         add("Coverage", self.coverage.label().into());
         add("Readers reported", self.readers_reported.to_string());
         add("Readers complete", self.readers_complete.to_string());
+        for issue in &self.reader_issues {
+            add(
+                "Reader issue",
+                format!("{} · {}", issue.reader, issue.reason.code()),
+            );
+        }
         for (measure, count) in &self.counts {
             add(measure.label(), count.to_string());
         }

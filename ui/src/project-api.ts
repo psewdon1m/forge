@@ -308,11 +308,12 @@ export type MetadataAutoStatus = {
 };
 export type MetadataOrigin = 'embedded' | 'filesystem' | 'derived';
 export type MetadataField = { group: string; origin: MetadataOrigin; label: string; value: string; sourceTag?: string };
+export type MetadataReaderIssue = 'tool_missing' | 'input_limit' | 'output_limit' | 'timed_out' | 'reader_failed';
 export type MetadataDeepStatus = 'complete' | 'notApplicable' | 'unavailable' | 'inputLimit' | 'outputLimit' | 'timedOut' | 'error';
 export type MetadataDeep = {
   algorithm: string;
   fileSha256: string | null;
-  extractors: { tool: string; status: MetadataDeepStatus; version?: string; tags?: Record<string, unknown> }[];
+  extractors: { tool: string; status: MetadataDeepStatus; reason?: MetadataReaderIssue; version?: string; tags?: Record<string, unknown> }[];
   structure?: MetadataStructure;
 };
 export type MetadataStructureStatus = 'complete' | 'partial' | 'malformed' | 'encrypted' | 'limit' | 'unavailable' | 'unsupported';
@@ -330,7 +331,7 @@ export type MetadataStructure = {
   artifacts: { id: string; name: string; bytes: number | null; sha256: string | null; status: MetadataStructureStatus }[];
   relationships: { from: string; to: string; kind: string }[];
   diagnostics: { file: string; analyzer: string; status: MetadataStructureStatus; message: string }[];
-  coverage: { file: string; analyzer: string; status: MetadataStructureStatus }[];
+  coverage: { file: string; analyzer: string; status: MetadataStructureStatus; reason?: MetadataReaderIssue }[];
 };
 export type MetadataObservation = {
   observedAt: string;
@@ -388,7 +389,8 @@ export type MetadataForensic = {
     source: string;
     evidence: Record<string, unknown>;
   }[];
-  checks: { name: string; status: 'complete' | 'partial' | 'unsupported' | 'limit' | 'unavailable'; detail: string }[];
+  checks: { name: string; status: 'complete' | 'partial' | 'unsupported' | 'limit' | 'unavailable';
+    detail: string; reason?: MetadataReaderIssue }[];
   recovered: { id: string; format: string; name: string; offset: number; bytes: number; sha256: string }[];
   origin: {
     firstObservedAt: string; lastObservedAt: string; zoneStatus: MetadataObservation['state']['zone']['status'];

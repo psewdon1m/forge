@@ -1,5 +1,13 @@
 import { useEffect, useState } from 'react';
-import type { MetadataReports, MetadataSelection } from './project-api';
+import type { MetadataReaderIssue, MetadataReports, MetadataSelection } from './project-api';
+
+export const readerIssueText: Record<MetadataReaderIssue, string> = {
+  tool_missing: 'Tool missing',
+  input_limit: 'Input exceeds the reader limit',
+  output_limit: 'Reader exceeded the output limit',
+  timed_out: 'Reader timed out',
+  reader_failed: 'Reader failed',
+};
 
 export function useMetadataReport<K extends keyof MetadataReports>(
   { projectId, targetId, resultId, versionId }: MetadataSelection, reportKind: K,

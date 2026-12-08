@@ -20,8 +20,9 @@ async function until(check) {
 function report(pass) {
   if (pass === 'origin') return { recorded: true, status: { status: 'ready' } };
   if (pass === 'deep') return {
-    extractors: [{ status: 'complete' }, { status: 'unavailable' }],
-    structure: { coverage: [{ status: 'complete' }], artifacts: [{ status: 'complete' }] },
+    extractors: [{ tool: 'FFprobe', status: 'complete' }, { tool: 'ExifTool', status: 'unavailable', reason: 'tool_missing' }],
+    structure: { coverage: [{ analyzer: 'PNG chunks', status: 'complete' },
+      { analyzer: 'ExifTool', status: 'unavailable', reason: 'tool_missing' }], artifacts: [{ status: 'complete' }] },
   };
   return { checks: [{ status: 'complete' }] };
 }
@@ -54,6 +55,7 @@ test('version-scoped background passes page the source and record independently 
       embeddedAssets: 'ready', forensic: 'unavailable', intelligence: 'ready', privacyRisk: 'partial',
     });
     assert(status.risks.some(item => item.kind === 'location'));
+    assert.equal(status.stages.rawTags.detail, 'A required metadata reader is missing.');
     assert(status.risks.some(item => item.kind === 'unexaminedSurface'));
     assert.deepEqual(calls, [
       ['list', 0], ['origin', 'asset'], ['deep', 'asset'], ['forensic', 'asset'], ['intelligence', 'asset'],

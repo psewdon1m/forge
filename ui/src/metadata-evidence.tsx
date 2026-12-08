@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { MetadataDeepStatus, MetadataImportOrigin, MetadataObservation, MetadataSelection } from './project-api';
-import { useMetadataReport } from './metadata-report';
+import { readerIssueText, useMetadataReport } from './metadata-report';
 import './metadata-evidence.css';
 
 const deepStatus: Record<MetadataDeepStatus, string> = {
@@ -52,14 +52,14 @@ export function RawMetadata({ projectId, targetId, resultId, versionId, sourceTa
     {report && <button type="button" disabled={busy} onClick={() => void exportReport()}>Export inspection summary</button>}
     {busy && <p role="status">Reading metadata…</p>}
     {message && <p role="status">{message}</p>}
-    {report?.extractors.map(({ tool, version, status, tags }) => {
+    {report?.extractors.map(({ tool, version, status, reason, tags }) => {
       const match = tool === 'ExifTool' && sourceTag && Object.entries(tags ?? {}).find(([key]) => {
         const groups = key.split(':');
         return key === sourceTag || [groups[0], groups.at(-1)].join(':') === sourceTag;
       });
       return <section key={tool} aria-label={tool}>
         <h3>{tool}{version ? ' ' + version : ''}</h3>
-        <p>{deepStatus[status]}</p>
+        <p>{reason ? readerIssueText[reason] : deepStatus[status]}</p>
         {match && <details open><summary>{match[0]}</summary><pre>{JSON.stringify(match[1], null, 2)}</pre></details>}
         {tags && <details><summary>Show private extracted tags</summary><pre>{JSON.stringify(tags, null, 2)}</pre></details>}
       </section>;

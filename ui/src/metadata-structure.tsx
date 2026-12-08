@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { MetadataSelection, MetadataStructure, MetadataStructureStatus } from './project-api';
-import { useMetadataReport } from './metadata-report';
+import { readerIssueText, useMetadataReport } from './metadata-report';
 import { PrivatePathValue } from './metadata-private-value';
 
 export type StructureView = 'Structure' | 'Embedded assets' | 'Coverage';
@@ -109,7 +109,7 @@ export function StructureEvidence({ view, ...selection }: MetadataSelection & { 
     {report && (view === 'Coverage' ? <>
       <ul>{report.coverage.map((entry, index) => <li key={index}>
         {entry.file === 'root' ? 'File' : report.artifacts.find(item => item.id === entry.file)?.name}
-        {' · '}{entry.analyzer}{' · '}{statusText[entry.status]}
+        {' · '}{entry.analyzer}{' · '}{entry.reason ? readerIssueText[entry.reason] : statusText[entry.status]}
       </li>)}</ul>
       {report.diagnostics.map((entry, index) => <p key={index}><strong>{entry.analyzer}</strong> · {entry.message}</p>)}
     </> : view === 'Embedded assets' ? <>

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { formatBytes } from './byte-size';
 import { ComparisonStage, comparisonFit, comparisonModes, type ComparisonMode } from './comparison-stage';
-import { useMetadataReport } from './metadata-report';
+import { readerIssueText, useMetadataReport } from './metadata-report';
 import type { MetadataForensic, MetadataSelection } from './project-api';
 
 const confidence: Record<MetadataForensic['findings'][number]['confidence'], string> = {
@@ -154,7 +154,9 @@ export function ForensicEvidence(selection: MetadataSelection) {
           <h3>Check coverage</h3>
           <ul className="metadata-report-list">{report.checks.map(check => <li key={check.name}>
             <details>
-              <summary>{check.name} <span className="metadata-report-status" data-status={check.status}>{statuses[check.status]}</span></summary>
+              <summary>{check.name} <span className="metadata-report-status" data-status={check.status}>
+                {check.reason ? readerIssueText[check.reason] : statuses[check.status]}
+              </span></summary>
               <p>{check.detail}</p>
             </details>
           </li>)}</ul>

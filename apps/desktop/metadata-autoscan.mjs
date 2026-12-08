@@ -83,14 +83,18 @@ function applyResult(item, pass, reply) {
     item.stages.origin = report.status;
     if (report.recorded) item.risks.set('importObservation', { kind: 'importObservation', observedBy: 'origin', action: 'reviewProvenance' });
   } else if (pass === 'deep') {
-    item.stages.rawTags = progress(coverage(report.extractors));
+    const extractors = report.extractors ?? [];
+    const external = new Set(extractors.map(reader => reader.tool));
+    const toolMissing = extractors.some(reader => reader.reason === 'tool_missing');
+    item.stages.rawTags = progress(coverage(extractors),
+      toolMissing ? 'A required metadata reader is missing.' : undefined);
     const structure = report.structure;
     const checks = [...structure?.coverage ?? [], ...structure?.diagnostics ?? []];
-    item.stages.structure = progress(coverage(checks));
+    item.stages.structure = progress(coverage(checks.filter(check => !external.has(check.analyzer))));
     item.stages.embeddedAssets = progress(structure?.artifacts?.length
       ? coverage([...structure.artifacts, ...structure.diagnostics ?? []])
       : item.stages.structure.status, 'Coverage applies to the representations inspected by this pass.');
-    item.stages.deep = progress(coverage([...report.extractors ?? [], ...checks]));
+    item.stages.deep = progress(coverage([...extractors, ...checks]));
   } else {
     item.stages[pass] = progress(coverage(report.checks));
   }

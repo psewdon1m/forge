@@ -12,7 +12,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{MetadataFile, details, tools::Tools};
+use super::{
+    MetadataFile, details,
+    tools::{ReaderIssue, Tools},
+};
 use crate::{
     Error, Result,
     project::privacy::evidence::{EvidenceCertainty, EvidenceSourceClass},
@@ -134,6 +137,8 @@ pub(super) struct Coverage {
     file: String,
     analyzer: String,
     status: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<ReaderIssue>,
 }
 
 impl Intelligence {
@@ -156,11 +161,22 @@ impl Intelligence {
     }
 
     pub(super) fn coverage(&mut self, file: &str, analyzer: &str, status: Status) {
+        self.coverage_with_reason(file, analyzer, status, None);
+    }
+
+    pub(super) fn coverage_with_reason(
+        &mut self,
+        file: &str,
+        analyzer: &str,
+        status: Status,
+        reason: Option<ReaderIssue>,
+    ) {
         if self.coverage.len() < 2 * MAX_ARTIFACTS {
             self.coverage.push(Coverage {
                 file: file.into(),
                 analyzer: analyzer.into(),
                 status,
+                reason,
             });
         }
     }

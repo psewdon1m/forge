@@ -4,10 +4,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha512};
 
 use super::intelligence::{self, Intelligence};
+use super::tools::ReaderIssue;
 use super::{semantic::copy_verified_media, *};
 use crate::local_tool::{Scratch, ToolOutput, run_bounded};
 
-const ALGORITHM: &str = "forge.metadata.deep.v12";
+const ALGORITHM: &str = "forge.metadata.deep.v13";
 const TOOL_LIMIT: u64 = 2 * 1024 * 1024;
 const TOOL_DEADLINE: Duration = Duration::from_secs(12);
 const MAX_CACHED_BYTES: usize = 4_195_328;
@@ -28,6 +29,8 @@ pub struct DeepReport {
 pub(super) struct Extraction {
     tool: String,
     pub(super) status: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<ReaderIssue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -46,10 +49,24 @@ pub(super) enum Status {
     Error,
 }
 
+impl Status {
+    pub(super) fn reason(&self) -> Option<ReaderIssue> {
+        match self {
+            Self::Unavailable => Some(ReaderIssue::ToolMissing),
+            Self::InputLimit => Some(ReaderIssue::InputLimit),
+            Self::OutputLimit => Some(ReaderIssue::OutputLimit),
+            Self::TimedOut => Some(ReaderIssue::TimedOut),
+            Self::Error => Some(ReaderIssue::ReaderFailed),
+            Self::Complete | Self::NotApplicable => None,
+        }
+    }
+}
+
 impl Extraction {
     fn new(tool: &str, status: Status) -> Self {
         Self {
             tool: tool.into(),
+            reason: status.reason(),
             status,
             version: None,
             tags: None,
@@ -193,7 +210,7 @@ impl Project {
                 }
                 Status::Error => intelligence::Status::Partial,
             };
-            structure.coverage("root", &extractor.tool, status);
+            structure.coverage_with_reason("root", &extractor.tool, status, extractor.reason);
             if let Some(tags) = &extractor.tags {
                 structure.raw_tags(&extractor.tool, tags);
             }
@@ -290,12 +307,7 @@ fn exif_mode(
     embedded: bool,
 ) -> Result<Extraction> {
     let tool = "ExifTool";
-    if inspection.mime.starts_with("text/")
-        || matches!(
-            inspection.mime.as_str(),
-            "application/json" | "image/svg+xml"
-        )
-    {
+    if !tools::uses_exiftool(&inspection.mime) {
         return Ok(Extraction::new(tool, Status::NotApplicable));
     }
     let Some(program) = &tools.exiftool else {

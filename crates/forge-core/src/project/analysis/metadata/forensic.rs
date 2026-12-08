@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value as Json, json};
 
+use super::tools::ReaderIssue;
 use super::*;
 use crate::{local_tool::Scratch, project::privacy::evidence::EvidenceCertainty as Confidence};
 use boundaries::{Kind, Layout};
@@ -43,6 +44,8 @@ struct Check {
     name: &'static str,
     status: &'static str,
     detail: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<ReaderIssue>,
 }
 
 #[derive(Serialize)]
@@ -84,10 +87,21 @@ impl ForensicReport {
     }
 
     fn check(&mut self, name: &'static str, status: &'static str, detail: &'static str) {
+        self.check_with_reason(name, status, detail, None);
+    }
+
+    fn check_with_reason(
+        &mut self,
+        name: &'static str,
+        status: &'static str,
+        detail: &'static str,
+        reason: Option<ReaderIssue>,
+    ) {
         self.checks.push(Check {
             name,
             status,
             detail,
+            reason,
         });
     }
 
@@ -146,7 +160,13 @@ impl Project {
             signature(&mut report, saved.asset.name(), &bytes)?;
         }
         let tools = Tools::detect();
-        if tools.exiftool.is_some() {
+        if !tools::uses_exiftool(&inspection.mime) {
+            report.check(
+                "Metadata conflicts",
+                "unsupported",
+                "This format is outside the EXIF and XMP comparison.",
+            );
+        } else if tools.exiftool.is_some() {
             let scratch = Scratch::new(saved.asset.name(), &bytes)?;
             let recorded = deep::exif(&tools, &scratch, &inspection)?;
             comparison::metadata_conflicts(
@@ -156,10 +176,11 @@ impl Project {
                 recorded.status,
             );
         } else {
-            report.check(
+            report.check_with_reason(
                 "Metadata conflicts",
                 "unavailable",
                 "ExifTool is unavailable.",
+                Some(ReaderIssue::ToolMissing),
             );
         }
         let records = AnalysisRecords::new(&self.connection, AnalysisKind::Metadata, target);
