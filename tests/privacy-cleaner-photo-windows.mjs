@@ -97,10 +97,10 @@ function tiff(pages) {
   return Buffer.concat([header, ...tables, ...attachments]);
 }
 
-async function avifSample(name, { tagged = true, animated = false, hdr = false, fullRange = false } = {}) {
+async function avifSample(name, { tagged = true, animated = false, hdrTransfer, fullRange = false } = {}) {
   const filename = path.join(run, name + '.avif');
-  const pixelFormat = hdr ? 'yuv420p10le' : 'yuv420p';
-  const description = hdr ? 'bt2020:smpte2084:bt2020nc' : 'bt709:iec61966-2-1:bt709';
+  const pixelFormat = hdrTransfer ? 'yuv420p10le' : 'yuv420p';
+  const description = hdrTransfer ? `bt2020:${hdrTransfer}:bt2020nc` : 'bt709:iec61966-2-1:bt709';
   const [primaries, transfer, space] = description.split(':');
   const parameters = tagged
     ? `,setparams=range=${fullRange ? 'full' : 'limited'}:color_primaries=${primaries}:color_trc=${transfer}:colorspace=${space}`
@@ -208,7 +208,7 @@ try {
   await writeFile(path.join(project, 'partial', '12-incomplete-pixels.exr'), exr.bytes.subarray(0, -3));
   await writeFile(path.join(project, 'partial', '13-untagged.avif'), await avifSample('untagged', { tagged: false }));
   await writeFile(path.join(project, 'partial', '14-animated.avif'), await avifSample('animated', { animated: true }));
-  await writeFile(path.join(project, 'partial', '15-hdr.avif'), await avifSample('hdr', { hdr: true }));
+  await writeFile(path.join(project, 'partial', '15-hlg.avif'), await avifSample('hlg', { hdrTransfer: 'arib-std-b67' }));
   const colorConflict = Buffer.from(avif);
   const colorRange = colorConflict.indexOf('colrnclx') + 14;
   assert.equal(colorConflict[colorRange], 0);

@@ -23,19 +23,59 @@ struct Item {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct SdrColor {
+enum YuvProfile {
+    Sdr,
+    Pq,
+}
+
+impl YuvProfile {
+    fn bit_depth(self) -> u8 {
+        match self {
+            Self::Sdr => 8,
+            Self::Pq => 10,
+        }
+    }
+
+    fn cicp(self) -> [u8; 3] {
+        match self {
+            Self::Sdr => [1, 13, 1],
+            Self::Pq => [9, 16, 9],
+        }
+    }
+
+    fn pixel_format(self) -> &'static str {
+        match self {
+            Self::Sdr => "yuv420p",
+            Self::Pq => "yuv420p10le",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Color {
+    profile: YuvProfile,
     full_range: bool,
 }
 
-impl SdrColor {
+impl Color {
     fn from_nclx(value: &[u8]) -> Option<Self> {
-        matches!(
-            value,
-            b"nclx\0\x01\0\x0d\0\x01\0" | b"nclx\0\x01\0\x0d\0\x01\x80"
-        )
-        .then(|| Self {
-            full_range: value[10] == 0x80,
-        })
+        let [b'n', b'c', b'l', b'x', 0, p, 0, t, 0, m, range @ (0 | 0x80)] = value else {
+            return None;
+        };
+        [YuvProfile::Sdr, YuvProfile::Pq]
+            .into_iter()
+            .find(|profile| profile.cicp() == [*p, *t, *m])
+            .map(|profile| Self {
+                profile,
+                full_range: *range == 0x80,
+            })
+    }
+}
+
+fn pixel_depth(data: &[u8]) -> Result<u8> {
+    match full_box(data)? {
+        [3, eighth @ (8 | 10), g, b] if eighth == g && g == b => Ok(*eighth),
+        _ => Err(unsupported()),
     }
 }
 
@@ -65,26 +105,39 @@ impl ChromaPosition {
             Self::Center => ":in_h_chr_pos=128:in_v_chr_pos=128",
         }
     }
+
+    fn zscale_input(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::TopLeft => "topleft",
+            Self::Center | Self::Unspecified => "center",
+        }
+    }
 }
 
 enum Picture<'a> {
-    Single((u32, u32)),
-    Grid(grid::Layout<'a>),
+    LegacySingle((u32, u32)),
+    Reconstructed(grid::Layout<'a>),
 }
 
-pub(in crate::project) struct GridInfo {
+pub(in crate::project) enum RenderProfile {
+    Legacy,
+    Grid,
+    ToneMapped,
+}
+
+pub(in crate::project) struct PictureInfo {
     pub width: u32,
     pub height: u32,
-    pub rows: usize,
-    pub columns: usize,
-    pub coded_tiles: usize,
-    pub declared_full_range: Option<bool>,
+    pub grid: Option<(usize, usize, usize)>,
+    pub coded_bit_depth: u8,
+    pub declared_color: Option<(&'static str, bool)>,
 }
 
 fn unsupported() -> Error {
     Error::Link(
         "CLEAN_FORMAT_UNAVAILABLE",
-        "The file is outside the verified single-image SDR HEIF profile",
+        "The file is outside the verified HEIF image profiles",
     )
 }
 
@@ -303,7 +356,19 @@ fn check_exif(mut metadata: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn properties(data: &[u8], primary: u16, av1: Option<&[u8]>) -> Result<(u32, u32)> {
+enum PrimaryConfiguration<'a> {
+    Av1([u8; 4]),
+    Hevc { data: &'a [u8], essential: bool },
+}
+
+struct PrimaryProperties<'a> {
+    size: (u32, u32),
+    configuration: PrimaryConfiguration<'a>,
+    color: Option<Color>,
+    bit_depth: Option<u8>,
+}
+
+fn properties(data: &[u8], primary: u16, format: AssetFormat) -> Result<PrimaryProperties<'_>> {
     let containers = boxes(data)?;
     if containers.len() != 2 {
         return Err(unsupported());
@@ -330,12 +395,14 @@ fn properties(data: &[u8], primary: u16, av1: Option<&[u8]>) -> Result<(u32, u32
     }
     let mut size = None;
     let mut kinds = BTreeSet::new();
-    let mut av1_config = None;
+    let mut configuration = None;
     let mut color = None;
+    let mut bit_depth = None;
     for (index, property) in properties.into_iter().enumerate() {
         if !kinds.insert(property.kind) {
             return Err(unsupported());
         }
+        let essential = map.contains(&(0x80 | (index as u8 + 1)));
         match &property.kind {
             b"ispe" => {
                 let mut data = full_box(property.data)?;
@@ -348,17 +415,22 @@ fn properties(data: &[u8], primary: u16, av1: Option<&[u8]>) -> Result<(u32, u32
                 }
             }
             b"hvcC"
-                if av1.is_none()
+                if format == AssetFormat::Heic
                     && property.data.len() >= 23
-                    && property.data[0] == 1
-                    && property.data[16] & 3 == 1
-                    && property.data[17] & 7 == 0
-                    && property.data[18] & 7 == 0 => {}
-            b"av1C" if av1.is_some() && map.contains(&(0x80 | (index as u8 + 1))) => {
-                av1_config = Some(property.data.try_into().map_err(|_| unsupported())?);
+                    && property.data[0] == 1 =>
+            {
+                configuration = Some(PrimaryConfiguration::Hevc {
+                    data: property.data,
+                    essential,
+                });
             }
-            b"pixi" if full_box(property.data)? == [3, 8, 8, 8] => {}
-            b"colr" => color = Some(SdrColor::from_nclx(property.data).ok_or_else(unsupported)?),
+            b"av1C" if format == AssetFormat::Avif && essential => {
+                configuration = Some(PrimaryConfiguration::Av1(
+                    property.data.try_into().map_err(|_| unsupported())?,
+                ));
+            }
+            b"pixi" => bit_depth = Some(pixel_depth(property.data)?),
+            b"colr" => color = Some(Color::from_nclx(property.data).ok_or_else(unsupported)?),
             _ => return Err(unsupported()),
         }
     }
@@ -369,21 +441,12 @@ fn properties(data: &[u8], primary: u16, av1: Option<&[u8]>) -> Result<(u32, u32
     {
         return Err(Error::Limit);
     }
-    if let Some(bytes) = av1 {
-        if !kinds.contains(b"pixi")
-            || !avif::single_frame(
-                bytes,
-                (width, height),
-                av1_config.ok_or_else(unsupported)?,
-                color.ok_or_else(unsupported)?,
-            )
-        {
-            return Err(unsupported());
-        }
-    } else if !kinds.contains(b"hvcC") {
-        return Err(unsupported());
-    }
-    Ok((width, height))
+    Ok(PrimaryProperties {
+        size: (width, height),
+        configuration: configuration.ok_or_else(unsupported)?,
+        color,
+        bit_depth,
+    })
 }
 
 fn canvas(bytes: &[u8], format: AssetFormat) -> Result<Picture<'_>> {
@@ -402,11 +465,14 @@ fn canvas(bytes: &[u8], format: AssetFormat) -> Result<Picture<'_>> {
     let compatible = brand[8..].chunks_exact(4);
     let primary_kind = match format {
         AssetFormat::Heic
-            if matches!(&brand[..4], b"heic" | b"mif1")
+            if matches!(&brand[..4], b"heic" | b"heix" | b"mif1")
                 && compatible
                     .clone()
-                    .all(|value| matches!(value, b"heic" | b"mif1"))
-                && (&brand[..4] == b"heic" || compatible.clone().any(|value| value == b"heic")) =>
+                    .all(|value| matches!(value, b"heic" | b"heix" | b"mif1"))
+                && (&brand[..4] != b"mif1"
+                    || compatible
+                        .clone()
+                        .any(|value| matches!(value, b"heic" | b"heix"))) =>
         {
             *b"hvc1"
         }
@@ -449,7 +515,8 @@ fn canvas(bytes: &[u8], format: AssetFormat) -> Result<Picture<'_>> {
         .map(|item| item.span.clone())
         .collect::<Vec<_>>();
     if primary_item.kind == *b"grid" {
-        return grid::parse(bytes, &meta, primary, &ids, &media, primary_kind).map(Picture::Grid);
+        return grid::parse(bytes, &meta, primary, &ids, &media, primary_kind)
+            .map(Picture::Reconstructed);
     }
     if primary_item.kind != primary_kind
         || ids.len() > 32
@@ -465,19 +532,69 @@ fn canvas(bytes: &[u8], format: AssetFormat) -> Result<Picture<'_>> {
     if refs.next().is_some() {
         return Err(unsupported());
     }
-    let av1 = locations(bytes, only(&meta, *b"iloc")?, &ids, &media)?;
-    properties(only(&meta, *b"iprp")?, primary, av1).map(Picture::Single)
+    let PrimaryProperties {
+        size,
+        configuration,
+        color,
+        bit_depth,
+    } = properties(only(&meta, *b"iprp")?, primary, format)?;
+    match configuration {
+        PrimaryConfiguration::Av1(config) => {
+            let color = color.ok_or_else(unsupported)?;
+            let payload =
+                locations(bytes, only(&meta, *b"iloc")?, &ids, &media)?.ok_or_else(unsupported)?;
+            if bit_depth != Some(color.profile.bit_depth())
+                || !avif::single_frame(payload, size, config, color)
+            {
+                return Err(unsupported());
+            }
+            match color.profile {
+                YuvProfile::Sdr => Ok(Picture::LegacySingle(size)),
+                YuvProfile::Pq => grid::Layout::pq_single(
+                    size,
+                    grid::Tile::Av1(primary),
+                    Some(color),
+                    Some(ChromaPosition::for_av1(config[2] & 3)?),
+                )
+                .map(Picture::Reconstructed),
+            }
+        }
+        PrimaryConfiguration::Hevc { data, essential } => {
+            if data[16] & 3 == 1
+                && data[17] & 7 == 0
+                && data[18] & 7 == 0
+                && bit_depth.is_none_or(|bits| bits == 8)
+                && color.is_none_or(|color| color.profile == YuvProfile::Sdr)
+            {
+                locations(bytes, only(&meta, *b"iloc")?, &ids, &media)?;
+                return Ok(Picture::LegacySingle(size));
+            }
+            if !essential
+                || hevc::profile(data)? != YuvProfile::Pq
+                || bit_depth.is_some_and(|bits| bits != 10)
+                || color.is_some_and(|color| color.profile != YuvProfile::Pq)
+            {
+                return Err(unsupported());
+            }
+            let extents = grid::extents(bytes, &meta, &ids, &media)?;
+            let payload = extents.get(&primary).ok_or_else(unsupported)?;
+            let still = hevc::Still::parse(data, payload)?;
+            grid::Layout::pq_single(size, grid::Tile::Hevc(still), color, None)
+                .map(Picture::Reconstructed)
+        }
+    }
 }
 
 pub(in crate::project) fn render(
     bytes: &[u8],
     format: AssetFormat,
     observe: &mut impl FnMut() -> Result<()>,
-) -> Result<(RgbImage, bool)> {
+) -> Result<(RgbImage, RenderProfile)> {
     let dimensions = match canvas(bytes, format)? {
-        Picture::Single(dimensions) => dimensions,
-        Picture::Grid(layout) => {
-            return grid::decode(bytes, layout, observe).map(|pixels| (pixels, true));
+        Picture::LegacySingle(dimensions) => dimensions,
+        Picture::Reconstructed(layout) => {
+            let profile = layout.render_profile();
+            return grid::decode(bytes, layout, observe).map(|pixels| (pixels, profile));
         }
     };
     let pixels = crate::assets::privacy_heif_display(bytes, format, observe)
@@ -495,12 +612,12 @@ pub(in crate::project) fn render(
             "The decoded HEIF canvas differs from the declared primary image",
         ));
     }
-    Ok((pixels, false))
+    Ok((pixels, RenderProfile::Legacy))
 }
 
-pub(in crate::project) fn grid_info(bytes: &[u8], format: AssetFormat) -> Option<GridInfo> {
+pub(in crate::project) fn picture_info(bytes: &[u8], format: AssetFormat) -> Option<PictureInfo> {
     match canvas(bytes, format).ok()? {
-        Picture::Grid(layout) => Some(layout.info()),
-        Picture::Single(_) => None,
+        Picture::Reconstructed(layout) => Some(layout.info()),
+        Picture::LegacySingle(_) => None,
     }
 }

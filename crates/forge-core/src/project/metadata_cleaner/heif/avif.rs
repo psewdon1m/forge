@@ -1,4 +1,4 @@
-use super::SdrColor;
+use super::{Color, YuvProfile};
 
 struct Bits<'a> {
     bytes: &'a [u8],
@@ -37,7 +37,7 @@ fn obu<'a>(input: &mut &'a [u8]) -> Option<(u8, &'a [u8])> {
     None
 }
 
-fn sequence_header(sequence: &[u8], dimensions: (u32, u32), color: SdrColor) -> Option<[u8; 4]> {
+fn sequence_header(sequence: &[u8], dimensions: (u32, u32), color: Color) -> Option<[u8; 4]> {
     let mut bits = Bits {
         bytes: sequence,
         offset: 0,
@@ -58,8 +58,10 @@ fn sequence_header(sequence: &[u8], dimensions: (u32, u32), color: SdrColor) -> 
         return None; // Super-resolution changes the canonical render size.
     }
     bits.take(2)?; // Constrained directional enhancement and loop restoration.
-    if bits.take(3)? != 1
-        || bits.take(24)? != 0x01_0d_01
+    let high_bit_depth = color.profile == YuvProfile::Pq;
+    let [primaries, transfer, matrix] = color.profile.cicp();
+    if bits.take(3)? != (u32::from(high_bit_depth) << 2 | 1)
+        || bits.take(24)? != u32::from_be_bytes([0, primaries, transfer, matrix])
         || bits.take(1)? != u32::from(color.full_range)
     {
         return None;
@@ -73,14 +75,19 @@ fn sequence_header(sequence: &[u8], dimensions: (u32, u32), color: SdrColor) -> 
     if remaining > 7 || bits.take(remaining as u32)? != 0 {
         return None;
     }
-    Some([0x81, level, 0x0c | chroma_position, 0])
+    Some([
+        0x81,
+        level,
+        0x0c | (u8::from(high_bit_depth) << 6) | chroma_position,
+        0,
+    ])
 }
 
 pub(super) fn single_frame(
     mut bytes: &[u8],
     dimensions: (u32, u32),
     config: [u8; 4],
-    color: SdrColor,
+    color: Color,
 ) -> bool {
     let mut first = obu(&mut bytes);
     if matches!(first, Some((2, []))) {

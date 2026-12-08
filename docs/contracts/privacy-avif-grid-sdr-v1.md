@@ -12,4 +12,4 @@ Metadata Inspection Deep reports the primary grid dimensions, rows, columns, dis
 
 Other decoders can interpolate chroma differently where tile edges meet. The release check uses the exact pixels shown in Forge's approval preview.
 
-The same geometry checks apply to supported HEIC grids. Their HEVC decoder evidence and publication profile are described separately. [HEIC grid contract](privacy-heic-grid-sdr-v1.md)
+The same geometry checks apply to supported HEIC grids and to the dedicated 10-bit PQ profile. [HEIC grid contract](privacy-heic-grid-sdr-v1.md) · [PQ to SDR contract](privacy-heif-pq-to-sdr-v1.md)

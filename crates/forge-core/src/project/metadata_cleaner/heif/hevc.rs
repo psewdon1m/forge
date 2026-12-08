@@ -2,7 +2,7 @@ use std::{fs::File, io::Write, path::Path, time::Instant};
 
 use serde::Deserialize;
 
-use super::{ChromaPosition, Error, Result, SdrColor, take, uint, unsupported};
+use super::{ChromaPosition, Color, Error, Result, YuvProfile, take, uint, unsupported};
 use crate::local_tool::{ToolOutput, run_bounded};
 
 const MAX_CONFIGURATION_BYTES: usize = 128 * 1024;
@@ -11,6 +11,15 @@ const MAX_SLICES: usize = 256;
 pub(super) struct Still<'a> {
     parameters: [&'a [u8]; 3],
     slices: Vec<&'a [u8]>,
+    pub(super) profile: YuvProfile,
+}
+
+pub(super) fn profile(configuration: &[u8]) -> Result<YuvProfile> {
+    match configuration.get(16..19) {
+        Some([0xfd, 0xf8, 0xf8]) => Ok(YuvProfile::Sdr),
+        Some([0xfd, 0xfa, 0xfa]) => Ok(YuvProfile::Pq),
+        _ => Err(unsupported()),
+    }
 }
 
 fn nal_kind(bytes: &[u8]) -> Result<u8> {
@@ -36,9 +45,6 @@ impl<'a> Still<'a> {
             || header[1] & 0x1f == 0
             || header[13] & 0xf0 != 0xf0
             || header[15] & 0xfc != 0xfc
-            || header[16] != 0xfd
-            || header[17] != 0xf8
-            || header[18] != 0xf8
             || header[21] & 3 == 2
             || header[22] != 3
         {
@@ -94,6 +100,7 @@ impl<'a> Still<'a> {
         Ok(Self {
             parameters: [vps, sps, pps],
             slices,
+            profile: profile(configuration)?,
         })
     }
 
@@ -132,7 +139,7 @@ pub(super) fn probe_frame(
     size: (u32, u32),
     deadline: Instant,
     observe: &mut impl FnMut() -> Result<()>,
-) -> Result<(SdrColor, ChromaPosition)> {
+) -> Result<(Color, ChromaPosition)> {
     let time = deadline
         .checked_duration_since(Instant::now())
         .ok_or(Error::Limit)?;
@@ -168,16 +175,19 @@ pub(super) fn probe_frame(
     let [frame] = report.frames.as_slice() else {
         return Err(unsupported());
     };
-    if (frame.width, frame.height) != size
-        || frame.key_frame != 1
-        || frame.pict_type != "I"
-        || !matches!(frame.pix_fmt.as_str(), "yuv420p" | "yuvj420p")
-        || frame.color_primaries != "bt709"
-        || frame.color_transfer != "iec61966-2-1"
-        || frame.color_space != "bt709"
-    {
+    if (frame.width, frame.height) != size || frame.key_frame != 1 || frame.pict_type != "I" {
         return Err(unsupported());
     }
+    let profile = match (
+        frame.pix_fmt.as_str(),
+        frame.color_primaries.as_str(),
+        frame.color_transfer.as_str(),
+        frame.color_space.as_str(),
+    ) {
+        ("yuv420p" | "yuvj420p", "bt709", "iec61966-2-1", "bt709") => YuvProfile::Sdr,
+        ("yuv420p10le", "bt2020", "smpte2084", "bt2020nc") => YuvProfile::Pq,
+        _ => return Err(unsupported()),
+    };
     let full_range = match frame.color_range.as_str() {
         "tv" => false,
         "pc" => true,
@@ -189,5 +199,11 @@ pub(super) fn probe_frame(
         "center" => ChromaPosition::Center,
         _ => return Err(unsupported()),
     };
-    Ok((SdrColor { full_range }, chroma))
+    Ok((
+        Color {
+            profile,
+            full_range,
+        },
+        chroma,
+    ))
 }

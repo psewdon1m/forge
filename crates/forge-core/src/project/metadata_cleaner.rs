@@ -94,6 +94,7 @@ enum ArtifactPlan {
         width: u32,
         height: u32,
         pixel_sha256: String,
+        tone_mapped: bool,
     },
     Pdf(Vec<u8>),
     RasterSequence(Vec<PagePixels>),
@@ -253,6 +254,7 @@ fn rebuild_leaf(
                 width,
                 height,
                 pixel_sha256,
+                tone_mapped: false,
             },
         ))
     }
@@ -274,6 +276,7 @@ fn verify_artifact(
             width,
             height,
             pixel_sha256,
+            ..
         } => receipts::verify_png(&mut handle, asset, width, height, &pixel_sha256, observe)?,
         ArtifactPlan::Pdf(plan) => receipts::verify_pdf(bytes, &plan, asset, observe)?,
         ArtifactPlan::RasterSequence(pages) => {
@@ -353,7 +356,7 @@ fn verified_photo_render(
     observe: &mut impl FnMut() -> Result<()>,
 ) -> Result<(AssetFormat, Vec<u8>, ArtifactPlan)> {
     if matches!(format, AssetFormat::Heic | AssetFormat::Avif) {
-        let (rgb, _) = heif::render(source, format, observe)?;
+        let (rgb, profile) = heif::render(source, format, observe)?;
         let raster::PngRebuild {
             bytes,
             width,
@@ -367,6 +370,7 @@ fn verified_photo_render(
                 width,
                 height,
                 pixel_sha256,
+                tone_mapped: matches!(profile, heif::RenderProfile::ToneMapped),
             },
         ));
     }
@@ -407,6 +411,7 @@ fn verified_photo_render(
                 width,
                 height,
                 pixel_sha256,
+                tone_mapped: false,
             },
         ));
     }
@@ -478,6 +483,7 @@ fn verified_svg_render(
             width: page.width,
             height: page.height,
             pixel_sha256: page.pixel_sha256,
+            tone_mapped: false,
         },
     ))
 }
@@ -867,6 +873,13 @@ impl Project {
                         _ => None,
                     };
                     let animation = matches!(&plan, ArtifactPlan::Apng { .. });
+                    let tone_mapped = matches!(
+                        &plan,
+                        ArtifactPlan::Png {
+                            tone_mapped: true,
+                            ..
+                        }
+                    );
                     let mut asset = output_asset(index, output_format, &bytes);
                     if animation {
                         asset.name = format!("file-{:04}.apng", index + 1);
@@ -895,6 +908,7 @@ impl Project {
                         });
                     }
                     entry.detail = match format {
+                        AssetFormat::Heic | AssetFormat::Avif if tone_mapped => "Tone-mapped 10-bit PQ HDR to 8-bit sRGB PNG. Highlights and wide-gamut colors can change. Container metadata was excluded.",
                         AssetFormat::Gltf | AssetFormat::Glb => "Rebuilt the static mesh, scene graph and opaque textures as a self-contained GLB. Names, extras and unused binary bytes were excluded.",
                         AssetFormat::Pdf => "Rebuilt the visible pages as image-only PDF. The text layer, editable objects and attachments were excluded.",
                         AssetFormat::Docx | AssetFormat::Xlsx | AssetFormat::Pptx | AssetFormat::Odt => "Rebuilt the supported visible Office pages as image-only PDF. Editable content, review data and package members were excluded.",
@@ -905,8 +919,7 @@ impl Project {
                         AssetFormat::Psd | AssetFormat::Psb => "Rebuilt the saved RGB composite as PNG. Editable layers, resources, masks and smart objects were excluded.",
                         AssetFormat::Exr => "Rebuilt one supported linear Rec.709 RGB image as SDR PNG. Values outside the SDR range were clipped. Source attributes and embedded previews were excluded.",
                         AssetFormat::Raw => "Developed the primary sensor image to SDR PNG. Large images may be reduced. Sensor values, previews and camera tags were excluded.",
-                        AssetFormat::Heic => "Rebuilt the single supported SDR HEIC image as PNG. Container metadata was excluded.",
-                        AssetFormat::Avif => "Rebuilt the supported opaque SDR AVIF picture as PNG. Container metadata and source AV1 structures were excluded.",
+                        AssetFormat::Heic | AssetFormat::Avif => "Rebuilt the supported opaque SDR picture as PNG. Container metadata and original coded data were excluded.",
                         _ if output_format == AssetFormat::Wav => "Rebuilt the complete mono or stereo audio as PCM WAVE. Container metadata and attached covers were excluded. The audible content is preserved.",
                         _ if output_format == AssetFormat::Mkv => "Rebuilt the supported SDR picture and sound as FFV1 and PCM Matroska. Every frame and audio sample was verified. Container metadata, chapters and approved auxiliary tracks were excluded.",
                         _ => "Rebuilt the visible image from opaque RGB pixels.",

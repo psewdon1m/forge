@@ -34,25 +34,38 @@ pub(super) fn inspect(
         .is_some_and(|header| matches!(header, b"ftyp" | b"moov" | b"mdat"))
     {
         let profile = match bytes.get(8..12) {
-            Some(b"avif") => Some((AssetFormat::Avif, "AVIF", "Grid color range")),
-            Some(b"heic" | b"mif1") => {
-                Some((AssetFormat::Heic, "HEIC", "Declared grid color range"))
-            }
+            Some(b"avif") => Some((AssetFormat::Avif, "AVIF")),
+            Some(b"heic" | b"heix" | b"mif1") => Some((AssetFormat::Heic, "HEIC")),
             _ => None,
         };
-        if let Some((format, group, range_label)) = profile
-            && let Some(grid) = crate::project::metadata_cleaner::heif::grid_info(bytes, format)
+        if let Some((format, group)) = profile
+            && let Some(picture) =
+                crate::project::metadata_cleaner::heif::picture_info(bytes, format)
         {
             report.fact(
                 file,
                 group,
                 "Primary picture dimensions",
-                json!([grid.width, grid.height]),
+                json!([picture.width, picture.height]),
             );
-            report.fact(file, group, "Grid rows", json!(grid.rows));
-            report.fact(file, group, "Grid columns", json!(grid.columns));
-            report.fact(file, group, "Distinct coded tiles", json!(grid.coded_tiles));
-            if let Some(full_range) = grid.declared_full_range {
+            report.fact(
+                file,
+                group,
+                "Coded bit depth",
+                json!(picture.coded_bit_depth),
+            );
+            if let Some((rows, columns, tiles)) = picture.grid {
+                report.fact(file, group, "Grid rows", json!(rows));
+                report.fact(file, group, "Grid columns", json!(columns));
+                report.fact(file, group, "Distinct coded tiles", json!(tiles));
+            }
+            if let Some((color, full_range)) = picture.declared_color {
+                let range_label = match (picture.grid.is_some(), format) {
+                    (true, AssetFormat::Avif) => "Grid color range",
+                    (true, _) => "Declared grid color range",
+                    (false, _) => "Declared picture color range",
+                };
+                report.fact(file, group, "Declared picture color", json!(color));
                 report.fact(
                     file,
                     group,

@@ -10,15 +10,15 @@ use std::{
 use image::RgbImage;
 
 use super::{
-    BoxData, ChromaPosition, Error, GridInfo, Item, Result, SdrColor, avif, boxes, check_exif,
-    full_box, hevc, only, take, uint, unsupported,
+    BoxData, ChromaPosition, Color, Error, Item, PictureInfo, RenderProfile, Result, YuvProfile,
+    avif, boxes, check_exif, full_box, hevc, only, pixel_depth, take, uint, unsupported,
 };
 use crate::local_tool::{Scratch, ToolOutput, executable, run_bounded};
 
 const MAX_TILES: usize = 64;
 const MAX_PIXELS: u64 = 16_000_000;
 
-enum Tile<'a> {
+pub(super) enum Tile<'a> {
     Av1(u16),
     Hevc(hevc::Still<'a>),
 }
@@ -28,19 +28,58 @@ pub(super) struct Layout<'a> {
     tile_size: (u32, u32),
     columns: usize,
     tiles: Vec<Tile<'a>>,
-    color: Option<SdrColor>,
+    profile: YuvProfile,
+    color: Option<Color>,
     chroma_position: Option<ChromaPosition>,
+    is_grid: bool,
 }
 
-impl Layout<'_> {
-    pub(super) fn info(&self) -> GridInfo {
-        GridInfo {
+impl<'a> Layout<'a> {
+    pub(super) fn pq_single(
+        dimensions: (u32, u32),
+        tile: Tile<'a>,
+        color: Option<Color>,
+        chroma_position: Option<ChromaPosition>,
+    ) -> Result<Self> {
+        if !dimensions.0.is_multiple_of(2) || !dimensions.1.is_multiple_of(2) {
+            return Err(unsupported());
+        }
+        Ok(Self {
+            dimensions,
+            tile_size: dimensions,
+            columns: 1,
+            tiles: vec![tile],
+            profile: YuvProfile::Pq,
+            color,
+            chroma_position,
+            is_grid: false,
+        })
+    }
+
+    pub(super) fn render_profile(&self) -> RenderProfile {
+        match self.profile {
+            YuvProfile::Sdr => RenderProfile::Grid,
+            YuvProfile::Pq => RenderProfile::ToneMapped,
+        }
+    }
+
+    pub(super) fn info(&self) -> PictureInfo {
+        PictureInfo {
             width: self.dimensions.0,
             height: self.dimensions.1,
-            rows: self.tiles.len() / self.columns,
-            columns: self.columns,
-            coded_tiles: self.tiles.len(),
-            declared_full_range: self.color.map(|color| color.full_range),
+            grid: self.is_grid.then_some((
+                self.tiles.len() / self.columns,
+                self.columns,
+                self.tiles.len(),
+            )),
+            coded_bit_depth: self.profile.bit_depth(),
+            declared_color: self.color.map(|color| {
+                let profile = match color.profile {
+                    YuvProfile::Sdr => "sRGB · Rec.709",
+                    YuvProfile::Pq => "PQ · Rec.2020",
+                };
+                (profile, color.full_range)
+            }),
         }
     }
 }
@@ -136,7 +175,7 @@ fn relations(
     Ok(tiles)
 }
 
-fn extents<'a>(
+pub(super) fn extents<'a>(
     source: &'a [u8],
     meta: &[BoxData<'a>],
     items: &BTreeMap<u16, Item>,
@@ -250,9 +289,9 @@ enum Configuration<'a> {
 #[derive(Default)]
 struct Properties<'a> {
     size: Option<(u32, u32)>,
-    color: Option<SdrColor>,
+    color: Option<Color>,
     config: Option<Configuration<'a>>,
-    pixi: bool,
+    bit_depth: Option<u8>,
 }
 
 fn image_properties<'a>(
@@ -306,9 +345,9 @@ fn image_properties<'a>(
             match &property.kind {
                 b"ispe" => item.size = Some(image_size(property.data)?),
                 b"colr" => {
-                    item.color = Some(SdrColor::from_nclx(property.data).ok_or_else(unsupported)?)
+                    item.color = Some(Color::from_nclx(property.data).ok_or_else(unsupported)?)
                 }
-                b"pixi" if full_box(property.data)? == [3, 8, 8, 8] => item.pixi = true,
+                b"pixi" => item.bit_depth = Some(pixel_depth(property.data)?),
                 b"av1C" if kind == b"av01" && association & essential != 0 => {
                     item.config = Some(Configuration::Av1(
                         property.data.try_into().map_err(|_| unsupported())?,
@@ -357,7 +396,7 @@ pub(super) fn parse<'a>(
     }
     let properties = image_properties(only(meta, *b"iprp")?, items)?;
     let root = properties.get(&primary).ok_or_else(unsupported)?;
-    if root.size != Some(dimensions) || coded_kind == *b"av01" && !root.pixi {
+    if root.size != Some(dimensions) || coded_kind == *b"av01" && root.bit_depth.is_none() {
         return Err(unsupported());
     }
     let first = properties.get(&ids[0]).ok_or_else(unsupported)?;
@@ -382,6 +421,7 @@ pub(super) fn parse<'a>(
     }
     let mut chroma_position = None;
     let mut color = root.color;
+    let mut profile = root.color.map(|color| color.profile);
     let mut tiles = Vec::with_capacity(count);
     for id in ids {
         let tile = properties.get(&id).ok_or_else(unsupported)?;
@@ -389,7 +429,7 @@ pub(super) fn parse<'a>(
         if tile.size != Some((width, height)) {
             return Err(unsupported());
         }
-        tiles.push(match tile.config.ok_or_else(unsupported)? {
+        let (coded, tile_profile) = match tile.config.ok_or_else(unsupported)? {
             Configuration::Av1(config) => {
                 let declared = tile.color.or(root.color).ok_or_else(unsupported)?;
                 agree(&mut color, declared)?;
@@ -400,23 +440,45 @@ pub(super) fn parse<'a>(
                 if !avif::single_frame(payload, (width, height), config, declared) {
                     return Err(unsupported());
                 }
-                Tile::Av1(id)
+                (Tile::Av1(id), declared.profile)
             }
             Configuration::Hevc(config) => {
                 if let Some(declared) = tile.color {
                     agree(&mut color, declared)?;
                 }
-                Tile::Hevc(hevc::Still::parse(config, payload)?)
+                let still = hevc::Still::parse(config, payload)?;
+                let coded_profile = still.profile;
+                (Tile::Hevc(still), coded_profile)
             }
-        });
+        };
+        agree(&mut profile, tile_profile)?;
+        if tile
+            .color
+            .is_some_and(|color| color.profile != tile_profile)
+            || tile
+                .bit_depth
+                .is_some_and(|bits| bits != tile_profile.bit_depth())
+        {
+            return Err(unsupported());
+        }
+        tiles.push(coded);
+    }
+    let profile = profile.ok_or_else(unsupported)?;
+    if root
+        .bit_depth
+        .is_some_and(|bits| bits != profile.bit_depth())
+    {
+        return Err(unsupported());
     }
     Ok(Layout {
         dimensions,
         tile_size: (width, height),
         columns,
         tiles,
+        profile,
         color,
         chroma_position,
+        is_grid: true,
     })
 }
 
@@ -446,6 +508,32 @@ fn read_pixels(
     }
 }
 
+fn rgb_filter(color: Color, chroma: ChromaPosition) -> String {
+    let range = if color.full_range { "pc" } else { "tv" };
+    match color.profile {
+        YuvProfile::Sdr => {
+            let chroma = chroma.scale_options();
+            format!(
+                "scale=in_color_matrix=bt709:in_range={range}:out_range=pc:flags=accurate_rnd+full_chroma_int{chroma},format=rgb24"
+            )
+        }
+        YuvProfile::Pq => {
+            let chroma = chroma.zscale_input();
+            let range = if color.full_range { "full" } else { "limited" };
+            // Work in linear Rec.709 with a fixed 100 cd/m² reference and the PQ maximum.
+            format!(
+                concat!(
+                    "zscale=pin=2020:min=2020_ncl:tin=smpte2084:rin={}:cin={}:p=709:m=gbr:t=linear:r=full:npl=100,",
+                    "format=gbrpf32le,tonemap=mobius:param=0.3:desat=0:peak=100,",
+                    "zscale=pin=709:min=gbr:tin=linear:rin=full:p=709:m=gbr:t=iec61966-2-1:r=full:npl=100,",
+                    "format=gbrp,scale=out_range=pc,format=rgb24"
+                ),
+                range, chroma
+            )
+        }
+    }
+}
+
 pub(super) fn decode(
     bytes: &[u8],
     layout: Layout<'_>,
@@ -463,7 +551,12 @@ pub(super) fn decode(
     let deadline = Instant::now() + Duration::from_secs(30);
     let (width, height) = (layout.dimensions.0 as usize, layout.dimensions.1 as usize);
     let (tile_width, tile_height) = (layout.tile_size.0 as usize, layout.tile_size.1 as usize);
-    let mut canvas = vec![0; width * height * 3 / 2];
+    let sample_bytes = usize::from(layout.profile.bit_depth().div_ceil(8));
+    let mut canvas = vec![0; width * height * 3 / 2 * sample_bytes];
+    let input_filter = match layout.profile {
+        YuvProfile::Sdr => "format=pix_fmts=yuv420p|yuvj420p",
+        YuvProfile::Pq => "format=pix_fmts=yuv420p10le",
+    };
     let mut color = layout.color;
     let mut chroma_position = layout.chroma_position;
     for (index, tile) in layout.tiles.into_iter().enumerate() {
@@ -482,6 +575,9 @@ pub(super) fn decode(
                     deadline,
                     observe,
                 )?;
+                if frame_color.profile != layout.profile {
+                    return Err(unsupported());
+                }
                 agree(&mut color, frame_color)?;
                 agree(&mut chroma_position, frame_chroma)?;
                 input.rewind()?;
@@ -515,7 +611,7 @@ pub(super) fn decode(
             "-frames:v",
             "1",
             "-vf",
-            "format=pix_fmts=yuv420p|yuvj420p",
+            input_filter,
             "-threads",
             "1",
             "-c:v",
@@ -530,14 +626,14 @@ pub(super) fn decode(
             &args,
             input,
             deadline,
-            tile_width * tile_height * 3 / 2,
+            tile_width * tile_height * 3 / 2 * sample_bytes,
             observe,
         )?;
         let mut target_plane = 0;
         let mut tile_plane = 0;
         for subsampling in [1, 2, 2] {
-            let target_stride = width / subsampling;
-            let tile_stride = tile_width / subsampling;
+            let target_stride = width / subsampling * sample_bytes;
+            let tile_stride = tile_width / subsampling * sample_bytes;
             let x = (index % layout.columns) * tile_stride;
             let y = (index / layout.columns) * tile_height / subsampling;
             let visible_width = (target_stride - x).min(tile_stride);
@@ -557,14 +653,9 @@ pub(super) fn decode(
     input.rewind()?;
     drop(canvas);
     let size = format!("{width}x{height}");
-    let range = if color.ok_or_else(unsupported)?.full_range {
-        "pc"
-    } else {
-        "tv"
-    };
-    let chroma = chroma_position.ok_or_else(unsupported)?.scale_options();
-    let convert = format!(
-        "scale=in_color_matrix=bt709:in_range={range}:out_range=pc:flags=accurate_rnd+full_chroma_int{chroma},format=rgb24"
+    let convert = rgb_filter(
+        color.ok_or_else(unsupported)?,
+        chroma_position.ok_or_else(unsupported)?,
     );
     let args = [
         "-hide_banner",
@@ -582,7 +673,7 @@ pub(super) fn decode(
         "-f",
         "rawvideo",
         "-pixel_format",
-        "yuv420p",
+        layout.profile.pixel_format(),
         "-video_size",
         &size,
         "-i",

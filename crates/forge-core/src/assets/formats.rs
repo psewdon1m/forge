@@ -244,8 +244,13 @@ fn decode_picture(
     } else {
         "mov"
     };
-    let filter =
+    let scale =
         format!("scale=w='min(iw,{edge})':h='min(ih,{edge})':force_original_aspect_ratio=decrease");
+    let filter = if strict {
+        format!("format=pix_fmts=yuv420p|yuvj420p,{scale},format=rgba")
+    } else {
+        scale
+    };
     let scratch = Scratch::new(format.suffix(), bytes)?;
     let mut args = vec![
         "-hide_banner",
@@ -266,7 +271,13 @@ fn decode_picture(
         "40000000",
     ];
     if strict {
-        args.extend(["-xerror", "-err_detect", "explode", "-noautorotate"]);
+        args.extend([
+            "-xerror",
+            "-noauto_conversion_filters",
+            "-err_detect",
+            "explode",
+            "-noautorotate",
+        ]);
     }
     args.extend(["-i", "fd:"]);
     if strict {

@@ -49,6 +49,8 @@ const AVIF_GRID_PROFILE: &str = "forge.redaction.avif-sdr-grid.v1";
 const AVIF_GRID_RENDERER: &str = "forge-avif-grid-sdr-v1/png-0.18.1";
 const HEIC_GRID_PROFILE: &str = "forge.redaction.heic-sdr-grid.v1";
 const HEIC_GRID_RENDERER: &str = "forge-heic-grid-sdr-v1/png-0.18.1";
+const HEIF_PQ_PROFILE: &str = "forge.redaction.heif-pq-to-sdr.v1";
+const HEIF_PQ_RENDERER: &str = "forge-heif-pq-sdr-v1/png-0.18.1";
 const RAW_PROFILE: &str = "forge.redaction.camera-raw-sensor-sdr.v1";
 const RAW_RENDERER: &str = "forge-camera-raw-sdr-v1/flashraw-0.5.0/png-0.18.1";
 const MAX_FILES: usize = 256;
@@ -71,6 +73,11 @@ fn grid_render_identity(format: AssetFormat) -> Option<(&'static str, &'static s
         AssetFormat::Avif => Some((AVIF_GRID_RENDERER, AVIF_GRID_PROFILE)),
         _ => None,
     }
+}
+
+fn pq_render_identity(format: AssetFormat) -> Option<(&'static str, &'static str)> {
+    matches!(format, AssetFormat::Avif | AssetFormat::Heic)
+        .then_some((HEIF_PQ_RENDERER, HEIF_PQ_PROFILE))
 }
 
 fn unsupported() -> Error {
@@ -131,6 +138,7 @@ impl Plan {
             && static_render_identity(format)
                 .into_iter()
                 .chain(grid_render_identity(format))
+                .chain(pq_render_identity(format))
                 .any(|(renderer, profile)| {
                     self.renderer_version == renderer && self.render_profile == profile
                 })
@@ -684,17 +692,21 @@ fn render(
         raster::render(&bytes, format)?
     } else {
         let image = if matches!(format, AssetFormat::Heic | AssetFormat::Avif) {
-            let (image, grid) =
+            use super::metadata_cleaner::heif::RenderProfile;
+
+            let (image, profile) =
                 super::metadata_cleaner::heif::render(&bytes, format, &mut checkpoint).map_err(
                     |error| match error {
                         Error::Link("CLEAN_FORMAT_UNAVAILABLE", _) => unsupported(),
                         error => error,
                     },
                 )?;
-            if grid {
-                (renderer_version, render_profile) =
-                    grid_render_identity(format).ok_or_else(unsupported)?;
+            (renderer_version, render_profile) = match profile {
+                RenderProfile::Legacy => static_render_identity(format),
+                RenderProfile::Grid => grid_render_identity(format),
+                RenderProfile::ToneMapped => pq_render_identity(format),
             }
+            .ok_or_else(unsupported)?;
             image
         } else {
             sequence::single_rgb(&bytes, format, &mut checkpoint)?
