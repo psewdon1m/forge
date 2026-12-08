@@ -35,7 +35,7 @@ enum Reader<'a> {
     External(Scratch),
     Inline(Vec<String>),
     Extracted(Vec<Option<Vec<u8>>>),
-    Borrowed(Vec<&'a [u8]>),
+    Borrowed(Vec<Vec<&'a [u8]>>),
     Empty,
 }
 
@@ -70,6 +70,10 @@ impl<'a> Members<'a> {
     }
 
     pub(super) fn add_borrowed(&mut self, name: String, bytes: &'a [u8]) -> usize {
+        self.add_borrowed_parts(name, vec![bytes])
+    }
+
+    pub(super) fn add_borrowed_parts(&mut self, name: String, parts: Vec<&'a [u8]>) -> usize {
         let Reader::Borrowed(contents) = &mut self.reader else {
             unreachable!("borrowed member requires a borrowed reader");
         };
@@ -77,11 +81,11 @@ impl<'a> Members<'a> {
         self.entries.push(Member {
             index,
             name,
-            bytes: Some(bytes.len() as u64),
+            bytes: Some(parts.iter().map(|part| part.len() as u64).sum()),
             status: Status::Complete,
             reason: None,
         });
-        contents.push(bytes);
+        contents.push(parts);
         index
     }
 
@@ -211,11 +215,21 @@ impl<'a> Members<'a> {
                 data
             }
             Reader::Borrowed(contents) => {
-                let data = contents[member.index];
-                if data.len() > max {
+                let parts = &contents[member.index];
+                let Some(size) = parts
+                    .iter()
+                    .try_fold(0usize, |size, part| size.checked_add(part.len()))
+                else {
+                    return Ok(Err(StructureIssue::DecodedOutputLimit));
+                };
+                if size > max {
                     return Ok(Err(StructureIssue::DecodedOutputLimit));
                 }
-                data.to_vec()
+                let mut data = Vec::with_capacity(size);
+                for part in parts {
+                    data.extend_from_slice(part);
+                }
+                data
             }
             Reader::Empty => return Ok(Err(StructureIssue::UnsupportedMember)),
         };

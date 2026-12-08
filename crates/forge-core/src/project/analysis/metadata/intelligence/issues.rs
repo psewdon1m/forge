@@ -33,6 +33,16 @@ pub(in crate::project::analysis::metadata) enum StructureIssue {
     PhotoshopDescriptorUnsupported,
     PhotoshopLinkUnresolved,
     ExternalResourceReferenceDetected,
+    HeifItemTableInvalid,
+    HeifItemProfileUnsupported,
+    HeifItemPropertiesInvalid,
+    HeifItemReferencesInvalid,
+    HeifDerivationCycle,
+    HeifItemLocationInvalid,
+    HeifItemConstructionUnsupported,
+    HeifItemProtected,
+    HeifExternalResource,
+    HeifInventoryLimit,
     PdfInputLimit,
     PdfParserLimit,
     PdfParseFailed,
@@ -63,6 +73,7 @@ impl StructureIssue {
             | Self::TiffIfdEntryLimit
             | Self::TiffIfdCountLimit
             | Self::StructureBlockLimit
+            | Self::HeifInventoryLimit
             | Self::PdfInputLimit
             | Self::PdfParserLimit
             | Self::PdfReaderOutputLimit
@@ -87,6 +98,11 @@ impl StructureIssue {
             | Self::PhotoshopSectionInvalid
             | Self::PhotoshopLayerInvalid
             | Self::PhotoshopLinkedObjectInvalid
+            | Self::HeifItemTableInvalid
+            | Self::HeifItemPropertiesInvalid
+            | Self::HeifItemReferencesInvalid
+            | Self::HeifDerivationCycle
+            | Self::HeifItemLocationInvalid
             | Self::PdfParseFailed
             | Self::PdfPageTreeCycle
             | Self::PdfPageParentUnreadable
@@ -95,6 +111,10 @@ impl StructureIssue {
             Self::ArchiveReaderMissing | Self::PdfWorkerFailed => Status::Unavailable,
             Self::PhotoshopDescriptorUnsupported
             | Self::PhotoshopLinkUnresolved
+            | Self::HeifItemProfileUnsupported
+            | Self::HeifItemConstructionUnsupported
+            | Self::HeifItemProtected
+            | Self::HeifExternalResource
             | Self::ExternalResourceReferenceDetected => Status::Partial,
         }
     }
@@ -156,6 +176,34 @@ impl StructureIssue {
             }
             Self::ExternalResourceReferenceDetected => {
                 "An external Photoshop resource is referenced. Its contents were not accessed."
+            }
+            Self::HeifItemTableInvalid => {
+                "The HEIF primary item or item table is missing, inconsistent, or damaged."
+            }
+            Self::HeifItemProfileUnsupported => {
+                "The HEIF item inventory does not cover this box version or representation."
+            }
+            Self::HeifItemPropertiesInvalid => {
+                "A HEIF item property or its association has an invalid index or range."
+            }
+            Self::HeifItemReferencesInvalid => {
+                "A HEIF item reference is malformed, ambiguous, or points to an undeclared item."
+            }
+            Self::HeifDerivationCycle => "The HEIF derived-image item references contain a cycle.",
+            Self::HeifItemLocationInvalid => {
+                "A HEIF local extent is missing, invalid, or outside its data box."
+            }
+            Self::HeifItemConstructionUnsupported => {
+                "The HEIF item uses an unsupported construction or does not declare a bounded length."
+            }
+            Self::HeifItemProtected => {
+                "A HEIF item declares protection. Its payload is not available for extraction."
+            }
+            Self::HeifExternalResource => {
+                "A HEIF item refers to an external resource. Its contents were not accessed."
+            }
+            Self::HeifInventoryLimit => {
+                "The HEIF item inventory reached its item, extent, property, or relationship limit."
             }
             Self::PdfInputLimit => "The PDF exceeds the structure reader's input size limit.",
             Self::PdfParserLimit => "The PDF parser reached a stream-decoding limit.",

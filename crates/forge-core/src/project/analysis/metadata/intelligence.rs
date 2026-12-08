@@ -1,4 +1,5 @@
 mod containers;
+pub(super) mod heif;
 mod issues;
 mod models;
 mod photoshop;
@@ -121,6 +122,8 @@ pub(super) struct Relationship {
     from: String,
     to: String,
     kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    role: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -614,6 +617,7 @@ fn resolve_dependencies(report: &mut Intelligence) {
                 from,
                 to,
                 kind: "references".into(),
+                role: None,
             });
         }
     }
@@ -673,6 +677,10 @@ impl Walk<'_> {
             Some(members)
         } else if bytes.starts_with(b"8BPS") {
             Some(photoshop::inspect(self.report, id, bytes, self.deadline))
+        } else if heif::recognized(bytes) {
+            let extension = suffix(name);
+            structures::inspect(self.report, id, name, &extension, bytes);
+            Some(heif::inspect(self.report, id, bytes, self.deadline))
         } else {
             let extension = suffix(name);
             structures::inspect(self.report, id, name, &extension, bytes);
@@ -736,6 +744,7 @@ impl Walk<'_> {
                 from: id.into(),
                 to: artifact_id.clone(),
                 kind: "contains".into(),
+                role: None,
             });
             self.report.artifacts.push(Artifact {
                 id: artifact_id.clone(),
@@ -756,6 +765,7 @@ impl Walk<'_> {
                     from,
                     to: artifact_id.clone(),
                     kind: "references".into(),
+                    role: None,
                 });
             }
             if let Some(issue) = reason {

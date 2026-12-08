@@ -263,55 +263,70 @@ fn bmff(
     depth: usize,
 ) -> Status {
     while offset < end {
-        let (Some(size), Some(kind)) = (le::<4>(bytes, offset), le::<4>(bytes, offset + 4)) else {
+        let Some(item) = bmff_box(bytes, offset, end) else {
             return Status::Malformed;
         };
-        let (size, header) = match u32::from_be_bytes(size) {
-            0 => ((end - offset) as u64, 8),
-            1 => {
-                let Some(size) = le::<8>(bytes, offset + 8) else {
-                    return Status::Malformed;
-                };
-                (u64::from_be_bytes(size), 16)
-            }
-            size => (u64::from(size), 8),
-        };
-        let Ok(size) = usize::try_from(size) else {
-            return Status::Malformed;
-        };
-        if size < header || size > end - offset {
-            return Status::Malformed;
-        }
-        if !report.block(file, &code(&kind), offset, size) {
+        if !report.block(file, &code(&item.kind), offset, item.end - offset) {
             return Status::Limit;
         }
-        if &kind == b"ftyp" && size >= header + 8 {
+        if &item.kind == b"ftyp" && item.data.len() >= 8 {
             report.fact(
                 file,
                 "ISO BMFF",
                 "Major brand",
-                json!(code(&bytes[offset + header..offset + header + 4])),
+                json!(code(&item.data[..4])),
             );
         }
         if matches!(
-            &kind,
+            &item.kind,
             b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" | b"udta" | b"meta" | b"iprp" | b"ipco"
         ) {
             if depth >= 5 {
                 return Status::Limit;
             }
-            let start = offset + header + usize::from(&kind == b"meta") * 4;
-            if start > offset + size {
+            let start = item.payload + usize::from(&item.kind == b"meta") * 4;
+            if start > item.end {
                 return Status::Malformed;
             }
-            let status = bmff(report, file, bytes, start, offset + size, depth + 1);
+            let status = bmff(report, file, bytes, start, item.end, depth + 1);
             if status != Status::Complete {
                 return status;
             }
         }
-        offset += size;
+        offset = item.end;
     }
     Status::Complete
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BmffBox<'a> {
+    pub kind: [u8; 4],
+    pub start: usize,
+    pub payload: usize,
+    pub end: usize,
+    pub data: &'a [u8],
+}
+
+pub(super) fn bmff_box(bytes: &[u8], start: usize, end: usize) -> Option<BmffBox<'_>> {
+    let available = bytes.get(start..end)?;
+    let size = u32::from_be_bytes(available.get(..4)?.try_into().ok()?);
+    let kind = available.get(4..8)?.try_into().ok()?;
+    let (size, header) = match size {
+        0 => (available.len(), 8),
+        1 => (
+            usize::try_from(u64::from_be_bytes(available.get(8..16)?.try_into().ok()?)).ok()?,
+            16,
+        ),
+        size => (size as usize, 8),
+    };
+    let data = available.get(header..size)?;
+    Some(BmffBox {
+        kind,
+        start,
+        payload: start + header,
+        end: start + size,
+        data,
+    })
 }
 
 fn c_string<'a>(bytes: &'a [u8], offset: &mut usize) -> Option<&'a [u8]> {

@@ -99,7 +99,8 @@ export function StructureEvidence({ view, ...selection }: MetadataSelection & { 
   const [message, setMessage] = useState('');
   const item = report?.artifacts.find(item => item.id === selected);
   const resource = report?.resources?.find(resource => resource.id === selected);
-  const references = report?.relationships.filter(relation => relation.kind === 'references' && relation.from === selected) ?? [];
+  const references = report?.relationships.filter(relation => relation.kind === 'references'
+    && (relation.from === selected || Boolean(relation.role) && relation.to === selected)) ?? [];
   const blocks = report?.blocks.filter(block => block.file === selected) ?? [];
 
   async function exportItem(artifact: Artifact) {
@@ -144,15 +145,18 @@ export function StructureEvidence({ view, ...selection }: MetadataSelection & { 
     </> : <>
       {selected !== 'root' && <button type="button" onClick={() => select('root')}>Show file structure</button>}
       {Boolean(report.resources?.length) && <section className="metadata-report-panel" aria-label="Structure resources">
-        <h3>Resources and layers</h3>
+        <h3>Resources</h3>
         <ResourceTree structure={report} selected={selected} choose={select} />
       </section>}
       {resource && <section className="metadata-report-panel">
         <h3>{resource.name}</h3>
         <p>Offset {resource.offset.toLocaleString()} · {resource.bytes.toLocaleString()} bytes</p>
-        {references.length > 0 && <ul aria-label="Resource references">{references.map(({ to }) => {
-          const target = report.resources?.find(resource => resource.id === to) ?? report.artifacts.find(item => item.id === to);
-          return target && <li key={to}><button type="button" onClick={() => select(to)}>{target.name}</button></li>;
+        {references.length > 0 && <ul aria-label="Resource references">{references.map(({ from, to, role }) => {
+          const id = from === selected ? to : from;
+          const target = report.resources?.find(resource => resource.id === id) ?? report.artifacts.find(item => item.id === id);
+          return target && <li key={`${from}:${to}:${role ?? ''}`}>
+            {role && <span>{role} · </span>}<button type="button" onClick={() => select(id)}>{target.name}</button>
+          </li>;
         })}</ul>}
       </section>}
       {blocks.length > 0 && <section className="metadata-report-panel"><h3>Binary blocks</h3><table aria-label="Binary blocks">

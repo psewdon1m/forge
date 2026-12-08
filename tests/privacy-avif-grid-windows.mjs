@@ -273,7 +273,7 @@ try {
     const source = reported.find(item => path.basename(item.asset.name) === picture.name);
     assert(source, picture.name);
     const deep = await request({ kind: 'metadataDeep', targetId: sourceInspector, resultId: basic.id, versionId: source.asset.versionId });
-    assert.equal(deep.algorithm, 'forge.metadata.deep.v16');
+    assert.equal(deep.algorithm, 'forge.metadata.deep.v17');
     const field = property => deep.structure.observations.find(item => item.group === picture.format.toUpperCase() && item.property === property)?.value;
     assert.deepEqual(field('Primary picture dimensions'), [picture.width, picture.height], picture.name);
     assert.equal(field(picture.format === 'heic' ? 'Configured bit depth' : 'Coded bit depth'), picture.hdr ? 10 : 8);

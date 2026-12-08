@@ -9,7 +9,7 @@ use super::tools::ReaderIssue;
 use super::{semantic::copy_verified_media, *};
 use crate::local_tool::{Scratch, ToolOutput, run_bounded};
 
-const ALGORITHM: &str = "forge.metadata.deep.v16";
+const ALGORITHM: &str = "forge.metadata.deep.v17";
 const TOOL_LIMIT: u64 = 2 * 1024 * 1024;
 const TOOL_DEADLINE: Duration = Duration::from_secs(12);
 const MAX_CACHED_BYTES: usize = 4_195_328;
@@ -208,6 +208,9 @@ impl Project {
                     "Photoshop resource inventory",
                     intelligence::Status::Limit,
                 );
+            }
+            if intelligence::heif::recognized(&bytes) {
+                structure.coverage("root", "HEIF item inventory", intelligence::Status::Limit);
             }
         } else {
             details::builtin(&mut inspection, &bytes, true);

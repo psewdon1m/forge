@@ -275,6 +275,7 @@ impl<'data> Inventory<'_, 'data> {
             from: from.into(),
             to: to.into(),
             kind: kind.into(),
+            role: None,
         });
     }
 

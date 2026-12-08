@@ -1301,7 +1301,8 @@ try {
     const environment = { ...cleanToolEnv, APPDATA: fresh.APPDATA,
       FORGE_TEST_INSTALLATION: installation, FORGE_METADATA_TEST_FIXTURES: fixtures };
     for (const test of ['renderer-assets-desktop', 'metadata-intelligence-desktop', 'metadata-pdf-coverage-desktop',
-      'metadata-speech-coverage-desktop', 'metadata-png-inventory-windows', 'metadata-photoshop-inventory-desktop', 'metadata-source-binding-windows',
+      'metadata-speech-coverage-desktop', 'metadata-png-inventory-windows', 'metadata-photoshop-inventory-desktop',
+      'metadata-heif-inventory-desktop', 'metadata-source-binding-windows',
       'metadata-reader-coverage-desktop', 'metadata-protected-fields-desktop', 'metadata-structure-limits-desktop',
       'metadata-spreadsheet-export-windows', 'metadata-automatic-matrix-desktop',
       'metadata-cleaner-desktop', 'privacy-saver-windows', 'privacy-cleaner-word-preview-windows',
@@ -1329,7 +1330,7 @@ try {
       'verifiedRasterProfiles', 'redactionAnimation', 'highBitTiff', 'avifGrid', 'heicGrid', 'heifPqToSdr', 'heifHlgToSdr', 'heifHlgLarge', 'jpegGainMap', 'cleanerJpegAppearance', 'semanticPolicyRelease',
       'semanticReceiptActorLinkability', 'semanticLocalLayout', 'photoshopMergedTransparency',
       'objStaticGeometry', 'objArchiveMaterials', 'fbxStaticGeometry', 'usdStaticGeometry', 'inspectorPdfCoverage', 'inspectorSpeechCoverage',
-      'inspectorPngInventory', 'inspectorPhotoshopInventory', 'inspectorSourceBinding', 'inspectorReaderCoverage', 'inspectorProtectedFields', 'inspectorStructureLimits',
+      'inspectorPngInventory', 'inspectorPhotoshopInventory', 'inspectorHeifInventory', 'inspectorSourceBinding', 'inspectorReaderCoverage', 'inspectorProtectedFields', 'inspectorStructureLimits',
       'inspectorSpreadsheetLiteral', 'inspectorAutomaticMatrix', 'verifiedSaverPdfForms', 'cleanerSavedWordPreview'] } : {}),
     installedCargoNotices: { crates: rustNoticeIndex.length, files: rustNoticeIndex.reduce((total, crate) => total + crate.files.length, 0) },
     launchedExactSlotAndCreatedLocalProject: true, runtime: check.electron,

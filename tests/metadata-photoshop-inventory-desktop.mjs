@@ -140,7 +140,7 @@ try {
   const reports = {};
   for (const [name, bytes] of Object.entries(fixtures)) {
     const report = reports[name] = await request('metadataDeep', selection(name));
-    assert.equal(report.algorithm, 'forge.metadata.deep.v16');
+    assert.equal(report.algorithm, 'forge.metadata.deep.v17');
     assert.equal(report.fileSha256, sha(bytes), name);
     for (const node of (report.structure.resources ?? []).filter(row => row.id.startsWith('root:'))) {
       assert(node.offset >= 0 && node.bytes >= 0 && node.offset + node.bytes <= bytes.length, JSON.stringify(node));

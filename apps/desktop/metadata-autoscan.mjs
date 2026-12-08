@@ -59,7 +59,8 @@ function collectRisks(item, pass, report) {
         report.structure?.observations?.some(field => field.evidence?.protection === 'source_embedded_path')) {
       note('embeddedPath', 'removeMetadata');
     }
-    if (report.structure?.relationships?.some(relation => relation.kind === 'references')) {
+    if (report.structure?.relationships?.some(relation => relation.kind === 'references') ||
+        report.structure?.diagnostics?.some(diagnostic => diagnostic.reason === 'heif_external_resource')) {
       note('resourceReference', 'reviewRepresentations');
     }
   }
