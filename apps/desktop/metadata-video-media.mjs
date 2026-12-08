@@ -3,6 +3,7 @@ import { statSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { ffmpeg } from './media-decoder.mjs';
+import { nativeToolPath } from './native-tool-path.mjs';
 
 export const mediaDemuxers = 'mov,matroska,wav,aiff,mp3,aac,flac,ogg,avi,asf,mpeg,mpegts,image2,image2pipe,png_pipe,jpeg_pipe,tiff_pipe,webp_pipe,gif';
 
@@ -18,7 +19,7 @@ export async function streamMedia(program, source, cwd, args, signal, consume) {
   const file = await open(source, 'r');
   const { SystemRoot, WINDIR } = process.env;
   try {
-    const child = spawn(program, args, {
+    const child = spawn(nativeToolPath(program), args, {
       stdio: [file.fd, 'pipe', 'pipe'], signal, cwd, windowsHide: true,
       env: { SystemRoot, WINDIR, TEMP: cwd, TMP: cwd },
     });

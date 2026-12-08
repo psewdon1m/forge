@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { mkdtemp, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { open, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { loopbackHost, postLoopback } from './loopback-http.mjs';
+import { nativeToolPath } from './native-tool-path.mjs';
 
 const provider = 'whisper.cpp';
 const route = '/inference';
@@ -85,19 +85,21 @@ export async function transcribeLocalWav(audio, durationMs, language, signal, po
   return output && { ...output, responseSha256: sha(raw) };
 }
 
-export async function transcribeBundledWav(runtime, audio, durationMs, language, signal) {
+export async function transcribeBundledWav(runtime, audio, durationMs, language, signal, privacyWork) {
   if (!['auto', 'en', 'ru'].includes(language) || audio.length > audioLimit) throw new Error('Invalid speech input');
   signal.throwIfAborted();
   const whisper = path.join(runtime, 'whisper');
-  const temporary = await mkdtemp(path.join(tmpdir(), 'forge-speech-'));
+  const work = await privacyWork.create();
   try {
-    const wav = path.join(temporary, 'speech.wav');
-    const output = path.join(temporary, 'transcript');
+    const wav = path.join(work.directory, 'speech.wav');
+    const output = path.join(work.directory, 'transcript');
     await writeFile(wav, audio, { flag: 'wx' });
-    await run(path.join(whisper, 'whisper-cli.exe'), [
-      '--model', path.join(whisper, 'ggml-tiny.bin'), '--file', wav, '--language', language,
-      '--no-gpu', '--threads', '3', '--output-json', '--output-file', output,
-    ], { signal, windowsHide: true, maxBuffer: replyLimit, timeout: 90_000 });
+    const { SystemRoot, WINDIR } = process.env;
+    await run(nativeToolPath(path.join(whisper, 'whisper-cli.exe')), [
+      '--model', nativeToolPath(path.join(whisper, 'ggml-tiny.bin')), '--file', nativeToolPath(wav), '--language', language,
+      '--no-gpu', '--threads', '3', '--output-json', '--output-file', path.toNamespacedPath(output),
+    ], { signal, windowsHide: true, maxBuffer: replyLimit, timeout: 90_000, cwd: nativeToolPath(work.directory),
+      env: { SystemRoot, WINDIR, TEMP: work.directory, TMP: work.directory } });
     if ((await stat(output + '.json')).size > replyLimit) throw new Error('Transcript exceeds the reading limit');
     const raw = await readFile(output + '.json');
     const json = JSON.parse(raw);
@@ -112,7 +114,7 @@ export async function transcribeBundledWav(runtime, audio, durationMs, language,
     })), durationMs);
     return parsed && { ...parsed, responseSha256: sha(raw) };
   } finally {
-    await rm(temporary, { recursive: true, force: true });
+    await work.close();
   }
 }
 

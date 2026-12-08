@@ -188,6 +188,24 @@ pub(crate) fn run_bounded(
 ) -> Result<ToolOutput> {
     let (deadline, output_limit) = limits;
     checkpoint()?;
+    #[cfg(windows)]
+    let verbatim_program;
+    #[cfg(windows)]
+    let program = {
+        use std::os::windows::ffi::OsStrExt;
+
+        if program.is_absolute() && program.as_os_str().encode_wide().count() >= 260 {
+            // Windows returns a verbatim path here, which CreateProcess can open
+            // even when a packaged executable exceeds the ordinary path limit.
+            let Ok(path) = fs::canonicalize(program) else {
+                return Ok(ToolOutput::Failed);
+            };
+            verbatim_program = path;
+            verbatim_program.as_path()
+        } else {
+            program
+        }
+    };
     let mut command = Command::new(program);
     command
         .args(args)

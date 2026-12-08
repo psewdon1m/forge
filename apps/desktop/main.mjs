@@ -204,7 +204,7 @@ const metadataIntelligence = new MetadataIntelligence({
   privacyWork,
   rendererDirectory, objectRuntime: path.isAbsolute(objectRuntime) ? objectRuntime : undefined,
   transcribe: (audio, duration, language, signal) => bundledSpeech
-    ? transcribeBundledWav(objectRuntime, audio, duration, language, signal)
+    ? transcribeBundledWav(objectRuntime, audio, duration, language, signal, privacyWork)
     : transcribeLocalWav(audio, duration, language, signal, speechPort),
   prepare: (input, destination, signal) => metadataDetails(input, 'metadataSemantic', { destination }, { signal }),
   prepareFull: async (input, destination, signal) => {

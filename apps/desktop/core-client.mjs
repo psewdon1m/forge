@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { nativeToolPath } from './native-tool-path.mjs';
 
 const maxRequestBytes = 2 * 1024 * 1024;
 const maxResponseBytes = 40 * 1024 * 1024;
@@ -20,7 +21,7 @@ export class CoreClient {
   #closed = false;
 
   constructor(executable) {
-    this.#process = spawn(executable, [], { shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    this.#process = spawn(nativeToolPath(executable), [], { shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
     this.#process.stdout.on('data', chunk => this.#receive(chunk));
     this.#process.stdin.on('error', () => this.#failAll(new Error('Forge Core input is unavailable')));
     this.#process.once('error', () => this.#failAll(new Error('Forge Core could not start')));

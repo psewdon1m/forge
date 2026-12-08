@@ -101,7 +101,7 @@ try {
   if (python) {
     const ascii = path.join(run, 'scene.usda');
     await writeFile(ascii, '#usda 1.0\n(\n    "' + privateTitle + '"\n)\ndef Xform "GeometryAnchor" {}\n');
-    execFileSync(python, ['-I', '-c', 'from pxr import Sdf; import sys; assert Sdf.Layer.FindOrOpen(sys.argv[1]).Export(sys.argv[2])',
+    execFileSync(path.toNamespacedPath(python), ['-I', '-c', 'from pxr import Sdf; import sys; assert Sdf.Layer.FindOrOpen(sys.argv[1]).Export(sys.argv[2])',
       ascii, scene], { windowsHide: true, timeout: 25_000 });
   }
   await chromeCommand(page, 'File', 'Revert to Saved Project…');

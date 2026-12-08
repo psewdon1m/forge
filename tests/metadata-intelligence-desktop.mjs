@@ -76,7 +76,7 @@ async function startSpeech() {
 }
 
 function fixtureTool(program, args) {
-  execFileSync(program, args, { windowsHide: true, stdio: 'pipe', timeout: 30_000 });
+  execFileSync(path.toNamespacedPath(program), args, { windowsHide: true, stdio: 'pipe', timeout: 30_000 });
 }
 
 function windowsProbe(script) {

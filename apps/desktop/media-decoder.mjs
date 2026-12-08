@@ -4,6 +4,7 @@ import { chmod, open, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { historyText } from './project-history.mjs';
+import { nativeToolPath } from './native-tool-path.mjs';
 
 const maxOutput = 256 * 1024 * 1024;
 let pending = Promise.resolve();
@@ -19,14 +20,15 @@ export function ffmpeg() {
   const bundled = process.resourcesPath && path.join(process.resourcesPath, 'bin', 'metadata-tools', file);
   const candidates = configured ? [configured] : [bundled, ...(process.env.PATH ?? '').split(path.delimiter)
     .filter(directory => path.isAbsolute(directory)).map(directory => path.join(directory, file))].filter(Boolean);
-  return candidates.find(candidate => path.isAbsolute(candidate) && statSync(candidate, { throwIfNoEntry: false })?.isFile());
+  const executable = candidates.find(candidate => path.isAbsolute(candidate) && statSync(candidate, { throwIfNoEntry: false })?.isFile());
+  return executable && nativeToolPath(executable);
 }
 
 export async function runWorkflowMedia(args, cwd, onProgress, executable = ffmpeg(), signal, outputDuration) {
   if (!executable) throw new Error('FFmpeg is required for this media format.');
   const { SystemRoot, WINDIR } = process.env;
   const progressArgs = onProgress ? ['-nostats', '-stats_period', '0.5', '-progress', 'pipe:1'] : [];
-  const child = spawn(executable, ['-hide_banner', '-loglevel', onProgress ? 'level+info' : 'error',
+  const child = spawn(nativeToolPath(executable), ['-hide_banner', '-loglevel', onProgress ? 'level+info' : 'error',
     '-nostdin', '-n', '-threads', '2', '-max_alloc', '268435456', ...progressArgs, ...args], {
     cwd, env: { SystemRoot, WINDIR, TEMP: cwd, TMP: cwd },
     windowsHide: true, signal, stdio: ['ignore', onProgress ? 'pipe' : 'ignore', 'pipe'],

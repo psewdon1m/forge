@@ -6,6 +6,7 @@ import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
+import { nativeToolPath } from './native-tool-path.mjs';
 
 const run = promisify(execFile);
 const maximumBytes = 512 * 1024 * 1024;
@@ -75,7 +76,7 @@ export function metadataRuntime(resourcesPath, version, onPreparation = () => {}
       await pipeline(Readable.fromWeb(await publicArchive(endpoint, signal)), cap, createWriteStream(archive, { flags: 'wx' }), { signal });
       if (received !== data.bytes) throw new Error('Metadata runtime download is incomplete');
       failureCode = 'METADATA_RUNTIME_INSTALL';
-      await run(path.join(resourcesPath, '..', 'forge-update-helper.exe'), ['install-metadata-runtime', archive], {
+      await run(nativeToolPath(path.join(resourcesPath, '..', 'forge-update-helper.exe')), ['install-metadata-runtime', archive], {
         windowsHide: true, timeout: 180_000, maxBuffer: 64 * 1024,
       });
     } finally {
