@@ -6,13 +6,17 @@ import { _electron } from '@playwright/test';
 import { PrivacyWork } from '../apps/desktop/privacy-work.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
+const installation = process.env.FORGE_TEST_INSTALLATION;
+const active = installation && JSON.parse(await readFile(path.join(installation, 'active.json'), 'utf8'));
+const slot = active && path.join(installation, 'slots', active.slot);
 const qualification = path.join(root, '.local', 'qualification');
 await mkdir(qualification, { recursive: true });
 const run = await mkdtemp(path.join(qualification, 'privacy-work-crash-'));
-const profile = path.join(run, 'Profile');
-const launch = () => _electron.launch({ executablePath: electron, args: [root], env: {
-  ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: profile,
-} });
+const profile = path.join(slot ? path.dirname(installation) : run, 'Profile');
+const launch = () => _electron.launch({ executablePath: slot ? path.join(slot, 'Forge.exe') : electron, args: slot ? [] : [root],
+  env: slot ? { ...process.env, FORGE_INSTALLATION_ROOT: installation } : {
+    ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: profile,
+  } });
 
 let app;
 const live = await new PrivacyWork(profile).create();
@@ -49,7 +53,7 @@ try {
   await assert.rejects(readdir(staged.lease), { code: 'ENOENT' });
   assert.equal(await readFile(path.join(live.directory, 'live.txt'), 'utf8'), 'other live owner');
   assert.deepEqual(await readdir(staged.base), [path.basename(path.dirname(live.directory))]);
-  console.log(`Electron hard-exit and restart recovered four private fixtures and preserved the live owner. Evidence directory: ${run}`);
+  console.log(`${slot ? 'Installed' : 'Development'} Electron hard-exit and restart recovered four private fixtures and preserved the live owner. Evidence directory: ${run}`);
 } finally {
   await app?.close();
   await live.close();
