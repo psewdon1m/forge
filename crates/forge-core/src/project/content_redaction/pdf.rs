@@ -14,6 +14,7 @@ use crate::{
     project::{
         metadata_cleaner::read_bounded,
         privacy::{
+            budget::{BatchBudget, MAX_CANONICAL_PAGE_PIXELS, MAX_CANONICAL_PAGES},
             receipts::{self, PagePixels},
             svg,
         },
@@ -21,8 +22,6 @@ use crate::{
 };
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-
-const MAX_PAGES: u32 = 128;
 
 pub(super) fn document_renderer(format: AssetFormat) -> Option<&'static str> {
     match format {
@@ -173,7 +172,7 @@ impl DocumentRaster {
         } else {
             self.raster_output.is_none()
         };
-        (1..=MAX_PAGES).contains(&self.page_count)
+        (1..=MAX_CANONICAL_PAGES).contains(&self.page_count)
             && valid_output
             && is_digest(&self.source_sha256)
             && if office::supported(format) {
@@ -187,7 +186,8 @@ impl DocumentRaster {
 fn valid_page_pixels(pixels: &PagePixels) -> bool {
     (1..=14_400_000).contains(&pixels.width_mpt)
         && (1..=14_400_000).contains(&pixels.height_mpt)
-        && (1..=20_000_000).contains(&(u64::from(pixels.width) * u64::from(pixels.height)))
+        && (1..=MAX_CANONICAL_PAGE_PIXELS)
+            .contains(&(u64::from(pixels.width) * u64::from(pixels.height)))
         && is_digest(&pixels.pixel_sha256)
 }
 
@@ -491,8 +491,13 @@ impl Project {
             return Err(render_mismatch());
         }
         let mut receipts = BTreeMap::new();
+        let mut budget = BatchBudget::raster_scan();
         for DraftRasterPage { page, pixels } in rendered.pages {
-            if !valid_page_pixels(&pixels) || receipts.insert(page, pixels).is_some() {
+            if !valid_page_pixels(&pixels) {
+                return Err(render_mismatch());
+            }
+            budget.charge(u64::from(pixels.width) * u64::from(pixels.height))?;
+            if receipts.insert(page, pixels).is_some() {
                 return Err(render_mismatch());
             }
         }

@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 use super::{Result, facts::NeutralDocument, valid_hash};
-use crate::{Error, project::privacy::receipts::PagePixels};
+use crate::{
+    Error,
+    project::privacy::{budget::MAX_CANONICAL_PAGE_PIXELS, receipts::PagePixels},
+};
 
 pub(super) const PROFILE: &str = "semantic-counterfactual-render-v1";
 pub(super) const CASES: [&str; 2] = ["short-identity", "long-multirecord"];
@@ -92,7 +95,8 @@ impl SemanticRender {
         if !valid_hash(&pixels.pixel_sha256)
             || !(1..=14_400_000).contains(&pixels.width_mpt)
             || !(1..=14_400_000).contains(&pixels.height_mpt)
-            || !(1..=20_000_000).contains(&(u64::from(pixels.width) * u64::from(pixels.height)))
+            || !(1..=MAX_CANONICAL_PAGE_PIXELS)
+                .contains(&(u64::from(pixels.width) * u64::from(pixels.height)))
         {
             return Err(incomplete());
         }

@@ -9,6 +9,7 @@ import { literalDocumentInput, literalDocumentMarkup, maxLiteralBytes } from './
 import { renderPrivacyWordPages } from './privacy-word.mjs';
 import { officeInput, officeRuntimeDigest, renderOfficeInContainer } from './privacy-office.mjs';
 import { renderStaticSvg } from './privacy-svg.mjs';
+import { BatchBudget, documentLimits, legacyPdfPixelLimits, rasterScanLimits, verifiedRasterOutputLimits } from './privacy-budget.mjs';
 import pdfLib from 'pdf-lib';
 
 const { PDFDocument } = pdfLib;
@@ -54,7 +55,7 @@ export async function convertWorkflowPdf(rendererDirectory, source, format, page
 }
 
 export async function flattenWorkflowPdf(rendererDirectory, source, destination) {
-  const limit = 128 * 1024 * 1024;
+  const limit = verifiedRasterOutputLimits.itemLimit;
   await withDocumentRenderer(rendererDirectory, 'workflow-pdf.html', source, async ({ size, evaluate }) => {
     async function invoke(method, argument) {
       const result = await evaluate(`window.workflowPdf.${method}(${argument})`);
@@ -62,9 +63,10 @@ export async function flattenWorkflowPdf(rendererDirectory, source, destination)
       return result.value;
     }
     const count = await invoke('open', size);
-    if (!Number.isSafeInteger(count) || count < 1 || count > 128) throw new Error('PDF page limit reached.');
+    if (!Number.isSafeInteger(count) || count < 1 || count > documentLimits.pages) throw new Error('PDF page limit reached.');
     const pdf = await PDFDocument.create({ updateMetadata: false });
-    let bytes = 0, pixels = 0;
+    let bytes = 0;
+    const pixels = new BatchBudget(legacyPdfPixelLimits);
     for (let page = 1; page <= count; page++) {
       const image = await invoke('raster', page);
       bytes += image.bytes.length;
@@ -72,8 +74,7 @@ export async function flattenWorkflowPdf(rendererDirectory, source, destination)
         throw new Error('PDF raster limit reached.');
       }
       const raster = await pdf.embedPng(new Uint8Array(image.bytes));
-      pixels += raster.width * raster.height;
-      if (pixels > 80_000_000) throw new Error('PDF raster limit reached.');
+      if (!pixels.charge(raster.width * raster.height)) throw new Error('PDF raster limit reached.');
       pdf.addPage([image.width, image.height]).drawImage(raster, { x: 0, y: 0, width: image.width, height: image.height });
     }
     const flattened = await pdf.save({ addDefaultPage: false, updateFieldAppearances: false });
@@ -94,7 +95,7 @@ async function renderPrivacyPages(rendererDirectory, source, sourceSha256, rende
       return result.value;
     }
     const count = await invoke('open', [size, Boolean(sourceSha256)]);
-    if (!Number.isSafeInteger(count) || count < 1 || count > 128) throw pdfError('LIMIT', 'PDF page limit reached.');
+    if (!Number.isSafeInteger(count) || count < 1 || count > documentLimits.pages) throw pdfError('LIMIT', 'PDF page limit reached.');
     if (expectedSheets) {
       const sheets = await invoke('worksheetPages', []);
       if (sheets.length !== expectedSheets.length || sheets[0]?.page !== 1
@@ -178,7 +179,7 @@ async function renderDocumentPages(rendererDirectory, source, { format, sha256, 
     return renderRasterStates({ pages: [page], animated: false, output: 'png' }, render, signal);
   }
   if (rasterSequence) {
-    const bytes = await readStagedDocument(source, stagedSha256, 128 * 1024 * 1024);
+    const bytes = await readStagedDocument(source, stagedSha256, documentLimits.stagedBytes);
     const sequence = readRasterSequence(bytes);
     if (forceRasterPdf) sequence.output = 'pdf';
     return renderRasterStates(sequence, render, deadline ?? AbortSignal.timeout(60_000));
@@ -187,7 +188,7 @@ async function renderDocumentPages(rendererDirectory, source, { format, sha256, 
   if (format === 'docx') return renderPrivacyWordPages(rendererDirectory, source, stagedSha256 ?? sha256, render, deadline);
   const office = officeInput(format);
   if (!office && !literalDocumentInput(format)) throw pdfError('REDACTION_RENDER_UNSUPPORTED', 'A complete rendering profile is unavailable.');
-  const bytes = await readStagedDocument(source, stagedSha256 ?? sha256, office ? 32 * 1024 * 1024 : maxLiteralBytes);
+  const bytes = await readStagedDocument(source, stagedSha256 ?? sha256, office ? documentLimits.officeStagedBytes : maxLiteralBytes);
   const intermediate = source + '.pdf';
   try {
     const pdfSha256 = office ? await renderOfficeInContainer(format, bytes, intermediate, runtimeSha256, deadline)
@@ -213,13 +214,12 @@ export async function scanSemanticVisual(rendererDirectory, source, snapshot, ru
   const office = semanticOfficeProof(snapshot);
   return renderDocumentPages(rendererDirectory, source, { ...snapshot, runtimeSha256: office?.runtimeSha256 }, async (pageCount, raster, signal, presentation) => {
     const pages = [];
-    let pixels = 0;
+    const pixels = new BatchBudget(rasterScanLimits);
     let textBytes = 0;
     for (let number = 1; number <= pageCount; number++) {
       signal.throwIfAborted();
       const page = await raster(number, 'rgb');
-      pixels += page.width * page.height;
-      if (pixels > 128_000_000) throw pdfError('LIMIT', 'The source exceeds the visible OCR pixel limit.');
+      if (!pixels.charge(page.width * page.height)) throw pdfError('LIMIT', 'The source exceeds the visible OCR pixel limit.');
       const lines = await recognizeVisiblePage(encodeRasterPng(page), runtime, signal);
       const visible = lines.map(line => line.text).join('\n');
       textBytes += Buffer.byteLength(visible) + 1;
@@ -248,7 +248,7 @@ export async function reviewSemanticVisual(rendererDirectory, source, snapshot, 
     const pixelSha256 = byteDigest(page.pixels);
     if (pixelSha256 !== proof.pixelSha256) throw pdfError('SOURCE_CHANGED', 'The visible source page changed.');
     const png = encodeRasterPng(page);
-    if (png.length > 24 * 1024 * 1024) throw pdfError('LIMIT', 'The visible source preview exceeds the size limit.');
+    if (png.length > documentLimits.previewBytes) throw pdfError('LIMIT', 'The visible source preview exceeds the size limit.');
     return { png: png.toString('base64'), pixelSha256, width: page.width, height: page.height };
   });
 }
@@ -258,7 +258,7 @@ export async function reviewRedactionDocumentPage(rendererDirectory, source, sna
   return renderDocumentPages(rendererDirectory, source, { ...snapshot, runtimeSha256 }, async (pageCount, raster, _signal, presentation) => {
     if (!Number.isSafeInteger(page) || page < 1 || page > pageCount) throw pdfError('RENDER_MISMATCH', 'The selected PDF page is unavailable.');
     const { preview, pixels, ...geometry } = await raster(page, 'review', regions);
-    if (preview.byteLength > 24 * 1024 * 1024) throw pdfError('LIMIT', 'The PDF preview exceeds the size limit.');
+    if (preview.byteLength > documentLimits.previewBytes) throw pdfError('LIMIT', 'The PDF preview exceeds the size limit.');
     const original = regions.length ? (await raster(page, 'rgb')).pixels : pixels;
     await writeFile(originalRaster, original, { flag: 'wx', mode: 0o600 });
     const inspection = inspectPage && await inspectPage({
@@ -287,7 +287,7 @@ export function renderRedactionThumbnails(rendererDirectory, source, snapshot, e
       throw pdfError('SOURCE_CHANGED', 'The source preview changed. Reopen this review.');
     }
     const thumbnails = [];
-    let pixels = 0;
+    const pixels = new BatchBudget(rasterScanLimits);
     for (const number of pages) {
       signal.throwIfAborted();
       let page;
@@ -296,8 +296,7 @@ export function renderRedactionThumbnails(rendererDirectory, source, snapshot, e
         signal.throwIfAborted();
         return { source: identity, thumbnails, stopped: 'render' };
       }
-      pixels += page.width * page.height;
-      if (pixels > 128_000_000) return { source: identity, thumbnails, stopped: 'limit' };
+      if (!pixels.charge(page.width * page.height)) return { source: identity, thumbnails, stopped: 'limit' };
       thumbnails.push({ page: number, png: redactionThumbnail(page) });
     }
     return { source: identity, thumbnails };
@@ -314,12 +313,11 @@ export function renderRedactionDraftPages(rendererDirectory, source, snapshot, r
       throw pdfError('RENDER_MISMATCH', 'A selected page or frame is unavailable.');
     }
     const pages = [];
-    let totalPixels = 0;
+    const pixelsBudget = new BatchBudget(rasterScanLimits);
     for (const number of numbers) {
       signal.throwIfAborted();
       const { width, height, widthMpt, heightMpt, pixels } = await raster(number, 'rgb');
-      totalPixels += width * height;
-      if (totalPixels > 128_000_000) throw pdfError('LIMIT', 'The selected pages exceed the mask copy pixel limit.');
+      if (!pixelsBudget.charge(width * height)) throw pdfError('LIMIT', 'The selected pages exceed the mask copy pixel limit.');
       pages.push({ page: number, pixels: { width, height, widthMpt, heightMpt, pixelSha256: byteDigest(pixels) } });
     }
     signal.throwIfAborted();

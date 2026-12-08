@@ -4,7 +4,9 @@ use image::{DynamicImage, ImageDecoder};
 use serde::{Deserialize, Serialize};
 
 use super::{Error, Result};
-use crate::{AssetFormat, assets::image_reader};
+use crate::{
+    AssetFormat, assets::image_reader, project::privacy::budget::MAX_CANONICAL_PAGE_PIXELS,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,7 +32,7 @@ pub(super) fn render(source: &[u8], format: AssetFormat) -> Result<(u32, u32, Ve
         .into_decoder()
         .map_err(|_| Error::AssetIntegrity)?;
     let (width, height) = decoder.dimensions();
-    if u64::from(width) * u64::from(height) > 20_000_000 {
+    if u64::from(width) * u64::from(height) > MAX_CANONICAL_PAGE_PIXELS {
         return Err(Error::Limit);
     }
     if decoder

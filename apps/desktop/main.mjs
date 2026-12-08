@@ -23,6 +23,7 @@ import { conversionTargets, relativeFolder, saverExportFolder, WorkflowRunner } 
 import { renderRedactionDraftPages, renderRedactionThumbnails, reviewRedactionDocumentPage, reviewSemanticVisual, scanSemanticVisual, withRedactionDocumentSource } from './workflow-pdf.mjs';
 import { findRedactionMasks } from './redaction-suggestions.mjs';
 import { PrivacyWorkQueue } from './privacy-work-queue.mjs';
+import { documentLimits } from './privacy-budget.mjs';
 import { prepareSemanticReport } from './privacy-semantic.mjs';
 import { PrivacyWork } from './privacy-work.mjs';
 import { mountRendererAssets, rendererPage, rendererScheme } from './renderer-assets.mjs';
@@ -2568,7 +2569,7 @@ const semanticVisualScans = new Map();
 const redactionPreviews = new Map();
 const redactionReviewJobs = new Map();
 const validRedactionId = value => typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
-const validRedactionPage = value => Number.isSafeInteger(value) && value >= 1 && value <= 128;
+const validCanonicalPage = value => Number.isSafeInteger(value) && value >= 1 && value <= documentLimits.pages;
 
 async function requestRedactionPreview(input) {
   const { operationId, projectId, targetId } = input;
@@ -2602,8 +2603,8 @@ async function loadRedactionThumbnails(input) {
   const { projectId, targetId, sourceVersion, operationId, source, pages } = input;
   if (![targetId, sourceVersion, operationId].every(validRedactionId)
       || typeof source !== 'string' || !/^[a-f0-9]{64}$/.test(source)
-      || !Array.isArray(pages) || !pages.length || pages.length > 128
-      || !pages.every(validRedactionPage) || new Set(pages).size !== pages.length) {
+      || !Array.isArray(pages) || !pages.length || pages.length > documentLimits.pages
+      || !pages.every(validCanonicalPage) || new Set(pages).size !== pages.length) {
     return projectError('INVALID_INPUT', 'Choose valid pages or frames to preview.');
   }
   const key = targetId.toLowerCase();
@@ -2644,7 +2645,7 @@ async function suggestRedactionMasks(input) {
   const { projectId, targetId, sourceVersion, operationId, page, binding, kind, query } = input;
   if (![targetId, sourceVersion, operationId].every(validRedactionId)
       || typeof binding !== 'string' || !/^[a-f0-9]{64}$/.test(binding)
-      || (page !== undefined && !validRedactionPage(page))
+      || (page !== undefined && !validCanonicalPage(page))
       || !['text', 'faces'].includes(kind)
       || (kind === 'text' && (typeof query !== 'string' || query.length > 128))) {
     return projectError('REDACTION_MASK_INVALID', 'Choose a valid preview and mask search.');
@@ -2695,11 +2696,11 @@ async function copyRedactionMask(input) {
   const { projectId, targetId, sourceVersion, operationId, request } = input;
   const destination = request?.destination;
   const selected = destination?.kind === 'selected' && Array.isArray(destination.pages)
-    && destination.pages.length > 0 && destination.pages.length < 128
+    && destination.pages.length > 0 && destination.pages.length < documentLimits.pages
     && new Set(destination.pages).size === destination.pages.length
-    && destination.pages.every(page => validRedactionPage(page) && page !== request.page);
+    && destination.pages.every(page => validCanonicalPage(page) && page !== request.page);
   const validRevision = value => validRedactionId(value) || (typeof value === 'string' && /^[a-f0-9]{64}$/.test(value));
-  if (![targetId, sourceVersion, operationId].every(validRedactionId) || !validRedactionPage(request?.page) || !validRevision(request.revision)
+  if (![targetId, sourceVersion, operationId].every(validRedactionId) || !validCanonicalPage(request?.page) || !validRevision(request.revision)
       || typeof request.binding !== 'string' || !/^[0-9a-f]{64}$/.test(request.binding)
       || !Number.isInteger(request.index) || request.index < 0 || request.index >= 256
       || (!selected && destination?.kind !== 'all')) {
@@ -2791,7 +2792,7 @@ async function reviewSemanticSourcePage(input) {
   const current = currentAsset(input);
   if (!current.ok) return current;
   const { targetId, sourceVersion, page } = input;
-  if (!Number.isSafeInteger(page) || page < 1 || page > 128) {
+  if (!validCanonicalPage(page)) {
     return projectError('INVALID_INPUT', 'Choose an inventoried source page.');
   }
   const proof = await coreRequestWhenAvailable(input, { kind: 'semanticVisualProof', targetId, sourceVersion, page });
@@ -2853,7 +2854,7 @@ async function reviewRedactionDocument(input, approving = false, { signal, inspe
   const current = currentAsset(input);
   if (!current.ok) return current;
   const { targetId, sourceVersion, page, regions, approvalToken } = input;
-  if (!Number.isSafeInteger(page) || page < 1 || page > 128 || !Array.isArray(regions) || regions.length > 256 || regions.some(region =>
+  if (!validCanonicalPage(page) || !Array.isArray(regions) || regions.length > 256 || regions.some(region =>
     !region || Object.keys(region).length !== 4 || !['x0', 'y0', 'x1', 'y1'].every(key => Number.isSafeInteger(region[key]) && region[key] >= 0)) ||
     approving && (typeof approvalToken !== 'string' || !/^[a-f0-9]{64}$/.test(approvalToken))) {
     return projectError('REDACTION_MASK_INVALID', 'Choose a page and valid mask rectangles.');

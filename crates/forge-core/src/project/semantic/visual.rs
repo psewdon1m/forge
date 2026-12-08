@@ -12,9 +12,11 @@ use super::{
     outdated, source_limit, unsupported, valid_hash,
 };
 use crate::project::content_redaction::{office, pdf::StagedRedactionDocument};
+use crate::project::privacy::budget::{
+    BatchBudget, MAX_CANONICAL_PAGE_PIXELS, MAX_CANONICAL_PAGES,
+};
 
 pub(super) const PROFILE: &str = "visible-rgb-v1/tesseract-7.0.0/tessdata-fast-4.1.0/eng+rus";
-const MAX_PIXELS: u64 = 128_000_000;
 const MAX_TEXT: usize = 256 * 1024;
 pub(super) const MIN_CONFIDENCE: u8 = 80;
 
@@ -143,7 +145,7 @@ impl VisualResult {
         }
         if self.profile != PROFILE
             || self.page_count != self.pages.len()
-            || !(1..=128).contains(&self.page_count)
+            || !(1..=MAX_CANONICAL_PAGES as usize).contains(&self.page_count)
             || (matches!(
                 format,
                 AssetFormat::Jpeg | AssetFormat::Svg | AssetFormat::Svgz
@@ -152,7 +154,7 @@ impl VisualResult {
             return Err(incomplete());
         }
         let hash = digest(&serde_json::to_vec(&self)?);
-        let mut total_pixels = 0;
+        let mut budget = BatchBudget::raster_scan();
         let mut source_text = String::new();
         let mut locations = Vec::new();
         let mut page_starts = BTreeSet::new();
@@ -160,7 +162,7 @@ impl VisualResult {
         for (index, page) in self.pages.into_iter().enumerate() {
             let pixels = u64::from(page.width) * u64::from(page.height);
             if page.number as usize != index + 1
-                || !(1..=20_000_000).contains(&pixels)
+                || !(1..=MAX_CANONICAL_PAGE_PIXELS).contains(&pixels)
                 || !valid_hash(&page.pixel_sha256)
                 || page.lines.len() > 256
                 || (format != AssetFormat::Pdf
@@ -169,10 +171,7 @@ impl VisualResult {
             {
                 return Err(incomplete());
             }
-            total_pixels += pixels;
-            if total_pixels > MAX_PIXELS {
-                return Err(Error::Limit);
-            }
+            budget.charge(pixels)?;
             page_starts.insert(locations.len());
             for (index, line) in page.lines.iter().enumerate() {
                 let [x, y, width, height] = line.rect;

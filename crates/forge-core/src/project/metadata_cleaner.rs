@@ -21,7 +21,7 @@ use std::{
 use super::content_redaction::sequence;
 use super::privacy::{
     animation, archive as verified_archive, av,
-    budget::BatchReadBudget,
+    budget::BatchBudget,
     capability_registry::{
         CleanerAdapter, verified_av_profile, verified_document_profile, verified_photo_profile,
         verified_raster_sequence_profile, verified_static_scene_profile,
@@ -745,10 +745,10 @@ impl Project {
             },
         };
         let total_units = total as u64 * 100;
-        let mut budget = BatchReadBudget::new(MAX_FILE_BYTES, MAX_BATCH_BYTES);
-        let mut media_budget = BatchReadBudget::new(MAX_SPACE_IMPORT_BYTES, MAX_SPACE_IMPORT_BYTES);
+        let mut budget = BatchBudget::new(MAX_FILE_BYTES, MAX_BATCH_BYTES);
+        let mut media_budget = BatchBudget::new(MAX_SPACE_IMPORT_BYTES, MAX_SPACE_IMPORT_BYTES);
         let mut raster_budget =
-            BatchReadBudget::new(receipts::MAX_RASTER_BYTES, receipts::MAX_RELEASE_BYTES);
+            BatchBudget::new(receipts::MAX_RASTER_BYTES, receipts::MAX_RELEASE_BYTES);
         let mut verified = Vec::new();
         observe(0, total_units)?;
         for (index, source) in inputs.iter().enumerate() {

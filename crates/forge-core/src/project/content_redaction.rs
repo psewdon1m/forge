@@ -24,6 +24,7 @@ use super::{
         raster::{PngRebuild, encode_rgb},
     },
     privacy::{
+        budget::MAX_CANONICAL_PREVIEW_BYTES,
         receipts::{self, Receipt},
         source_snapshot::{SourceIdentity, SourceSnapshot},
     },
@@ -39,7 +40,6 @@ pub use sequence::run_raster_redaction_worker;
 const RENDER_PROFILE: &str = "forge.redaction.static-rgb8-white.v1";
 const RENDERER_VERSION: &str = "forge-raster-v1/image-0.25.10/png-0.18.1";
 const MAX_FILES: usize = 256;
-const MAX_PREVIEW_BYTES: usize = 24 * 1024 * 1024;
 
 fn unsupported() -> Error {
     Error::Link(
@@ -236,7 +236,7 @@ impl Project {
     ) -> Result<RedactionPreview> {
         let mut file = self.redaction_source(target, source)?;
         let (_, output, plan, qr_review) = render(self, &mut file, regions, || Ok(()))?;
-        if output.bytes.len() > MAX_PREVIEW_BYTES {
+        if output.bytes.len() > MAX_CANONICAL_PREVIEW_BYTES {
             return Err(Error::Limit);
         }
         let saved = self.redaction_plan(target, source)?;
@@ -285,7 +285,7 @@ impl Project {
         let mut file = self.redaction_source(target, source)?;
         let (_, output, plan, qr_review) = render(self, &mut file, regions, || Ok(()))?;
         let bytes = serde_json::to_vec(&plan)?;
-        if digest(&bytes) != approval_token || output.bytes.len() > MAX_PREVIEW_BYTES {
+        if digest(&bytes) != approval_token || output.bytes.len() > MAX_CANONICAL_PREVIEW_BYTES {
             return Err(outdated());
         }
         qr_review.require_complete()?;

@@ -11,6 +11,7 @@ import { displayImageFormats } from './asset-formats.mjs';
 import { layoutExportPlan } from './layout-export-config.mjs';
 import { layoutArtifactNames, layoutFrames, writeLayoutJob } from './layout-export.mjs';
 import { convertWorkflowMarkdown, convertWorkflowPdf, flattenWorkflowPdf, printWorkflowPdf, rebuildPrivacyRaster, schemePage, textPage, withRedactionDocumentSource } from './workflow-pdf.mjs';
+import { BatchBudget, documentLimits, verifiedRasterOutputLimits } from './privacy-budget.mjs';
 import { officeInput, officeRuntimeDigest } from './privacy-office.mjs';
 import { literalDocumentInput, maxLiteralBytes } from './privacy-literal.mjs';
 import { staticSvgFormats } from './privacy-svg.mjs';
@@ -61,7 +62,7 @@ function cleanerDocumentInput(format) {
 const cleanerRasterSequenceFormats = new Set(['png', 'gif', 'webp', 'tiff']);
 
 function cleanerRenderInputLimit(format, verified, rebuildZip, preserveAnimation) {
-  if (format === 'pdf') return 128 * 1024 * 1024;
+  if (format === 'pdf') return documentLimits.stagedBytes;
   if (!verified) return 0;
   if (format === 'zip' && rebuildZip) return 64 * 1024 * 1024;
   if (staticSvgFormats.includes(format)) return 8 * 1024 * 1024;
@@ -103,6 +104,11 @@ const nameOf = value => path.basename(value, path.extname(value));
 
 function workflowError(code, message) {
   return Object.assign(new Error(message), { code });
+}
+
+async function rebuildWithinBudget(renderer, source, destination, plan, budget, options) {
+  const bytes = await rebuildPrivacyRaster(renderer, source, destination, plan, budget.nextLimit, options);
+  if (!budget.charge(bytes)) throw workflowError('LIMIT_EXCEEDED', 'The rendered files exceed the verified output limit.');
 }
 
 function requireValue(reply) {
@@ -778,7 +784,7 @@ export class WorkflowRunner {
         const scratch = work.directory;
         try {
           const pdfs = {};
-          let remaining = 512 * 1024 * 1024;
+          const budget = new BatchBudget(verifiedRasterOutputLimits);
           for (const [index, file] of documents.entries()) {
             const binding = { targetId: node.id, sourceVersion: file.sourceVersion };
             const regions = await request({ kind: 'pdfRedactionWork', ...binding });
@@ -787,8 +793,8 @@ export class WorkflowRunner {
             pdfs[file.sourceVersion] = await withRedactionDocumentSource(path.join(scratch, `source-${index}.snapshot`),
               sourceFile => request({ kind: 'stageRedactionDocument', ...binding, destination: sourceFile }), async (sourceFile, { format, sha256, stagedSha256, expectedPages, expectedSheets, rasterSequence, svgViewport }) => {
                 const runtimeSha256 = officeInput(format) ? officeRuntimeDigest() : undefined;
-                remaining -= await rebuildPrivacyRaster(this.#rendererDirectory, sourceFile, destination, plan,
-                  Math.min(128 * 1024 * 1024, remaining), { approvedRegions: regions, sourceSha256: sha256, format, stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence, svgViewport });
+                await rebuildWithinBudget(this.#rendererDirectory, sourceFile, destination, plan, budget,
+                  { approvedRegions: regions, sourceSha256: sha256, format, stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence, svgViewport });
                 return { sha256, destination, plan, runtimeSha256 };
               });
             updateProgress({ phase: 'redacting', fraction: (index + 1) / (2 * documents.length), total: files.length });
@@ -879,7 +885,7 @@ export class WorkflowRunner {
         const verified = config.cleanerOptionsSchemaVersion === 2;
         const preparedRasters = {};
         const preparedArchives = {};
-        let remaining = 512 * 1024 * 1024;
+        const budget = new BatchBudget(verifiedRasterOutputLimits);
         if (verified && !stagedFiles.length) {
           return await request({ kind: 'runMetadataCleaner', targetId: node.id, operationId: randomUUID() }, cleanerProgress);
         }
@@ -899,8 +905,7 @@ export class WorkflowRunner {
                 const plan = path.join(directory, `${id}.json`);
                 try {
                   const runtimeSha256 = officeInput(format) ? officeRuntimeDigest() : undefined;
-                  remaining -= await rebuildPrivacyRaster(this.#rendererDirectory, input, destination, plan,
-                    Math.min(128 * 1024 * 1024, remaining), { format, sourceSha256: sha256, stagedSha256,
+                  await rebuildWithinBudget(this.#rendererDirectory, input, destination, plan, budget, { format, sourceSha256: sha256, stagedSha256,
                       expectedPages, expectedSheets, runtimeSha256, rasterSequence, forceRasterPdf: rasterSequence, svgViewport });
                   members[id] = { sha256, ...((rasterSequence || cleanerDocumentInput(format)) && { stagedSha256 }), destination, plan };
                 } catch (error) {
@@ -915,8 +920,8 @@ export class WorkflowRunner {
               await withRedactionDocumentSource(source,
                 destination => request({ kind: 'stageCleanerSvg', targetId: node.id, sourceVersion: versionId, destination }),
                 async (sourceFile, { sha256, stagedSha256, viewport }) => {
-                  remaining -= await rebuildPrivacyRaster(this.#rendererDirectory, sourceFile, destination, plan,
-                    Math.min(128 * 1024 * 1024, remaining), { format, sourceSha256: sha256, stagedSha256, svgViewport: viewport });
+                  await rebuildWithinBudget(this.#rendererDirectory, sourceFile, destination, plan, budget,
+                    { format, sourceSha256: sha256, stagedSha256, svgViewport: viewport });
                   preparedRasters[versionId] = { sha256, destination, plan };
                 });
               continue;
@@ -927,8 +932,8 @@ export class WorkflowRunner {
                 async (sourceFile, snapshot) => {
                   if (!snapshot) return;
                   const { sha256, stagedSha256 } = snapshot;
-                  remaining -= await rebuildPrivacyRaster(this.#rendererDirectory, sourceFile, destination, plan,
-                    Math.min(128 * 1024 * 1024, remaining), { format, sourceSha256: sha256, stagedSha256, rasterSequence: true, forceRasterPdf: true });
+                  await rebuildWithinBudget(this.#rendererDirectory, sourceFile, destination, plan, budget,
+                    { format, sourceSha256: sha256, stagedSha256, rasterSequence: true, forceRasterPdf: true });
                   preparedRasters[versionId] = { sha256, stagedSha256, destination };
                 });
               continue;
@@ -939,24 +944,23 @@ export class WorkflowRunner {
                 async (sourceFile, snapshot) => {
                   const { sha256, stagedSha256, expectedPages, expectedSheets } = snapshot;
                   const runtimeSha256 = officeInput(format) ? officeRuntimeDigest() : undefined;
-                  remaining -= await rebuildPrivacyRaster(this.#rendererDirectory, sourceFile, destination, plan,
-                    Math.min(128 * 1024 * 1024, remaining), { format, sourceSha256: sha256, stagedSha256, expectedPages, expectedSheets, runtimeSha256 });
+                  await rebuildWithinBudget(this.#rendererDirectory, sourceFile, destination, plan, budget,
+                    { format, sourceSha256: sha256, stagedSha256, expectedPages, expectedSheets, runtimeSha256 });
                   preparedRasters[versionId] = { sha256, stagedSha256, destination, plan };
                 });
               continue;
             }
             await request({ kind: 'exportLinkedWorkflowFile', targetId: node.id, linkId: link.id, sourceRevision, versionId, destination: source });
-            if ((await stat(source)).size > remaining) continue;
+            if ((await stat(source)).size > budget.remaining) continue;
             const sha256 = await fileDigest(createReadStream(source));
             if (plan) {
-              await rebuildPrivacyRaster(this.#rendererDirectory, source, destination, plan, Math.min(128 * 1024 * 1024, remaining));
+              await rebuildPrivacyRaster(this.#rendererDirectory, source, destination, plan, budget.nextLimit);
               if (await fileDigest(createReadStream(source)) !== sha256) {
                 throw workflowError('SOURCE_CHANGED', 'The PDF source changed during rendering. Run Cleaner again.');
               }
             } else await flattenWorkflowPdf(this.#rendererDirectory, source, destination);
             const bytes = (await stat(destination)).size;
-            if (bytes > remaining) { await unlink(destination); continue; }
-            remaining -= bytes;
+            if (!budget.charge(bytes)) { await unlink(destination); continue; }
             preparedRasters[versionId] = { sha256, destination, ...(plan && { plan }) };
           } catch (error) {
             if (error.code === 'SOURCE_CHANGED') throw error;

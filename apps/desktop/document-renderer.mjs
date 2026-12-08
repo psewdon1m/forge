@@ -4,6 +4,7 @@ import { open, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mountRendererAssets, rendererPage } from './renderer-assets.mjs';
+import { documentLimits } from './privacy-budget.mjs';
 
 const offlineSessions = new WeakSet();
 
@@ -17,7 +18,7 @@ export async function withDocumentRenderer(rendererDirectory, entry, source, run
     signal?.throwIfAborted();
     let snapshot;
     if (temporarySourceSha256) {
-      if (size < 1 || size > 128 * 1024 * 1024) throw Object.assign(new Error('The document source exceeds the size limit.'), { code: 'LIMIT' });
+      if (size < 1 || size > documentLimits.stagedBytes) throw Object.assign(new Error('The document source exceeds the size limit.'), { code: 'LIMIT' });
       snapshot = Buffer.allocUnsafe(size);
       for (let offset = 0; offset < size;) {
         signal?.throwIfAborted();

@@ -3,8 +3,7 @@ use std::io::Cursor;
 use png::{BitDepth, ColorType, Decoder, Encoder, Transformations};
 
 use super::{Error, Result, digest};
-
-const MAX_PIXELS: u64 = 20_000_000;
+use crate::project::privacy::budget::MAX_CANONICAL_PAGE_PIXELS;
 
 pub(in crate::project) struct PngRebuild {
     pub bytes: Vec<u8>,
@@ -42,7 +41,7 @@ pub(in crate::project) fn decode_png(
     let info = reader.info();
     let (width, height) = (info.width, info.height);
     let pixels = u64::from(width) * u64::from(height);
-    if pixels == 0 || pixels > MAX_PIXELS {
+    if pixels == 0 || pixels > MAX_CANONICAL_PAGE_PIXELS {
         return Err(Error::Limit);
     }
     check_presentation(info)?;

@@ -9,7 +9,7 @@ use image::ImageDecoder;
 use super::*;
 use crate::assets::{MAX_EDIT_TEXT_BYTES, MAX_FILE_BYTES, MAX_SPACE_IMPORT_BYTES, image_reader};
 use crate::project::privacy::{
-    budget::BatchReadBudget, capability_registry::CleanerAdapter, source_snapshot::SourceSnapshot,
+    budget::BatchBudget, capability_registry::CleanerAdapter, source_snapshot::SourceSnapshot,
 };
 
 mod deep;
@@ -208,7 +208,7 @@ impl Project {
             .map(|file| (file.asset.version_id(), file))
             .collect::<HashMap<_, _>>();
         let mut files = Vec::with_capacity(assets.len());
-        let mut budget = BatchReadBudget::new(MAX_FILE_BYTES, MAX_BATCH_BYTES);
+        let mut budget = BatchBudget::new(MAX_FILE_BYTES, MAX_BATCH_BYTES);
         let mut checkpoint = || observe(AnalysisPhase::Working);
         for asset in assets {
             checkpoint()?;
@@ -427,7 +427,7 @@ fn read_metadata(
     mut asset: SourceFile,
     cached: Option<&MetadataFile>,
     (tools, tool_stamp): (&Tools, &str),
-    budget: &mut BatchReadBudget,
+    budget: &mut BatchBudget,
     checkpoint: &mut impl FnMut() -> Result<()>,
 ) -> Result<MetadataFile> {
     let (path, file) = asset.open_for_inspection(project)?;
@@ -589,7 +589,7 @@ fn read_video_metadata(
     mut asset: SourceFile,
     mut inspection: Inspection,
     tools: &Tools,
-    budget: &mut BatchReadBudget,
+    budget: &mut BatchBudget,
     checkpoint: &mut impl FnMut() -> Result<()>,
 ) -> Result<MetadataFile> {
     let keep_exif = asset.bytes() <= MAX_FILE_BYTES
