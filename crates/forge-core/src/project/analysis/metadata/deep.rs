@@ -9,7 +9,7 @@ use super::tools::ReaderIssue;
 use super::{semantic::copy_verified_media, *};
 use crate::local_tool::{Scratch, ToolOutput, run_bounded};
 
-const ALGORITHM: &str = "forge.metadata.deep.v19";
+const ALGORITHM: &str = "forge.metadata.deep.v20";
 const TOOL_LIMIT: u64 = 2 * 1024 * 1024;
 const TOOL_DEADLINE: Duration = Duration::from_secs(12);
 const MAX_CACHED_BYTES: usize = 4_195_328;
@@ -215,6 +215,12 @@ impl Project {
             if bytes.starts_with(intelligence::exr::SIGNATURE) {
                 use intelligence::exr::{CHUNKS, HEADERS, PREVIEWS, RESOURCES};
                 for analyzer in [HEADERS, CHUNKS, PREVIEWS, RESOURCES] {
+                    structure.coverage("root", analyzer, intelligence::Status::Limit);
+                }
+            }
+            if intelligence::webp::recognized(&bytes) {
+                use intelligence::webp::{CHUNKS, PAYLOADS, PICTURES};
+                for analyzer in [CHUNKS, PICTURES, PAYLOADS] {
                     structure.coverage("root", analyzer, intelligence::Status::Limit);
                 }
             }

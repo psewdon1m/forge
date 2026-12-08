@@ -206,7 +206,7 @@ try {
   const reports = {};
   for (const [name, bytes] of Object.entries(fixtures)) {
     const report = reports[name] = await request('metadataDeep', select(name));
-    assert.equal(report.algorithm, 'forge.metadata.deep.v19');
+    assert.equal(report.algorithm, 'forge.metadata.deep.v20');
     assert.equal(report.fileSha256, sha(bytes), name);
     assert.equal(status(report, 'OpenEXR pixel decoding'), 'unsupported', name);
     assert(!JSON.stringify(report).includes('PRIVATE_EXR_PART_NAME'), name);

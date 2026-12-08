@@ -55,6 +55,12 @@ pub(in crate::project::analysis::metadata) enum StructureIssue {
     ExrChunkRangeInvalid,
     ExrChunkOverlap,
     ExrInventoryLimit,
+    WebpContainerInvalid,
+    WebpImageInvalid,
+    WebpAnimationInvalid,
+    WebpFrameInvalid,
+    WebpMetadataInvalid,
+    WebpTrailingData,
     PdfInputLimit,
     PdfParserLimit,
     PdfParseFailed,
@@ -125,6 +131,10 @@ impl StructureIssue {
             | Self::ExrChunkCoordinatesInvalid
             | Self::ExrChunkRangeInvalid
             | Self::ExrChunkOverlap
+            | Self::WebpContainerInvalid
+            | Self::WebpImageInvalid
+            | Self::WebpAnimationInvalid
+            | Self::WebpFrameInvalid
             | Self::PdfParseFailed
             | Self::PdfPageTreeCycle
             | Self::PdfPageParentUnreadable
@@ -141,6 +151,8 @@ impl StructureIssue {
             | Self::HeifItemConstructionUnsupported
             | Self::HeifItemProtected
             | Self::HeifExternalResource
+            | Self::WebpMetadataInvalid
+            | Self::WebpTrailingData
             | Self::ExternalResourceReferenceDetected => Status::Partial,
         }
     }
@@ -260,6 +272,24 @@ impl StructureIssue {
             Self::ExrChunkOverlap => "OpenEXR chunk offsets or byte ranges overlap.",
             Self::ExrInventoryLimit => {
                 "The OpenEXR part, channel, view, resource or chunk inventory reached its limit."
+            }
+            Self::WebpContainerInvalid => {
+                "The WebP RIFF length, a chunk range or its padding is invalid."
+            }
+            Self::WebpImageInvalid => {
+                "The WebP image chunks or coded dimensions disagree with the container."
+            }
+            Self::WebpAnimationInvalid => {
+                "The WebP animation flag, controls or image chunks disagree."
+            }
+            Self::WebpFrameInvalid => {
+                "A WebP frame rectangle, nested chunk or coded image size is invalid."
+            }
+            Self::WebpMetadataInvalid => {
+                "A WebP metadata chunk is empty, duplicated or disagrees with the declared features."
+            }
+            Self::WebpTrailingData => {
+                "The file contains bytes after the declared WebP RIFF container."
             }
             Self::PdfInputLimit => "The PDF exceeds the structure reader's input size limit.",
             Self::PdfParserLimit => "The PDF parser reached a stream-decoding limit.",

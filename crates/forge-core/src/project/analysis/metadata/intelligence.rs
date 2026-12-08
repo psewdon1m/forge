@@ -6,6 +6,7 @@ mod models;
 mod photoshop;
 mod png;
 mod structures;
+pub(super) mod webp;
 
 pub(super) use issues::StructureIssue;
 
@@ -681,6 +682,8 @@ impl Walk<'_> {
         } else if bytes.starts_with(exr::SIGNATURE) {
             let budget = if depth < MAX_DEPTH { self.remaining } else { 0 };
             Some(exr::inspect(self.report, id, bytes, budget, self.deadline))
+        } else if webp::recognized(bytes) {
+            Some(webp::inspect(self.report, id, bytes, self.deadline))
         } else if heif::recognized(bytes) {
             let extension = suffix(name);
             structures::inspect(self.report, id, name, &extension, bytes);
