@@ -1303,7 +1303,8 @@ try {
     for (const test of ['renderer-assets-desktop', 'metadata-intelligence-desktop', 'metadata-cleaner-desktop',
       'privacy-redaction-qr-windows', 'privacy-redaction-drafts-windows', 'privacy-redaction-suggestions-windows',
       'privacy-redaction-windows', 'privacy-tiff-windows', 'privacy-avif-grid-windows',
-      'privacy-heif-hlg-large-windows', 'privacy-jpeg-gain-windows', 'privacy-semantic-windows', 'privacy-cleaner-obj-windows']) {
+      'privacy-heif-hlg-large-windows', 'privacy-jpeg-gain-windows', 'privacy-semantic-windows',
+      'privacy-cleaner-obj-windows', 'privacy-cleaner-fbx-windows']) {
       execFileSync(process.execPath, ['tests/' + test + '.mjs'], {
         cwd: root, env: environment, stdio: 'inherit', windowsHide: true, timeout: 12 * 60_000,
       });
@@ -1321,7 +1322,7 @@ try {
     ...(candidate ? { metadataRuntimeSha256, officeRuntimeSha256, installedRendererAssetProtocol: true, installedMetadataScenarios: ['inspection', 'yolox', 'owlvit', 'fullVideo',
       'c2pa', 'whisper', 'binaryUsd', 'cleanerSignalSaver', 'offlineBilingualOcr', 'redactionQr', 'redactionDrafts', 'redactionSuggestions',
       'verifiedRasterProfiles', 'redactionAnimation', 'highBitTiff', 'avifGrid', 'heicGrid', 'heifPqToSdr', 'heifHlgToSdr', 'heifHlgLarge', 'jpegGainMap', 'semanticPolicyRelease',
-      'objStaticGeometry', 'objArchiveMaterials'] } : {}),
+      'objStaticGeometry', 'objArchiveMaterials', 'fbxStaticGeometry'] } : {}),
     installedCargoNotices: { crates: rustNoticeIndex.length, files: rustNoticeIndex.reduce((total, crate) => total + crate.files.length, 0) },
     launchedExactSlotAndCreatedLocalProject: true, runtime: check.electron,
     installedFromLocalDelivery: true, systemNetworkIsolation: 'not-assessed',

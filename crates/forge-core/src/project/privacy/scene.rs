@@ -1,3 +1,4 @@
+mod fbx;
 mod obj;
 mod schema;
 
@@ -494,21 +495,26 @@ pub(in crate::project) fn rebuild(
     source: &[u8],
     checkpoint: &mut impl FnMut() -> Result<()>,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
-    let (scene, buffers) = if format == AssetFormat::Obj {
-        let (scene, geometry) = obj::read(source, checkpoint)?;
-        (scene, vec![geometry])
-    } else {
-        let (json, bin) = match format {
-            AssetFormat::Gltf => (source, None),
-            AssetFormat::Glb => {
+    let (scene, buffers) = match format {
+        AssetFormat::Obj | AssetFormat::Fbx => {
+            let (scene, geometry) = match format {
+                AssetFormat::Obj => obj::read(source, checkpoint)?,
+                _ => fbx::read(source, checkpoint)?,
+            };
+            (scene, vec![geometry])
+        }
+        AssetFormat::Gltf | AssetFormat::Glb => {
+            let (json, bin) = if format == AssetFormat::Glb {
                 let (json, bin) = split_glb(source)?;
                 (json, Some(bin))
-            }
-            _ => return Err(unsupported()),
-        };
-        let scene = scene_input(json)?;
-        let buffers = buffers(&scene, bin)?;
-        (scene, buffers)
+            } else {
+                (source, None)
+            };
+            let scene = scene_input(json)?;
+            let buffers = buffers(&scene, bin)?;
+            (scene, buffers)
+        }
+        _ => return Err(unsupported()),
     };
     let mut texture_budget = MAX_TEXTURE_PIXELS;
     pack_scene(scene, &buffers, &mut texture_budget, checkpoint)

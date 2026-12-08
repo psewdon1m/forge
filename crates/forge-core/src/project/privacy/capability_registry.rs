@@ -88,7 +88,7 @@ pub(in crate::project) fn verified_animation_profile(format: AssetFormat) -> boo
 pub(in crate::project) fn verified_static_scene_profile(format: AssetFormat) -> bool {
     matches!(
         format,
-        AssetFormat::Obj | AssetFormat::Gltf | AssetFormat::Glb
+        AssetFormat::Obj | AssetFormat::Fbx | AssetFormat::Gltf | AssetFormat::Glb
     )
 }
 
@@ -173,6 +173,7 @@ mod tests {
             CleanerAdapter::for_format(AssetFormat::Fbx),
             Some(CleanerAdapter::Scene)
         );
-        assert!(!verified_static_scene_profile(AssetFormat::Fbx));
+        assert!(verified_static_scene_profile(AssetFormat::Fbx));
+        assert!(!verified_static_scene_profile(AssetFormat::Usd));
     }
 }

@@ -117,6 +117,12 @@ fn impact(format: Option<AssetFormat>) -> Option<Impact> {
             "Supported static geometry, authored normals, UVs and group boundaries",
             "External materials and unsupported statements block verification. Coordinates are kept without inferring the source unit.",
         ),
+        Fbx => (
+            "GLB",
+            "Source object labels, creator information and unused FBX data",
+            "Supported static polygons, local transforms, normals and UVs",
+            "Requires supported binary FBX geometry. External materials, animation and unsupported transforms block verification.",
+        ),
         Gltf | Glb => (
             "GLB",
             "Source names, application extras and unused buffer bytes",

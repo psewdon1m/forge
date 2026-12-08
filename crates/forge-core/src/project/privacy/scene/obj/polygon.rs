@@ -6,7 +6,7 @@ const PLANAR_EPSILON: f64 = 1e-7;
 type Point = [f64; 3];
 
 #[derive(Default)]
-pub(super) struct Budget(usize);
+pub(in crate::project::privacy::scene) struct Budget(usize);
 
 impl Budget {
     fn add(&mut self, count: usize) -> Result<()> {
@@ -18,7 +18,7 @@ impl Budget {
     }
 }
 
-pub(super) fn triangulate(
+pub(in crate::project::privacy::scene) fn triangulate(
     vertices: impl Iterator<Item = [f32; 3]>,
     budget: &mut Budget,
 ) -> Result<Vec<[usize; 3]>> {

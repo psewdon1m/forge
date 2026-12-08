@@ -1,5 +1,5 @@
 mod material;
-mod polygon;
+pub(super) mod polygon;
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
@@ -398,14 +398,14 @@ fn index(part: &str, count: usize) -> Result<usize> {
 }
 
 #[derive(Default)]
-struct Geometry {
-    bytes: Vec<u8>,
-    accessors: Vec<Accessor>,
-    views: Vec<View>,
+pub(super) struct Geometry {
+    pub(super) bytes: Vec<u8>,
+    pub(super) accessors: Vec<Accessor>,
+    pub(super) views: Vec<View>,
 }
 
 impl Geometry {
-    fn coordinates<const N: usize>(
+    pub(super) fn coordinates<const N: usize>(
         &mut self,
         rows: impl ExactSizeIterator<Item = [f32; N]>,
         shape: Shape,
@@ -443,7 +443,7 @@ impl Geometry {
         Ok(index)
     }
 
-    fn faces(
+    pub(super) fn faces(
         &mut self,
         indices: &[u32],
         checkpoint: &mut impl FnMut() -> Result<()>,

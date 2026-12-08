@@ -55,6 +55,36 @@ pub(super) struct Node {
     scale: Option<[f32; 3]>,
 }
 
+impl Node {
+    pub(super) fn transformed(
+        mesh: Option<usize>,
+        children: Vec<usize>,
+        translation: [f32; 3],
+        rotation: [f32; 4],
+        scale: [f32; 3],
+    ) -> Self {
+        Self {
+            mesh,
+            children,
+            matrix: None,
+            rotation: (rotation != [0.0, 0.0, 0.0, 1.0]).then_some(rotation),
+            translation: (translation != [0.0; 3]).then_some(translation),
+            scale: (scale != [1.0; 3]).then_some(scale),
+        }
+    }
+
+    pub(super) fn basis(children: Vec<usize>, matrix: [f32; 16]) -> Self {
+        Self {
+            mesh: None,
+            children,
+            matrix: Some(matrix),
+            rotation: None,
+            translation: None,
+            scale: None,
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Mesh {
@@ -144,6 +174,12 @@ impl Material {
             alpha_cutoff: None,
             double_sided: None,
         }
+    }
+
+    pub(super) fn geometry(double_sided: bool) -> Self {
+        let mut material = Self::matte(None, None);
+        material.double_sided = double_sided.then_some(true);
+        material
     }
 }
 
@@ -356,6 +392,11 @@ pub(super) struct GeometryUse {
 }
 
 impl Scene {
+    pub(super) fn set_graph(&mut self, nodes: Vec<Node>, roots: Vec<usize>) {
+        self.nodes = nodes;
+        self.scenes = vec![Roots { nodes: roots }];
+    }
+
     pub(super) fn from_static_meshes(
         meshes: Vec<Primitive>,
         accessors: Vec<Accessor>,

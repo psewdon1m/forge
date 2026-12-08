@@ -926,6 +926,7 @@ impl Project {
                         Some(RasterImpact::JpegGainMap) =>
                             "Rebuilt the SDR base as sRGB PNG. The HDR gain map and alternate HDR rendition were excluded.".into(),
                         None => match format {
+                        AssetFormat::Fbx => "Rebuilt the supported static FBX scene as GLB. Local transforms, geometry and supported vertex attributes were verified.",
                         AssetFormat::Obj => "Rebuilt the supported OBJ polygons as self-contained GLB. Source comments, labels and unreferenced geometry data were excluded.",
                         AssetFormat::Gltf | AssetFormat::Glb => "Rebuilt the static mesh, scene graph and opaque textures as a self-contained GLB. Names, extras and unused binary bytes were excluded.",
                         AssetFormat::Pdf => "Rebuilt the visible pages as image-only PDF. The text layer, editable objects and attachments were excluded.",
@@ -1074,6 +1075,7 @@ impl Project {
                             | "CLEAN_SCENE_UNSUPPORTED"
                             | "CLEAN_OBJ_UNSUPPORTED"
                             | "CLEAN_OBJ_MATERIAL_UNSUPPORTED"
+                            | "CLEAN_FBX_UNSUPPORTED"
                             | "CLEAN_AV_UNSUPPORTED"
                             | "CLEAN_ZIP_UNSUPPORTED_MEMBER"
                             | "REDACTION_OFFICE_UNSUPPORTED"
