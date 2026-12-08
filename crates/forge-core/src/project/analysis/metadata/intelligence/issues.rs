@@ -26,6 +26,13 @@ pub(in crate::project::analysis::metadata) enum StructureIssue {
     TiffIfdCountLimit,
     TiffIfdReferenceInvalid,
     StructureBlockLimit,
+    PhotoshopHeaderInvalid,
+    PhotoshopSectionInvalid,
+    PhotoshopLayerInvalid,
+    PhotoshopLinkedObjectInvalid,
+    PhotoshopDescriptorUnsupported,
+    PhotoshopLinkUnresolved,
+    ExternalResourceReferenceDetected,
     PdfInputLimit,
     PdfParserLimit,
     PdfParseFailed,
@@ -76,12 +83,19 @@ impl StructureIssue {
             | Self::TiffIfdTableTruncated
             | Self::TiffIfdEmpty
             | Self::TiffIfdReferenceInvalid
+            | Self::PhotoshopHeaderInvalid
+            | Self::PhotoshopSectionInvalid
+            | Self::PhotoshopLayerInvalid
+            | Self::PhotoshopLinkedObjectInvalid
             | Self::PdfParseFailed
             | Self::PdfPageTreeCycle
             | Self::PdfPageParentUnreadable
             | Self::PdfAttachmentUnreadable => Status::Malformed,
             Self::UnsafeMemberPath | Self::UnsupportedMember => Status::Unsupported,
             Self::ArchiveReaderMissing | Self::PdfWorkerFailed => Status::Unavailable,
+            Self::PhotoshopDescriptorUnsupported
+            | Self::PhotoshopLinkUnresolved
+            | Self::ExternalResourceReferenceDetected => Status::Partial,
         }
     }
 
@@ -124,6 +138,25 @@ impl StructureIssue {
                 "An IFD pointer array has an invalid type, count or byte range."
             }
             Self::StructureBlockLimit => "The structure map has reached its block limit.",
+            Self::PhotoshopHeaderInvalid => "The Photoshop file header is invalid or incomplete.",
+            Self::PhotoshopSectionInvalid => {
+                "A Photoshop section or image resource has an invalid size or signature."
+            }
+            Self::PhotoshopLayerInvalid => {
+                "A Photoshop layer record, group boundary, or channel extent is invalid."
+            }
+            Self::PhotoshopLinkedObjectInvalid => {
+                "A Photoshop linked-object record has an invalid type or boundary."
+            }
+            Self::PhotoshopDescriptorUnsupported => {
+                "A Photoshop object descriptor could not be mapped within the supported representation."
+            }
+            Self::PhotoshopLinkUnresolved => {
+                "A Photoshop smart-object layer has no unique matching object record."
+            }
+            Self::ExternalResourceReferenceDetected => {
+                "An external Photoshop resource is referenced. Its contents were not accessed."
+            }
             Self::PdfInputLimit => "The PDF exceeds the structure reader's input size limit.",
             Self::PdfParserLimit => "The PDF parser reached a stream-decoding limit.",
             Self::PdfParseFailed => "The PDF structure could not be parsed.",

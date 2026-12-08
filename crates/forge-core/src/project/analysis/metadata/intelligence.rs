@@ -1,6 +1,7 @@
 mod containers;
 mod issues;
 mod models;
+mod photoshop;
 mod png;
 mod structures;
 
@@ -41,6 +42,8 @@ pub(super) struct Intelligence {
     pub blocks: Vec<Block>,
     pub artifacts: Vec<Artifact>,
     pub relationships: Vec<Relationship>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resources: Vec<StructureResource>,
     pub diagnostics: Vec<Diagnostic>,
     pub coverage: Vec<Coverage>,
 }
@@ -118,6 +121,18 @@ pub(super) struct Relationship {
     from: String,
     to: String,
     kind: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct StructureResource {
+    id: String,
+    name: String,
+    kind: String,
+    offset: usize,
+    bytes: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    visible: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -656,6 +671,8 @@ impl Walk<'_> {
                 structures::image_metrics(self.report, name, bytes);
             }
             Some(members)
+        } else if bytes.starts_with(b"8BPS") {
+            Some(photoshop::inspect(self.report, id, bytes, self.deadline))
         } else {
             let extension = suffix(name);
             structures::inspect(self.report, id, name, &extension, bytes);
@@ -729,6 +746,18 @@ impl Walk<'_> {
                 reason,
                 detail: reason.map(|issue| issue.detail().into()),
             });
+            for from in members
+                .references
+                .remove(&member.index)
+                .into_iter()
+                .flatten()
+            {
+                self.report.relationships.push(Relationship {
+                    from,
+                    to: artifact_id.clone(),
+                    kind: "references".into(),
+                });
+            }
             if let Some(issue) = reason {
                 self.report.structure_issue(&artifact_id, analyzer, issue);
             }

@@ -9,7 +9,7 @@ use super::tools::ReaderIssue;
 use super::{semantic::copy_verified_media, *};
 use crate::local_tool::{Scratch, ToolOutput, run_bounded};
 
-const ALGORITHM: &str = "forge.metadata.deep.v15";
+const ALGORITHM: &str = "forge.metadata.deep.v16";
 const TOOL_LIMIT: u64 = 2 * 1024 * 1024;
 const TOOL_DEADLINE: Duration = Duration::from_secs(12);
 const MAX_CACHED_BYTES: usize = 4_195_328;
@@ -202,6 +202,13 @@ impl Project {
         if large {
             structure.diagnostic("root", "Binary structure", intelligence::Status::Limit,
                 "The in-memory binary parser is limited to 128 MiB. Stream and container tags are read separately.");
+            if bytes.starts_with(b"8BPS") {
+                structure.coverage(
+                    "root",
+                    "Photoshop resource inventory",
+                    intelligence::Status::Limit,
+                );
+            }
         } else {
             details::builtin(&mut inspection, &bytes, true);
             let source = format!("{version}:{sha256}");

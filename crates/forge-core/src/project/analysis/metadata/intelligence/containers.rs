@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs::File,
     io::{Cursor, Read},
     process::Stdio,
@@ -25,6 +26,7 @@ pub(super) struct Members<'a> {
     pub reasons: Vec<StructureIssue>,
     pub facts: Vec<(String, Value)>,
     pub entries: Vec<Member>,
+    pub references: HashMap<usize, Vec<String>>,
     reader: Reader<'a>,
 }
 
@@ -33,6 +35,7 @@ enum Reader<'a> {
     External(Scratch),
     Inline(Vec<String>),
     Extracted(Vec<Option<Vec<u8>>>),
+    Borrowed(Vec<&'a [u8]>),
     Empty,
 }
 
@@ -53,12 +56,33 @@ impl<'a> Members<'a> {
             reasons: vec![],
             facts: vec![],
             entries: vec![],
+            references: HashMap::new(),
             reader,
         }
     }
 
     pub(super) fn extracted(name: &'static str) -> Self {
         Self::new(name, Reader::Extracted(Vec::new()))
+    }
+
+    pub(super) fn borrowed(name: &'static str) -> Self {
+        Self::new(name, Reader::Borrowed(Vec::new()))
+    }
+
+    pub(super) fn add_borrowed(&mut self, name: String, bytes: &'a [u8]) -> usize {
+        let Reader::Borrowed(contents) = &mut self.reader else {
+            unreachable!("borrowed member requires a borrowed reader");
+        };
+        let index = contents.len();
+        self.entries.push(Member {
+            index,
+            name,
+            bytes: Some(bytes.len() as u64),
+            status: Status::Complete,
+            reason: None,
+        });
+        contents.push(bytes);
+        index
     }
 
     pub(super) fn add_extracted(
@@ -185,6 +209,13 @@ impl<'a> Members<'a> {
                     return Ok(Err(StructureIssue::ArchiveMemberUnreadable));
                 };
                 data
+            }
+            Reader::Borrowed(contents) => {
+                let data = contents[member.index];
+                if data.len() > max {
+                    return Ok(Err(StructureIssue::DecodedOutputLimit));
+                }
+                data.to_vec()
             }
             Reader::Empty => return Ok(Err(StructureIssue::UnsupportedMember)),
         };

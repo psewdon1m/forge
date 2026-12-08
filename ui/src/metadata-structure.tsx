@@ -16,6 +16,33 @@ const statusText: Record<MetadataStructureStatus, string> = {
 };
 
 type Artifact = MetadataStructure['artifacts'][number];
+type Resource = NonNullable<MetadataStructure['resources']>[number];
+
+function ResourceTree({ structure, selected, choose }: {
+  structure: MetadataStructure;
+  selected: string;
+  choose: (id: string) => void;
+}) {
+  const byId = new Map(structure.resources?.map(resource => [resource.id, resource]));
+  const children = new Map<string, Resource[]>();
+  for (const relation of structure.relationships) {
+    const item = byId.get(relation.to);
+    if (relation.kind !== 'contains' || !item) continue;
+    const siblings = children.get(relation.from) ?? [];
+    siblings.push(item);
+    children.set(relation.from, siblings);
+  }
+  function branch(parent: string, ancestors: ReadonlySet<string>) {
+    const items = children.get(parent)?.filter(item => !ancestors.has(item.id));
+    if (!items?.length) return null;
+    return <ul>{items.map(item => <li key={item.id}>
+      <button type="button" aria-pressed={item.id === selected} onClick={() => choose(item.id)}>{item.name}</button>
+      {item.visible === false && ' · Hidden'}
+      {branch(item.id, new Set([...ancestors, item.id]))}
+    </li>)}</ul>;
+  }
+  return branch('root', new Set(['root']));
+}
 
 function AssetTree({ structure, selected, choose }: {
   structure: MetadataStructure;
@@ -71,6 +98,8 @@ export function StructureEvidence({ view, ...selection }: MetadataSelection & { 
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const item = report?.artifacts.find(item => item.id === selected);
+  const resource = report?.resources?.find(resource => resource.id === selected);
+  const references = report?.relationships.filter(relation => relation.kind === 'references' && relation.from === selected) ?? [];
   const blocks = report?.blocks.filter(block => block.file === selected) ?? [];
 
   async function exportItem(artifact: Artifact) {
@@ -113,7 +142,19 @@ export function StructureEvidence({ view, ...selection }: MetadataSelection & { 
         <Observations structure={report} selected={item.id} />
       </section>}
     </> : <>
-      {item && <button type="button" onClick={() => select('root')}>Show file structure</button>}
+      {selected !== 'root' && <button type="button" onClick={() => select('root')}>Show file structure</button>}
+      {Boolean(report.resources?.length) && <section className="metadata-report-panel" aria-label="Structure resources">
+        <h3>Resources and layers</h3>
+        <ResourceTree structure={report} selected={selected} choose={select} />
+      </section>}
+      {resource && <section className="metadata-report-panel">
+        <h3>{resource.name}</h3>
+        <p>Offset {resource.offset.toLocaleString()} · {resource.bytes.toLocaleString()} bytes</p>
+        {references.length > 0 && <ul aria-label="Resource references">{references.map(({ to }) => {
+          const target = report.resources?.find(resource => resource.id === to) ?? report.artifacts.find(item => item.id === to);
+          return target && <li key={to}><button type="button" onClick={() => select(to)}>{target.name}</button></li>;
+        })}</ul>}
+      </section>}
       {blocks.length > 0 && <section className="metadata-report-panel"><h3>Binary blocks</h3><table aria-label="Binary blocks">
         <thead><tr><th scope="col">Block</th><th scope="col">Offset</th><th scope="col">Bytes</th></tr></thead>
         <tbody>{blocks.map((block, index) => <tr key={index}>
