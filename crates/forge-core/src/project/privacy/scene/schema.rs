@@ -63,7 +63,7 @@ pub(super) struct Mesh {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Primitive {
+pub(super) struct Primitive {
     attributes: BTreeMap<Attribute, usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     indices: Option<usize>,
@@ -71,6 +71,17 @@ struct Primitive {
     material: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mode: Option<u8>,
+}
+
+impl Primitive {
+    pub(super) fn triangles(attributes: BTreeMap<Attribute, usize>, indices: usize) -> Self {
+        Self {
+            attributes,
+            indices: Some(indices),
+            material: Some(0),
+            mode: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -300,6 +311,65 @@ pub(super) struct GeometryUse {
 }
 
 impl Scene {
+    pub(super) fn from_static_meshes(
+        meshes: Vec<Primitive>,
+        accessors: Vec<Accessor>,
+        buffer_views: Vec<View>,
+        byte_length: usize,
+    ) -> Self {
+        let mesh_count = meshes.len();
+        Self {
+            asset: Asset {
+                version: "2.0".into(),
+            },
+            scene: Some(0),
+            scenes: vec![Roots {
+                nodes: (0..mesh_count).collect(),
+            }],
+            nodes: (0..mesh_count)
+                .map(|mesh| Node {
+                    mesh: Some(mesh),
+                    children: Vec::new(),
+                    matrix: None,
+                    rotation: None,
+                    translation: None,
+                    scale: None,
+                })
+                .collect(),
+            meshes: meshes
+                .into_iter()
+                .map(|primitive| Mesh {
+                    primitives: vec![primitive],
+                })
+                .collect(),
+            materials: vec![Material {
+                pbr_metallic_roughness: Some(Pbr {
+                    base_color_factor: None,
+                    base_color_texture: None,
+                    metallic_factor: Some(0.0),
+                    roughness_factor: Some(1.0),
+                    metallic_roughness_texture: None,
+                }),
+                normal_texture: None,
+                occlusion_texture: None,
+                emissive_texture: None,
+                emissive_factor: None,
+                alpha_mode: None,
+                alpha_cutoff: None,
+                double_sided: None,
+            }],
+            samplers: Vec::new(),
+            textures: Vec::new(),
+            images: Vec::new(),
+            accessors,
+            buffer_views,
+            buffers: vec![Buffer {
+                byte_length,
+                uri: None,
+            }],
+        }
+    }
+
     pub(super) fn geometry(&self) -> Result<Vec<GeometryUse>> {
         let sizes = [
             self.scenes.len(),

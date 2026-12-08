@@ -295,11 +295,15 @@ try {
   const ten = await graph('ten-files', 'Ten inputs', config('safe'), zipPolicy, 1500);
   await Promise.all([
     ...Array.from({ length: 9 }, (_, index) => writeFile(local('ten-files', `original-${index + 1}.png`), members['file-0001.png'])),
-    writeFile(local('ten-files', `${canary}.obj`), 'v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n'),
+    writeFile(local('ten-files', `${canary}.step`), [
+      'ISO-10303-21;', 'HEADER;', "FILE_DESCRIPTION(('fixture'),'2;1');",
+      "FILE_NAME('fixture.step','2026-12-08T00:00:00',(''),(''),'','','');",
+      "FILE_SCHEMA(('CONFIG_CONTROL_DESIGN'));", 'ENDSEC;', 'DATA;', 'ENDSEC;', 'END-ISO-10303-21;',
+    ].join('\n')),
   ]);
   const tenPlan = (await request({ kind: 'metadataCleanerStatus', targetId: ten.cleaner })).plan;
   assert.deepEqual([tenPlan.candidates, tenPlan.blocked], [9, 1]);
-  assert.deepEqual(tenPlan.formats.find(row => row.input === 'obj')?.reasons, { 'No verified output profile': 1 });
+  assert.deepEqual(tenPlan.formats.find(row => row.input === 'step')?.reasons, { 'No verified output profile': 1 });
   const incomplete = await clean(ten);
   assert.deepEqual([incomplete.result.total, incomplete.result.cleaned, incomplete.result.failed], [10, 9, 1]);
   assert.equal((await request({ kind: 'linkedAssets', targetId: ten.saver, linkId: ten.savedLink, offset: 0, limit: 20 })).total, 9);

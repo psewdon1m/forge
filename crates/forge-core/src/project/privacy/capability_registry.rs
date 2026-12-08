@@ -86,7 +86,10 @@ pub(in crate::project) fn verified_animation_profile(format: AssetFormat) -> boo
 }
 
 pub(in crate::project) fn verified_static_scene_profile(format: AssetFormat) -> bool {
-    matches!(format, AssetFormat::Gltf | AssetFormat::Glb)
+    matches!(
+        format,
+        AssetFormat::Obj | AssetFormat::Gltf | AssetFormat::Glb
+    )
 }
 
 pub(in crate::project) fn verified_document_profile(format: AssetFormat) -> bool {
@@ -165,6 +168,7 @@ mod tests {
     fn scene_rewriting_does_not_imply_verified_scene_support() {
         assert!(verified_static_scene_profile(AssetFormat::Glb));
         assert!(verified_static_scene_profile(AssetFormat::Gltf));
+        assert!(verified_static_scene_profile(AssetFormat::Obj));
         assert_eq!(
             CleanerAdapter::for_format(AssetFormat::Fbx),
             Some(CleanerAdapter::Scene)

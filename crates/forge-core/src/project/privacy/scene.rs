@@ -1,3 +1,4 @@
+mod obj;
 mod schema;
 
 use std::{io, ops::Range};
@@ -477,16 +478,22 @@ pub(in crate::project) fn rebuild(
     source: &[u8],
     checkpoint: &mut impl FnMut() -> Result<()>,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
-    let (json, bin) = match format {
-        AssetFormat::Gltf => (source, None),
-        AssetFormat::Glb => {
-            let (json, bin) = split_glb(source)?;
-            (json, Some(bin))
-        }
-        _ => return Err(unsupported()),
+    let (mut scene, buffers) = if format == AssetFormat::Obj {
+        let (scene, geometry) = obj::read(source, checkpoint)?;
+        (scene, vec![geometry])
+    } else {
+        let (json, bin) = match format {
+            AssetFormat::Gltf => (source, None),
+            AssetFormat::Glb => {
+                let (json, bin) = split_glb(source)?;
+                (json, Some(bin))
+            }
+            _ => return Err(unsupported()),
+        };
+        let scene = scene_input(json)?;
+        let buffers = buffers(&scene, bin)?;
+        (scene, buffers)
     };
-    let mut scene = scene_input(json)?;
-    let buffers = buffers(&scene, bin)?;
     let mut packed = Vec::new();
     // The original accessors remain available for source texture overlap checks.
     let (image_views, textures) = pack_images(&scene, &buffers, &mut packed, checkpoint)?;

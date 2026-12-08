@@ -1,0 +1,11 @@
+# Verified OBJ geometry from Metadata Cleaner
+
+This profile accepts self-contained UTF-8 Wavefront OBJ polygon geometry in Safe and Uncompromising. Cleaner writes a new GLB and uses the existing verified static GLB artifact profile. Verified Saver requires an artifact policy allowing GLB. Nested ZIP rebuilds use the same adapter and allocate a neutral GLB member name.
+
+- Positions use finite binary32 values. The writer retains their numeric coordinates without inferring units or rotating axes. GLB uses glTF conventions. OBJ has no intrinsic unit in this profile.
+- Face corners support position indices and optional independent UV and normal indices. All corners of a face must have the same attribute layout. Positive and negative references must resolve to existing rows. Face corners with a different UV or normal remain separate. Supported 2D UVs convert to the glTF vertical origin. Authored normals are normalized and smoothing is accepted when those normals define the face. Faces without authored normals require smoothing off.
+- Simple planar polygons use deterministic triangulation with the input winding. Convex faces use a fan and concave faces use ear clipping. Near-degenerate, self-intersecting and nonplanar faces stop verification. Contiguous object and group boundaries remain as neutral mesh segments. Source names, comments, unused coordinates and source bytes are excluded. The output uses one neutral matte material.
+- External material and texture dependencies, includes, render commands, continued statements, points, lines, curves and unsupported vertex extensions stop verification. The reader opens only the selected OBJ snapshot. The parser has budgets for input bytes, row length, vertex records, face corners, mesh segments, geometry work and binary output.
+- The independent GLB verifier reopens the new artifact, verifies structural bounds and canonical geometry hashes, and rejects foreign bytes. Verified Saver also checks the receipt and exact bytes before publication. A failed OBJ blocks the batch signal. The public table describes losses and uses neutral labels.
+
+[Wavefront OBJ appendix](https://paulbourke.org/dataformats/obj/obj_spec.pdf) · [Khronos glTF 2.0 specification](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)

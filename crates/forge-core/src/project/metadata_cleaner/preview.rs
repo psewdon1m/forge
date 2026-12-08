@@ -111,6 +111,12 @@ fn impact(format: Option<AssetFormat>) -> Option<Impact> {
             "Supported visible pages rendered as pixels",
             "Text search and editing are lost. Embedded items are retained only as visible page pixels.",
         ),
+        Obj => (
+            "GLB",
+            "Source comments, object and group names, and unreferenced vertices",
+            "Supported static geometry, authored normals, UVs and group boundaries",
+            "External materials and unsupported statements block verification. Coordinates are kept without inferring the source unit.",
+        ),
         Gltf | Glb => (
             "GLB",
             "Source names, application extras and unused buffer bytes",
