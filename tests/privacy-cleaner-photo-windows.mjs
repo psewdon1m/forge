@@ -299,19 +299,20 @@ try {
   const region = { x0: 4, y0: 3, x1: 12, y1: 11 };
   const published = path.join(project, 'release-Safe', 'publication');
   const sources = [
-    ['heic', '01-source.HEIC', heic, await pngProof(path.join(published, 'file-0005.png'), region)],
-    ['avif', '02-source.avif', avifWithPrivateBox, await pngProof(path.join(published, 'file-0010.png'), region)],
+    ['raw', '01-camera.RAF', camera, await pngProof(path.join(published, 'file-0004.png'), region)],
+    ['heic', '02-source.HEIC', heic, await pngProof(path.join(published, 'file-0005.png'), region)],
+    ['avif', '03-source.avif', avifWithPrivateBox, await pngProof(path.join(published, 'file-0010.png'), region)],
   ];
   await app.close();
   app = undefined;
   core = new CoreClient(executable);
   await request({ kind: 'open', directory: project });
   revision = (await request({ kind: 'view' })).revision;
-  for (const folder of ['redaction-input', 'release-HeifRedaction']) await mkdir(path.join(project, folder));
+  for (const folder of ['redaction-input', 'release-photo-redaction']) await mkdir(path.join(project, folder));
   for (const [, name, bytes] of sources) await writeFile(path.join(project, 'redaction-input', name), bytes);
-  const input = await portal('directory', 'HEIF input', 0, 0, { folder: ['redaction-input'] });
-  const redaction = await portal('content-redaction', 'HEIF redaction', 0, 0);
-  const saver = await portal('saver', 'HEIF verified output', 0, 0, { config: { ...policy, folder: 'release-HeifRedaction' } });
+  const input = await portal('directory', 'Camera image input', 0, 0, { folder: ['redaction-input'] });
+  const redaction = await portal('content-redaction', 'Camera image redaction', 0, 0);
+  const saver = await portal('saver', 'Camera image verified output', 0, 0, { config: { ...policy, folder: 'release-photo-redaction' } });
   await wire(input, 'files', redaction, 'files');
   await wire(redaction, 'files', saver, 'files');
   const { files } = await request({ kind: 'redactionInputs', targetId: redaction });
@@ -326,23 +327,26 @@ try {
     await request({ kind: 'approveRedaction', targetId: redaction, sourceVersion, regions, approvalToken: result.approvalToken });
     approved.set(format, bytes);
   }
-  assert.equal((await request({ kind: 'runRedaction', targetId: redaction, operationId: randomUUID() })).count, 2);
-  const destination = path.join(project, 'release-HeifRedaction');
-  assert.equal(await request({ kind: 'publishVerifiedExport', targetId: saver, baseRevision: revision, operationId: randomUUID(), destination }), 2);
-  assert.deepEqual(await readdir(path.join(destination, 'publication')), ['file-0001.png', 'file-0002.png']);
+  assert.equal((await request({ kind: 'runRedaction', targetId: redaction, operationId: randomUUID() })).count, sources.length);
+  const destination = path.join(project, 'release-photo-redaction');
+  assert.equal(await request({ kind: 'publishVerifiedExport', targetId: saver, baseRevision: revision, operationId: randomUUID(), destination }), sources.length);
+  assert.deepEqual(await readdir(path.join(destination, 'publication')), ['file-0001.png', 'file-0002.png', 'file-0003.png']);
   for (const [i, [format, name, original]] of sources.entries()) {
     assert.deepEqual(await readFile(path.join(destination, 'publication', `file-000${i + 1}.png`)), approved.get(format));
     assert.deepEqual(await readFile(path.join(project, 'redaction-input', name)), original);
   }
-  await writeFile(path.join(project, 'redaction-input', '03-inconsistent-color.avif'), colorConflict);
+  await writeFile(path.join(project, 'redaction-input', '04-inconsistent-color.avif'), colorConflict);
+  await writeFile(path.join(project, 'redaction-input', '05-truncated.RAF'), camera.subarray(0, 64));
   const { files: updated } = await request({ kind: 'redactionInputs', targetId: redaction });
-  const rejected = updated.find(file => !files.some(approvedFile => approvedFile.sourceVersion === file.sourceVersion));
-  assert(rejected);
-  const badPreview = await core.request({ kind: 'redactionPreview', targetId: redaction, sourceVersion: rejected.sourceVersion, regions });
-  assert.equal(badPreview.error?.code, 'REDACTION_RENDER_UNSUPPORTED');
+  const rejected = updated.filter(file => !files.some(approvedFile => approvedFile.sourceVersion === file.sourceVersion));
+  assert.deepEqual(rejected.map(file => file.format).sort(), ['avif', 'raw']);
+  for (const { sourceVersion } of rejected) {
+    const badPreview = await core.request({ kind: 'redactionPreview', targetId: redaction, sourceVersion, regions });
+    assert.equal(badPreview.error?.code, 'REDACTION_RENDER_UNSUPPORTED');
+  }
   const badRun = await core.request({ kind: 'runRedaction', targetId: redaction, operationId: randomUUID() });
   assert.equal(badRun.ok, false);
-  console.log('HEIC and AVIF Redaction previews and publications match the masked Cleaner RGB. The unsupported addition blocked the next run.');
+  console.log('RAW, HEIC and AVIF Redaction match the masked Cleaner RGB. Truncated RAW and conflicting AVIF blocked the next run.');
   console.log(JSON.stringify({ outcome: 'PASS', run, modes: ['safe', 'uncompromising'], publishedFiles: 22,
     verifiedFormats: ['TIFF', 'multipage TIFF', 'layered PSD', 'RAF', 'HEIC', 'layered and PackBits PSB', 'linear Rec.709 EXR', 'opaque SDR AVIF'],
     originalBytesIntact: true, exactExrPhotoshopAndTiffPixels: true, inspectionAndPreview: true, partialInputsBlockedSignal: true }));

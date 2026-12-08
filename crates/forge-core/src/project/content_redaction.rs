@@ -45,6 +45,8 @@ const EXR_PROFILE: &str = "forge.redaction.exr-rec709-sdr.v1";
 const EXR_RENDERER: &str = "forge-exr-sdr-v1/exr-1.74.3/png-0.18.1";
 const HEIF_PROFILE: &str = "forge.redaction.heif-sdr-primary.v1";
 const HEIF_RENDERER: &str = "forge-heif-sdr-v1/png-0.18.1";
+const RAW_PROFILE: &str = "forge.redaction.camera-raw-sensor-sdr.v1";
+const RAW_RENDERER: &str = "forge-camera-raw-sdr-v1/flashraw-0.5.0/png-0.18.1";
 const MAX_FILES: usize = 256;
 
 fn static_render_identity(format: AssetFormat) -> Option<(&'static str, &'static str)> {
@@ -53,6 +55,7 @@ fn static_render_identity(format: AssetFormat) -> Option<(&'static str, &'static
         AssetFormat::Psd | AssetFormat::Psb => Some((PHOTOSHOP_RENDERER, PHOTOSHOP_PROFILE)),
         AssetFormat::Exr => Some((EXR_RENDERER, EXR_PROFILE)),
         AssetFormat::Heic | AssetFormat::Avif => Some((HEIF_RENDERER, HEIF_PROFILE)),
+        AssetFormat::Raw => Some((RAW_RENDERER, RAW_PROFILE)),
         _ => None,
     }
 }
@@ -580,10 +583,10 @@ fn render(
     let (renderer_version, render_profile) =
         static_render_identity(format).ok_or_else(unsupported)?;
     let standard = matches!(format, AssetFormat::Jpeg | AssetFormat::Png);
-    let limit = if standard {
-        receipts::MAX_RASTER_BYTES
-    } else {
-        sequence::MAX_SOURCE_BYTES
+    let limit = match format {
+        AssetFormat::Raw => sequence::MAX_RAW_SOURCE_BYTES,
+        _ if standard => receipts::MAX_RASTER_BYTES,
+        _ => sequence::MAX_SOURCE_BYTES,
     };
     let (bytes, identity) =
         SourceSnapshot::read(project, source, limit, &mut checkpoint)?.into_parts();
