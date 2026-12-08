@@ -9,10 +9,15 @@ import { _electron, expect } from '@playwright/test';
 import { unzipSync, zipSync } from 'fflate';
 import { PDFDocument, rgb } from 'pdf-lib';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
+import { nativeToolPath } from '../apps/desktop/native-tool-path.mjs';
 import { chromeCommand } from './chrome-command.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
-const executable = process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local', 'bin', 'forge-core.exe');
+const installation = process.env.FORGE_TEST_INSTALLATION;
+const active = installation && JSON.parse(await readFile(path.join(installation, 'active.json'), 'utf8'));
+const slot = active && path.join(installation, 'slots', active.slot);
+const executable = slot ? path.join(slot, 'resources', 'bin', 'forge-core.exe')
+  : process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local', 'bin', 'forge-core.exe');
 const qualification = path.join(root, '.local', 'qualification');
 await mkdir(qualification, { recursive: true });
 const run = await mkdtemp(path.join(qualification, 'privacy-semantic-'));
@@ -91,7 +96,7 @@ async function verifyPdf(bytes, approved) {
   const plan = Buffer.from(JSON.stringify([geometry]));
   const length = Buffer.alloc(4);
   length.writeUInt32BE(plan.length);
-  const result = spawnSync(executable, ['--verify-privacy-pdf'], { input: Buffer.concat([length, plan, bytes]),
+  const result = spawnSync(nativeToolPath(executable), ['--verify-privacy-pdf'], { input: Buffer.concat([length, plan, bytes]),
     encoding: 'utf8', windowsHide: true, timeout: 20_000 });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
@@ -315,9 +320,10 @@ try {
   console.log('Policy, private source inventory, contradictory assertions and known recipient risk checks passed.');
   core.close();
 
-  app = await _electron.launch({ executablePath: electron, args: [root], env: {
-    ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile'),
-  } });
+  app = await _electron.launch({ executablePath: slot ? path.join(slot, 'Forge.exe') : electron,
+    args: slot ? [] : [root], env: slot ? { ...process.env, FORGE_INSTALLATION_ROOT: installation } : {
+      ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile'),
+    } });
   const page = await app.firstWindow();
   const window = await app.browserWindow(page);
   await window.evaluate(win => { win.show(); win.webContents.setBackgroundThrottling(false); });
@@ -558,7 +564,7 @@ try {
     return api.runWorkflow({ projectId: view.space.projectId, nodeId: id });
   }, { id: second, policy: secondReview.policy });
   assert(changedPolicy.ok && changedPolicy.value.failed === 1, JSON.stringify(changedPolicy));
-  console.log(JSON.stringify({ outcome: 'PASS', run, reports: published.length, reportLanguages: ['ru', 'en'], counterfactualByteEquality: true, unsupportedAndContradictoryClaimsBlocked: true,
+  console.log(JSON.stringify({ outcome: 'PASS', installed: Boolean(slot), run, reports: published.length, reportLanguages: ['ru', 'en'], counterfactualByteEquality: true, unsupportedAndContradictoryClaimsBlocked: true,
     changedRenderedClaimRejected: true, counterfactualPaginationAndGeometryRejected: true,
     badVariantBlocksApprovalAndPublish: true, approvedPdfHashBound: true, additionalTemplatesVerified: true,
     knownLinkabilityBlocked: true, privateLinkIndicators: true, hiddenWordPartsExcluded: true, requiredApproval: true, exactApprovedPixels: true,
