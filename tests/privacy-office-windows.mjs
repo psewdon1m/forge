@@ -11,6 +11,7 @@ import { CoreClient } from '../apps/desktop/core-client.mjs';
 import { officeRuntimeDigest, renderOfficeInContainer } from '../apps/desktop/privacy-office.mjs';
 import { releasedOfficeRuntime } from '../apps/desktop/office-release.mjs';
 import { chromeCommand } from './chrome-command.mjs';
+import { assertSavedPreviewInPdf, reviewedWordFixture } from './word-preview-fixtures.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const installation = process.env.FORGE_TEST_INSTALLATION;
@@ -34,6 +35,7 @@ const sheet = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const odtMime = 'application/vnd.oasis.opendocument.text';
 const names = ['01-sheets.xlsx', '02-slides.pptx', '03-pages.odt'];
 const expectedPages = { xlsx: 3, pptx: 2, odt: 2 };
+const savedWorksheetPicture = await readFile(path.join(root, 'tests', 'fixtures', 'forge-test-grid.png'));
 let revision;
 let app;
 
@@ -45,7 +47,8 @@ function workbook(cached = true) {
     'xl/_rels/workbook.xml.rels': `<Relationships xmlns="${pkg}/relationships">${[1, 2, 3, 4].map(i => `<Relationship Id="rId${i}" Type="${r}/worksheet" Target="worksheets/sheet${i}.xml"/>`).join('')}</Relationships>`,
     'xl/workbook.xml': `<workbook xmlns="${sheet}" xmlns:r="${r}"><sheets><sheet name="Public first" sheetId="1" r:id="rId1"/><sheet name="Hidden sheet" sheetId="2" state="hidden" r:id="rId2"/><sheet name="Public second" sheetId="3" r:id="rId3"/><sheet name="Very hidden" sheetId="4" state="veryHidden" r:id="rId4"/></sheets><definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">'Public first'!$A$1</definedName></definedNames></workbook>`,
     'xl/worksheets/sheet1.xml': `<worksheet xmlns="${sheet}"><cols><col min="1" max="1" width="36" customWidth="1"/><col min="2" max="2" hidden="1"/></cols><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>VISIBLE SHEET ONE</t></is></c><c r="B1" t="inlineStr"><is><t>HIDDEN COLUMN CANARY</t></is></c></row><row r="2"><c r="A2"><f>100+200</f>${cached ? '<v>314159</v>' : ''}</c></row><row r="3"><c r="A3" t="str"><f>&quot;Recalculate me&quot;</f><v>STORED FORMULA TEXT</v></c></row><row r="4" hidden="1"><c r="A4" t="inlineStr"><is><t>HIDDEN ROW CANARY</t></is></c></row><row r="80"><c r="A80" t="inlineStr"><is><t>VISIBLE SHEET ONE CONTINUED</t></is></c></row></sheetData></worksheet>`,
-    'xl/worksheets/sheet2.xml': document('HIDDEN WORKSHEET CANARY'),
+    'xl/worksheets/sheet2.xml': document('HIDDEN WORKSHEET CANARY').replace('</sheetData>',
+      '<row r="2"><c r="A2"><f>1+2</f></c></row></sheetData>'),
     'xl/worksheets/sheet3.xml': document('VISIBLE TWO'),
     'xl/worksheets/sheet4.xml': document('VERY HIDDEN SHEET CANARY'),
   };
@@ -66,30 +69,24 @@ function odt({ external = false } = {}) {
   });
 }
 
-function wordFixture({ reviewed = false, visibleObject = false } = {}) {
-  const word = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
-  const body = '<w:r><w:t>VISIBLE WORD FINAL</w:t></w:r>';
-  const text = reviewed
-    ? `<w:commentRangeStart w:id="3"/><w:del w:id="1" w:author="PRIVATE AUTHOR"><w:r><w:delText>PRIVATE OLD TEXT</w:delText></w:r></w:del><w:ins w:id="2" w:author="PRIVATE EDITOR">${body}</w:ins><w:commentRangeEnd w:id="3"/><w:r><w:commentReference w:id="3"/></w:r>`
-    : body + '<w:r/>';
-  const relationship = (id, type, target) => `<Relationship Id="${id}" Type="${r}/${type}" Target="${target}"/>`;
-  const parts = {
-    '[Content_Types].xml': `<Types xmlns="${pkg}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>${reviewed ? '<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/><Override PartName="/word/embeddings/sheet.xlsx" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/>' : ''}</Types>`,
-    '_rels/.rels': `<Relationships xmlns="${pkg}/relationships">${relationship('rId1', 'officeDocument', 'word/document.xml')}</Relationships>`,
-    'word/document.xml': `<w:document xmlns:w="${word}" xmlns:r="${r}"><w:body><w:p>${text}${visibleObject ? '<w:r><w:object r:id="rId7"/></w:r>' : ''}</w:p><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>`,
-  };
-  if (reviewed) {
-    parts['word/_rels/document.xml.rels'] = `<Relationships xmlns="${pkg}/relationships">${relationship('rId6', 'comments', 'comments.xml')}${relationship('rId7', 'package', 'embeddings/sheet.xlsx')}</Relationships>`;
-    parts['word/comments.xml'] = `<w:comments xmlns:w="${word}"><w:comment w:id="3"><w:p><w:r><w:t>PRIVATE COMMENT</w:t></w:r></w:p></w:comment></w:comments>`;
-    parts['word/embeddings/sheet.xlsx'] = workbook();
-  }
-  return zipSync(Object.fromEntries(Object.entries(parts).map(([name, content]) => [name, Buffer.from(content)])));
+function wordFixture(options = {}) {
+  return reviewedWordFixture({ ...options, embeddedWorkbook: options.reviewed ? workbook() : undefined, savedWorksheetPicture });
 }
 
 function externalWorkbook() {
   const parts = unzipSync(workbook());
+  const amend = (part, before, after) => {
+    parts[part] = Buffer.from(Buffer.from(parts[part]).toString('utf8').replace(before, after));
+  };
+  amend('[Content_Types].xml', '</Types>',
+    '<Override PartName="/xl/externalLinks/externalLink1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml"/></Types>');
+  amend('xl/workbook.xml', '</workbook>', '<externalReferences><externalReference r:id="rId5"/></externalReferences></workbook>');
+  amend('xl/_rels/workbook.xml.rels', '</Relationships>',
+    `<Relationship Id="rId5" Type="${r}/externalLink" Target="externalLinks/externalLink1.xml"/></Relationships>`);
   parts['xl/externalLinks/externalLink1.xml'] = Buffer.from(`<externalLink xmlns="${sheet}" xmlns:r="${r}"><externalBook r:id="rId1"/></externalLink>`);
-  parts['xl/worksheets/sheet1.xml'] = Buffer.from(Buffer.from(parts['xl/worksheets/sheet1.xml']).toString().replace('100+200', '[1]Private!A1'));
+  parts['xl/externalLinks/_rels/externalLink1.xml.rels'] = Buffer.from(
+    `<Relationships xmlns="${pkg}/relationships"><Relationship Id="rId1" Type="${r}/externalLinkPath" Target="https://example.invalid/private.xlsx" TargetMode="External"/></Relationships>`);
+  amend('xl/worksheets/sheet1.xml', '100+200', '[1]Private!A1');
   return zipSync(parts);
 }
 
@@ -267,6 +264,8 @@ doc.save(sys.argv[1])`, path.join(sources, names[1])]);
     '08-values.csv': Buffer.from('name,value\nx,=SUM(1;2)'),
     '09-values.tsv': Buffer.from('name\tvalue\nx\t@FORMULA(1)'),
     '10-values.json': Buffer.from('{"unsafe":"<script>literal marker</script>"}'),
+    '11-embedded-preview.docx': wordFixture({ reviewed: true, picture: 'saved' }),
+    '12-reference-picture.docx': wordFixture({ picture: 'drawing' }),
   };
   fixtures['06-text.txt'] = Buffer.concat([Buffer.from([0xff, 0xfe]), fixtures['06-text.txt']]);
   const blockedFixtures = {
@@ -274,6 +273,8 @@ doc.save(sys.argv[1])`, path.join(sources, names[1])]);
     '02-active-object.docx': wordFixture({ reviewed: true, visibleObject: true }),
     '03-unknown-cache.xlsx': workbook(false),
     '04-external-formula.xlsx': externalWorkbook(),
+    '05-cropped-preview.docx': wordFixture({ reviewed: true, picture: 'cropped' }),
+    '06-wrong-preview-type.docx': wordFixture({ reviewed: true, picture: 'wrong-type' }),
   };
   for (const [folder, files] of [['cleaner-input', fixtures], ['cleaner-limited', blockedFixtures]]) {
     await mkdir(path.join(project, folder));
@@ -302,8 +303,22 @@ doc.save(sys.argv[1])`, path.join(sources, names[1])]);
   assert(!wordParts['word/comments.xml'] && !wordParts['word/embeddings/sheet.xlsx']);
   const wordText = Buffer.from(wordParts['word/document.xml']).toString();
   assert(wordText.includes('VISIBLE WORD FINAL') && !/PRIVATE|w:ins\b|w:del\b|w:comment\w+/u.test(wordText));
+  const embeddedPath = path.join(run, 'cleaner-staged-embedded.docx');
+  const embedded = await request({ kind: 'stageCleanerDocument', targetId: safe,
+    sourceVersion: await documentInput(safe, '11-embedded-preview.docx'), destination: embeddedPath });
+  const embeddedBytes = await readFile(embeddedPath);
+  assert.equal(embedded.sha256, digest(fixtures['11-embedded-preview.docx']));
+  assert.equal(embedded.stagedSha256, digest(embeddedBytes));
+  const embeddedParts = unzipSync(embeddedBytes);
+  assert.deepEqual(Buffer.from(embeddedParts['word/media/saved-worksheet.png']), savedWorksheetPicture);
+  assert(!Object.keys(embeddedParts).some(name => /comments|embeddings/u.test(name)));
+  const stagedXml = Buffer.from(embeddedParts['word/document.xml']).toString();
+  assert.match(stagedXml, /<wp:extent cx="1524000" cy="889000"\/>/u);
+  assert(!/w:object|OLEObject|PRIVATE/u.test(stagedXml));
+  assert(!Buffer.from(embeddedParts['word/_rels/document.xml.rels']).includes('rId7'));
   for (const [name, reason] of [['02-active-object.docx', 'REDACTION_OFFICE_UNSUPPORTED'],
-    ['03-unknown-cache.xlsx', 'REDACTION_FORMULA_REVIEW_REQUIRED'], ['04-external-formula.xlsx', 'REDACTION_OFFICE_UNSUPPORTED']]) {
+    ['03-unknown-cache.xlsx', 'REDACTION_FORMULA_REVIEW_REQUIRED'], ['04-external-formula.xlsx', 'REDACTION_OFFICE_UNSUPPORTED'],
+    ['05-cropped-preview.docx', 'REDACTION_OFFICE_UNSUPPORTED'], ['06-wrong-preview-type.docx', 'REDACTION_OFFICE_UNSUPPORTED']]) {
     const reply = await core.request({ kind: 'stageCleanerDocument', targetId: limited,
       sourceVersion: await documentInput(limited, name), destination: path.join(run, 'cleaner-must-not-stage') });
     assert.equal(reply.error?.code, reason, JSON.stringify(reply));
@@ -417,7 +432,7 @@ doc.save(sys.argv[1])`, path.join(sources, names[1])]);
     return result.value;
   };
   const wanted = Array.from({ length: Object.keys(fixtures).length }, (_, i) => `file-${String(i + 1).padStart(4, '0')}.pdf`);
-  const layouts = [1, 1, 3, 2, 2, 1, 1, 1, 1, 1];
+  const layouts = [1, 1, 3, 2, 2, 1, 1, 1, 1, 1, 1, 1];
   const release = (folder, name) => path.join(project, folder, 'publication', name);
   for (const [node, folder] of [[safe, 'cleaner-safe'], [strict, 'cleaner-strict']]) {
     const result = await executeCleaner(node);
@@ -433,18 +448,19 @@ doc.save(sys.argv[1])`, path.join(sources, names[1])]);
       if (folder === 'cleaner-strict') assert.deepEqual(bytes, await readFile(release('cleaner-safe', name)), name);
     }
     assert.deepEqual(await readFile(release(folder, wanted[0])), await readFile(release(folder, wanted[1])));
+    await assertSavedPreviewInPdf(await readFile(release(folder, wanted[10])), await readFile(release(folder, wanted[11])));
   }
   const refused = await executeCleaner(limited);
   assert.equal(refused.failed, 1, JSON.stringify(refused));
   const limitedNode = page.locator(`.react-flow__node[data-id="${limited}"]`);
-  await expect(limitedNode.getByRole('alert')).toContainText('1 of 4 files cleaned');
+  await expect(limitedNode.getByRole('alert')).toContainText('1 of 6 files cleaned');
   const summary = await page.evaluate(async targetId => {
     const api = window.forge.project;
     const { space } = (await api.view()).value;
     return api.metadataCleanerStatus({ projectId: space.projectId, targetId });
   }, limited);
   assert(summary.ok, JSON.stringify(summary));
-  assert.deepEqual([summary.value.last.cleaned, summary.value.last.failed], [1, 3]);
+  assert.deepEqual([summary.value.last.cleaned, summary.value.last.failed], [1, 5]);
   await assert.rejects(readdir(release('cleaner-partial', '')), { code: 'ENOENT' });
   for (const [name, bytes] of Object.entries(fixtures)) {
     assert.equal(digest(await readFile(path.join(project, 'cleaner-input', name))), digest(bytes), name);
@@ -494,7 +510,8 @@ doc.save(sys.argv[1])`, path.join(sources, names[1])]);
     pages: inputs.map(item => expectedPages[item.format]), hiddenSheetsAndCells: 'excluded', cachedCellsOutsidePrintRange: 'preserved', hiddenSlidesAndNotes: 'excluded',
     missingCacheAndExternalLinks: 'refused', originalFiles: 'untouched', exactApprovedPixels: true,
     cleanerModes: ['safe', 'uncompromising'], publishedCleanerPdfs: wanted.length * 2,
-    cleanerRemovedReviewAndUnreferencedSpreadsheet: true, samePixelsAsFinalWord: true, cleanerPartialBlockedSignal: true }));
+    cleanerRemovedReviewAndUnreferencedSpreadsheet: true, samePixelsAsFinalWord: true, cleanerPartialBlockedSignal: true,
+    savedWorkbookPreviewMatchesStandaloneImage: true, embeddedWorkbookPayloadExcluded: true }));
 } catch (error) {
   if (app) {
     const page = await app.firstWindow().catch(() => undefined);

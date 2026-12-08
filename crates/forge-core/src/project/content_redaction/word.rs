@@ -193,7 +193,10 @@ fn relationship_path(part: &str, element: &BytesStart<'_>) -> Result<String> {
             _ => {}
         }
     }
-    let target = target.ok_or_else(unavailable)?;
+    relationship_target(part, &target.ok_or_else(unavailable)?)
+}
+
+fn relationship_target(part: &str, target: &str) -> Result<String> {
     if target.is_empty()
         || target.contains(['\\', ':', '?', '#', '%'])
         || target.starts_with("//")
@@ -206,6 +209,6 @@ fn relationship_path(part: &str, element: &BytesStart<'_>) -> Result<String> {
     } else if part.starts_with("word/") {
         format!("word/{target}")
     } else {
-        target
+        target.to_owned()
     })
 }

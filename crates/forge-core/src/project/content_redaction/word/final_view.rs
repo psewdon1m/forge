@@ -1,3 +1,5 @@
+mod embedded;
+
 use std::collections::BTreeSet;
 
 use quick_xml::{
@@ -31,15 +33,23 @@ fn private_part(name: &str) -> bool {
 
 pub(in crate::project) fn prepare_cleaner(bytes: &[u8]) -> Result<Vec<u8>> {
     let mut parts = read_package(bytes, |name| supported_part(name) || private_part(name))?;
-    parts.retain(|name, _| !private_part(name));
+    let mut body_has_objects = false;
     for (name, xml) in &mut parts {
-        if name == "word/document.xml"
+        let body = name == "word/document.xml";
+        if body
             || super::numbered_part(name.strip_prefix("word/").unwrap_or(""), "header")
             || super::numbered_part(name.strip_prefix("word/").unwrap_or(""), "footer")
         {
-            *xml = final_text(xml)?;
+            let (visible_xml, has_objects) = final_text(xml)?;
+            body_has_objects |= body && has_objects;
+            *xml = visible_xml;
         }
     }
+    if body_has_objects {
+        let document = embedded::replace_saved_pictures(&parts)?;
+        parts.insert("word/document.xml".into(), document);
+    }
+    parts.retain(|name, _| !private_part(name));
     strip_private_relationships(&mut parts)?;
     verify_parts(&parts)?;
     write_package(parts)
@@ -140,10 +150,11 @@ enum Level {
     Other,
 }
 
-fn final_text(xml: &[u8]) -> Result<Vec<u8>> {
+fn final_text(xml: &[u8]) -> Result<(Vec<u8>, bool)> {
     let mut reader = NsReader::from_reader(xml);
     let mut writer = Writer::new(Vec::with_capacity(xml.len()));
     let mut levels = Vec::new();
+    let mut has_objects = false;
     loop {
         let (namespace, event) = reader.read_resolved_event().map_err(|_| unavailable())?;
         let word = namespace == ResolveResult::Bound(WORD);
@@ -166,6 +177,7 @@ fn final_text(xml: &[u8]) -> Result<Vec<u8>> {
                     }
                     name if comment_marker(name) => return Err(unavailable()),
                     _ => {
+                        has_objects |= word && name.as_ref() == "object";
                         levels.push(if word && name.as_ref() == "p" {
                             Level::Paragraph
                         } else {
@@ -192,7 +204,11 @@ fn final_text(xml: &[u8]) -> Result<Vec<u8>> {
                 }
                 writer.write_event(Event::Empty(element))?;
             }
-            Event::Eof if levels.is_empty() => return Ok(writer.into_inner()),
+            Event::Empty(element) if word && element.local_name().as_ref() == "object" => {
+                has_objects = true;
+                writer.write_event(Event::Empty(element))?;
+            }
+            Event::Eof if levels.is_empty() => return Ok((writer.into_inner(), has_objects)),
             Event::DocType(_) | Event::PI(_) | Event::Eof => return Err(unavailable()),
             event if levels.last() != Some(&Level::Insertion) => writer.write_event(event)?,
             _ => return Err(unavailable()),
