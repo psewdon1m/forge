@@ -220,6 +220,7 @@ contextBridge.exposeInMainWorld('forge', {
     redactionCancelThumbnails: input => ipcRenderer.invoke('forge:project:redaction-cancel-thumbnails', input),
     redactionDraftRetention: input => ipcRenderer.invoke('forge:project:redaction-draft-retention', input),
     semanticReview: input => ipcRenderer.invoke('forge:project:semantic-review', input),
+    semanticSuggestOrder: input => ipcRenderer.invoke('forge:project:semantic-suggest-order', input),
     semanticSourcePage: input => ipcRenderer.invoke('forge:project:semantic-source-page', input),
     semanticApprove: input => ipcRenderer.invoke('forge:project:semantic-approve', input),
     semanticRevoke: input => ipcRenderer.invoke('forge:project:semantic-revoke', input),

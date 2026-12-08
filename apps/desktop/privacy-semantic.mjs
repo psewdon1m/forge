@@ -17,18 +17,21 @@ const templates = {
 };
 
 function markup(document) {
-  if (!document || Object.keys(document).length !== 4) {
+  if (!document || Object.keys(document).some(key =>
+    !['language', 'processing', 'receiptConfirmed', 'removedSection', 'reportOrder'].includes(key))) {
     throw Object.assign(new Error('The report payload is outside the approved template.'), { code: 'UNSUPPORTED_CLAIM' });
   }
-  const { language, processing, receiptConfirmed, removedSection } = document;
+  const { language, processing, receiptConfirmed, removedSection, reportOrder = 'processing-first' } = document;
   if (!['ru', 'en'].includes(language) || ![null, 'complete', 'pending', 'declined'].includes(processing)
-    || typeof receiptConfirmed !== 'boolean' || typeof removedSection !== 'boolean') {
+    || typeof receiptConfirmed !== 'boolean' || typeof removedSection !== 'boolean'
+    || (reportOrder !== 'processing-first' && !(reportOrder === 'receipt-first' && processing !== null && receiptConfirmed))) {
     throw Object.assign(new Error('The report contains an unsupported fact value.'), { code: 'UNSUPPORTED_CLAIM' });
   }
   const words = templates[language];
   const lines = [];
   if (processing !== null) lines.push(words[processing]);
   if (receiptConfirmed) lines.push(words.receipt);
+  if (reportOrder === 'receipt-first') lines.reverse();
   if (removedSection) lines.push('[DELETED]');
   if (!lines.length) lines.push(words.empty);
   return '<style>@page{size:A4;margin:25mm}main{font:12pt/1.6 Arial,sans-serif}h1{font:700 19pt/1.3 Arial,sans-serif;margin:0 0 15mm}'

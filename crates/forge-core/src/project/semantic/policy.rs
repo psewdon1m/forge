@@ -12,6 +12,20 @@ pub(super) enum Language {
     En,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum ReportOrder {
+    #[default]
+    ProcessingFirst,
+    ReceiptFirst,
+}
+
+impl ReportOrder {
+    pub(super) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(super) enum Recipient {
@@ -127,6 +141,8 @@ pub(in crate::project) struct DisclosurePolicy {
     output_format: String,
     #[serde(default)]
     pub(super) output_language: Language,
+    #[serde(default, skip_serializing_if = "ReportOrder::is_default")]
+    pub(super) report_order: ReportOrder,
 }
 
 fn unsupported() -> Error {
@@ -160,6 +176,7 @@ impl Default for DisclosurePolicy {
             on_unresolved_risk: "block".into(),
             output_format: "pdf-image-only".into(),
             output_language: Language::Ru,
+            report_order: ReportOrder::default(),
         }
     }
 }

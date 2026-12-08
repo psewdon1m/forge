@@ -220,6 +220,7 @@ export type RedactionPreview = { png: string; width: number; height: number; app
   qrReview: { findings: { mask: RedactionRegion; requiresFullMask: boolean }[]; blocking: boolean; downsampled: boolean; limited: boolean } };
 type RedactionRequest = AnalysisTarget & { sourceVersion: string; page?: number };
 export type SemanticFactClass = 'document.processing_status' | 'document.receipt_confirmation';
+export type SemanticReportOrder = 'processing-first' | 'receipt-first';
 export type SemanticRecipient = 'private-team' | 'trusted-external' | 'public-unknown' | 'known-background-facts';
 export type SemanticBackground = 'unique-processing-event' | 'unique-receipt' | 'known-source-membership'
   | 'unique-role-event' | 'known-linked-records';
@@ -227,6 +228,7 @@ export type SemanticPolicy = {
   policyId: string; audience: string; purpose: string;
   allowedFacts: SemanticFactClass[]; forbiddenFacts: string[]; recipientKnowledgeModel: SemanticRecipient;
   knownBackgroundFacts: SemanticBackground[]; outputLanguage: 'ru' | 'en';
+  reportOrder?: SemanticReportOrder;
   placeholder: { token: string; lengthMode: string; scope: 'omit' | 'section-if-needed' };
   [key: string]: unknown;
 };
@@ -248,7 +250,7 @@ export type SemanticReview = {
     components: { sources: number[]; relatedFacts: SemanticFactClass[] }[];
     omittedFindings: number; uncertainVisualClues: number; ambiguousActorRecords: number; blockReason: SemanticBackground | null;
   };
-  png?: string; approved?: boolean; approvalToken?: string;
+  png?: string; approved?: boolean; approvalToken?: string; canSuggestOrder?: boolean;
 };
 type SemanticVisualLocation = { page: number; box: [number, number, number, number]; confidence: number };
 export type AnalysisRun = AnalysisTarget & { operationId: string; baseRevision: number };
@@ -819,6 +821,7 @@ declare global {
         redactionCancelThumbnails(input: AnalysisTarget & { operationId: string }): Promise<Reply<boolean>>;
         redactionDraftRetention(input: AnalysisTarget & { keep: boolean }): Promise<Reply<object>>;
         semanticReview(input: AnalysisTarget): Promise<Reply<SemanticReview>>;
+        semanticSuggestOrder(input: AnalysisTarget & { model: string }): Promise<Reply<{ order: SemanticReportOrder }>>;
         semanticSourcePage(input: AnalysisTarget & { sourceVersion: string; page: number }): Promise<Reply<{ png: string; width: number; height: number }>>;
         semanticApprove(input: AnalysisTarget & { approvalToken: string; riskAccepted: boolean }): Promise<Reply<{ approved: boolean }>>;
         semanticRevoke(input: AnalysisTarget): Promise<Reply<object>>;

@@ -19,6 +19,8 @@
 .semantic-plain button { padding: 0.4rem 0.65rem; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 0.35rem; }
 .semantic-plain button:disabled { opacity: 0.48; }
 .semantic-preview img { width: 100%; height: auto; max-height: 76vh; object-fit: contain; background: #16191d; }
+.semantic-model > :not(summary), .semantic-model div > * { margin-top: 0.45rem; }
+.semantic-model input { max-width: 100%; }
 .semantic-source-preview { display: grid; gap: 0.5rem; }
 .semantic-source-preview button { justify-self: start; }
 .semantic-source-image { position: relative; }

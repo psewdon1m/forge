@@ -7,7 +7,7 @@ use super::{
     assertion::{self, Context, Provenance},
     counterfactual::{self, Variant},
     links::Observations,
-    policy::{DisclosurePolicy, FactKind, Language, Marker},
+    policy::{DisclosurePolicy, FactKind, Language, Marker, ReportOrder},
 };
 use crate::{Error, Result};
 
@@ -239,6 +239,8 @@ pub(super) struct NeutralDocument {
     processing: Option<ProcessingStatus>,
     receipt_confirmed: bool,
     removed_section: bool,
+    #[serde(default, skip_serializing_if = "ReportOrder::is_default")]
+    report_order: ReportOrder,
 }
 
 impl NeutralDocument {
@@ -266,18 +268,18 @@ impl NeutralDocument {
             ),
         };
         let mut lines = vec![heading];
-        if let Some(status) = self.processing {
-            lines.push(
-                processing[match status {
-                    ProcessingStatus::Complete => 0,
-                    ProcessingStatus::Pending => 1,
-                    ProcessingStatus::Declined => 2,
-                }],
-            );
+        let processing = self.processing.map(|status| {
+            processing[match status {
+                ProcessingStatus::Complete => 0,
+                ProcessingStatus::Pending => 1,
+                ProcessingStatus::Declined => 2,
+            }]
+        });
+        let mut claims = [processing, self.receipt_confirmed.then_some(receipt)];
+        if self.report_order == ReportOrder::ReceiptFirst {
+            claims.reverse();
         }
-        if self.receipt_confirmed {
-            lines.push(receipt);
-        }
+        lines.extend(claims.into_iter().flatten());
         if self.removed_section {
             lines.push("[DELETED]");
         }
@@ -304,6 +306,11 @@ fn reconstruct(graph: AllowedFactGraph, policy: &DisclosurePolicy) -> NeutralDoc
         processing: graph.processing,
         receipt_confirmed: graph.receipt_confirmed,
         removed_section: policy.placeholder.scope == Marker::SectionIfNeeded,
+        report_order: if graph.receipt_confirmed && graph.processing.is_some() {
+            policy.report_order
+        } else {
+            ReportOrder::default()
+        },
     }
 }
 

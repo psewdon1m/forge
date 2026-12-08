@@ -25,6 +25,8 @@ import { findRedactionMasks } from './redaction-suggestions.mjs';
 import { PrivacyWorkQueue } from './privacy-work-queue.mjs';
 import { documentLimits } from './privacy-budget.mjs';
 import { prepareSemanticReport } from './privacy-semantic.mjs';
+import { orderableSemanticFacts, suggestSemanticOrder } from './semantic-local-model.mjs';
+import { localOllamaPort, validLocalOllamaName } from './ollama-local.mjs';
 import { PrivacyWork } from './privacy-work.mjs';
 import { mountRendererAssets, rendererPage, rendererScheme } from './renderer-assets.mjs';
 import { layoutRasterArguments } from './workflow-layout.mjs';
@@ -188,10 +190,12 @@ const editorRenderRequests = new Map();
 let directoryWatcher;
 let directoryWatchTimer;
 const authorizedProjects = new Map();
+const ollamaFixturePort = fixtureMode ? Number(process.env.FORGE_QUALIFICATION_OLLAMA_PORT) : undefined;
 const intelligent = new Intelligent({
   prepare: request => core.request({ kind: 'modelContext', request }), currentProject: () => openedProjectId,
-  fixturePort: fixtureMode ? Number(process.env.FORGE_QUALIFICATION_OLLAMA_PORT) : undefined,
+  fixturePort: ollamaFixturePort,
 });
+let semanticOrderRequest;
 const transcription = new Transcription({
   prepare: (request, destination, operationId) => core.request({ kind: 'researchTranscription', request, destination, operationId }),
   currentProject: () => openedProjectId,
@@ -673,6 +677,7 @@ async function adoptDirectory(result, directory, expectedProjectId) {
   watchProjectDirectory(directory, space.projectId);
   authorizedProjects.set(space.projectId, directory);
   intelligent.clear();
+  semanticOrderRequest?.abort();
   transcription.clear();
   metadataAutoScan.clear();
   metadataIntelligence.clear();
@@ -1041,6 +1046,7 @@ async function closeProject() {
     openedProjectId = undefined;
     workflow.observe(undefined, undefined);
     intelligent.clear();
+    semanticOrderRequest?.abort();
     transcription.clear();
     metadataAutoScan.clear();
     metadataIntelligence.clear();
@@ -2560,6 +2566,7 @@ bridge('redaction-revoke', input => coreRequestWhenAvailable(input, {
 }), { observe: false });
 
 bridge('semantic-review', input => reviewSemanticDocument(input), { observe: false });
+bridge('semantic-suggest-order', requestSemanticOrder, { observe: false });
 bridge('semantic-approve', input => reviewSemanticDocument(input, true), { observe: false });
 bridge('semantic-revoke', input => coreRequestWhenAvailable(input, {
   kind: 'revokeSemanticApproval', targetId: input.targetId,
@@ -2808,6 +2815,36 @@ async function reviewSemanticSourcePage(input) {
   }
 }
 
+async function requestSemanticOrder(input) {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { targetId, model } = input;
+  if (!validLocalOllamaName(model)) return projectError('INVALID_MODEL_REQUEST', 'Choose an installed local Ollama model.');
+  if (semanticOrderRequest) return projectError('MODEL_BUSY', 'Wait for the current layout suggestion.');
+  const controller = new AbortController();
+  semanticOrderRequest = controller;
+  const command = { kind: 'semanticReview', targetId };
+  try {
+    const draft = await coreRequestWhenAvailable(input, command);
+    if (!draft.ok) return draft;
+    if (!draft.value.snapshot || !orderableSemanticFacts(draft.value.document)) {
+      return projectError('SEMANTIC_MODEL_NOT_APPLICABLE', 'A layout suggestion requires both supported facts in the new report.');
+    }
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(45_000)]);
+    const order = await suggestSemanticOrder(localOllamaPort(ollamaFixturePort), model, draft.value.document, signal);
+    const latest = await coreRequestWhenAvailable(input, command);
+    if (!latest.ok) return latest;
+    if (latest.value.snapshot !== draft.value.snapshot) {
+      return projectError('SOURCE_CHANGED', 'The sources or disclosure policy changed. Request a new layout suggestion.');
+    }
+    return { ok: true, value: { order } };
+  } catch (error) {
+    if (controller.signal.aborted) return projectError('PROJECT_CHANGED', 'Open the project again to request a layout suggestion.');
+    if (error.code === 'UNSUPPORTED_CLAIM') return projectError(error.code, 'The model did not return the exact approved facts.');
+    return projectError('MODEL_UNAVAILABLE', 'The installed local Ollama model could not produce a layout suggestion.');
+  } finally { semanticOrderRequest = undefined; }
+}
+
 async function reviewSemanticDocument(input, approving = false) {
   const current = currentAsset(input);
   if (!current.ok) return current;
@@ -2841,7 +2878,7 @@ async function reviewSemanticDocument(input, approving = false) {
         return { ok: true, value: { ...review, blocked: checked.error.code, counterfactual: checked.error.message } };
       }
       if (!checked.ok || approving) return checked;
-      return { ok: true, value: { ...review, ...checked.value, png } };
+      return { ok: true, value: { ...review, ...checked.value, png, canSuggestOrder: orderableSemanticFacts(document) } };
     } catch (error) {
       if (error.code === 'COUNTERFACTUAL_LEAK') return projectError(error.code, error.message);
       return projectError('SEMANTIC_RENDER_UNAVAILABLE', 'The neutral summary could not be rendered completely.');
@@ -4259,6 +4296,7 @@ app.on('before-quit', event => {
   if (activeAnalysis) void core?.cancelAnalysis(activeAnalysis.operationId).catch(() => {});
   pipelinePreviewCore?.close();
   intelligent.clear();
+  semanticOrderRequest?.abort();
   transcription.clear();
   closeProjectSites();
   const draftsSaved = liveEditors.flushDrafts().then(() => core?.close());

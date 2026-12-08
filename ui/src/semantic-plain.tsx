@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { SemanticBackground, SemanticFactClass, SemanticPolicy, SemanticRecipient, SemanticReview } from './project-api';
+import type { SemanticBackground, SemanticFactClass, SemanticPolicy, SemanticRecipient, SemanticReportOrder, SemanticReview } from './project-api';
 import type { WorkflowStatus } from './workflow-controls';
 import './semantic-plain.css';
 
@@ -27,6 +27,7 @@ const clueLabels = {
 } as const;
 const relationLabels = { observed: 'Source statement', 'observed-match': 'Exact value match',
   hypothesis: 'Possible link', ambiguous: 'Needs review' } as const;
+const reportOrders = { 'processing-first': 'Processing status first', 'receipt-first': 'Receipt confirmation first' } as const;
 const reason: Record<string, string> = {
   SEMANTIC_INPUT_INCOMPLETE: 'Connect a complete set of files.',
   SEMANTIC_INPUT_UNSUPPORTED: 'A connected format is outside the supported semantic profiles.',
@@ -56,6 +57,8 @@ export function SemanticPlain({ projectId, targetId, inputRevision, disabled, st
   const [imageReady, setImageReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
+  const [model, setModel] = useState('');
+  const [suggestedOrder, setSuggestedOrder] = useState<SemanticReportOrder>();
   const [sourcePreview, setSourcePreview] = useState<SourcePreview>();
   const previewRequest = useRef(0);
 
@@ -65,6 +68,7 @@ export function SemanticPlain({ projectId, targetId, inputRevision, disabled, st
     setImageReady(false);
     setRiskAccepted(false);
     setFailure('');
+    setSuggestedOrder(undefined);
     setSourcePreview(undefined);
     previewRequest.current++;
     api.semanticReview({ projectId, targetId }).then(reply => {
@@ -95,6 +99,26 @@ export function SemanticPlain({ projectId, targetId, inputRevision, disabled, st
   function toggleBackground(value: SemanticBackground, enabled: boolean) {
     setPolicy(current => current && ({ ...current,
       knownBackgroundFacts: enabled ? [...current.knownBackgroundFacts, value].sort() : current.knownBackgroundFacts.filter(item => item !== value) }));
+  }
+  function setReportOrder(order: SemanticReportOrder) {
+    setPolicy(current => {
+      if (!current) return current;
+      const next = { ...current };
+      if (order === 'processing-first') delete next.reportOrder;
+      else next.reportOrder = order;
+      return next;
+    });
+  }
+  async function suggestOrder() {
+    setBusy(true);
+    setFailure('');
+    setSuggestedOrder(undefined);
+    try {
+      const reply = await api.semanticSuggestOrder({ projectId, targetId, model: model.trim() });
+      if (!reply.ok) { setFailure(reply.error.message); return; }
+      setSuggestedOrder(reply.value.order);
+    } catch { setFailure('Could not request a local layout suggestion.'); }
+    finally { setBusy(false); }
   }
   async function applyPolicy() {
     if (!policy) return;
@@ -186,6 +210,13 @@ export function SemanticPlain({ projectId, targetId, inputRevision, disabled, st
           setPolicy({ ...policy, placeholder: { ...policy.placeholder, scope: event.currentTarget.value === 'omit' ? 'omit' : 'section-if-needed' } })}>
           <option value="omit">Omit</option><option value="section-if-needed">One [DELETED] section</option>
         </select></label>
+        {(review.canSuggestOrder || policy.reportOrder) && <label>Fact order
+          <select disabled={locked} value={policy.reportOrder ?? 'processing-first'}
+            onChange={event => setReportOrder(event.currentTarget.value as SemanticReportOrder)}>
+            <option value="processing-first">{reportOrders['processing-first']}</option>
+            <option value="receipt-first">{reportOrders['receipt-first']}</option>
+          </select>
+        </label>}
         <button type="button" disabled={locked || !dirty || known && !policy.knownBackgroundFacts.length} onClick={() => void applyPolicy()}>Save disclosure policy</button>
       </section>
       <section aria-label="Private source evidence">
@@ -234,6 +265,20 @@ export function SemanticPlain({ projectId, targetId, inputRevision, disabled, st
         </div>
       </section>}
       <h3>New public document</h3>
+      {review.canSuggestOrder && !review.approved && <details className="semantic-model">
+        <summary>Local layout suggestion</summary>
+        <label>Installed Ollama model <input value={model} maxLength={120} disabled={locked} onChange={event => {
+          setModel(event.currentTarget.value);
+          setSuggestedOrder(undefined);
+        }} /></label>
+        <p>Send only the allowed fact values to the model on this computer.</p>
+        <button type="button" disabled={locked || dirty || !model.trim()} onClick={() => void suggestOrder()}>Suggest order</button>
+        {suggestedOrder && <div>
+          <p role="status">{reportOrders[suggestedOrder]}</p>
+          <button type="button" disabled={locked || (policy.reportOrder ?? 'processing-first') === suggestedOrder}
+            onClick={() => { setReportOrder(suggestedOrder); setSuggestedOrder(undefined); }}>Use suggested order</button>
+        </div>}
+      </details>}
       {dirty ? <p>Save the policy to review the revised report.</p>
         : review.png ? <img key={review.approvalToken} alt="Final public summary" src={`data:image/png;base64,${review.png}`} onLoad={() => setImageReady(true)} />
         : <p role="status">No document is ready for approval.</p>}
