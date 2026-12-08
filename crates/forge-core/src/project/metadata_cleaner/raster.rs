@@ -28,7 +28,7 @@ fn invalid() -> Error {
 }
 
 pub(super) fn png(source: &[u8]) -> Result<PngRebuild> {
-    let (width, height, rgb) = decode_png(source, false)?;
+    let (width, height, rgb) = decode_png(source, true)?;
     encode_rgb(width, height, &rgb)
 }
 

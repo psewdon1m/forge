@@ -24,7 +24,7 @@ use super::privacy::{
     budget::BatchReadBudget,
     capability_registry::{
         CleanerAdapter, verified_av_profile, verified_document_profile, verified_photo_profile,
-        verified_static_scene_profile,
+        verified_raster_sequence_profile, verified_static_scene_profile,
     },
     coverage::CoverageStatus,
     receipts::{self, PagePixels, Receipt},
@@ -89,6 +89,7 @@ enum ArtifactPlan {
         pixel_sha256: String,
     },
     Pdf(Vec<u8>),
+    RasterSequence(Vec<PagePixels>),
     Glb(Vec<u8>),
     Media(Vec<u8>),
     Zip(Vec<u8>),
@@ -104,6 +105,7 @@ struct Entry {
     policy: &'static str,
     expected: Option<preview::Impact>,
     verified_output: Option<AssetFormat>,
+    verified_states: Option<usize>,
     private_output: bool,
     skipped: BTreeMap<String, u32>,
 }
@@ -210,7 +212,9 @@ fn rebuild_leaf(
         let svg = svg::prepare(format, source)?;
         let (bytes, plan) = verified_svg_render(prepared, sha256, svg.viewport)?;
         Ok((AssetFormat::Png, bytes, plan))
-    } else if verified_photo_profile(format) {
+    } else if verified_photo_profile(format)
+        || format == AssetFormat::Png && sequence::png_has_animation_chunks(source)
+    {
         verified_photo_render(format, source, sha256, prepared, observe)
     } else {
         let raster::PngRebuild {
@@ -249,6 +253,9 @@ fn verify_artifact(
             pixel_sha256,
         } => receipts::verify_png(&mut handle, asset, width, height, &pixel_sha256, observe)?,
         ArtifactPlan::Pdf(plan) => receipts::verify_pdf(bytes, &plan, asset, observe)?,
+        ArtifactPlan::RasterSequence(pages) => {
+            receipts::verify_pdf(bytes, &serde_json::to_vec(&pages)?, asset, observe)?
+        }
         ArtifactPlan::Glb(plan) => receipts::verify_glb(bytes, &plan, asset, observe)?,
         ArtifactPlan::Media(plan) => receipts::verify_av(bytes, &plan, asset, observe)?,
         ArtifactPlan::Zip(plan) => receipts::verify_zip(bytes, &plan, asset, observe)?,
@@ -294,6 +301,22 @@ fn unsupported() -> Error {
         "CLEAN_FORMAT_UNAVAILABLE",
         "No verified cleaning adapter is available for this format",
     )
+}
+
+fn raster_sequence_pdf(format: AssetFormat, rendered: &sequence::RenderedSequence<'_>) -> bool {
+    format == AssetFormat::Gif || rendered.animated || rendered.pages.len() > 1
+}
+
+fn stage_sequence(format: AssetFormat, source: &[u8]) -> Result<Option<Vec<u8>>> {
+    if format == AssetFormat::Png && !sequence::png_has_animation_chunks(source) {
+        return Ok(None);
+    }
+    if source.len() as u64 > sequence::MAX_SOURCE_BYTES {
+        return Err(Error::Limit);
+    }
+    let packet = sequence::prepare_observed(source, format, &mut || Ok(()))?;
+    let rendered = sequence::read_packet(&packet)?;
+    Ok(raster_sequence_pdf(format, &rendered).then_some(packet))
 }
 
 fn verified_photo_render(
@@ -344,8 +367,9 @@ fn verified_photo_render(
             ),
             _ => error,
         })?;
-    let pages = sequence::still_pages(&packet)?;
-    if let [page] = pages.as_slice() {
+    let rendered = sequence::read_packet(&packet)?;
+    if !raster_sequence_pdf(format, &rendered) {
+        let page = &rendered.pages[0];
         let raster::PngRebuild {
             bytes,
             width,
@@ -362,16 +386,29 @@ fn verified_photo_render(
             },
         ));
     }
-    let pdf = prepared
-        .filter(|_| format == AssetFormat::Tiff)
-        .ok_or(Error::Link(
-            "CLEAN_TIFF_RENDER_FAILED",
-            "No complete image-only PDF was built for the TIFF page set",
-        ))?;
-    if pdf.sha256 != source_sha256 {
+    let pdf = prepared.ok_or_else(|| {
+        if format == AssetFormat::Tiff {
+            Error::Link(
+                "CLEAN_TIFF_RENDER_FAILED",
+                "No complete image-only PDF was built for the TIFF page set",
+            )
+        } else {
+            Error::Link(
+                "CLEAN_SEQUENCE_RENDER_FAILED",
+                "No complete image-only PDF was built for the ordered raster states",
+            )
+        }
+    })?;
+    if pdf.sha256 != source_sha256
+        || pdf
+            .staged_sha256
+            .as_ref()
+            .is_some_and(|sha256| sha256 != &digest(&packet))
+    {
         return Err(Error::AssetIntegrity);
     }
-    let plan = pages
+    let plan = rendered
+        .pages
         .iter()
         .map(|page| PagePixels {
             width: page.width,
@@ -382,11 +419,7 @@ fn verified_photo_render(
         })
         .collect::<Vec<_>>();
     let bytes = read_bounded(&pdf.destination, receipts::MAX_RASTER_BYTES)?;
-    Ok((
-        AssetFormat::Pdf,
-        bytes,
-        ArtifactPlan::Pdf(serde_json::to_vec(&plan)?),
-    ))
+    Ok((AssetFormat::Pdf, bytes, ArtifactPlan::RasterSequence(plan)))
 }
 
 fn verified_svg_render(
@@ -544,6 +577,45 @@ impl Project {
         )?)?)
     }
 
+    pub fn stage_cleaner_raster_sequence(
+        &self,
+        target: Uuid,
+        version: Uuid,
+        destination: &Path,
+    ) -> Result<serde_json::Value> {
+        let (space, _, _) = self.read_data_head()?;
+        let (files, _, mode, _) = self.cleaner_input(&space, target)?;
+        if !mode.versioned() {
+            return Err(unsupported());
+        }
+        let mut source = files
+            .into_iter()
+            .find(|file| file.version_id() == version)
+            .ok_or(Error::Link(
+                "SOURCE_CHANGED",
+                "The connected raster source changed",
+            ))?;
+        let format = source
+            .format()
+            .filter(|format| {
+                *format == AssetFormat::Png || verified_raster_sequence_profile(*format)
+            })
+            .ok_or_else(unsupported)?;
+        if !sequence::source_supported(self, &source, format) {
+            return Ok(serde_json::Value::Null);
+        }
+        let (bytes, identity) =
+            SourceSnapshot::read(self, &mut source, sequence::MAX_SOURCE_BYTES, || Ok(()))?
+                .into_parts();
+        let Some(packet) = stage_sequence(format, &bytes)? else {
+            return Ok(serde_json::Value::Null);
+        };
+        crate::assets::publish_export(destination, |output| Ok(output.write_all(&packet)?))?;
+        Ok(
+            serde_json::json!({ "format": format, "sha256": identity.sha256, "stagedSha256": digest(&packet), "rasterSequence": true }),
+        )
+    }
+
     pub fn stage_cleaner_document(
         &self,
         target: Uuid,
@@ -672,6 +744,7 @@ impl Project {
                     .then(|| preview::impact(input.format()))
                     .flatten(),
                 verified_output: None,
+                verified_states: None,
                 private_output: false,
                 skipped: BTreeMap::new(),
             };
@@ -753,6 +826,10 @@ impl Project {
                         mode,
                         &mut || observe(start + 25, total_units),
                     )?;
+                    let states = match &plan {
+                        ArtifactPlan::RasterSequence(pages) => Some(pages.len()),
+                        _ => None,
+                    };
                     let asset = output_asset(index, output_format, &bytes);
                     let (handle, proof) = verify_artifact(&asset, &bytes, plan, &mut || {
                         observe(start + 80, total_units)
@@ -760,12 +837,24 @@ impl Project {
                     verified.push(Receipt::verified(target, run, identity, &asset, proof));
                     entry.state = CleanerEntryState::Cleaned;
                     entry.verified_output = Some(output_format);
+                    entry.verified_states = states;
+                    if matches!(
+                        format,
+                        AssetFormat::Gif | AssetFormat::Png | AssetFormat::Webp
+                    ) {
+                        entry.expected = Some(if states.is_some() {
+                            preview::ANIMATION_PDF
+                        } else {
+                            preview::STILL_RASTER
+                        });
+                    }
                     entry.detail = match format {
                         AssetFormat::Gltf | AssetFormat::Glb => "Rebuilt the static mesh, scene graph and opaque textures as a self-contained GLB. Names, extras and unused binary bytes were excluded.",
                         AssetFormat::Pdf => "Rebuilt the visible pages as image-only PDF. The text layer, editable objects and attachments were excluded.",
                         AssetFormat::Docx | AssetFormat::Xlsx | AssetFormat::Pptx | AssetFormat::Odt => "Rebuilt the supported visible Office pages as image-only PDF. Editable content, review data and package members were excluded.",
                         AssetFormat::Txt | AssetFormat::Md | AssetFormat::Csv | AssetFormat::Tsv | AssetFormat::Json => "Rendered the decoded text literally as image-only PDF. The output has no selectable text or active content.",
                         AssetFormat::Tiff if output_format == AssetFormat::Pdf => "Rebuilt all supported TIFF pages as an image-only PDF.",
+                        AssetFormat::Gif | AssetFormat::Png | AssetFormat::Webp if states.is_some() => "Rebuilt every displayed state in order as an image-only PDF. Playback timing and looping were discarded.",
                         AssetFormat::Psd => "Rebuilt the saved RGB composite as PNG. Editable layers, resources, masks and smart objects were excluded.",
                         AssetFormat::Raw => "Developed the primary sensor image to SDR PNG. Large images may be reduced. Sensor values, previews and camera tags were excluded.",
                         AssetFormat::Heic => "Rebuilt the single supported SDR HEIC image as PNG. Container metadata was excluded.",
@@ -938,6 +1027,7 @@ impl Project {
                 },
                 expected: None,
                 verified_output: None,
+                verified_states: None,
                 private_output: false,
                 skipped: BTreeMap::new(),
             });
@@ -1073,6 +1163,9 @@ impl Project {
                 );
                 if let Some(output) = item.verified_output {
                     add("Result", "Output format", output.suffix());
+                }
+                if let Some(states) = item.verified_states {
+                    add("Result", "Verified pages or states", &states.to_string());
                 }
                 if item.private_output {
                     add("Result", "Private partial output", "zip");

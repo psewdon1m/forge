@@ -35,7 +35,7 @@ pub(super) fn renderer(format: AssetFormat) -> Option<&'static str> {
     }
 }
 
-pub(super) fn source_supported(
+pub(in crate::project) fn source_supported(
     project: &Project,
     source: &SourceFile,
     format: AssetFormat,
@@ -80,6 +80,27 @@ fn png_is_animated(input: &mut (impl Read + Seek), length: u64) -> io::Result<bo
         io::ErrorKind::InvalidData,
         "too many PNG chunks before image data",
     ))
+}
+
+// Include malformed or misplaced animation chunks so a failed animation
+// cannot fall back to a successful export of the default PNG image.
+pub(in crate::project) fn png_has_animation_chunks(bytes: &[u8]) -> bool {
+    let Some(mut chunks) = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n") else {
+        return false;
+    };
+    while let Some(header) = chunks.get(..8) {
+        match &header[4..] {
+            b"acTL" | b"fcTL" | b"fdAT" => return true,
+            b"IEND" => return false,
+            _ => {}
+        }
+        let size = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
+        let Some(rest) = size.checked_add(12).and_then(|length| chunks.get(length..)) else {
+            return false;
+        };
+        chunks = rest;
+    }
+    false
 }
 
 pub(super) fn prepare(source: &[u8], format: AssetFormat) -> Result<Vec<u8>> {
@@ -130,9 +151,7 @@ pub fn run_raster_redaction_worker(
         Err(Error::Limit)
     } else {
         match format {
-            Some("png") if png_is_animated(&mut Cursor::new(&bytes), bytes.len() as u64)? => {
-                animation::apng(&bytes, &mut output)
-            }
+            Some("png") if png_has_animation_chunks(&bytes) => animation::apng(&bytes, &mut output),
             Some("png") => still(&bytes, AssetFormat::Png, &mut output),
             Some("jpg" | "jpeg") => still(&bytes, AssetFormat::Jpeg, &mut output),
             Some("gif") => animation::gif(&bytes, &mut output),
@@ -177,10 +196,18 @@ pub(in crate::project) struct RenderedPage<'a> {
     pub rgb: &'a [u8],
 }
 
-pub(in crate::project) fn still_pages(packet: &[u8]) -> Result<Vec<RenderedPage<'_>>> {
-    let mut remaining = packet
-        .strip_prefix(b"FRG1\0\0\0\0")
-        .ok_or_else(unsupported)?;
+pub(in crate::project) struct RenderedSequence<'a> {
+    pub animated: bool,
+    pub pages: Vec<RenderedPage<'a>>,
+}
+
+pub(in crate::project) fn read_packet(packet: &[u8]) -> Result<RenderedSequence<'_>> {
+    let (header, mut remaining) = packet.split_at_checked(8).ok_or_else(unsupported)?;
+    let animated = match header {
+        b"FRG1\0\0\0\0" => false,
+        b"FRG1\0\0\0\x01" => true,
+        _ => return Err(unsupported()),
+    };
     let mut pages = Vec::new();
     while !remaining.is_empty() {
         if pages.len() == MAX_STATES as usize {
@@ -199,7 +226,7 @@ pub(in crate::project) fn still_pages(packet: &[u8]) -> Result<Vec<RenderedPage<
     if pages.is_empty() {
         return Err(unsupported());
     }
-    Ok(pages)
+    Ok(RenderedSequence { animated, pages })
 }
 
 struct Packet<W> {

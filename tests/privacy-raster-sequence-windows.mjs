@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { crc32, deflateSync } from 'node:zlib';
 import electron from 'electron';
 import { _electron, expect } from '@playwright/test';
+import { unzipSync, zipSync } from 'fflate';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
 import { readRasterSequence } from '../apps/desktop/privacy-raster-sequence.mjs';
+import { encodePrivacyPdf } from '../apps/desktop/privacy-pdf.mjs';
 import { chromeCommand } from './chrome-command.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -19,7 +22,11 @@ const title = 'Raster state qualification';
 const project = path.join(run, title);
 const sources = path.join(project, 'sources');
 const unsafe = path.join(project, 'unsafe');
+const extras = path.join(project, 'cleaner-extras');
+const cleanerUnsafe = path.join(project, 'cleaner-unsafe');
 const publication = path.join(project, 'released', 'publication');
+const archivePolicy = { requireVerification: true, policyId: 'privacy.verified-archives.v1',
+  policyDigest: 'a228dd16adbe58bf1a258c0df2f7b2baab485056b0c228fc3277ca0ecde8d8fd' };
 const fixtures = [
   { name: '01-states.gif', format: 'gif', pages: 4, animated: true },
   { name: '02-poster.apng', format: 'png', pages: 4, animated: true },
@@ -55,11 +62,58 @@ async function portal(kind, label, x, y, payload = {}) {
   return id;
 }
 async function wire(node, output, target, input) {
-  await apply({ kind: 'connect', id: randomUUID(), source: { nodeId: node, portId: output }, target: { nodeId: target, portId: input } });
+  const id = randomUUID();
+  await apply({ kind: 'connect', id, source: { nodeId: node, portId: output }, target: { nodeId: target, portId: input } });
+  return id;
 }
 function sample(page, x, y) {
   const start = (y * page.width + x) * 3;
   return [...page.pixels.subarray(start, start + 3)];
+}
+function be32(value) {
+  const bytes = Buffer.alloc(4);
+  bytes.writeUInt32BE(value);
+  return bytes;
+}
+function pngChunk(type, data) {
+  const chunk = Buffer.concat([Buffer.from(type), data]);
+  return Buffer.concat([be32(data.length), chunk, be32(crc32(chunk))]);
+}
+function pngInputs() {
+  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const header = pngChunk('IHDR', Buffer.concat([be32(3), be32(1), Buffer.from([8, 6, 0, 0, 0])]));
+  const metadata = pngChunk('tEXt', Buffer.from('Author\0HOST-TEST-123'));
+  const pixels = pngChunk('IDAT', deflateSync(Buffer.from([0, 77, 89, 101, 0, 10, 20, 30, 128, 9, 10, 11, 255])));
+  const end = pngChunk('IEND', Buffer.alloc(0));
+  const animation = pngChunk('acTL', Buffer.concat([be32(1), be32(3)]));
+  const frame = pngChunk('fcTL', Buffer.concat([be32(0), be32(3), be32(1), Buffer.alloc(8), Buffer.from([0, 1, 0, 10, 0, 0])]));
+  return {
+    still: Buffer.concat([signature, header, metadata, pixels, end]),
+    oneFrame: Buffer.concat([signature, header, metadata, animation, frame, pixels, end]),
+    lateControl: Buffer.concat([signature, header, metadata, pixels, animation, frame, end]),
+  };
+}
+function approvedPlan(pages) {
+  return pages.map(({ width, height, pixels }) => ({ width, height, widthMpt: width * 750,
+    heightMpt: height * 750, pixelSha256: digest(pixels) }));
+}
+function verifyRasters(bytes, pages, format) {
+  const plan = approvedPlan(pages);
+  assert(!bytes.includes('HOST-TEST-123'));
+  if (format === 'pdf') {
+    const json = Buffer.from(JSON.stringify(plan));
+    const result = JSON.parse(tool(executable, ['--verify-privacy-pdf'], {
+      input: Buffer.concat([be32(json.length), json, bytes]), encoding: 'utf8',
+    }));
+    assert.deepEqual(result.pages, plan);
+    assert.equal(result.sha256, digest(bytes));
+  } else {
+    const expected = plan[0];
+    const result = JSON.parse(tool(executable, ['--verify-privacy-png', `${expected.width}`, `${expected.height}`, expected.pixelSha256], {
+      input: bytes, encoding: 'utf8',
+    }));
+    assert.equal(result.sha256, digest(bytes));
+  }
 }
 async function capture(image) {
   const { width, height, rgb } = await image.evaluate(img => {
@@ -81,7 +135,7 @@ async function capture(image) {
 try {
   await request({ kind: 'createIn', parent: run, title });
   revision = (await request({ kind: 'view' })).revision;
-  for (const directory of [sources, unsafe, path.join(project, 'released')]) await mkdir(directory);
+  for (const directory of [sources, unsafe, extras, cleanerUnsafe, path.join(project, 'released'), path.join(project, 'cleaned'), path.join(project, 'blocked')]) await mkdir(directory);
   tool(python, ['-c', `from pathlib import Path
 from PIL import Image, ImageDraw
 import sys
@@ -107,8 +161,21 @@ missing=(root/'01-states.gif').read_bytes()[:-1]; (target/'missing-trailer.gif')
 many=[Image.new('RGB',(2,2),(i,0,255-i)) for i in range(129)]
 many[0].save(target/'over-budget.gif',save_all=True,append_images=many[1:],duration=25,loop=0)
 (target/'concatenated.webp').write_bytes((root/'05-static.webp').read_bytes()*2)`, sources, unsafe]);
+  const alphaPng = pngInputs();
+  const flattened = [{ width: 3, height: 1, pixels: Buffer.from([255, 255, 255, 132, 137, 142, 9, 10, 11]) }];
+  const singleGif = Buffer.from('47494638396101000100800000206080ffffff2c00000000010001000002024401003b', 'hex');
+  const singleGifPixels = [{ width: 1, height: 1, pixels: Buffer.from([32, 96, 128]) }];
 
   const originals = await Promise.all(fixtures.map(item => readFile(path.join(sources, item.name))));
+  await Promise.all([
+    writeFile(path.join(extras, '07-alpha.png'), alphaPng.still),
+    writeFile(path.join(extras, '08-one-state.png'), alphaPng.oneFrame),
+    writeFile(path.join(extras, '09-one-state.gif'), singleGif),
+    writeFile(path.join(extras, '10-states.zip'), zipSync({ 'private.gif': originals[0], 'private.webp': originals[2], 'one-frame.gif': singleGif })),
+    writeFile(path.join(cleanerUnsafe, 'late-apng.png'), alphaPng.lateControl),
+    writeFile(path.join(cleanerUnsafe, 'healthy.png'), alphaPng.still),
+    ...((await readdir(unsafe)).map(async name => writeFile(path.join(cleanerUnsafe, name), await readFile(path.join(unsafe, name))))),
+  ]);
   const input = await portal('directory', 'Raster files', 0, 0, { folder: ['sources'] });
   const rejected = await portal('directory', 'Incomplete states', 0, 370, { folder: ['unsafe'] });
   const node = await portal('content-redaction', 'Content Redaction', 350, 0);
@@ -119,6 +186,22 @@ many[0].save(target/'over-budget.gif',save_all=True,append_images=many[1:],durat
   await wire(rejected, 'files', negative, 'files');
   await wire(node, 'files', saver, 'files');
   await wire(node, 'signal', saver, 'trigger');
+  const extraInput = await portal('directory', 'Extra raster files', 0, 620, { folder: ['cleaner-extras'] });
+  const cleaner = await portal('metadata-cleaner', 'Raster Cleaner', 350, 620, { config: { cleanerOptionsSchemaVersion: 2,
+    mode: 'uncompromising', rebuildZipMembers: true } });
+  const cleanerSaver = await portal('saver', 'Cleaned images', 700, 620, { config: { folder: 'cleaned', ...archivePolicy } });
+  const cleanerData = await portal('dataset', 'Raster cleaning results', 1020, 620);
+  await wire(input, 'files', cleaner, 'files');
+  await wire(extraInput, 'files', cleaner, 'files');
+  await wire(cleaner, 'files', cleanerSaver, 'files');
+  await wire(cleaner, 'signal', cleanerSaver, 'trigger');
+  await wire(cleaner, 'data', cleanerData, 'data');
+  const badCleanerInput = await portal('directory', 'Incomplete Cleaner inputs', 0, 875, { folder: ['cleaner-unsafe'] });
+  const badCleaner = await portal('metadata-cleaner', 'Incomplete Cleaner', 350, 875, { config: { cleanerOptionsSchemaVersion: 2, mode: 'safe' } });
+  const badSaver = await portal('saver', 'Blocked export', 700, 875, { config: { folder: 'blocked', ...archivePolicy } });
+  await wire(badCleanerInput, 'files', badCleaner, 'files');
+  const badLink = await wire(badCleaner, 'files', badSaver, 'files');
+  await wire(badCleaner, 'signal', badSaver, 'trigger');
 
   const { files: bad } = await request({ kind: 'redactionInputs', targetId: negative });
   assert.equal(bad.length, 3);
@@ -162,6 +245,21 @@ many[0].save(target/'over-budget.gif',save_all=True,append_images=many[1:],durat
   assert.deepEqual(sample(decoded[5][0], 48, 39), [255, 255, 255], 'transparent WebP RGB is discarded');
   assert(sample(decoded[5][1], 48, 39)[2] > 150, 'visible lossy alpha tile');
   assert.deepEqual(sample(decoded[5][2], 48, 39), [255, 255, 255], 'disposed WebP tile');
+  const stagedPath = path.join(run, 'cleaner-apng.snapshot');
+  const staged = await request({ kind: 'stageCleanerRasterSequence', targetId: cleaner, sourceVersion: files[1].sourceVersion,
+    destination: stagedPath });
+  assert.equal(staged.sha256, digest(originals[1]));
+  assert.equal(staged.stagedSha256, digest(await readFile(stagedPath)));
+  const forged = path.join(run, 'reordered-frames.pdf');
+  await writeFile(forged, encodePrivacyPdf(decoded[1].slice().reverse()));
+  const rejection = await request({ kind: 'runMetadataCleaner', targetId: cleaner, operationId: randomUUID(),
+    preparedRasters: { [files[1].sourceVersion]: { sha256: staged.sha256, stagedSha256: staged.stagedSha256, destination: forged } } });
+  assert(rejection.failed > 0);
+  const badTable = (await request({ kind: 'datasetWorkbook', nodeId: cleanerData })).workbook.sheets.flatMap(sheet => sheet.rows.map(row => row.cells));
+  assert.match(JSON.stringify(badTable), /PRIVACY_VERIFIER_UNAVAILABLE|RELEASE_GATE_REJECTED/u);
+  const plan = (await request({ kind: 'metadataCleanerStatus', targetId: cleaner })).plan;
+  assert.deepEqual([plan.candidates, plan.blocked], [10, 0]);
+  assert.match(plan.formats.find(format => format.input === 'webp').warning, /timing and looping/u);
   console.log('Native inventories, canvas compositing and incomplete-source refusals passed.');
   core.close();
 
@@ -242,8 +340,57 @@ many[0].save(target/'over-budget.gif',save_all=True,append_images=many[1:],durat
     }
     assert.deepEqual(await readFile(path.join(sources, fixtures[index].name)), originals[index]);
   }
+
+  const runCleaner = nodeId => page.evaluate(async node => {
+    const api = window.forge.project;
+    const { space } = (await api.view()).value;
+    const workflow = await api.runWorkflow({ projectId: space.projectId, nodeId: node });
+    const status = await api.metadataCleanerStatus({ projectId: space.projectId, targetId: node });
+    return { last: status.value?.last, workflowFailures: workflow.value?.failed, error: workflow.error ?? status.error };
+  }, nodeId);
+  // Return to Space so both Saver chains run through the same renderer entry point.
+  await page.keyboard.press('Escape');
+  const cleaned = await runCleaner(cleaner);
+  assert.deepEqual([cleaned.last?.total, cleaned.last?.cleaned, cleaned.last?.failed, cleaned.workflowFailures], [10, 10, 0, 0], JSON.stringify(cleaned));
+  const cleanDirectory = path.join(project, 'cleaned', 'publication');
+  const cleanNames = [...names, 'file-0007.png', 'file-0008.pdf', 'file-0009.pdf', 'file-0010.zip'];
+  await expect.poll(() => readdir(cleanDirectory).catch(() => []), { timeout: 60_000 }).toEqual(cleanNames);
+  const cleanerPages = [...decoded, flattened, flattened, singleGifPixels];
+  for (const [index, pages] of cleanerPages.entries()) {
+    const name = cleanNames[index];
+    verifyRasters(await readFile(path.join(cleanDirectory, name)), pages, name.split('.').at(-1));
+  }
+  const zip = await readFile(path.join(cleanDirectory, 'file-0010.zip'));
+  const members = unzipSync(zip);
+  assert.deepEqual(Object.keys(members), ['file-0001.pdf', 'file-0002.pdf', 'file-0003.pdf']);
+  for (const [index, bytes] of Object.values(members).entries()) {
+    verifyRasters(Buffer.from(bytes), [decoded[0], decoded[2], singleGifPixels][index], 'pdf');
+  }
+  assert(!zip.includes('one-frame.gif') && !zip.includes('private.webp'));
+
+  const incomplete = await runCleaner(badCleaner);
+  assert.deepEqual([incomplete.last?.total, incomplete.last?.cleaned, incomplete.last?.failed], [5, 1, 4], JSON.stringify(incomplete));
+  const evidence = await page.evaluate(async ([nodeId, targetId, linkId]) => {
+    const api = window.forge.project;
+    const { space } = (await api.view()).value;
+    const workbook = (await api.datasetWorkbook({ projectId: space.projectId, nodeId })).value;
+    const privateOutput = (await api.linkedAssets({ projectId: space.projectId, targetId, linkId, offset: 0, limit: 10 })).value;
+    return { workbook, privateOutput };
+  }, [cleanerData, badSaver, badLink]);
+  assert.equal(evidence.privateOutput?.total, 1);
+  const table = JSON.stringify(evidence.workbook);
+  assert.match(table, /Verified pages or states/u);
+  assert.match(table, /Playback timing and looping were discarded/u);
+  assert(!table.includes('HOST-TEST-123') && !table.includes('02-poster.apng'));
+  assert.equal(await stat(path.join(project, 'blocked', 'publication')).then(() => true, () => false), false);
+  for (const [index, fixture] of fixtures.entries()) {
+    assert.deepEqual(await readFile(path.join(sources, fixture.name)), originals[index]);
+  }
+  assert.deepEqual(await readFile(path.join(extras, '07-alpha.png')), alphaPng.still);
   console.log(JSON.stringify({ outcome: 'PASS', run, files: names, approvedStates: approved.map(pages => pages.length),
-    gifIntermediateMask: true, apngPosterAndDisposal: true, negative: blocked, allOriginalsIntact: true, exactPixelsVerified: true }));
+    gifIntermediateMask: true, apngPosterAndDisposal: true, negative: blocked, allOriginalsIntact: true, exactPixelsVerified: true,
+    cleanerOutputs: cleanNames, cleanedNestedSequences: 3, reorderedStatesRejected: true, singleFrameApngAndGifAsPdf: true,
+    hiddenRgbAndTextRemoved: true, noReleaseSignalOnFourIncompleteSources: true }));
 } finally {
   core.close();
   await app?.close();

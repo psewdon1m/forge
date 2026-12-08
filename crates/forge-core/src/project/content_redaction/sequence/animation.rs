@@ -310,15 +310,22 @@ pub(super) fn apng(source: &[u8], output: impl Write) -> Result<()> {
 
 fn check_apng_inventory(mut bytes: &[u8], expected: u32) -> Result<()> {
     take(&mut bytes, 8)?;
+    let mut control = false;
+    let mut image = false;
     let mut frames = 0;
     loop {
         let header = take(&mut bytes, 8)?;
         let size = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
         take(&mut bytes, size.checked_add(4).ok_or(Error::Limit)?)?;
         match &header[4..] {
-            b"fcTL" => frames += 1,
-            b"IEND" if size == 0 && frames == expected && bytes.is_empty() => return Ok(()),
-            b"IEND" => return Err(unsupported()),
+            b"acTL" if !control && !image && size == 8 => control = true,
+            b"IDAT" if control => image = true,
+            b"fcTL" if control && size == 26 => frames += 1,
+            b"fdAT" if image && frames > 0 && size >= 4 => {}
+            b"IEND" if image && size == 0 && frames == expected && bytes.is_empty() => {
+                return Ok(());
+            }
+            b"acTL" | b"IDAT" | b"fcTL" | b"fdAT" | b"IEND" => return Err(unsupported()),
             _ => {}
         }
     }

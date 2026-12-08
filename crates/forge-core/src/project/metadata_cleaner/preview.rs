@@ -18,14 +18,30 @@ pub(super) struct Impact {
     warning: &'static str,
 }
 
+pub(super) const ANIMATION_PDF: Impact = Impact {
+    output: "Image-only PDF",
+    excluded: "Source metadata, playback timing and looping, compressed frame data and transparency",
+    preserved: "Every verified displayed state in order, including a separate APNG default image when present",
+    warning: "Displayed states become PDF pages. Playback timing and looping are lost.",
+};
+
+pub(super) const STILL_RASTER: Impact = Impact {
+    output: "PNG",
+    excluded: "Source metadata, auxiliary resources and embedded previews",
+    preserved: "Supported visible pixels on an opaque background",
+    warning: "Transparency is flattened. Color and orientation transforms may affect the render.",
+};
+
 pub(super) fn impact(format: Option<AssetFormat>) -> Option<Impact> {
     use AssetFormat::*;
     let (output, excluded, preserved, warning) = match format? {
-        Png | Jpeg | Svg | Svgz | Heic => (
-            "PNG",
-            "Source metadata, auxiliary resources and embedded previews",
-            "Supported visible pixels on an opaque background",
-            "Transparency is flattened. Color and orientation transforms may affect the render.",
+        Jpeg | Svg | Svgz | Heic => return Some(STILL_RASTER),
+        Gif => return Some(ANIMATION_PDF),
+        Png | Webp => (
+            "PNG or image-only PDF",
+            "Source metadata and original container data",
+            "The visible still image or the ordered displayed states",
+            "Animated inputs become PDF pages and lose playback timing and looping. Transparency is flattened.",
         ),
         Tiff => (
             "PNG or image-only PDF",

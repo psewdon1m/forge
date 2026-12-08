@@ -61,11 +61,14 @@ impl CleanerAdapter {
 pub(in crate::project) fn verified_photo_profile(format: AssetFormat) -> bool {
     matches!(
         format,
-        AssetFormat::Jpeg
-            | AssetFormat::Tiff
-            | AssetFormat::Raw
-            | AssetFormat::Psd
-            | AssetFormat::Heic
+        AssetFormat::Jpeg | AssetFormat::Raw | AssetFormat::Psd | AssetFormat::Heic
+    ) || verified_raster_sequence_profile(format)
+}
+
+pub(in crate::project) fn verified_raster_sequence_profile(format: AssetFormat) -> bool {
+    matches!(
+        format,
+        AssetFormat::Tiff | AssetFormat::Gif | AssetFormat::Webp
     )
 }
 

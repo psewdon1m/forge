@@ -148,7 +148,7 @@ function renderRasterStates({ pages, animated, output }, render, signal) {
   }, signal, { rasterOutput: output, animated });
 }
 
-async function renderDocumentPages(rendererDirectory, source, { format, sha256, stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence, svgViewport }, render, deadline) {
+async function renderDocumentPages(rendererDirectory, source, { format, sha256, stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence, forceRasterPdf, svgViewport }, render, deadline) {
   if (svgViewport) {
     const timeout = AbortSignal.timeout(30_000);
     const signal = deadline ? AbortSignal.any([deadline, timeout]) : timeout;
@@ -157,7 +157,9 @@ async function renderDocumentPages(rendererDirectory, source, { format, sha256, 
   }
   if (rasterSequence) {
     const bytes = await readStagedDocument(source, stagedSha256, 128 * 1024 * 1024);
-    return renderRasterStates(readRasterSequence(bytes), render, deadline ?? AbortSignal.timeout(60_000));
+    const sequence = readRasterSequence(bytes);
+    if (forceRasterPdf) sequence.output = 'pdf';
+    return renderRasterStates(sequence, render, deadline ?? AbortSignal.timeout(60_000));
   }
   if (format === 'pdf') return renderPrivacyPages(rendererDirectory, source, sha256, render, undefined, deadline);
   if (format === 'docx') return renderPrivacyWordPages(rendererDirectory, source, stagedSha256 ?? sha256, render);
@@ -233,8 +235,8 @@ export async function reviewRedactionDocumentPage(rendererDirectory, source, sna
   });
 }
 
-export async function rebuildPrivacyRaster(rendererDirectory, source, destination, planFile, limit, { approvedRegions, sourceSha256, format = 'pdf', stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence, svgViewport } = {}) {
-  const snapshot = { format, sha256: sourceSha256, stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence, svgViewport };
+export async function rebuildPrivacyRaster(rendererDirectory, source, destination, planFile, limit, { approvedRegions, sourceSha256, format = 'pdf', stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence, forceRasterPdf, svgViewport } = {}) {
+  const snapshot = { format, sha256: sourceSha256, stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence, forceRasterPdf, svgViewport };
   return renderDocumentPages(rendererDirectory, source, snapshot, async (count, raster, signal, presentation) => {
     if (approvedRegions && approvedRegions.length !== count) throw pdfError('RENDER_MISMATCH', 'The PDF page count differs from the approved preview.');
     const plan = [];

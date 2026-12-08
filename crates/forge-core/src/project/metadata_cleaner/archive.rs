@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::{
     CleanerMode, PreparedCleanerRaster, documents, leaf_limit, output_asset, rebuild_leaf,
-    sequence, verify_artifact,
+    stage_sequence, verified_raster_sequence_profile, verify_artifact,
 };
 use crate::{
     AssetFormat, Error, Result,
@@ -49,11 +49,10 @@ fn stage_member(
                 json!({ "format": format, "sha256": sha256, "svgViewport": svg.viewport }),
             )
         }
-        AssetFormat::Tiff => {
-            let packet = sequence::prepare_observed(bytes, format, &mut || Ok(()))?;
-            if sequence::still_pages(&packet)?.len() == 1 {
+        _ if format == AssetFormat::Png || verified_raster_sequence_profile(format) => {
+            let Some(packet) = stage_sequence(format, bytes)? else {
                 return Ok(None);
-            }
+            };
             (
                 Some(packet),
                 json!({ "format": format, "sha256": sha256, "rasterSequence": true }),

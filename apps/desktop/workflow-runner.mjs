@@ -58,13 +58,15 @@ function cleanerDocumentInput(format) {
   return format === 'docx' || officeInput(format) || literalDocumentInput(format);
 }
 
+const cleanerRasterSequenceFormats = new Set(['png', 'gif', 'webp', 'tiff']);
+
 function cleanerRenderInputLimit(format, verified, rebuildZip) {
   if (format === 'pdf') return 128 * 1024 * 1024;
   if (!verified) return 0;
   if (format === 'zip' && rebuildZip) return 64 * 1024 * 1024;
   if (staticSvgFormats.includes(format)) return 8 * 1024 * 1024;
   if (literalDocumentInput(format)) return maxLiteralBytes;
-  if (format === 'tiff' || cleanerDocumentInput(format)) return 32 * 1024 * 1024;
+  if (cleanerRasterSequenceFormats.has(format) || cleanerDocumentInput(format)) return 32 * 1024 * 1024;
   return 0;
 }
 
@@ -879,8 +881,8 @@ export class WorkflowRunner {
                   const runtimeSha256 = officeInput(format) ? officeRuntimeDigest() : undefined;
                   remaining -= await rebuildPrivacyRaster(this.#rendererDirectory, input, destination, plan,
                     Math.min(128 * 1024 * 1024, remaining), { format, sourceSha256: sha256, stagedSha256,
-                      expectedPages, expectedSheets, runtimeSha256, rasterSequence, svgViewport });
-                  members[id] = { sha256, ...(cleanerDocumentInput(format) && { stagedSha256 }), destination, plan };
+                      expectedPages, expectedSheets, runtimeSha256, rasterSequence, forceRasterPdf: rasterSequence, svgViewport });
+                  members[id] = { sha256, ...((rasterSequence || cleanerDocumentInput(format)) && { stagedSha256 }), destination, plan };
                 } catch (error) {
                   if (error.code === 'SOURCE_CHANGED') throw error;
                   // Core applies the chosen policy to members without a complete render.
@@ -899,13 +901,15 @@ export class WorkflowRunner {
                 });
               continue;
             }
-            if (format === 'tiff') {
+            if (cleanerRasterSequenceFormats.has(format)) {
               await withRedactionDocumentSource(source,
-                destination => request({ kind: 'stageCleanerTiff', targetId: node.id, sourceVersion: versionId, destination }),
-                async (sourceFile, { sha256, stagedSha256 }) => {
+                destination => request({ kind: 'stageCleanerRasterSequence', targetId: node.id, sourceVersion: versionId, destination }),
+                async (sourceFile, snapshot) => {
+                  if (!snapshot) return;
+                  const { sha256, stagedSha256 } = snapshot;
                   remaining -= await rebuildPrivacyRaster(this.#rendererDirectory, sourceFile, destination, plan,
-                    Math.min(128 * 1024 * 1024, remaining), { format, sourceSha256: sha256, stagedSha256, rasterSequence: true });
-                  preparedRasters[versionId] = { sha256, destination };
+                    Math.min(128 * 1024 * 1024, remaining), { format, sourceSha256: sha256, stagedSha256, rasterSequence: true, forceRasterPdf: true });
+                  preparedRasters[versionId] = { sha256, stagedSha256, destination };
                 });
               continue;
             }

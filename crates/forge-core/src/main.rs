@@ -499,6 +499,11 @@ enum Command {
         source_version: Uuid,
         destination: PathBuf,
     },
+    StageCleanerRasterSequence {
+        target_id: Uuid,
+        source_version: Uuid,
+        destination: PathBuf,
+    },
     StageCleanerDocument {
         target_id: Uuid,
         source_version: Uuid,
@@ -1690,6 +1695,11 @@ fn execute(
                     source_version,
                     destination,
                 } => project.stage_cleaner_tiff(target_id, source_version, &destination),
+                Command::StageCleanerRasterSequence {
+                    target_id,
+                    source_version,
+                    destination,
+                } => project.stage_cleaner_raster_sequence(target_id, source_version, &destination),
                 Command::StageCleanerDocument {
                     target_id,
                     source_version,
