@@ -42,6 +42,8 @@ pub use model::{
     Viewport,
 };
 #[doc(hidden)]
+pub use project::run_privacy_pdf_source_worker;
+#[doc(hidden)]
 pub use project::run_raster_redaction_worker;
 pub use project::verify_privacy_av;
 #[doc(hidden)]

@@ -55,6 +55,7 @@ pub use metadata_cleaner::{FlattenedCleanerPdf, PreparedCleanerArchive, Prepared
 pub use privacy::archive::verify as verify_privacy_zip;
 mod privacy;
 pub use privacy::av::verify as verify_privacy_av;
+pub use privacy::pdf_source::run as run_privacy_pdf_source_worker;
 #[doc(hidden)]
 pub use privacy::scene::verify as verify_privacy_glb;
 mod research;

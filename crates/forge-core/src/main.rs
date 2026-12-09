@@ -2332,6 +2332,9 @@ fn main() -> io::Result<()> {
     if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_pdf_worker::ARGUMENT)) {
         return privacy_pdf_worker::run(worker_args);
     }
+    if worker.as_deref() == Some(std::ffi::OsStr::new("--check-privacy-pdf-source")) {
+        return forge_core::run_privacy_pdf_source_worker(io::stdin().lock(), io::stdout().lock());
+    }
     if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_glb_worker::ARGUMENT)) {
         return privacy_glb_worker::run(worker_args);
     }

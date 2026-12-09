@@ -17,6 +17,7 @@ use crate::{
             animation,
             budget::{BatchBudget, MAX_CANONICAL_PAGE_PIXELS, MAX_CANONICAL_PAGES},
             capability_registry::verified_animation_profile,
+            pdf_source,
             receipts::{self, PagePixels},
             svg,
         },
@@ -28,7 +29,7 @@ use serde::{Deserialize, Serialize};
 
 pub(super) fn document_renderer(format: AssetFormat) -> Option<&'static str> {
     match format {
-        AssetFormat::Pdf => Some("pdfjs-6.5.438/privacy-display-rgb200-v1"),
+        AssetFormat::Pdf => Some("pdfjs-6.5.438/privacy-display-rgb200-v1/source-check-v1"),
         AssetFormat::Txt
         | AssetFormat::Md
         | AssetFormat::Csv
@@ -412,16 +413,13 @@ impl Project {
                 svg_viewport: None,
             });
         }
-        let mut digest = String::new();
-        publish_export(destination, |output| {
-            digest =
-                SourceSnapshot::copy(self, file, output, receipts::MAX_RASTER_BYTES, || Ok(()))?
-                    .sha256;
-            Ok(())
-        })?;
+        let (bytes, identity) =
+            SourceSnapshot::read(self, file, receipts::MAX_RASTER_BYTES, || Ok(()))?.into_parts();
+        pdf_source::check(&bytes, &mut || Ok(()))?;
+        publish_export(destination, |output| Ok(output.write_all(&bytes)?))?;
         Ok(StagedRedactionDocument {
             format,
-            sha256: digest,
+            sha256: identity.sha256,
             staged_sha256: None,
             expected_pages: None,
             expected_sheets: None,
@@ -772,13 +770,23 @@ impl Project {
             return self.prepare_redacted_animation(source, &approved, checkpoint);
         }
         let rendered = rendered.ok_or_else(review_required)?;
-        let identity = SourceSnapshot::copy(
-            self,
-            source,
-            &mut io::sink(),
-            receipts::MAX_RASTER_BYTES,
-            &mut *checkpoint,
-        )?;
+        let identity = if source.format() == Some(AssetFormat::Pdf) {
+            let (bytes, identity) =
+                SourceSnapshot::read(self, source, receipts::MAX_RASTER_BYTES, &mut *checkpoint)?
+                    .into_parts();
+            if pdf_source::check(&bytes, checkpoint)? as usize != approved.len() {
+                return Err(render_mismatch());
+            }
+            identity
+        } else {
+            SourceSnapshot::copy(
+                self,
+                source,
+                &mut io::sink(),
+                receipts::MAX_RASTER_BYTES,
+                &mut *checkpoint,
+            )?
+        };
         if identity.sha256 != rendered.sha256 || identity.sha256 != approved[0].render.source_sha256
         {
             return Err(outdated());

@@ -27,6 +27,7 @@ use super::privacy::{
         verified_photo_profile, verified_raster_sequence_profile, verified_static_scene_profile,
     },
     coverage::CoverageStatus,
+    pdf_source,
     receipts::{self, PagePixels, Receipt},
     scene,
     source_snapshot::SourceSnapshot,
@@ -229,6 +230,14 @@ fn rebuild_leaf(
         let plan = read_bounded(plan_file, receipts::MAX_PDF_PLAN_BYTES)?;
         if let Some(doc) = doc {
             doc.check_page_plan(&plan)?;
+        }
+        if format == AssetFormat::Pdf {
+            let source_pages = pdf_source::check(source, observe)?;
+            let output_pages: Vec<PagePixels> =
+                serde_json::from_slice(&plan).map_err(|_| documents::render_failed())?;
+            if output_pages.len() != source_pages as usize {
+                return Err(documents::render_failed());
+            }
         }
         let bytes = read_bounded(&pdf.destination, receipts::MAX_RASTER_BYTES)?;
         Ok((AssetFormat::Pdf, bytes, ArtifactPlan::Pdf(plan)))
