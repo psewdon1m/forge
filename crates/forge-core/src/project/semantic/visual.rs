@@ -12,8 +12,9 @@ use super::{
     outdated, source_limit, unsupported, valid_hash,
 };
 use crate::project::content_redaction::{office, pdf::StagedRedactionDocument};
-use crate::project::privacy::budget::{
-    BatchBudget, MAX_CANONICAL_PAGE_PIXELS, MAX_CANONICAL_PAGES,
+use crate::project::privacy::{
+    budget::{BatchBudget, MAX_CANONICAL_PAGE_PIXELS, MAX_CANONICAL_PAGES},
+    pdf_source,
 };
 
 pub(super) const PROFILE: &str = "visible-rgb-v1/tesseract-7.0.0/tessdata-fast-4.1.0/eng+rus";
@@ -334,7 +335,20 @@ impl Project {
             if result.office.is_some() {
                 return Err(incomplete());
             }
-            identity(self, &mut file, format)?
+            if format == AssetFormat::Pdf {
+                let (bytes, identity) =
+                    SourceSnapshot::read(self, &mut file, source_limit(format)?, || Ok(()))?
+                        .into_parts();
+                if result.sha256 != identity.sha256 {
+                    return Err(outdated());
+                }
+                if pdf_source::check(&bytes, &mut || Ok(()))? as usize != result.page_count {
+                    return Err(incomplete());
+                }
+                identity
+            } else {
+                identity(self, &mut file, format)?
+            }
         };
         let scan = result.scan(identity, format)?;
         if self.semantic_visual.len() >= 8 && !self.semantic_visual.contains_key(&target) {

@@ -185,7 +185,14 @@ async function renderDocumentPages(rendererDirectory, source, { format, sha256, 
     if (forceRasterPdf) sequence.output = 'pdf';
     return renderRasterStates(sequence, render, deadline ?? AbortSignal.timeout(60_000));
   }
-  if (format === 'pdf') return renderPrivacyPages(rendererDirectory, source, sha256, render, undefined, deadline);
+  if (format === 'pdf') {
+    return renderPrivacyPages(rendererDirectory, source, sha256, (count, raster, signal, presentation) => {
+      if (expectedPages !== undefined && count !== expectedPages) {
+        throw pdfError('RENDER_MISMATCH', 'The PDF renderer and source check returned different page counts.');
+      }
+      return render(count, raster, signal, presentation);
+    }, undefined, deadline);
+  }
   if (format === 'docx') return renderPrivacyWordPages(rendererDirectory, source, stagedSha256 ?? sha256, render, deadline);
   const office = officeInput(format);
   if (!office && !literalDocumentInput(format)) throw pdfError('REDACTION_RENDER_UNSUPPORTED', 'A complete rendering profile is unavailable.');

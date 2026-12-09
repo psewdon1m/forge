@@ -415,13 +415,13 @@ impl Project {
         }
         let (bytes, identity) =
             SourceSnapshot::read(self, file, receipts::MAX_RASTER_BYTES, || Ok(()))?.into_parts();
-        pdf_source::check(&bytes, &mut || Ok(()))?;
+        let page_count = pdf_source::check(&bytes, &mut || Ok(()))?;
         publish_export(destination, |output| Ok(output.write_all(&bytes)?))?;
         Ok(StagedRedactionDocument {
             format,
             sha256: identity.sha256,
             staged_sha256: None,
-            expected_pages: None,
+            expected_pages: Some(page_count),
             expected_sheets: None,
             raster_sequence: None,
             svg_viewport: None,

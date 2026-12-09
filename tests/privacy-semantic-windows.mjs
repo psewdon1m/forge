@@ -292,17 +292,19 @@ try {
     const profile = 'visible-rgb-v1/tesseract-7.0.0/tessdata-fast-4.1.0/eng+rus';
     const page = { number: 1, width: 150, height: 120, pixelSha256: '1'.repeat(64), nativeTextDiffers: false,
       lines: [{ text: 'Document processing is complete.', box: [6, 8, 120, 20], confidence: 40 }] };
+    const blankSecondPage = { ...page, number: 2, pixelSha256: '2'.repeat(64), lines: [] };
     const record = (pages, pageCount, sha256 = digest(fixture)) => core.request({
       kind: 'recordSemanticVisual', targetId: visual, sourceVersion: missing[0],
       result: { sha256, profile, pageCount, pages },
     });
     assert.equal((await record([page], 2)).error?.code, 'SEMANTIC_OCR_INCOMPLETE');
-    assert.equal((await record([page], 1)).error?.code, 'SEMANTIC_OCR_LOW_CONFIDENCE');
-    assert.equal((await record([page], 1, 'f'.repeat(64))).error?.code, 'SEMANTIC_APPROVAL_OUTDATED');
+    assert.equal((await record([page], 1)).error?.code, 'SEMANTIC_OCR_INCOMPLETE');
+    assert.equal((await record([page, blankSecondPage], 2)).error?.code, 'SEMANTIC_OCR_LOW_CONFIDENCE');
+    assert.equal((await record([page, blankSecondPage], 2, 'f'.repeat(64))).error?.code, 'SEMANTIC_APPROVAL_OUTDATED');
     const quoted = text => [{ ...page.lines[0], text, confidence: 97 }];
     const introduced = { ...page.lines[0], text: 'Alice is the recipient.', box: [6, 8, 120, 20] };
     const confirmed = { ...page.lines[0], text: 'She confirmed receipt.', confidence: 97, box: [6, 32, 120, 20] };
-    assert.equal((await record([{ ...page, lines: [introduced, confirmed] }], 1)).error?.code,
+    assert.equal((await record([{ ...page, lines: [introduced, confirmed] }, blankSecondPage], 2)).error?.code,
       'SEMANTIC_OCR_LOW_CONFIDENCE');
     const recordedAcrossPages = await record([
       { ...page, lines: [{ ...introduced, confidence: 97 }] },
@@ -313,7 +315,8 @@ try {
     assert.equal(acrossPages.sources.find(source => source.version === missing[0]).evidence.length, 0);
     const recordedSamePage = await record([
       { ...page, lines: [{ ...introduced, confidence: 97 }, confirmed] },
-    ], 1);
+      blankSecondPage,
+    ], 2);
     assert.equal(recordedSamePage.ok, true, JSON.stringify(recordedSamePage.error));
     const samePage = await request({ kind: 'semanticReview', targetId: visual });
     const samePageReceipt = samePage.sources.find(source => source.version === missing[0]).evidence[0];
