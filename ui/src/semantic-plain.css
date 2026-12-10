@@ -1,0 +1,36 @@
+.semantic-plain {
+  display: grid;
+  grid-template-columns: minmax(12rem, 17rem) minmax(0, 1fr) minmax(12rem, 17rem);
+  gap: 1rem;
+  width: 100%;
+  align-items: start;
+}
+.semantic-plain h3, .semantic-plain p { margin: 0; }
+.semantic-controls, .semantic-controls section, .semantic-audit, .semantic-preview {
+  display: grid;
+  align-content: start;
+  gap: 0.65rem;
+  min-width: 0;
+}
+.semantic-controls fieldset { display: grid; gap: 0.3rem; }
+.semantic-controls label { display: block; }
+.semantic-controls select { display: block; max-width: 100%; }
+.semantic-controls ul { padding-left: 1.2rem; overflow-wrap: anywhere; }
+.semantic-plain button { padding: 0.4rem 0.65rem; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 0.35rem; }
+.semantic-plain button:disabled { opacity: 0.48; }
+.semantic-preview img { width: 100%; height: auto; max-height: 76vh; object-fit: contain; background: #16191d; }
+.semantic-model > :not(summary), .semantic-model div > * { margin-top: 0.45rem; }
+.semantic-model input { max-width: 100%; }
+.semantic-source-preview { display: grid; gap: 0.5rem; }
+.semantic-source-preview button { justify-self: start; }
+.semantic-source-image { position: relative; }
+.semantic-source-image img { display: block; max-height: none; }
+.semantic-source-image span { position: absolute; border: 2px solid #b27500; background: #f4c64c35; pointer-events: none; }
+.semantic-audit dl { display: grid; gap: 0.25rem; margin: 0; }
+.semantic-audit dt { font-weight: 600; }
+.semantic-audit dd { margin: 0 0 0.4rem; }
+.semantic-link-evidence { display: grid; gap: 0.5rem; overflow-wrap: anywhere; }
+.semantic-link-evidence h4, .semantic-link-evidence ul { margin: 0; }
+.semantic-link-evidence ul { padding-left: 1.15rem; }
+.semantic-link-evidence li + li { margin-top: 0.4rem; }
+@media (max-width: 790px) { .semantic-plain { grid-template-columns: minmax(9rem, 13rem) minmax(0, 1fr); } .semantic-audit { grid-column: 2; } }

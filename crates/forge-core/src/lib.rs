@@ -20,6 +20,7 @@ pub mod scheme;
 pub mod settings;
 mod site;
 mod storage;
+mod text_input;
 mod video;
 mod wav;
 mod web_sources;
@@ -40,16 +41,28 @@ pub use model::{
     Change, Content, Group, GroupFrame, Node, NodeSize, Placement, Position, Space, SpaceColor,
     Viewport,
 };
+#[doc(hidden)]
+pub use project::run_privacy_pdf_source_worker;
+#[doc(hidden)]
+pub use project::run_raster_redaction_worker;
+pub use project::verify_privacy_av;
+#[doc(hidden)]
+pub use project::verify_privacy_glb;
+#[doc(hidden)]
+pub use project::verify_privacy_zip;
 pub use project::workflow_zip;
 pub use project::{
     AnalysisPhase, AssetPage, BackupInfo, ChecklistRecordPage, ClipboardAttachment,
-    ComparisonMediaSelection, ComparisonRequest, ComparisonSide, DocumentaryPage, EditRequest,
-    EditTextAssetRequest, EditorExportRequest, EditorPreviewRequest, FlattenedCleanerPdf,
-    LinkedText, MetadataRequest, MetadataSummary, PaletteFrame, PaletteRequest, PaletteStatus,
-    PaletteSummary, Project, ProjectView, RefreshImportedAssets, ReplaceAssetRequest,
-    ResearchStatus, RevisionEntry, SettingsBackupInfo, create_settings_backup,
-    inspect_settings_backup, read_settings_backup,
+    ComparisonMediaSelection, ComparisonRequest, ComparisonSide, DocumentaryPage, DraftRasterSet,
+    EditRequest, EditTextAssetRequest, EditorExportRequest, EditorPreviewRequest,
+    FlattenedCleanerPdf, LinkedText, MetadataRequest, MetadataSummary, PaletteFrame,
+    PaletteRequest, PaletteStatus, PaletteSummary, PdfRedactionRender, PreparedCleanerArchive,
+    PreparedCleanerRaster, PreparedRedactionPdf, Project, ProjectView, RedactionDraftAction,
+    RedactionMaskCopy, RedactionRegion, RefreshImportedAssets, ReplaceAssetRequest, ResearchStatus,
+    RevisionEntry, SettingsBackupInfo, create_settings_backup, inspect_settings_backup,
+    read_settings_backup,
 };
+pub use project::{PreparedSemanticPdf, SemanticRender, VisualResult};
 pub use project::{
     PreparedUpdateBackup, RecoveredUpdateBackup, UpdateBackupInfo, UpdateBackupReceipt,
     UpdateBackupScope, UpdateProjectScope, open_update_backup, prepare_update_backup,
@@ -73,6 +86,7 @@ pub enum Error {
     ImportCanceled,
     AnalysisCanceled,
     Link(&'static str, &'static str),
+    RedactionCopyBounds(u32),
     DirectoryChanged,
     DirectoryIo(&'static str, i32),
     Git(&'static str, &'static str),
@@ -102,6 +116,7 @@ impl Error {
             Self::ImportCanceled => "IMPORT_CANCELED",
             Self::AnalysisCanceled => "CANCELLED",
             Self::Link(code, _) => code,
+            Self::RedactionCopyBounds(_) => "REDACTION_COPY_BOUNDS",
             Self::DirectoryChanged => "DIRECTORY_CHANGED",
             Self::DirectoryIo(_, _) => "DIRECTORY_IO_ERROR",
             Self::Git(code, _) => code,
@@ -132,6 +147,9 @@ impl fmt::Display for Error {
             Self::ImportCanceled => write!(f, "Import canceled"),
             Self::AnalysisCanceled => write!(f, "Analysis cancelled"),
             Self::Link(_, message) | Self::Git(_, message) => write!(f, "{message}"),
+            Self::RedactionCopyBounds(page) => {
+                write!(f, "The mask does not fit on page or frame {page}")
+            }
             Self::DirectoryChanged => {
                 write!(f, "This entry changed. Refresh Directory and try again")
             }

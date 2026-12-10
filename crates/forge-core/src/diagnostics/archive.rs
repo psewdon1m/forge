@@ -1,4 +1,7 @@
-use std::io::{self, Seek, SeekFrom};
+use std::{
+    collections::HashMap,
+    io::{self, Seek, SeekFrom},
+};
 
 use serde_json::json;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
@@ -54,10 +57,11 @@ impl Diagnostics {
             started: Instant::now(),
         });
         let mut members = serde_json::Map::new();
+        let mut aliases = ArchiveAliases::default();
 
         start(&mut output, "events.jsonl")?;
         let events = self.for_each_audit(|event| {
-            serde_json::to_writer(&mut output, &event)?;
+            aliases.write_event(&mut output, event)?;
             output.write_all(b"\n")?;
             Ok(true)
         })?;
@@ -77,7 +81,7 @@ impl Diagnostics {
                 output.write_all(b",\n")?;
             }
             first = false;
-            serde_json::to_writer(&mut output, &event)?;
+            aliases.write_event(&mut output, event)?;
             Ok(true)
         })?;
         output.write_all(b"]\n")?;
@@ -90,7 +94,8 @@ impl Diagnostics {
         output.write_all(b"Forge desktop diagnostics\n\n\
             Timestamps are Unix milliseconds in UTC. Compare correlationId with the code shown by Forge.\n\
             For updates, compare manifest.json update.job.id with the update-stage event correlationId.\n\
-            The archive carries technical operation names, stable error codes and project identifiers.\n\
+            The archive includes operation names, stable error codes and support correlation codes.\n\
+            Event, project and node identifiers are replaced with aliases unique to this archive.\n\
             Usernames, paths, URLs, project content, payloads and original exception text are excluded.\n\
             Event, age and file limits are listed in manifest.json.\n")?;
         members.insert(
@@ -101,7 +106,8 @@ impl Diagnostics {
         for (index, segment) in self.segments()?.iter().enumerate() {
             let name = format!("raw/runtime-{:02}.jsonl", index + 1);
             start(&mut output, &name)?;
-            let records = write_operational(&mut output, segment, self.cutoff(created_at))?;
+            let records =
+                write_operational(&mut output, segment, self.cutoff(created_at), &mut aliases)?;
             members.insert(
                 name,
                 json!({ "records": records, "description": "Retained desktop lifecycle events" }),
@@ -117,7 +123,8 @@ impl Diagnostics {
         start(&mut output, "manifest.json")?;
         let mut manifest = json!({
             "format": "forge-diagnostics",
-            "schemaVersion": 2,
+            "schemaVersion": 3,
+            "identityScope": "archive",
             "sourceVersion": env!("CARGO_PKG_VERSION"),
             "serviceRole": "forge-desktop",
             "createdAt": created_at,
@@ -164,7 +171,38 @@ impl Diagnostics {
     }
 }
 
-fn write_operational(output: &mut impl Write, segment: &Segment, cutoff: i64) -> Result<u64> {
+#[derive(Default)]
+struct ArchiveAliases(HashMap<Uuid, Uuid>);
+
+impl ArchiveAliases {
+    fn alias(&mut self, id: Uuid) -> Uuid {
+        *self.0.entry(id).or_insert_with(Uuid::new_v4)
+    }
+
+    fn write_event(&mut self, output: &mut impl Write, event: Event<'_>) -> Result<()> {
+        let mut details = event.details.cloned();
+        if let Some(details) = &mut details {
+            details.node_id = details.node_id.map(|id| self.alias(id));
+        }
+        serde_json::to_writer(
+            output,
+            &Event {
+                id: self.alias(event.id),
+                target_id: event.target_id.map(|id| self.alias(id)),
+                details: details.as_ref(),
+                ..event
+            },
+        )?;
+        Ok(())
+    }
+}
+
+fn write_operational(
+    output: &mut impl Write,
+    segment: &Segment,
+    cutoff: i64,
+    aliases: &mut ArchiveAliases,
+) -> Result<u64> {
     let mut input = BufReader::new(File::open(&segment.path)?.take(FILE_BYTES));
     let mut line = Vec::new();
     let mut count = 0;
@@ -189,7 +227,7 @@ fn write_operational(output: &mut impl Write, segment: &Segment, cutoff: i64) ->
             return Err(unavailable());
         }
         if record.occurred_at >= cutoff {
-            serde_json::to_writer(&mut *output, &record.event())?;
+            aliases.write_event(output, record.event())?;
             output.write_all(b"\n")?;
             count += 1;
         }

@@ -112,7 +112,8 @@ export function SignalControls({ kind, title, color, selected, input, output, sc
   const scheduled = kind === 'signalSchedule';
   const repeat = settings.timerMode === 'repeat';
   const linked = scheduled && schedules !== undefined;
-  const saved = scheduled ? linked ? String(settings.scheduleEntryId ?? '') : localDate(settings.date) : String(settings.minutes ?? '');
+  const date = typeof settings.date === 'boolean' ? undefined : settings.date;
+  const saved = scheduled ? linked ? String(settings.scheduleEntryId ?? '') : localDate(date) : String(settings.minutes ?? '');
   const [draft, setDraft] = useState(saved);
   const [saving, setSaving] = useState(false);
   const [pickingDate, setPickingDate] = useState(false);

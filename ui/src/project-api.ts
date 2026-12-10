@@ -31,6 +31,7 @@ export type DatasetSheet = {
   name: string; header: boolean; columns: DatasetColumn[]; rows: { id: string; cells: string[] }[];
   widths?: Record<number, number>; heights?: Record<number, number>;
   sourceLinkId?: string;
+  publicReport?: true;
   attachments?: DatasetAttachment[];
 };
 export type DatasetWorkbook = { title: string; sheets: DatasetSheet[] };
@@ -177,7 +178,7 @@ export type SchemeDocument = SchemeGraph & { viewport: ProjectViewport };
 export type VideoFormat = 'webm' | 'mp4' | 'mov' | 'mkv';
 export type ModelFormat = 'obj' | 'fbx' | 'gltf' | 'glb' | 'usd' | 'abc' | 'step';
 export type ModelAsset = { id: string; src: string; base: string; animation?: { start: number; count: number; rate: number } };
-export type AssetFormat = 'png' | 'jpeg' | 'webp' | 'gif' | 'exr' | 'raw' | 'tiff' | 'heic' | 'psd'
+export type AssetFormat = 'png' | 'jpeg' | 'webp' | 'gif' | 'exr' | 'raw' | 'tiff' | 'heic' | 'avif' | 'psd' | 'psb'
   | 'txt' | 'md' | 'json' | 'svg' | 'svgz' | 'pdf' | 'ai' | 'eps' | 'docx' | 'odt' | 'pptx' | 'csv' | 'tsv' | 'xlsx'
   | 'wav' | 'mp3' | 'flac' | 'aac' | 'm4a' | 'zip' | '7z' | 'rar' | 'exe' | 'dll'
   | 'ttf' | 'otf' | 'ttc' | 'woff' | 'woff2' | 'opaque' | VideoFormat | ModelFormat;
@@ -199,6 +200,71 @@ export type DataLink = { id: string; source: LinkPort; target: LinkPort; dataTyp
 export type PaletteColors = 2 | 4 | 6 | 8 | 10 | 12 | 14 | 16 | 18 | 20;
 export type Swatch = { hex: string; basisPoints: number };
 export type AnalysisTarget = { projectId: string; targetId: string };
+export type MetadataCleanerStatus = {
+  total: number;
+  last: { id: string; mode: 'balance' | 'full' | 'safe' | 'uncompromising'; total: number; cleaned: number; failed: number; partial?: number } | null;
+  plan?: {
+    candidates: number; blocked: number; knownInputBytes: number; verifiedBatchLimit: number;
+    formats: { input: string; output: string | null; warning: string | null; candidates: number; blocked: number; reasons?: Record<string, number> }[];
+  };
+};
+export type RedactionRegion = { x0: number; y0: number; x1: number; y1: number };
+export type RedactionDraft = { binding: string; revision: string; regions: RedactionRegion[]; canUndo: boolean; canRedo: boolean };
+export type RedactionDraftAction = { kind: 'replace'; regions: RedactionRegion[] } | { kind: 'undo' | 'redo' };
+export type RedactionCopyDestination = { kind: 'selected'; pages: number[] } | { kind: 'all' };
+export type RedactionCopyResult = { changedPages: number[]; unchangedPages: number[] };
+export type RedactionMaskSearch = { kind: 'text'; query: string } | { kind: 'faces' };
+export type RedactionSuggestions = {
+  kind: RedactionMaskSearch['kind'];
+  status: 'complete' | 'incomplete' | 'unavailable' | 'unsupported';
+  suggestions: { region: RedactionRegion; label?: string }[];
+  alternativeText?: 'different' | 'matches' | 'unchecked';
+};
+export type RedactionThumbnail = { source: string; png: string };
+export type RedactionThumbnails = { source: string; thumbnails: { page: number; png: string }[]; stopped?: 'render' | 'limit' };
+export type RedactionInput = { sourceVersion: string; format: AssetFormat | null; supported: boolean; paginated: boolean; regions: RedactionRegion[] | null;
+  pageCount?: number; reviewedPages?: number[]; outdatedPages?: number[]; animated?: boolean; animationRelease?: boolean };
+export type RedactionPreview = { png: string; width: number; height: number; approvalToken: string; approvalOutdated: boolean;
+  pageCount?: number; outdatedPages?: number[]; approvedRegions?: RedactionRegion[] | null; animated?: boolean; rasterOutput?: 'png' | 'pdf';
+  thumbnail?: RedactionThumbnail;
+  contextReviewRequired?: boolean;
+  draft: RedactionDraft;
+  qrReview: { findings: { mask: RedactionRegion; requiresFullMask: boolean }[]; blocking: boolean; downsampled: boolean; limited: boolean } };
+type RedactionRequest = AnalysisTarget & { sourceVersion: string; page?: number };
+export type SemanticFactClass = 'document.processing_status' | 'document.receipt_confirmation';
+export type SemanticReportOrder = 'processing-first' | 'receipt-first';
+export type SemanticRecipient = 'private-team' | 'trusted-external' | 'public-unknown' | 'known-background-facts';
+export type SemanticBackground = 'unique-processing-event' | 'unique-receipt' | 'known-source-membership'
+  | 'unique-role-event' | 'known-linked-records';
+export type SemanticPolicy = {
+  policyId: string; audience: string; purpose: string;
+  allowedFacts: SemanticFactClass[]; forbiddenFacts: string[]; recipientKnowledgeModel: SemanticRecipient;
+  knownBackgroundFacts: SemanticBackground[]; outputLanguage: 'ru' | 'en';
+  reportOrder?: SemanticReportOrder;
+  placeholder: { token: string; lengthMode: string; scope: 'omit' | 'section-if-needed' };
+  [key: string]: unknown;
+};
+export type SemanticReview = {
+  policy: SemanticPolicy; coverage: string; inferenceRisk: string; counterfactual: string;
+  sources: { source: number; format: AssetFormat | null; coverage: string; issue: string | null;
+    version?: string;
+    pages?: { number: number; width: number; height: number; nativeTextDiffers: boolean; lineCount: number }[];
+    evidence: { line: number; excerpt: string; fact: { kind: 'processing' | 'processing-negated' | 'receipt'; value: string | boolean };
+      assertion?: { language: 'ru' | 'en'; antecedentLine?: number; antecedentVisual?: SemanticVisualLocation };
+      visual?: SemanticVisualLocation }[] }[];
+  visualReviewRequired: { sourceVersion: string; page: number; viewed: boolean }[];
+  blocked: string | null; linkIndicators: number; rareRole: boolean;
+  linkAudit: {
+    findings: { kind: 'contact' | 'person' | 'competing-actors' | 'personnel-id' | 'event-reference' | 'unique-role'
+        | 'role-and-unit' | 'role-unit-and-age' | 'unit-and-date';
+      relation: 'observed' | 'observed-match' | 'hypothesis' | 'ambiguous';
+      evidence: { source: number; anchors: { line: number; field?: string; excerpt: string; visual?: SemanticVisualLocation }[] }[] }[];
+    components: { sources: number[]; relatedFacts: SemanticFactClass[] }[];
+    omittedFindings: number; uncertainVisualClues: number; ambiguousActorRecords: number; blockReason: SemanticBackground | null;
+  };
+  png?: string; approved?: boolean; approvalToken?: string; canSuggestOrder?: boolean;
+};
+type SemanticVisualLocation = { page: number; box: [number, number, number, number]; confidence: number };
 export type AnalysisRun = AnalysisTarget & { operationId: string; baseRevision: number };
 export type EditorSelection = { linkId: string; sourceRevision: string; versionId: string };
 export type EditorOperation =
@@ -245,13 +311,28 @@ export type MetadataCollection = {
   duplicates: { sha256: string; count: number; names: string[] }[];
 };
 export type MetadataSummary = AnalysisProvenance & { itemCount: number; unavailableCount?: number; collection?: MetadataCollection };
+export type MetadataAutoPass = 'basic' | 'origin' | 'deep' | 'rawTags' | 'structure' | 'embeddedAssets' | 'forensic' | 'intelligence' | 'privacyRisk';
+export type MetadataAutoStatus = {
+  completed: number; total: number; finished: boolean;
+  stages: Record<MetadataAutoPass, {
+    status: 'queued' | 'running' | 'ready' | 'partial' | 'unavailable' | 'failed' | 'unsupported' | 'canceled';
+    detail?: string;
+  }>;
+  risks: { kind: string; observedBy: MetadataAutoPass; action: string;
+    evidence?: { reportKind: 'forensic'; findingCode: string; confidence: 'hypothesis' | 'observed' | 'computed' | 'recorded' };
+  }[];
+};
 export type MetadataOrigin = 'embedded' | 'filesystem' | 'derived';
-export type MetadataField = { group: string; origin: MetadataOrigin; label: string; value: string; sourceTag?: string };
+export type MetadataProtection = 'source_embedded_path';
+export type MetadataField = { group: string; origin: MetadataOrigin; label: string; value: string;
+  sourceTag?: string; protection?: MetadataProtection };
+export type MetadataReaderIssue = 'tool_missing' | 'input_limit' | 'output_limit' | 'timed_out' | 'reader_failed';
 export type MetadataDeepStatus = 'complete' | 'notApplicable' | 'unavailable' | 'inputLimit' | 'outputLimit' | 'timedOut' | 'error';
 export type MetadataDeep = {
   algorithm: string;
   fileSha256: string | null;
-  extractors: { tool: string; status: MetadataDeepStatus; version?: string; tags?: Record<string, unknown> }[];
+  extractors: { tool: string; status: MetadataDeepStatus; reason?: MetadataReaderIssue; version?: string;
+    tags?: Record<string, unknown>; protectedPathTags?: string[] }[];
   structure?: MetadataStructure;
 };
 export type MetadataStructureStatus = 'complete' | 'partial' | 'malformed' | 'encrypted' | 'limit' | 'unavailable' | 'unsupported';
@@ -259,13 +340,20 @@ export type MetadataStructure = {
   version: number;
   observations: {
     file: string; group: string; property: string; value: unknown; dataType: string;
-    evidence: { analyzer: string; key: string; acquisition: string };
+    evidence: {
+      analyzer: string; key: string; acquisition: string;
+      sourceClass?: 'source_bytes' | 'source_derived' | 'host_observation';
+      certainty?: 'observed' | 'computed' | 'recorded' | 'verified' | 'hypothesis';
+      protection?: MetadataProtection;
+    };
   }[];
   blocks: { file: string; kind: string; offset: number; bytes: number }[];
-  artifacts: { id: string; name: string; bytes: number | null; sha256: string | null; status: MetadataStructureStatus }[];
-  relationships: { from: string; to: string; kind: string }[];
-  diagnostics: { file: string; analyzer: string; status: MetadataStructureStatus; message: string }[];
-  coverage: { file: string; analyzer: string; status: MetadataStructureStatus }[];
+  artifacts: { id: string; name: string; bytes: number | null; sha256: string | null; status: MetadataStructureStatus;
+    reason?: string; detail?: string }[];
+  relationships: { from: string; to: string; kind: string; role?: string }[];
+  resources?: { id: string; name: string; kind: string; offset: number; bytes: number; visible?: boolean }[];
+  diagnostics: { file: string; analyzer: string; status: MetadataStructureStatus; message: string; reason?: string }[];
+  coverage: { file: string; analyzer: string; status: MetadataStructureStatus; reason?: MetadataReaderIssue }[];
 };
 export type MetadataObservation = {
   observedAt: string;
@@ -294,11 +382,17 @@ export type MetadataIntelligence = {
   summary: number[];
   metrics: { textUnits: number; tokens: number };
   signals: { kind: string; method: string; [key: string]: unknown }[];
-  checks: { name: string; status: string; detail: string }[];
+  checks: { name: string; status: string; detail: string; coverage?: {
+    totalKnown: number | null; visited: number; textPages: number; ocrAttempted: number; ocrComplete: number; unreadable: number;
+    ocrSkippedLimit?: number; ocrRasterFailed?: number; ocrNoResult?: number; pageLimitSkipped?: number | null;
+    pageReadInterrupted?: number | null; readIssue?: 'passwordRequired' | 'readTimeout' | 'readFailed';
+  } }[];
   timeline?: {
-    status: string; durationMs: number | null; visualMode: 'everyFrame' | 'sampled'; exportable: boolean;
+    status: string; durationMs: number | null; visualMode: 'everyFrame' | 'sampled'; exportable: boolean; speechLimitMs?: number | null;
     tracks: { index: number; kind: string; codec: string; status: string; frames: number; detectionFrames: number;
-      ocrFrames: number; audioWindows: number; transcriptWindows: number; cues: number; lastMs: number | null }[];
+      ocrFrames: number; audioWindows: number; transcriptWindows: number; cues: number; lastMs: number | null;
+      speech?: { status: 'notRequested' | 'partial' | 'complete'; decodedMs: number; asrMs: number; silenceMs: number;
+        unavailableMs: number; skippedLimitMs: number } }[];
   };
 };
 export type MetadataIntelligenceProgress = {
@@ -317,7 +411,8 @@ export type MetadataForensic = {
     source: string;
     evidence: Record<string, unknown>;
   }[];
-  checks: { name: string; status: 'complete' | 'partial' | 'unsupported' | 'limit' | 'unavailable'; detail: string }[];
+  checks: { name: string; status: 'complete' | 'partial' | 'unsupported' | 'limit' | 'unavailable';
+    detail: string; reason?: MetadataReaderIssue }[];
   recovered: { id: string; format: string; name: string; offset: number; bytes: number; sha256: string }[];
   origin: {
     firstObservedAt: string; lastObservedAt: string; zoneStatus: MetadataObservation['state']['zone']['status'];
@@ -328,10 +423,11 @@ export type MetadataArchiveEntry = { name: string; bytes: number | null; packedB
 export type FileInspection = {
   format: string; mime: string; dimensions?: [number, number]; fields: MetadataField[]; location: boolean;
   embeddedImage?: string; archiveEntries?: MetadataArchiveEntry[];
+  coverage?: { sourceBytes?: { status: 'complete' | 'partial' | 'unknown'; totalKnown: number | null; visited: number; verified: number } };
 };
 export type ImageMetadata = {
   width: number; height: number; exif: 'absent' | 'available' | 'unreadable';
-  fields: { label: string; value: string }[]; locationAvailable: boolean;
+  fields: { label: string; value: string; protection?: MetadataProtection }[]; locationAvailable: boolean;
 };
 export type MetadataFile = { asset: SourceFile; image: ImageMetadata | null; inspection?: FileInspection; issue?: string };
 export type MetadataPage = { total: number; nextOffset: number | null; files: MetadataFile[] };
@@ -723,22 +819,44 @@ declare global {
         paletteFiles(input: AnalysisTarget & { resultId: string; offset: number; limit: number }): Promise<Reply<PalettePage>>;
         runMetadata(input: AnalysisRun): Promise<Reply<MetadataSummary>>;
         metadataStatus(input: AnalysisTarget): Promise<Reply<AnalysisStatus<MetadataSummary>>>;
+        metadataAutoStatus(input: MetadataSelection): Promise<Reply<MetadataAutoStatus | null>>;
         pipelineComponentsStatus(): Promise<Reply<PipelineComponentsStatus[]>>;
         openPipelineComponentTerms(id: PipelineComponentId): Promise<Reply<null>>;
         installPipelineComponent(id: PipelineComponentId): Promise<Reply<PipelineComponentsStatus[]>>;
         metadataRuntimeStatus(): Promise<Reply<MetadataRuntimeStatus>>;
         retryMetadataRuntime(): Promise<Reply<MetadataRuntimeStatus>>;
-        metadataCleanerStatus(input: AnalysisTarget): Promise<Reply<{ total: number; last: { id: string; mode: 'balance' | 'full'; total: number; cleaned: number; failed: number } | null }>>;
+        metadataCleanerStatus(input: AnalysisTarget): Promise<Reply<MetadataCleanerStatus>>;
+        redactionInputs(input: AnalysisTarget): Promise<Reply<{ files: RedactionInput[]; unavailable: number; keepDrafts: boolean }>>;
+        redactionPreview(input: RedactionRequest & { regions: RedactionRegion[]; operationId?: string }): Promise<Reply<RedactionPreview>>;
+        redactionCancelPreview(input: AnalysisTarget & { operationId: string }): Promise<Reply<boolean>>;
+        redactionEditDraft(input: RedactionRequest & Pick<RedactionDraft, 'binding' | 'revision'> & { action: RedactionDraftAction }): Promise<Reply<RedactionDraft>>;
+        redactionCopyMask(input: AnalysisTarget & { sourceVersion: string; operationId: string;
+          request: Pick<RedactionDraft, 'binding' | 'revision'> & { page: number; index: number; destination: RedactionCopyDestination } }): Promise<Reply<RedactionCopyResult>>;
+        redactionCancelCopy(input: AnalysisTarget & { operationId: string }): Promise<Reply<boolean>>;
+        redactionFindMasks(input: RedactionRequest & RedactionMaskSearch & { operationId: string; binding: string }): Promise<Reply<RedactionSuggestions>>;
+        redactionCancelScan(input: AnalysisTarget & { operationId: string }): Promise<Reply<boolean>>;
+        redactionThumbnails(input: AnalysisTarget & { sourceVersion: string; source: string; pages: number[]; operationId: string }): Promise<Reply<RedactionThumbnails>>;
+        redactionCancelThumbnails(input: AnalysisTarget & { operationId: string }): Promise<Reply<boolean>>;
+        redactionDraftRetention(input: AnalysisTarget & { keep: boolean }): Promise<Reply<object>>;
+        semanticReview(input: AnalysisTarget): Promise<Reply<SemanticReview>>;
+        semanticSuggestOrder(input: AnalysisTarget & { model: string }): Promise<Reply<{ order: SemanticReportOrder }>>;
+        semanticSourcePage(input: AnalysisTarget & { sourceVersion: string; page: number }): Promise<Reply<{ png: string; width: number; height: number }>>;
+        semanticApprove(input: AnalysisTarget & { approvalToken: string; riskAccepted: boolean }): Promise<Reply<{ approved: boolean }>>;
+        semanticRevoke(input: AnalysisTarget): Promise<Reply<object>>;
+        redactionApprove(input: RedactionRequest & { regions: RedactionRegion[]; approvalToken: string; contextReviewed?: boolean }): Promise<Reply<object>>;
+        redactionRevoke(input: RedactionRequest): Promise<Reply<{ warning?: string | null }>>;
         metadataHistory(input: AnalysisTarget & { before?: number }): Promise<Reply<AnalysisHistoryItem<MetadataSummary>[]>>;
         metadataFiles(input: AnalysisTarget & { resultId: string; offset: number; limit: number }): Promise<Reply<MetadataPage>>;
         metadataPreview(input: AnalysisTarget & { resultId: string; versionId: string; embedded?: boolean }): Promise<Reply<MetadataPreview | null>>;
         metadataLocation(input: AnalysisTarget & { resultId: string; versionId: string }): Promise<Reply<ExifLocation | null>>;
         metadataDeep(input: MetadataSelection): Promise<Reply<MetadataDeep>>;
+        metadataProtectedTag(input: MetadataSelection & { fileSha256: string; reader: string; key: string }): Promise<Reply<unknown>>;
         metadataReport<K extends keyof MetadataReports>(input: MetadataSelection & { reportKind: K }): Promise<Reply<MetadataReports[K] | null>>;
         onMetadataReport(listener: (projectId: string) => void): () => void;
         metadataForensic(input: MetadataSelection): Promise<Reply<MetadataForensic>>;
         metadataIntelligence(input: MetadataSelection & { language: 'auto' | 'en' | 'ru'; transcribe: boolean;
-          fullVideo?: boolean; visualMode?: 'everyFrame' | 'sampled'; objectQueries?: string[] }): Promise<Reply<MetadataIntelligence>>;
+          fullVideo?: boolean; visualMode?: 'everyFrame' | 'sampled'; objectQueries?: string[];
+          speechLimitMs?: number; defaultProfile?: boolean }): Promise<Reply<MetadataIntelligence>>;
         cancelMetadataIntelligence(input: MetadataSelection): Promise<Reply<null>>;
         metadataIntelligenceProgress(input: MetadataSelection): Promise<Reply<MetadataIntelligenceProgress | null>>;
         exportMetadataVideoTimeline(input: MetadataSelection): Promise<Reply<boolean>>;

@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { cp, mkdir, mkdtemp, readdir, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import executablePath from 'electron';
 import { _electron, expect } from '@playwright/test';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
+import { rendererPage } from '../apps/desktop/renderer-assets.mjs';
 import { stageDesktopRenderer } from '../scripts/desktop-renderer.mjs';
 import { chromeCommand } from './chrome-command.mjs';
 
@@ -14,7 +15,7 @@ const parent = path.join(root, '.local', 'qualification');
 await mkdir(parent, { recursive: true });
 const run = await mkdtemp(path.join(parent, 'plain-load-'));
 const mutableBuild = path.join(run, 'mutable-dist');
-await cp(path.join(root, 'dist'), mutableBuild, { recursive: true });
+await cp(process.env.FORGE_DEV_RENDERER_DIR ?? path.join(root, 'dist'), mutableBuild, { recursive: true });
 const staged = await stageDesktopRenderer(mutableBuild, path.join(run, 'sessions'));
 const paths = Object.fromEntries(['scheme', 'intelligent', 'research', 'dataset'].map(name => [name, undefined]));
 for (const name of await readdir(path.join(mutableBuild, 'assets'))) {
@@ -36,7 +37,7 @@ try {
   const page = await app.firstWindow();
   const failures = [];
   page.on('pageerror', error => failures.push(error.message));
-  await expect(page).toHaveURL(pathToFileURL(path.join(staged.directory, 'index.html')).href);
+  await expect(page).toHaveURL(rendererPage('index.html'));
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Plain load qualification');
   await page.getByRole('button', { name: 'Create project', exact: true }).click();
@@ -101,7 +102,7 @@ try {
     await expect.poll(() => app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows().some(window => window.isVisible() && window.webContents.getURL().endsWith('/tray-menu.html')))).toBe(true);
     const tray = app.windows().find(window => window.url().endsWith('/tray-menu.html'));
-    assert.equal(tray.url(), pathToFileURL(path.join(staged.directory, 'tray-menu.html')).href);
+    assert.equal(tray.url(), rendererPage('tray-menu.html'));
     await tray.getByRole('menuitem', { name: 'Quit Forge', exact: true }).click();
   }
   await trayQuit();
@@ -117,7 +118,7 @@ try {
   assert.equal((await exit)[0], 0);
   app = undefined;
 
-  const core = new CoreClient(path.join(root, '.local', 'bin', 'forge-core.exe'));
+  const core = new CoreClient(process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local', 'bin', 'forge-core.exe'));
   try {
     const reopened = await core.request({ kind: 'open', directory: path.join(run, 'Plain load qualification') });
     assert.equal(reopened.ok, true, JSON.stringify(reopened.error));

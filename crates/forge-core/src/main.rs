@@ -17,11 +17,14 @@ use forge_core::git;
 use forge_core::settings::{Preferences, ProfileSettings};
 use forge_core::{
     AnalysisPhase, ClipboardAttachment, ComparisonMediaSelection, ComparisonRequest,
-    ComparisonSide, DirectoryChange, DirectorySelection, EditRequest, EditTextAssetRequest,
-    EditorExportRequest, EditorPreviewRequest, Error, FlattenedCleanerPdf, ImportProgress,
-    ImportRequest, MetadataRequest, PaletteRequest, Project, ReplaceAssetRequest, Result, Viewport,
-    create_settings_backup, inspect_settings_backup, read_settings_backup,
+    ComparisonSide, DirectoryChange, DirectorySelection, DraftRasterSet, EditRequest,
+    EditTextAssetRequest, EditorExportRequest, EditorPreviewRequest, Error, ImportProgress,
+    ImportRequest, MetadataRequest, PaletteRequest, PdfRedactionRender, PreparedCleanerArchive,
+    PreparedCleanerRaster, PreparedRedactionPdf, Project, RedactionDraftAction, RedactionMaskCopy,
+    RedactionRegion, ReplaceAssetRequest, Result, Viewport, create_settings_backup,
+    inspect_settings_backup, read_settings_backup,
 };
+use forge_core::{PreparedSemanticPdf, SemanticRender, VisualResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -29,6 +32,13 @@ use uuid::Uuid;
 #[cfg(windows)]
 mod open_with;
 mod pdf_worker;
+mod privacy_apng_worker;
+mod privacy_av_worker;
+mod privacy_glb_worker;
+mod privacy_pdf_worker;
+mod privacy_png_comparison;
+mod privacy_png_worker;
+mod privacy_zip_worker;
 #[cfg(windows)]
 mod project_usage;
 
@@ -225,6 +235,12 @@ enum Command {
         destination: PathBuf,
         #[serde(default)]
         display_image: bool,
+    },
+    PublishVerifiedExport {
+        target_id: Uuid,
+        base_revision: i64,
+        operation_id: Uuid,
+        destination: PathBuf,
     },
     LiveEditorInput {
         id: Uuid,
@@ -476,11 +492,148 @@ enum Command {
     MetadataCleanerStatus {
         target_id: Uuid,
     },
+    StageCleanerSvg {
+        target_id: Uuid,
+        source_version: Uuid,
+        destination: PathBuf,
+    },
+    StageCleanerTiff {
+        target_id: Uuid,
+        source_version: Uuid,
+        destination: PathBuf,
+    },
+    StageCleanerRasterSequence {
+        target_id: Uuid,
+        source_version: Uuid,
+        destination: PathBuf,
+    },
+    StageCleanerDocument {
+        target_id: Uuid,
+        source_version: Uuid,
+        destination: PathBuf,
+    },
+    StageCleanerArchive {
+        target_id: Uuid,
+        source_version: Uuid,
+        destination: PathBuf,
+    },
+    RedactionInputs {
+        target_id: Uuid,
+    },
+    RedactionPreview {
+        target_id: Uuid,
+        source_version: Uuid,
+        regions: Vec<RedactionRegion>,
+    },
+    EditRedactionDraft {
+        target_id: Uuid,
+        source_version: Uuid,
+        page: Option<u32>,
+        binding: String,
+        revision: String,
+        action: RedactionDraftAction,
+    },
+    CopyRedactionMask {
+        target_id: Uuid,
+        source_version: Uuid,
+        request: RedactionMaskCopy,
+        rendered: DraftRasterSet,
+    },
+    SetRedactionDraftRetention {
+        target_id: Uuid,
+        keep: bool,
+    },
+    ApproveRedaction {
+        target_id: Uuid,
+        source_version: Uuid,
+        regions: Vec<RedactionRegion>,
+        approval_token: String,
+        #[serde(default)]
+        context_reviewed: bool,
+    },
+    RevokeRedaction {
+        target_id: Uuid,
+        source_version: Uuid,
+    },
+    StageRedactionDocument {
+        target_id: Uuid,
+        source_version: Uuid,
+        destination: PathBuf,
+    },
+    ReviewRedactionPdf {
+        target_id: Uuid,
+        source_version: Uuid,
+        regions: Vec<RedactionRegion>,
+        render: PdfRedactionRender,
+        original_raster: Option<PathBuf>,
+        approval_token: Option<String>,
+    },
+    RevokeRedactionPdfPage {
+        target_id: Uuid,
+        source_version: Uuid,
+        page: u32,
+    },
+    PdfRedactionWork {
+        target_id: Uuid,
+        source_version: Uuid,
+    },
+    RunRedaction {
+        target_id: Uuid,
+        operation_id: Uuid,
+        pdfs: Option<BTreeMap<Uuid, PreparedRedactionPdf>>,
+    },
+    SemanticReview {
+        target_id: Uuid,
+    },
+    SemanticVisualInputs {
+        target_id: Uuid,
+    },
+    StageSemanticVisual {
+        target_id: Uuid,
+        source_version: Uuid,
+        destination: PathBuf,
+    },
+    RecordSemanticVisual {
+        target_id: Uuid,
+        source_version: Uuid,
+        result: VisualResult,
+    },
+    SemanticVisualProof {
+        target_id: Uuid,
+        source_version: Uuid,
+        page: u32,
+    },
+    MarkSemanticVisualViewed {
+        target_id: Uuid,
+        source_version: Uuid,
+        page: u32,
+        sha256: String,
+    },
+    ReviewSemanticRaster {
+        target_id: Uuid,
+        snapshot: String,
+        render: SemanticRender,
+        approval_token: Option<String>,
+        #[serde(default)]
+        risk_accepted: bool,
+    },
+    RevokeSemanticApproval {
+        target_id: Uuid,
+    },
+    SemanticReleaseWork {
+        target_id: Uuid,
+    },
+    RunSemanticRelease {
+        target_id: Uuid,
+        operation_id: Uuid,
+        prepared: PreparedSemanticPdf,
+    },
     RunMetadataCleaner {
         target_id: Uuid,
         operation_id: Uuid,
-        #[serde(default)]
-        flattened_pdfs: Option<BTreeMap<Uuid, FlattenedCleanerPdf>>,
+        #[serde(default, alias = "flattenedPdfs")]
+        prepared_rasters: Option<BTreeMap<Uuid, PreparedCleanerRaster>>,
+        prepared_archives: Option<BTreeMap<Uuid, PreparedCleanerArchive>>,
     },
     MetadataStatus {
         target_id: Uuid,
@@ -512,17 +665,33 @@ enum Command {
         result_id: Uuid,
         version_id: Uuid,
     },
+    MetadataProtectedTag {
+        target_id: Uuid,
+        result_id: Uuid,
+        version_id: Uuid,
+        file_sha256: String,
+        reader: String,
+        key: String,
+    },
     MetadataForensic {
         target_id: Uuid,
         result_id: Uuid,
         version_id: Uuid,
     },
+    MetadataReaderProfiles,
     MetadataReport {
         target_id: Uuid,
         result_id: Uuid,
         version_id: Uuid,
         report_kind: String,
         staged: Option<PathBuf>,
+        expected_readers: Option<String>,
+    },
+    MetadataPublicReport {
+        target_id: Uuid,
+        result_id: Uuid,
+        version_id: Uuid,
+        report_kind: String,
     },
     MetadataSemantic {
         target_id: Uuid,
@@ -893,6 +1062,9 @@ fn execute(
             &destination,
             &archive_sha256,
         )?)?),
+        Command::MetadataReaderProfiles => {
+            Ok(serde_json::to_value(Project::metadata_reader_profiles())?)
+        }
         operation => {
             let project = state.as_mut().ok_or(Error::Invalid("No project is open"))?;
             match operation {
@@ -1022,6 +1194,17 @@ fn execute(
                     )?;
                     Ok(Value::Null)
                 }
+                Command::PublishVerifiedExport {
+                    target_id,
+                    base_revision,
+                    destination,
+                    ..
+                } => Ok(json!(project.publish_verified_export(
+                    target_id,
+                    base_revision,
+                    &destination,
+                    || observe_analysis(AnalysisPhase::Working)
+                )?)),
                 Command::LiveEditorInput { id } => {
                     Ok(serde_json::to_value(project.live_editor_input(id)?)?)
                 }
@@ -1390,19 +1573,227 @@ fn execute(
                 Command::MetadataCleanerStatus { target_id } => Ok(serde_json::to_value(
                     project.metadata_cleaner_status(target_id)?,
                 )?),
+                Command::RedactionInputs { target_id } => {
+                    Ok(serde_json::to_value(project.redaction_inputs(target_id)?)?)
+                }
+                Command::RedactionPreview {
+                    target_id,
+                    source_version,
+                    regions,
+                } => Ok(serde_json::to_value(project.redaction_preview(
+                    target_id,
+                    source_version,
+                    regions,
+                )?)?),
+                Command::EditRedactionDraft {
+                    target_id,
+                    source_version,
+                    page,
+                    binding,
+                    revision,
+                    action,
+                } => Ok(serde_json::to_value(project.edit_redaction_draft(
+                    target_id,
+                    source_version,
+                    page,
+                    &binding,
+                    &revision,
+                    action,
+                )?)?),
+                Command::SetRedactionDraftRetention { target_id, keep } => {
+                    project.set_redaction_draft_retention(target_id, keep)?;
+                    Ok(json!({}))
+                }
+                Command::CopyRedactionMask {
+                    target_id,
+                    source_version,
+                    request,
+                    rendered,
+                } => Ok(serde_json::to_value(project.copy_redaction_mask(
+                    target_id,
+                    source_version,
+                    request,
+                    rendered,
+                )?)?),
+                Command::ApproveRedaction {
+                    target_id,
+                    source_version,
+                    regions,
+                    approval_token,
+                    context_reviewed,
+                } => {
+                    project.approve_redaction(
+                        target_id,
+                        source_version,
+                        regions,
+                        &approval_token,
+                        context_reviewed,
+                    )?;
+                    Ok(json!({}))
+                }
+                Command::RevokeRedaction {
+                    target_id,
+                    source_version,
+                } => Ok(json!({ "warning": project.revoke_redaction(target_id, source_version)? })),
+                Command::StageRedactionDocument {
+                    target_id,
+                    source_version,
+                    destination,
+                } => Ok(json!(project.stage_redaction_document(
+                    target_id,
+                    source_version,
+                    &destination
+                )?)),
+                Command::ReviewRedactionPdf {
+                    target_id,
+                    source_version,
+                    regions,
+                    render,
+                    original_raster,
+                    approval_token,
+                } => Ok(serde_json::to_value(project.review_redaction_pdf(
+                    target_id,
+                    source_version,
+                    regions,
+                    render,
+                    original_raster.as_deref(),
+                    approval_token.as_deref(),
+                )?)?),
+                Command::RevokeRedactionPdfPage {
+                    target_id,
+                    source_version,
+                    page,
+                } => Ok(
+                    json!({ "warning": project.revoke_redaction_pdf_page(target_id, source_version, page)? }),
+                ),
+                Command::PdfRedactionWork {
+                    target_id,
+                    source_version,
+                } => Ok(json!(
+                    project.pdf_redaction_work(target_id, source_version)?
+                )),
+                Command::RunRedaction {
+                    target_id,
+                    operation_id,
+                    pdfs,
+                } => Ok(
+                    json!({"count": project.run_redaction(target_id, operation_id, pdfs.as_ref(), |bytes, total| {
+                    observe_analysis(if bytes == total { AnalysisPhase::Committing } else { AnalysisPhase::Working })?;
+                    observe(CommandProgress::Workflow { bytes, total })
+                })?}),
+                ),
+                Command::SemanticReview { target_id } => project.semantic_review(target_id),
+                Command::SemanticVisualInputs { target_id } => {
+                    Ok(json!(project.semantic_visual_inputs(target_id)?))
+                }
+                Command::StageSemanticVisual {
+                    target_id,
+                    source_version,
+                    destination,
+                } => Ok(json!(project.stage_semantic_visual(
+                    target_id,
+                    source_version,
+                    &destination
+                )?)),
+                Command::RecordSemanticVisual {
+                    target_id,
+                    source_version,
+                    result,
+                } => {
+                    project.record_semantic_visual(target_id, source_version, result)?;
+                    Ok(json!({}))
+                }
+                Command::SemanticVisualProof {
+                    target_id,
+                    source_version,
+                    page,
+                } => project.semantic_visual_proof(target_id, source_version, page),
+                Command::MarkSemanticVisualViewed {
+                    target_id,
+                    source_version,
+                    page,
+                    sha256,
+                } => {
+                    project.mark_semantic_visual_viewed(
+                        target_id,
+                        source_version,
+                        page,
+                        &sha256,
+                    )?;
+                    Ok(json!({}))
+                }
+                Command::ReviewSemanticRaster {
+                    target_id,
+                    snapshot,
+                    render,
+                    approval_token,
+                    risk_accepted,
+                } => project.review_semantic_raster(
+                    target_id,
+                    &snapshot,
+                    render,
+                    approval_token.as_deref(),
+                    risk_accepted,
+                ),
+                Command::RevokeSemanticApproval { target_id } => {
+                    project.revoke_semantic_approval(target_id)?;
+                    Ok(json!({}))
+                }
+                Command::SemanticReleaseWork { target_id } => {
+                    project.semantic_release_work(target_id)
+                }
+                Command::RunSemanticRelease {
+                    target_id,
+                    operation_id,
+                    prepared,
+                } => {
+                    project.run_semantic_release(target_id, operation_id, prepared, || {
+                        observe_analysis(AnalysisPhase::Working)
+                    })?;
+                    Ok(json!({"count": 1}))
+                }
+                Command::StageCleanerSvg {
+                    target_id,
+                    source_version,
+                    destination,
+                } => project.stage_cleaner_svg(target_id, source_version, &destination),
+                Command::StageCleanerTiff {
+                    target_id,
+                    source_version,
+                    destination,
+                } => project.stage_cleaner_tiff(target_id, source_version, &destination),
+                Command::StageCleanerRasterSequence {
+                    target_id,
+                    source_version,
+                    destination,
+                } => project.stage_cleaner_raster_sequence(target_id, source_version, &destination),
+                Command::StageCleanerDocument {
+                    target_id,
+                    source_version,
+                    destination,
+                } => project.stage_cleaner_document(target_id, source_version, &destination),
+                Command::StageCleanerArchive {
+                    target_id,
+                    source_version,
+                    destination,
+                } => project.stage_cleaner_archive(target_id, source_version, &destination),
                 Command::RunMetadataCleaner {
                     target_id,
                     operation_id,
-                    flattened_pdfs,
-                } => Ok(serde_json::to_value(project.run_metadata_cleaner(
-                    target_id,
-                    operation_id,
-                    flattened_pdfs.as_ref(),
-                    |bytes, total| {
-                        observe_analysis(AnalysisPhase::Working)?;
-                        observe(CommandProgress::Workflow { bytes, total })
-                    },
-                )?)?),
+                    prepared_rasters,
+                    prepared_archives,
+                } => Ok(serde_json::to_value(
+                    project.run_metadata_cleaner_with_archives(
+                        target_id,
+                        operation_id,
+                        prepared_rasters.as_ref(),
+                        prepared_archives.as_ref(),
+                        |bytes, total| {
+                            observe_analysis(AnalysisPhase::Working)?;
+                            observe(CommandProgress::Workflow { bytes, total })
+                        },
+                    )?,
+                )?),
                 Command::MetadataStatus { target_id } => {
                     Ok(serde_json::to_value(project.metadata_status(target_id)?)?)
                 }
@@ -1439,6 +1830,21 @@ fn execute(
                 } => Ok(serde_json::to_value(
                     project.metadata_deep(target_id, result_id, version_id)?,
                 )?),
+                Command::MetadataProtectedTag {
+                    target_id,
+                    result_id,
+                    version_id,
+                    file_sha256,
+                    reader,
+                    key,
+                } => Ok(serde_json::to_value(project.metadata_protected_tag(
+                    target_id,
+                    result_id,
+                    version_id,
+                    &file_sha256,
+                    &reader,
+                    &key,
+                )?)?),
                 Command::MetadataForensic {
                     target_id,
                     result_id,
@@ -1452,13 +1858,21 @@ fn execute(
                     version_id,
                     report_kind,
                     staged,
+                    expected_readers,
                 } => Ok(serde_json::to_value(project.metadata_report(
                     target_id,
                     result_id,
                     version_id,
                     &report_kind,
                     staged.as_deref(),
+                    expected_readers.as_deref(),
                 )?)?),
+                Command::MetadataPublicReport {
+                    target_id,
+                    result_id,
+                    version_id,
+                    report_kind,
+                } => project.metadata_public_report(target_id, result_id, version_id, &report_kind),
                 Command::MetadataSemantic {
                     target_id,
                     result_id,
@@ -1698,6 +2112,7 @@ fn execute(
                 | Command::RestoreArchive { .. }
                 | Command::InspectBackup { .. }
                 | Command::RestoreBackup { .. }
+                | Command::MetadataReaderProfiles
                 | Command::DiagnosticsOpen { .. }
                 | Command::DiagnosticsRecord { .. }
                 | Command::DiagnosticsPage { .. }
@@ -1755,6 +2170,11 @@ fn read_input(sender: &SyncSender<io::Result<Option<Incoming>>>) -> io::Result<(
                     Command::RunPalette { request } => Some((true, request.operation_id)),
                     Command::RunMetadata { request } => Some((true, request.operation_id)),
                     Command::RunMetadataCleaner { operation_id, .. } => Some((true, *operation_id)),
+                    Command::RunRedaction { operation_id, .. } => Some((true, *operation_id)),
+                    Command::RunSemanticRelease { operation_id, .. } => Some((true, *operation_id)),
+                    Command::PublishVerifiedExport { operation_id, .. } => {
+                        Some((true, *operation_id))
+                    }
                     Command::MetadataVideoSource { operation_id, .. } => {
                         Some((true, *operation_id))
                     }
@@ -1888,6 +2308,42 @@ fn default_enabled() -> bool {
 }
 
 fn main() -> io::Result<()> {
+    let mut worker_args = std::env::args_os().skip(1);
+    let worker = worker_args.next();
+    if worker.as_deref() == Some(std::ffi::OsStr::new("--render-privacy-raster")) {
+        return forge_core::run_raster_redaction_worker(
+            worker_args
+                .next()
+                .as_deref()
+                .and_then(std::ffi::OsStr::to_str),
+            io::stdin().lock(),
+            io::BufWriter::new(io::stdout().lock()),
+        );
+    }
+    if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_png_worker::ARGUMENT)) {
+        return privacy_png_worker::run(worker_args);
+    }
+    if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_png_comparison::ARGUMENT)) {
+        return privacy_png_comparison::run(worker_args);
+    }
+    if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_apng_worker::ARGUMENT)) {
+        return privacy_apng_worker::run(worker_args);
+    }
+    if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_pdf_worker::ARGUMENT)) {
+        return privacy_pdf_worker::run(worker_args);
+    }
+    if worker.as_deref() == Some(std::ffi::OsStr::new("--check-privacy-pdf-source")) {
+        return forge_core::run_privacy_pdf_source_worker(io::stdin().lock(), io::stdout().lock());
+    }
+    if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_glb_worker::ARGUMENT)) {
+        return privacy_glb_worker::run(worker_args);
+    }
+    if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_av_worker::ARGUMENT)) {
+        return privacy_av_worker::run(worker_args);
+    }
+    if worker.as_deref() == Some(std::ffi::OsStr::new(privacy_zip_worker::ARGUMENT)) {
+        return privacy_zip_worker::run(worker_args);
+    }
     #[cfg(windows)]
     if let Some(result) = project_usage::command(std::env::args_os().skip(1)) {
         return result;
@@ -1904,6 +2360,10 @@ fn main() -> io::Result<()> {
         == Some(std::ffi::OsStr::new("--inspect-pdf-structure"))
     {
         return pdf_worker::inspect_structure();
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--inspect-pdf-exposure"))
+    {
+        return pdf_worker::inspect_exposure();
     }
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new(pdf_worker::CLEAN_ARGUMENT))

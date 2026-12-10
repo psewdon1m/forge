@@ -102,6 +102,9 @@ async function launch() {
     executablePath, args: [root],
     env: { ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: profile },
   });
+  const window = await app.browserWindow(await app.firstWindow());
+  await window.evaluate(window => window.webContents.setBackgroundThrottling(false));
+  await window.dispose();
   await app.evaluate(({ dialog }, locations) => {
     globalThis.metadataPicker = [];
     dialog.showOpenDialog = async (_owner, options) => ({
@@ -114,9 +117,9 @@ async function launch() {
       filePath: locations.exports[options.title],
     });
   }, { parent: run, project, exports: {
-    'Export raw metadata': path.join(run, 'metadata-raw.json'),
+    'Export inspection summary': path.join(run, 'metadata-raw.json'),
     'Export embedded asset': path.join(run, 'embedded.jpg'),
-    'Export forensic report': path.join(run, 'metadata-forensic.json'),
+    'Export evidence summary': path.join(run, 'metadata-forensic.json'),
     'Export recovered resource': path.join(run, 'recovered.png'),
   } });
   return app;
@@ -204,7 +207,7 @@ try {
   await expect.poll(async () => (await status(target)).state).toBe('current');
   await expect(fields().locator('.metadata-properties').getByText('64 × 36 px', { exact: true })).toBeVisible();
   await expect(fields().getByText('MIME type', { exact: true })).toBeVisible();
-  await expect(fields().getByText('Filesystem created', { exact: true })).toBeVisible();
+  await expect(fields().getByText('Filesystem created', { exact: true })).toHaveCount(0);
   await fields().getByRole('button', { name: 'Camera', exact: true }).click();
   await expect(fields().getByText('Forge Camera', { exact: true })).toBeVisible();
   await expect(fields().getByText('Qualification Lens', { exact: true })).toBeVisible();
@@ -235,19 +238,26 @@ try {
   }, { timeout: 12_000 }).toBe('https://example.test/updated.jpg');
   assert.equal((await view()).revision, first.projectRevision);
   await fields().getByRole('button', { name: 'Raw tags', exact: true }).click();
-  await fields().getByRole('button', { name: 'Run Deep scan' }).click();
-  await fields().getByRole('button', { name: 'Export raw JSON' }).click();
-  await expect(fields().getByText('Raw metadata exported.', { exact: true })).toBeVisible();
+  await fields().getByRole('button', { name: 'Re-run Deep' }).click();
+  await fields().getByRole('button', { name: 'Export inspection summary' }).click();
+  await expect(fields().getByText('Inspection summary exported.', { exact: true })).toBeVisible();
   const exported = await readFile(path.join(run, 'metadata-raw.json'), 'utf8');
   assert.doesNotMatch(exported, /45\.5\b|-122\.75\b|GPSLatitude|GPSLongitude|example\.test/);
-  if (process.env.FORGE_METADATA_EXIFTOOL) assert.match(exported, /forge-test-raw-identifier/);
-  assert.equal(JSON.parse(exported).fileSha256, file.content.asset.sha256);
+  assert.doesNotMatch(exported, /forge-test-raw-identifier/);
+  assert(!exported.includes(file.content.asset.sha256));
+  assert.equal(JSON.parse(exported).kind, 'deep');
+  if (process.env.FORGE_METADATA_EXIFTOOL) {
+    await fields().getByText('Show private extracted tags', { exact: true }).first().click();
+    await expect(fields().getByText(/forge-test-raw-identifier/u)).toBeVisible();
+  }
   await fields().getByRole('button', { name: 'Structure', exact: true }).click();
-  await expect(fields().getByRole('button', { name: 'Run Deep scan' })).toHaveCount(0);
+  await expect(fields().getByRole('status', { name: 'Structure status' })).toContainText('Partial');
   await expect(fields().getByRole('table', { name: 'Binary blocks' })
     .getByRole('rowheader', { name: 'APP1 EXIF' })).toBeVisible();
+  await expect(fields().getByRole('table', { name: 'Binary blocks' })
+    .getByRole('rowheader', { name: 'Unverified JPEG trailing data' })).toBeVisible();
   await fields().getByRole('button', { name: 'Coverage', exact: true }).click();
-  await expect(fields().getByText('File · JPEG segments · Complete', { exact: true })).toBeVisible();
+  await expect(fields().getByText('File · JPEG segments · Partial', { exact: true })).toBeVisible();
   await fields().getByRole('button', { name: 'Embedded assets', exact: true }).click();
   await fields().getByRole('button', { name: /thumbnail.*jpg/i }).click();
   await fields().getByRole('button', { name: 'Export embedded asset' }).click();
@@ -255,25 +265,28 @@ try {
   assert.deepEqual(await readFile(path.join(run, 'embedded.jpg')), images[1]);
   await fields().getByRole('button', { name: 'Forensic', exact: true }).click();
   const forensic = fields().getByRole('region', { name: 'Forensic analysis' });
-  await expect(forensic.getByRole('heading', { name: 'Findings' })).toHaveCount(0);
-  await forensic.getByRole('button', { name: 'Run forensic scan' }).click();
+  await forensic.getByRole('button', { name: 'Re-run Forensic' }).click();
   await expect(forensic.locator('summary').filter({ hasText: 'Bytes after the logical file end' })).toContainText('Observed', { timeout: 15_000 });
   await expect(forensic.getByText(/^Zone\.Identifier present · changed/)).toBeVisible();
-  const runAgain = await forensic.getByRole('button', { name: 'Run again' }).boundingBox();
-  const forensicExport = await forensic.getByRole('button', { name: 'Export forensic report' }).boundingBox();
+  const runAgain = await forensic.getByRole('button', { name: 'Re-run Forensic' }).boundingBox();
+  const forensicExport = await forensic.getByRole('button', { name: 'Export evidence summary' }).boundingBox();
   assert(forensicExport.x - (runAgain.x + runAgain.width) >= 7);
   await forensic.getByRole('button', { name: /^Export recovered-\d+\.png$/ }).click();
   await expect(forensic.getByRole('status')).toHaveText('Recovered resource exported.');
   assert.deepEqual(await readFile(path.join(run, 'recovered.png')), images[2]);
-  await forensic.getByRole('button', { name: 'Export forensic report' }).click();
-  await expect(forensic.getByRole('status')).toHaveText('Forensic report exported.');
+  await forensic.getByRole('button', { name: 'Export evidence summary' }).click();
+  await expect(forensic.getByRole('status')).toHaveText('Evidence summary exported.');
   const forensicText = await readFile(path.join(run, 'metadata-forensic.json'), 'utf8');
   assert.doesNotMatch(forensicText, /45\.5\b|-122\.75\b|GPSLatitude|GPSLongitude|example\.test|camera\.xmp/);
-  assert.equal(JSON.parse(forensicText).origin[0].zoneChanged, true);
+  const evidence = JSON.parse(forensicText);
+  assert.equal(evidence.kind, 'forensic');
+  assert.equal(evidence.downloadMarker, 'present');
+  assert(evidence.counts.some(([kind, amount]) => kind === 'forensicFindings' && amount > 0));
+  assert(!evidence.origin);
   await back();
   await openSpaceNode(page, card(metadata.id));
   await fields().getByRole('button', { name: 'Forensic', exact: true }).click();
-  await expect(forensic.getByRole('button', { name: 'Export forensic report' })).toBeVisible();
+  await expect(forensic.getByRole('button', { name: 'Export evidence summary' })).toBeVisible();
   await back();
   await expect(card(metadata.id).locator('.metadata-hero-name')).toHaveText('camera.jpg');
   await expect(card(metadata.id).locator('.metadata-hero-media img')).toBeVisible();
@@ -319,7 +332,7 @@ try {
     return result.value.rows.map(event => event.summary);
   }).toEqual(expect.arrayContaining([
     'Metadata Inspection · Deep scan', 'Metadata Inspection · Forensic scan',
-    'Metadata Inspection · Export raw JSON', 'Metadata Inspection · Export recovered resource',
+    'Metadata Inspection · Export inspection summary', 'Metadata Inspection · Export recovered resource',
   ]));
   assert.notEqual(second.source.revision, first.source.revision);
   assert.notEqual(second.resultDigest, first.resultDigest);

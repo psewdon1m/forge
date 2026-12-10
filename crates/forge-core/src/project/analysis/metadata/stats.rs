@@ -1,3 +1,4 @@
+use super::public_projection::public_format;
 use super::{MetadataFile, SourceFile};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -47,27 +48,14 @@ impl CollectionStats {
         ] {
             add("Collection", label, count.to_string());
         }
-        for (group, counts) in [
-            ("Formats", &self.formats),
-            ("File sizes", &self.size_ranges),
-            ("Resolutions", &self.dimensions),
-            ("Orientations", &self.orientations),
-            ("Cameras", &self.cameras),
-            ("Lenses", &self.lenses),
-            ("Focal lengths", &self.focal_lengths),
-            ("Capture months", &self.capture_months),
-            ("ICC profiles", &self.profiles),
-        ] {
-            for (value, count) in counts {
-                add(group, value, count.to_string());
-            }
+        let mut formats = Counts::new();
+        for (label, count) in &self.formats {
+            let key = public_format(label).unwrap_or("Unknown");
+            let value = formats.entry(key.into()).or_default();
+            *value = value.saturating_add(*count);
         }
-        for name in &self.gps_files {
-            add("Collection locations", "File with location", name.clone());
-        }
-        for duplicate in &self.duplicates {
-            let value = format!("{} files\n{}", duplicate.count, duplicate.names.join("\n"));
-            add("Matching files", &duplicate.sha256, value);
+        for (label, count) in formats {
+            add("Formats", &label, count.to_string());
         }
     }
 

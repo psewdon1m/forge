@@ -1,0 +1,18 @@
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+
+ARG LIBREOFFICE_VERSION=4:7.4.7-1+deb12u14
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libreoffice-writer="$LIBREOFFICE_VERSION" \
+       libreoffice-calc="$LIBREOFFICE_VERSION" libreoffice-impress="$LIBREOFFICE_VERSION" \
+       fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea fonts-dejavu-core \
+    && dpkg-query -W > /etc/forge-office-packages \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY entrypoint.sh /usr/local/bin/forge-privacy-office
+RUN sed -i 's/\r$//' /usr/local/bin/forge-privacy-office && chmod 0555 /usr/local/bin/forge-privacy-office
+
+ENV LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=UTC HOME=/work/home TMPDIR=/tmp SAL_USE_VCLPLUGIN=svp
+USER 65532:65532
+WORKDIR /work
+ENTRYPOINT ["/usr/local/bin/forge-privacy-office"]

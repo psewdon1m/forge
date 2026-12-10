@@ -34,6 +34,7 @@ mod analysis;
 mod backup;
 mod cinema;
 mod clipboard;
+mod content_redaction;
 mod dataset_sources;
 mod editor;
 mod file_filters;
@@ -42,8 +43,24 @@ mod imported_sources;
 mod intelligent;
 mod live_editor;
 mod metadata_cleaner;
-pub use metadata_cleaner::FlattenedCleanerPdf;
+#[doc(hidden)]
+pub use content_redaction::run_raster_redaction_worker;
+pub(crate) use content_redaction::sequence::psb_display;
+pub use content_redaction::{
+    DraftRasterSet, PdfRedactionRender, PreparedRedactionPdf, RedactionDraftAction,
+    RedactionMaskCopy, RedactionRegion,
+};
+pub use metadata_cleaner::{FlattenedCleanerPdf, PreparedCleanerArchive, PreparedCleanerRaster};
+#[doc(hidden)]
+pub use privacy::archive::verify as verify_privacy_zip;
+mod privacy;
+pub use privacy::av::verify as verify_privacy_av;
+pub use privacy::pdf_source::run as run_privacy_pdf_source_worker;
+#[doc(hidden)]
+pub use privacy::scene::verify as verify_privacy_glb;
 mod research;
+pub(crate) mod semantic;
+pub use semantic::{PreparedSemanticPdf, SemanticRender, visual::VisualResult};
 mod sources;
 mod workflow;
 pub use analysis::{
@@ -181,6 +198,10 @@ pub struct Project {
     canonical_root: PathBuf,
     editor_outputs: std::collections::HashMap<Uuid, live_editor::Output>,
     cleaner_outputs: std::collections::HashMap<Uuid, metadata_cleaner::Batch>,
+    redaction_outputs: std::collections::HashMap<Uuid, content_redaction::Batch>,
+    redaction_drafts: content_redaction::drafts::DraftStore,
+    semantic_outputs: std::collections::HashMap<Uuid, semantic::Batch>,
+    semantic_visual: semantic::visual::Scans,
     _lock: File,
 }
 
@@ -528,6 +549,10 @@ impl Project {
             canonical_root: fs::canonicalize(root)?,
             editor_outputs: std::collections::HashMap::new(),
             cleaner_outputs: std::collections::HashMap::new(),
+            redaction_outputs: std::collections::HashMap::new(),
+            redaction_drafts: Default::default(),
+            semantic_outputs: std::collections::HashMap::new(),
+            semantic_visual: semantic::visual::Scans::new(),
             _lock: lock,
         };
         let (space, _, _) = project.read_head()?;
@@ -541,6 +566,9 @@ impl Project {
         project
             .connection
             .execute_batch(include_str!("schema-editor-drafts-v1.sql"))?;
+        project
+            .connection
+            .execute_batch(include_str!("schema-privacy-v1.sql"))?;
         validate_asset_refs(&project.connection, &space)?;
         let unfinished: bool = project.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM asset_intents)",
@@ -931,6 +959,44 @@ impl Project {
                 record_asset_version(&tx, asset)?;
             }
         }
+        let mut stale_semantic = Vec::new();
+        if matches!(reason, "editWorkflow" | "undo" | "redo" | "restoreRevision") {
+            let mut approvals = tx.prepare("SELECT target_id FROM privacy_semantic_approvals")?;
+            let targets = approvals
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            if !targets.is_empty() {
+                let previous = read_snapshot(&tx, self.id, head)?;
+                let policy = |space: &Space, target| {
+                    space
+                        .nodes
+                        .iter()
+                        .find(|node| node.id == target)
+                        .and_then(|node| {
+                            if let Content::Portal {
+                                type_id, payload, ..
+                            } = &node.content
+                                && type_id == crate::workflow::SEMANTIC_DEIDENTIFICATION
+                            {
+                                return crate::workflow::Document::decode(payload)
+                                    .ok()
+                                    .map(|document| document.config);
+                            }
+                            None
+                        })
+                };
+                for id in targets {
+                    let target = Uuid::parse_str(&id).map_err(|_| Error::AssetIntegrity)?;
+                    if policy(&previous, target) != policy(&state, target) {
+                        tx.execute(
+                            "DELETE FROM privacy_semantic_approvals WHERE target_id=?1",
+                            [&id],
+                        )?;
+                        stale_semantic.push(target);
+                    }
+                }
+            }
+        }
         validate_asset_refs(&tx, &state)?;
         append_revision(
             &tx,
@@ -943,6 +1009,13 @@ impl Project {
         )?;
         tx.commit()?;
         self.cleaner_outputs
+            .retain(|id, _| state.nodes.iter().any(|node| node.id == *id));
+        self.redaction_outputs
+            .retain(|id, _| state.nodes.iter().any(|node| node.id == *id));
+        self.semantic_outputs.retain(|id, _| {
+            !stale_semantic.contains(id) && state.nodes.iter().any(|node| node.id == *id)
+        });
+        self.semantic_visual
             .retain(|id, _| state.nodes.iter().any(|node| node.id == *id));
         Ok(revision)
     }
@@ -1110,6 +1183,11 @@ impl Project {
         version_id: Uuid,
         destination: &Path,
     ) -> Result<()> {
+        if self.is_verified_privacy_version(version_id) {
+            return Err(privacy::receipts::rejected(
+                "Privacy outputs require Verified Export",
+            ));
+        }
         let source = self.viewer_selection(node_id, version_id)?;
         self.export_source_for_viewing(source, destination)
     }
@@ -1866,12 +1944,25 @@ impl Project {
             .extension()
             .and_then(|part| part.to_str())
             .map(str::to_ascii_lowercase);
-        crate::assets::publish_export(destination, |file| match extension.as_deref() {
+        let write = |file: &mut cap_std::fs::File| match extension.as_deref() {
             Some("xlsx") => workbook.export_xlsx(file),
             Some("csv") => workbook.export_sheet(sheet, dataset::Delimiter::Comma, file),
             Some("tsv") => workbook.export_sheet(sheet, dataset::Delimiter::Tab, file),
             _ => Err(Error::Invalid("Choose .csv, .tsv or .xlsx for the export")),
-        })
+        };
+        let public_report = if extension.as_deref() == Some("xlsx") {
+            workbook.sheets.iter().any(|sheet| sheet.public_report)
+        } else {
+            workbook
+                .sheets
+                .get(sheet)
+                .is_some_and(|sheet| sheet.public_report)
+        };
+        if public_report {
+            crate::assets::publish_public_report(destination, write)
+        } else {
+            crate::assets::publish_export(destination, write)
+        }
     }
 
     pub fn dataset_attachment_preview(

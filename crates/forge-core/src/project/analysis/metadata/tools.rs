@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::video_color::{self, PixelFormat, PixelFormats};
@@ -27,6 +28,47 @@ pub(super) const MEDIA_DEMUXERS: &str =
     "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mp3,flac,wav,ogg,aac,aiff,avi";
 pub(super) const EMBEDDED_IMAGE_TAGS: [&str; 4] =
     ["JpgFromRaw", "PreviewImage", "ThumbnailImage", "OtherImage"];
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ReaderIssue {
+    ToolMissing,
+    InputLimit,
+    OutputLimit,
+    TimedOut,
+    ReaderFailed,
+}
+
+impl ReaderIssue {
+    pub(super) fn code(self) -> &'static str {
+        match self {
+            Self::ToolMissing => "tool_missing",
+            Self::InputLimit => "input_limit",
+            Self::OutputLimit => "output_limit",
+            Self::TimedOut => "timed_out",
+            Self::ReaderFailed => "reader_failed",
+        }
+    }
+}
+
+pub(super) fn uses_exiftool(mime: &str) -> bool {
+    !mime.starts_with("text/") && !matches!(mime, "application/json" | "image/svg+xml")
+}
+
+pub(super) fn reader_file_stamp(path: Option<&Path>) -> String {
+    path.and_then(|path| {
+        let data = path.metadata().ok()?;
+        data.is_file().then(|| {
+            format!(
+                "{}:{}:{:?}",
+                path.display(),
+                data.len(),
+                data.modified().ok()
+            )
+        })
+    })
+    .unwrap_or_default()
+}
 
 #[derive(Default)]
 pub(super) struct Tools {
@@ -76,19 +118,7 @@ impl Tools {
     pub(super) fn stamp(&self) -> String {
         [&self.exiftool, &self.ffprobe, &self.archive]
             .into_iter()
-            .map(|path| {
-                path.as_ref()
-                    .and_then(|p| {
-                        let data = p.metadata().ok()?;
-                        Some(format!(
-                            "{}:{}:{:?}",
-                            p.display(),
-                            data.len(),
-                            data.modified().ok()
-                        ))
-                    })
-                    .unwrap_or_default()
-            })
+            .map(|path| reader_file_stamp(path.as_deref()))
             .collect::<Vec<_>>()
             .join("|")
     }
@@ -101,9 +131,7 @@ impl Tools {
         bytes: &[u8],
         checkpoint: &mut impl FnMut() -> Result<()>,
     ) -> Result<Option<String>> {
-        let inspect_exif = self.exiftool.is_some()
-            && !value.mime.starts_with("text/")
-            && !matches!(value.mime.as_str(), "application/json" | "image/svg+xml");
+        let inspect_exif = self.exiftool.is_some() && uses_exiftool(&value.mime);
         let inspect_streams = self.ffprobe.is_some() && format.media;
         let inspect_pdf = value.mime == "application/pdf";
         let inspect_archive = value.mime == "application/x-7z-compressed" && self.archive.is_some();

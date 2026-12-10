@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
-import { copyFile, link, lstat, mkdir, mkdtemp, open, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, link, lstat, mkdir, mkdtemp, open, realpath, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ffmpeg, runWorkflowMedia as media } from './media-decoder.mjs';
 import { inspectVideo, nvencExecutable, videoDemuxer } from './video-acceleration.mjs';
@@ -10,13 +10,18 @@ import { layoutImage, layoutLinkedKey, layoutLocalKey, layoutMediaFormats } from
 import { displayImageFormats } from './asset-formats.mjs';
 import { layoutExportPlan } from './layout-export-config.mjs';
 import { layoutArtifactNames, layoutFrames, writeLayoutJob } from './layout-export.mjs';
-import { convertWorkflowMarkdown, convertWorkflowPdf, flattenWorkflowPdf, printWorkflowPdf, schemePage, textPage } from './workflow-pdf.mjs';
+import { convertWorkflowMarkdown, convertWorkflowPdf, flattenWorkflowPdf, printWorkflowPdf, rebuildPrivacyRaster, schemePage, textPage, withRedactionDocumentSource } from './workflow-pdf.mjs';
+import { BatchBudget, documentLimits, verifiedRasterOutputLimits } from './privacy-budget.mjs';
+import { officeInput, officeRuntimeDigest } from './privacy-office.mjs';
+import { literalDocumentInput, maxLiteralBytes } from './privacy-literal.mjs';
+import { staticSvgFormats } from './privacy-svg.mjs';
+import { prepareSemanticReport } from './privacy-semantic.mjs';
 import { writeExternalArchive } from './workflow-archive.mjs';
 import { writeProjectHistory } from './project-history.mjs';
 
 const files = new Set(['FileCollection', 'ImageCollection']);
 const itemLimit = 5000;
-const photo = ['png', 'jpeg', 'jpg', 'webp', 'tiff', 'tif', 'gif', 'heic', 'psd', 'exr'];
+const photo = ['png', 'jpeg', 'jpg', 'webp', 'tiff', 'tif', 'gif', 'heic', 'avif', 'psd', 'psb', 'exr'];
 const video = ['mp4', 'mov', 'mkv', 'webm'];
 const audio = ['wav', 'flac', 'mp3', 'aac', 'm4a'];
 const text = ['txt', 'md'];
@@ -24,6 +29,8 @@ const documentsType = 'forge.documents';
 const converterType = 'forge.converter';
 const compressorType = 'forge.compressor';
 const cleanerType = 'forge.metadata-cleaner';
+const redactionType = 'forge.content-redaction';
+const semanticType = 'forge.semantic-deidentification';
 const indicatorType = 'forge.indicator';
 const editorType = 'forge.simple-editor';
 const compressible = new Set(['jpg', 'jpeg', 'png', 'webp', ...video]);
@@ -31,7 +38,7 @@ const defaultDocumentaryFolder = '.docs/archive';
 const workflowLabel = node => node.content.typeId === documentsType && node.label === 'Documents' ? 'Documentary' : node.label;
 const historyEvents = new Map([
   [documentsType, 'documentary'], [converterType, 'converter'], [compressorType, 'compressor'], ['forge.saver', 'saver'],
-  [cleanerType, 'metadata-cleaner'], [indicatorType, 'indicator'], ['forge.layout', 'layout-export'],
+  [cleanerType, 'metadata-cleaner'], [redactionType, 'content-redaction'], [semanticType, 'semantic-deidentification'], [indicatorType, 'indicator'], ['forge.layout', 'layout-export'],
 ]);
 const layoutOperations = {
   layoutRenderFrames: 'Render frames',
@@ -47,6 +54,24 @@ const encoders = {
   webm: ['-c:v', 'libvpx-vp9', '-c:a', 'libopus'], wav: ['-c:a', 'pcm_s16le'],
   flac: ['-c:a', 'flac'], mp3: ['-c:a', 'libmp3lame'], aac: ['-c:a', 'aac'], m4a: ['-c:a', 'aac'],
 };
+
+function cleanerDocumentInput(format) {
+  return format === 'docx' || officeInput(format) || literalDocumentInput(format);
+}
+
+const cleanerRasterSequenceFormats = new Set(['png', 'gif', 'webp', 'tiff']);
+
+function cleanerRenderInputLimit(format, verified, rebuildZip, preserveAnimation) {
+  if (format === 'pdf') return documentLimits.stagedBytes;
+  if (!verified) return 0;
+  if (format === 'zip' && rebuildZip) return 64 * 1024 * 1024;
+  if (staticSvgFormats.includes(format)) return 8 * 1024 * 1024;
+  if (literalDocumentInput(format)) return maxLiteralBytes;
+  if (preserveAnimation && cleanerRasterSequenceFormats.has(format) && format !== 'tiff') return 0;
+  if (cleanerRasterSequenceFormats.has(format) || cleanerDocumentInput(format)) return 32 * 1024 * 1024;
+  return 0;
+}
+
 export function conversionTargets(source) {
   if (source === 'pdf') return ['png', 'jpeg', 'txt', 'md', 'docx'];
   if (text.includes(source)) return [...text, 'pdf'].filter(target => target !== source);
@@ -72,13 +97,18 @@ const signalModes = new Map([
 ]);
 const legacySignal = 'forge.signal';
 const isSignal = type => type === legacySignal || signalModes.has(type);
-const runnable = new Set([documentsType, converterType, compressorType, cleanerType, 'forge.saver',
+const runnable = new Set([documentsType, converterType, compressorType, cleanerType, redactionType, semanticType, 'forge.saver',
   'forge.layout', editorType, legacySignal, ...signalModes.keys()]);
 const filenameExt = value => path.extname(value).slice(1).toLowerCase();
 const nameOf = value => path.basename(value, path.extname(value));
 
 function workflowError(code, message) {
   return Object.assign(new Error(message), { code });
+}
+
+async function rebuildWithinBudget(renderer, source, destination, plan, budget, options) {
+  const bytes = await rebuildPrivacyRaster(renderer, source, destination, plan, budget.nextLimit, options);
+  if (!budget.charge(bytes)) throw workflowError('LIMIT_EXCEEDED', 'The rendered files exceed the verified output limit.');
 }
 
 function requireValue(reply) {
@@ -336,6 +366,8 @@ export class WorkflowRunner {
   #diagnose;
   #awaitEditor;
   #renderEditor;
+  #privacyWork;
+  #privacyQueue;
   #schedule = new Map();
   #timer;
   #project;
@@ -344,7 +376,7 @@ export class WorkflowRunner {
   #editorWork = limitWork(4);
 
   constructor(request, resolve, report, rendererDirectory, acceleration = () => true, diagnose = () => {},
-    awaitEditor = async () => {}, renderEditor = async () => {}) {
+    awaitEditor = async () => {}, renderEditor = async () => {}, privacyWork, privacyQueue) {
     this.#request = request;
     this.#resolve = resolve;
     this.#report = report;
@@ -353,6 +385,8 @@ export class WorkflowRunner {
     this.#diagnose = diagnose;
     this.#awaitEditor = awaitEditor;
     this.#renderEditor = renderEditor;
+    this.#privacyWork = privacyWork;
+    this.#privacyQueue = privacyQueue;
   }
 
   pause() {
@@ -518,7 +552,8 @@ export class WorkflowRunner {
         const progressKind = node.content.typeId === converterType ? 'conversion'
           : node.content.typeId === documentsType ? 'revision'
           : node.content.typeId === compressorType ? 'compression'
-          : node.content.typeId === cleanerType ? 'cleaning' : undefined;
+          : node.content.typeId === cleanerType ? 'cleaning'
+          : node.content.typeId === redactionType ? 'redaction' : undefined;
         let progress = progressKind && { phase: 'preparing', startedAt: Date.now() };
         let lastProgress = performance.now();
         const report = (state, detail) => this.#report(projectId, node.id, { state, pulse, signalAt, detail,
@@ -552,7 +587,22 @@ export class WorkflowRunner {
         const startEditor = editor && id === start.id;
         const renderContext = { pulse, trigger, signalAt, requestedBy: startEditor ? 'manual' : 'signal' };
         if (!editor) report('running');
+        let releasePrivacyWork;
         try {
+          const type = node.content.typeId;
+          if (this.#privacyQueue && ([cleanerType, redactionType, semanticType].includes(type)
+            || (type === 'forge.saver' && settings(node).requireVerification === true))) {
+            report('running', 'Waiting for the privacy analysis queue.');
+            const signal = AbortSignal.timeout(180_000);
+            try {
+              releasePrivacyWork = await this.#privacyQueue.acquire(projectId, { signal, background: cause !== 'Manual' });
+              signal.throwIfAborted();
+            } catch (error) {
+              if (signal.aborted) throw workflowError('PRIVACY_QUEUE_TIMEOUT', 'The privacy analysis queue reached its waiting time limit.');
+              throw error;
+            }
+            report('running');
+          }
           let detail;
           if (node.content.typeId === cleanerType) {
             cleaning = await this.#perform(root, initial, node, request, updateProgress, renderContext, {
@@ -560,7 +610,8 @@ export class WorkflowRunner {
                 total: total / 100, remainingMs: bytes ? (performance.now() - started) * (total - bytes) / bytes : undefined }),
             });
             if (cleaning.failed) {
-              throw workflowError('CLEAN_PARTIAL', `${cleaning.cleaned} of ${cleaning.total} files cleaned. Open the connected Dataset for details.`);
+              const partial = cleaning.partial ? ` ${cleaning.partial} ZIP archive${cleaning.partial === 1 ? ' is' : 's are'} partial.` : '';
+              throw workflowError('CLEAN_PARTIAL', `${cleaning.cleaned} of ${cleaning.total} files cleaned.${partial} Open the connected Dataset for details.`);
             }
             detail = cleaning.cleaned === 1 ? '1 file cleaned' : `${cleaning.cleaned} files cleaned`;
           } else {
@@ -588,6 +639,8 @@ export class WorkflowRunner {
           if (!editor) report('error', detail);
           diagnose(error.code ?? 'WORKFLOW_FAILED');
           return false;
+        } finally {
+          releasePrivacyWork?.();
         }
       };
       const jobs = new Map();
@@ -697,6 +750,64 @@ export class WorkflowRunner {
         }
       }
     }
+    if (type === semanticType) {
+      const release = await request({ kind: 'semanticReleaseWork', targetId: node.id });
+      const work = await this.#privacyWork.create();
+      const scratch = work.directory;
+      const destination = path.join(scratch, 'approved.pdf');
+      try {
+        const { render } = await prepareSemanticReport(this.#rendererDirectory, scratch, release, destination);
+        await request({ kind: 'runSemanticRelease', targetId: node.id, operationId: randomUUID(), prepared: { destination, render } });
+        return 'One verified public summary';
+      } finally {
+        await work.close();
+      }
+    }
+    if (type === redactionType) {
+      const started = performance.now();
+      const { files, unavailable } = await request({ kind: 'redactionInputs', targetId: node.id });
+      if (!files.length || unavailable || files.some(file => !file.supported || (file.paginated
+        ? file.reviewedPages?.length !== file.pageCount || !file.pageCount : file.regions === null))) {
+        throw workflowError('REDACTION_REVIEW_REQUIRED', 'Review and approve the final preview for every connected file and page.');
+      }
+      const documents = files.filter(file => file.paginated && !file.animationRelease);
+      const run = pdfs => request({ kind: 'runRedaction', targetId: node.id, operationId: randomUUID(), pdfs }, {
+        onProgress: ({ bytes, total }) => {
+          const fraction = documents.length ? 0.5 + 0.5 * bytes / total : bytes / total;
+          updateProgress({ phase: 'redacting', fraction, total,
+            remainingMs: fraction ? (performance.now() - started) * (1 - fraction) / fraction : undefined });
+        },
+      });
+      let count;
+      if (documents.length) {
+        const work = await this.#privacyWork.create();
+        const scratch = work.directory;
+        try {
+          const pdfs = {};
+          const budget = new BatchBudget(verifiedRasterOutputLimits);
+          for (const [index, file] of documents.entries()) {
+            const binding = { targetId: node.id, sourceVersion: file.sourceVersion };
+            const regions = await request({ kind: 'pdfRedactionWork', ...binding });
+            const destination = path.join(scratch, `redacted-${index}.pdf`);
+            const plan = path.join(scratch, `plan-${index}.json`);
+            pdfs[file.sourceVersion] = await withRedactionDocumentSource(path.join(scratch, `source-${index}.snapshot`),
+              sourceFile => request({ kind: 'stageRedactionDocument', ...binding, destination: sourceFile }), async (sourceFile, { format, sha256, stagedSha256, expectedPages, expectedSheets, rasterSequence, svgViewport }) => {
+                const runtimeSha256 = officeInput(format) ? officeRuntimeDigest() : undefined;
+                await rebuildWithinBudget(this.#rendererDirectory, sourceFile, destination, plan, budget,
+                  { approvedRegions: regions, sourceSha256: sha256, format, stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence, svgViewport });
+                return { sha256, destination, plan, runtimeSha256 };
+              });
+            updateProgress({ phase: 'redacting', fraction: (index + 1) / (2 * documents.length), total: files.length });
+          }
+          ({ count } = await run(pdfs));
+        } finally {
+          await work.close();
+        }
+      } else {
+        ({ count } = await run());
+      }
+      return count === 1 ? '1 file redacted and verified' : `${count} files redacted and verified`;
+    }
     const rules = type === converterType ? conversionRules(config.rules) : undefined;
     if (rules && !sourceLinks.length) throw workflowError('WORKFLOW_INPUT_MISSING', 'Connect a file or Directory first.');
     const documentary = type === documentsType;
@@ -714,9 +825,18 @@ export class WorkflowRunner {
       } catch (error) {
         throw workflowError('SAVER_PATH_INVALID', error.message);
       }
+      if (config.requireVerification === true) {
+        return this.#saveFiles(async () => {
+          const destination = await openSaverFolder(root, saverDestination);
+          const count = await request({ kind: 'publishVerifiedExport', targetId: node.id, baseRevision: initial.revision,
+            operationId: randomUUID(), destination });
+          return count === 1 ? '1 verified file published' : `${count} verified files published`;
+        });
+      }
     }
-    const scratchBase = await folderIn(root, ['.forge', 'workflow-work']);
-    const scratch = await mkdtemp(path.join(scratchBase, 'run-'));
+    const privacyWork = cleaner ? await this.#privacyWork.create() : undefined;
+    const scratchBase = privacyWork ? undefined : await folderIn(root, ['.forge', 'workflow-work']);
+    const scratch = privacyWork?.directory ?? await mkdtemp(path.join(scratchBase, 'run-'));
     try {
       const input = [];
       const stagedFiles = [];
@@ -733,7 +853,11 @@ export class WorkflowRunner {
           if (!layout && type !== documentsType && page.total + stagedFiles.length > itemLimit) throw new Error('The source exceeds 5000 files.');
           for (const file of page.items) {
             if (layout && (!layoutMediaFormats.includes(file.format) || !layoutSources.has(layoutKey(file)))) continue;
-            if (cleaner && (file.format !== 'pdf' || file.bytes > 128 * 1024 * 1024)) continue;
+            if (cleaner) {
+              const limit = cleanerRenderInputLimit(file.format, config.cleanerOptionsSchemaVersion === 2,
+                config.rebuildZipMembers === true, config.preserveAnimation === true);
+              if (!limit || file.bytes > limit) continue;
+            }
             if (rules) {
               const extension = filenameExt(file.name);
               if (!rules.has(extension) || rules.get(extension) === extension) continue;
@@ -754,30 +878,97 @@ export class WorkflowRunner {
           const name = safePart(relativePath.at(-1));
           stagedFiles.push({ link, sourceRevision, versionId: file.versionId, name, relativePath,
             layoutSource: layout ? layoutKey(file) : undefined,
-            format: layout ? file.format : undefined });
+            format: layout || cleaner ? file.format : undefined });
         }
       }
       if (cleaner) {
-        const flattenedPdfs = {};
-        let remaining = 512 * 1024 * 1024;
-        for (const [index, { link, sourceRevision, versionId }] of stagedFiles.entries()) {
-          const source = path.join(scratch, `source-${index}.pdf`);
-          const destination = path.join(scratch, `flattened-${index}.pdf`);
+        const verified = config.cleanerOptionsSchemaVersion === 2;
+        const preparedRasters = {};
+        const preparedArchives = {};
+        const budget = new BatchBudget(verifiedRasterOutputLimits);
+        if (verified && !stagedFiles.length) {
+          return await request({ kind: 'runMetadataCleaner', targetId: node.id, operationId: randomUUID() }, cleanerProgress);
+        }
+        for (const [index, { link, sourceRevision, versionId, format }] of stagedFiles.entries()) {
+          const source = path.join(scratch, `source-${index}.snapshot`);
+          const destination = path.join(scratch, `rendered-${index}.${staticSvgFormats.includes(format) ? 'png' : 'pdf'}`);
+          const plan = verified ? path.join(scratch, `plan-${index}.json`) : undefined;
           try {
+            if (format === 'zip') {
+              const directory = path.join(scratch, `zip-${index}`);
+              await mkdir(directory);
+              const snapshot = await request({ kind: 'stageCleanerArchive', targetId: node.id, sourceVersion: versionId, destination: directory });
+              const members = {};
+              for (const { id, sha256, stagedSha256, format, expectedPages, expectedSheets, svgViewport, rasterSequence } of snapshot.files) {
+                const input = path.join(directory, `${id}.snapshot`);
+                const destination = path.join(directory, `${id}.${svgViewport ? 'png' : 'pdf'}`);
+                const plan = path.join(directory, `${id}.json`);
+                try {
+                  const runtimeSha256 = officeInput(format) ? officeRuntimeDigest() : undefined;
+                  await rebuildWithinBudget(this.#rendererDirectory, input, destination, plan, budget, { format, sourceSha256: sha256, stagedSha256,
+                      expectedPages, expectedSheets, runtimeSha256, rasterSequence, forceRasterPdf: rasterSequence, svgViewport });
+                  members[id] = { sha256, ...((rasterSequence || cleanerDocumentInput(format)) && { stagedSha256 }), destination, plan };
+                } catch (error) {
+                  if (error.code === 'SOURCE_CHANGED') throw error;
+                  // Core applies the chosen policy to members without a complete render.
+                } finally { await unlink(input).catch(() => {}); }
+              }
+              preparedArchives[versionId] = { sha256: snapshot.sha256, members };
+              continue;
+            }
+            if (staticSvgFormats.includes(format)) {
+              await withRedactionDocumentSource(source,
+                destination => request({ kind: 'stageCleanerSvg', targetId: node.id, sourceVersion: versionId, destination }),
+                async (sourceFile, { sha256, stagedSha256, viewport }) => {
+                  await rebuildWithinBudget(this.#rendererDirectory, sourceFile, destination, plan, budget,
+                    { format, sourceSha256: sha256, stagedSha256, svgViewport: viewport });
+                  preparedRasters[versionId] = { sha256, destination, plan };
+                });
+              continue;
+            }
+            if (cleanerRasterSequenceFormats.has(format)) {
+              await withRedactionDocumentSource(source,
+                destination => request({ kind: 'stageCleanerRasterSequence', targetId: node.id, sourceVersion: versionId, destination }),
+                async (sourceFile, snapshot) => {
+                  if (!snapshot) return;
+                  const { sha256, stagedSha256 } = snapshot;
+                  await rebuildWithinBudget(this.#rendererDirectory, sourceFile, destination, plan, budget,
+                    { format, sourceSha256: sha256, stagedSha256, rasterSequence: true, forceRasterPdf: true });
+                  preparedRasters[versionId] = { sha256, stagedSha256, destination };
+                });
+              continue;
+            }
+            if (cleanerDocumentInput(format)) {
+              await withRedactionDocumentSource(source,
+                destination => request({ kind: 'stageCleanerDocument', targetId: node.id, sourceVersion: versionId, destination }),
+                async (sourceFile, snapshot) => {
+                  const { sha256, stagedSha256, expectedPages, expectedSheets } = snapshot;
+                  const runtimeSha256 = officeInput(format) ? officeRuntimeDigest() : undefined;
+                  await rebuildWithinBudget(this.#rendererDirectory, sourceFile, destination, plan, budget,
+                    { format, sourceSha256: sha256, stagedSha256, expectedPages, expectedSheets, runtimeSha256 });
+                  preparedRasters[versionId] = { sha256, stagedSha256, destination, plan };
+                });
+              continue;
+            }
             await request({ kind: 'exportLinkedWorkflowFile', targetId: node.id, linkId: link.id, sourceRevision, versionId, destination: source });
-            if ((await stat(source)).size > remaining) continue;
+            if ((await stat(source)).size > budget.remaining) continue;
             const sha256 = await fileDigest(createReadStream(source));
-            await flattenWorkflowPdf(this.#rendererDirectory, source, destination);
+            if (plan) {
+              await rebuildPrivacyRaster(this.#rendererDirectory, source, destination, plan, budget.nextLimit);
+              if (await fileDigest(createReadStream(source)) !== sha256) {
+                throw workflowError('SOURCE_CHANGED', 'The PDF source changed during rendering. Run Cleaner again.');
+              }
+            } else await flattenWorkflowPdf(this.#rendererDirectory, source, destination);
             const bytes = (await stat(destination)).size;
-            if (bytes > remaining) { await unlink(destination); continue; }
-            remaining -= bytes;
-            flattenedPdfs[versionId] = { sha256, destination };
+            if (!budget.charge(bytes)) { await unlink(destination); continue; }
+            preparedRasters[versionId] = { sha256, destination, ...(plan && { plan }) };
           } catch (error) {
             if (error.code === 'SOURCE_CHANGED') throw error;
-            // Core records any PDF without a completed render as failed.
+            // Core records each input without a complete render as failed.
           } finally { await unlink(source).catch(() => {}); }
         }
-        return await request({ kind: 'runMetadataCleaner', targetId: node.id, operationId: randomUUID(), flattenedPdfs }, cleanerProgress);
+        return await request({ kind: 'runMetadataCleaner', targetId: node.id, operationId: randomUUID(), preparedRasters, preparedArchives },
+          { ...cleanerProgress, needsLegacyMetadataRuntime: !verified });
       }
       const textLinks = documentary ? incoming.filter(link => link.target.portId === 'files' &&
         link.dataType === 'TextContent' && link.source.portId !== 'url') : [];
@@ -1033,9 +1224,12 @@ export class WorkflowRunner {
       if (layoutRun) layoutRun.completed = outputs.length;
       if (unreadablePages) return 'Done · ' + unreadablePages + (unreadablePages === 1 ? ' page' : ' pages') + ' without readable text';
     } finally {
-      const resolved = await realpath(scratch).catch(() => null);
-      if (resolved && path.dirname(resolved) === scratchBase && /^run-[\da-z]{6}$/i.test(path.basename(resolved)) && !(await lstat(scratch)).isSymbolicLink()) {
-        await rm(resolved, { recursive: true, force: true });
+      if (privacyWork) await privacyWork.close();
+      else {
+        const resolved = await realpath(scratch).catch(() => null);
+        if (resolved && path.dirname(resolved) === scratchBase && /^run-[\da-z]{6}$/i.test(path.basename(resolved)) && !(await lstat(scratch)).isSymbolicLink()) {
+          await rm(resolved, { recursive: true, force: true });
+        }
       }
     }
   }

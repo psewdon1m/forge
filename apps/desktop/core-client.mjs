@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { nativeToolPath } from './native-tool-path.mjs';
 
 const maxRequestBytes = 2 * 1024 * 1024;
 const maxResponseBytes = 40 * 1024 * 1024;
@@ -20,7 +21,7 @@ export class CoreClient {
   #closed = false;
 
   constructor(executable) {
-    this.#process = spawn(executable, [], { shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    this.#process = spawn(nativeToolPath(executable), [], { shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
     this.#process.stdout.on('data', chunk => this.#receive(chunk));
     this.#process.stdin.on('error', () => this.#failAll(new Error('Forge Core input is unavailable')));
     this.#process.once('error', () => this.#failAll(new Error('Forge Core could not start')));
@@ -48,16 +49,30 @@ export class CoreClient {
     });
   }
 
-  async whenAvailable(send, { interactive = false } = {}) {
+  async whenAvailable(send, { interactive = false, signal } = {}) {
     const queue = interactive ? this.#interactive : this.#waiting;
     const limit = interactive ? maxPending : maxWaiting;
     while (!this.#closed && this.#pending.size >= maxPending) {
+      signal?.throwIfAborted();
       if (queue.length >= limit) throw new CoreBusyError();
-      await new Promise(resolve => queue.push(resolve));
+      await new Promise(resolve => {
+        const resume = () => {
+          signal?.removeEventListener('abort', abort);
+          resolve();
+        };
+        const abort = () => {
+          const index = queue.indexOf(resume);
+          if (index !== -1) queue.splice(index, 1);
+          resume();
+        };
+        queue.push(resume);
+        signal?.addEventListener('abort', abort, { once: true });
+      });
     }
-    if (this.#closed) throw new Error('Forge Core is unavailable');
     // Check the current project in the caller immediately before submitting the command.
     try {
+      signal?.throwIfAborted();
+      if (this.#closed) throw new Error('Forge Core is unavailable');
       return send();
     } finally {
       this.#releaseCapacity();

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { MetadataDeepStatus, MetadataImportOrigin, MetadataObservation, MetadataSelection } from './project-api';
-import { useMetadataReport } from './metadata-report';
+import { readerIssueText, useMetadataReport } from './metadata-report';
 import './metadata-evidence.css';
 
 const deepStatus: Record<MetadataDeepStatus, string> = {
@@ -13,11 +13,48 @@ const deepStatus: Record<MetadataDeepStatus, string> = {
   error: 'Extractor failed or returned an invalid result',
 };
 
-export function RawMetadata({ projectId, targetId, resultId, versionId, sourceTag }: MetadataSelection & { sourceTag?: string }) {
+function ProtectedTag({ selection, fileSha256, reader, tag, kind }: {
+  selection: MetadataSelection; fileSha256: string; reader: string; tag: string; kind: 'path' | 'URL';
+}) {
+  const [value, setValue] = useState<unknown>();
+  const [pending, setPending] = useState(false);
+  const [message, setMessage] = useState('');
+
+  async function toggle() {
+    if (value !== undefined) {
+      setValue(undefined);
+      return;
+    }
+    setMessage('');
+    setPending(true);
+    try {
+      const result = await window.forge?.project.metadataProtectedTag({ ...selection, fileSha256, reader, key: tag });
+      if (result?.ok && result.value !== null && result.value !== undefined) setValue(result.value);
+      else setMessage(result && !result.ok ? result.error.message : 'The private value is unavailable.');
+    } catch {
+      setMessage('The private value is unavailable.');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return <li>
+    <code>{tag}</code>{' '}
+    <button type="button" disabled={pending} aria-expanded={value !== undefined} aria-label={
+      (value === undefined ? 'Reveal private ' : 'Hide private ') + kind + ' for ' + tag
+    } onClick={() => void toggle()}>{(value === undefined ? 'Reveal private ' : 'Hide private ') + kind}</button>
+    {message && <p role="status">{message}</p>}
+    {value !== undefined && <pre>{typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>}
+  </li>;
+}
+
+export function RawMetadata({ projectId, targetId, resultId, versionId, sourceTag, canRerun }: MetadataSelection & {
+  sourceTag?: string; canRerun: boolean;
+}) {
   const [report, setReport] = useMetadataReport({ projectId, targetId, resultId, versionId }, 'deep');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  const scan = useCallback(async () => {
+  async function scan() {
     const api = window.forge?.project;
     if (!api) return;
     setBusy(true);
@@ -31,41 +68,45 @@ export function RawMetadata({ projectId, targetId, resultId, versionId, sourceTa
     } finally {
       setBusy(false);
     }
-  }, [projectId, targetId, resultId, versionId, setReport]);
-
-  useEffect(() => {
-    if (sourceTag) void scan();
-  }, [scan, sourceTag]);
+  }
 
   async function exportReport() {
     setBusy(true);
     setMessage('');
     try {
       const result = await window.forge?.project.exportMetadataDeep({ projectId, targetId, resultId, versionId });
-      if (result?.ok && result.value) setMessage('Raw metadata exported.');
+      if (result?.ok && result.value) setMessage('Inspection summary exported.');
       else if (result && !result.ok) setMessage(result.error.message);
     } catch {
-      setMessage('Could not export the raw metadata.');
+      setMessage('Could not export the inspection summary.');
     } finally {
       setBusy(false);
     }
   }
 
   return <section className="metadata-evidence" aria-label="Raw metadata" aria-busy={busy}>
-    <button type="button" disabled={busy} onClick={() => void scan()}>{report ? 'Read Deep result again' : 'Run Deep scan'}</button>
-    {report && <button type="button" disabled={busy} onClick={() => void exportReport()}>Export raw JSON</button>}
+    {canRerun && <button type="button" disabled={busy} onClick={() => void scan()}>Re-run Deep</button>}
+    {report && <button type="button" disabled={busy} onClick={() => void exportReport()}>Export inspection summary</button>}
     {busy && <p role="status">Reading metadata…</p>}
     {message && <p role="status">{message}</p>}
-    {report?.extractors.map(({ tool, version, status, tags }) => {
+    {report?.extractors.map(({ tool, version, status, reason, tags, protectedPathTags }) => {
       const match = tool === 'ExifTool' && sourceTag && Object.entries(tags ?? {}).find(([key]) => {
         const groups = key.split(':');
         return key === sourceTag || [groups[0], groups.at(-1)].join(':') === sourceTag;
       });
+      const fileSha256 = report.fileSha256;
       return <section key={tool} aria-label={tool}>
         <h3>{tool}{version ? ' ' + version : ''}</h3>
-        <p>{deepStatus[status]}</p>
+        <p>{reason ? readerIssueText[reason] : deepStatus[status]}</p>
         {match && <details open><summary>{match[0]}</summary><pre>{JSON.stringify(match[1], null, 2)}</pre></details>}
-        {tags && <details open={!match}><summary>All extracted tags</summary><pre>{JSON.stringify(tags, null, 2)}</pre></details>}
+        {tags && <details><summary>Show private extracted tags</summary><pre>{JSON.stringify(tags, null, 2)}</pre></details>}
+        {!!protectedPathTags?.length && fileSha256 && <section aria-label="Protected locations">
+          <p>Paths and URLs can contain identifying information or tokens. Reveal them only in a private view.</p>
+          <ul>{protectedPathTags.map(tag => <ProtectedTag key={fileSha256 + ':' + tag}
+            selection={{ projectId, targetId, resultId, versionId }} fileSha256={fileSha256}
+            reader={tool} tag={tag}
+            kind={JSON.stringify(tags?.[tag])?.includes('"Private URL present"') ? 'URL' : 'path'} />)}</ul>
+        </section>}
       </section>;
     })}
   </section>;

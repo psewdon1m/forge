@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { lstat, mkdtemp, open, readFile, rmdir, unlink } from 'node:fs/promises';
+import { lstat, open, readFile, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { nativeImage } from 'electron';
 import { ffmpeg } from './media-decoder.mjs';
@@ -16,12 +16,6 @@ const mediaKinds = new Set(['audio', 'video', 'pdf', 'image']);
 const waveformBytes = 45 * 16_000 * 2;
 const selectionKey = input => JSON.stringify([input.projectId, input.targetId, input.resultId, input.versionId]);
 const fail = (code, message) => ({ ok: false, error: { code, message } });
-
-async function discardTimeline(timeline) {
-  if (!timeline) return;
-  await unlink(timeline).catch(() => {});
-  await rmdir(path.dirname(timeline)).catch(() => {});
-}
 
 async function verifiedCopy(source, identity, signal) {
   const info = await lstat(source);
@@ -40,7 +34,7 @@ export class MetadataIntelligence {
 
   clear() {
     this.#active?.controller.abort();
-    const cleanup = Promise.all([...this.#reports.values()].map(item => discardTimeline(item.timeline)));
+    const cleanup = Promise.all([...this.#reports.values()].map(item => item.work?.close()));
     this.#reports.clear();
     return cleanup;
   }
@@ -48,13 +42,6 @@ export class MetadataIntelligence {
   cancel(input) {
     if (selectionKey(input) === this.#active?.key) this.#active.controller.abort();
     return { ok: true, value: null };
-  }
-
-  async result(input) {
-    const last = this.#reports.get(selectionKey(input));
-    if (!last) return fail('SEMANTIC_RESULT_REQUIRED', 'Analyze this version before exporting.');
-    const current = await this.#services.validate(input);
-    return current.ok ? { ok: true, value: last.report } : current;
   }
 
   progress(input) {
@@ -68,7 +55,7 @@ export class MetadataIntelligence {
     return current.ok ? { ok: true, value: item.timeline } : current;
   }
 
-  async run(input) {
+  async run(input, upstream) {
     if (this.#active) return fail('SEMANTIC_BUSY', 'Wait for the current Intelligence scan or cancel it.');
     if (!['auto', 'en', 'ru'].includes(input.language) || typeof input.transcribe !== 'boolean') {
       return fail('INVALID_INPUT', 'Choose an Intelligence scan and a transcription language.');
@@ -81,22 +68,34 @@ export class MetadataIntelligence {
     const objectQueries = [...new Set(labels.map(label => label.trim().toLowerCase()))];
     const fullVideo = input.fullVideo === true;
     const visualMode = input.visualMode ?? 'everyFrame';
+    const speechLimitMs = input.speechLimitMs;
     if (fullVideo && !['everyFrame', 'sampled'].includes(visualMode)) {
       return fail('INVALID_INPUT', 'Choose a visual analysis mode.');
     }
+    if (speechLimitMs !== undefined && (!fullVideo || !input.transcribe || !Number.isSafeInteger(speechLimitMs)
+      || speechLimitMs <= 0 || !Number.isSafeInteger(speechLimitMs * 16))) {
+      return fail('INVALID_INPUT', 'Choose a positive speech limit for full video analysis with transcription enabled.');
+    }
     const key = selectionKey(input);
     const controller = new AbortController();
-    const signal = fullVideo ? controller.signal : AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]);
-    const job = { key, controller, progress: { phase: 'verify' } };
+    const signals = [controller.signal];
+    if (upstream) signals.push(upstream);
+    if (!fullVideo) signals.push(AbortSignal.timeout(120_000));
+    const signal = AbortSignal.any(signals);
+    const job = { key, controller, progress: { phase: 'queued' } };
     this.#active = job;
-    let directory;
-    let source;
+    let work;
     let timeline;
     let retained = false;
+    let release;
     try {
-      directory = await mkdtemp(path.join(this.#services.profile, 'forge-intelligence-'));
-      source = path.join(directory, 'source.bin');
-      const prepared = fullVideo ? await this.#services.prepareFull(input, source, signal) : await this.#services.prepare(input, source);
+      release = await this.#services.privacyQueue.acquire(input.projectId, { signal, background: upstream !== undefined });
+      signal.throwIfAborted();
+      job.progress = { phase: 'verify' };
+      work = await this.#services.privacyWork.create();
+      const directory = work.directory;
+      const source = path.join(directory, 'source.bin');
+      const prepared = fullVideo ? await this.#services.prepareFull(input, source, signal) : await this.#services.prepare(input, source, signal);
       if (!prepared.ok) return prepared;
       signal.throwIfAborted();
       const { units, signals, embeddedPreview, ...identity } = prepared.value;
@@ -109,7 +108,8 @@ export class MetadataIntelligence {
         report = await scanFullVideo(reviewed, source, directory, timeline, { ...input, visualMode }, signal, this.#services,
           value => { job.progress = value; });
       } else {
-        report = await analyzeContent(reviewed, units, signals, source, directory, { ...input, objectQueries, embeddedPreview }, signal, this.#services);
+        report = await analyzeContent(reviewed, units, signals, source, directory,
+          { ...input, objectQueries, embeddedPreview, automatic: upstream !== undefined || input.defaultProfile === true }, signal, this.#services);
       }
       signal.throwIfAborted();
       const current = await this.#services.validate(input);
@@ -124,25 +124,97 @@ export class MetadataIntelligence {
       const prior = this.#reports.get(key);
       if (this.#reports.size >= 8 && !prior) {
         const first = this.#reports.keys().next().value;
-        await discardTimeline(this.#reports.get(first).timeline);
+        await this.#reports.get(first).work?.close();
         this.#reports.delete(first);
-      } else if (prior?.timeline) await discardTimeline(prior.timeline);
+      } else await prior?.work?.close();
+      signal.throwIfAborted();
+      await unlink(source).catch(error => { if (error.code !== 'ENOENT') throw error; });
       signal.throwIfAborted();
       retained = Boolean(timeline && report.timeline?.exportable);
       this.#reports.set(key, { projectId: input.projectId, targetId: input.targetId, resultId: input.resultId, report,
-        timeline: retained ? timeline : null });
+        timeline: retained ? timeline : null, work: retained ? work : undefined });
       return { ok: true, value: report };
-    } catch {
-      if (controller.signal.aborted) return fail('SEMANTIC_CANCELED', 'Intelligence scan canceled.');
+    } catch (error) {
+      if (controller.signal.aborted || upstream?.aborted) return fail('SEMANTIC_CANCELED', 'Intelligence scan canceled.');
       if (signal.aborted) return fail('SEMANTIC_TIMEOUT', 'The Intelligence scan reached its time limit.');
+      if (error.code === 'PRIVACY_QUEUE_FULL') return fail(error.code, error.message);
       return fail('SEMANTIC_FAILED', 'Could not finish the Intelligence scan.');
     } finally {
-      if (source) await unlink(source).catch(() => {});
-      if (!retained && timeline) await discardTimeline(timeline);
-      if (!retained && directory) await rmdir(directory).catch(() => {});
+      if (!retained) await work?.close();
+      release?.();
       if (this.#active === job) this.#active = undefined;
     }
   }
+}
+
+async function scanPdfContent(report, source, directory, rendererDirectory, runtime, automatic, signal) {
+  const pageLimit = automatic ? 128 : 8;
+  const ocrLimit = automatic ? 16 : 4;
+  const coverage = {
+    totalKnown: null, visited: 0, textPages: 0, ocrAttempted: 0, ocrComplete: 0, unreadable: 0,
+    ocrSkippedLimit: 0, ocrRasterFailed: 0, ocrNoResult: 0, pageLimitSkipped: null, pageReadInterrupted: null,
+  };
+  let readIssue;
+  try {
+    await convertWorkflowPdf(rendererDirectory, source, 'txt', pageLimit, async (page, _count, bytes, rasterize) => {
+      signal.throwIfAborted();
+      coverage.visited++;
+      const text = Buffer.from(bytes).toString('utf8').trim();
+      if (text) {
+        coverage.textPages++;
+        for (const [index, line] of text.split(/\r?\n/u).entries()) report.add(line, 'pdfText', { page, line: index + 1 });
+        return;
+      }
+      if (coverage.ocrAttempted === ocrLimit) {
+        coverage.ocrSkippedLimit++;
+        return;
+      }
+      coverage.ocrAttempted++;
+      let pixels;
+      try { pixels = await rasterize(); }
+      catch (error) {
+        signal.throwIfAborted();
+        coverage.ocrRasterFailed++;
+        if (error?.code === 'DOCUMENT_RENDER_TIMEOUT') throw error;
+        return;
+      }
+      let detected;
+      try {
+        detected = await recognizePdfPage(() => pixels, directory, { structured: true, signal, runtime });
+      } catch { signal.throwIfAborted(); }
+      if (detected?.ocrStatus === 'complete') {
+        coverage.ocrComplete++;
+        addOcr(report, detected, { page });
+      } else coverage.ocrNoResult++;
+    }, { prefix: true, timeout: 12_000, signal, onOpen: count => { coverage.totalKnown = count; } });
+  } catch (error) {
+    signal.throwIfAborted();
+    readIssue = error?.code === 'PDF_PASSWORD_REQUIRED' ? 'passwordRequired'
+      : error?.code === 'DOCUMENT_RENDER_TIMEOUT' ? 'readTimeout' : 'readFailed';
+  }
+  coverage.unreadable = coverage.ocrRasterFailed + coverage.ocrNoResult;
+  if (coverage.totalKnown !== null) {
+    coverage.pageLimitSkipped = Math.max(0, coverage.totalKnown - pageLimit);
+    coverage.pageReadInterrupted = Math.min(pageLimit, coverage.totalKnown) - coverage.visited;
+  }
+  const detail = [
+    'Examined ' + coverage.visited + (coverage.totalKnown === null ? '' : ' of ' + coverage.totalKnown) + ' pages.',
+    coverage.textPages + ' had selectable text.',
+    'OCR completed on ' + coverage.ocrComplete + ' of ' + coverage.ocrAttempted + ' attempts.',
+  ];
+  if (coverage.ocrSkippedLimit) detail.push(`Skipped OCR on ${coverage.ocrSkippedLimit} pages because the attempt limit (${ocrLimit}) was reached.`);
+  if (coverage.ocrRasterFailed) detail.push(`Could not render ${coverage.ocrRasterFailed} pages for OCR.`);
+  if (coverage.ocrNoResult) detail.push(`OCR returned no complete result on ${coverage.ocrNoResult} pages.`);
+  if (coverage.pageLimitSkipped) detail.push(`Skipped ${coverage.pageLimitSkipped} pages beyond the scan limit (${pageLimit}).`);
+  if (readIssue === 'passwordRequired') detail.push('The PDF requires a password.');
+  if (readIssue === 'readTimeout') detail.push('The PDF reader reached its time limit.');
+  if (readIssue === 'readFailed') detail.push('The PDF reader could not finish.');
+  if (coverage.pageReadInterrupted) detail.push(`The reader stopped before examining ${coverage.pageReadInterrupted} pages within the scan limit.`);
+  const partial = coverage.pageLimitSkipped || coverage.pageReadInterrupted || coverage.ocrSkippedLimit || coverage.unreadable;
+  let status = partial ? 'partial' : 'complete';
+  if (readIssue) status = coverage.visited ? 'partial' : 'unreadable';
+  if (readIssue === 'passwordRequired') status = 'encrypted';
+  return { name: 'PDF pages', status, detail: detail.join(' '), coverage: { ...coverage, ...(readIssue && { readIssue }) } };
 }
 
 async function analyzeContent(identity, units, embedded, source, directory, input, signal, services) {
@@ -150,7 +222,7 @@ async function analyzeContent(identity, units, embedded, source, directory, inpu
   const checks = [];
   const signals = [...embedded, ...generationEvidence(embedded)];
   const add = items => { for (const item of items) report.add(item.text, item.method, item.location); };
-  const check = (name, status, detail) => checks.push({ name, status, detail });
+  const check = (name, status, detail, coverage) => checks.push({ name, status, detail, ...(coverage && { coverage }) });
   const runtime = services.objectRuntime && path.join(services.objectRuntime, 'ocr');
   check('Source', identity.status, identity.status === 'limit'
     ? 'The input exceeds the standard content scan limit for this format.'
@@ -165,28 +237,7 @@ async function analyzeContent(identity, units, embedded, source, directory, inpu
     }
     if (input.embeddedPreview) check('Embedded image', 'partial', 'OCR and object detection use the RAW file’s embedded preview.');
     if (identity.kind === 'pdf') {
-      let ocr = 0, unreadablePages = 0;
-      try {
-        const pages = await convertWorkflowPdf(services.rendererDirectory, source, 'txt', 8, async (page, _count, bytes, rasterize) => {
-          signal.throwIfAborted();
-          const text = Buffer.from(bytes).toString('utf8').trim();
-          if (text) {
-            for (const [index, line] of text.split(/\r?\n/u).entries()) report.add(line, 'pdfText', { page, line: index + 1 });
-          } else if (ocr < 4) {
-            ocr++;
-            const detected = await recognizePdfPage(rasterize, directory, { structured: true, signal, runtime });
-            if (detected?.ocrStatus === 'complete') addOcr(report, detected, { page });
-            else unreadablePages++;
-          } else unreadablePages++;
-        }, { prefix: true, timeout: 12_000, signal });
-        check('PDF pages', pages > 8 || unreadablePages ? 'partial' : 'complete',
-          'Examines the first eight pages and runs OCR on up to four pages without text.');
-      } catch (error) {
-        signal.throwIfAborted();
-        const protectedFile = error instanceof Error && /password-protected/u.test(error.message);
-        check('PDF pages', protectedFile ? 'encrypted' : 'unreadable',
-          protectedFile ? 'The PDF requires a password.' : 'The bounded PDF reader could not extract the pages.');
-      }
+      checks.push(await scanPdfContent(report, source, directory, services.rendererDirectory, runtime, input.automatic, signal));
     }
     if (identity.kind === 'image') {
       let png = await safePng(source);
@@ -261,7 +312,8 @@ async function analyzeContent(identity, units, embedded, source, directory, inpu
         const measured = bounded && pcmMetrics(bounded);
         if (measured) {
           signals.push({ kind: 'audioMeasurements', method: 'PCM sample', ...measured });
-          check('Audio sample', measured.endMs >= 45_000 ? 'partial' : 'complete', 'Measures up to 45 seconds of the first audio stream.');
+          const isBounded = identity.kind === 'video' || measured.endMs >= 45_000;
+          check('Audio sample', isBounded ? 'partial' : 'complete', 'Measures up to 45 seconds of the first audio stream.');
           if (input.transcribe) {
             try {
               const speech = await services.transcribe(wavForSpeech(bounded), measured.endMs, input.language, signal);
@@ -272,8 +324,8 @@ async function analyzeContent(identity, units, embedded, source, directory, inpu
                 }
                 signals.push({ kind: 'speechProvenance', method: 'whisper.cpp', requestedLanguage: input.language,
                   detectedLanguage: speech.detectedLanguage, responseSha256: speech.responseSha256, endMs: measured.endMs });
-                check('Speech transcription', speech.segments.length ? 'complete' : 'empty',
-                  'The local whisper.cpp provider returned bounded, time-aligned segments.');
+                check('Speech transcription', isBounded ? 'partial' : speech.segments.length ? 'complete' : 'empty',
+                  `Local Whisper examined a ${(measured.endMs / 1000).toFixed(3)}-second sample of the first audio stream.`);
               }
             } catch {
               signal.throwIfAborted();

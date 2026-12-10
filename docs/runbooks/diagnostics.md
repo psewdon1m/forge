@@ -22,7 +22,7 @@ Use the event name to distinguish **Export frames**, **Render frames**, an indiv
 
 ## File analysis
 
-Use **Metadata** in Logs or **View Metadata logs** in **Settings → File analysis** to filter those events. Metadata Inspection records the result and duration of extended scans and exports. Progress polls and preview reads are omitted. Metadata Cleaner records Balance or Full along with the completed and failed file counts. A partial batch is logged as a warning. Open the linked Dataset for per-file details, including PDFs withheld because page rendering failed, and the field groups removed from successful files.
+Use **Metadata** in Logs or **View Metadata logs** in **Settings → File analysis** to filter those events. Metadata Inspection records the result and duration of extended scans and exports. Progress polls and preview reads are omitted. Metadata Cleaner records Safe or Uncompromising along with the completed and failed file counts. Historical and compatibility runs can show Balance or Full. A partial batch is logged as a warning. Open the linked Dataset for per-file details, including PDFs withheld because page rendering failed, and the field groups removed from successful files.
 
 **Prepare signed Metadata runtime** records the result of an installation attempt and identifies descriptor, download or installer failures. Settings shows the current state and lets the user retry. The event payload omits metadata values, source or destination paths, recognition prompts and reports.
 
@@ -40,7 +40,7 @@ Use **Metadata** in Logs or **View Metadata logs** in **Settings → File analys
 
 Retention runs when Forge starts, on the first read or write of a new UTC day and during periodic idle checks. The recorder has a queue of up to 64 requests and a 1 MiB SQLite page cache. The view loads one page at a time. Forge indicates suppressed writes when the queue reaches capacity or the store fails. Repeated background preview failures are rate limited.
 
-The archive contains a manifest, an audit JSONL stream, a separate error array, a README and the retained lifecycle JSONL segments. Timestamps in the archive are UTC Unix milliseconds. The desktop list renders them in local time.
+The archive contains a manifest, an audit JSONL stream, a separate error array, a README and the retained lifecycle JSONL segments. Schema 3 uses archive-local aliases for event, project and node UUIDs. An alias can join records within the same ZIP. Each export assigns fresh aliases. The on-screen `correlationId` remains available to match a support reference from the desktop. Timestamps in the archive are UTC Unix milliseconds. The desktop list renders them in local time.
 
 From a verified managed install, `manifest.json` also records the installed package SHA-256 and the last native update job, when present. The job includes its ID, phase, source and target versions, and target package SHA-256. Match `update.job.id` to the `correlationId` of the `update-stage` event. This links the package and durable job to the UTC time at which Settings recorded preparation. The snapshot comes from the local updater without a network request. Export still works when the updater is unavailable or the app runs outside a managed install. In those cases the manifest omits `update`.
 

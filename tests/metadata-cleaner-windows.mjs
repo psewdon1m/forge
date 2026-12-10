@@ -208,6 +208,13 @@ try {
     'No complete visible-page render was available for this PDF.']) {
     assert(JSON.stringify(table).includes(field), field);
   }
+  const outcomes = table.workbook.sheets[1].rows.map(row => row.cells).filter(cells => cells[1] === 'Result');
+  const resultFields = name => outcomes.filter(cells => cells[2] === name).map(cells => cells[3]);
+  assert.deepEqual(resultFields('Independent verification'), Array(result.total).fill('Not run'));
+  assert.equal(resultFields('Execution').filter(value => value === 'Failed').length, result.failed);
+  assert(resultFields('Coverage').includes('Partial'));
+  assert(resultFields('Coverage').includes('Unknown'));
+  assert(resultFields('Reason code').includes('CLEAN_PDF_RENDER_FAILED'));
   const assets = await request({ kind: 'linkedAssets', targetId: inspection, linkId: filesLink, offset: 0, limit: 100 });
   assert.equal(assets.total, result.cleaned);
   assert(!assets.items.some(item => item.name === 'Original.PDF'));

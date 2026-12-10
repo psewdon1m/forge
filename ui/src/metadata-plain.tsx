@@ -8,7 +8,9 @@ import { ImportedOrigin, RawMetadata } from './metadata-evidence';
 import { ForensicEvidence } from './metadata-forensic';
 import { IntelligenceEvidence } from './metadata-intelligence';
 import { StructureEvidence } from './metadata-structure';
-import type { AnalysisTarget, ExifLocation, MetadataArchiveEntry, MetadataCollection, MetadataDistribution, MetadataField, MetadataFile, MetadataSummary } from './project-api';
+import { MetadataAutoCoverage, MetadataPassStatus, useAutoStatus } from './metadata-coverage';
+import { PrivatePathValue } from './metadata-private-value';
+import type { AnalysisTarget, ExifLocation, MetadataArchiveEntry, MetadataAutoPass, MetadataCollection, MetadataDistribution, MetadataField, MetadataFile, MetadataSummary } from './project-api';
 
 type ResultSelection = AnalysisTarget & { resultId: string };
 const pageSize = 24;
@@ -159,10 +161,10 @@ function generalFields(file: MetadataFile): MetadataField[] {
     data.push({ group: 'General', origin: 'embedded', label: 'EXIF', value: { absent: 'None found', available: 'Available', unreadable: 'Unreadable' }[image.exif] });
     if (!inspection) data.push(
       { group: 'General', origin: 'embedded', label: 'Dimensions', value: image.width + ' × ' + image.height + ' px' },
-      ...image.fields.map(({ label, value }) => ({ group: 'Camera', origin: 'embedded' as const, label, value })),
+      ...image.fields.map(field => ({ ...field, group: 'Camera', origin: 'embedded' as const })),
     );
   }
-  return [...data, ...(inspection?.fields ?? []).map(field => field.label.endsWith(' bytes') && /^\d+$/.test(field.value)
+  return [...data, ...(inspection?.fields ?? []).filter(field => field.origin !== 'filesystem').map(field => field.label.endsWith(' bytes') && /^\d+$/.test(field.value)
     ? { ...field, label: field.label.replace(/ bytes$/, ' size'), value: formatBytes(BigInt(field.value)) }
     : field)];
 }
@@ -197,7 +199,7 @@ function ArchiveContents({ entries, total }: { entries: MetadataArchiveEntry[]; 
     <table>
       <thead><tr><th scope="col">Path</th><th scope="col">Size</th><th scope="col">Compressed size</th><th scope="col">Encrypted</th></tr></thead>
       <tbody>{entries.slice(0, limit).map((entry, index) => <tr key={index}>
-        <td>{entry.name}</td>
+        <td><PrivatePathValue value={entry.name} /></td>
         <td>{entry.bytes === null ? '—' : formatBytes(entry.bytes)}</td>
         <td>{entry.packedBytes === null ? '—' : formatBytes(entry.packedBytes)}</td>
         <td>{entry.encrypted ? 'Yes' : 'No'}</td>
@@ -214,8 +216,14 @@ const metadataGroupHelp: Record<string, string> = {
   Structure: 'Inspect the format’s internal blocks, streams or parts.',
   'Embedded assets': 'Browse and export supported resources inside the selected file.',
   Coverage: 'Check which readers completed, reached a limit, or could not analyze this format.',
+  'Privacy Risks': 'Review observed risks and the steps available before sharing.',
   Forensic: 'Verify the selected version and inspect forensic findings, C2PA and recoverable resources.',
   Intelligence: 'Analyze text, objects and supported media tracks locally.',
+};
+
+const metadataGroupPass: Partial<Record<string, MetadataAutoPass>> = {
+  General: 'basic', 'Raw tags': 'rawTags', Structure: 'structure', 'Embedded assets': 'embeddedAssets',
+  Origin: 'origin', Forensic: 'forensic', Intelligence: 'intelligence',
 };
 
 function FileFields({ file, selection, canReveal, collection, group, setGroup }: {
@@ -226,7 +234,7 @@ function FileFields({ file, selection, canReveal, collection, group, setGroup }:
   const [focusedTag, setFocusedTag] = useState<{ key: string; tag: string }>();
   const groups = [...new Set(fields.map(field => field.group))];
   if (collection) groups.push('Collection');
-  if (canReveal) groups.push('Raw tags', 'Structure', 'Embedded assets', 'Coverage', 'Origin', 'Forensic', 'Intelligence');
+  if (canReveal) groups.push('Raw tags', 'Structure', 'Embedded assets', 'Coverage', 'Origin', 'Forensic', 'Intelligence', 'Privacy Risks');
   const active = groups.includes(group) ? group : 'General';
   const captureDate = fields.find(field => field.label === 'Capture date');
   const generalOrder = ['Format', 'Dimensions', 'Aspect ratio', 'Size', 'Capture date'];
@@ -244,6 +252,12 @@ function FileFields({ file, selection, canReveal, collection, group, setGroup }:
   const archiveCount = Number(fields.find(field => field.group === 'Archive' && field.label === 'Archive entries')?.value ?? 0);
   const key = selection.resultId + file.asset.versionId;
   const evidenceSelection = { ...selection, versionId: file.asset.versionId };
+  const auto = useAutoStatus(evidenceSelection, canReveal);
+  const pass = metadataGroupPass[active];
+  const canRerun = (kind: MetadataAutoPass) => {
+    const status = auto?.stages[kind].status;
+    return status !== undefined && status !== 'queued' && status !== 'running';
+  };
   return <section aria-label="Selected file fields" className="metadata-fields">
     <div className="metadata-overview">
       <MetadataHero key={key} file={file} selection={selection} />
@@ -257,19 +271,27 @@ function FileFields({ file, selection, canReveal, collection, group, setGroup }:
         setGroup(name);
       }}>{name}</button>)}
     </div>
-    {active === 'Raw tags' ? <RawMetadata key={key} {...evidenceSelection} sourceTag={focusedTag?.key === key ? focusedTag.tag : undefined} />
+    {canReveal && pass && <MetadataPassStatus pass={pass} status={auto} />}
+    {active === 'Raw tags' ? <RawMetadata key={key} {...evidenceSelection} canRerun={canRerun('deep')}
+      sourceTag={focusedTag?.key === key ? focusedTag.tag : undefined} />
       : active === 'Origin' ? <ImportedOrigin key={key} {...evidenceSelection} />
-      : active === 'Forensic' ? <ForensicEvidence key={key} {...evidenceSelection} />
-      : active === 'Intelligence' ? <IntelligenceEvidence key={key} {...evidenceSelection}
+      : active === 'Forensic' ? <ForensicEvidence key={key} {...evidenceSelection} canRerun={canRerun('forensic')} />
+      : active === 'Intelligence' ? <IntelligenceEvidence key={key} {...evidenceSelection} canRerun={canRerun('intelligence')}
+        automaticRunning={auto?.stages.intelligence.status === 'running'}
         video={file.inspection?.mime?.startsWith('video/') === true}
         image={file.inspection?.mime?.startsWith('image/') === true} />
-      : active === 'Structure' || active === 'Embedded assets' || active === 'Coverage'
+      : active === 'Privacy Risks' ? <MetadataAutoCoverage key={key} risks status={auto} openForensic={() => setGroup('Forensic')} />
+      : active === 'Coverage' ? <div key={key} className="metadata-report">
+        <MetadataAutoCoverage status={auto} />
+        <StructureEvidence view={active} {...evidenceSelection} />
+      </div>
+      : active === 'Structure' || active === 'Embedded assets'
         ? <StructureEvidence key={key} view={active} {...evidenceSelection} />
       : active === 'Collection' && collection ? <CollectionOverview data={collection} /> : <dl className="metadata-properties">
       {displayed.map(field => <div key={field.label}>
         <dt>{field.label}</dt>
-        <dd>{field.label === 'File SHA-256' ? <code>{field.value}</code> : field.label.startsWith('Filesystem ') &&
-          /^\d+$/.test(field.value) ? new Date(Number(field.value)).toLocaleString() : field.value}</dd>
+        <dd>{field.label === 'File SHA-256' ? <code>{field.value}</code>
+          : <PrivatePathValue value={field.value} protection={field.protection} />}</dd>
         <dd className="metadata-origin" data-origin={field.origin}>{originLabels[field.origin]}
           {field.sourceTag && canReveal && <button type="button" title={field.sourceTag}
             data-help="Open this field’s original value in Raw tags." onClick={() => {

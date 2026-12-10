@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build as buildRenderer } from 'vite';
 import { writeCargoNotices } from './cargo-notices.mjs';
 import { stageReleaseMetadata } from './stage-metadata-tools.mjs';
 import { packageMetadataRuntime } from './stage-metadata-runtime.mjs';
@@ -119,8 +120,10 @@ function components(cargoNotices, metadataTools) {
   for (const crate of rustMetadata.packages) {
     if (!resolved.has(crate.id)) continue;
     const purl = 'pkg:cargo/' + crate.name + '@' + crate.version;
+    // quircs 0.10.3 declares MIT in Cargo.toml, but its shipped LICENSE is ISC.
+    const license = crate.name === 'quircs' && crate.version === '0.10.3' ? 'ISC' : crate.license;
     track({ type: members.has(crate.id) ? 'application' : 'library', 'bom-ref': purl, name: crate.name,
-      version: crate.version, purl, ...(crate.license ? { licenses: [{ expression: crate.license }] } : {}),
+      version: crate.version, purl, ...(license ? { licenses: [{ expression: license }] } : {}),
       ...(cargoNotices.has(crate.id) ? { properties: [{ name: 'forge:bundled-notices', value: cargoNotices.get(crate.id) }] } : {}),
     });
   }
@@ -152,6 +155,7 @@ function components(cargoNotices, metadataTools) {
 try {
   await mkdir(path.join(staging, 'resources', 'bin'), { recursive: true });
   await mkdir(app);
+  await buildRenderer({ root, build: { outDir: path.join(app, 'dist') } });
   const xray = await stageXray();
   const metadataTools = await stageReleaseMetadata(staging);
   const metadataRuntime = process.env.FORGE_DELIVERY_OUTPUT
@@ -175,7 +179,6 @@ try {
     cp(path.join(binaries, 'forge-core.exe'), path.join(staging, 'resources', 'bin', 'forge-core.exe')),
     cp(helper, path.join(staging, 'forge-update-helper.exe')),
     cp(path.join(root, 'docs', 'licenses', 'git'), path.join(staging, 'notices', 'git'), { recursive: true }),
-    cp(path.join(root, 'dist'), path.join(app, 'dist'), { recursive: true }),
     bundlePdfLib(),
     cp(path.join(root, 'apps'), path.join(app, 'apps'), { recursive: true, filter: file => {
       const relative = path.relative(path.join(root, 'apps'), file);

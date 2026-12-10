@@ -113,7 +113,7 @@ pub(super) fn flac(bytes: &[u8], mode: CleanerMode) -> Result<Cleaned> {
 
 const DEMUXERS: &str = "mov,matroska,mp3,aac";
 
-fn tool(
+pub(in crate::project) fn tool(
     path: &Path,
     scratch: &Scratch,
     input: &Path,
@@ -187,19 +187,6 @@ fn playable(stream: &Value) -> bool {
         .pointer("/disposition/attached_pic")
         .and_then(Value::as_u64)
         != Some(1)
-}
-
-pub(super) fn requires_remux(kind: AssetFormat) -> bool {
-    matches!(
-        kind,
-        AssetFormat::Mp3
-            | AssetFormat::Aac
-            | AssetFormat::M4a
-            | AssetFormat::Mp4
-            | AssetFormat::Mov
-            | AssetFormat::Mkv
-            | AssetFormat::Webm
-    )
 }
 
 fn timecode_track(stream: &Value) -> bool {

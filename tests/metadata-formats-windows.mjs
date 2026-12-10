@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, open, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { unzipSync } from 'fflate';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
 
 if (process.platform !== 'win32') throw new Error('This fixture uses the Windows Project Directory.');
@@ -24,7 +25,7 @@ function pdf() {
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R /Annots [7 0 R 8 0 R] >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     '<< /Length 0 >>\nstream\n\nendstream',
-    '<< /Title (Example technical report) /Author (Fixture Author) /Creator (Figma) /Producer (Skia/PDF) >>',
+    '<< /Title (Example technical report) /Author (Fixture Author) /Creator (Figma) /Producer (Skia/PDF) /Subject (/home/qa-user/HOST-TEST-123) >>',
     '<< /Type /Annot /Subtype /Text /Rect [0 0 20 20] /Contents (Fixture comment) >>',
     '<< /Type /Annot /Subtype /FileAttachment /Rect [0 0 20 20] /FS 9 0 R >>',
     '<< /Type /Filespec /F (fixture.txt) /EF << /F 10 0 R >> >>',
@@ -126,7 +127,7 @@ try {
     const view = await request({ kind: 'view' });
     await request({ kind: 'apply', request: { baseRevision: view.revision, operationId: randomUUID(), change } });
   }
-  for (const [id, kind, label] of [[directory, 'directory', 'Directory'], [target, 'metadata', 'Metadata'], [dataset, 'dataset', 'Dataset']]) {
+  for (const [id, kind, label] of [[directory, 'directory', 'Directory'], [target, 'metadata', 'QA_NODE_HOST_TEST'], [dataset, 'dataset', 'Dataset']]) {
     await apply({ kind: 'add', node: { id, label, position: { x: 0, y: 0 },
       content: { kind: 'portal', typeId: 'forge.' + kind, schemaVersion: 1, plainId: randomUUID(), payload: '{}' } } });
   }
@@ -152,6 +153,11 @@ try {
     assert.equal(colors.has('Bit depth'), false, 'Container pixel depth must not substitute for video component depth');
   }
   assert.equal(row('payload.data').inspection.mime, 'application/json');
+  const jsonSource = row('payload.data');
+  assert.deepEqual(jsonSource.inspection.coverage.sourceBytes, {
+    status: 'complete', totalKnown: jsonSource.asset.bytes, visited: jsonSource.asset.bytes, verified: jsonSource.asset.bytes,
+  });
+  assert.equal(value('payload.data', 'Cleaner route for the input type'), 'No registered adapter');
   assert.equal(value('payload.data', 'JSON syntax'), 'Valid');
   assert.equal(value('rows.csv', 'Delimiter'), ';');
   assert.equal(value('rows.csv', 'Rows'), '3');
@@ -230,42 +236,84 @@ try {
     assert.equal(checksum(await readFile(path.join(project, name))), checksum(bytes));
   }
   assert.equal(result.collection.formats.JSON, 1);
-  assert.equal((await inspect()).resultDigest, result.resultDigest);
+  const current = await inspect();
+  assert.equal(current.resultDigest, result.resultDigest);
+  const canaries = [
+    'Fixture Author', 'qa-user', 'HOST-TEST-123', '192.0.2.5', 'proxy.test.invalid', 'QA_NODE_HOST_TEST',
+    '=1+1_PRIVATE_CANARY', 'QA_PRIVATE_TAG_NAME', 'PRIVATE_SOURCE_SHA', 'notes.pdf', 'payload.data',
+  ];
+  const readers = await request({ kind: 'metadataReaderProfiles' });
+  const inspectedSha = checksum(await readFile(path.join(project, 'notes.pdf')));
+  for (const kind of ['deep', 'forensic', 'intelligence']) {
+    const versionId = row('notes.pdf').asset.versionId;
+    const privateReport = {
+      fileSha256: inspectedSha, sourceVersionId: versionId, resultId: current.id, trace: canaries,
+      extractors: [{ status: 'complete', tags: { 'XMP:QA_PRIVATE_TAG_NAME': 'C:\\Users\\qa-user\\note' } }],
+      checks: [{ name: 'QA_PRIVATE_TAG_NAME', status: 'complete', detail: canaries.join(' ') }],
+      findings: [{ title: 'QA_PRIVATE_TAG_NAME', evidence: canaries }],
+      units: [{ text: canaries.join(' ') }],
+      origin: [{ url: 'http://proxy.test.invalid', machine: 'HOST-TEST-123' }],
+    };
+    const staged = path.join(run, kind + '-private.json');
+    await writeFile(staged, JSON.stringify(privateReport));
+    const selection = { targetId: target, resultId: current.id, versionId, reportKind: kind };
+    assert.match(readers[kind], /^[0-9a-f]{64}$/);
+    await request({ kind: 'metadataReport', ...selection, staged, expectedReaders: readers[kind] });
+    const stale = await core.request({ kind: 'metadataReport', ...selection, staged, expectedReaders: '0'.repeat(64) });
+    assert.equal(stale.error?.code, 'METADATA_READERS_CHANGED');
+    assert.deepEqual(await request({ kind: 'metadataReport', ...selection }), privateReport);
+    const safeReport = await request({ kind: 'metadataPublicReport', ...selection });
+    assert.equal(safeReport.kind, kind);
+    assert(safeReport.readersComplete >= 1);
+    assert(!canaries.some(value => JSON.stringify(safeReport).includes(value)));
+    assert(!JSON.stringify(safeReport).includes(readers[kind]));
+    assert(!JSON.stringify(safeReport).includes(inspectedSha));
+  }
   const book = await datasetWorkbook();
-  assert.deepEqual(book.workbook.sheets.map(sheet => sheet.name), ['Sheet 1', 'Metadata Inspection']);
+  assert.deepEqual(book.workbook.sheets.map(sheet => sheet.name), ['Sheet 1', 'Inspection results']);
   const sheet = book.workbook.sheets[1];
   assert.deepEqual(sheet.columns.map(column => column.name), ['File #', 'Group', 'Field', 'Value', 'Origin']);
   const cells = sheet.rows.map(record => record.cells);
-  assert.deepEqual(cells.filter(record => record[2] === 'Name').map(record => record[3]), page.files.map(file => file.asset.name));
-  for (const [index, file] of page.files.entries()) {
-    const fileRows = cells.filter(record => record[0] === String(index + 1));
-    for (const { group, label, value, origin } of file.inspection.fields) {
-      const fieldName = label === 'Filesystem created' || label === 'Filesystem modified' ? label + ' (Unix ms)' : label;
-      assert.ok(fileRows.some(record => record[1] === group && record[2] === fieldName && record[3] === value &&
-        record[4].toLowerCase() === origin), file.asset.name + ' should include ' + label);
-    }
-  }
+  assert.deepEqual(cells.filter(record => record[2] === 'Source').map(record => record[3]), page.files.map((_, index) => `Source ${index + 1}`));
+  const publicText = JSON.stringify(book.workbook);
+  assert(!canaries.some(value => publicText.includes(value)));
+  assert(!publicText.includes(jsonSource.asset.sha256));
+  assert.ok(cells.some(record => record[1] === 'Deep' && record[2] === 'Embedded path' && record[3] === 'Present'));
+  assert.ok(cells.some(record => record[1] === 'Document' && record[2] === 'Page count' && record[3] === '1'));
   assert.ok(cells.some(record => record[1] === 'Formats' && record[2] === 'JSON' && record[3] === '1'));
+  assert.ok(cells.some(record => record[1] === 'Formats' && record[2] === 'DOCX' && record[3] === '1'));
+  assert.ok(cells.some(record => record[1] === 'Formats' && record[2] === 'OpenDocument Text' && record[3] === '1'));
   assert.equal((await datasetWorkbook()).sourceRevision, book.sourceRevision);
   for (const suffix of ['csv', 'tsv', 'xlsx']) {
     const destination = path.join(run, 'metadata.' + suffix);
     await request({ kind: 'exportWorkbook', nodeId: dataset, sourceRevision: book.sourceRevision, sheet: 1, destination });
     const bytes = await readFile(destination);
-    if (suffix === 'csv') assert.match(bytes.toString(), /"Document","Author","Fixture Author","Embedded"/);
-    else if (suffix === 'tsv') assert.match(bytes.toString(), /"Document"\t"Author"\t"Fixture Author"\t"Embedded"/);
+    if (suffix === 'csv') assert.match(bytes.toString(), /"Document","Page count","1","Derived"/);
+    else if (suffix === 'tsv') assert.match(bytes.toString(), /"Document"\t"Page count"\t"1"\t"Derived"/);
     else {
       const workbookText = execFileSync('tar.exe', ['-xOf', destination, 'xl/workbook.xml'], { windowsHide: true, encoding: 'utf8' });
-      assert.match(workbookText, /name="Metadata Inspection"/);
+      assert.match(workbookText, /name="Inspection results"/);
       const strings = execFileSync('tar.exe', ['-xOf', destination, 'xl/sharedStrings.xml'], { windowsHide: true, encoding: 'utf8' });
-      assert.match(strings, /Fixture Author/);
+      assert.match(strings, /Page count/);
+      assert(!canaries.some(value => strings.includes(value)));
+      const entries = unzipSync(bytes);
+      assert(!Object.keys(entries).some(entry => entry.startsWith('docProps/')));
+      for (const [name, content] of Object.entries(entries)) {
+        const xml = Buffer.from(content).toString('utf8');
+        assert.doesNotMatch(xml, /docProps\/|<f(?:\s|>)/u, name);
+        assert(!canaries.some(value => xml.includes(value)), name);
+      }
+      const reopened = await request({ kind: 'datasetRead', path: destination });
+      assert(reopened.workbook.sheets.some(current => current.name === 'Inspection results'));
     }
+    if (suffix !== 'xlsx') assert(!canaries.some(value => bytes.includes(value)));
   }
   await writeFile(path.join(project, 'payload.data'), '{"updated":"live"}\n');
   assert.equal((await datasetWorkbook()).workbook.sheets[1].rows.length, 0);
   await inspect();
   const refreshed = await datasetWorkbook();
   assert.notEqual(refreshed.sourceRevision, book.sourceRevision);
-  assert.ok(refreshed.workbook.sheets[1].rows.some(record => record.cells[2] === 'Top-level keys' && record.cells[3] === 'updated'));
+  assert.ok(refreshed.workbook.sheets[1].rows.some(record => record.cells[2] === 'Format' && record.cells[3] === 'JSON'));
   await apply({ kind: 'disconnect', id: datasetLink });
   assert.deepEqual((await datasetWorkbook()).workbook.sheets.map(sheet => sheet.name), ['Sheet 1']);
   if (files['clip.mp4'] && process.env.FORGE_MEDIA_FFMPEG) {
@@ -296,6 +344,9 @@ try {
     assert.deepEqual(inspected.inspection.dimensions, [160, 90]);
     assert.equal(inspected.issue, undefined);
     assert.equal(inspected.asset.sha256, managed.asset.sha256);
+    assert.deepEqual(inspected.inspection.coverage.sourceBytes, {
+      status: 'complete', totalKnown: length, visited: length, verified: length,
+    });
     const fields = Object.fromEntries(inspected.inspection.fields.map(field => [field.label, field.value]));
     assert.equal(fields['1 · Average FPS'], '24/1');
     assert.equal(fields['2 · Codec'], 'aac');

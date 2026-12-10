@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{Intelligence, Status};
+use super::{Intelligence, Status, StructureIssue};
 use crate::{AssetFormat, assets::AssetStore, palette};
 
 pub(super) fn inspect(
@@ -10,16 +10,23 @@ pub(super) fn inspect(
     extension: &str,
     bytes: &[u8],
 ) {
-    let result = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some(("PNG chunks", png(report, file, bytes)))
-    } else if bytes.starts_with(b"\xff\xd8\xff") {
+    if matches!(
+        bytes.get(..4),
+        Some(b"II*\0" | b"MM\0*" | b"II+\0" | b"MM\0+")
+    ) {
+        const TIFF: &str = "TIFF directories";
+        let result = tiff::inspect(report, file, bytes);
+        let status = result.map_or_else(StructureIssue::status, |_| Status::Complete);
+        report.coverage(file, TIFF, status);
+        if let Err(reason) = result {
+            report.structure_issue(file, TIFF, reason);
+        }
+        return;
+    }
+    let result = if bytes.starts_with(b"\xff\xd8\xff") {
         Some(("JPEG segments", jpeg(report, file, bytes)))
     } else if bytes.starts_with(b"RIFF") || bytes.starts_with(b"RF64") {
         Some(("RIFF chunks", riff(report, file, bytes)))
-    } else if bytes.starts_with(b"\x76\x2f\x31\x01") {
-        Some(("OpenEXR headers", exr(report, file, bytes)))
-    } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
-        Some(("TIFF directories", tiff(report, file, bytes)))
     } else if bytes.get(36..40) == Some(b"acsp") && bytes.len() >= 128 {
         report.fact(file, "ICC", "Profile class", json!(code(&bytes[12..16])));
         report.fact(file, "ICC", "Color space", json!(code(&bytes[16..20])));
@@ -30,6 +37,58 @@ pub(super) fn inspect(
         .get(4..8)
         .is_some_and(|header| matches!(header, b"ftyp" | b"moov" | b"mdat"))
     {
+        let profile = match bytes.get(8..12) {
+            Some(b"avif") => Some((AssetFormat::Avif, "AVIF")),
+            Some(b"heic" | b"heix" | b"mif1") => Some((AssetFormat::Heic, "HEIC")),
+            _ => None,
+        };
+        if let Some((format, group)) = profile
+            && let Some(picture) =
+                crate::project::metadata_cleaner::heif::picture_info(bytes, format)
+        {
+            report.fact(
+                file,
+                group,
+                "Primary picture dimensions",
+                json!([picture.width, picture.height]),
+            );
+            let depth_label = if format == AssetFormat::Heic {
+                "Configured bit depth"
+            } else {
+                "Coded bit depth"
+            };
+            report.fact(file, group, depth_label, json!(picture.coded_bit_depth));
+            if picture.content_light {
+                report.fact(
+                    file,
+                    group,
+                    "Content light level property",
+                    json!("Present"),
+                );
+            }
+            if picture.mastering_display {
+                report.fact(file, group, "Mastering display property", json!("Present"));
+            }
+            if let Some((rows, columns, tiles)) = picture.grid {
+                report.fact(file, group, "Grid rows", json!(rows));
+                report.fact(file, group, "Grid columns", json!(columns));
+                report.fact(file, group, "Distinct coded tiles", json!(tiles));
+            }
+            if let Some((color, full_range)) = picture.declared_color {
+                let range_label = match (picture.grid.is_some(), format) {
+                    (true, AssetFormat::Avif) => "Grid color range",
+                    (true, _) => "Declared grid color range",
+                    (false, _) => "Declared picture color range",
+                };
+                report.fact(file, group, "Declared picture color", json!(color));
+                report.fact(
+                    file,
+                    group,
+                    range_label,
+                    json!(if full_range { "Full" } else { "Limited" }),
+                );
+            }
+        }
         Some((
             "ISO BMFF boxes",
             bmff(report, file, bytes, 0, bytes.len(), 0),
@@ -74,75 +133,6 @@ pub(super) fn inspect(
     }
 }
 
-fn tiff(report: &mut Intelligence, file: &str, bytes: &[u8]) -> Status {
-    use std::collections::BTreeSet;
-    let little = bytes.starts_with(b"II");
-    let number2 = |offset| {
-        le::<2>(bytes, offset).map(|bytes| {
-            if little {
-                u16::from_le_bytes(bytes)
-            } else {
-                u16::from_be_bytes(bytes)
-            }
-        })
-    };
-    let number4 = |offset| {
-        le::<4>(bytes, offset).map(|bytes| {
-            if little {
-                u32::from_le_bytes(bytes)
-            } else {
-                u32::from_be_bytes(bytes)
-            }
-        })
-    };
-    let Some(start) = number4(4) else {
-        return Status::Malformed;
-    };
-    let mut pending = Vec::from([start]);
-    let mut seen = BTreeSet::new();
-    while let Some(offset) = pending.pop() {
-        if offset == 0 {
-            continue;
-        }
-        if !seen.insert(offset) {
-            continue;
-        }
-        if seen.len() > 32 {
-            return Status::Limit;
-        }
-        let offset = offset as usize;
-        let Some(entries) = number2(offset).map(usize::from) else {
-            return Status::Malformed;
-        };
-        let length = 6 + entries * 12;
-        if offset + length > bytes.len() {
-            return Status::Malformed;
-        }
-        if !report.block(file, "TIFF image file directory", offset, length) {
-            return Status::Limit;
-        }
-        for index in 0..entries.min(512) {
-            let entry = offset + 2 + index * 12;
-            if matches!(number2(entry), Some(0x8769 | 0x8825 | 0x014a))
-                && number4(entry + 4) == Some(1)
-                && let Some(child) = number4(entry + 8)
-            {
-                pending.push(child);
-            }
-        }
-        if let Some(next) = number4(offset + length - 4) {
-            pending.push(next);
-        }
-    }
-    report.metric(
-        file,
-        "TIFF",
-        "Image file directories inspected",
-        json!(seen.len()),
-    );
-    Status::Complete
-}
-
 pub(super) fn le<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
     bytes.get(offset..offset.checked_add(N)?)?.try_into().ok()
 }
@@ -154,84 +144,85 @@ fn code(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn png(report: &mut Intelligence, file: &str, bytes: &[u8]) -> Status {
-    let mut offset = 8;
-    while let (Some(size), Some(kind)) = (le::<4>(bytes, offset), le::<4>(bytes, offset + 4)) {
-        let size = u32::from_be_bytes(size) as usize;
-        let Some(end) = offset
-            .checked_add(12 + size)
-            .filter(|end| *end <= bytes.len())
-        else {
-            return Status::Malformed;
-        };
-        if !report.block(file, &code(&kind), offset, end - offset) {
-            return Status::Limit;
-        }
-        if &kind == b"acTL" && size == 8 {
-            let frames = u32::from_be_bytes(le(bytes, offset + 8).expect("checked chunk"));
-            let plays = u32::from_be_bytes(le(bytes, offset + 12).expect("checked chunk"));
-            report.fact(file, "PNG", "Animation frames", json!(frames));
-            report.fact(file, "PNG", "Animation plays", json!(plays));
-        }
-        if &kind == b"IEND" {
-            if end < bytes.len() && !report.block(file, "Trailing bytes", end, bytes.len() - end) {
-                return Status::Limit;
-            }
-            return Status::Complete;
-        }
-        offset = end;
-    }
-    Status::Malformed
-}
-
 fn jpeg(report: &mut Intelligence, file: &str, bytes: &[u8]) -> Status {
-    report.block(file, "SOI", 0, 2);
-    let mut offset = 2;
-    while bytes.get(offset) == Some(&0xff) {
-        let start = offset;
-        while bytes.get(offset) == Some(&0xff) {
-            offset += 1;
+    use crate::project::privacy::jpeg;
+
+    let mut limited = !report.block(file, "SOI", 0, 2);
+    let mut image_scan = None;
+    let mut gain_declaration = false;
+    let end = jpeg::scan(bytes, |marker| {
+        if let Some(start) = image_scan.take() {
+            limited |= !report.block(file, "Image scan", start, marker.span.start - start);
         }
-        let Some(&marker) = bytes.get(offset) else {
-            return Status::Malformed;
-        };
-        if marker == 0xd9 {
-            report.block(file, "EOI", start, offset + 1 - start);
-            return Status::Complete;
+        let data = marker.payload;
+        if marker.code == 0xe1 {
+            gain_declaration |= jpeg::declares_gain_map(data);
         }
-        let Some(size) = le::<2>(bytes, offset + 1).map(u16::from_be_bytes) else {
-            return Status::Malformed;
-        };
-        let size = usize::from(size);
-        if size < 2 || offset + 1 + size > bytes.len() {
-            return Status::Malformed;
-        }
-        let end = offset + 1 + size;
-        let data = &bytes[offset + 3..end];
-        let kind = match marker {
+        let kind = match marker.code {
             0xe0 if data.starts_with(b"JFIF\0") => "APP0 JFIF".into(),
             0xe1 if data.starts_with(b"Exif\0\0") => "APP1 EXIF".into(),
             0xe1 if data.starts_with(b"http://ns.adobe.com/xap/") => "APP1 XMP".into(),
             0xe2 if data.starts_with(b"ICC_PROFILE\0") => "APP2 ICC".into(),
             0xe2 if data.starts_with(b"MPF\0") => "APP2 MPF".into(),
+            0xe2 if data.starts_with(b"urn:iso:std:iso:ts:21496:-1\0") => "APP2 ISO 21496-1".into(),
             0xda => "SOS".into(),
             0xdb => "DQT".into(),
             0xc4 => "DHT".into(),
-            _ => format!("Marker FF{marker:02X}"),
+            code => format!("Marker FF{code:02X}"),
         };
-        if !report.block(file, &kind, start, end - start) {
-            return Status::Limit;
+        limited |= !report.block(file, &kind, marker.span.start, marker.span.len());
+        if marker.code == 0xda {
+            image_scan = Some(marker.span.end);
         }
-        if marker == 0xda {
-            return if report.block(file, "Image scan", end, bytes.len() - end) {
-                Status::Complete
-            } else {
-                Status::Limit
-            };
-        }
-        offset = end;
+        (!limited).then_some(())
+    });
+    if limited {
+        return Status::Limit;
     }
-    Status::Malformed
+    let Some(end) = end else {
+        return Status::Malformed;
+    };
+    if let Some(start) = image_scan {
+        limited |= !report.block(file, "Image scan", start, end - 2 - start);
+    }
+    limited |= !report.block(file, "EOI", end - 2, 2);
+    let status = if end == bytes.len() && gain_declaration {
+        report.fact(
+            file,
+            "JPEG",
+            "HDR gain-map declaration without an auxiliary image",
+            json!(true),
+        );
+        Status::Partial
+    } else if end == bytes.len() {
+        Status::Complete
+    } else if let Some(gain) = jpeg::gain_map(bytes) {
+        limited |= !report.block(
+            file,
+            "HDR gain-map JPEG",
+            gain.auxiliary.start,
+            gain.auxiliary.len(),
+        );
+        report.fact(file, "JPEG", "HDR gain map", json!(true));
+        report.fact(
+            file,
+            "JPEG",
+            "Gain-map JPEG bytes",
+            json!(gain.auxiliary.len()),
+        );
+        report.fact(file, "JPEG", "ISO 21496-1 gain map", json!(gain.iso));
+        report.fact(file, "JPEG", "XMP gain map", json!(gain.xmp));
+        Status::Complete
+    } else {
+        limited |= !report.block(
+            file,
+            "Unverified JPEG trailing data",
+            end,
+            bytes.len() - end,
+        );
+        Status::Partial
+    };
+    if limited { Status::Limit } else { status }
 }
 
 fn riff(report: &mut Intelligence, file: &str, bytes: &[u8]) -> Status {
@@ -270,154 +261,70 @@ fn bmff(
     depth: usize,
 ) -> Status {
     while offset < end {
-        let (Some(size), Some(kind)) = (le::<4>(bytes, offset), le::<4>(bytes, offset + 4)) else {
+        let Some(item) = bmff_box(bytes, offset, end) else {
             return Status::Malformed;
         };
-        let (size, header) = match u32::from_be_bytes(size) {
-            0 => ((end - offset) as u64, 8),
-            1 => {
-                let Some(size) = le::<8>(bytes, offset + 8) else {
-                    return Status::Malformed;
-                };
-                (u64::from_be_bytes(size), 16)
-            }
-            size => (u64::from(size), 8),
-        };
-        let Ok(size) = usize::try_from(size) else {
-            return Status::Malformed;
-        };
-        if size < header || size > end - offset {
-            return Status::Malformed;
-        }
-        if !report.block(file, &code(&kind), offset, size) {
+        if !report.block(file, &code(&item.kind), offset, item.end - offset) {
             return Status::Limit;
         }
-        if &kind == b"ftyp" && size >= header + 8 {
+        if &item.kind == b"ftyp" && item.data.len() >= 8 {
             report.fact(
                 file,
                 "ISO BMFF",
                 "Major brand",
-                json!(code(&bytes[offset + header..offset + header + 4])),
+                json!(code(&item.data[..4])),
             );
         }
         if matches!(
-            &kind,
+            &item.kind,
             b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" | b"udta" | b"meta" | b"iprp" | b"ipco"
         ) {
             if depth >= 5 {
                 return Status::Limit;
             }
-            let start = offset + header + usize::from(&kind == b"meta") * 4;
-            if start > offset + size {
+            let start = item.payload + usize::from(&item.kind == b"meta") * 4;
+            if start > item.end {
                 return Status::Malformed;
             }
-            let status = bmff(report, file, bytes, start, offset + size, depth + 1);
+            let status = bmff(report, file, bytes, start, item.end, depth + 1);
             if status != Status::Complete {
                 return status;
             }
         }
-        offset += size;
+        offset = item.end;
     }
     Status::Complete
 }
 
-fn c_string<'a>(bytes: &'a [u8], offset: &mut usize) -> Option<&'a [u8]> {
-    let data = bytes.get(*offset..)?;
-    let end = data.iter().take(256).position(|byte| *byte == 0)?;
-    *offset += end + 1;
-    Some(&data[..end])
+#[derive(Clone, Copy)]
+pub(super) struct BmffBox<'a> {
+    pub kind: [u8; 4],
+    pub start: usize,
+    pub payload: usize,
+    pub end: usize,
+    pub data: &'a [u8],
 }
 
-fn channels(bytes: &[u8]) -> Vec<Value> {
-    let mut offset = 0;
-    let mut values = Vec::new();
-    while let Some(name) = c_string(bytes, &mut offset) {
-        if name.is_empty() || values.len() >= 64 {
-            break;
-        }
-        let (Some(sample), Some(x), Some(y)) = (
-            le::<4>(bytes, offset),
-            le::<4>(bytes, offset + 8),
-            le::<4>(bytes, offset + 12),
-        ) else {
-            break;
-        };
-        let sample = match u32::from_le_bytes(sample) {
-            0 => "UINT",
-            1 => "HALF",
-            2 => "FLOAT",
-            _ => "Unknown",
-        };
-        values.push(json!({"name": code(name), "sampleType": sample, "sampling": [u32::from_le_bytes(x), u32::from_le_bytes(y)]}));
-        offset += 16;
-    }
-    values
-}
-
-fn exr_value(kind: &[u8], value: &[u8]) -> Value {
-    match (kind, value.len()) {
-        (b"chlist", _) => json!(channels(value)),
-        (b"box2i", 16) => json!(
-            value
-                .chunks_exact(4)
-                .map(|item| i32::from_le_bytes(item.try_into().expect("four bytes")))
-                .collect::<Vec<_>>()
+pub(super) fn bmff_box(bytes: &[u8], start: usize, end: usize) -> Option<BmffBox<'_>> {
+    let available = bytes.get(start..end)?;
+    let size = u32::from_be_bytes(available.get(..4)?.try_into().ok()?);
+    let kind = available.get(4..8)?.try_into().ok()?;
+    let (size, header) = match size {
+        0 => (available.len(), 8),
+        1 => (
+            usize::try_from(u64::from_be_bytes(available.get(8..16)?.try_into().ok()?)).ok()?,
+            16,
         ),
-        (b"int", 4) => json!(i32::from_le_bytes(value.try_into().expect("four bytes"))),
-        (b"float", 4) => json!(f32::from_le_bytes(value.try_into().expect("four bytes"))),
-        (b"double", 8) => json!(f64::from_le_bytes(value.try_into().expect("eight bytes"))),
-        (b"string", len) if len <= 512 => json!(code(value)),
-        _ => json!({"type": code(kind), "bytes": value.len()}),
-    }
-}
-
-fn exr(report: &mut Intelligence, file: &str, bytes: &[u8]) -> Status {
-    let Some(version) = le::<4>(bytes, 4).map(u32::from_le_bytes) else {
-        return Status::Malformed;
+        size => (size as usize, 8),
     };
-    let multipart = version & 0x1000 != 0;
-    report.fact(file, "OpenEXR", "Version", json!(version & 0xff));
-    report.fact(file, "OpenEXR", "Multipart", json!(multipart));
-    report.fact(
-        file,
-        "OpenEXR",
-        "Deep or non-image",
-        json!(version & 0x0800 != 0),
-    );
-    let mut offset = 8;
-    for part in 1..=32 {
-        loop {
-            let start = offset;
-            let Some(name) = c_string(bytes, &mut offset) else {
-                return Status::Malformed;
-            };
-            if name.is_empty() {
-                if !multipart || bytes.get(offset) == Some(&0) {
-                    report.fact(file, "OpenEXR", "Parts", json!(part));
-                    return Status::Complete;
-                }
-                break;
-            }
-            let Some(kind) = c_string(bytes, &mut offset) else {
-                return Status::Malformed;
-            };
-            let Some(size) = le::<4>(bytes, offset).map(u32::from_le_bytes) else {
-                return Status::Malformed;
-            };
-            let size = size as usize;
-            offset += 4;
-            let Some(value) = bytes.get(offset..offset + size) else {
-                return Status::Malformed;
-            };
-            offset += size;
-            let name = format!("Part {part} · {}", code(name));
-            if !report.block(file, &name, start, offset - start) {
-                return Status::Limit;
-            }
-            report.fact(file, "OpenEXR", &name, exr_value(kind, value));
-        }
-    }
-    Status::Limit
+    let data = available.get(header..size)?;
+    Some(BmffBox {
+        kind,
+        start,
+        payload: start + header,
+        end: start + size,
+        data,
+    })
 }
 
 fn pe(report: &mut Intelligence, file: &str, bytes: &[u8]) -> Status {
@@ -551,7 +458,9 @@ fn structured_text(report: &mut Intelligence, file: &str, extension: &str, bytes
         report.metric(file, "JSON", "Maximum nesting", json!(depth));
         return Status::Complete;
     }
-    let Some((text, _)) = super::super::details::text_data(bytes) else {
+    let Some((text, _)) =
+        super::super::details::text_data(bytes, matches!(extension, "csv" | "tsv"))
+    else {
         return Status::Malformed;
     };
     if extension == "svg" {
@@ -589,7 +498,7 @@ fn structured_text(report: &mut Intelligence, file: &str, extension: &str, bytes
     Status::Complete
 }
 
-fn image_metrics(report: &mut Intelligence, name: &str, bytes: &[u8]) {
+pub(super) fn image_metrics(report: &mut Intelligence, name: &str, bytes: &[u8]) {
     let Ok(format) = AssetFormat::from_path(std::path::Path::new(name)) else {
         return;
     };
@@ -611,3 +520,4 @@ fn image_metrics(report: &mut Intelligence, name: &str, bytes: &[u8]) {
         report.metric("root", "Palette", "Dominant colors", json!(colors));
     }
 }
+mod tiff;

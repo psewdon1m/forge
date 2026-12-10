@@ -1,14 +1,18 @@
 use std::{
     collections::BTreeMap,
-    io::{BufRead, Cursor},
+    io::{BufRead, Cursor, Read},
 };
 
 use exr::{
-    meta::{BlockDescription, MetaData, attribute::Chromaticities},
+    meta::{
+        BlockDescription, MetaData,
+        attribute::{AttributeValue, Chromaticities, SampleType},
+        header::Header,
+    },
     prelude::*,
 };
 use flashraw::{CorruptionPolicy, DecodeOptions, Demosaic, FlashRaw, OutputFormat, RawPixelData};
-use image::{DynamicImage, Rgba, Rgba32FImage, RgbaImage, metadata::Orientation};
+use image::{DynamicImage, Rgb, RgbImage, Rgba, Rgba32FImage, RgbaImage, metadata::Orientation};
 use moxcms::{Chromaticity, ColorPrimaries, ColorProfile, Matrix3d, Vector3d, XyY};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -20,6 +24,7 @@ const MAX_DIMENSION: usize = 16_384;
 const MAX_RAW_PIXELS: u64 = 105_000_000;
 const MAX_EXR_BLOCK_BYTES: usize = 64 * 1024 * 1024;
 const MAX_EXR_HEADER_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_PRIVACY_EXR_PIXELS: usize = 16_000_000;
 const SRGB_CHROMATICITIES: Chromaticities = Chromaticities {
     red: Vec2(0.64, 0.33),
     green: Vec2(0.30, 0.60),
@@ -126,6 +131,153 @@ fn srgb(value: f32) -> u8 {
         1.055 * linear.powf(1.0 / 2.4) - 0.055
     };
     (encoded * 255.0).round() as u8
+}
+
+fn privacy_exr_has_rec709(header: &Header) -> bool {
+    let attributes = &header.shared_attributes;
+    let mut tagged = false;
+    if let Some(color) = attributes.chromaticities {
+        tagged = true;
+        let chromaticities = [color.red, color.green, color.blue, color.white];
+        let standard = SRGB_CHROMATICITIES;
+        if chromaticities
+            .into_iter()
+            .zip([standard.red, standard.green, standard.blue, standard.white])
+            .any(|(Vec2(x, y), Vec2(rx, ry))| {
+                !x.is_finite() || !y.is_finite() || (x - rx).abs().max((y - ry).abs()) > 0.0001
+            })
+        {
+            return false;
+        }
+    }
+    for (name, value) in attributes.other.iter().chain(&header.own_attributes.other) {
+        if name.eq("colorInteropID") {
+            if !matches!(value, AttributeValue::Text(text) if text.eq("lin_rec709_scene") || text.eq("lin_rec709"))
+            {
+                return false;
+            }
+            tagged = true;
+        }
+    }
+    tagged
+}
+
+struct PrivacyExrPixels {
+    image: RgbImage,
+    seen: Vec<u8>,
+    written: usize,
+    valid: bool,
+}
+
+impl PrivacyExrPixels {
+    fn write(&mut self, Vec2(x, y): Vec2<usize>, channels: [f32; 3]) {
+        if !self.valid {
+            return;
+        }
+        let width = self.image.width() as usize;
+        if x >= width
+            || y >= self.image.height() as usize
+            || channels.iter().any(|v| !v.is_finite())
+        {
+            self.valid = false;
+            return;
+        }
+        let index = y * width + x;
+        let bit = 1 << (index % 8);
+        let seen = &mut self.seen[index / 8];
+        if *seen & bit != 0 {
+            self.valid = false;
+            return;
+        }
+        *seen |= bit;
+        self.written += 1;
+        self.image
+            .put_pixel(x as u32, y as u32, Rgb(channels.map(srgb)));
+    }
+}
+
+pub(super) fn privacy_exr_display(bytes: &[u8]) -> Result<RgbImage> {
+    let metadata = MetaData::read_from_buffered(bytes.take(MAX_EXR_HEADER_BYTES), true)
+        .map_err(|_| invalid_exr())?;
+    let [header] = metadata.headers.as_slice() else {
+        return Err(invalid_exr());
+    };
+    let Vec2(width, height) = header.layer_size;
+    if width > MAX_DIMENSION
+        || height > MAX_DIMENSION
+        || width.saturating_mul(height) > MAX_PRIVACY_EXR_PIXELS
+    {
+        return Err(Error::Limit);
+    }
+    let display = header.shared_attributes.display_window;
+    let own = &header.own_attributes;
+    if width == 0
+        || height == 0
+        || header.deep
+        || metadata.requirements.has_deep_data
+        || metadata.requirements.has_multiple_layers
+        || !matches!(header.blocks, BlockDescription::ScanLines)
+        || !matches!(
+            header.compression,
+            Compression::Uncompressed
+                | Compression::RLE
+                | Compression::ZIP1
+                | Compression::ZIP16
+                | Compression::PIZ
+        )
+        || header.chunk_count != height.div_ceil(header.compression.scan_lines_per_block())
+        || display.position != Vec2(0, 0)
+        || display != header.data_window()
+        || header.shared_attributes.pixel_aspect != 1.0
+        || own.rendering_transform_name.is_some()
+        || own.look_modification_transform_name.is_some()
+        || own.adopted_neutral.is_some()
+        || own.white_luminance.is_some()
+        || own.environment_map.is_some()
+        || own.multi_view_names.is_some()
+        || own.view_name.is_some()
+        || header.channels.list.len() != 3
+        || header
+            .channels
+            .list
+            .iter()
+            .zip(["B", "G", "R"])
+            .any(|(channel, name)| {
+                !channel.name.eq(name)
+                    || channel.sampling != Vec2(1, 1)
+                    || !matches!(channel.sample_type, SampleType::F16 | SampleType::F32)
+            })
+        || !privacy_exr_has_rec709(header)
+    {
+        return Err(invalid_exr());
+    }
+    let image = read()
+        .no_deep_data()
+        .largest_resolution_level()
+        .specific_channels()
+        .required("R")
+        .required("G")
+        .required("B")
+        .collect_pixels(
+            |size, _| PrivacyExrPixels {
+                image: RgbImage::new(size.width() as u32, size.height() as u32),
+                seen: vec![0; (width * height).div_ceil(8)],
+                written: 0,
+                valid: size == Vec2(width, height),
+            },
+            |pixels, position, (r, g, b)| pixels.write(position, [r, g, b]),
+        )
+        .first_valid_layer()
+        .all_attributes()
+        .pedantic()
+        .non_parallel()
+        .from_buffered(Cursor::new(bytes))
+        .map_err(|_| invalid_exr())?;
+    let pixels = image.layer_data.channel_data.pixels;
+    if !pixels.valid || pixels.written != width * height {
+        return Err(invalid_exr());
+    }
+    Ok(pixels.image)
 }
 
 fn display_matrix(chromaticities: Chromaticities) -> Result<Option<Matrix3d>> {
@@ -595,6 +747,33 @@ pub(super) fn decode_raw(
     RgbaImage::from_raw(frame.width, frame.height, pixels)
         .map(DynamicImage::from)
         .ok_or_else(invalid_raw)
+}
+
+pub(super) fn privacy_raw_display(bytes: &[u8]) -> Result<RgbaImage> {
+    let raw = open_raw(bytes)?;
+    let crop = raw.frame_info().crop;
+    let options = DecodeOptions {
+        output: OutputFormat::Rgba8,
+        threads: Some(1),
+        demosaic: if u64::from(crop.width) * u64::from(crop.height) <= 16_000_000 {
+            Demosaic::Bilinear
+        } else {
+            Demosaic::HalfSize
+        },
+        color_space: flashraw::ColorSpace::Srgb,
+        limits: raw_limits(),
+        corruption_policy: CorruptionPolicy::Strict,
+        preview_fallback: false,
+        ..DecodeOptions::default()
+    };
+    let frame = raw.decode(options).map_err(|_| invalid_raw())?;
+    if frame.source != flashraw::FrameSource::Sensor || !frame.warnings.is_empty() {
+        return Err(invalid_raw());
+    }
+    let RawPixelData::U8(pixels) = frame.data else {
+        return Err(invalid_raw());
+    };
+    RgbaImage::from_raw(frame.width, frame.height, pixels).ok_or_else(invalid_raw)
 }
 
 pub(super) fn raw_metadata(

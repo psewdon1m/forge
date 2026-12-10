@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::{Error, Position, Result, model::validate_label};
+use crate::{Error, Position, Result, model::validate_label, text_input};
 
 mod formats;
 pub(crate) use formats::{FBX_BINARY, is_fbx_header, usd_layer};
@@ -70,7 +70,9 @@ pub enum AssetFormat {
     Raw,
     Tiff,
     Heic,
+    Avif,
     Psd,
+    Psb,
     Txt,
     Md,
     Pdf,
@@ -132,12 +134,15 @@ impl AssetFormat {
     pub(crate) fn needs_display_image(self) -> bool {
         matches!(
             self,
-            Self::Exr | Self::Raw | Self::Tiff | Self::Heic | Self::Psd
+            Self::Exr | Self::Raw | Self::Tiff | Self::Heic | Self::Avif | Self::Psd | Self::Psb
         )
     }
 
     pub(crate) fn uses_alternate_decoder(self) -> bool {
-        matches!(self, Self::Exr | Self::Raw | Self::Heic | Self::Psd)
+        matches!(
+            self,
+            Self::Exr | Self::Raw | Self::Heic | Self::Avif | Self::Psd | Self::Psb
+        )
     }
 
     pub(crate) fn is_table(self) -> bool {
@@ -155,14 +160,16 @@ impl AssetFormat {
             .map(str::to_ascii_lowercase)
             .as_deref()
         {
-            Some("png") => Ok(Self::Png),
+            Some("png" | "apng") => Ok(Self::Png),
             Some("jpg" | "jpeg") => Ok(Self::Jpeg),
             Some("webp") => Ok(Self::Webp),
             Some("gif") => Ok(Self::Gif),
             Some("exr") => Ok(Self::Exr),
             Some("tiff" | "tif") => Ok(Self::Tiff),
             Some("heic" | "heif") => Ok(Self::Heic),
+            Some("avif") => Ok(Self::Avif),
             Some("psd") => Ok(Self::Psd),
+            Some("psb") => Ok(Self::Psb),
             Some(
                 "raw" | "dng" | "cr2" | "cr3" | "crw" | "nef" | "nrw" | "arw" | "srf" | "sr2"
                 | "raf" | "rw2" | "rwl" | "orf" | "pef" | "srw" | "mrw" | "iiq" | "mos" | "3fr"
@@ -222,7 +229,9 @@ impl AssetFormat {
             Self::Raw => "raw",
             Self::Tiff => "tiff",
             Self::Heic => "heic",
+            Self::Avif => "avif",
             Self::Psd => "psd",
+            Self::Psb => "psb",
             Self::Txt => "txt",
             Self::Md => "md",
             Self::Pdf => "pdf",
@@ -409,13 +418,24 @@ impl AssetStore {
                 let mut prefix = AssetPrefix(Vec::with_capacity(TEXT_PREVIEW_BYTES));
                 self.copy_verified(asset, &mut prefix)?;
                 let truncated = asset.bytes > TEXT_PREVIEW_BYTES as u64;
-                if let Err(error) = std::str::from_utf8(&prefix.0) {
-                    if !truncated || error.error_len().is_some() {
-                        return Err(Error::AssetIntegrity);
-                    }
+                if truncated
+                    && let Err(error) = std::str::from_utf8(&prefix.0)
+                    && error.error_len().is_none()
+                {
                     prefix.0.truncate(error.valid_up_to());
                 }
-                let text = String::from_utf8(prefix.0).map_err(|_| Error::AssetIntegrity)?;
+                let (text, _) = text_input::decode(&prefix.0, true)
+                    .or_else(|| {
+                        if truncated
+                            && matches!(prefix.0.as_slice(), [0xff, 0xfe, ..] | [0xfe, 0xff, ..])
+                        {
+                            text_input::decode(&prefix.0[..prefix.0.len() - 2], false)
+                        } else {
+                            None
+                        }
+                    })
+                    .ok_or(Error::AssetIntegrity)?;
+                let text = text.into_owned();
                 Ok(AssetPreview::Text { text, truncated })
             }
             format if crate::data_links::is_image(format) => {
@@ -533,10 +553,10 @@ impl AssetStore {
         if asset.format == AssetFormat::Exr {
             return rendered_images::exr_dimensions(file);
         }
-        if asset.format == AssetFormat::Psd {
+        if matches!(asset.format, AssetFormat::Psd | AssetFormat::Psb) {
             let mut header = [0; 26];
             file.read_exact(&mut header)?;
-            let (width, height) = formats::psd_dimensions(&header)?;
+            let (width, height) = formats::photoshop_dimensions(&header, asset.format)?;
             return Ok([width, height]);
         }
         let (_, width, height) = image_header(&mut file, asset.format)?;
@@ -673,7 +693,7 @@ impl AssetStore {
     ) -> Result<()> {
         let image = match (edge, format) {
             (None, AssetFormat::Raw) => rendered_images::decode_raw(&original, None, true)?,
-            (None, AssetFormat::Heic | AssetFormat::Psd) => {
+            (None, AssetFormat::Heic | AssetFormat::Avif | AssetFormat::Psd) => {
                 formats::decode(&original, format, u32::MAX)?
             }
             _ => decode_display_image(&original, format, None)?,
@@ -816,7 +836,11 @@ impl AssetStore {
 
         checkpoint()?;
         if format.uses_alternate_decoder() {
-            let image = decode_display_image(&original, format, None)?;
+            let image = if format == AssetFormat::Psb {
+                crate::project::psb_display(&original, &mut *checkpoint)?
+            } else {
+                decode_display_image(&original, format, None)?
+            };
             checkpoint()?;
             return Ok((image, ColorSource::Decoder));
         }
@@ -864,7 +888,10 @@ impl AssetStore {
         if !crate::data_links::is_image(format) {
             return Err(Error::Invalid("Connect an image to the scope"));
         }
-        let (mut image, color) = if matches!(format, AssetFormat::Heic | AssetFormat::Psd) {
+        let (mut image, color) = if matches!(
+            format,
+            AssetFormat::Heic | AssetFormat::Avif | AssetFormat::Psd
+        ) {
             (
                 formats::decode(&original, format, u32::MAX)?,
                 ColorSource::Decoder,
@@ -943,7 +970,12 @@ impl AssetStore {
         }
         let mut bytes = Vec::with_capacity(asset.bytes as usize);
         self.copy_verified_with_checkpoint(asset, &mut bytes, checkpoint)?;
-        String::from_utf8(bytes).map_err(|_| Error::AssetIntegrity)
+        match String::from_utf8(bytes) {
+            Ok(text) => Ok(text),
+            Err(error) => text_input::decode(error.as_bytes(), true)
+                .map(|(text, _)| text.into_owned())
+                .ok_or(Error::AssetIntegrity),
+        }
     }
 
     pub fn prepare_text(
@@ -1579,6 +1611,21 @@ pub(crate) fn publish_export(
     destination: &Path,
     write: impl FnOnce(&mut File) -> Result<()>,
 ) -> Result<()> {
+    publish_staged_export(destination, ".forge-export-", write)
+}
+
+pub(crate) fn publish_public_report(
+    destination: &Path,
+    write: impl FnOnce(&mut File) -> Result<()>,
+) -> Result<()> {
+    publish_staged_export(destination, ".report-", write)
+}
+
+fn publish_staged_export(
+    destination: &Path,
+    staging_prefix: &str,
+    write: impl FnOnce(&mut File) -> Result<()>,
+) -> Result<()> {
     let filename = source_name(destination)?;
     let parent = destination
         .parent()
@@ -1589,7 +1636,7 @@ pub(crate) fn publish_export(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    let staged = format!(".forge-export-{}.part", Uuid::new_v4());
+    let staged = format!("{staging_prefix}{}.part", Uuid::new_v4());
     let mut options = OpenOptions::new();
     options
         .write(true)
@@ -1812,9 +1859,10 @@ fn decode_display_image(
     match format {
         AssetFormat::Exr => rendered_images::decode_exr(bytes),
         AssetFormat::Raw => rendered_images::decode_raw(bytes, thumbnail_edge, false),
-        AssetFormat::Heic | AssetFormat::Psd => {
+        AssetFormat::Heic | AssetFormat::Avif | AssetFormat::Psd => {
             formats::decode(bytes, format, thumbnail_edge.unwrap_or(2560))
         }
+        AssetFormat::Psb => crate::project::psb_display(bytes, &mut || Ok(())),
         AssetFormat::Tiff => Ok(DynamicImage::ImageRgba8(
             decode_image(Cursor::new(bytes), format)?.into_rgba8(),
         )),
@@ -1833,12 +1881,28 @@ pub(crate) fn rendered_image_metadata(
             let [width, height] = rendered_images::exr_dimensions(bytes)?;
             Ok((width, height, None))
         }
-        AssetFormat::Psd => {
-            let (width, height) = formats::psd_dimensions(bytes)?;
+        AssetFormat::Psd | AssetFormat::Psb => {
+            let (width, height) = formats::photoshop_dimensions(bytes, format)?;
             Ok((width, height, None))
         }
         _ => Err(Error::Invalid("Image header is unavailable")),
     }
+}
+
+pub(crate) fn privacy_raw_display(bytes: &[u8]) -> Result<image::RgbaImage> {
+    rendered_images::privacy_raw_display(bytes)
+}
+
+pub(crate) fn privacy_exr_display(bytes: &[u8]) -> Result<image::RgbImage> {
+    rendered_images::privacy_exr_display(bytes)
+}
+
+pub(crate) fn privacy_heif_display(
+    bytes: &[u8],
+    format: AssetFormat,
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<DynamicImage> {
+    formats::decode_privacy_heif(bytes, format, checkpoint)
 }
 
 pub(crate) fn decode_image(
@@ -1891,6 +1955,28 @@ fn image_header(
 }
 
 fn validate_text(file: &mut File) -> Result<()> {
+    match validate_utf8_text(file) {
+        Err(Error::Invalid(_)) if file.metadata()?.len() <= text_input::MAX_DOCUMENT_BYTES => {
+            file.rewind()?;
+            let mut bytes = Vec::new();
+            file.take(text_input::MAX_DOCUMENT_BYTES + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > text_input::MAX_DOCUMENT_BYTES {
+                return Err(Error::Limit);
+            }
+            if text_input::decode(&bytes, true).is_some_and(|(text, _)| !text.contains('\0')) {
+                Ok(())
+            } else {
+                Err(Error::Invalid(
+                    "Text must use UTF-8, UTF-16 with a BOM, or recognizable Windows-1251 without NUL characters",
+                ))
+            }
+        }
+        result => result,
+    }
+}
+
+fn validate_utf8_text(file: &mut File) -> Result<()> {
     let mut buffer = [0u8; 64 * 1024 + 3];
     let mut carry = 0;
     loop {

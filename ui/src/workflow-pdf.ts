@@ -1,11 +1,16 @@
 import { AnnotationMode, getDocument, PDFDataRangeTransport, PDFWorker, type PDFDocumentProxy } from 'pdfjs-dist';
 import ConvertWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&inline';
 import { comparePdfLayers } from './pdf-layer-comparison';
+import type { RedactionRegion } from './project-api';
+import { canvasBytes, opaquePageRgb } from './privacy-page-raster';
 
 declare global {
   interface Window {
     workflowPdfSource: { read(start: number, end: number): Promise<Uint8Array> };
-    workflowPdf: { open: typeof open; page: typeof convertPage; layers: typeof compareLayers; raster: typeof rasterPage };
+    workflowPdf: { open: typeof open; page: typeof convertPage; layers: typeof compareLayers; views: typeof pageViews;
+      catalogAttachmentCount: typeof catalogAttachmentCount;
+      raster: typeof rasterPage; worksheetPages: typeof worksheetPages; nativeTextDiffers: typeof nativeTextDiffers;
+      semanticText: typeof semanticText };
   }
 }
 
@@ -61,12 +66,14 @@ let interrupted: Promise<never>;
 async function reply<T>(task: () => Promise<T>) {
   try { return { value: await Promise.race([interrupted, task()]) }; }
   catch (error) {
-    if (error instanceof Error && error.name === 'PasswordException') return { error: 'The PDF is password-protected.' };
+    if (error instanceof Error && error.name === 'PasswordException') {
+      return { error: 'The PDF is password-protected.', code: 'PDF_PASSWORD_REQUIRED' };
+    }
     return { error: error instanceof Error ? error.message : 'Could not convert the PDF.' };
   }
 }
 
-function open(size: number) {
+function open(size: number, privateReview = false) {
   let reject: (error: unknown) => void;
   interrupted = new Promise((_, fail) => { reject = fail; });
   return reply(async () => {
@@ -79,13 +86,33 @@ function open(size: number) {
       enableXfa: false, useWorkerFetch: false, BinaryDataFactory: PdfBinaryData, stopAtErrors: true,
       maxImageSize: 50_000_000,
       canvasMaxAreaInBytes: 64 * 1024 * 1024,
+      ...(privateReview ? { useSystemFonts: false } : {}),
     });
     pdf = await loading.promise;
+    if (privateReview) {
+      const { info } = await pdf.getMetadata();
+      if ('IsXFAPresent' in info && info.IsXFAPresent) throw new Error('No complete render is available for XFA forms.');
+    }
     return pdf.numPages;
   });
 }
 
-async function renderPage(page: Awaited<ReturnType<PDFDocumentProxy['getPage']>>, format: 'png' | 'jpeg') {
+function pageViews() {
+  return reply(async () => {
+    const boxes: (number[] | null)[] = [];
+    for (let page = 1; page <= Math.min(pdf.numPages, 32); page++) {
+      const box = await pdf.getPage(page).then(value => value.view, () => null);
+      boxes.push(box?.length === 4 && box.every(Number.isFinite) ? box : null);
+    }
+    return boxes;
+  });
+}
+
+function catalogAttachmentCount() {
+  return reply(async () => (await pdf.getAttachments())?.size ?? 0);
+}
+
+async function renderPage(page: Awaited<ReturnType<PDFDocumentProxy['getPage']>>, format: 'png' | 'jpeg' | 'rgb' | 'review', regions?: RedactionRegion[]) {
   const natural = page.getViewport({ scale: 1 });
   const longest = Math.max(natural.width, natural.height);
   if (!(longest > 0 && Number.isFinite(longest))) throw new Error('The PDF page has invalid dimensions.');
@@ -95,10 +122,11 @@ async function renderPage(page: Awaited<ReturnType<PDFDocumentProxy['getPage']>>
   canvas.height = Math.max(1, Math.ceil(viewport.height));
   try {
     await page.render({ canvas, viewport, annotationMode: AnnotationMode.ENABLE, background: '#fff' }).promise;
-    const image = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Could not encode the PDF page.')), 'image/' + format, .95);
-    });
-    return { bytes: new Uint8Array(await image.arrayBuffer()), width: natural.width, height: natural.height };
+    const dimensions = { width: natural.width, height: natural.height, pixelWidth: canvas.width, pixelHeight: canvas.height };
+    if (format === 'rgb' || format === 'review') {
+      return { ...dimensions, ...await opaquePageRgb(canvas, regions, format === 'review') };
+    }
+    return { ...dimensions, bytes: await canvasBytes(canvas, format) };
   } finally { canvas.width = canvas.height = 0; }
 }
 
@@ -124,12 +152,63 @@ function compareLayers(number: number, limit: number) {
   });
 }
 
-function rasterPage(number: number) {
+function nativeTextDiffers(number: number, visible: string) {
+  return reply(async () => {
+    const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    const page = await pdf.getPage(number);
+    const stream = page.streamTextContent().getReader();
+    let text = '';
+    try {
+      for (;;) {
+        const entry = await stream.read();
+        if (entry.done) break;
+        for (const item of entry.value.items) {
+          if ('str' in item) text += item.str;
+          if (text.length > 256 * 1024) throw new Error('The PDF text comparison exceeds the inventory limit.');
+        }
+      }
+      return normalize(text) !== normalize(visible);
+    } finally {
+      await stream.cancel().catch(() => {});
+      page.cleanup();
+    }
+  });
+}
+
+function semanticText() {
+  return reply(async () => {
+    const page = await pdf.getPage(1);
+    try {
+      const { items } = await page.getTextContent();
+      if (items.length > 128) throw new Error('The public report text inventory exceeds its limit.');
+      const text = items.flatMap(item => 'str' in item ? [item.str] : []).join(' ');
+      if (text.length > 4096) throw new Error('The public report text exceeds its limit.');
+      return text.replace(/\s+/gu, ' ').trim();
+    } finally { page.cleanup(); }
+  });
+}
+
+function rasterPage(number: number, format: 'png' | 'rgb' | 'review' = 'png', regions?: RedactionRegion[]) {
   return reply(async () => {
     const page = await pdf.getPage(number);
-    try { return await renderPage(page, 'png'); }
+    try { return await renderPage(page, format, regions); }
     finally { page.cleanup(); }
   });
 }
 
-window.workflowPdf = { open, page: convertPage, layers: compareLayers, raster: rasterPage };
+function worksheetPages() {
+  return reply(async () => {
+    const outline = await pdf.getOutline();
+    if (!outline || outline.length < 1 || outline.length > 128) throw new Error('Invalid worksheet inventory.');
+    return Promise.all(outline.map(async item => {
+      const destination = typeof item.dest === 'string' ? await pdf.getDestination(item.dest) : item.dest;
+      const target = destination?.[0];
+      if (target == null || item.items.length) throw new Error('Invalid worksheet destination.');
+      const index = typeof target === 'number' ? target : await pdf.getPageIndex(target);
+      return { name: item.title, page: index + 1 };
+    }));
+  });
+}
+
+window.workflowPdf = { open, page: convertPage, layers: compareLayers, views: pageViews, catalogAttachmentCount,
+  raster: rasterPage, worksheetPages, nativeTextDiffers, semanticText };

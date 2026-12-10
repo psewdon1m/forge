@@ -5,6 +5,7 @@ import path from 'node:path';
 import { bootstrapName, candidateDeliveryFiles, canonical, fileDigest, manifestFor, metadataRuntimeDescriptor, metadataRuntimeName,
   metadataRuntimeRequired, packageName, schemeRequired, verifySchemeManifest } from './release-format.mjs';
 import { gate, loadCatalog, validatePublicPart12Report, verifyFirstReleaseApplicability } from './release-policy.mjs';
+import { officeDescriptorName, validOfficeDescriptor } from '../apps/desktop/office-runtime-contract.mjs';
 
 const [delivery, reportFile, approvalDir, version, commitSha, runId] = process.argv.slice(2);
 if (process.argv.length !== 8 || !/^\d{1,20}$/.test(runId)) throw new Error('Expected candidate paths, version, commit and run');
@@ -23,7 +24,7 @@ const smoke = JSON.parse(await read('forge-package-smoke.json'));
 const setupSha256 = await digest(setup);
 if (Object.hasOwn(smoke, 'delivery') || smoke.outcome !== 'PASS' || smoke.candidateCommitIsFixture !== false || smoke.candidateCommit !== commitSha ||
     smoke.version !== version || smoke.packageSha256 !== manifest.artifact.sha256 || smoke.setupSha256 !== setupSha256 ||
-    smoke.offNetwork !== true || smoke.launchedExactSlotAndCreatedLocalProject !== true) {
+    smoke.installedFromLocalDelivery !== true || smoke.launchedExactSlotAndCreatedLocalProject !== true) {
   throw new Error('Candidate smoke evidence is missing or does not match this package');
 }
 let metadataRuntime;
@@ -32,13 +33,27 @@ if (metadataRuntimeRequired(version)) {
   const descriptor = await read(metadataRuntimeDescriptor);
   const bytes = (await stat(path.join(delivery, name))).size;
   metadataRuntime = { schemaVersion: 1, version, commitSha, bytes, sha256: await digest(name) };
-  const member = 'resources/bin/metadata-runtime.json';
   const archive = path.join(delivery, zip);
-  const embedded = process.platform === 'win32' ? execFileSync('tar.exe', ['-xOf', archive, member], { maxBuffer: 4096 })
-    : execFileSync('unzip', ['-p', archive, member], { maxBuffer: 4096 });
-  if (bytes < 1 || bytes > 512 * 1024 * 1024 || descriptor !== canonical(metadataRuntime) || embedded.toString() !== descriptor ||
+  const embedded = basename => {
+    const member = 'resources/bin/' + basename;
+    return (process.platform === 'win32' ? execFileSync('tar.exe', ['-xOf', archive, member], { maxBuffer: 4096 })
+      : execFileSync('unzip', ['-p', archive, member], { maxBuffer: 4096 })).toString();
+  };
+  const office = JSON.parse(embedded(officeDescriptorName));
+  if (!validOfficeDescriptor(office) || office.commitSha !== commitSha || smoke.officeRuntimeSha256 !== office.sha256) {
+    throw new Error('Office runtime differs from the exact installed candidate');
+  }
+  if (bytes < 1 || bytes > 512 * 1024 * 1024 || descriptor !== canonical(metadataRuntime) || embedded('metadata-runtime.json') !== descriptor ||
       smoke.metadataRuntimeSha256 !== metadataRuntime.sha256 || canonical(smoke.installedMetadataScenarios ?? []) !==
-        canonical(['inspection', 'yolox', 'owlvit', 'fullVideo', 'c2pa', 'whisper', 'binaryUsd', 'cleanerSignalSaver', 'offlineBilingualOcr'])) {
+        canonical(['inspection', 'yolox', 'owlvit', 'fullVideo', 'c2pa', 'whisper', 'binaryUsd', 'cleanerSignalSaver',
+          'offlineBilingualOcr', 'redactionQr', 'redactionDrafts', 'redactionSourceChangedDuringRender', 'redactionSuggestions',
+          'verifiedRasterProfiles', 'redactionAnimation',
+          'highBitTiff', 'avifGrid', 'heicGrid', 'heifPqToSdr', 'heifHlgToSdr', 'heifHlgLarge', 'jpegGainMap', 'cleanerJpegAppearance', 'semanticPolicyRelease',
+          'semanticReceiptActorLinkability', 'semanticLocalLayout', 'photoshopMergedTransparency',
+          'objStaticGeometry', 'objArchiveMaterials', 'fbxStaticGeometry', 'usdStaticGeometry', 'inspectorPdfCoverage', 'inspectorSpeechCoverage',
+          'inspectorPngInventory', 'inspectorApngInventory', 'inspectorPhotoshopInventory', 'inspectorHeifInventory', 'inspectorExrInventory', 'inspectorWebpInventory', 'inspectorThumbnailAppearance',
+          'inspectorPdfCoveringFills', 'inspectorPdfParserAgreement', 'inspectorPngParserAgreement', 'inspectorLinkability', 'inspectorSourceBinding', 'inspectorReaderCoverage', 'inspectorProtectedFields', 'inspectorStructureLimits',
+          'inspectorSpreadsheetLiteral', 'inspectorAutomaticMatrix', 'verifiedSaverPdfForms', 'cleanerSavedWordPreview'])) {
     throw new Error('Metadata runtime differs from the exact installed candidate');
   }
 }

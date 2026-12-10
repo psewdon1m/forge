@@ -1,0 +1,9 @@
+# JPEG color and orientation in privacy output
+
+Metadata Cleaner Safe and Uncompromising rebuild supported JPEGs to opaque RGB8 PNG. A supported embedded RGB ICC profile is converted to sRGB pixels using moxcms 0.8.1. EXIF orientation is applied to the pixel grid. The release PNG uses the existing strict chunk allowlist and independent pixel verifier. The JPEG's original profile, EXIF, XMP, comments, compressed scans and embedded thumbnails are excluded.
+
+The reader assembles the ICC APP2 fragments by their one-based sequence number. It requires a single consistent fragment count, all parts before the first image scan, a three-component source and a complete RGB ICC profile of up to 1 MiB. Missing parts, conflicting counts, duplicates and unsupported or malformed profiles block verified output. The profile is checked before it can affect a publication. Untagged JPEGs follow the existing RGB decode. Supported gain-map files use their verified SDR base under the [separate gain-map contract](privacy-jpeg-gain-map-sdr-v1.md).
+
+Cleaner preflight describes the possible color and orientation changes. After successful independent verification, Data records whether orientation was applied and whether the embedded profile was used. The public rows omit original ICC data and source names. Content Redaction uses the same color and orientation transform with a distinct renderer identity for approval.
+
+The Windows qualification in `tests/privacy-jpeg-gain-windows.mjs` covers private EXIF, XMP, maker data, GPS, an embedded JPEG thumbnail, EXIF rotation and a split linear RGB profile. It checks the converted pixels against an independent decode and the sRGB transfer function, compares both modes and verifies the published PNGs. [ICC profile embedding](https://www.color.org/profile_embedding/) · [ICC RGB registry](https://registry.color.org/rgb-registry/)

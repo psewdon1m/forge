@@ -1,0 +1,9 @@
+# Saved Excel object previews in Word
+
+Metadata Cleaner Safe and Uncompromising can rebuild a DOCX that uses a saved, inline picture of an embedded Excel workbook. The supported source is a VML picture shape in the main Word document with fixed dimensions, a local PNG or JPEG preview, and an internal XLSX package relation. The saved picture can represent the worksheet or its display icon. [Word inline embedded objects](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.embeddedobject?view=openxml-3.0.1) · [VML OLE objects](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.vml.office.oleobject?view=openxml-3.0.1)
+
+Core resolves both relationships, verifies that they identify the expected kinds of package parts, and replaces the inline object with a new DrawingML picture at the same dimensions. The staging package drops the XLSX parts and their relationships before rendering. The rendering step consumes the saved picture without loading Excel or opening the workbook. The normal image-only PDF writer and independent verifier then check the publication.
+
+The profile requires an unmodified standard picture shape with no custom shape definition, crop, alternate presentation, linked content or geometry that requires other rendering behavior. It accepts at most 64 qualifying objects. Missing pictures, inconsistent references, unsupported media and ambiguous layouts require a supported document presentation before Cleaner can verify a release.
+
+The installed-candidate scenario `tests/privacy-cleaner-word-preview-windows.mjs` compares both modes to an equivalent ordinary inline picture. It checks visible pixels, source hashes, exclusion of the embedded workbook and the exact published PDF. It uses Forge's packaged Word renderer independently of the separate Office container used for XLSX, PPTX and ODT.

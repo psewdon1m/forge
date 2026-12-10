@@ -1,16 +1,24 @@
 mod boundaries;
 mod comparison;
 mod credentials;
+mod linkability;
+mod pdf_exposure;
+mod peers;
+mod png_comparison;
+mod representations;
 
 use std::time::{Duration, Instant};
 
 use serde_json::{Value as Json, json};
 
+use super::tools::ReaderIssue;
 use super::*;
-use crate::local_tool::Scratch;
+use crate::{local_tool::Scratch, project::privacy::evidence::EvidenceCertainty as Confidence};
 use boundaries::{Kind, Layout};
+pub(super) use credentials::reader_inputs as credential_readers;
+pub(super) use peers::{LinkabilitySource, MAX_PEER_BINDINGS, MAX_PEERS_PER_PURPOSE, PeerPurpose};
 
-const ALGORITHM: &str = "forge.metadata.forensic.v1";
+const ALGORITHM: &str = "forge.metadata.forensic.v9";
 const TAIL_LIMIT: usize = 4 * 1024 * 1024;
 const MAX_CANDIDATES: usize = 8;
 
@@ -18,7 +26,15 @@ const MAX_CANDIDATES: usize = 8;
 #[serde(rename_all = "camelCase")]
 pub struct ForensicReport {
     algorithm: &'static str,
+    result_id: Uuid,
+    source_version_id: Uuid,
     file_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pdf_page_tree: Option<pdf_exposure::PageTree>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pdf_catalog_attachments: Option<pdf_exposure::CatalogAttachments>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    linkability_sources: Vec<LinkabilitySource>,
     findings: Vec<Finding>,
     checks: Vec<Check>,
     recovered: Vec<Recovered>,
@@ -36,20 +52,12 @@ struct Finding {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-enum Confidence {
-    Observed,
-    Computed,
-    Recorded,
-    Verified,
-    Hypothesis,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct Check {
     name: &'static str,
     status: &'static str,
     detail: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<ReaderIssue>,
 }
 
 #[derive(Serialize)]
@@ -78,10 +86,15 @@ impl Recovered {
 }
 
 impl ForensicReport {
-    fn new() -> Self {
+    fn new(result_id: Uuid, source_version_id: Uuid) -> Self {
         Self {
             algorithm: ALGORITHM,
+            result_id,
+            source_version_id,
             file_sha256: None,
+            pdf_page_tree: None,
+            pdf_catalog_attachments: None,
+            linkability_sources: Vec::new(),
             findings: Vec::new(),
             checks: Vec::new(),
             recovered: Vec::new(),
@@ -89,10 +102,21 @@ impl ForensicReport {
     }
 
     fn check(&mut self, name: &'static str, status: &'static str, detail: &'static str) {
+        self.check_with_reason(name, status, detail, None);
+    }
+
+    fn check_with_reason(
+        &mut self,
+        name: &'static str,
+        status: &'static str,
+        detail: &'static str,
+        reason: Option<ReaderIssue>,
+    ) {
         self.checks.push(Check {
             name,
             status,
             detail,
+            reason,
         });
     }
 
@@ -122,7 +146,7 @@ impl Project {
         version: Uuid,
     ) -> Result<ForensicReport> {
         let mut saved = self.current_metadata_file(target, result, version)?;
-        let mut report = ForensicReport::new();
+        let mut report = ForensicReport::new(result, version);
         if saved.asset.bytes() > MAX_FILE_BYTES {
             report.check(
                 "Input",
@@ -146,12 +170,25 @@ impl Project {
         let kind = boundaries::kind(&bytes);
         comparison::check_extension(&mut report, saved.asset.name(), kind);
         scan_layout(&mut report, kind, &bytes, &context);
+        representations::compare(&mut report, kind, &bytes);
+        if kind == Some(Kind::Pdf) {
+            pdf_exposure::inspect(&mut report, saved.asset.name(), &bytes)?;
+        }
+        if kind == Some(Kind::Png) {
+            png_comparison::inspect(&mut report, saved.asset.name(), &bytes)?;
+        }
         credentials::inspect(&mut report, &inspection.mime, saved.asset.name(), &bytes)?;
         if matches!(kind, Some(Kind::Pe)) {
             signature(&mut report, saved.asset.name(), &bytes)?;
         }
         let tools = Tools::detect();
-        if tools.exiftool.is_some() {
+        if !tools::uses_exiftool(&inspection.mime) {
+            report.check(
+                "Metadata conflicts",
+                "unsupported",
+                "This format is outside the EXIF and XMP comparison.",
+            );
+        } else if tools.exiftool.is_some() {
             let scratch = Scratch::new(saved.asset.name(), &bytes)?;
             let recorded = deep::exif(&tools, &scratch, &inspection)?;
             comparison::metadata_conflicts(
@@ -161,14 +198,24 @@ impl Project {
                 recorded.status,
             );
         } else {
-            report.check(
+            report.check_with_reason(
                 "Metadata conflicts",
                 "unavailable",
                 "ExifTool is unavailable.",
+                Some(ReaderIssue::ToolMissing),
             );
         }
         let records = AnalysisRecords::new(&self.connection, AnalysisKind::Metadata, target);
         let peers = records.result::<Vec<MetadataFile>>(result)?;
+        linkability::compare(
+            self,
+            &mut report,
+            &saved.asset,
+            kind,
+            &bytes,
+            &peers,
+            &tools,
+        );
         comparison::correlate(self, &saved, &bytes, &peers, &mut report)?;
         Ok(report)
     }

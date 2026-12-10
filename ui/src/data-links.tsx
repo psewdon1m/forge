@@ -34,7 +34,7 @@ const signalInput: Port = { ...signalPort, id: 'trigger', description: 'One inco
 const exportPathPort: Port = { id: 'exportPath', types: ['ExportPath'], label: 'Export path', description: 'Destination folder' };
 
 export function imageFormat(format: AssetFormat) {
-  return ['png', 'jpeg', 'webp', 'gif', 'exr', 'raw', 'tiff', 'heic', 'psd'].includes(format);
+  return ['png', 'jpeg', 'webp', 'gif', 'exr', 'raw', 'tiff', 'heic', 'avif', 'psd', 'psb'].includes(format);
 }
 
 export function audioScopeSource(kind: string, format: AssetFormat | undefined, port: string) {
@@ -212,7 +212,7 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
   if (kind === 'palette') return { inputs: [{ id: 'images', types: fileCollections, label: 'Media', description: 'Image, selected video frame, or Gallery', required: true }], outputs: [{ id: 'palette', types: ['ColorPalette'] }] };
   if (kind === 'metadata') return { inputs: [{ id: 'files', types: fileCollections, required: true,
     description: 'Read a File or a collection from Gallery, Directory, Pool or a compatible Editor output' }], outputs: [
-    { id: 'metadata', types: ['MetadataCollection'], description: 'Publish file properties and saved Deep, Forensic and Intelligence reports to Dataset' },
+    { id: 'metadata', types: ['MetadataCollection'], description: 'Publish selected file properties and analysis coverage to Dataset' },
   ] };
   if (kind === 'metadataCleaner') return {
     inputs: [{ id: 'files', label: 'Files', types: fileCollections, required: true }, signalInput],
@@ -220,6 +220,15 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
       { id: 'files', label: 'Files', types: ['FileCollection'], description: 'Temporary cleaned files with their original names and formats' },
       { id: 'data', label: 'Data', types: ['MetadataCollection'], description: 'Per-file results and removed metadata for a connected Dataset' },
       { ...signalPort, description: 'Emitted when every input file has been cleaned' },
+    ],
+  };
+  if (kind === 'contentRedaction' || kind === 'semanticDeidentification') return {
+    inputs: [{ id: 'files', label: 'Files', types: fileCollections, required: true }, signalInput],
+    outputs: [
+      { id: 'files', label: 'Files', types: ['FileCollection'], description: kind === 'semanticDeidentification'
+        ? 'One independently verified image-only public summary' : 'Rebuilt and independently verified raster files' },
+      { id: 'data', label: 'Data', types: ['MetadataCollection'], description: 'Coverage and verification status for Dataset' },
+      { ...signalPort, description: 'Emitted after every approved file passes verification' },
     ],
   };
   if (kind === 'comparison') return {

@@ -76,7 +76,7 @@ async function startSpeech() {
 }
 
 function fixtureTool(program, args) {
-  execFileSync(program, args, { windowsHide: true, stdio: 'pipe', timeout: 30_000 });
+  execFileSync(path.toNamespacedPath(program), args, { windowsHide: true, stdio: 'pipe', timeout: 30_000 });
 }
 
 function windowsProbe(script) {
@@ -229,7 +229,7 @@ try {
   await app.evaluate(({ dialog }, paths) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [paths.project] });
     dialog.showSaveDialog = async (_window, input) => ({ canceled: false,
-      filePath: input.title === 'Export full video timeline' ? paths.timelineSave : paths.save });
+      filePath: input.title === 'Export video coverage timeline' ? paths.timelineSave : paths.save });
   }, { project, save, timelineSave });
   await chromeCommand(page, 'File', 'Projects');
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
@@ -250,7 +250,7 @@ try {
   const workbook = await page.evaluate(input => window.forge.project.datasetWorkbook(input), linkedTable);
   make(workbook);
   const before = workbook.value;
-  assert(before.workbook.sheets.some(sheet => sheet.name === 'Metadata Inspection'));
+  assert(before.workbook.sheets.some(sheet => sheet.name === 'Inspection results'));
   const selection = name => {
     const file = files.find(file => file.asset.name === name);
     assert(file, name);
@@ -341,14 +341,16 @@ try {
   await expect(panel.getByRole('heading', { name: 'Inferred topics' })).toBeVisible({ timeout: 20_000 });
   await panel.getByRole('button', { name: 'Show evidence 2' }).first().click();
   await expect(panel.getByRole('listitem').filter({ hasText: 'File text · Line 2' })).toContainText('finance@example.test');
-  await panel.getByRole('button', { name: 'Export Intelligence report' }).click();
-  await expect(panel.getByRole('status')).toHaveText('Intelligence report exported.');
+  await panel.getByRole('button', { name: 'Export content analysis summary' }).click();
+  await expect(panel.getByRole('status')).toHaveText('Content analysis summary exported.');
   const json = JSON.parse(await readFile(save, 'utf8'));
-  assert.equal(json.source.sha256, notes.source.sha256);
+  assert.equal(json.kind, 'intelligence');
+  assert(json.counts.some(([name, value]) => name === 'contentUnits' && value > 0));
+  assert(!JSON.stringify(json).includes(notes.source.sha256) && !JSON.stringify(json).includes('finance@example.test'));
   if (fullVideo) {
     await page.getByRole('button', { name: '16-full-video.mp4', exact: true }).click();
     if (!await panel.isVisible()) await inspector.getByRole('button', { name: 'Intelligence', exact: true }).click();
-    await panel.getByRole('checkbox', { name: 'Transcribe the full audio locally with Whisper' }).check();
+    await panel.getByRole('checkbox', { name: 'Transcribe audio locally with Whisper' }).check();
     await panel.getByLabel('Full video speech language').selectOption('en');
     await panel.getByRole('button', { name: 'Analyze full video', exact: true }).click();
     await expect(panel.getByRole('status')).toContainText(/Analyzing|Verifying/u);
@@ -358,17 +360,33 @@ try {
     await page.getByRole('button', { name: '16-full-video.mp4', exact: true }).click();
     if (!await panel.isVisible()) await inspector.getByRole('button', { name: 'Intelligence', exact: true }).click();
     await expect(panel.getByRole('region', { name: 'Full video timeline' })).toBeVisible();
-    await panel.getByRole('button', { name: 'Export full video timeline', exact: true }).click();
-    await expect(panel.getByRole('status')).toHaveText('Video timeline exported.');
-    const records = (await readFile(timelineSave, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    await panel.getByRole('button', { name: 'Export video coverage timeline', exact: true }).click();
+    await expect(panel.getByRole('status')).toHaveText('Video coverage exported.');
+    const publicTimeline = await readFile(timelineSave, 'utf8');
+    const publicRecords = publicTimeline.trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(publicRecords[0].schemaVersion, 1);
+    assert.equal(publicRecords.filter(item => item.type === 'frame').length, 75);
+    assert(publicRecords.some(item => item.type === 'textObservation'));
+    assert(!publicRecords.some(item => item.text || item.objects || item.regions || item.responseSha256 || item.sha256 || item.versionId));
+    assert.doesNotMatch(publicTimeline, /what your country can do|finance@example\.test|\bperson\b/iu);
+    const work = path.join(profile, 'privacy-work-v1');
+    const candidates = (await readdir(work)).filter(name => name.startsWith('work-'));
+    const privateTimelines = await Promise.all(candidates.map(name => readFile(path.join(work, name, 'payload', 'timeline.jsonl'), 'utf8')
+      .catch(error => { if (error.code !== 'ENOENT') throw error; })));
+    const privateTimeline = privateTimelines.find(text => text?.includes('what your country can do'));
+    assert(privateTimeline);
+    const records = privateTimeline.trim().split('\n').map(line => JSON.parse(line));
     const header = records[0], summary = records.at(-1);
     assert(header.bytes > 32 * 1024 * 1024 && header.durationMs >= 75_000 && header.visualMode === 'everyFrame');
+    assert.equal(summary.speechLimitMs, null);
     assert.equal(header.sha256, sourceDigest(await readFile(path.join(project, '16-full-video.mp4'))));
     const frames = records.filter(item => item.type === 'frame');
     assert.equal(frames.length, 75);
     assert(!frames.filter(item => item.timeMs < 55_000).some(item => item.objects?.length), 'the opening black frames are negative controls');
     assert(frames.some(item => item.timeMs >= 69_000 && item.objects?.some(object => object.label === 'person')));
     assert.equal(summary.tracks.filter(track => track.kind === 'audio' && track.lastMs >= 74_000).length, 2);
+    assert(summary.tracks.filter(track => track.kind === 'audio').every(({ speech }) => speech.status === 'complete'
+      && speech.asrMs + speech.silenceMs === speech.decodedMs && speech.skippedLimitMs === 0));
     assert.equal(records.filter(item => item.type === 'text' && item.method === 'subtitles' && item.startMs >= 68_000).length, 2);
     const lateSpeech = records.filter(item => item.type === 'text' && item.method === 'whisperTranscript' && item.startMs >= 60_000);
     assert.match(lateSpeech.map(item => item.text).join(' '), /what your country can do for you/i);
@@ -377,20 +395,24 @@ try {
     await page.getByRole('button', { name: '17-c2pa.jpg', exact: true }).click();
     await inspector.getByRole('button', { name: 'Forensic', exact: true }).click();
     const forensic = inspector.getByRole('region', { name: 'Forensic analysis' });
-    await forensic.getByRole('button', { name: 'Run forensic scan' }).click();
     await expect(forensic.locator('summary').filter({ hasText: 'C2PA cryptographic validation' })).toContainText('Valid asset binding, signer untrusted', { timeout: 25_000 });
   }
   const actual = await page.evaluate(input => window.forge.project.datasetWorkbook(input), linkedTable);
   make(actual);
   assert.notEqual(actual.value.sourceRevision, before.sourceRevision);
-  const sheet = actual.value.workbook.sheets.find(item => item.name === 'Metadata Inspection');
-  assert(sheet.rows.some(({ cells }) => cells[1] === 'Deep' && cells[2] === 'fileSha256' && cells[3] === notes.source.sha256));
-  assert(sheet.rows.some(({ cells }) => cells[1] === 'Forensic' && cells[2] === 'fileSha256' && cells[3] === notes.source.sha256));
-  assert(sheet.rows.some(({ cells }) => cells[1] === 'Intelligence' && cells[2].startsWith('units ') && cells[3].includes('finance@example.test')));
-  if (fullVideo) assert(sheet.rows.some(({ cells }) => cells[1] === 'Intelligence' && cells[2].startsWith('timeline / tracks ') && cells[3].includes('transcriptWindows')));
+  const sheet = actual.value.workbook.sheets.find(item => item.name === 'Inspection results');
+  assert(sheet.rows.some(({ cells }) => cells[1] === 'Deep' && cells[2] === 'Readers reported'));
+  assert(sheet.rows.some(({ cells }) => cells[1] === 'Forensic' && cells[2] === 'Forensic findings'));
+  assert(sheet.rows.some(({ cells }) => cells[1] === 'Intelligence' && cells[2] === 'Content units'));
+  assert(!JSON.stringify(sheet).includes(notes.source.sha256) && !JSON.stringify(sheet).includes('finance@example.test'));
+  if (fullVideo) assert(sheet.rows.some(({ cells }) => cells[1] === 'Intelligence' && cells[2] === 'Timeline tracks'));
   await app.close();
   app = undefined;
-  assert(!(await readdir(profile)).some(name => name.startsWith('forge-intelligence-')));
+  const discarded = await Promise.all((await readdir(path.join(profile, 'privacy-work-v1'))).filter(name => name.startsWith('work-'))
+    .map(name => readFile(path.join(profile, 'privacy-work-v1', name, 'payload', 'timeline.jsonl')).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    })));
+  assert(!discarded.some(Boolean));
   await writeFile(path.join(run, 'reports.json'), JSON.stringify(reports, null, 2));
   console.log(JSON.stringify({ outcome: 'PASS', run, scenarios: Object.keys(reports), publishedReports: true, speech: 'real whisper.cpp', ocrLanguage, faceDetected }));
 } catch (error) {

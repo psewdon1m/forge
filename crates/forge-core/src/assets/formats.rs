@@ -46,7 +46,8 @@ pub(super) fn validate(file: &mut File, format: AssetFormat) -> Result<()> {
                 b"msf1",
             ],
         ),
-        Psd => return psd_dimensions(&header).map(|_| ()),
+        Avif => has_brand(&header, &[b"avif", b"avis"]),
+        Psd | Psb => return photoshop_dimensions(&header, format).map(|_| ()),
         Mp3 => header.starts_with(b"ID3") || frame_sync(&header, 0xe6, 0xe2),
         Flac => header.starts_with(b"fLaC") || id3_payload(file, &header)?.starts_with(b"fLaC"),
         Aac => header.starts_with(b"ADIF") || frame_sync(&header, 0xf6, 0xf0),
@@ -203,12 +204,13 @@ fn portable_executable(file: &mut File, header: &[u8]) -> Result<bool> {
     Ok(&signature == b"PE\0\0")
 }
 
-pub(super) fn psd_dimensions(header: &[u8]) -> Result<(u32, u32)> {
-    if header.len() < 26 || !header.starts_with(b"8BPS\0\x01") {
+pub(super) fn photoshop_dimensions(header: &[u8], format: AssetFormat) -> Result<(u32, u32)> {
+    let version = if format == AssetFormat::Psb { 2 } else { 1 };
+    if header.len() < 26 || !header.starts_with(b"8BPS\0") || header[5] != version {
         return Err(Error::Invalid("Invalid Photoshop image header"));
     }
-    let height = u32::from_be_bytes(header[14..18].try_into().expect("PSD height"));
-    let width = u32::from_be_bytes(header[18..22].try_into().expect("PSD width"));
+    let height = u32::from_be_bytes(header[14..18].try_into().expect("Photoshop image height"));
+    let width = u32::from_be_bytes(header[18..22].try_into().expect("Photoshop image width"));
     if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_PIXELS {
         return Err(Error::Invalid("Image exceeds the 40 megapixel limit"));
     }
@@ -216,18 +218,41 @@ pub(super) fn psd_dimensions(header: &[u8]) -> Result<(u32, u32)> {
 }
 
 pub(super) fn decode(bytes: &[u8], format: AssetFormat, edge: u32) -> Result<DynamicImage> {
+    decode_picture(bytes, format, edge, false, &mut || Ok(()))
+}
+
+pub(super) fn decode_privacy_heif(
+    bytes: &[u8],
+    format: AssetFormat,
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<DynamicImage> {
+    decode_picture(bytes, format, 19_200, true, checkpoint)
+}
+
+fn decode_picture(
+    bytes: &[u8],
+    format: AssetFormat,
+    edge: u32,
+    strict: bool,
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<DynamicImage> {
     let program = executable("FORGE_MEDIA_FFMPEG", "ffmpeg").ok_or(Error::Invalid(
-        "FFmpeg is required to preview HEIC and PSD images",
+        "FFmpeg is required to preview HEIC, AVIF and PSD images",
     ))?;
     let input_format = if format == AssetFormat::Psd {
         "psd_pipe"
     } else {
         "mov"
     };
-    let filter =
+    let scale =
         format!("scale=w='min(iw,{edge})':h='min(ih,{edge})':force_original_aspect_ratio=decrease");
+    let filter = if strict {
+        format!("format=pix_fmts=yuv420p|yuvj420p,{scale},format=rgba")
+    } else {
+        scale
+    };
     let scratch = Scratch::new(format.suffix(), bytes)?;
-    let args = [
+    let mut args = vec![
         "-hide_banner",
         "-v",
         "error",
@@ -244,8 +269,21 @@ pub(super) fn decode(bytes: &[u8], format: AssetFormat, edge: u32) -> Result<Dyn
         "2",
         "-max_pixels",
         "40000000",
-        "-i",
-        "fd:",
+    ];
+    if strict {
+        args.extend([
+            "-xerror",
+            "-noauto_conversion_filters",
+            "-err_detect",
+            "explode",
+            "-noautorotate",
+        ]);
+    }
+    args.extend(["-i", "fd:"]);
+    if strict {
+        args.extend(["-map", "0:v:0"]);
+    }
+    args.extend([
         "-frames:v",
         "1",
         "-vf",
@@ -259,14 +297,17 @@ pub(super) fn decode(bytes: &[u8], format: AssetFormat, edge: u32) -> Result<Dyn
         "-f",
         "image2pipe",
         "pipe:1",
-    ];
+    ]);
     let png = run_raw(
         &program,
         &scratch.directory,
         &args,
         StdFile::open(&scratch.file)?.into(),
-        (Duration::from_secs(12), 32 * 1024 * 1024),
-        &mut || Ok(()),
+        (
+            Duration::from_secs(12),
+            if strict { 64 } else { 32 } * 1024 * 1024,
+        ),
+        checkpoint,
     )?
     .ok_or(Error::Invalid("The HEIC or PSD image could not be decoded"))?;
     decode_image(Cursor::new(png), AssetFormat::Png)

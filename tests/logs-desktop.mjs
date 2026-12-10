@@ -60,6 +60,7 @@ function value(reply) {
 let app = await launch();
 let projectId;
 let correlationId;
+let eventId;
 try {
   const page = await app.firstWindow();
   await chromeCommand(page, 'File', 'Projects');
@@ -76,6 +77,9 @@ try {
   assert.equal(rejected.error.code, 'REVISION_CONFLICT');
   correlationId = rejected.error.correlationId;
   assert.match(correlationId, /^[0-9a-f-]{36}$/);
+  const localError = value(await page.evaluate(() => window.forge.project.logsPage({ before: null, query: 'REVISION_CONFLICT' }))).rows[0];
+  assert.equal(localError.targetId, projectId);
+  eventId = localError.id;
   value(await page.evaluate(input => window.forge.project.apply(input), { ...edit, baseRevision: 0 }));
   await chromeCommand(page, 'File', 'Logs');
   await expect(page.getByRole('heading', { name: 'Logs', exact: true })).toBeVisible();
@@ -186,19 +190,25 @@ const manifest = JSON.parse(await member('manifest.json'));
 const events = (await member('events.jsonl')).trim().split(/\r?\n/).map(JSON.parse);
 const errors = JSON.parse(await member('errors.json'));
 assert.equal(manifest.format, 'forge-diagnostics');
+assert.equal(manifest.schemaVersion, 3);
+assert.equal(manifest.identityScope, 'archive');
 assert.equal(manifest.update, undefined, 'An unmanaged runtime has no verified release context');
 assert.equal(manifest.auditEvents, events.length);
 assert.equal(manifest.errorEvents, errors.length);
 assert.equal(errors.length, 1);
 assert.equal(errors[0].error.code, 'REVISION_CONFLICT');
 assert.equal(errors[0].correlationId, correlationId);
-assert.equal(errors[0].targetId, projectId);
+assert.notEqual(errors[0].targetId, projectId);
+assert.match(errors[0].targetId, /^[0-9a-f-]{36}$/);
+assert.notEqual(errors[0].id, eventId);
+assert.deepEqual(events.find(row => row.correlationId === correlationId), errors[0]);
+assert.equal(events.find(row => row.action === 'apply' && row.outcome === 'success').targetId, errors[0].targetId);
 assert.equal(errors[0].error.stackTrace, null);
 assert(events.some(row => row.action === 'logs-export' && row.outcome === 'canceled'));
 assert(!events.some(row => row.action === 'logs-export' && row.outcome === 'success'));
 const runtime = JSON.parse((await member('raw/runtime-01.jsonl')).trim());
 assert.equal(runtime.action, 'start');
-for (const forbidden of [syntheticPath, syntheticTitle, 'Private note', 'synthetic-fake-token', 'extract-me', 'example.invalid']) {
+for (const forbidden of [syntheticPath, syntheticTitle, 'Private note', 'synthetic-fake-token', 'extract-me', 'example.invalid', projectId, eventId]) {
   assert(!archive.includes(Buffer.from(forbidden)), 'unexpected retained value ' + forbidden);
 }
 

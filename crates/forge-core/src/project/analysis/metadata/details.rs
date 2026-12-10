@@ -7,6 +7,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::project::privacy::coverage::CoverageLedger;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Inspection {
@@ -14,6 +16,8 @@ pub(super) struct Inspection {
     pub mime: String,
     pub fields: Vec<Field>,
     pub fingerprint: String,
+    #[serde(default, skip_serializing_if = "CoverageLedger::is_empty")]
+    pub coverage: CoverageLedger,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dimensions: Option<[u32; 2]>,
     #[serde(default)]
@@ -44,6 +48,8 @@ pub(super) struct Field {
     pub value: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection: Option<super::protected::Protection>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -99,11 +105,10 @@ pub(super) fn detect(bytes: &[u8], name: &str) -> Format {
     if starts(b"\x76\x2f\x31\x01") {
         return kind("OpenEXR", "image/x-exr", "OpenEXR");
     }
-    if starts(b"\x49\x49\x2a\x00")
-        || starts(b"\x4d\x4d\x00\x2a")
-        || starts(b"\x49\x49\x2b\x00")
-        || starts(b"\x4d\x4d\x00\x2b")
-    {
+    if starts(b"II+\0") || starts(b"MM\0+") {
+        return kind("TIFF", "image/tiff", "BigTIFF");
+    }
+    if starts(b"II*\0") || starts(b"MM\0*") {
         return if bytes.get(8..10) == Some(b"CR") {
             kind("Canon RAW / CR2", "image/x-canon-cr2", "TIFF / CR2")
         } else {
@@ -231,12 +236,15 @@ pub(super) fn detect(bytes: &[u8], name: &str) -> Format {
     if starts(b"wOF2") {
         return kind("Web font 2", "font/woff2", "WOFF2");
     }
-    if let Some((text, _)) = text_data(bytes) {
+    if let Some((text, encoding)) = text_data(bytes, legacy_text_extension(&ext)) {
         let text = text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
-        if text.starts_with("<svg") || (text.starts_with("<?xml") && text.contains("<svg")) {
+        let legacy = encoding == crate::text_input::CP1251;
+        if !legacy
+            && (text.starts_with("<svg") || (text.starts_with("<?xml") && text.contains("<svg")))
+        {
             return kind("SVG", "image/svg+xml", "");
         }
-        if ext == "json" || text.starts_with(['{', '[']) {
+        if !legacy && (ext == "json" || text.starts_with(['{', '['])) {
             return kind("JSON", "application/json", "");
         }
         if ext == "csv" {
@@ -259,6 +267,7 @@ impl Inspection {
             mime: format.mime.into(),
             fields: Vec::new(),
             fingerprint,
+            coverage: CoverageLedger::default(),
             dimensions: None,
             location: false,
             embedded_image: None,
@@ -292,7 +301,7 @@ impl Inspection {
         source_tag: Option<&str>,
     ) {
         const MAX_FIELDS: usize = 220;
-        let value: String = value
+        let mut value: String = value
             .to_string()
             .chars()
             .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
@@ -301,12 +310,13 @@ impl Inspection {
         if value.trim().is_empty() {
             return;
         }
+        let protection = super::protected::hide_text(&mut value);
         if let Some(existing) = self
             .fields
             .iter_mut()
             .find(|field| field.group == group && field.label == label)
         {
-            if existing.source_tag.is_none() && existing.value == value {
+            if existing.source_tag.is_none() && existing.value == value && protection.is_none() {
                 existing.source_tag = source_tag.map(str::to_owned);
             }
             return;
@@ -320,6 +330,7 @@ impl Inspection {
             label: label.into(),
             value,
             source_tag: source_tag.map(str::to_owned),
+            protection,
         });
     }
 
@@ -432,33 +443,11 @@ pub(super) fn file_stamp(metadata: &cap_std::fs::Metadata) -> String {
     )
 }
 
-pub(super) fn text_data(bytes: &[u8]) -> Option<(std::borrow::Cow<'_, str>, &'static str)> {
-    for (bom, label, decode) in [
-        (
-            [0xff, 0xfe],
-            "UTF-16 LE",
-            u16::from_le_bytes as fn([u8; 2]) -> u16,
-        ),
-        (
-            [0xfe, 0xff],
-            "UTF-16 BE",
-            u16::from_be_bytes as fn([u8; 2]) -> u16,
-        ),
-    ] {
-        if let Some(rest) = bytes.strip_prefix(&bom) {
-            if rest.len() % 2 != 0 {
-                return None;
-            }
-            let values: Vec<_> = rest.chunks_exact(2).map(|s| decode([s[0], s[1]])).collect();
-            return Some((String::from_utf16(&values).ok()?.into(), label));
-        }
-    }
-    let bom = bytes.strip_prefix(b"\xef\xbb\xbf");
-    Some((
-        std::str::from_utf8(bom.unwrap_or(bytes)).ok()?.into(),
-        if bom.is_some() { "UTF-8 BOM" } else { "UTF-8" },
-    ))
+pub(super) fn legacy_text_extension(extension: &str) -> bool {
+    matches!(extension, "txt" | "md" | "csv" | "tsv")
 }
+
+pub(super) use crate::text_input::decode as text_data;
 
 pub(super) fn builtin(value: &mut Inspection, bytes: &[u8], complete: bool) {
     match value.mime.as_str() {
@@ -566,7 +555,7 @@ fn fbx(value: &mut Inspection, bytes: &[u8]) {
 }
 
 fn text(value: &mut Inspection, bytes: &[u8]) {
-    let Some((input, encoding)) = text_data(bytes) else {
+    let Some((input, encoding)) = text_data(bytes, value.mime != "application/json") else {
         return;
     };
     value.field("Data", Origin::Derived, "Encoding", encoding);
@@ -1118,7 +1107,7 @@ fn xml_elements(xml: &str, element: &str, attribute: &str) -> (usize, Vec<String
 
 fn svg(value: &mut Inspection, bytes: &[u8]) {
     use quick_xml::{Reader, events::Event};
-    let Some((text, _)) = text_data(bytes) else {
+    let Some((text, _)) = text_data(bytes, false) else {
         return;
     };
     let mut parser = Reader::from_str(&text);

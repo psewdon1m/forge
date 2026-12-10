@@ -1,3 +1,4 @@
+use super::privacy::public_report;
 use super::*;
 use crate::{checklist::Checklist, data_links::DataType};
 
@@ -122,15 +123,47 @@ impl Project {
                         );
                     }
                     DataType::MetadataCollection => {
-                        if matches!(&source.content, Content::Portal { type_id, .. } if type_id == crate::workflow::METADATA_CLEANER)
-                        {
-                            workbook.append_metadata(&source.label, self.cleaner_table(source.id));
-                        } else {
-                            workbook.append_metadata(
-                                &source.label,
+                        let (name, rows, public) = match &source.content {
+                            Content::Portal { type_id, .. }
+                                if type_id == crate::workflow::METADATA_CLEANER =>
+                            {
+                                let config =
+                                    crate::workflow::Document::from_content(&source.content)?;
+                                let (rows, public) = self
+                                    .cleaner_table(source.id, config.cleaner_mode()?.versioned());
+                                (
+                                    if public {
+                                        "Sanitization results"
+                                    } else {
+                                        source.label.as_str()
+                                    },
+                                    rows,
+                                    public,
+                                )
+                            }
+                            Content::Portal { type_id, .. }
+                                if type_id == crate::workflow::CONTENT_REDACTION =>
+                            {
+                                ("Mask verification", self.redaction_table(source.id), true)
+                            }
+                            Content::Portal { type_id, .. }
+                                if type_id == crate::workflow::SEMANTIC_DEIDENTIFICATION =>
+                            {
+                                ("Disclosure review", self.semantic_table(source.id), true)
+                            }
+                            _ => (
+                                "Inspection results",
                                 self.metadata_table(space, source.id)?,
-                            );
+                                true,
+                            ),
+                        };
+                        if public {
+                            public_report::check_fields(
+                                std::iter::once(name)
+                                    .chain(rows.iter().flatten().map(String::as_str)),
+                            )?;
                         }
+                        workbook.append_metadata(name, rows, public);
                     }
                     _ => {}
                 }

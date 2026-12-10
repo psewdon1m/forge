@@ -210,6 +210,8 @@ try {
     item.value.path === 'textures/missing.png' && item.value.status === 'unresolved in container'));
   assert.match(observation(usd, 'Inspected file identity'), /^[a-f0-9]{8}:[a-f0-9]{16}$/);
   assert(observation(usd, 'Inspected file hard links') >= 1);
+  assert.equal(usd.observations.find(item => item.property === 'Inspected file identity').evidence.sourceClass,
+    'host_observation');
   assert(usd.blocks.some(block => block.file === texture.id && block.kind === 'IHDR'));
   const destination = path.join(run, 'exported.png');
   await request({ kind: 'metadataExportArtifact', ...selection('scene.usdz'), artifactId: texture.id, destination });
@@ -225,7 +227,8 @@ try {
   const document = await deep('structure.pdf');
   assert(observation(document, 'Object index').length >= 7);
   assert.deepEqual(observation(document, 'Pages inspected')[0].boxes.CropBox, [10, 10, 300, 400]);
-  assert.deepEqual(observation(document, 'Pages inspected')[0].links, ['https://example.test/source']);
+  assert.deepEqual(observation(document, 'Pages inspected')[0].links, ['Private URL present']);
+  assert(!JSON.stringify(document).includes('https://example.test/source'));
   const attachment = document.artifacts.find(item => item.name === 'attached.txt');
   assert.equal(attachment.sha256, sha('hello'));
   const gltf = await deep('scene.gltf');
@@ -255,6 +258,7 @@ try {
     const exr = await deep('sample.exr');
     const channels = observation(exr, 'Part 1 · channels');
     assert(channels.some(channel => channel.name === 'G' && channel.sampleType === 'FLOAT'));
+    assert(exr.coverage.some(entry => entry.analyzer === 'OpenEXR chunk layout' && entry.status === 'complete'));
     const tiff = await deep('sample.tiff');
     assert(tiff.blocks.some(block => block.kind === 'TIFF image file directory' && block.offset > 0));
   }
@@ -266,6 +270,22 @@ try {
     assert.equal(encrypted.sha256, null);
   }
   assert.deepEqual(await request({ kind: 'datasetWorkbook', nodeId: dataset }), before, 'Data must stay stable after Deep inspection');
+  const report = await request({ kind: 'metadataDeep', ...selection('scene.usdz') });
+  const staged = path.join(run, 'deep-report.json');
+  await writeFile(staged, JSON.stringify(report));
+  const reportRequest = { kind: 'metadataReport', ...selection('scene.usdz'), reportKind: 'deep' };
+  await request({ ...reportRequest, staged });
+  const saved = await request(reportRequest);
+  assert.deepEqual(saved.structure.observations.filter(item => item.evidence.sourceClass === 'host_observation'),
+    report.structure.observations.filter(item => item.evidence.sourceClass === 'host_observation'));
+  const { workbook } = await request({ kind: 'datasetWorkbook', nodeId: dataset });
+  const rows = workbook.sheets.flatMap(sheet => sheet.rows);
+  assert(rows.some(({ cells }) => cells[1] === 'Deep' && cells[2] === 'Embedded resources' && Number(cells[3]) > 0),
+    'The public Dataset retains the verified count of embedded resources');
+  const projected = JSON.stringify(workbook);
+  assert(!projected.includes('Meters per unit'), 'Detailed source observations stay in the private report');
+  assert(!projected.includes('Inspected file identity'), 'Dataset excludes host filesystem facts');
+  assert(!projected.includes(observation(usd, 'Inspected file identity')), 'Dataset excludes the host file identity');
   await writeFile(path.join(project, 'scene.usdz'), Buffer.alloc(fixture['scene.usdz'].length));
   const stale = await core.request({ kind: 'metadataExportArtifact', ...selection('scene.usdz'),
     artifactId: texture.id, destination: path.join(run, 'stale.png') });

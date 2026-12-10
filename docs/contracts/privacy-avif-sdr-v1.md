@@ -1,0 +1,11 @@
+# AVIF SDR privacy profile
+
+Forge imports `.avif` as AVIF and previews the primary image through the local FFmpeg decoder. Metadata Cleaner in Safe and Uncompromising can rebuild the single-image profile below as opaque RGB8 PNG. Inspection can inventory AVIF outside this export profile.
+
+Forge reads the BMFF box declarations before invoking the decoder. The verified profile requires one visible `av01` primary item and one continuous extent in local media data. `ispe`, `pixi`, essential `av1C` and `nclx` must describe the same 8-bit, three-channel, Rec.709 and sRGB-transfer image. Limited and full color range are supported when the container and AV1 sequence header agree. Linked Exif and MIME items may exist as metadata. Forge rejects visual properties and item relationships outside this profile, including grids, auxiliary images, rotations, crop, gain maps and alternate representations. [AVIF 1.2.0](https://aomediacodec.github.io/av1-avif/v1.2.0.html) · [AV1 ISO Media File Format Binding](https://aomediacodec.github.io/av1-isobmff/latest-approved.html)
+
+The primary payload must have a reduced still-picture sequence header and one complete frame OBU. Forge compares the dimensions, level, sampling, bit depth and color signaling against the container. Frame sequences, alternate operating points, extension OBUs, super-resolution, film grain and bitstream metadata require separate profiles. The worker accepts up to 32 MiB and 16 million pixels, with a maximum edge of 19,200 pixels. HDR and other visual color conversions require a separate policy.
+
+The local worker decodes the frame with a deadline, a bounded output and an allowlist of input protocols. Forge checks the decoded dimensions against the primary item. The PNG encoder receives only the raster pixels. Verified Saver uses the independent PNG validator and checks the pixel digest, dimensions and verified source lineage before release. Original compressed data, metadata and file structures stay in the source.
+
+Content Redaction uses the same validated canvas and the versioned HEIF SDR renderer identity for AVIF and HEIC. It fills reviewed mask coordinates in the opaque RGB canvas. The final preview and published PNG share one pixel digest. Unsupported HEIF variants cannot produce a verified redaction approval.

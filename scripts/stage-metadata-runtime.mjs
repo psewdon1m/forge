@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { canonical, fileDigest, metadataRuntimeName } from './release-format.mjs';
 import { intelligenceCache, intelligenceDownload, intelligenceSources, stageIntelligenceRuntime, stageOpenVocabulary, vocabularySources } from './stage-intelligence-tools.mjs';
+import { stageOfficeRuntime } from './stage-office-runtime.mjs';
 
 const sources = {
   'python.zip': ['https://www.python.org/ftp/python/3.13.12/python-3.13.12-embed-amd64.zip', '76f238f606250c87c6beac75dccd35ee99070a13490555936abb6cb64ecce3d0'],
@@ -57,7 +58,7 @@ function extract(source, target, members = []) {
   execFileSync('tar.exe', ['-xf', source, '-C', target, ...members], { windowsHide: true, timeout: 120_000, stdio: 'inherit' });
 }
 
-export async function assembleMetadataRuntime(output, version, commitSha) {
+export async function assembleMetadataRuntime(output, version, commitSha, office) {
   await mkdir(intelligenceCache, { recursive: true });
   const scratch = await mkdtemp(path.join(path.dirname(output), 'metadata-stage-'));
   try {
@@ -108,39 +109,53 @@ export async function assembleMetadataRuntime(output, version, commitSha) {
       'Whisper model source: https://github.com/openai/whisper',
       'Tesseract.js Core source: https://github.com/naptha/tesseract.js-core/tree/v7.0.0',
     ].join('\n') + '\n');
+    const officeRuntime = office && await stageOfficeRuntime(office.source, output, office.signedBin, commitSha);
+    const officeSource = `https://github.com/psewdon1m/forge/tree/${commitSha}/resources/privacy-office`;
     await writeRecord(path.join(output, 'metadata-sbom.cdx.json'), {
       bomFormat: 'CycloneDX', specVersion: '1.6', version: 1,
       metadata: { component: { type: 'application', name: 'Forge Metadata Runtime', version } },
-      components: components.map(([type, name, version, license, key]) => ({
+      components: [...components.map(([type, name, version, license, key]) => ({
         type, name, version, licenses: [{ expression: license }],
         hashes: [{ alg: materials[key].algorithm === 'sha512' ? 'SHA-512' : 'SHA-256', content: materials[key].digest }],
         externalReferences: [{ type: 'distribution', url: materials[key].url }],
-      })),
+      })), ...(officeRuntime ? [{ type: 'container', name: 'Forge private Office renderer', version: '7.4.7',
+        hashes: [{ alg: 'SHA-256', content: officeRuntime.sha256 }],
+        externalReferences: [{ type: 'vcs', url: officeSource }],
+        properties: [{ name: 'forge:container-package-inventory', value: '/etc/forge-office-packages' }],
+      }] : [])],
     });
+    const runtimeMaterials = officeRuntime ? { ...materials,
+      'office.tar.gz': { url: officeSource, algorithm: 'sha256', digest: officeRuntime.sha256 },
+    } : materials;
     await writeRecord(path.join(output, 'metadata-provenance.json'), {
-      schemaVersion: 1, version, commitSha, materials,
+      schemaVersion: 1, version, commitSha, materials: runtimeMaterials,
       builder: process.env.GITHUB_WORKFLOW_REF ?? 'local qualification',
       buildRun: process.env.GITHUB_RUN_ID ?? null,
     });
+    return runtimeMaterials;
   } finally {
     if (path.dirname(scratch) === path.dirname(output)) await rm(scratch, { recursive: true, force: true });
   }
 }
 
 export async function packageMetadataRuntime(staging, delivery, version, commitSha, helper) {
+  const officeSource = process.env.FORGE_PRIVACY_OFFICE_RUNTIME;
+  if (!officeSource || !path.isAbsolute(officeSource)) throw new Error('Set FORGE_PRIVACY_OFFICE_RUNTIME to the qualified Office archive directory');
   const scratch = await mkdtemp(path.join(delivery, '.metadata-runtime-'));
   try {
     const source = path.join(scratch, 'component');
-    await assembleMetadataRuntime(source, version, commitSha);
+    const signedBin = path.join(staging, 'resources', 'bin');
+    const runtimeMaterials = await assembleMetadataRuntime(source, version, commitSha, { source: officeSource, signedBin });
     const name = metadataRuntimeName(version);
     const archive = path.join(delivery, name);
     execFileSync(helper, ['pack-metadata-runtime', source, archive], { windowsHide: true, stdio: 'inherit', timeout: 180_000 });
     const bytes = (await stat(archive)).size;
+    if (bytes > 512 * 1024 * 1024) throw new Error('The signed Metadata Runtime exceeds the installer download limit');
     const sha256 = await fileDigest(archive);
     const descriptor = canonical({ schemaVersion: 1, version, commitSha, bytes, sha256 });
-    await writeFile(path.join(staging, 'resources', 'bin', 'metadata-runtime.json'), descriptor, { flag: 'wx' });
+    await writeFile(path.join(signedBin, 'metadata-runtime.json'), descriptor, { flag: 'wx' });
     await writeFile(path.join(delivery, 'forge-metadata-runtime.json'), descriptor, { flag: 'wx' });
-    return { name, bytes, sha256, materials };
+    return { name, bytes, sha256, materials: runtimeMaterials };
   } finally {
     if (path.dirname(scratch) === delivery) await rm(scratch, { recursive: true, force: true });
   }

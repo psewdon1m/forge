@@ -1516,14 +1516,14 @@ button.source-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; 
 .workflow-controls label { display: grid; gap: 3px; font-size: 12px; }
 .workflow-controls input, .workflow-controls select, .workflow-controls textarea { width: 100%; padding: 4px 6px; min-width: 0; }
 .workflow-controls textarea { resize: vertical; }
-.workflow-controls[data-kind="saver"] input, .workflow-controls[data-kind="compressor"] :is(input, select), .converter-format select {
+.workflow-controls[data-kind="saver"] input:not([type=checkbox]), .workflow-controls[data-kind="compressor"] :is(input, select), .converter-format select {
   padding-inline: 0;
   border: 0;
   border-bottom: 1px solid var(--line);
   border-radius: 0;
   background: transparent;
 }
-.workflow-controls[data-kind="saver"] input:focus, .workflow-controls[data-kind="compressor"] :is(input, select):focus, .converter-format select:focus {
+.workflow-controls[data-kind="saver"] input:not([type=checkbox]):focus, .workflow-controls[data-kind="compressor"] :is(input, select):focus, .converter-format select:focus {
   outline: 0;
   border-bottom: 2px solid var(--ink);
   padding-bottom: 3px;
@@ -1537,6 +1537,14 @@ button.source-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; 
 .revision-status { display: grid; gap: 4px; }
 .documentary-plain > .revision-status { grid-column: 1 / -1; width: min(100%, 300px); }
 .workflow-export-path { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 6px; }
+.workflow-controls label.workflow-option { grid-template-columns: auto 1fr; align-items: center; }
+.cleaner-plan { font-size: 11px; }
+.cleaner-plan summary { cursor: pointer; }
+.cleaner-plan p { margin: 4px 0; }
+.cleaner-plan ul { max-height: 9rem; overflow: auto; margin: 4px 0; padding-left: 16px; }
+.cleaner-plan li + li { margin-top: 4px; }
+.cleaner-plan li span { display: block; }
+.workflow-option input[type=checkbox] { width: auto; }
 .workflow-buttons { display: flex; flex-wrap: wrap; gap: 4px; }
 .workflow-controls button { justify-self: start; }
 .card-body .workflow-controls { padding: 7px; }

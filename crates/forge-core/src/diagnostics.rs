@@ -205,18 +205,21 @@ impl Action {
                     "metadataFullVideo",
                     "Metadata Inspection · Analyze full video",
                 ),
-                ("metadataRawExport", "Metadata Inspection · Export raw JSON"),
+                (
+                    "metadataRawExport",
+                    "Metadata Inspection · Export inspection summary",
+                ),
                 (
                     "metadataForensicExport",
-                    "Metadata Inspection · Export Forensic report",
+                    "Metadata Inspection · Export evidence summary",
                 ),
                 (
                     "metadataIntelligenceExport",
-                    "Metadata Inspection · Export Intelligence report",
+                    "Metadata Inspection · Export content analysis summary",
                 ),
                 (
                     "metadataTimelineExport",
-                    "Metadata Inspection · Export video timeline",
+                    "Metadata Inspection · Export video coverage timeline",
                 ),
                 (
                     "metadataEmbeddedExport",
@@ -348,7 +351,7 @@ pub struct Observation {
     occurred_at: Option<i64>,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct EventDetails {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -612,6 +615,7 @@ impl Observation {
 fn safe_error(value: Option<&str>) -> &'static str {
     const CODES: &[&str] = &[
         "ASSET_INTEGRITY",
+        "PRIVACY_WORK_UNAVAILABLE",
         "ASSET_UNAVAILABLE",
         "ARCHIVE_INVALID",
         "AUDIO_SCOPE_UNAVAILABLE",
@@ -709,6 +713,7 @@ fn safe_error(value: Option<&str>) -> &'static str {
 fn error_message(code: &str) -> Option<&'static str> {
     Some(match code {
         "ASSET_INTEGRITY" => "The stored file did not match its integrity check.",
+        "PRIVACY_WORK_UNAVAILABLE" => "The private workspace is unavailable.",
         "ASSET_UNAVAILABLE" => "The source file or asset version could not be read.",
         "AUDIO_SCOPE_UNAVAILABLE" => {
             "Forge could not decode or analyze the audio. Check the file and local media tools."
@@ -1495,6 +1500,44 @@ mod tests {
             project_id: None,
             error_code: code.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn archives_project_and_node_aliases_are_scoped_to_each_export() {
+        let profile = Profile::new();
+        let mut store = Diagnostics::open(&profile.0).unwrap();
+        let project = Uuid::new_v4();
+        let node = Uuid::new_v4();
+        let mut event = observation(Action::RunMetadata, Outcome::Error, Some("ASSET_INTEGRITY"));
+        let correlation = event.correlation_id;
+        event.project_id = Some(project);
+        event.details = Some(EventDetails {
+            node_id: Some(node),
+            ..EventDetails::default()
+        });
+        store.record_at(event, now().unwrap()).unwrap();
+
+        let export = |store: &mut Diagnostics, name| {
+            let destination = profile.0.join(name);
+            store.export(&destination, None).unwrap();
+            let mut archive = zip::ZipArchive::new(File::open(destination).unwrap()).unwrap();
+            let audit: serde_json::Value =
+                serde_json::from_reader(archive.by_name("events.jsonl").unwrap()).unwrap();
+            let errors: Vec<serde_json::Value> =
+                serde_json::from_reader(archive.by_name("errors.json").unwrap()).unwrap();
+            assert_eq!(errors.as_slice(), std::slice::from_ref(&audit));
+            assert_eq!(audit["correlationId"], correlation.to_string());
+            assert_ne!(audit["targetId"], project.to_string());
+            assert_ne!(audit["details"]["nodeId"], node.to_string());
+            assert!(audit["targetId"].is_string());
+            assert!(audit["details"]["nodeId"].is_string());
+            audit
+        };
+        let first = export(&mut store, "first.zip");
+        let second = export(&mut store, "second.zip");
+        assert_ne!(first["id"], second["id"]);
+        assert_ne!(first["targetId"], second["targetId"]);
+        assert_ne!(first["details"]["nodeId"], second["details"]["nodeId"]);
     }
 
     #[test]

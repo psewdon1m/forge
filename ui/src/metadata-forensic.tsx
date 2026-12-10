@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { formatBytes } from './byte-size';
 import { ComparisonStage, comparisonFit, comparisonModes, type ComparisonMode } from './comparison-stage';
-import { useMetadataReport } from './metadata-report';
+import { readerIssueText, useMetadataReport } from './metadata-report';
 import type { MetadataForensic, MetadataSelection } from './project-api';
 
 const confidence: Record<MetadataForensic['findings'][number]['confidence'], string> = {
@@ -70,7 +70,7 @@ function PdfLayerEvidence({ pdfLayers, pdfLayerImages }: MetadataForensic) {
   </section>;
 }
 
-export function ForensicEvidence(selection: MetadataSelection) {
+export function ForensicEvidence({ canRerun, ...selection }: MetadataSelection & { canRerun: boolean }) {
   const [report, setReport] = useMetadataReport(selection, 'forensic');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -97,7 +97,7 @@ export function ForensicEvidence(selection: MetadataSelection) {
         ? await window.forge?.project.exportMetadataRecovered({ ...selection, resourceId: item.id, name: item.name })
         : await window.forge?.project.exportMetadataForensic(selection);
       if (!result?.ok) setMessage(result?.error.message ?? 'The export is unavailable.');
-      else if (result.value) setMessage(item ? 'Recovered resource exported.' : 'Forensic report exported.');
+      else if (result.value) setMessage(item ? 'Recovered resource exported.' : 'Evidence summary exported.');
     } catch {
       setMessage('Could not save the export.');
     } finally {
@@ -107,11 +107,11 @@ export function ForensicEvidence(selection: MetadataSelection) {
 
   return <section className="metadata-report" aria-label="Forensic analysis" aria-busy={busy}>
     <div className="metadata-report-actions">
-      <button type="button" disabled={busy} data-help="Check signatures, file structure and recoverable resources. For PDF, also compare embedded images with visible pages."
+      {canRerun && <button type="button" disabled={busy} data-help="Check signatures, file structure and recoverable resources for this version."
         onClick={() => void run()}>
-        {busy && !report ? 'Analyzing…' : report ? 'Run again' : 'Run forensic scan'}
-      </button>
-      {report && <button type="button" disabled={busy} onClick={() => void exportReport()}>Export forensic report</button>}
+        Re-run Forensic
+      </button>}
+      {report && <button type="button" disabled={busy} onClick={() => void exportReport()}>Export evidence summary</button>}
     </div>
     <p className="metadata-report-message" role="status">{message}</p>
     {report && <>
@@ -154,7 +154,9 @@ export function ForensicEvidence(selection: MetadataSelection) {
           <h3>Check coverage</h3>
           <ul className="metadata-report-list">{report.checks.map(check => <li key={check.name}>
             <details>
-              <summary>{check.name} <span className="metadata-report-status" data-status={check.status}>{statuses[check.status]}</span></summary>
+              <summary>{check.name} <span className="metadata-report-status" data-status={check.status}>
+                {check.reason ? readerIssueText[check.reason] : statuses[check.status]}
+              </span></summary>
               <p>{check.detail}</p>
             </details>
           </li>)}</ul>

@@ -34,6 +34,8 @@ async function nativeNotices(crate) {
 }
 
 function dockerNotices(crates) {
+  const registry = process.env.FORGE_DOCKER_CARGO_REGISTRY ?? 'forge-cargo-registry';
+  if (!/^[a-z0-9][a-z0-9_.-]+$/i.test(registry)) throw new Error('Invalid Docker Cargo registry volume');
   const entries = crates.map(crate => {
     if (!/^\/usr\/local\/cargo\/registry\/src\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.+-]+\/Cargo\.toml$/.test(crate.manifest_path)) {
       throw new Error('Rust notice source is outside the Docker registry cache: ' + crate.name);
@@ -44,7 +46,7 @@ function dockerNotices(crates) {
     'set -eu',
     'index=0',
     'while IFS= read -r directory; do',
-    '  test -f "$directory/Cargo.toml"',
+    '  test -f "$directory/Cargo.toml" || { printf "Missing Cargo manifest: %s\\n" "$directory" >&2; exit 1; }',
     '  for file in "$directory"/*; do',
     '    test -f "$file" && test ! -L "$file" || continue',
     '    name=${file##*/}',
@@ -57,7 +59,7 @@ function dockerNotices(crates) {
     'done',
   ].join('\n');
   const raw = execFileSync('docker', [
-    'run', '--rm', '-i', '--mount', 'type=volume,source=forge-cargo-registry,target=/usr/local/cargo/registry,readonly',
+    'run', '--rm', '-i', '--network', 'none', '--mount', `type=volume,source=${registry},target=/usr/local/cargo/registry,readonly`,
     'forge-core-windows-dev:1.94.1', 'bash', '-c', script,
   ], { input: entries.join('\n') + '\n', encoding: 'utf8', windowsHide: true, maxBuffer: 8 * 1024 * 1024 });
   const grouped = crates.map(() => []);

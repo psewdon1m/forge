@@ -151,8 +151,9 @@ export function DatasetPlain({ projectId, nodeId, workbook, editableSheetCount, 
       if (!current.ok) { report(current.error.message); return; }
       const exportIndex = current.value.workbook.sheets.findIndex(tab => tab.name === sheet.name);
       if (exportIndex < 0) { report('The selected worksheet changed.'); return; }
+      const title = current.value.workbook.sheets.some(tab => tab.publicReport) ? 'report' : current.value.workbook.title;
       const reply = await api.exportWorkbook({ projectId, nodeId, sheet: exportIndex,
-        sourceRevision: current.value.sourceRevision, title: current.value.workbook.title });
+        sourceRevision: current.value.sourceRevision, title });
       if (!reply.ok) report(reply.error.message);
     } catch { report('Could not export the table.'); }
     finally { setFileBusy(false); }

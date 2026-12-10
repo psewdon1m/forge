@@ -1,0 +1,15 @@
+# AVIF grid SDR reconstruction
+
+Metadata Cleaner in Safe and Uncompromising and Content Redaction accept a supported AVIF primary picture assembled from a grid of AV1 still images. The publication is one opaque RGB8 PNG. AVIF uses an HEIF `grid` item as the visible picture and `dimg` references in display order. [AVIF 1.2.0](https://aomediacodec.github.io/av1-avif/v1.2.0.html) · [HEIF technical reference](https://nokiatech.github.io/heif/technical.html)
+
+Core validates the complete image graph, local byte extents, property associations, and dimensions before decoding. The grid must fully cover the canvas. Each tile in the outer row and column must contribute to it. The AV1 tiles must be static, hidden as individual items, 8-bit 4:2:0, at least 64 pixels per edge, and agree on dimensions, Rec.709 matrix and primaries, sRGB transfer, range, and chroma siting. Grid and tile color declarations must agree. Each configuration and sequence header is checked against the declared tile. Each `dimg` target must occur once in the grid's reference array. Linked Exif and MIME metadata may be discarded. A separate visible image, auxiliary image, alternate graph, crop or rotation property, HDR, or external data reference is refused.
+
+FFmpeg decodes each distinct validated image item by ID with automatic pixel-format conversion disabled. Core checks the exact planar YUV byte count, places the luma and chroma rows in display order, and clips the bottom and right edge to the declared canvas. Core converts the assembled canvas once to full-range RGB using the declared range and chroma siting. That gives the conversion access to pixels across tile boundaries. The output encoder receives only the RGB pixels. A separate PNG verifier checks its structure, exact dimensions, and RGB digest. [FFmpeg HEIF tile stream groups](https://ffmpeg.org/pipermail/ffmpeg-cvslog/2024-February/141015.html)
+
+The profile uses a 32 MiB source limit, up to 64 tile positions, and at most 16 million pixels each for the final canvas and the combined uncropped tiles. The render deadline is 30 seconds. A missing or invalid tile stops the batch Signal. In Content Redaction the grid has a separate renderer and approval profile. Masks apply to the assembled canvas and can cross tile boundaries. The reviewed PNG and published PNG share the same pixel digest. Supported single-item AVIF files keep their existing profile. [Single-item AVIF contract](privacy-avif-sdr-v1.md)
+
+Metadata Inspection Deep reports the primary grid dimensions, rows, columns, distinct coded tiles, and color range after the structural checks. Verified release still requires a full decode and the independent PNG pass.
+
+Other decoders can interpolate chroma differently where tile edges meet. The release check uses the exact pixels shown in Forge's approval preview.
+
+The same geometry checks apply to supported HEIC grids and to the dedicated 10-bit PQ profile. [HEIC grid contract](privacy-heic-grid-sdr-v1.md) · [PQ to SDR contract](privacy-heif-pq-to-sdr-v1.md)
