@@ -13,6 +13,42 @@ Before building, publishing or recovering, record the host and checkout or deliv
 
 Use the release and recovery procedures below for repeat operations. If an incident needs a temporary workaround, record its issue or incident ID and removal condition in the operations record. Update the corresponding runbook and retire the workaround when the corrected release is qualified.
 
+## Independent Scheme releases
+
+Scheme uses the version in `packages/scheme-editor/package.json`. Its module
+tag is `scheme-vMAJOR.MINOR.PATCH` at the exact remote Forge `main` commit.
+Forge desktop keeps its `forge-v*` release procedure below.
+
+1. Set the Forge Actions variable `SCHEME_KERNEL_COMPAT_REVISION` to the
+   full Kernel commit used for the browser compatibility tests. For
+   publication, set `SCHEME_KERNEL_COMPAT_TAG` to the published Stable Kernel
+   tag at that commit. The Kernel revision must include the standalone
+   discovery support and the candidate artifact test fixture.
+2. Confirm Forge release immutability is enabled. Allow `scheme-v*` as a
+   tag deployment policy on the existing `forge-release-signing` environment.
+   Keep required reviewers, the existing `forge-v*` policy and the Forge trust
+   key. The signing job receives the production key after approval.
+3. For the pilot, run **Verify Scheme** and **Verify Forge** at the same
+   revision. Record runner minutes and wall time. Keep
+   `FORGE_SCHEME_SCOPED_CI` unset during comparison. After the pilot, set it to
+   `true` to route changes limited to the Scheme package and its desktop
+   test through the smaller lane. Shared paths, ambiguous comparisons and
+   manually dispatched **Verify Forge** runs use the full Forge checks.
+4. Push the exact Scheme tag after the compatible Kernel release is public.
+   **Publish signed Scheme** runs the host checks, qualifies the exact browser
+   candidate under Part 12 and requests signing approval. The publication job
+   verifies the immutable prerelease and downloads each file anonymously
+   before promoting it to Stable with the desktop Latest pointer preserved.
+5. In Kernel, open **Settings → Topology Map** and explicitly check, stage,
+   preview and activate the release. A manual offline rollback selects the
+   preserved previous editor. Both versions use the same map data.
+
+Forge desktop records the Scheme pin in its build provenance. Its release
+candidate checks the source tree and compares the built browser payload to
+the same version's signed Scheme delivery. The initial Scheme 0.0.3 pin can
+use the immutable `forge-v0.0.22` companion until the standalone version is
+published. Kernel's release still verifies its locally bundled signed pin.
+
 ## Local candidate
 
 Use the pinned Windows x64 toolchain and run the desktop tests before preparing a delivery. Local qualification does not require a GitHub signing key.

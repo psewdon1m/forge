@@ -45,6 +45,7 @@ import { MetadataIntelligence } from './metadata-intelligence.mjs';
 import { writePublicTimeline } from './metadata-public-timeline.mjs';
 import { comparePdfParsers, inspectPdfLayers } from './metadata-pdf-layers.mjs';
 import { Transcription, transcribeBundledWav, transcribeLocalWav } from './transcription.mjs';
+import { pipelineComponents } from './pipeline-components.mjs';
 import { metadataRuntime } from './metadata-runtime.mjs';
 import { allowedSiteUrl, clearSiteSession, denySitePermissions, siteViewOptions } from './site-policy.mjs';
 import { SiteBrowser, purgeSiteBrowser } from './site-browser.mjs';
@@ -119,6 +120,9 @@ if (!startupHardwareAcceleration) {
   app.commandLine.appendSwitch('disable-accelerated-video-decode');
 }
 process.env.FORGE_PIPELINE_GPU = hardwareAcceleration ? '1' : '0';
+const components = pipelineComponents(app.getPath('userData'));
+process.env.FORGE_PIPELINE_COMPONENTS = components.root;
+process.env.FORGE_PIPELINE_COMPONENT_WORKER = components.worker;
 const recentProjects = new RecentProjects(app.getPath('userData'));
 const draftProjects = new DraftProjects(app.getPath('userData'));
 const gitBindings = new GitBindings(app.getPath('userData'));
@@ -307,6 +311,21 @@ function projectError(code, message) {
 }
 
 bridge('update-status', async () => ({ ok: true, value: await desktopUpdates.status() }), { needsCore: false });
+bridge('pipeline-components-status', async () => ({ ok: true, value: await components.status() }), { needsCore: false, observe: false });
+bridge('pipeline-component-license', async id => {
+  const url = components.terms(id);
+  if (!url) return projectError('INVALID_INPUT', 'Unknown component.');
+  await shell.openExternal(url);
+  return { ok: true, value: null };
+}, { needsCore: false, observe: false });
+bridge('pipeline-components-install', async id => {
+  try {
+    await components.install(id);
+    return { ok: true, value: await components.status() };
+  } catch (error) {
+    return projectError('PIPELINE_COMPONENT_INSTALL', error.message);
+  }
+}, { needsCore: false, observe: false });
 bridge('metadata-runtime-status', () => ({ ok: true, value: installedMetadata?.status() ?? { state: 'development' } }),
   { needsCore: false, observe: false });
 bridge('metadata-runtime-retry', () => {
@@ -3665,7 +3684,7 @@ bridge('editor-open-canvas-image', async input => {
   if (!current.ok) return current;
   const { projectId, targetId, viewId, draft, inputPort } = input;
   if (draft !== undefined && !validPipelineDraft(draft)) return pipelineDraftLimit();
-  if (inputPort !== undefined && (!draft || !['image', 'reference'].includes(inputPort))) {
+  if (inputPort !== undefined && (!draft || !['image', 'reference', 'depth'].includes(inputPort))) {
     return projectError('INVALID_INPUT', 'Choose an input on the Pipeline preview.');
   }
   const directory = openedDirectory;
@@ -3681,7 +3700,7 @@ bridge('editor-open-canvas-image', async input => {
     await assetOpen.discard(copy.value.directory);
     return projectError('PROJECT_CHANGED', 'The image source changed.');
   }
-  return { ok: true, value: { src: await assetOpen.presentImage(copy.value, true), frame } };
+  return { ok: true, value: { src: await assetOpen.presentImage({ ...copy.value, editorPixels: input.pixelReadable === true }, true), frame } };
 });
 
 bridge('edit-text-asset', async input => {

@@ -79,6 +79,8 @@ jobs:
           FORGE_RELEASE_PUBLIC_KEY_HEX: ${{ vars.FORGE_RELEASE_PUBLIC_KEY_HEX }}
           FORGE_DELIVERY_OUTPUT: ${{ runner.temp }}/forge-qualified-delivery
           FORGE_PRIVACY_OFFICE_RUNTIME: ${{ runner.temp }}/forge-office-runtime
+          FORGE_VERIFY_SCHEME_PIN: '1'
+          GH_TOKEN: ${{ github.token }}
         run: ./scripts/package.ps1 -Channel candidate
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -121,9 +123,21 @@ jobs:
             node scripts/release-policy.mjs run candidate "$candidate_commit" "$CANDIDATE_ID"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$REVIEW_ID" |
             node scripts/release-policy.mjs run review "$candidate_commit" "$REVIEW_ID"
-          gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/verify.yml/runs" \
-            -f head_sha="$candidate_commit" -f branch=main -f event=push -f status=success | jq -e --arg commit "$candidate_commit" '
-              any(.workflow_runs[]; .head_sha == $commit and .head_branch == "main" and .conclusion == "success")' > /dev/null
+          full_verify=false
+          runs="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/verify.yml/runs" \
+            -f head_sha="$candidate_commit" -f branch=main -f status=success \
+            --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch") | [.id, .run_attempt] | @tsv')"
+          while IFS=$'\t' read -r run attempt; do
+            if [[ -z "$run" ]]; then continue; fi
+            jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/attempts/$attempt/jobs?per_page=100")"
+            if jq -e --arg commit "$candidate_commit" '
+              any(.jobs[]; .head_sha == $commit and .name == "Full Forge qualification" and .conclusion == "success")' \
+              <<< "$jobs" > /dev/null; then
+              full_verify=true
+              break
+            fi
+          done <<< "$runs"
+          test "$full_verify" = true
           echo "candidate_id=$CANDIDATE_ID" >> "$GITHUB_OUTPUT"
           echo "tag=$(jq -r .tag qualified.json)" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093

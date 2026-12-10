@@ -36,7 +36,7 @@ import type { LayoutExportRequest } from '../../apps/desktop/layout-export-confi
 import { DocumentaryPlain } from './documentary-plain';
 import { Welcome } from './welcome';
 import { WebSearch } from './web-search';
-import type { CalendarEntry, AssetRef, CinemaAction, CinemaJournal, DataType, ChecklistData, ChecklistItem, DataLink, DatasetCellAddress, DatasetWorkbook, EditorDocument, FileDrop, GalleryItem, ImportProgress, LinkPort, ModelResult, PaletteColors, ProjectChange, ProjectGroup, ProjectGroupFrame, ProjectNode, ProjectNodeSize, ProjectPosition, ProjectView, ProjectViewport, RecentProject, ResearchDocument, SchemeDocument, SiteData, SourceBookmark, SpaceColor } from './project-api';
+import type { CalendarEntry, AssetRef, PipelineComponentId, CinemaAction, CinemaJournal, DataType, ChecklistData, ChecklistItem, DataLink, DatasetCellAddress, DatasetWorkbook, EditorDocument, FileDrop, GalleryItem, ImportProgress, LinkPort, ModelResult, PaletteColors, ProjectChange, ProjectGroup, ProjectGroupFrame, ProjectNode, ProjectNodeSize, ProjectPosition, ProjectView, ProjectViewport, RecentProject, ResearchDocument, SchemeDocument, SiteData, SourceBookmark, SpaceColor } from './project-api';
 import { LinkedNoteValues, NoteInputContext, liveNoteLinks } from './note-input';
 import { checklistSummary, checklistType } from './checklist';
 import { CanvasTextCard, CardOutputs, InlineEditingContext, SpacePort, outputLabel } from './canvas-text-card';
@@ -644,6 +644,7 @@ function Workspace() {
   const [recentLoaded, setRecentLoaded] = useState(false);
   const launchPreferencesApplied = useRef(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('workspace');
+  const [selectedComponent, setSelectedComponent] = useState<PipelineComponentId>();
   const [initialLogsQuery, setInitialLogsQuery] = useState('');
   const [documentationPage, setDocumentationPage] = useState('quick-start');
   const [recentMenu, setRecentMenu] = useState<{ id: string; screen: ProjectPosition }>();
@@ -2181,6 +2182,7 @@ function Workspace() {
 
   function navigate(page: Destination, logsQuery = '') {
     if (workingProject.current) return;
+    setSelectedComponent(undefined);
     setSpaceMenu(undefined);
     if (activeImport.current && page !== 'Space') {
       notify('Leave Space', 'warning', 'Finish or cancel the file import before leaving Space.');
@@ -2597,6 +2599,11 @@ function Workspace() {
         : node.data.scheme || node.data.editor
         ? <React.Suspense fallback={<p role="status">Loading {node.data.editor ? 'Pipeline' : 'Scheme'}…</p>}><SchemePlain key={node.id} projectId={projectId.current} canvasId={node.id} actions={schemeActions}
             editorId={node.data.editor ? node.id : undefined}
+            onOpenComponent={node.data.editor ? id => {
+              setSelectedComponent(id);
+              setSettingsSection('components');
+              setDestination('Settings');
+            } : undefined}
             onRunBatch={node.data.editor ? () => void runPipelineBatch(node.id) : undefined}
             document={node.data.scheme ?? node.data.editor?.canvas ?? legacyEditorCanvas}
             onImportFiles={position => importFiles(position, undefined, undefined, undefined, undefined, node.id)}
@@ -3391,6 +3398,10 @@ function Workspace() {
     </>}
 
     {destination === 'Settings' && <SettingsWorkspace section={settingsSection} onSection={setSettingsSection} settings={settings}
+      selectedComponent={selectedComponent} onBackToPipeline={selectedComponent ? () => {
+        setSelectedComponent(undefined);
+        setDestination('Space');
+      } : undefined}
       gpu={gpu} hotkeys={hotkeys} busy={pendingWrites > 0 || working} version={appVersion} channel={appChannel}
       project={realProject ? { projectId: projectId.current, baseRevision: revision.current } : undefined}
       onOpenLogs={query => navigate('Logs', query)} onOpenGuide={section => {

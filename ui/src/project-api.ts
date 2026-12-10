@@ -111,7 +111,18 @@ export type EditorMaskGeometry =
   | { kind: 'polygon'; points: EditorMaskPoint[] };
 export type EditorShapeMask = { geometry: EditorMaskGeometry; feather: number; opacity: number; invert: boolean };
 export type EditorCurveInput = { kind: 'image'; src: string } | { kind: 'sample'; values: [number, number, number, number] };
-export type EditorInputPort = 'image' | 'reference' | 'background' | 'foreground' | 'mask' | 'controls' | 'audio'
+export type PipelineComponentId = 'biRefNetV2' | 'sam3' | 'parallax';
+export type PipelineComponentsStatus = {
+  id: PipelineComponentId; title: string; detail: string; bytes: number; runtimeNeeded: boolean; runtimeDiskReserve?: number;
+  state: 'available' | 'unavailable' | 'preparing' | 'downloading' | 'verifying' | 'failed' | 'installed';
+  received?: number; message?: string;
+};
+export type SelectionPoint = { x: number; y: number; include: boolean };
+export type PipelineComponentSettings =
+  | { kind: 'autoMask' }
+  | { kind: 'selectObject'; prompt: string; points: SelectionPoint[]; candidate: number }
+  | { kind: 'parallax'; strength: number; x: number; y: number };
+export type EditorInputPort = 'depth' | 'image' | 'reference' | 'background' | 'foreground' | 'mask' | 'controls' | 'audio'
   | 'luma' | 'blueDifference' | 'redDifference' | 'alpha';
 export type EditorCrop = { top: number; right: number; bottom: number; left: number; rotation: number };
 export type PipelineMediaPort = 'mediaA' | 'mediaB';
@@ -131,7 +142,7 @@ export type PipelineSourceInfo = {
   raw?: { camera: string; profile: string; whiteBalance: boolean; width: number; height: number };
   exr?: { deepParts: number; passes: { id: string; label: string; channels: string[]; width: number; height: number; color: boolean }[] };
 };
-export type SchemeKind = 'rectangle' | 'ellipse' | 'diamond' | 'text' | 'line' | 'note' | 'checklist' | 'asset' | 'arrow' | 'import' | 'export' | 'view' | 'crop' | 'vectorscope' | 'histogram' | 'rgbParade' | 'waveform' | 'frequencySpectrum' | 'spectrogram' | 'audioWaveform' | 'oscilloscope' | 'background' | 'frame' | 'transform' | 'merge' | 'editorText' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | 'inverseMatrix' | 'invert' | 'tonalAdjustment' | 'chromaticAdjustment' | 'statisticalAdjustment' | 'processingControls' | 'rawDevelop' | 'exrSlicer' | 'junction';
+export type SchemeKind = 'rectangle' | 'ellipse' | 'diamond' | 'text' | 'line' | 'note' | 'checklist' | 'asset' | 'arrow' | 'import' | 'export' | 'view' | 'crop' | 'vectorscope' | 'histogram' | 'rgbParade' | 'waveform' | 'frequencySpectrum' | 'spectrogram' | 'audioWaveform' | 'oscilloscope' | 'background' | 'frame' | 'transform' | 'merge' | 'editorText' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | 'inverseMatrix' | 'invert' | 'tonalAdjustment' | 'chromaticAdjustment' | 'statisticalAdjustment' | 'processingControls' | 'rawDevelop' | 'exrSlicer' | 'autoMask' | 'selectObject' | 'parallax' | 'junction';
 export type SchemeElement = {
   id: string; kind: SchemeKind; position: ProjectPosition; width: number; height: number; text: string; angle?: number;
   color?: SpaceColor;
@@ -155,12 +166,13 @@ export type SchemeElement = {
   grade?: EditorGradeSettings;
   controls?: EditorProcessingControls;
   rawDevelop?: EditorRawDevelop;
+  component?: PipelineComponentSettings;
   delivery?: 'auto' | 'sdrPng' | 'linearExr';
   arrow?: { kind: 'straight' | 'bezier'; points: ProjectPosition[]; from?: string; to?: string };
 };
 export type PipelineColorChannel = 'r' | 'g' | 'b' | 'y' | 'cb' | 'cr' | 'u' | 'v' | 'a';
 export type SchemeConnection = { id: string; from: string; to: string; route: 'straight' | 'orthogonal'; text: string;
-  sourcePort?: 'text' | 'image' | 'controls' | 'routed' | PipelineMediaPort | { layer: string } | { channel: PipelineColorChannel }; targetPort?: EditorInputPort };
+  sourcePort?: 'text' | 'image' | 'mask' | 'depth' | 'controls' | 'routed' | PipelineMediaPort | { layer: string } | { channel: PipelineColorChannel }; targetPort?: EditorInputPort };
 export type SchemeGraph = { elements: SchemeElement[]; lines: SchemeConnection[]; groups?: ProjectGroup[] };
 export type SchemeDocument = SchemeGraph & { viewport: ProjectViewport };
 export type VideoFormat = 'webm' | 'mp4' | 'mov' | 'mkv';
@@ -808,6 +820,9 @@ declare global {
         runMetadata(input: AnalysisRun): Promise<Reply<MetadataSummary>>;
         metadataStatus(input: AnalysisTarget): Promise<Reply<AnalysisStatus<MetadataSummary>>>;
         metadataAutoStatus(input: MetadataSelection): Promise<Reply<MetadataAutoStatus | null>>;
+        pipelineComponentsStatus(): Promise<Reply<PipelineComponentsStatus[]>>;
+        openPipelineComponentTerms(id: PipelineComponentId): Promise<Reply<null>>;
+        installPipelineComponent(id: PipelineComponentId): Promise<Reply<PipelineComponentsStatus[]>>;
         metadataRuntimeStatus(): Promise<Reply<MetadataRuntimeStatus>>;
         retryMetadataRuntime(): Promise<Reply<MetadataRuntimeStatus>>;
         metadataCleanerStatus(input: AnalysisTarget): Promise<Reply<MetadataCleanerStatus>>;
@@ -898,7 +913,7 @@ declare global {
         editorOpenImage(input: AssetSelection): Promise<Reply<{ src: string }>>;
         runPipelineBatch(input: { projectId: string; nodeId: string; operationId: string; baseRevision: number }): Promise<Reply<ProjectView>>;
         pipelineSourceInfo(input: AssetSelection): Promise<Reply<PipelineSourceInfo>>;
-        editorOpenCanvasImage(input: { projectId: string; targetId: string; viewId: string; draft?: SchemeDocument; previewEdge?: number; inputPort?: 'image' | 'reference' }): Promise<Reply<{ src: string; frame?: EditorFrame }>>;
+        editorOpenCanvasImage(input: { projectId: string; targetId: string; viewId: string; draft?: SchemeDocument; previewEdge?: number; inputPort?: 'image' | 'reference' | 'depth'; pixelReadable?: boolean }): Promise<Reply<{ src: string; frame?: EditorFrame }>>;
         editorImageDimensions(input: AssetSelection): Promise<Reply<[number, number]>>;
         editorFonts(input: { projectId: string }): Promise<Reply<EditorFontFamily[]>>;
         editorCorrectorScopes(input: { projectId: string; targetId: string; correctorId: string }): Promise<Reply<EditorCorrectorScopes | null>>;

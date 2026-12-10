@@ -5,6 +5,7 @@ import path from 'node:path';
 
 export const releaseBase = 'https://github.com/psewdon1m/forge/releases/download';
 export const stableVersion = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+export const schemeVersion = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/;
 export const commitFormat = /^[0-9a-f]{40}$/;
 export const manifestDomain = 'forge.release.v1\0';
 export const schemeManifestDomain = 'forge.scheme-web.v1\0';
@@ -43,6 +44,8 @@ export async function verifySchemeManifest(directory, tag, revision) {
   const manifest = JSON.parse(bytes.toString('utf8'));
   const asset = path.join(directory, schemeAssetName);
   if (bytes.length > 8192 || manifest.format !== 'forge-scheme-web-v1' || !stableVersion.test(manifest.version) ||
+      (tag.startsWith('scheme-v') && (!schemeVersion.test(manifest.version) ||
+        manifest.version === '0.0.0' || tag !== 'scheme-v' + manifest.version)) ||
       manifest.releaseTag !== tag || manifest.sourceRevision !== revision || manifest.protocol !== 1 ||
       !Array.isArray(manifest.documentSchemas) || !manifest.documentSchemas.includes(1) ||
       manifest.artifact?.name !== schemeAssetName || manifest.artifact.size < 1 || manifest.artifact.size > 2 * 1024 * 1024 ||

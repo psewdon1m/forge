@@ -10,6 +10,7 @@ import { packageMetadataRuntime } from './stage-metadata-runtime.mjs';
 import { stageXray } from './stage-xray.mjs';
 import { xrayRelease, xraySource } from '../apps/desktop/xray-release.mjs';
 import { bootstrapName, candidateDeliveryFiles, canonical, commitFormat, fileDigest, packageName, schemeRequired, stableVersion, verifySchemeManifest } from './release-format.mjs';
+import { verifyDesktopSchemePin } from './verify-desktop-scheme-pin.mjs';
 import { applyWindowsMetadata, electronRuntimeFiles } from './windows-metadata.mjs';
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
@@ -181,7 +182,8 @@ try {
     bundlePdfLib(),
     cp(path.join(root, 'apps'), path.join(app, 'apps'), { recursive: true, filter: file => {
       const relative = path.relative(path.join(root, 'apps'), file);
-      return relative === '' || relative === 'desktop' || relative === path.join('desktop', 'alembic-preview.py')
+      return relative === '' || relative === 'desktop' || ['alembic-preview.py', 'pipeline-component-worker.py', 'pipeline-base-requirements.txt', 'pipeline-sam3-requirements.txt']
+          .some(file => relative === path.join('desktop', file))
         || (relative.startsWith('desktop' + path.sep) && /\.(?:mjs|cjs|png|ico)$/.test(relative));
     } }),
     cp(path.join(root, 'node_modules', 'occt-import-js'), path.join(app, 'node_modules', 'occt-import-js'), {
@@ -214,9 +216,12 @@ try {
       properties: [{ name: 'forge:metadata-runtime-sbom', value: metadataRuntime.name + '#metadata-sbom.cdx.json' }],
     }] : [])],
   });
+  let scheme;
   if (schemeRequired(version)) {
     execFileSync(process.execPath, [path.join(root, 'scripts/build-scheme.mjs'), output, 'forge-v' + version, commitSha], { stdio: 'inherit' });
-    await verifySchemeManifest(output, 'forge-v' + version, commitSha);
+    const manifest = JSON.parse(await verifySchemeManifest(output, 'forge-v' + version, commitSha));
+    scheme = { version: manifest.version, sourceRevision: manifest.sourceRevision, browserSha256: manifest.artifact.sha256 };
+    if (process.env.FORGE_VERIFY_SCHEME_PIN === '1') scheme.pin = await verifyDesktopSchemePin(output, anchor);
   }
   const files = candidateDeliveryFiles(version, Boolean(metadataRuntime)).slice(0, -1);
   const subjects = await Promise.all(files.map(async name => ({ name, digest: { sha256: await fileDigest(path.join(output, name)) } })));
@@ -226,6 +231,7 @@ try {
     predicateType: 'https://github.com/psewdon1m/forge/provenance/build/v1',
     predicate: {
       source: { repository: 'https://github.com/psewdon1m/forge', commitSha },
+      ...(scheme ? { scheme } : {}),
       releasePublicKeySha256: createHash('sha256').update(Buffer.from(anchor, 'hex')).digest('hex'),
       builder: { workflow: process.env.GITHUB_WORKFLOW_REF ?? 'local qualification', run: process.env.GITHUB_RUN_ID ?? null },
       materials: [

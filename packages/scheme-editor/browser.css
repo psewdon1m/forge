@@ -1,7 +1,13 @@
 :root, body, #scheme-root, .browser-scheme { height: 100%; }
-.browser-scheme { display: grid; grid-template-rows: auto minmax(0, 1fr); }
-.browser-scheme-toolbar, .browser-scheme-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.browser-scheme-toolbar { padding: 6px; border-bottom: 1px solid var(--line); }
-.browser-scheme-toolbar button { padding: 5px 8px; }
-.browser-scheme-surface { position: relative; min-height: 0; }
-.browser-scheme-surface .scheme-panel { position: absolute; inset: 0; }
+:root, body { overflow: clip; }
+.browser-scheme { --window-gutter: 12px; position: relative; }
+.browser-scheme .scheme-canvas { contain: none; }
+.browser-scheme-history { position: absolute; z-index: 5; inset-block-start: var(--window-gutter); inset-inline-start: var(--window-gutter); }
+.browser-scheme-history .quick-history { display: flex; gap: 4px; border: 0; padding: 0; }
+.browser-scheme .space-minimap { max-width: calc(100% - 2 * var(--window-gutter) - 174px); height: auto; }
+.browser-scheme .statusbar { flex-wrap: wrap; column-gap: 8px; }
+.browser-scheme .zoom { margin-inline-end: 0; }
+.browser-scheme .space-command-menu { max-width: calc(100% - 16px); scrollbar-width: none; }
+@media (max-width: 250px) {
+  .browser-scheme .space-minimap { max-width: 50%; bottom: 58px; }
+}

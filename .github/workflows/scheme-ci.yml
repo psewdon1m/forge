@@ -1,0 +1,140 @@
+name: Verify Scheme
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    outputs:
+      tag:
+        value: ${{ jobs.qualification.outputs.tag }}
+      revision:
+        value: ${{ jobs.qualification.outputs.revision }}
+      asset:
+        value: ${{ jobs.qualification.outputs.asset }}
+      manifest:
+        value: ${{ jobs.qualification.outputs.manifest }}
+      report:
+        value: ${{ jobs.qualification.outputs.report }}
+      artifact:
+        value: ${{ jobs.qualification.outputs.artifact }}
+
+permissions:
+  contents: read
+
+jobs:
+  kernel-contract:
+    name: Verify exact browser candidate in Kernel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      KERNEL_COMPAT_REVISION: ${{ vars.SCHEME_KERNEL_COMPAT_REVISION }}
+    outputs:
+      kernel: ${{ steps.pin.outputs.kernel }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.14.0'
+          package-manager-cache: false
+      - name: Validate the compatibility input and build the browser artifact once
+        id: pin
+        run: |
+          set -euo pipefail
+          [[ "$KERNEL_COMPAT_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          echo "kernel=$KERNEL_COMPAT_REVISION" >> "$GITHUB_OUTPUT"
+          echo "KERNEL_SCHEME_CANDIDATE_DIR=$RUNNER_TEMP/scheme-candidate" >> "$GITHUB_ENV"
+          tag="$(node scripts/scheme-qualification.mjs identity)"
+          npm ci --ignore-scripts --no-audit --no-fund
+          node scripts/build-scheme.mjs "$RUNNER_TEMP/scheme-candidate" "$tag" "$(git rev-parse HEAD)"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: psewdon1m-exocortex/kernel
+          ref: ${{ steps.pin.outputs.kernel }}
+          path: kernel-compat
+          persist-credentials: false
+      - name: Test the candidate in Kernel Settings, including offline rollback and map persistence
+        working-directory: kernel-compat
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$KERNEL_COMPAT_REVISION"
+          grep -q KERNEL_SCHEME_CANDIDATE_DIR tests/scheme-release-fixture.js
+          npm ci --no-audit --no-fund
+          node --test tests/scheme-editor.test.js
+          npm run build
+          npx playwright install --with-deps chromium
+          npx playwright test tests/e2e/scheme-update.spec.ts
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: upload
+        with:
+          name: scheme-browser-candidate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scheme-candidate/
+          if-no-files-found: error
+          retention-days: 14
+
+  forge-contract:
+    name: Verify Scheme in Forge Desktop
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.14.0'
+          package-manager-cache: false
+      - name: Compile the desktop runtime and run the Scheme smoke test
+        run: |
+          ./scripts/setup.ps1
+          cargo build --locked --release -p forge-core
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path '.local/bin' -Force | Out-Null
+          Copy-Item -LiteralPath 'target/release/forge-core.exe' -Destination '.local/bin/forge-core.exe'
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/scheme-desktop.mjs
+
+  qualification:
+    name: Bind qualification to the tested Scheme bytes
+    needs: [kernel-contract, forge-contract]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.qualification.outputs.tag }}
+      revision: ${{ steps.qualification.outputs.revision }}
+      asset: ${{ steps.qualification.outputs.asset }}
+      manifest: ${{ steps.qualification.outputs.manifest }}
+      report: ${{ steps.qualification.outputs.report }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.14.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.kernel-contract.outputs.artifact }}
+          path: candidate/
+          merge-multiple: true
+      - name: Evaluate the pinned Part 12 catalog for Scheme
+        id: qualification
+        env:
+          KERNEL_COMPAT_REVISION: ${{ needs.kernel-contract.outputs.kernel }}
+          KERNEL_COMPAT_TAG: ${{ vars.SCHEME_KERNEL_COMPAT_TAG }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/scheme-qualification.mjs candidate
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: upload
+        with:
+          name: scheme-qualified-candidate-${{ github.run_attempt }}
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 30

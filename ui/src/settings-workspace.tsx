@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowRight, BookOpen, FileSearch, Gauge, Grid2X2, HardDrive, Keyboard, Play, RefreshCw, Rocket, Search, X } from 'lucide-react';
+import { ArrowRight, BookOpen, FileSearch, Gauge, Grid2X2, HardDrive, Keyboard, Package, Play, RefreshCw, Rocket, Search, X } from 'lucide-react';
 import { BackupSettings } from './backup-settings';
 import { editorRenderLogQuery, layoutLogQuery, LogStorageSettings, metadataLogQuery } from './diagnostics-logs';
 import { HotkeySettings, type useHotkeys } from './hotkeys';
 import type { Notify } from './notifications';
-import type { DesktopPreferences, MetadataRuntimeStatus, ProjectLocation } from './project-api';
+import { PipelineComponentSettings } from './pipeline-component-settings';
+import type { DesktopPreferences, MetadataRuntimeStatus, PipelineComponentId, ProjectLocation } from './project-api';
 import { UninstallSettings } from './uninstall-settings';
 import { UpdateSettings } from './update-settings';
 import type { useHardwareAcceleration, useSettings } from './use-settings';
@@ -22,6 +23,8 @@ const sections = [
     fields: ['Default volume', 'Loop audio and video'] },
   { id: 'metadata', title: 'File analysis', icon: FileSearch, description: 'Check the extended local runtime for Metadata Inspection and Metadata Cleaner.',
     fields: ['Metadata runtime', 'Retry installation', 'View Metadata logs', 'ExifTool', 'FFmpeg', 'FFprobe', 'PDF layers', 'C2PA', 'Intelligence', 'YOLOX', 'OWL-ViT', 'OCR', 'Whisper', 'OpenUSD'] },
+  { id: 'components', title: 'Components', icon: Package, description: 'Install models for Pipeline on this computer.',
+    fields: ['BiRefNet v2', 'Auto Mask', 'SAM 3', 'Select Object', 'Depth Anything V2', 'Parallax'] },
   { id: 'keyboard', title: 'Keyboard', icon: Keyboard, description: 'Customize keyboard shortcuts and restore their defaults.',
     fields: ['Keyboard shortcuts', 'Reset shortcuts'] },
   { id: 'storage', title: 'Storage & backups', icon: HardDrive, description: 'Choose where projects start, manage backups, and control log storage.',
@@ -34,7 +37,7 @@ export type SettingsSection = typeof sections[number]['id'];
 type Props = {
   section: SettingsSection; onSection: (section: SettingsSection) => void;
   settings: ReturnType<typeof useSettings>; gpu: ReturnType<typeof useHardwareAcceleration>; hotkeys: ReturnType<typeof useHotkeys>;
-  busy: boolean; version?: string; channel: string;
+  busy: boolean; version?: string; channel: string; selectedComponent?: PipelineComponentId; onBackToPipeline?: () => void;
   project?: { projectId: string; baseRevision: number }; onOpenLogs: (query?: string) => void; onOpenGuide: (section: SettingsSection) => void; notify: Notify;
 };
 
@@ -198,7 +201,7 @@ function Volume({ value, disabled, change }: { value: number; disabled: boolean;
   </SettingRow>;
 }
 
-export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, busy, version, channel, project, onOpenLogs, onOpenGuide, notify }: Props) {
+export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, busy, version, channel, project, onOpenLogs, onOpenGuide, notify, selectedComponent, onBackToPipeline }: Props) {
   const [query, setQuery] = useState('');
   const content = useRef<HTMLElement>(null);
   const focusBackup = useRef(false);
@@ -324,6 +327,7 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
           <p className="settings-behavior">File playback continues when you open another view in the same project. Reopen the source player to pause it.</p>
         </div>}
         {section === 'metadata' && <MetadataRuntimeSettings onOpenLogs={() => onOpenLogs(metadataLogQuery)} />}
+        {section === 'components' && <PipelineComponentSettings selected={selectedComponent} onBack={onBackToPipeline} />}
         {section === 'keyboard' && <HotkeySettings hotkeys={hotkeys} />}
         {section === 'storage' && <>
           <ProjectLocationSetting disabled={busy} />

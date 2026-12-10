@@ -1,0 +1,193 @@
+name: Publish signed Scheme
+
+on:
+  push:
+    tags: ['scheme-v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scheme-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    if: github.repository == 'psewdon1m/forge'
+    uses: ./.github/workflows/scheme-ci.yml
+
+  sign:
+    needs: qualify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: forge-release-signing
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.14.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.qualify.outputs.artifact }}
+          path: candidate/
+          merge-multiple: true
+      - name: Sign the qualified manifest without checking out repository code
+        env:
+          FORGE_RELEASE_SIGNING_KEY: ${{ secrets.FORGE_RELEASE_SIGNING_KEY }}
+          FORGE_RELEASE_PUBLIC_KEY_HEX: ${{ vars.FORGE_RELEASE_PUBLIC_KEY_HEX }}
+          TAG: ${{ needs.qualify.outputs.tag }}
+          REVISION: ${{ needs.qualify.outputs.revision }}
+          ASSET_SHA: ${{ needs.qualify.outputs.asset }}
+          MANIFEST_SHA: ${{ needs.qualify.outputs.manifest }}
+          REPORT_SHA: ${{ needs.qualify.outputs.report }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          read -r -d '' signer <<'JS' || true
+          import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
+          import { readFileSync } from 'node:fs';
+          import { mkdir, readFile, writeFile } from 'node:fs/promises';
+          const { TAG, REVISION, ASSET_SHA, MANIFEST_SHA, REPORT_SHA, GITHUB_REF, FORGE_RELEASE_PUBLIC_KEY_HEX } = process.env;
+          if (!/^scheme-v(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/.test(TAG) ||
+              TAG === 'scheme-v0.0.0' || GITHUB_REF !== 'refs/tags/' + TAG ||
+              !/^[a-f\d]{40}$/.test(REVISION)) throw new Error('Invalid qualified Scheme identity');
+          const github = async endpoint => {
+            const response = await fetch('https://api.github.com/repos/psewdon1m/forge' + endpoint,
+              { headers: { Authorization: 'Bearer ' + process.env.GH_TOKEN }, redirect: 'error', signal: AbortSignal.timeout(15_000) });
+            if (!response.ok) throw new Error('Could not verify the protected Scheme ref');
+            return response.json();
+          };
+          const [main, tagged] = await Promise.all([github('/git/ref/heads/main'), github('/commits/' + TAG)]);
+          if (main.object.sha !== REVISION || tagged.sha !== REVISION) throw new Error('Main or the Scheme tag changed after qualification');
+          const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+          const manifestName = 'forge-scheme-web.json';
+          const assetName = manifestName + '.gz';
+          const reportName = 'known-problems-report.json';
+          const [manifestBytes, asset, reportBytes] = await Promise.all(
+            [manifestName, assetName, reportName].map(name => readFile('candidate/' + name)));
+          const manifest = JSON.parse(manifestBytes);
+          const report = JSON.parse(reportBytes);
+          if (digest(manifestBytes) !== MANIFEST_SHA || digest(asset) !== ASSET_SHA || digest(reportBytes) !== REPORT_SHA ||
+              manifest.releaseTag !== TAG || manifest.sourceRevision !== REVISION || TAG !== 'scheme-v' + manifest.version ||
+              manifest.artifact?.name !== assetName || manifest.artifact.size !== asset.length ||
+              manifest.artifact.sha256 !== ASSET_SHA || report.service !== 'scheme' || report.release_tag !== TAG ||
+              report.revision !== REVISION || report.candidate_sha256 !== ASSET_SHA) {
+            throw new Error('The Scheme artifact set differs from the qualified bytes');
+          }
+          const finalEvidence = new Map([
+            ['REL-06', 'The exact qualified manifest is signed and verified against the asset contents.'],
+            ['TRUST-03', 'The signature verifies under the configured Forge release trust anchor.'],
+            ['REL-09', 'The publication job verifies the complete draft asset set and anonymously retrieves each published file by exact Stable tag.'],
+          ]);
+          const ids = new Set();
+          for (const row of report.checks) {
+            if (ids.has(row.id) || !['PASS', 'N/A', 'UNKNOWN'].includes(row.status) ||
+                (row.status === 'UNKNOWN') !== finalEvidence.has(row.id)) throw new Error('Invalid Part 12 qualification');
+            ids.add(row.id);
+          }
+          if (![...finalEvidence.keys()].every(id => ids.has(id))) throw new Error('Missing final Part 12 checks');
+          const pem = readFileSync(0);
+          let key;
+          try { key = createPrivateKey(pem); } finally { pem.fill(0); }
+          const publicKey = createPublicKey(key);
+          const jwk = publicKey.export({ format: 'jwk' });
+          if (jwk.crv !== 'Ed25519' || Buffer.from(jwk.x, 'base64url').toString('hex') !== FORGE_RELEASE_PUBLIC_KEY_HEX) {
+            throw new Error('Scheme signing key differs from the configured public anchor');
+          }
+          const body = Buffer.concat([Buffer.from('forge.scheme-web.v1\0', 'ascii'), manifestBytes]);
+          const signature = sign(null, body, key);
+          if (!verify(null, body, publicKey, signature)) throw new Error('Scheme manifest signature verification failed');
+          for (const row of report.checks) {
+            if (!finalEvidence.has(row.id)) continue;
+            row.status = 'PASS';
+            row.reason = finalEvidence.get(row.id);
+            delete row.deferred_until;
+          }
+          await mkdir('signed');
+          await Promise.all([
+            writeFile('signed/' + manifestName, manifestBytes), writeFile('signed/' + assetName, asset),
+            writeFile('signed/forge-scheme-web.sig', signature),
+            writeFile('signed/' + reportName, JSON.stringify(report, null, 2) + '\n'),
+          ]);
+          JS
+          printf '%s' "$FORGE_RELEASE_SIGNING_KEY" | env -u FORGE_RELEASE_SIGNING_KEY node --input-type=module -e "$signer"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: upload
+        with:
+          name: scheme-signed-delivery-${{ github.run_attempt }}
+          path: signed/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    needs: [qualify, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.sign.outputs.artifact }}
+          path: signed/
+          merge-multiple: true
+      - name: Publish the exact signed asset set outside the Forge desktop Latest channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.qualify.outputs.tag }}
+          REVISION: ${{ needs.qualify.outputs.revision }}
+        run: |
+          set -euo pipefail
+          export GH_REPO="$GITHUB_REPOSITORY"
+          api="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$api/commits/$TAG" --jq .sha)" = "$REVISION"
+          files=(forge-scheme-web.json forge-scheme-web.json.gz forge-scheme-web.sig known-problems-report.json)
+          release_id="$(gh api --paginate "$api/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id")"
+          if [[ -z "$release_id" ]]; then
+            release_id="$(gh api -X POST "$api/releases" -f "tag_name=$TAG" -f "name=Scheme ${TAG#scheme-v}" \
+              -f "target_commitish=$REVISION" -F draft=true -F prerelease=true -f make_latest=false \
+              -f "body=Signed Scheme browser delivery from $REVISION. Install through Kernel Settings." --jq .id)"
+          fi
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          draft="$(gh api "$api/releases/$release_id" --jq .draft)"
+          assets="$(gh api "$api/releases/$release_id/assets?per_page=100")"
+          for file in "${files[@]}"; do
+            expected="sha256:$(sha256sum "signed/$file" | cut -d' ' -f1)"
+            actual="$(jq -r --arg file "$file" '.[] | select(.name == $file) | .digest' <<< "$assets")"
+            if [[ -z "$actual" && "$draft" == true ]]; then
+              gh release upload "$TAG" "signed/$file"
+            else
+              test "$actual" = "$expected"
+            fi
+          done
+          assets="$(gh api "$api/releases/$release_id/assets?per_page=100")"
+          test "$(jq length <<< "$assets")" -eq "${#files[@]}"
+          for file in "${files[@]}"; do
+            expected="sha256:$(sha256sum "signed/$file" | cut -d' ' -f1)"
+            jq -e --arg file "$file" --arg digest "$expected" \
+              'any(.[]; .name == $file and .digest == $digest and .state == "uploaded")' <<< "$assets" > /dev/null
+          done
+          test "$(gh api "$api/commits/$TAG" --jq .sha)" = "$REVISION"
+          if [[ "$draft" == true ]]; then
+            gh api -X PATCH "$api/releases/$release_id" -F draft=false -F prerelease=true -f make_latest=false > /dev/null
+          fi
+          request() { curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --retry-all-errors --retry-max-time 60 --max-time 25 --max-filesize 3145728 "$@"; }
+          release_url="$api/releases/tags/$TAG"
+          info="$(gh api "$release_url")"
+          jq -e --arg tag "$TAG" --argjson id "$release_id" \
+            '.tag_name == $tag and .id == $id and .immutable and (.draft | not)' <<< "$info" > /dev/null
+          mkdir public
+          for file in "${files[@]}"; do
+            request "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$file" -o "public/$file"
+            cmp "signed/$file" "public/$file"
+          done
+          test "$(gh api "$api/commits/$TAG" --jq .sha)" = "$REVISION"
+          if [[ "$(jq -r .prerelease <<< "$info")" == true ]]; then
+            gh api -X PATCH "$api/releases/$release_id" -F prerelease=false -f make_latest=false > /dev/null
+          fi
+          gh api "$release_url" | jq -e --arg tag "$TAG" --argjson id "$release_id" \
+            '.tag_name == $tag and .id == $id and .immutable and (.draft | not) and (.prerelease | not)' > /dev/null
+          gh api "$api/releases/latest" | jq -e '.tag_name | startswith("forge-v")' > /dev/null
+          echo "Verified the immutable Stable release $TAG" >> "$GITHUB_STEP_SUMMARY"
