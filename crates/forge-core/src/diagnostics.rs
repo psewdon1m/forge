@@ -1525,7 +1525,7 @@ mod tests {
                 serde_json::from_reader(archive.by_name("events.jsonl").unwrap()).unwrap();
             let errors: Vec<serde_json::Value> =
                 serde_json::from_reader(archive.by_name("errors.json").unwrap()).unwrap();
-            assert_eq!(errors, [audit.clone()]);
+            assert_eq!(errors.as_slice(), std::slice::from_ref(&audit));
             assert_eq!(audit["correlationId"], correlation.to_string());
             assert_ne!(audit["targetId"], project.to_string());
             assert_ne!(audit["details"]["nodeId"], node.to_string());
