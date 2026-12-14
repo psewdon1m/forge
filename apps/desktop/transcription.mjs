@@ -85,10 +85,9 @@ export async function transcribeLocalWav(audio, durationMs, language, signal, po
   return output && { ...output, responseSha256: sha(raw) };
 }
 
-export async function transcribeBundledWav(runtime, audio, durationMs, language, signal, privacyWork) {
+export async function transcribeWithWhisper(whisper, audio, durationMs, language, signal, privacyWork) {
   if (!['auto', 'en', 'ru'].includes(language) || audio.length > audioLimit) throw new Error('Invalid speech input');
   signal.throwIfAborted();
-  const whisper = path.join(runtime, 'whisper');
   const work = await privacyWork.create();
   try {
     const wav = path.join(work.directory, 'speech.wav');
@@ -147,12 +146,18 @@ export class Transcription {
       !uuid.test(input.targetId ?? '') || !uuid.test(input.sourceId ?? '') || !hash.test(input.revision ?? '')) {
       return error('INVALID_TRANSCRIPTION', 'Choose a recording, language and transcription provider.');
     }
+    const transport = input.transport ?? 'external';
+    if (!['installed', 'external'].includes(transport)) return error('INVALID_TRANSCRIPTION', 'Choose a transcription provider.');
+    if (transport === 'installed' && !await this.#services.managedAvailable?.()) {
+      return error('COMPONENT_WHISPER_REQUIRED', 'Install Local speech transcription in Settings → Components.');
+    }
     const { projectId, targetId, sourceId, revision } = input;
     const request = { projectId, targetId, sourceId, revision };
     const preparation = await this.#services.prepare(request);
     if (!preparation.ok) return preparation;
     if (projectId !== this.#services.currentProject()) return error('PROJECT_CHANGED', 'Open the project again to review its recording.');
-    const review = { id: randomUUID(), provider, endpoint: `http://${loopbackHost}:${this.#port}${route}`,
+    const endpoint = transport === 'installed' ? 'On this device' : `http://${loopbackHost}:${this.#port}${route}`;
+    const review = { id: randomUUID(), provider, endpoint, transport,
       ...preparation.value, sourceId, revision, language: input.language };
     remember(this.#plans, review.id, { request, review, expires: Date.now() + lifetime });
     return ok(review);
@@ -190,8 +195,10 @@ export class Transcription {
       if (!sameRecording(plan.review, current.value) || job.projectId !== this.#services.currentProject()) {
         return error('SOURCE_CHANGED', 'The recording changed. Review it again before sending.');
       }
-      job.sent = true;
-      const output = await transcribeLocalWav(audio, plan.review.durationMs, plan.review.language, signal, this.#port);
+      const { transport, durationMs, language } = plan.review;
+      job.sent = transport === 'external';
+      const output = transport === 'installed' ? await this.#services.transcribeManaged(audio, durationMs, language, signal)
+        : await transcribeLocalWav(audio, durationMs, language, signal, this.#port);
       signal.throwIfAborted();
       if (!output) return error('TRANSCRIPTION_INVALID', 'The provider returned invalid text or timestamps.');
       if (!output.segments.length) return error('TRANSCRIPTION_NO_SPEECH', 'The provider found no speech segments.');
@@ -202,7 +209,8 @@ export class Transcription {
       } };
       remember(this.#results, result.id, { projectId: job.projectId, targetId: job.targetId, result });
       return ok(result);
-    } catch {
+    } catch (failure) {
+      if (failure.code === 'COMPONENT_REQUIRED') return error('COMPONENT_WHISPER_REQUIRED', failure.message);
       if (controller.signal.aborted || job.projectId !== this.#services.currentProject()) return error('TRANSCRIPTION_CANCELED', job.sent
         ? 'Canceled locally. The provider may still be processing the recording.' : 'Canceled before sending the recording.');
       return error('TRANSCRIPTION_UNAVAILABLE', 'The local transcription could not finish. Check the provider and try again.');

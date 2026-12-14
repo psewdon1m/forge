@@ -93,7 +93,7 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Lighting review');
   await button(page, 'Create project').click();
-  await chromeCommand(page, 'Add object', 'Add Intelligent');
+  await chromeCommand(page, 'New node', 'Intelligent');
   const initial = await view(page);
   const projectId = initial.space.projectId;
   const targetId = initial.space.nodes.find(node => node.content.typeId === 'forge.intelligent').id;

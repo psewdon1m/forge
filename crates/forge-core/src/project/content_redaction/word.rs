@@ -11,13 +11,14 @@ use quick_xml::{
 };
 use zip::ZipArchive;
 
+use super::office::write_package;
 use super::{AssetFormat, Error, Result, raster};
 
 pub(super) const MAX_DOCX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_EXPANDED_BYTES: u64 = 64 * 1024 * 1024;
 type Parts = BTreeMap<String, Vec<u8>>;
 
-pub(in crate::project) use final_view::prepare_cleaner;
+pub(in crate::project) use final_view::{detached_metadata_part, prepare_cleaner};
 
 fn unavailable() -> Error {
     Error::Link(
@@ -26,8 +27,13 @@ fn unavailable() -> Error {
     )
 }
 
-pub(super) fn verify_package(bytes: &[u8]) -> Result<()> {
-    verify_parts(&read_package(bytes, supported_part)?)
+pub(super) fn prepare_redaction(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    let mut parts = read_package(bytes, |name| {
+        supported_part(name) || detached_metadata_part(name)
+    })?;
+    let stripped = final_view::strip_detached_metadata(&mut parts)?;
+    verify_parts(&parts)?;
+    stripped.then(|| write_package(parts)).transpose()
 }
 
 fn read_package(bytes: &[u8], accepts: impl Fn(&str) -> bool) -> Result<Parts> {
@@ -151,11 +157,11 @@ fn verify_xml(part: &str, xml: &[u8], references: &mut Vec<String>) -> Result<()
                 "object" | "OLEObject" | "pict" | "altChunk" | "subDoc" | "control"
                 | "AlternateContent" | "fldChar" | "fldSimple" | "instrText" | "delInstrText"
                 | "embedRegular" | "embedBold" | "embedItalic" | "embedBoldItalic"
-                | "attachedTemplate" | "dataBinding" | "sdt" | "ins" | "del" | "moveFrom"
-                | "moveTo" | "pPrChange" | "rPrChange" | "sectPrChange" | "tblPrChange"
-                | "tblGridChange" | "trPrChange" | "tcPrChange" | "cellIns" | "cellDel"
-                | "cellMerge" | "delText" | "footnoteReference" | "endnoteReference"
-                | "commentReference" | "vanish" => return Err(unavailable()),
+                | "attachedTemplate" | "dataBinding" | "customXml" | "sdt" | "ins" | "del"
+                | "moveFrom" | "moveTo" | "pPrChange" | "rPrChange" | "sectPrChange"
+                | "tblPrChange" | "tblGridChange" | "trPrChange" | "tcPrChange" | "cellIns"
+                | "cellDel" | "cellMerge" | "delText" | "footnoteReference"
+                | "endnoteReference" | "commentReference" | "vanish" => return Err(unavailable()),
                 _ => {}
             },
             _ => {}

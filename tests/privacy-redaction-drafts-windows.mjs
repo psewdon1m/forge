@@ -88,11 +88,10 @@ async function close() {
   await app.close();
   app = undefined;
 }
-const keep = () => editor.getByRole('checkbox', { name: 'Keep mask drafts in this project' });
-const runButton = () => editor.getByRole('button', { name: 'Run verified redaction' });
+const runButton = () => editor.getByRole('button', { name: 'Render', exact: true });
 const masks = count => expect(editor.getByRole('heading', { name: `${count} ${count === 1 ? 'mask' : 'masks'}`, exact: true })).toBeVisible();
 async function pick(number) {
-  await editor.getByRole('button', { name: new RegExp(`^Page ${number} `) }).click();
+  await editor.getByRole('button', { name: new RegExp(`^Page ${number}(?:$| ·)`) }).click();
   await expect(editor.getByRole('img', { name: 'Canonical source preview' })).toBeVisible();
 }
 async function selection(number = 1) {
@@ -108,16 +107,19 @@ async function chooseCopyPages(numbers) {
   for (const number of numbers) await scope.getByRole('checkbox', { name: `Page ${number}`, exact: true }).check();
   return scope;
 }
-async function draw() {
+async function draw(count = 1, x = 0.25) {
   const canvas = editor.getByTestId('redaction-canvas');
+  const blackBox = editor.getByRole('button', { name: 'Black box' });
+  if (await blackBox.getAttribute('aria-pressed') === 'false') await blackBox.click();
   await expect(canvas).toHaveClass(/editable/);
   const box = await canvas.boundingBox();
   assert(box);
-  await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.25);
+  await page.mouse.move(box.x + box.width * x, box.y + box.height * 0.25);
   await page.mouse.down();
-  await page.mouse.move(box.x + box.width * 0.40, box.y + box.height * 0.43, { steps: 3 });
+  await page.mouse.move(box.x + box.width * (x + 0.15), box.y + box.height * 0.43, { steps: 3 });
+  await expect(canvas.locator('.redaction-region')).toHaveCount(count);
   await page.mouse.up();
-  await masks(1);
+  await masks(count);
 }
 async function approve(widthMpt, heightMpt) {
   await editor.getByRole('button', { name: 'Preview final' }).click();
@@ -132,10 +134,11 @@ async function approve(widthMpt, heightMpt) {
     for (let i = 0; i < pixels.length / 3; i++) pixels.set(data.subarray(4 * i, 4 * i + 3), 3 * i);
     return { width: canvas.width, height: canvas.height, pixels: pixels.toBase64() };
   });
-  const button = editor.getByRole('button', { name: 'Approve final preview' });
-  await expect(button).toBeEnabled();
-  await button.click();
-  await expect(editor.getByRole('button', { name: 'Reopen approval' })).toBeVisible();
+  const pageNumber = Number((await editor.locator('.redaction-pages [aria-current="page"]').innerText()).match(/\d+/)[0]);
+  const input = await selection(pageNumber);
+  const regions = (await preview(input)).draft.regions;
+  const final = await value('redactionPreview', { ...input, regions });
+  await value('redactionApprove', { ...input, regions, approvalToken: final.approvalToken });
   return { width: proof.width, height: proof.height, widthMpt, heightMpt, pixelSha256: sha(Buffer.from(proof.pixels, 'base64')) };
 }
 
@@ -159,13 +162,14 @@ try {
   core.close();
 
   await open();
-  await expect(keep()).not.toBeChecked();
+  await expect(editor.getByLabel('Redaction settings')).toHaveCount(0);
   const navigation = editor.getByRole('navigation', { name: 'Document pages' });
-  await expect(navigation.getByTestId('redaction-page-thumbnail')).toHaveCount(1);
-  await expect(editor.getByRole('status').filter({ hasText: '1 of 4 thumbnails ready' })).toBeVisible();
+  await expect(navigation.getByRole('button')).toHaveCount(4);
+  await expect(navigation.getByTestId('redaction-page-thumbnail')).toHaveCount(0);
   const initialPage = await selection();
   const { thumbnail } = await preview(initialPage);
   assert(thumbnail?.png);
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
   const thumbnailJob = { projectId, targetId, sourceVersion: initialPage.sourceVersion, source: thumbnail.source, pages: [2, 3, 4] };
   const wrongThumbnailSource = await invoke('redactionThumbnails', { ...thumbnailJob, source: '0'.repeat(64), operationId: randomUUID() });
   assert.equal(wrongThumbnailSource.error?.code, 'SOURCE_CHANGED');
@@ -179,10 +183,8 @@ try {
   assert.equal(cancelledThumbnails.reply.error?.code, 'CANCELLED');
   await app.evaluate(({ app }) => {
     const probe = { created: 0, waiting: false };
-    const observe = () => { probe.created++; };
-    globalThis.privacyQueueProbe = { probe, stop: () => app.off('browser-window-created', observe) };
-    app.on('browser-window-created', observe);
-    app.once('browser-window-created', (_event, renderer) => {
+    function observe(_event, renderer) {
+      probe.created++;
       const contents = renderer.webContents;
       const execute = contents.executeJavaScript.bind(contents);
       contents.executeJavaScript = (script, ...args) => {
@@ -192,15 +194,18 @@ try {
         }
         return execute(script, ...args);
       };
-    });
+    }
+    globalThis.privacyQueueProbe = { probe, stop: () => app.off('browser-window-created', observe) };
+    app.on('browser-window-created', observe);
   });
   const runningId = randomUUID();
   const running = invoke('redactionThumbnails', { ...thumbnailJob, operationId: runningId });
   await expect.poll(() => app.evaluate(() => globalThis.privacyQueueProbe.probe.waiting)).toBe(true);
+  const createdBeforeQueue = await app.evaluate(() => globalThis.privacyQueueProbe.probe.created);
   const queuedId = randomUUID();
   const queued = invoke('redactionPreview', { ...initialPage, page: 3, operationId: queuedId, regions: [] });
   assert.equal((await value('redactionInputs', { projectId, targetId })).files.length, 1);
-  assert.equal(await app.evaluate(() => globalThis.privacyQueueProbe.probe.created), 1);
+  assert.equal(await app.evaluate(() => globalThis.privacyQueueProbe.probe.created), createdBeforeQueue);
   assert.equal(await value('redactionCancelPreview', { projectId, targetId, operationId: queuedId }), true);
   assert.equal((await queued).error?.code, 'CANCELLED');
   assert.equal(await value('redactionCancelThumbnails', { projectId, targetId, operationId: runningId }), true);
@@ -221,60 +226,51 @@ try {
       };
     });
   });
-  await editor.getByRole('button', { name: 'Load thumbnails', exact: true }).click();
-  await expect(editor.getByRole('status').filter({ hasText: '2 of 4 thumbnails ready' })).toBeVisible({ timeout: 25_000 });
-  await expect(editor.getByRole('alert').filter({ hasText: 'A page or frame could not be rendered.' })).toBeVisible();
-  await expect(runButton()).toBeDisabled();
-  await editor.getByRole('button', { name: 'Load thumbnails', exact: true }).click();
-  await expect(editor.getByRole('status').filter({ hasText: '4 of 4 thumbnails ready' })).toBeVisible({ timeout: 25_000 });
-  await expect(navigation.getByTestId('redaction-page-thumbnail')).toHaveCount(4);
-  await expect(editor.getByRole('button', { name: 'Page 2 Needs review', exact: true })).toBeVisible();
-  await expect(runButton()).toBeDisabled();
+  const partialThumbnails = await value('redactionThumbnails', { ...thumbnailJob, operationId: randomUUID() });
+  assert.equal(partialThumbnails.stopped, 'render');
+  assert.deepEqual(partialThumbnails.thumbnails.map(image => image.page), [2]);
+  const remainingThumbnails = await value('redactionThumbnails', { ...thumbnailJob, pages: [3, 4], operationId: randomUUID() });
+  assert.deepEqual(remainingThumbnails.thumbnails.map(image => image.page), [3, 4]);
+  await page.getByRole('article', { name: 'Content Redaction', exact: true }).dblclick();
+  await expect(editor.getByRole('button', { name: 'Page 2', exact: true })).toBeVisible();
   await draw();
+  await editor.getByRole('button', { name: 'Page 1 · Edited', exact: true }).focus();
   await page.keyboard.press('Control+z');
   await masks(0);
-  await editor.getByRole('button', { name: 'Redo mask change' }).click();
+  await page.keyboard.press('Control+Shift+z');
   await masks(1);
   await pick(2);
   await masks(0);
   await pick(1);
   await masks(1);
   await close();
-  assert.equal(draftRows(), 0);
+  assert.equal(draftRows(), 1);
 
   await open();
-  await masks(0);
-  await draw();
+  await masks(1);
   const first = await selection();
   const before = await value('redactionPreview', { ...first, regions: [] });
-  await keep().click();
-  await expect(keep()).toBeChecked();
-  await expect(keep()).toBeEnabled();
-  await editor.getByRole('button', { name: 'Duplicate mask 1' }).click();
-  await masks(2);
+  await draw(2, 0.6);
   const duplicated = await value('redactionPreview', { ...first, regions: [] });
   const stale = await invoke('redactionEditDraft', { ...first, binding: before.draft.binding, revision: before.draft.revision,
     action: { kind: 'replace', regions: [] } });
   assert.equal(stale.error?.code, 'REDACTION_DRAFT_CHANGED');
   const finalBeforeEdit = await value('redactionPreview', { ...first, regions: duplicated.draft.regions });
-  await editor.getByLabel('Expansion (px)').fill('9');
-  const expand = editor.getByRole('button', { name: 'Expand mask 2' });
-  await expand.click();
-  await expect(expand).toBeEnabled();
+  await editor.getByRole('button', { name: 'Remove mask 2' }).click();
+  await masks(1);
+  await expect(editor.getByRole('button', { name: 'Undo mask change' })).toBeEnabled();
   const updated = await value('redactionPreview', { ...first, regions: [] });
   assert.notEqual(updated.draft.revision, duplicated.draft.revision);
-  assert.equal(updated.draft.regions[1].x0, duplicated.draft.regions[1].x0 - 9);
+  assert.deepEqual(updated.draft.regions, duplicated.draft.regions.slice(0, 1));
   const staleApproval = await invoke('redactionApprove', { ...first, regions: duplicated.draft.regions,
     approvalToken: finalBeforeEdit.approvalToken });
   assert.equal(staleApproval.error?.code, 'REDACTION_DRAFT_CHANGED');
-  await expect(runButton()).toBeDisabled();
   await editor.getByRole('button', { name: 'Undo mask change' }).click();
   await expect(editor.getByRole('button', { name: 'Redo mask change' })).toBeEnabled();
   await close();
   assert.equal(draftRows(), 1);
 
   await open();
-  await expect(keep()).toBeChecked();
   await masks(2);
   const restored = await value('redactionPreview', { ...first, regions: [] });
   assert.deepEqual(restored.draft.regions, duplicated.draft.regions);
@@ -283,7 +279,6 @@ try {
   await expect(editor.getByRole('button', { name: 'Redo mask change' })).toBeDisabled();
   assert.deepEqual((await value('redactionPreview', { ...first, regions: [] })).draft.regions, updated.draft.regions);
   const proofs = [await approve(180000, 124000)];
-  await expect(runButton()).toBeDisabled();
   await pick(2);
   await masks(0);
   await draw();
@@ -314,7 +309,7 @@ try {
   const scope = await chooseCopyPages([2, 3, 4]);
   await runCopy().click();
   await expect(editor.getByRole('alert')).toHaveText('The mask does not fit on page or frame 3');
-  await expect(editor.getByRole('button', { name: 'Page 2 Approved', exact: true })).toBeVisible();
+  await expect(editor.getByRole('button', { name: 'Page 2 · Edited', exact: true })).toBeVisible();
   assert.deepEqual((await preview(second)).draft.regions, secondMasks);
   assert.deepEqual((await preview(fourth)).draft.regions, []);
   await scope.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -322,9 +317,8 @@ try {
   await chooseCopyPages([2, 4]);
   await runCopy().click();
   await expect(editor.getByRole('status').filter({ hasText: 'Mask applied to 2 of 2 destinations' })).toBeVisible();
-  await expect(editor.getByRole('button', { name: 'Page 1 Approved', exact: true })).toBeVisible();
-  await expect(editor.getByRole('button', { name: 'Page 2 Needs review', exact: true })).toBeVisible();
-  await expect(runButton()).toBeDisabled();
+  await expect(editor.getByRole('button', { name: 'Page 1 · Edited', exact: true })).toBeVisible();
+  await expect(editor.getByRole('button', { name: 'Page 2 · Edited', exact: true })).toBeVisible();
   assert.deepEqual((await preview(second)).draft.regions, [...secondMasks, copiedMask]);
   assert.deepEqual((await preview(fourth)).draft.regions, [copiedMask]);
   assert.deepEqual((await preview(await selection(3))).draft.regions, []);
@@ -337,7 +331,7 @@ try {
   await editor.getByRole('button', { name: 'Undo mask change' }).click();
   await masks(1);
   assert.deepEqual((await preview(second)).draft.regions, secondMasks);
-  await expect(editor.getByRole('button', { name: 'Page 2 Needs review', exact: true })).toBeVisible();
+  await expect(editor.getByRole('button', { name: 'Page 2 · Edited', exact: true })).toBeVisible();
   await editor.getByRole('button', { name: 'Redo mask change' }).click();
   await masks(2);
   assert.deepEqual((await preview(second)).draft.regions, [...secondMasks, copiedMask]);
@@ -384,7 +378,7 @@ try {
       const execute = contents.executeJavaScript.bind(contents);
       contents.executeJavaScript = async (script, ...args) => {
         const result = await execute(script, ...args);
-        if (script.startsWith('window.workflowPdf.raster(...[2,"rgb",') && result?.value) {
+        if (script.startsWith('window.workflowPdf.raster(...[2,"rgb"') && result?.value) {
           gate.reached = true;
           await promise;
         }
@@ -415,7 +409,7 @@ try {
   assert.equal(blocked.value.success, 0);
   assert.equal(blocked.value.failed, 1);
   assert.match(events.find(event => event.nodeId === targetId && event.status?.pulse === blocked.value.pulse
-    && event.status.state === 'error')?.status.detail ?? '', /approve the final preview|source or final preview changed/iu);
+    && event.status.state === 'error')?.status.detail ?? '', /source|preview/iu);
   assert(!events.some(event => event.signalDelivery?.pulse === blocked.value.pulse));
   assert(!events.some(event => event.nodeId === saver && event.status?.pulse === blocked.value.pulse));
   assert.deepEqual(await readdir(publication), ['file-0001.pdf']);
@@ -427,7 +421,6 @@ try {
   await masks(0);
   const replacement = await selection();
   assert.notEqual(replacement.sourceVersion, first.sourceVersion);
-  await expect(runButton()).toBeDisabled();
   const legacyMasks = [{ x0: 30, y0: 40, x1: 60, y1: 80 }];
   const legacy = await value('redactionPreview', { ...replacement, regions: legacyMasks });
   await value('redactionApprove', { ...replacement, regions: legacyMasks, approvalToken: legacy.approvalToken });
@@ -435,22 +428,17 @@ try {
 
   await open();
   await masks(1);
-  await editor.getByRole('button', { name: 'Reopen approval' }).click();
-  await expect(editor.getByRole('button', { name: 'Reopen approval' })).toHaveCount(0);
+  await value('redactionRevoke', replacement);
   await close();
   await open();
   await masks(1);
-  await expect(runButton()).toBeDisabled();
   const reopened = await value('redactionPreview', { ...replacement, regions: [] });
   assert.deepEqual(reopened.draft.regions, legacyMasks);
-  await keep().click();
-  await expect(keep()).not.toBeChecked();
-  await expect(keep()).toBeEnabled();
   await close();
-  assert.equal(draftRows(), 0);
-  console.log(JSON.stringify({ outcome: 'PASS', run, installed: Boolean(slot), pageNavigation: true, defaultSessionOnly: true, retainedUndoRedo: true,
+  assert(draftRows() >= 1);
+  console.log(JSON.stringify({ outcome: 'PASS', run, installed: Boolean(slot), pageNavigation: true, draftsAlwaysPersist: true, retainedUndoRedo: true,
     staleEditRejected: true, staleApprovalRejected: true, replacementUnreviewed: true, reopenedApprovalRetainedAsDraft: true,
-    optOutClearedProjectDrafts: true, publicReportExcludesDrafts: true, selectedPageCopy: true, atomicBoundsRejection: true,
+    publicReportExcludesDrafts: true, selectedPageCopy: true, atomicBoundsRejection: true,
     cancelledCopy: true, staleCopyRejected: true, copiedDraftsSurvivedRestart: true, unchangedCopyPreservedApprovals: true,
     canonicalThumbnails: 4, thumbnailSourceMismatchRejected: true, thumbnailLoadingCancelable: true, partialThumbnailRetry: true,
     privacyQueueSerializesRenderers: true, queuedPreviewCanceled: true, lightweightReadsRemainAvailable: true,

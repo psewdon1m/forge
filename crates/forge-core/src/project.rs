@@ -64,8 +64,9 @@ pub use semantic::{PreparedSemanticPdf, SemanticRender, visual::VisualResult};
 mod sources;
 mod workflow;
 pub use analysis::{
-    AnalysisPhase, ComparisonMediaSelection, ComparisonRequest, ComparisonSide, MetadataRequest,
-    MetadataSummary, PaletteFrame, PaletteRequest, PaletteStatus, PaletteSummary,
+    AnalysisPhase, ComparisonMediaSelection, ComparisonRequest, ComparisonSide,
+    MetadataComparisonSide, MetadataRequest, MetadataSummary, PaletteFrame, PaletteRequest,
+    PaletteStatus, PaletteSummary,
 };
 pub use backup::BackupInfo;
 pub use backup::{
@@ -197,6 +198,7 @@ pub struct Project {
     root: Dir,
     canonical_root: PathBuf,
     editor_outputs: std::collections::HashMap<Uuid, live_editor::Output>,
+    dataset_csv_outputs: std::collections::HashMap<Uuid, Vec<(AssetRef, File)>>,
     cleaner_outputs: std::collections::HashMap<Uuid, metadata_cleaner::Batch>,
     redaction_outputs: std::collections::HashMap<Uuid, content_redaction::Batch>,
     redaction_drafts: content_redaction::drafts::DraftStore,
@@ -216,6 +218,35 @@ pub struct ChecklistRecordPage {
 }
 
 impl Project {
+    /// Use the existing writer lease with a separate SQLite connection for one import.
+    /// Core keeps other project writes queued until the import finishes.
+    pub fn import_worker(&self) -> Result<Self> {
+        let db_path = self.canonical_root.join(".forge/workspace.sqlite");
+        check_file(&db_path)?;
+        let connection = Connection::open_with_flags(
+            db_path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        connection.busy_timeout(Duration::from_secs(2))?;
+        connection.execute_batch(
+            "PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;",
+        )?;
+        Ok(Self {
+            connection,
+            id: self.id,
+            source_project_id: self.source_project_id,
+            root: self.root.try_clone()?,
+            canonical_root: self.canonical_root.clone(),
+            editor_outputs: Default::default(),
+            dataset_csv_outputs: Default::default(),
+            cleaner_outputs: Default::default(),
+            redaction_outputs: Default::default(),
+            redaction_drafts: Default::default(),
+            semantic_outputs: Default::default(),
+            semantic_visual: semantic::visual::Scans::new(),
+            _lock: self._lock.try_clone()?,
+        })
+    }
     pub fn check_git_card(&self, node_id: Uuid) -> Result<()> {
         let (space, _, _) = self.read_head()?;
         if space.nodes.iter().any(|node| node.id == node_id && matches!(
@@ -548,6 +579,7 @@ impl Project {
             root: Dir::open_ambient_dir(root, ambient_authority())?,
             canonical_root: fs::canonicalize(root)?,
             editor_outputs: std::collections::HashMap::new(),
+            dataset_csv_outputs: std::collections::HashMap::new(),
             cleaner_outputs: std::collections::HashMap::new(),
             redaction_outputs: std::collections::HashMap::new(),
             redaction_drafts: Default::default(),
@@ -622,7 +654,7 @@ impl Project {
                     matches!(element.kind, scheme::ShapeKind::Background | scheme::ShapeKind::Frame
                         | scheme::ShapeKind::Merge | scheme::ShapeKind::Transform | scheme::ShapeKind::EditorText
                         | scheme::ShapeKind::Corrector | scheme::ShapeKind::Curves
-                        | scheme::ShapeKind::Contrast | scheme::ShapeKind::Blur
+                        | scheme::ShapeKind::Contrast | scheme::ShapeKind::Blur | scheme::ShapeKind::Lens
                         | scheme::ShapeKind::ShapeMask | scheme::ShapeKind::Channels | scheme::ShapeKind::InverseMatrix
                         | scheme::ShapeKind::Invert | scheme::ShapeKind::TonalAdjustment
                         | scheme::ShapeKind::ChromaticAdjustment | scheme::ShapeKind::StatisticalAdjustment | scheme::ShapeKind::RawDevelop | scheme::ShapeKind::ExrSlicer)) { return None; }
@@ -738,6 +770,60 @@ impl Project {
         staged_assets: &[AssetRef],
         clipboard_assets: &[AssetRef],
     ) -> Result<i64> {
+        if !crate::reference_monitor::needs_chart(&request.change) {
+            return self.apply_edit_with_chart(
+                request,
+                extract_pdf,
+                staged_assets,
+                clipboard_assets,
+                None,
+            );
+        }
+        let (chart, bytes) = crate::reference_monitor::chart()?;
+        let mut lookup = self.connection.prepare(ASSET_METADATA_QUERY)?;
+        let exists = lookup.exists([chart.version_id.to_string()])?;
+        if exists {
+            validate_asset_ref(&mut lookup, &chart)?;
+        }
+        drop(lookup);
+        let store = AssetStore::open(&self.root, &self.connection, true)?;
+        if exists {
+            store.open_verified_blob(&chart, || Ok(()))?;
+        } else {
+            // Clipboard paste has already recovered the store and staged its own files.
+            if staged_assets.is_empty() {
+                store.recover(&self.connection)?;
+            }
+            let stored = store.prepare_editor_render(
+                &self.connection,
+                chart.version_id,
+                &chart.name,
+                chart.format,
+                bytes,
+            )?;
+            debug_assert_eq!(stored, chart);
+        }
+        let outcome = self.apply_edit_with_chart(
+            request,
+            extract_pdf,
+            staged_assets,
+            clipboard_assets,
+            Some(&chart),
+        );
+        if outcome.is_err() && !exists && staged_assets.is_empty() {
+            store.recover(&self.connection)?;
+        }
+        outcome
+    }
+
+    fn apply_edit_with_chart(
+        &mut self,
+        request: EditRequest,
+        extract_pdf: crate::research::PdfExtractor,
+        staged_assets: &[AssetRef],
+        clipboard_assets: &[AssetRef],
+        chart: Option<&AssetRef>,
+    ) -> Result<i64> {
         if request.operation_id.is_nil() || request.base_revision < 0 {
             return Err(Error::Invalid("Invalid operation identity or revision"));
         }
@@ -798,8 +884,17 @@ impl Project {
                 next_navigation.redo = navigation_for(&tx, target)?.redo;
                 (read_snapshot(&tx, self.id, target)?, "redo")
             }
-            edit => {
+            mut edit => {
                 let reason = reason(&edit);
+                if let Some(chart) = chart {
+                    crate::reference_monitor::attach(&mut edit, chart)?;
+                    let mut lookup = tx.prepare(ASSET_METADATA_QUERY)?;
+                    if lookup.exists([chart.version_id.to_string()])? {
+                        validate_asset_ref(&mut lookup, chart)?;
+                    } else {
+                        record_asset_version(&tx, chart)?;
+                    }
+                }
                 let mut state = read_snapshot(&tx, self.id, head)?;
                 let calendar_changed = matches!(
                     &edit,
@@ -1008,6 +1103,8 @@ impl Project {
             next_navigation,
         )?;
         tx.commit()?;
+        self.dataset_csv_outputs
+            .retain(|id, _| state.nodes.iter().any(|node| node.id == *id));
         self.cleaner_outputs
             .retain(|id, _| state.nodes.iter().any(|node| node.id == *id));
         self.redaction_outputs
@@ -1029,6 +1126,9 @@ impl Project {
             .map(|node| &node.content)
         {
             Some(Content::Asset { asset }) => asset.clone(),
+            Some(content) if crate::reference_monitor::is_monitor(content) => {
+                crate::reference_monitor::asset(content)?.ok_or(Error::AssetUnavailable)?
+            }
             Some(Content::Portal {
                 type_id, payload, ..
             }) if type_id == scheme::TYPE_ID => scheme::Document::decode(payload)?
@@ -1104,6 +1204,13 @@ impl Project {
             return LinkedCollection::pool(self, &space, node_id)?.version(&self.connection, version_id)?
                 .ok_or(Error::AssetUnavailable);
         }
+        if live_editor::input(&space, node_id).is_some() {
+            return self
+                .live_editor_asset(&space, node_id)
+                .filter(|asset| asset.version_id == version_id)
+                .map(SourceFile::Managed)
+                .ok_or(Error::AssetUnavailable);
+        }
         self.asset_details(node_id, version_id)
             .map(SourceFile::Managed)
     }
@@ -1160,16 +1267,30 @@ impl Project {
         node_id: Uuid,
         version_id: Uuid,
         destination: &Path,
+        sample_mode: crate::editor::ScopeSample,
     ) -> Result<()> {
         let mut source = self.viewer_selection(node_id, version_id)?;
-        if let SourceFile::Managed(asset) = &source {
-            return AssetStore::open(&self.root, &self.connection, false)?
-                .export_scope_pixels(asset, destination);
+        let mut bytes = Vec::new();
+        match &source {
+            SourceFile::Managed(asset) => {
+                if !self.editor_outputs.contains_key(&node_id)
+                    || !self.verify_generated_asset(
+                        asset,
+                        &mut bytes,
+                        crate::assets::MAX_FILE_BYTES,
+                        || Ok(()),
+                    )?
+                {
+                    return AssetStore::open(&self.root, &self.connection, false)?
+                        .export_scope_pixels(asset, destination, sample_mode);
+                }
+            }
+            SourceFile::Directory(_) => {
+                source.verify(self, &mut bytes, crate::assets::MAX_FILE_BYTES, || Ok(()))?;
+            }
         }
         let format = source.format().ok_or(Error::AssetUnavailable)?;
-        let mut bytes = Vec::new();
-        source.verify(self, &mut bytes, crate::assets::MAX_FILE_BYTES, || Ok(()))?;
-        AssetStore::export_scope_pixel_bytes(bytes, format, destination)
+        AssetStore::export_scope_pixel_bytes(bytes, format, destination, sample_mode)
     }
 
     pub fn export_asset(&self, node_id: Uuid, version_id: Uuid, destination: &Path) -> Result<()> {
@@ -2162,6 +2283,9 @@ fn ensure_asset_schema(db: &Connection) -> Result<()> {
 fn validate_asset_refs(db: &Connection, space: &Space) -> Result<()> {
     let mut statement = db.prepare(ASSET_METADATA_QUERY)?;
     for node in &space.nodes {
+        if let Some(asset) = crate::reference_monitor::asset(&node.content)? {
+            validate_asset_ref(&mut statement, &asset)?;
+        }
         if let Content::Asset { asset } = &node.content {
             validate_asset_ref(&mut statement, asset)?;
         }
@@ -2428,7 +2552,8 @@ impl<'a> ManagedCollection<'a> {
         let origins = sources::pool_sources(space, links, root_id)?;
         *budget = budget.checked_sub(origins.len()).ok_or(Error::Limit)?;
         for (source, link) in origins {
-            if matches!(&source.content, Content::Portal { type_id, .. } if type_id == crate::workflow::EDITOR)
+            if matches!(&source.content, Content::Portal { type_id, .. }
+                if type_id == crate::workflow::EDITOR || type_id == crate::dataset::TYPE_ID)
                 || crate::file_filter::Filter::from_content(&source.content).is_some()
             {
                 continue;
@@ -2522,6 +2647,9 @@ impl<'a> ManagedCollection<'a> {
         }
         match &node.content {
             Content::Asset { asset } => Ok(Self::File(Cow::Borrowed(asset))),
+            content if crate::reference_monitor::is_monitor(content) => {
+                Ok(crate::reference_monitor::asset(content)?.map_or(Self::Empty, |asset| Self::File(Cow::Owned(asset))))
+            }
             Content::Portal { type_id, .. } if type_id == data_links::POOL => {
                 let links = data_links::resolved_links(&space.nodes, &space.links);
                 Self::pool(db, root, space, &links, node.id, &mut 50_000)
@@ -2730,6 +2858,7 @@ fn reason(edit: &Change) -> &'static str {
         Change::RenameProject { .. } => "renameProject",
         Change::RenameNode { .. } => "renameNode",
         Change::EditNote { .. } => "editNote",
+        Change::EditArrow { .. } => "editArrow",
         Change::SetDirectoryFolder { .. } => "setDirectoryFolder",
         Change::SetDirectoryExclusion { .. } => "setDirectoryExclusion",
         Change::EditChecklist { .. } => "editChecklist",
@@ -2751,6 +2880,7 @@ fn reason(edit: &Change) -> &'static str {
         Change::SaveIntelligentResult { .. } => "saveIntelligentResult",
         Change::EditGallery { .. } => "editGallery",
         Change::SetPaletteColors { .. } => "setPaletteColors",
+        Change::SetMetadataData { .. } => "setMetadataData",
         Change::Connect { .. } => "connect",
         Change::Disconnect { .. } => "disconnect",
         Change::DeleteNode { .. } => "deleteNode",

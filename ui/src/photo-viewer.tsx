@@ -1,44 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { MediaGuides, MediaViewControls, mediaFlip, type MediaView } from './media-view-tools';
-
-const fit = { scale: 1, x: 0, y: 0 };
+import { fittedPhotoView, useDoubleSpaceFit, usePhotoZoomWheel, zoomPhotoView } from './document-zoom';
 
 export function PhotoViewer({ src, name, onError }: { src: string; name: string; onError?: () => void }) {
   const picture = useRef<HTMLDivElement>(null);
-  const lastSpace = useRef(0);
   const drag = useRef<{ x: number; y: number }>(undefined);
-  const [view, setView] = useState(fit);
+  const [view, setView] = useState(fittedPhotoView);
   const [tools, setTools] = useState<MediaView>({});
   const [aspect, setAspect] = useState<number>();
-  useEffect(() => {
-    const element = picture.current;
-    if (!element) return;
-    const dialog = element.closest('dialog');
-    const zoom = (event: WheelEvent) => {
-      if (!event.deltaY) return;
-      event.preventDefault();
-      const box = element.getBoundingClientRect();
-      const x = event.clientX - box.x - box.width / 2;
-      const y = event.clientY - box.y - box.height / 2;
-      setView(previous => {
-        const scale = Math.min(16, Math.max(.15, previous.scale * Math.exp(-event.deltaY * .0018)));
-        const ratio = scale / previous.scale;
-        return { scale, x: x - (x - previous.x) * ratio, y: y - (y - previous.y) * ratio };
-      });
-    };
-    const reset = (event: KeyboardEvent) => {
-      if (event.code !== 'Space' || event.repeat || (event.target instanceof Element && event.target.closest('button'))) return;
-      event.preventDefault();
-      const now = performance.now();
-      if (lastSpace.current && now - lastSpace.current < 400) {
-        lastSpace.current = 0;
-        setView(fit);
-      } else lastSpace.current = now;
-    };
-    element.addEventListener('wheel', zoom, { passive: false });
-    dialog?.addEventListener('keydown', reset);
-    return () => { element.removeEventListener('wheel', zoom); dialog?.removeEventListener('keydown', reset); };
-  }, []);
+  usePhotoZoomWheel(picture, (factor, x, y) => setView(previous => zoomPhotoView(previous, factor, x, y)));
+  useDoubleSpaceFit(picture, () => setView(fittedPhotoView), true, true);
   const transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
   const flip = mediaFlip(tools);
   return <>

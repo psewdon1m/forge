@@ -134,7 +134,7 @@ export function DocumentaryPlain({ projectId, targetId, outputVersion, settings,
     return () => { current = false; };
   }, [reload, projectId, targetId, outputVersion]);
 
-  return <section className="documentary-plain" aria-label="Documentary revision files">
+  return <section className="documentary-plain" aria-label="Documentation revision files">
     <WorkflowControls kind="documents" settings={{ ...settings, folder: settings.folder || defaultDocumentaryFolder }}
       disabled={disabled} onSave={onSave} onDirty={onDirty} />
     {status && <RevisionStatus status={status} />}

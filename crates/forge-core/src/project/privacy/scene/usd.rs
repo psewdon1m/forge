@@ -47,8 +47,8 @@ pub(super) fn read(
         _ => return Err(unsupported()),
     };
     let python = executable("FORGE_METADATA_USD_PYTHON", "usd-python").ok_or(Error::Link(
-        "CLEAN_FORMAT_UNAVAILABLE",
-        "The bundled OpenUSD runtime is required to verify a USD scene",
+        "OPENUSD_COMPONENT_REQUIRED",
+        "Install Binary USD support in Settings → Components to verify this USD scene",
     ))?;
     let work = Scratch::new(staged_name, &layer)?;
     let result = run_bounded(

@@ -1,11 +1,11 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { formatBytes } from './byte-size';
 import { createPortal } from 'react-dom';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { AudioPlayer, audioFormats } from './audio-player';
 import { AnimatedPicture } from './animated-picture';
 import { imageFormat } from './data-links';
-import { limitPdfZoom, useDocumentZoomWheel } from './document-zoom';
+import { limitPdfZoom, useDocumentZoomWheel, useDoubleSpaceFit } from './document-zoom';
+import { PageControls } from './document-view-controls';
 import { MediaPlayerSlot } from './media-playback';
 import { modelFormat } from './model-format';
 import { PhotoViewer } from './photo-viewer';
@@ -19,15 +19,7 @@ const DocxViewer = lazy(() => import('./file-viewer-docx'));
 type FileProps = Omit<AssetSelection, 'versionId'> & {
   asset: SourceFile; sourceRevision?: string; poster?: string | null;
 };
-type Props = FileProps & { onClose: () => void; onNavigate?: (step: -1 | 1) => boolean };
-
-export function PageControls({ page, total, onPage }: { page: number; total: number; onPage: (page: number) => void }) {
-  return <div className="file-viewer-pages">
-    <button type="button" aria-label="Previous page" disabled={page <= 1} onClick={() => onPage(page - 1)}><ChevronLeft size={16} /></button>
-    <span aria-live="polite">{page} / {total}</span>
-    <button type="button" aria-label="Next page" disabled={page >= total} onClick={() => onPage(page + 1)}><ChevronRight size={16} /></button>
-  </div>;
-}
+type Props = FileProps & { onClose: () => void; onNavigate?: (step: -1 | 1) => boolean; embedded?: boolean };
 
 const textPageSize = 64 * 1024;
 
@@ -54,8 +46,8 @@ function FileContents({ asset, sourceRevision, projectId, nodeId, poster }: File
   const pdfDocument = useRef<import('pdfjs-dist').PDFDocumentProxy>(null);
   const [pdfPages, setPdfPages] = useState(0);
   const [pdfZoom, setPdfZoom] = useState(1);
-  useDocumentZoomWheel(pdfViewport, factor => setPdfZoom(current => limitPdfZoom(current * factor)),
-    format === 'pdf' && pdfPages > 0 && !error);
+  useDocumentZoomWheel(pdfViewport, factor => setPdfZoom(current => limitPdfZoom(current * factor)), pdfPages > 0 && !error);
+  useDoubleSpaceFit(pdfViewport, () => { setPdfZoom(1); pdfViewport.current?.scrollTo(0, 0); }, pdfPages > 0 && !error, true);
 
   useEffect(() => {
     const api = window.forge?.project;
@@ -188,7 +180,7 @@ function FileContents({ asset, sourceRevision, projectId, nodeId, poster }: File
   if (video) return <MediaPlayerSlot id={playbackId}><VideoPlayer viewer projectId={projectId} nodeId={nodeId} versionId={versionId}
     sourceRevision={sourceRevision} format={format} name={name} poster={poster} onClose={() => {}} /></MediaPlayerSlot>;
   if (pdfPages) return <>
-    <div className="file-viewer-pdf-scroll" ref={pdfViewport}>
+    <div className="file-viewer-pdf-scroll" ref={pdfViewport} tabIndex={0} aria-label="PDF view">
       <div><canvas ref={canvas} aria-label={'Page ' + page} /></div>
     </div>
     <PageControls page={page} total={pdfPages} onPage={next => {
@@ -218,7 +210,7 @@ function FileContents({ asset, sourceRevision, projectId, nodeId, poster }: File
   return <p role="status">Opening file…</p>;
 }
 
-export function FileViewer({ onClose, onNavigate, ...props }: Props) {
+export function FileViewer({ onClose, onNavigate, embedded = false, ...props }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const layout = useRef<HTMLElement>(null);
   const close = useRef(onClose);
@@ -226,10 +218,13 @@ export function FileViewer({ onClose, onNavigate, ...props }: Props) {
   close.current = onClose;
   navigate.current = onNavigate;
   useEffect(() => {
-    const element = dialog.current;
+    const modal = dialog.current;
+    const element = modal ?? layout.current;
     if (!element) return;
-    element.showModal();
-    void window.forge?.setGalleryImageFullscreen(true).catch(() => {});
+    if (modal) {
+      modal.showModal();
+      void window.forge?.setGalleryImageFullscreen(true).catch(() => {});
+    }
     const wheel = (event: WheelEvent) => {
       if (!event.altKey || !event.deltaY) return;
       event.preventDefault();
@@ -237,7 +232,7 @@ export function FileViewer({ onClose, onNavigate, ...props }: Props) {
       close.current();
     };
     const playback = (event: KeyboardEvent) => {
-      if (!element.open || event.defaultPrevented || event.code !== 'Space' || event.isComposing ||
+      if (modal?.open === false || event.defaultPrevented || event.code !== 'Space' || event.isComposing ||
         event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       const target = event.target;
       if (target instanceof Node && target !== element.ownerDocument.body && !element.contains(target)) return;
@@ -252,12 +247,12 @@ export function FileViewer({ onClose, onNavigate, ...props }: Props) {
     };
     const arrow = (event: KeyboardEvent) => {
       const move = navigate.current;
-      if (!move || !element.open || event.defaultPrevented ||
+      if (!move || modal?.open === false || event.defaultPrevented ||
         (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') ||
         event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      // Let focused playback sliders keep their native keyboard controls.
+      // Keep native control navigation and table scrolling inside the viewer.
       if (event.target instanceof HTMLElement &&
-        (event.target.isContentEditable || event.target.closest('input, textarea, select'))) return;
+        (event.target.isContentEditable || event.target.closest('input, textarea, select, .file-table-scroll'))) return;
       event.preventDefault();
       event.stopPropagation();
       if (move(event.key === 'ArrowLeft' ? -1 : 1)) {
@@ -271,19 +266,30 @@ export function FileViewer({ onClose, onNavigate, ...props }: Props) {
       element.removeEventListener('wheel', wheel, true);
       element.ownerDocument.removeEventListener('keydown', playback, true);
       element.ownerDocument.removeEventListener('keydown', arrow, true);
-      element.close();
-      void window.forge?.setGalleryImageFullscreen(false).catch(() => {});
+      if (modal) {
+        modal.close();
+        void window.forge?.setGalleryImageFullscreen(false).catch(() => {});
+      }
     };
-  }, []);
+  }, [embedded]);
   useEffect(() => {
     layout.current?.focus({ preventScroll: true });
   }, [props.asset.versionId]);
+  const content = <FileContents key={props.asset.versionId} {...props} />;
+  if (embedded) return <section className="file-viewer file-viewer-layout file-viewer-embedded" ref={layout}
+    tabIndex={-1} role="dialog" aria-label={props.asset.name} onKeyDown={event => {
+      if (event.key === 'Escape') { event.stopPropagation(); event.preventDefault(); onClose(); }
+    }}>{content}</section>;
   return createPortal(<dialog ref={dialog} className="file-viewer" aria-label={props.asset.name}
-    onCancel={event => { event.preventDefault(); onClose(); }}
+    onCancel={event => {
+      if (event.target !== event.currentTarget) return;
+      event.preventDefault();
+      onClose();
+    }}
     onKeyDown={event => { event.stopPropagation(); if (event.key === 'Escape') { event.preventDefault(); onClose(); } }}>
     <section className="file-viewer-layout" ref={layout} tabIndex={-1}>
       <header>{props.asset.name}</header>
-      <FileContents key={props.asset.versionId} {...props} />
+      {content}
     </section>
   </dialog>, document.body);
 }

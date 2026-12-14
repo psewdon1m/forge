@@ -96,7 +96,7 @@ try {
   await window.getByText('Visual references', { exact: true }).dblclick();
   await expect(window.getByRole('heading', { name: 'Visual references' })).toBeVisible();
   await window.getByRole('button', { name: 'Back' }).click();
-  await window.getByRole('button', { name: 'Add note' }).click();
+  await window.getByRole('button', { name: 'Note' }).click();
   await window.getByLabel('Note text').fill('Smoke test note');
   await expect(window.getByText('4 objects · 1 links')).toBeVisible();
   await window.getByRole('button', { name: 'Zoom in' }).click();

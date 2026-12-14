@@ -5,7 +5,7 @@ import path from 'node:path';
 import { compileFunction } from 'node:vm';
 import { parentPort, workerData } from 'node:worker_threads';
 
-const { runtime, image, strict } = workerData;
+const { runtime, image, strict, reuse } = workerData;
 const engineFile = path.join(runtime, 'tesseract.cjs');
 const require = createRequire(engineFile);
 const pinnedFiles = {
@@ -39,15 +39,24 @@ for (const language of ['eng', 'rus']) {
   const name = language + '.traineddata';
   engine.FS.writeFile('/tessdata/' + name, await runtimeFile(name));
 }
-engine.FS.writeFile('/input', image);
 const api = new engine.TessBaseAPI();
-let recognized;
-try {
-  if (api.Init('/tessdata', 'eng+rus', 1, null) !== 0 || api.SetImageFile(1, 0) !== 0 || api.Recognize(null) !== 0) {
-    throw new Error('Unable to recognize raster text');
+if (api.Init('/tessdata', 'eng+rus', 1, null) !== 0) throw new Error('Unable to initialize raster OCR');
+
+function recognize(bytes) {
+  engine.FS.writeFile('/input', bytes);
+  try {
+    if (api.SetImageFile(1, 0) !== 0 || api.Recognize(null) !== 0) {
+      throw new Error('Unable to recognize raster text');
+    }
+    return readLines(api.GetTSVText());
+  } finally {
+    if (reuse) api.Clear();
+    engine.FS.unlink('/input');
   }
+}
+
+function readLines(tsv) {
   const lines = new Map();
-  const tsv = api.GetTSVText();
   if (strict && tsv.length > 512 * 1024) throw new Error('The OCR page exceeds the text limit');
   for (const row of tsv.split('\n')) {
     const [level, page, block, paragraph, line, , left, top, width, height, score, word] = row.split('\t');
@@ -73,10 +82,19 @@ try {
       throw new Error('The OCR page exceeds the line limit');
     }
   }
-  recognized = [...lines.values()].map(({text, x, y, right, bottom, confidence}) =>
+  return [...lines.values()].map(({text, x, y, right, bottom, confidence}) =>
     ({ text, box: [x, y, right - x, bottom - y], ...(strict ? { confidence } : {}) }));
-} finally {
-  api.End();
-  engine.destroy(api);
 }
-parentPort.postMessage(recognized);
+
+if (reuse) {
+  parentPort.on('message', bytes => {
+    try { parentPort.postMessage(recognize(bytes)); }
+    catch { parentPort.postMessage(null); }
+  });
+} else {
+  try { parentPort.postMessage(recognize(image)); }
+  finally {
+    api.End();
+    engine.destroy(api);
+  }
+}

@@ -151,6 +151,12 @@ function applyResult(item, pass, reply) {
   collectRisks(item, pass, report);
 }
 
+export function metadataPassReview(pass, report) {
+  const item = { stages: {}, risksByPass: new Map() };
+  applyResult(item, pass, { ok: true, value: report });
+  return { stages: item.stages, risks: currentRisks(item) };
+}
+
 export class MetadataAutoScan {
   #services;
   #delay;

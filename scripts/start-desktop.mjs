@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 import electronExecutable from 'electron';
 import { stageDesktopRenderer } from './desktop-renderer.mjs';
 import { stageXray } from './stage-xray.mjs';
+import { stageBuiltInComponents } from '../apps/desktop/pipeline-components.mjs';
 import { developmentMetadataEnvironment, stageDevelopmentPlayback } from './stage-metadata-tools.mjs';
+import { stageIntelligenceRuntime } from './stage-intelligence-tools.mjs';
 import { fileDigest } from './release-format.mjs';
 import { applyWindowsMetadata, electronRuntimeFiles, windowsIcon } from './windows-metadata.mjs';
 
@@ -69,7 +71,12 @@ async function prepareWindowsDesktop() {
 const [windows] = await Promise.all([
   process.platform === 'win32' ? prepareWindowsDesktop() : undefined,
   process.platform === 'win32' && process.arch === 'x64' ? stageXray() : undefined,
+  process.platform === 'win32' && process.arch === 'x64'
+    ? stageBuiltInComponents(path.join(local, 'builtin-components'), path.join(local, 'component-downloads')) : undefined,
   stageDevelopmentPlayback().catch(error => console.warn('Optional FFmpeg decoder is unavailable:', error.message)),
+  process.platform === 'win32' && process.arch === 'x64' && !process.env.FORGE_OBJECT_RUNTIME
+    ? stageIntelligenceRuntime().catch(error => console.warn('Local object detection runtime is unavailable:', error.message))
+    : undefined,
 ]);
 const [appDirectory = root, ...args] = process.argv.slice(2);
 // Keep lazy chunks and the tray page for this process stable while Vite rebuilds dist.

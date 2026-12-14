@@ -74,7 +74,7 @@ try {
   await page.getByLabel('Project name').fill('Palette qualification');
   await button('Create project').click();
   for (const [kind, count] of [['Gallery', 1], ['Palette', 2], ['Intelligent', 3]]) {
-    await chromeCommand(page, 'Add object', 'Add ' + kind);
+    await chromeCommand(page, 'New node', kind);
     await expect(page.getByText(count + ' objects · 0 links', { exact: true })).toBeVisible();
   }
   const created = await view();
@@ -292,8 +292,8 @@ try {
   assert.ok(screenshot.length > 1000);
   await writeFile(path.join(run, 'palette.png'), Buffer.from(screenshot, 'base64'));
   await back();
-  await chromeCommand(page, 'Add object', 'Add Dataset');
-  await chromeCommand(page, 'Add object', 'Add checklist');
+  await chromeCommand(page, 'New node', 'Dataset');
+  await chromeCommand(page, 'New node', 'Checklist');
   await expect(page.getByText('5 objects · 2 links', { exact: true })).toBeVisible();
   const dataGraph = (await view()).space;
   const dataset = dataGraph.nodes.find(node => node.content.typeId === 'forge.dataset');

@@ -46,7 +46,7 @@ pub(super) fn document_renderer(format: AssetFormat) -> Option<&'static str> {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PdfRedactionRender {
     page: u32,
@@ -83,9 +83,9 @@ struct DraftRasterPage {
     pixels: PagePixels,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PagePlan {
+pub(super) struct PagePlan {
     schema_version: u8,
     renderer: String,
     source_version: Uuid,
@@ -343,9 +343,13 @@ impl Project {
             });
         }
         if raster_sequence {
+            let limit = if format == AssetFormat::Raw {
+                sequence::MAX_RAW_SOURCE_BYTES
+            } else {
+                sequence::MAX_SOURCE_BYTES
+            };
             let (bytes, identity) =
-                SourceSnapshot::read(self, file, sequence::MAX_SOURCE_BYTES, || Ok(()))?
-                    .into_parts();
+                SourceSnapshot::read(self, file, limit, || Ok(()))?.into_parts();
             let packet = sequence::prepare(&bytes, format)?;
             publish_export(destination, |output| Ok(output.write_all(&packet)?))?;
             return Ok(StagedRedactionDocument {
@@ -361,12 +365,13 @@ impl Project {
         if format == AssetFormat::Docx {
             let (bytes, identity) =
                 SourceSnapshot::read(self, file, word::MAX_DOCX_BYTES, || Ok(()))?.into_parts();
-            word::verify_package(&bytes)?;
-            publish_export(destination, |output| Ok(output.write_all(&bytes)?))?;
+            let normalized = word::prepare_redaction(&bytes)?;
+            let staged = normalized.as_deref().unwrap_or(&bytes);
+            publish_export(destination, |output| Ok(output.write_all(staged)?))?;
             return Ok(StagedRedactionDocument {
                 format,
                 sha256: identity.sha256,
-                staged_sha256: None,
+                staged_sha256: normalized.as_deref().map(digest),
                 expected_pages: None,
                 expected_sheets: None,
                 raster_sequence: None,
@@ -686,7 +691,7 @@ impl Project {
         Ok(Some(epoch))
     }
 
-    fn pdf_plans(&self, target: Uuid, source: Uuid) -> Result<BTreeMap<u32, PagePlan>> {
+    pub(super) fn pdf_plans(&self, target: Uuid, source: Uuid) -> Result<BTreeMap<u32, PagePlan>> {
         let mut query = self.connection.prepare(
             "SELECT page, plan FROM privacy_redaction_pdf_pages WHERE target_id = ?1 AND source_version_id = ?2",
         )?;
@@ -711,6 +716,15 @@ impl Project {
         renderer: &str,
     ) -> Result<Vec<PagePlan>> {
         let plans = self.pdf_plans(target, source)?;
+        Self::validate_pdf_plan(&plans, source, renderer)?;
+        Ok(plans.into_values().collect())
+    }
+
+    fn validate_pdf_plan(
+        plans: &BTreeMap<u32, PagePlan>,
+        source: Uuid,
+        renderer: &str,
+    ) -> Result<()> {
         let first = plans.get(&1).ok_or_else(review_required)?;
         let count = first.render.page_count;
         if count as usize != plans.len() {
@@ -726,7 +740,102 @@ impl Project {
         }) {
             return Err(outdated());
         }
-        Ok(plans.into_values().collect())
+        Ok(())
+    }
+
+    pub(super) fn legacy_pdf_mask_pages(
+        &self,
+        target: Uuid,
+        source: Uuid,
+    ) -> Result<Vec<(u32, bool)>> {
+        Ok(self
+            .pdf_plans(target, source)?
+            .into_iter()
+            .map(|(page, plan)| (page, !plan.regions.is_empty()))
+            .collect())
+    }
+
+    pub fn check_draft_redaction_page(
+        &mut self,
+        target: Uuid,
+        id: Uuid,
+        source: Uuid,
+        mut render: PdfRedactionRender,
+        original_raster: &Path,
+    ) -> Result<Vec<RedactionRegion>> {
+        let (_, format, renderer) = self.redaction_document(target, source)?;
+        let (space, _, _) = self.read_data_head()?;
+        let current = self.redaction_draft_digest(&space, target, source)?;
+        let job = self
+            .redaction_drafts
+            .renders
+            .get(&id)
+            .filter(|job| job.target == target)
+            .ok_or_else(outdated)?;
+        if job.digests.get(&source) != Some(&current) {
+            return Err(outdated());
+        }
+        let document = DocumentRaster::from_review(&render);
+        let page = render.page;
+        if !document.valid(format, renderer)
+            || !(1..=document.page_count).contains(&page)
+            || !valid_page_pixels(&render.pixels)
+        {
+            return Err(render_mismatch());
+        }
+        let (width, height) = (render.pixels.width, render.pixels.height);
+        let length = u64::from(width) * u64::from(height) * 3;
+        let mut rgb = read_bounded(original_raster, length)?;
+        let original_sha256 = digest(&rgb);
+        if rgb.len() as u64 != length || original_sha256 != render.pixels.pixel_sha256 {
+            return Err(render_mismatch());
+        }
+        let view = DraftPage {
+            source,
+            renderer,
+            page,
+            document: &document,
+            pixels: &render.pixels,
+            original_sha256: &original_sha256,
+        };
+        let regions = if let Some((binding, masks)) = self.draft_mask((target, source, page))? {
+            if !masks.is_empty() && binding != view.binding()? {
+                return Err(outdated());
+            }
+            masks
+        } else {
+            let mut legacy = self.pdf_plans(target, source)?;
+            match legacy.remove(&page) {
+                Some(plan) if !plan.regions.is_empty() => {
+                    if view.compatible_approval(Some(&plan)).is_none()
+                        || plan.original_pixel_sha256.as_deref() != Some(&original_sha256)
+                    {
+                        return Err(outdated());
+                    }
+                    plan.regions
+                }
+                _ => Vec::new(),
+            }
+        };
+        raster::validate_masks(width, height, &regions)?;
+        qr::inspect(&rgb, width, height, &regions).require_complete()?;
+        raster::mask(&mut rgb, width, height, &regions)?;
+        render.pixels.pixel_sha256 = digest(&rgb);
+        let plan = PagePlan {
+            schema_version: 2,
+            renderer: renderer.into(),
+            source_version: source,
+            render,
+            regions: regions.clone(),
+            original_pixel_sha256: Some(original_sha256),
+        };
+        let job = self
+            .redaction_drafts
+            .renders
+            .get_mut(&id)
+            .ok_or_else(outdated)?;
+        job.pages.entry(source).or_default().insert(page, plan);
+        Ok(regions)
     }
 
     pub fn pdf_redaction_work(
@@ -763,9 +872,27 @@ impl Project {
         rendered: Option<&PreparedRedactionPdf>,
         renderer: &str,
         preserve: bool,
+        checked: Option<&BTreeMap<u32, PagePlan>>,
         checkpoint: &mut impl FnMut() -> Result<()>,
     ) -> Result<Prepared> {
-        let approved = self.complete_pdf_plan(target, source.version_id(), renderer)?;
+        let approved = if let Some(checked) = checked {
+            Self::validate_pdf_plan(checked, source.version_id(), renderer)?;
+            let render = &checked[&1].render;
+            if self
+                .edited_redaction_pages(target, source.version_id())?
+                .into_iter()
+                .chain(self.legacy_pdf_mask_pages(target, source.version_id())?)
+                .any(|(page, edited)| edited && !checked.contains_key(&page))
+            {
+                return Err(outdated());
+            }
+            if checked.len() != render.page_count as usize {
+                return Err(render_mismatch());
+            }
+            checked.values().cloned().collect()
+        } else {
+            self.complete_pdf_plan(target, source.version_id(), renderer)?
+        };
         if approved[0].releases_animation(preserve, source.format()) {
             return self.prepare_redacted_animation(source, &approved, checkpoint);
         }

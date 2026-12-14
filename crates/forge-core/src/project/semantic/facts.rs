@@ -48,12 +48,24 @@ pub(super) struct Evidence {
     pub record: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visual: Option<super::visual::Location>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table: Option<TableLocation>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TableLocation {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<usize>,
+    pub row: usize,
+    pub column: usize,
 }
 
 #[derive(Clone, Default)]
 pub(super) struct Inventory {
     pub evidence: Vec<Evidence>,
     pub links: Observations,
+    pub unresolved: BTreeSet<FactKind>,
 }
 
 pub(super) fn language_unsupported() -> Error {
@@ -137,6 +149,7 @@ pub(super) fn inventory_with_breaks(
                     assertion: Some(statement.provenance),
                     record,
                     visual: None,
+                    table: None,
                 });
                 if report.evidence.len() > 128 {
                     return Err(Error::Limit);
@@ -217,6 +230,7 @@ pub(super) fn structured(text: &str) -> Result<Inventory> {
             assertion: None,
             record: 0,
             visual: None,
+            table: None,
         });
     }
     if let Some(value) = input.receipt_confirmed {
@@ -227,6 +241,7 @@ pub(super) fn structured(text: &str) -> Result<Inventory> {
             assertion: None,
             record: 0,
             visual: None,
+            table: None,
         });
     }
     Ok(report)
@@ -319,12 +334,18 @@ fn project<'a>(
     policy: &DisclosurePolicy,
 ) -> Result<AllowedFactGraph> {
     let mut output = AllowedFactGraph::default();
-    let kinds = inventories
-        .into_iter()
-        .flat_map(|item| item.evidence.iter())
-        .map(|ev| ev.fact)
-        .filter(|fact| policy.allowed_facts.contains(&fact.disclosure_kind()))
-        .collect::<BTreeSet<_>>();
+    let mut kinds = BTreeSet::new();
+    for item in inventories {
+        if !item.unresolved.is_disjoint(&policy.allowed_facts) {
+            return Err(unsupported_claim());
+        }
+        kinds.extend(
+            item.evidence
+                .iter()
+                .map(|ev| ev.fact)
+                .filter(|fact| policy.allowed_facts.contains(&fact.disclosure_kind())),
+        );
+    }
     if kinds.is_empty() && !policy.allowed_facts.is_empty() {
         return Err(unsupported_claim());
     }

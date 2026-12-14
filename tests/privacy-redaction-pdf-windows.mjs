@@ -7,7 +7,7 @@ import electron from 'electron';
 import { _electron, expect } from '@playwright/test';
 import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
-import { chromeCommand } from './chrome-command.mjs';
+import { chromeCommand, zoomDocument } from './chrome-command.mjs';
 import { pdfAuthorRevision } from './document-fixtures.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -138,26 +138,42 @@ try {
   const canvas = panel.getByTestId('redaction-canvas');
   const finalImg = canvas.getByRole('img', { name: 'Final redaction preview' });
   const originalImg = canvas.getByRole('img', { name: 'Canonical source preview' });
-  const runButton = panel.getByRole('button', { name: 'Run verified redaction' });
-  const firstPage = panel.getByRole('button', { name: 'Page 1 Needs review' });
+  const runButton = panel.getByRole('button', { name: 'Render', exact: true });
+  const firstPage = panel.getByRole('button', { name: /^Page 1(?:$| ·)/ });
   await expect(firstPage).toBeVisible({ timeout: 15_000 });
-  async function approvePage(number, state) {
-    await panel.getByRole('button', { name: new RegExp(`^Page ${number} `) }).click();
-    await expect(panel.getByRole('button', { name: `Page ${number} ${state}`, exact: true })).toBeVisible({ timeout: 15_000 });
+  const pdfView = panel.getByLabel('PDF view', { exact: true });
+  await expect(originalImg).toBeVisible();
+  await expect(runButton).toBeEnabled();
+  await zoomDocument(page, pdfView, -120);
+  await expect(panel.getByLabel('PDF zoom level')).not.toHaveText('100%');
+  await pdfView.focus();
+  await expect(pdfView).toHaveCSS('outline-style', 'none');
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Space');
+  await expect(panel.getByLabel('PDF zoom level')).toHaveText('100%');
+  const pageNavigation = panel.getByRole('group', { name: 'Page navigation' });
+  await expect(pageNavigation).toContainText('1 / 3');
+  await pageNavigation.getByRole('button', { name: 'Next page' }).click();
+  await expect(pageNavigation).toContainText('2 / 3');
+  await pageNavigation.getByRole('button', { name: 'Previous page' }).click();
+  async function approvePage(number) {
+    await panel.getByRole('button', { name: new RegExp(`^Page ${number}(?:$| ·)`) }).click();
     await expect.poll(() => originalImg.evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true);
     const before = await capture(originalImg);
     if (number !== 3) {
+      const blackBox = panel.getByRole('button', { name: 'Black box' });
+      if (await blackBox.getAttribute('aria-pressed') === 'false') await blackBox.click();
       await expect(canvas).toHaveClass(/editable/);
       const bounds = await canvas.boundingBox();
       await page.mouse.move(bounds.x + bounds.width * 0.82, bounds.y + bounds.height * 0.68);
       await page.mouse.down();
       await page.mouse.move(bounds.x + bounds.width * 0.10, bounds.y + bounds.height * 0.26, { steps: 8 });
+      await expect(canvas.locator('.redaction-region')).toBeVisible();
       await page.mouse.up();
       await expect(panel.getByRole('heading', { name: '1 mask' })).toBeVisible();
     }
     await panel.getByRole('button', { name: 'Preview final' }).click();
-    const approve = panel.getByRole('button', { name: 'Approve final preview' });
-    await expect(approve).toBeEnabled({ timeout: 15_000 });
+    await expect(finalImg).toBeVisible({ timeout: 15_000 });
     const final = await capture(finalImg);
     const pixel = (image, x, y) => image.pixels.slice((Math.floor(image.height * y) * image.width + Math.floor(image.width * x)) * 3,
       (Math.floor(image.height * y) * image.width + Math.floor(image.width * x)) * 3 + 3);
@@ -167,13 +183,20 @@ try {
       assert.deepEqual(pixel(final, 0.05, 0.95), pixel(before, 0.05, 0.95));
     } else assert.deepEqual(final, before);
     const [widthMpt, heightMpt] = number === 2 ? [72_000, 108_000] : [108_000, 72_000];
-    await approve.click();
-    await expect(panel.getByRole('button', { name: `Page ${number} Approved` })).toBeVisible({ timeout: 15_000 });
-    if (number !== 3) await expect(runButton).toBeDisabled();
+    const legacy = await page.evaluate(async ({ targetId, sourceVersion, page }) => {
+      const api = window.forge.project;
+      const { space: { projectId } } = (await api.view()).value;
+      const input = { projectId, targetId, sourceVersion, page };
+      const original = await api.redactionPreview({ ...input, regions: [] });
+      const { regions } = original.value.draft;
+      const final = await api.redactionPreview({ ...input, regions });
+      return api.redactionApprove({ ...input, regions, approvalToken: final.value.approvalToken });
+    }, { targetId: node, sourceVersion, page: number });
+    assert(legacy.ok, JSON.stringify(legacy.error));
     return { width: final.width, height: final.height, widthMpt, heightMpt, pixelSha256: sha(Buffer.from(final.pixels)) };
   }
   let expected = [];
-  for (const number of [1, 2, 3]) expected.push(await approvePage(number, 'Needs review'));
+  for (const number of [1, 2, 3]) expected.push(await approvePage(number));
   const reviewInput = await page.evaluate(async ({ targetId, sourceVersion }) => {
     const { value: { space: { projectId } } } = await window.forge.project.view();
     return { projectId, targetId, sourceVersion, page: 1, regions: [] };
@@ -191,7 +214,7 @@ try {
 
   await writeFile(renderer.file, renderer.highDensity);
   await runButton.click();
-  await expect(panel.getByRole('alert').filter({ hasText: 'The rendered PDF pages differ from the approved previews' }))
+  await expect(panel.getByRole('alert').filter({ hasText: 'The source, preview or masks changed' }))
     .toBeVisible({ timeout: 20_000 });
   assert.deepEqual(await readdir(path.join(project, 'released')), []);
   const { width: oldWidth, height: oldHeight } = expected[0];
@@ -208,13 +231,9 @@ try {
     return { inputs, republish };
   }, { targetId: node, saverId: saver });
   assert(currentProject.inputs.ok, JSON.stringify(currentProject.inputs.error));
-  assert.deepEqual(currentProject.inputs.value.files[0].reviewedPages ?? [], []);
-  assert.deepEqual(currentProject.inputs.value.files[0].outdatedPages, [1, 2, 3]);
   assert.equal(currentProject.republish.value?.failed, 1, JSON.stringify(currentProject.republish.error));
   assert.deepEqual(await readdir(path.join(project, 'released')), []);
-  await expect(panel.getByRole('button', { name: 'Page 1 Outdated', exact: true })).toBeVisible({ timeout: 20_000 });
-  await expect(runButton).toBeDisabled();
-  await panel.getByRole('button', { name: 'Page 1 Outdated', exact: true }).click();
+  await firstPage.click();
   await expect.poll(() => originalImg.evaluate(img => img.naturalWidth)).toBe(newWidth);
   const currentGeometry = await capture(originalImg);
   assert.deepEqual([currentGeometry.width, currentGeometry.height], [newWidth, newHeight]);
@@ -230,11 +249,11 @@ try {
   });
   assert.equal(replay.error?.code, 'RENDER_MISMATCH');
   await writeFile(renderer.file, renderer.highDensity);
-  await panel.getByRole('button', { name: 'Page 2 Outdated', exact: true }).click();
-  await expect(panel.getByRole('button', { name: 'Page 2 Outdated', exact: true })).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page.getByRole('article', { name: 'Content Redaction', exact: true }).dblclick();
 
   expected = [];
-  for (const number of [1, 2, 3]) expected.push(await approvePage(number, 'Outdated'));
+  for (const number of [1, 2, 3]) expected.push(await approvePage(number));
   await expect(runButton).toBeEnabled();
   await runButton.click();
   await expect.poll(async () => readFile(output).then(bytes => bytes.length, () => 0), { timeout: 30_000 }).toBeGreaterThan(0);

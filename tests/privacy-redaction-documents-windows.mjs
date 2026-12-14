@@ -156,12 +156,11 @@ try {
   const before = canvas.getByRole('img', { name: 'Canonical source preview' });
   const after = canvas.getByRole('img', { name: 'Final redaction preview' });
   const preview = editor.getByRole('button', { name: 'Preview final' });
-  const approve = editor.getByRole('button', { name: 'Approve final preview' });
-  const go = editor.getByRole('button', { name: 'Run verified redaction' });
+  const go = editor.getByRole('button', { name: 'Render', exact: true });
   const wordPages = [];
   await editor.getByRole('button', { name: /DOCX/ }).click();
   for (let number = 1; number <= 5; number++) {
-    const button = editor.getByRole('button', { name: `Page ${number} Needs review` });
+    const button = editor.getByRole('button', { name: `Page ${number}`, exact: true });
     await expect(button).toBeVisible({ timeout: 25_000 });
     if (number !== 1) await button.click();
     await expect(preview).toBeEnabled({ timeout: 25_000 });
@@ -169,15 +168,18 @@ try {
     const original = await raster(before);
     const masked = number === 2 || number === 4;
     if (masked) {
+      const blackBox = editor.getByRole('button', { name: 'Black box' });
+      if (await blackBox.getAttribute('aria-pressed') === 'false') await blackBox.click();
       const box = await canvas.boundingBox();
       await page.mouse.move(box.x + box.width * 0.09, box.y + box.height * 0.078);
       await page.mouse.down();
       await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.143, { steps: 8 });
+      await expect(canvas.locator('.redaction-region')).toBeVisible();
       await page.mouse.up();
       await expect(editor.getByRole('heading', { name: '1 mask' })).toBeVisible();
     }
     await preview.click();
-    await expect(approve).toBeEnabled({ timeout: 25_000 });
+    await expect(after).toBeVisible({ timeout: 25_000 });
     const final = await raster(after);
     if (masked) {
       const rgb = Buffer.from(final.bytes, 'base64');
@@ -188,21 +190,17 @@ try {
       assert.deepEqual(rgb.subarray(footer), Buffer.from(original.bytes, 'base64').subarray(footer));
     } else assert.equal(final.bytes, original.bytes);
     wordPages.push({ width: final.width, height: final.height, widthMpt: 612_000, heightMpt: 792_000, pixelSha256: sha256(Buffer.from(final.bytes, 'base64')) });
-    await approve.click();
-    await expect(editor.getByRole('button', { name: `Page ${number} Approved` })).toBeVisible({ timeout: 25_000 });
-    await expect(go).toBeDisabled();
+    if (masked) await expect(editor.getByRole('button', { name: `Page ${number} · Edited`, exact: true })).toBeVisible();
   }
   assert.deepEqual(await readdir(path.join(project, 'released')), []);
   const literalPreviews = [];
   for (const [format] of textSources) {
     await editor.getByRole('button', { name: new RegExp(`\\b${format}\\b`) }).click();
     await expect(preview).toBeEnabled({ timeout: 25_000 });
-    await expect(editor.getByRole('button', { name: 'Page 1 Needs review' })).toBeVisible();
+    await expect(editor.getByRole('button', { name: 'Page 1', exact: true })).toBeVisible();
     await preview.click();
-    await expect(approve).toBeEnabled({ timeout: 25_000 });
+    await expect(after).toBeVisible({ timeout: 25_000 });
     literalPreviews.push(await raster(after));
-    await approve.click();
-    await expect(editor.getByRole('button', { name: 'Page 1 Approved' })).toBeVisible({ timeout: 25_000 });
   }
   await expect(go).toBeEnabled({ timeout: 25_000 });
   await go.click();

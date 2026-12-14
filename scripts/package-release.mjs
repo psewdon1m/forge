@@ -8,6 +8,8 @@ import { writeCargoNotices } from './cargo-notices.mjs';
 import { stageReleaseMetadata } from './stage-metadata-tools.mjs';
 import { packageMetadataRuntime } from './stage-metadata-runtime.mjs';
 import { stageXray } from './stage-xray.mjs';
+import { componentCatalog, packageBuiltInComponents } from '../apps/desktop/pipeline-components.mjs';
+import { embeddedPython, imageWheels } from '../apps/desktop/component-sources.mjs';
 import { xrayRelease, xraySource } from '../apps/desktop/xray-release.mjs';
 import { bootstrapName, candidateDeliveryFiles, canonical, commitFormat, fileDigest, packageName, schemeRequired, stableVersion, verifySchemeManifest } from './release-format.mjs';
 import { verifyDesktopSchemePin } from './verify-desktop-scheme-pin.mjs';
@@ -158,6 +160,8 @@ try {
   await buildRenderer({ root, build: { outDir: path.join(app, 'dist') } });
   const xray = await stageXray();
   const metadataTools = await stageReleaseMetadata(staging);
+  const componentCache = path.join(root, '.local', 'component-downloads');
+  await packageBuiltInComponents(path.join(staging, 'resources', 'bin'), componentCache);
   const metadataRuntime = process.env.FORGE_DELIVERY_OUTPUT
     ? await packageMetadataRuntime(staging, output, version, commitSha, helper) : undefined;
   const xrayNotices = path.join(staging, 'notices', 'xray');
@@ -194,6 +198,7 @@ try {
       },
     }),
   ]);
+  await cp(path.join(root, 'scripts', 'windows', 'openusd-sitecustomize.py'), path.join(app, 'apps', 'desktop', 'openusd-sitecustomize.py'));
   await writeJson(path.join(app, 'package.json'), {
     name: 'forge-desktop', productName: 'Forge', version, type: 'module', main: 'apps/desktop/main.mjs', private: true,
   });
@@ -211,7 +216,14 @@ try {
   await writeJson(path.join(output, 'forge-sbom.cdx.json'), {
     bomFormat: 'CycloneDX', specVersion: '1.6', version: 1,
     metadata: { component: { type: 'application', name: 'Forge', version } },
-    components: [...components(cargoNotices, metadataTools), ...(metadataRuntime ? [{
+    components: [...components(cargoNotices, metadataTools), ...componentCatalog().filter(item => item.builtIn).map(item => ({
+      type: 'machine-learning-model', name: item.title, version: item.version,
+      hashes: [{ alg: 'SHA-256', content: item.files[0].sha256 }],
+      externalReferences: [{ type: 'distribution', url: item.files[0].url }],
+    })), ...[embeddedPython, ...imageWheels].map(item => ({
+      type: 'library', name: item.name, hashes: [{ alg: 'SHA-256', content: item.sha256 }],
+      externalReferences: [{ type: 'distribution', url: item.url }],
+    })), ...(metadataRuntime ? [{
       type: 'application', name: 'Forge Metadata Runtime', version, hashes: [{ alg: 'SHA-256', content: metadataRuntime.sha256 }],
       properties: [{ name: 'forge:metadata-runtime-sbom', value: metadataRuntime.name + '#metadata-sbom.cdx.json' }],
     }] : [])],
@@ -239,6 +251,8 @@ try {
           name, sha256: await fileDigest(path.join(root, name)),
         }))),
         ...metadataTools.map(tool => ({ name: tool.url, sha256: tool.archiveSha256 })),
+        ...[embeddedPython, ...imageWheels, ...componentCatalog().filter(item => item.builtIn).flatMap(item => item.files)]
+          .map(source => ({ name: source.url, sha256: source.sha256 })),
         ...Object.values(metadataRuntime?.materials ?? {}).map(tool => ({ name: tool.url, [tool.algorithm]: tool.digest })),
       ],
       runtime: { platform: 'windows-x64', electronVersion, node: process.versions.node, xrayVersion: xrayRelease.version },

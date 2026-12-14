@@ -20,12 +20,73 @@ pub(super) fn live_sources(space: &Space, target: Uuid) -> impl Iterator<Item = 
 }
 
 impl Project {
+    pub fn render_dataset_csv(&mut self, node_id: Uuid) -> Result<usize> {
+        self.dataset_csv_outputs.remove(&node_id);
+        let (space, revision, _) = self.read_data_head()?;
+        let node = space
+            .nodes
+            .iter()
+            .find(|node| node.id == node_id)
+            .ok_or(Error::Invalid("That Dataset is no longer in Space"))?;
+        let (_, workbook) = self.dataset_output_at_depth(&space, node, 0, Some(revision))?;
+        if workbook.sheets.is_empty() {
+            return Err(Error::Invalid("Add a worksheet before exporting CSV files"));
+        }
+        let mut outputs = Vec::with_capacity(workbook.sheets.len());
+        for (index, sheet) in workbook.sheets.iter().enumerate() {
+            let mut bytes = Vec::new();
+            workbook.write_sheet(index, dataset::Delimiter::Comma, &mut bytes)?;
+            let name = sheet.name.replace(['<', '>', '"', '|'], "_");
+            let title = name.trim_matches([' ', '.']);
+            let title = if title.is_empty() { "Sheet" } else { title };
+            let asset = AssetRef {
+                asset_id: Uuid::new_v4(),
+                version_id: Uuid::new_v4(),
+                name: format!("{:02}-{title}.csv", index + 1),
+                format: AssetFormat::Csv,
+                bytes: bytes.len() as u64,
+                sha256: digest(&bytes),
+            };
+            let mut file = metadata_cleaner::ephemeral()?;
+            file.write_all(&bytes)?;
+            outputs.push((asset, file));
+        }
+        let count = outputs.len();
+        self.dataset_csv_outputs.insert(node_id, outputs);
+        Ok(count)
+    }
+
+    pub(super) fn dataset_csv_assets(&self, node_id: Uuid) -> Vec<AssetRef> {
+        self.dataset_csv_outputs
+            .get(&node_id)
+            .into_iter()
+            .flatten()
+            .map(|(asset, _)| asset.clone())
+            .collect()
+    }
+
+    pub(super) fn open_dataset_csv_asset(&self, asset: &AssetRef) -> Result<Option<File>> {
+        use std::io::Seek;
+
+        let Some((_, file)) = self
+            .dataset_csv_outputs
+            .values()
+            .flatten()
+            .find(|(output, _)| output == asset)
+        else {
+            return Ok(None);
+        };
+        let mut file = file.try_clone()?;
+        file.rewind()?;
+        Ok(Some(file))
+    }
+
     pub(super) fn dataset_output(
         &self,
         space: &Space,
         node: &Node,
     ) -> Result<(String, dataset::Workbook)> {
-        self.dataset_output_at_depth(space, node, 0)
+        self.dataset_output_at_depth(space, node, 0, None)
     }
 
     fn dataset_output_at_depth(
@@ -33,6 +94,7 @@ impl Project {
         space: &Space,
         node: &Node,
         depth: usize,
+        export_revision: Option<i64>,
     ) -> Result<(String, dataset::Workbook)> {
         if depth >= 32 {
             return Err(Error::Limit);
@@ -84,8 +146,12 @@ impl Project {
             for (source, wire) in origins {
                 match wire.data_type {
                     DataType::TabularData => {
-                        let (_, upstream) =
-                            self.dataset_output_at_depth(space, source, depth + 1)?;
+                        let (_, upstream) = self.dataset_output_at_depth(
+                            space,
+                            source,
+                            depth + 1,
+                            export_revision,
+                        )?;
                         workbook.append_pool_sheets(upstream)?;
                     }
                     DataType::TableSource if !pooled => {
@@ -151,11 +217,29 @@ impl Project {
                             {
                                 ("Disclosure review", self.semantic_table(source.id), true)
                             }
-                            _ => (
-                                "Inspection results",
-                                self.metadata_table(space, source.id)?,
-                                true,
-                            ),
+                            _ => {
+                                let detailed =
+                                    crate::data_links::metadata_details_enabled(&source.content);
+                                if let Some(base_revision) = export_revision {
+                                    self.prepare_metadata_table(space, source.id, base_revision)?;
+                                }
+                                let rows = self.metadata_table(space, source.id, detailed)?;
+                                if export_revision.is_some() && rows.is_empty() {
+                                    return Err(Error::Link(
+                                        "SOURCE_CHANGED",
+                                        "The Metadata Inspection input changed before CSV export",
+                                    ));
+                                }
+                                (
+                                    if detailed {
+                                        "Inspection details"
+                                    } else {
+                                        "Inspection results"
+                                    },
+                                    rows,
+                                    !detailed,
+                                )
+                            }
                         };
                         if public {
                             public_report::check_fields(

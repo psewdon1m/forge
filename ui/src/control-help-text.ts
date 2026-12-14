@@ -30,12 +30,12 @@ const descriptions = new Map(Object.entries({
   'documentation': 'Open the Forge guide and the reference for nodes, ports and settings.',
   'back to space': 'Leave this page and return to the project canvas.',
   'back': 'Return to the previous view.',
-  'add object': 'Open the list of objects you can place on this canvas.',
-  'new node': 'Open the list of Pipeline processing, generator and monitor nodes.',
-  'add note': 'Place a text note on this canvas.',
-  'add checklist': 'Place a checklist on this canvas to track tasks.',
+  'new node': 'Open the alphabetical list of nodes available on this canvas.',
+  'note': 'Place a text note on this canvas.',
+  'checklist': 'Place a checklist on this canvas to track tasks.',
   'search objects': 'Filter the available objects by name.',
-  'add junction': 'Route one input to several compatible destinations. A visual junction can temporarily pass a video and still accept a still image later.',
+  'junction': 'Route one input to several compatible destinations. A visual junction can temporarily pass a video and still accept a still image later.',
+  'reference monitor': 'Place a 16-bit sRGB reference chart with RGB and CMY patches, a gray wedge and a ramp. Connect Image to a scope or Pipeline.',
   'import files': 'Add one card per local file. If auto-refresh is enabled, the cards follow changes at their original paths.',
   'import media': 'Add supported images, videos or artwork to this Gallery.',
   'import canvas': 'Load the Scheme from a Forge canvas JSON file.',
@@ -94,20 +94,22 @@ const descriptions = new Map(Object.entries({
   'open logs': 'Open the application’s diagnostic event list.',
   'search events': 'Find events by text or paste a reference to find related workflow actions. Use levels to narrow results.',
   'file analysis': 'Check or repair the signed component for local analysis and format support.',
-  'run deep scan': 'Read raw tags and format structures for the selected file version.',
+  're-run deep': 'Read the original tags and format structures again for this file version.',
   'read deep result again': 'Reload the Deep scan report for the selected file version.',
-  'export raw json': 'Save the extractor names and original tag values from this report.',
+  'export inspection summary': 'Save a JSON summary with coverage, issue codes and counts. Original tag values and identifying fields stay in the Inspector.',
   'show import source': 'Read the original file dates, sidecars and Windows download zone observed during import and refresh.',
   'hide import source': 'Collapse the recorded source observations.',
-  'export forensic report': 'Save the findings and their coverage as a JSON report.',
+  'export evidence summary': 'Save Forensic finding types and coverage. Open the findings in the Inspector to see the underlying evidence.',
+  'compare before and after': 'Open a full image or page comparison with the selected earlier version, recovered PDF revision, embedded image or EXIF thumbnail.',
+  'review forensic evidence': 'Open the Forensic tab for the evidence behind this risk.',
   'export embedded asset': 'Save the selected resource stored inside this file.',
   'show file structure': 'Return to the top-level structure of the selected file.',
   'analyze content': 'Read a bounded sample using local text, object and media analyzers.',
   'analyze again': 'Run local content analysis for the selected version and current options.',
   'cancel analysis': 'Stop this Intelligence run. Start it again to produce a new report.',
-  'export intelligence report': 'Save local observations, evidence and coverage as JSON.',
+  'export content analysis summary': 'Save analyzer coverage and result counts as JSON. Read the original evidence text inside the Inspector.',
   'analyze full video': 'Inspect the complete clip and report the analyzed video, audio and subtitle tracks.',
-  'export full video timeline': 'Save the timestamped analysis as JSONL with the selected version’s SHA-256.',
+  'export video coverage timeline': 'Save time ranges, coverage and result counts as JSONL. Transcripts and exact file identifiers stay in the Inspector.',
   'transcribe with local whisper': 'Run local speech recognition on the standard audio sample.',
   'show all text': 'Clear the current evidence selection and show all matching extracts.',
   'show more text': 'Load more text excerpts from this result.',
@@ -117,7 +119,12 @@ const descriptions = new Map(Object.entries({
   'export settings': 'Write the supported profile preferences to a settings ZIP.',
   'inspect settings archive': 'Review a settings ZIP before deciding whether to restore it.',
   'restore settings': 'Apply the preferences in the inspected settings ZIP after confirmation.',
-  'check for updates': 'Check the current Stable release against the installed version.',
+  'check for updates': 'Retry verification of the installed app and check for eligible signed Stable releases.',
+  'open release downloads': 'Open the published Forge releases in your browser to choose a Windows installer.',
+  'view update logs': 'Find updater availability, signature checks and preparation results. Use a Logs reference to find a specific attempt.',
+  'view component logs': 'Show the results of optional model installation. Open a failed event for its reference.',
+  'view import logs': 'Search imports by dialog, drag and drop or clipboard. The event shows counts and processing time after file selection.',
+  'accept terms and install': 'Accept this component’s license, download the local model, and verify that it runs on this computer.',
   'continue installation': 'Resume a prepared update using its original backup ZIP.',
   'uninstall forge': 'Remove Forge and its local profile data after confirmation. Project folders and backups stay on disk.',
   'search settings': 'Find preferences by section or setting name.',
@@ -136,6 +143,7 @@ const descriptions = new Map(Object.entries({
   'date and time': 'Enter local date and time in YYYY-MM-DD HH:mm format, or use the date picker. Press Save to activate it.',
   'open date picker': 'Pick a day from the calendar and enter a local time for the pulse.',
   'add schedule mark': 'Create a Calendar entry with a date and time for a connected Signal Schedule.',
+  'delay (seconds)': 'Set a whole number from 1 to 86400. The countdown starts when a signal arrives.',
   'delay (minutes)': 'Enter a whole number of minutes and press Save to start the countdown. Check Repeat to use the same delay between pulses.',
   'time until next pulse': 'Shows the remaining time for the saved interval.',
   'repeat': 'Send a pulse at every saved timer interval. Uncheck to stop after the next pulse.',
@@ -176,7 +184,17 @@ const descriptions = new Map(Object.entries({
   'vless proxy': 'Open the proxy settings for this Web session.',
   'vless link': 'Enter the proxy connection URL for this Web session.',
   'clear site data': 'Clear the browser data stored for this Web card after confirmation.',
-  'cleaning mode': 'Both modes flatten visible PDF pages and remove hidden layers and attachments. For other formats, Balance keeps metadata needed for display or playback. Full removes more where supported.',
+  'cleaning mode': 'Choose the verification profile. Safe can retain a private partial ZIP. Uncompromising requires every ZIP member and can remove supported timecode tracks.',
+  'review migration': 'See how migrating this legacy Cleaner changes its output formats and verification requirements.',
+  'apply profile': 'Switch this Cleaner to the selected verification profile. Run it again before publishing the rebuilt files.',
+  'rebuild zip contents': 'Rebuild supported members and give them neutral filenames. A partial Safe result stays private and prevents the completion Signal.',
+  'preserve animation': 'Publish supported animations as verified APNG with playback timing and loop count.',
+  'save in subfolder': 'Create a subfolder under Export path. Use slashes for nested folders, for example final/v2.',
+  'verified export': 'Check the selected formats, source lineage and verification records before saving the complete batch with neutral filenames.',
+  'search all pages with full ocr': 'Run local OCR across the visible PDF pages, including text in images. Review the resulting mask suggestions.',
+  'save disclosure policy': 'Save the allowed facts, recipient context and output options used by preview and Signal.',
+  'suggest order': 'Ask the local Ollama model to order the two approved fact values. Review its suggestion before applying it.',
+  'use suggested order': 'Put the suggested fact order into the policy draft. Save the policy to use it in the report.',
   'previous month': 'Show the previous month and its entries.',
   'next month': 'Show the next month and its entries.',
   'capture source': 'Save the selected linked material as a source version for this research.',
@@ -214,6 +232,7 @@ const descriptions = new Map(Object.entries({
   'diagonals': 'Show or hide the two corner-to-corner guides.',
   'chroma': 'Choose Constant Luma for the matrix color axes, or Complementary for red–cyan and blue–yellow. This changes Cr, Cb, V and U.',
   'input alpha': 'Choose Premultiplied when the input RGB channels already include alpha. Channel Separation recovers straight RGB before splitting.',
+  'show distortion grid': 'Overlay a white grid on the image preview to see how the lens settings bend straight lines. The grid stays out of the output.',
   'gain': 'Multiply image levels to raise or lower their intensity.',
   'lift': 'Adjust the baseline level, with the most visible effect in dark tones.',
   'gamma': 'Remap the midtones with a nonlinear adjustment.',
@@ -274,6 +293,73 @@ const audioScopeHelp = new Map(Object.entries({
   'reset time view': 'Fit the entire track back into the graph.',
 }));
 
+const exposureHelp = new Map(Object.entries({
+  'monitor settings': 'Set how this node interprets input samples and displays the measurements. Forge saves these settings with the project.',
+  'input samples': 'Use Automatic for the Forge frame, including scene-linear RAW or EXR. Use Native RGB when you can declare the encoding of the original samples.',
+  'encoding': 'Select the source transfer function so Forge can convert RGB values to linear light.',
+  'primaries': 'Choose the primaries of the source to calculate luminance from RGB.',
+  'signal range': 'Match the source range. Legal / extended scales the nominal video black and white points and retains excursions outside them.',
+  'code scale': 'Declare the source code bit depth for legal-range scaling.',
+  'input alpha': 'Select how RGB is stored relative to transparency. Choose Premultiplied if the stored RGB values are already multiplied by alpha.',
+  'signal stage': 'Declare whether a LUT has already been applied. ARRI camera warnings require matching native LogC before a LUT.',
+  'overlay opacity': 'Set how much of the overlay is visible on top of the source.',
+  'opaque pixels only': 'Exclude pixels with any transparency from measurements.',
+  'middle gray': 'Set the linear-light reference for zero stops. Use 0.18 for the Reference Monitor gray patch.',
+  'color profile': 'Choose fixed IRE zones, a continuous spectrum, custom zones or a matching ARRI camera profile.',
+  'exposure index': 'Choose the EI used for the connected ARRI LogC footage.',
+  'spectrum start (ire)': 'Set the lowest IRE value mapped into the color spectrum.',
+  'spectrum end (ire)': 'Set the highest IRE value mapped into the color spectrum.',
+  'unmapped pixels': 'Choose how to display pixels outside the configured False Color zones.',
+  'from': 'Set the lower IRE boundary of this zone. Leave it empty for an open boundary.',
+  'to': 'Set the upper IRE boundary of this zone. Leave it empty for an open boundary.',
+  'apply zones': 'Save the named IRE zones. Their ranges must be increasing and cannot overlap.',
+  'enabled': 'Include this Zebra rule in the overlay and measurements.',
+  'threshold (ire)': 'Set the IRE value at which this Zebra rule starts marking pixels.',
+  'lower bound (ire)': 'Set the lower IRE boundary of this Zebra range.',
+  'upper bound (ire)': 'Set the upper IRE boundary of this Zebra range.',
+  'stripe period (px)': 'Set the distance between repeating stripes in preview pixels.',
+  'stripe duty': 'Set the fraction of each stripe period covered by the stripe color.',
+  'animate stripes': 'Move the stripes in the monitor preview. The measured masks use the same threshold values.',
+  'low channel limit (ire)': 'Set the boundary used to flag low values independently for red, green and blue.',
+  'high channel limit (ire)': 'Set the boundary used to flag high values independently for red, green and blue.',
+  'mark limit warnings': 'Draw a visual warning where one or more channels reach the configured limits.',
+  'known linear clipping reference': 'Enter a known scene-linear clipping level to calculate headroom in stops.',
+  'known linear noise floor': 'Enter a known scene-linear noise floor to flag samples at or below it.',
+  'show source': 'Switch between the source image and the measurement overlay.',
+  'analysis area': 'Drag on the image to save the portion of the frame used for measurements.',
+  'full frame': 'Remove the selection and measure the entire frame again.',
+  'video controls': 'Show the playback controls below the image. Play or seek to the video frame you want to measure.',
+  'save profile': 'Save this monitor’s settings and measurement area as a reusable JSON profile.',
+  'load profile': 'Apply a JSON profile saved from the same type of exposure monitor.',
+  'reset monitor': 'Restore the default monitor settings and clear the selected area.',
+  'statistics and export': 'Open the side panel with the full legend, frame statistics and measurement exports.',
+  'save statistics': 'Save measured coverage, the source frame and the current settings as JSON.',
+  'save measurement maps': 'Save per-pixel measurements and flags in a Forge FEM1 file.',
+  'save overlay preview': 'Save the visible overlay as a PNG preview.',
+}));
+
+const modelHelp = new Map(Object.entries({
+  'object description': 'Describe the object in a few words. Press Enter to save the description and choose Run to generate a mask.',
+  'add point': 'Mark the next clicked location as part of the object.',
+  'remove point': 'Mark the next clicked location as excluded from the object.',
+  'clear points': 'Remove all included and excluded points from this selection.',
+  'select a point on the input image': 'Click the image to place the current include or exclude point.',
+  'match': 'Choose which object to mask when the description returns multiple matches.',
+  'run': 'Generate a mask from the connected image. Select Object uses the description or points you entered.',
+  'strength': 'Set how much the image shifts as the viewpoint changes.',
+  'preview depth': 'Prepare the interactive preview from Depth in or from the installed depth model.',
+  'reset viewpoint': 'Restore the centered viewpoint for the Parallax Image output.',
+}));
+
+const monitorCreationHelp = new Map(Object.entries({
+  'false color': 'Color-code exposure or signal zones on a connected image or video.',
+  'stop zone map': 'Measure exposure in stops relative to a configurable middle gray.',
+  'zebra': 'Overlay stripes for up to two signal thresholds or ranges.',
+  'auto mask': 'Estimate the foreground with the built-in BiRefNet v2 model.',
+  'select object': 'Generate a mask with SAM 3 using a short description or points on the image. Install SAM 3 in Components to use it.',
+  'parallax': 'Add depth-based movement using a depth map or the built-in Depth Anything V2 model.',
+}));
+
 const editorAdjustmentHelp = new Map(Object.entries({
   'exposure': 'Adjust exposure for this photo or the selected video clip. Ctrl + click restores zero.',
   'temperature': 'Shift white balance toward cooler or warmer colors. Ctrl + click restores zero.',
@@ -302,6 +388,7 @@ const editorAdjustmentHelp = new Map(Object.entries({
 const layoutHelp = new Map(Object.entries({
   'workspace settings': 'Set the colors, rulers and snapping for this Layout. Forge saves these settings with the project.',
   'canvas color': 'Set the background of the Layout workspace. Each exported frame uses its own background.',
+  'reset panel border': 'Restore the automatic border color for the panels in this Layout.',
   'match panels to canvas': 'Use the canvas paint on both side panels. Clear this option to choose a separate panel paint.',
   'panel color': 'Set the background of the docked and floating panels.',
   'panel border color': 'Set the outline color shared by the Layout panels.',
@@ -329,6 +416,19 @@ const layoutHelp = new Map(Object.entries({
 
 export function describeControl(control: Element, label: string) {
   const normalized = label.toLowerCase().replace(/…|\.\.\.$/g, '').replace(/ slider$/, '').trim();
+  if (control.closest('.exposure-monitor')) {
+    if (/^zebra [12] mode$/.test(normalized)) return 'Choose whether to stripe pixels above, below, inside or outside the configured IRE range.';
+    const description = exposureHelp.get(normalized);
+    if (description) return description;
+  }
+  if (control.closest('.pipeline-component-inspector')) {
+    const description = modelHelp.get(normalized);
+    if (description) return description;
+  }
+  if (control.matches('[role^="menuitem"], [data-command]')) {
+    const description = monitorCreationHelp.get(normalized.replace(/^add /, ''));
+    if (description) return description;
+  }
   if (control.closest('.layout-plain')) {
     const description = layoutHelp.get(normalized);
     if (description) return description;
@@ -352,7 +452,17 @@ export function describeControl(control: Element, label: string) {
   if (control.closest('nav[aria-label="Documentation sections"], nav[aria-label="Settings sections"]')) {
     return 'Open this section.';
   }
+  if (control.closest('.window-breadcrumbs')) return 'Click the project name to return from this node to Space.';
+  if (control.closest('.recent-cards, .welcome-drafts') && control.matches('button')) {
+    return 'Open this project. Hold Ctrl while clicking to open it in a background tab and stay on Home.';
+  }
   if (control.hasAttribute('data-project-tab')) return 'Switch to this project.';
+  if (control.closest('.checklist') && control.classList.contains('checklist-task-label')) {
+    return 'Edit the task text. Enter saves it and Escape cancels the edit.';
+  }
+  if (control.closest('.metadata-before-after') && normalized === 'reference') {
+    return 'Choose the earlier file, recovered revision or embedded representation shown on the left.';
+  }
   if (control.classList.contains('tab-close')) return descriptions.get('close project');
   if (normalized === 'choose' && control.closest('.workflow-export-path')) return 'Use the system picker to choose an existing folder for Saver, including a folder outside the project.';
   if (control.closest('[aria-label="Image out channels"]')) {
@@ -374,6 +484,7 @@ export function describeControl(control: Element, label: string) {
     if (normalized === 'next page') return 'Show the next page of this file.';
   }
   if (control.closest('.site-panel')) {
+    if (normalized === 'reload') return 'Reload the current page with Ctrl+R. Use Ctrl+Shift+R to request the page without using the cache.';
     if (normalized === 'previous page') return 'Go back in the browser history.';
     if (normalized === 'next page') return 'Go forward in the browser history.';
     if (normalized === 'test' && control.classList.contains('cinema-tool'))

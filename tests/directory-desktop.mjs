@@ -46,7 +46,7 @@ try {
   await writeFile(path.join(directory, 'Scenes', 'Nested', 'scene.md'), '# Scene');
   await copyFile(path.join(root, 'tests', 'fixtures', 'forge-test-grid.png'), path.join(directory, 'Scenes', 'plate.png'));
   await copyFile(path.join(root, 'tests', 'fixtures', 'gallery-video', 'swatches-vp8.webm'), path.join(directory, 'clip.webm'));
-  await chromeCommand(page, 'Add object', 'Add Directory');
+  await chromeCommand(page, 'New node', 'Directory');
   await expect(page.getByText('1 objects · 0 links')).toBeVisible();
   const snapshot = (await page.evaluate(() => window.forge.project.view())).value;
   assert.equal(snapshot.revision, 1);

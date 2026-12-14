@@ -13,6 +13,7 @@ import { startUpdateChannel } from './update-channel-fixture.mjs';
 import { resolvedExternalCrates } from '../scripts/cargo-notices.mjs';
 import { xrayRelease } from '../apps/desktop/xray-release.mjs';
 import { bundledExifTool } from '../apps/desktop/bundled-metadata.mjs';
+import { pipelineComponents, prepareBuiltInComponents } from '../apps/desktop/pipeline-components.mjs';
 import { releasedOfficeRuntime } from '../apps/desktop/office-release.mjs';
 import { officeArchiveName } from '../apps/desktop/office-runtime-contract.mjs';
 import { stageMetadataTestFixtures } from '../scripts/stage-metadata-test-fixtures.mjs';
@@ -257,7 +258,9 @@ assert.equal(await fileDigest(path.join(slot, '.forge-install-transition.json'))
 const system = path.join(fresh.SystemRoot, 'System32');
 const cleanToolEnv = { SystemRoot: fresh.SystemRoot, WINDIR: fresh.SystemRoot, PATH: system,
   TEMP: run, TMP: run, LOCALAPPDATA: localUser };
-const packagedTools = path.join(slot, 'resources', 'bin', 'metadata-tools');
+const candidateBin = path.join(slot, 'resources', 'bin');
+await prepareBuiltInComponents(candidateBin);
+const packagedTools = path.join(candidateBin, 'metadata-tools');
 const installedApp = path.join(slot, 'resources', 'app');
 const installedRequire = createRequire(path.join(installedApp, 'package.json'));
 const installedPdf = await realpath(path.join(installedApp, 'node_modules', 'pdf-lib', 'dist', 'pdf-lib.min.js'));
@@ -853,7 +856,7 @@ try {
   await window.getByLabel('Project name').fill('Installed Forge smoke');
   await window.getByRole('button', { name: 'Create project', exact: true }).click();
   await expect(window.getByRole('heading', { name: 'Installed Forge smoke' })).toBeVisible();
-  await window.getByRole('button', { name: 'Add note', exact: true }).click();
+  await window.getByRole('button', { name: 'Note', exact: true }).click();
   await window.getByLabel('Note text').fill('Installed test note');
   await window.getByLabel('Note text').press('Control+s');
   await expect(window.getByText('1 objects · 0 links')).toBeVisible();
@@ -1298,8 +1301,14 @@ try {
   if (candidate) {
     await app.close();
     const fixtures = await stageMetadataTestFixtures(path.join(run, 'metadata-fixtures'));
+    const candidateProfile = path.join(path.dirname(installation), 'Profile');
+    const components = pipelineComponents(candidateProfile, path.join(candidateBin, 'forge-components'));
+    const shipped = await components.status();
+    assert.deepEqual(shipped.filter(item => item.state === 'installed').map(item => item.id), ['biRefNetV2', 'parallax']);
+    await Promise.all(['owlVit', 'whisper', 'openUsd'].map(id => components.install(id)));
     const environment = { ...cleanToolEnv, APPDATA: fresh.APPDATA,
-      FORGE_TEST_INSTALLATION: installation, FORGE_METADATA_TEST_FIXTURES: fixtures };
+      FORGE_TEST_INSTALLATION: installation, FORGE_METADATA_TEST_FIXTURES: fixtures,
+      FORGE_MANAGED_OPENUSD_PYTHON: path.join(components.directory('openUsd'), 'python.exe') };
     for (const test of ['renderer-assets-desktop', 'metadata-intelligence-desktop', 'metadata-pdf-coverage-desktop',
       'metadata-speech-coverage-desktop', 'metadata-png-inventory-windows', 'metadata-apng-inventory-desktop', 'metadata-photoshop-inventory-desktop',
       'metadata-heif-inventory-desktop', 'metadata-exr-inventory-desktop', 'metadata-webp-inventory-desktop', 'metadata-source-binding-windows',

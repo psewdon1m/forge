@@ -50,8 +50,8 @@ try {
   await choose(files);
   await button(page, 'Import files').click();
   await expect.poll(async () => (await api('view')).space.nodes.length).toBe(2);
-  await chromeCommand(page, 'Add object', 'Add Pipeline');
-  await chromeCommand(page, 'Add object', 'Add Palette');
+  await chromeCommand(page, 'New node', 'Pipeline');
+  await chromeCommand(page, 'New node', 'Palette');
   await button(page, 'Fit all').click();
   const { space } = await api('view');
   const projectId = space.projectId;
@@ -162,6 +162,20 @@ try {
   await linked.uncheck();
   await linked.click({ modifiers: ['Control'] });
   await expect(linked).toBeChecked();
+  await add('Lens', .64, .63);
+  await button(canvas, 'Fit all').click();
+  await connect('Transform', 'Lens');
+  await connect('Lens', 'Viewer');
+  const lens = node('Lens');
+  const gridPath = lens.getByRole('img', { name: 'Lens distortion grid' }).locator('path').first();
+  const beforeGrid = await gridPath.getAttribute('d');
+  const beforeOutput = (await output()).versionId;
+  const distortion = lens.getByRole('spinbutton', { name: 'Distortion', exact: true });
+  await distortion.fill('0.75');
+  await expect(gridPath).not.toHaveAttribute('d', beforeGrid);
+  await distortion.press('Enter');
+  await expect.poll(async () => (await output()).versionId).not.toBe(beforeOutput);
+  await expect.poll(() => rendered.evaluate(img => [img.naturalWidth, img.naturalHeight])).toEqual([160, 80]);
 } catch (error) {
   await page.screenshot({ path: path.join(run, 'failure.png') }).catch(() => {});
   throw error;

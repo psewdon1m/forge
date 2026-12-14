@@ -88,8 +88,8 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name', { exact: true }).fill(title);
   await button('Create project').click();
-  await chromeCommand(page, 'Add object', 'Add Cinema Viewer');
-  await chromeCommand(page, 'Add object', 'Add Saver');
+  await chromeCommand(page, 'New node', 'Cinema Viewer');
+  await chromeCommand(page, 'New node', 'Saver');
   const initial = (await view()).space;
   const projectId = initial.projectId;
   const cinema = initial.nodes.find(node => node.content.typeId === 'forge.cinema-viewer');

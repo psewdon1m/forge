@@ -40,6 +40,9 @@ pub enum ShapeKind {
     Histogram,
     RgbParade,
     Waveform,
+    FalseColor,
+    StopZone,
+    Zebra,
     FrequencySpectrum,
     Spectrogram,
     AudioWaveform,
@@ -53,6 +56,7 @@ pub enum ShapeKind {
     Curves,
     Contrast,
     Blur,
+    Lens,
     ShapeMask,
     Channels,
     InverseMatrix,
@@ -86,11 +90,16 @@ impl ShapeKind {
             Self::FrequencySpectrum | Self::Spectrogram | Self::AudioWaveform | Self::Oscilloscope
         )
     }
+    fn is_exposure_scope(self) -> bool {
+        matches!(self, Self::FalseColor | Self::StopZone | Self::Zebra)
+    }
+
     pub(crate) fn is_scope(self) -> bool {
-        matches!(
-            self,
-            Self::Vectorscope | Self::Histogram | Self::RgbParade | Self::Waveform
-        )
+        self.is_exposure_scope()
+            || matches!(
+                self,
+                Self::Vectorscope | Self::Histogram | Self::RgbParade | Self::Waveform
+            )
     }
 }
 
@@ -165,6 +174,8 @@ pub struct Element {
     pub contrast: Option<crate::editor::Contrast>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blur: Option<crate::editor::Blur>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens: Option<crate::editor::Lens>,
     #[serde(default, rename = "shapeMask", skip_serializing_if = "Option::is_none")]
     pub shape_mask: Option<crate::editor::ShapeMask>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,6 +198,8 @@ pub struct Element {
     pub grade: Option<crate::editor::Grade>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controls: Option<crate::editor::ProcessingControls>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposure: Option<serde_json::Value>,
     #[serde(
         default,
         rename = "rawDevelop",
@@ -260,7 +273,9 @@ fn editor_port_types(kind: ShapeKind, input: ImageInput) -> u8 {
     match input {
         ImageInput::Audio => MEDIA_TYPE,
         ImageInput::Controls => CONTROLS_TYPE,
-        ImageInput::Image | ImageInput::Reference if kind == ShapeKind::View => {
+        ImageInput::Image | ImageInput::Reference
+            if kind == ShapeKind::View || kind.is_exposure_scope() =>
+        {
             IMAGE_TYPE | MEDIA_TYPE
         }
         _ => IMAGE_TYPE,
@@ -377,6 +392,13 @@ impl Document {
             if let Some(component) = &element.component {
                 component.validate()?;
             }
+            if element.exposure.as_ref().is_some_and(|settings| {
+                !element.kind.is_exposure_scope()
+                    || !settings.is_object()
+                    || settings.to_string().len() > 16 * 1024
+            }) {
+                return Err(Error::Invalid("Invalid exposure monitor settings"));
+            }
             let singleton = matches!(
                 element.kind,
                 ShapeKind::Import | ShapeKind::Export | ShapeKind::Frame
@@ -397,6 +419,7 @@ impl Document {
                         | ShapeKind::Curves
                         | ShapeKind::Contrast
                         | ShapeKind::Blur
+                        | ShapeKind::Lens
                         | ShapeKind::ShapeMask
                         | ShapeKind::Channels
                         | ShapeKind::InverseMatrix
@@ -425,6 +448,7 @@ impl Document {
                 || (element.kind == ShapeKind::Curves) != element.curves.is_some()
                 || (element.kind == ShapeKind::Contrast) != element.contrast.is_some()
                 || (element.kind == ShapeKind::Blur) != element.blur.is_some()
+                || (element.kind == ShapeKind::Lens) != element.lens.is_some()
                 || (element.kind == ShapeKind::ShapeMask) != element.shape_mask.is_some()
                 || (element.kind == ShapeKind::Channels) != element.channels.is_some()
                 || ((element.chroma.is_some() || element.premultiplied_alpha.is_some())
@@ -479,6 +503,9 @@ impl Document {
             }
             if let Some(blur) = element.blur {
                 blur.validate()?;
+            }
+            if let Some(lens) = element.lens {
+                lens.validate()?;
             }
             if let Some(shape) = &element.shape_mask {
                 shape.validate()?;
@@ -649,6 +676,7 @@ impl Document {
                     | ShapeKind::Curves
                     | ShapeKind::Contrast
                     | ShapeKind::Blur
+                    | ShapeKind::Lens
                     | ShapeKind::Channels
                     | ShapeKind::Invert
                     | ShapeKind::RawDevelop
@@ -711,6 +739,7 @@ impl Document {
                                     | ShapeKind::Curves
                                     | ShapeKind::Contrast
                                     | ShapeKind::Blur
+                                    | ShapeKind::Lens
                                     | ShapeKind::ShapeMask
                                     | ShapeKind::Channels
                                     | ShapeKind::InverseMatrix
@@ -1101,6 +1130,7 @@ mod tests {
                 curves: None,
                 contrast: None,
                 blur: None,
+                lens: None,
                 shape_mask: None,
                 channels: None,
                 chroma: None,
@@ -1110,6 +1140,7 @@ mod tests {
                 controls: None,
                 raw_develop: None,
                 component: None,
+                exposure: None,
                 delivery: None,
             })
             .collect(),

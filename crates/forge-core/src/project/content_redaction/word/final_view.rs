@@ -18,6 +18,60 @@ const WORD: Namespace<'_> =
 const RELATIONSHIP: Namespace<'_> =
     Namespace("http://schemas.openxmlformats.org/officeDocument/2006/relationships");
 
+fn thumbnail_part(name: &str) -> bool {
+    matches!(
+        name,
+        "docProps/thumbnail.jpeg" | "docProps/thumbnail.jpg" | "docProps/thumbnail.png"
+    )
+}
+
+pub(in crate::project) fn detached_metadata_part(name: &str) -> bool {
+    thumbnail_part(name)
+        || name.strip_prefix("customXml/").is_some_and(|leaf| {
+            super::numbered_part(leaf, "item")
+                || super::numbered_part(leaf, "itemProps")
+                || leaf
+                    .strip_prefix("_rels/")
+                    .and_then(|part| part.strip_suffix(".rels"))
+                    .is_some_and(|part| super::numbered_part(part, "item"))
+        })
+}
+
+pub(super) fn strip_detached_metadata(parts: &mut Parts) -> Result<bool> {
+    if !parts.keys().any(|name| detached_metadata_part(name)) {
+        return Ok(false);
+    }
+    parts.retain(|name, _| !detached_metadata_part(name));
+    strip_part_types(parts, detached_metadata_part)?;
+    strip_relationships(parts, |part, element| {
+        let target = attr(element, "Target")?.ok_or_else(unavailable)?;
+        let (kind, is_metadata) = match part {
+            "_rels/.rels" => (
+                "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail",
+                thumbnail_part(target.trim_start_matches('/')),
+            ),
+            "word/_rels/document.xml.rels" => (
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml",
+                target
+                    .strip_prefix("../customXml/")
+                    .or_else(|| target.strip_prefix("/customXml/"))
+                    .is_some_and(|leaf| super::numbered_part(leaf, "item")),
+            ),
+            _ => return Ok(false),
+        };
+        if !is_metadata {
+            return Ok(false);
+        }
+        if attr(element, "Type")?.as_deref() != Some(kind)
+            || attr(element, "TargetMode")?.is_some_and(|mode| mode != "Internal")
+        {
+            return Err(unavailable());
+        }
+        Ok(true)
+    })?;
+    Ok(true)
+}
+
 fn private_part(name: &str) -> bool {
     matches!(
         name,
@@ -32,7 +86,10 @@ fn private_part(name: &str) -> bool {
 }
 
 pub(in crate::project) fn prepare_cleaner(bytes: &[u8]) -> Result<Vec<u8>> {
-    let mut parts = read_package(bytes, |name| supported_part(name) || private_part(name))?;
+    let mut parts = read_package(bytes, |name| {
+        supported_part(name) || private_part(name) || detached_metadata_part(name)
+    })?;
+    strip_detached_metadata(&mut parts)?;
     let mut body_has_objects = false;
     for (name, xml) in &mut parts {
         let body = name == "word/document.xml";
@@ -50,20 +107,29 @@ pub(in crate::project) fn prepare_cleaner(bytes: &[u8]) -> Result<Vec<u8>> {
         parts.insert("word/document.xml".into(), document);
     }
     parts.retain(|name, _| !private_part(name));
-    strip_private_relationships(&mut parts)?;
+    strip_part_types(&mut parts, private_part)?;
+    strip_relationships(&mut parts, |part, element| {
+        Ok(private_part(&relationship_path(part, element)?))
+    })?;
     verify_parts(&parts)?;
     write_package(parts)
 }
 
-fn strip_private_relationships(parts: &mut Parts) -> Result<()> {
+fn strip_part_types(parts: &mut Parts, omit: impl Fn(&str) -> bool) -> Result<()> {
     let types = parts
         .get_mut("[Content_Types].xml")
         .ok_or_else(unavailable)?;
     *types = prune(types, |element| {
         Ok(element.local_name().as_ref() == "Override"
-            && attr(element, "PartName")?
-                .is_some_and(|name| private_part(name.trim_start_matches('/'))))
+            && attr(element, "PartName")?.is_some_and(|name| omit(name.trim_start_matches('/'))))
     })?;
+    Ok(())
+}
+
+fn strip_relationships(
+    parts: &mut Parts,
+    mut omit: impl FnMut(&str, &BytesStart<'_>) -> Result<bool>,
+) -> Result<()> {
     let relations: Vec<_> = parts
         .keys()
         .filter(|name| name.ends_with(".rels"))
@@ -72,9 +138,7 @@ fn strip_private_relationships(parts: &mut Parts) -> Result<()> {
     for part in relations {
         let mut removed_ids = BTreeSet::new();
         let clean = prune(&parts[&part], |element| {
-            if element.local_name().as_ref() != "Relationship"
-                || !private_part(&relationship_path(&part, element)?)
-            {
+            if element.local_name().as_ref() != "Relationship" || !omit(&part, element)? {
                 return Ok(false);
             }
             let id = attr(element, "Id")?.ok_or_else(unavailable)?;
@@ -86,13 +150,15 @@ fn strip_private_relationships(parts: &mut Parts) -> Result<()> {
         if removed_ids.is_empty() {
             continue;
         }
-        let parent = part
-            .strip_prefix("word/_rels/")
-            .and_then(|leaf| leaf.strip_suffix(".rels"))
-            .map(|leaf| format!("word/{leaf}"))
-            .ok_or_else(unavailable)?;
-        let xml = parts.get(&parent).ok_or_else(unavailable)?;
-        verify_unreferenced(xml, &removed_ids)?;
+        if part != "_rels/.rels" {
+            let parent = part
+                .strip_prefix("word/_rels/")
+                .and_then(|leaf| leaf.strip_suffix(".rels"))
+                .map(|leaf| format!("word/{leaf}"))
+                .ok_or_else(unavailable)?;
+            let xml = parts.get(&parent).ok_or_else(unavailable)?;
+            verify_unreferenced(xml, &removed_ids)?;
+        }
         parts.insert(part, clean);
     }
     Ok(())

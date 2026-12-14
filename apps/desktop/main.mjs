@@ -5,6 +5,7 @@ import { ImportedFiles } from './imported-files.mjs';
 import { link, mkdtemp, readFile, realpath, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { CoreBusyError, CoreClient } from './core-client.mjs';
 import { AssetOpen, audioScheme, imageScheme, pixelsScheme, videoScheme } from './asset-open.mjs';
@@ -20,8 +21,9 @@ import { bundledExifTool } from './bundled-metadata.mjs';
 import { DocumentEdits, chooseDocumentEditor, documentEditorFormat } from './document-edits.mjs';
 import { GitBindings } from './git-bindings.mjs';
 import { conversionTargets, relativeFolder, saverExportFolder, WorkflowRunner } from './workflow-runner.mjs';
-import { renderRedactionDraftPages, renderRedactionThumbnails, reviewRedactionDocumentPage, reviewSemanticVisual, scanSemanticVisual, withRedactionDocumentSource } from './workflow-pdf.mjs';
+import { clearWorkflowLiteralPreview, renderRedactionDraftPages, renderRedactionThumbnails, reviewRedactionDocumentPage, reviewSemanticVisual, scanSemanticVisual, searchRedactionDocument, withRedactionDocumentSource } from './workflow-pdf.mjs';
 import { findRedactionMasks } from './redaction-suggestions.mjs';
+import { visibleOcrSession } from './workflow-ocr.mjs';
 import { PrivacyWorkQueue } from './privacy-work-queue.mjs';
 import { documentLimits } from './privacy-budget.mjs';
 import { prepareSemanticReport } from './privacy-semantic.mjs';
@@ -31,6 +33,7 @@ import { PrivacyWork } from './privacy-work.mjs';
 import { mountRendererAssets, rendererPage, rendererScheme } from './renderer-assets.mjs';
 import { layoutRasterArguments } from './workflow-layout.mjs';
 import { layoutImage, layoutImageFormats, layoutMediaFormats } from './layout-media.mjs';
+import { rasterizeLayoutArtwork } from './layout-export.mjs';
 import { validLayoutExport } from './layout-export-config.mjs';
 import { LiveEditors } from './live-editor.mjs';
 import { writeProjectHistory } from './project-history.mjs';
@@ -40,17 +43,17 @@ import { DraftProjects } from './draft-projects.mjs';
 import { startUninstall } from './remove-installation.mjs';
 import { DesktopDiagnostics } from './diagnostics.mjs';
 import { Intelligent } from './intelligent.mjs';
-import { MetadataAutoScan } from './metadata-autoscan.mjs';
+import { MetadataAutoScan, metadataPassReview } from './metadata-autoscan.mjs';
 import { MetadataIntelligence } from './metadata-intelligence.mjs';
 import { writePublicTimeline } from './metadata-public-timeline.mjs';
-import { comparePdfParsers, inspectPdfLayers } from './metadata-pdf-layers.mjs';
-import { Transcription, transcribeBundledWav, transcribeLocalWav } from './transcription.mjs';
-import { pipelineComponents } from './pipeline-components.mjs';
+import { comparePdfParsers, inspectPdfLayers, reviewPdfLayerPage, validLayerPage } from './metadata-pdf-layers.mjs';
+import { Transcription, transcribeWithWhisper, transcribeLocalWav } from './transcription.mjs';
+import { componentRequired, pipelineComponents, prepareBuiltInComponents } from './pipeline-components.mjs';
 import { metadataRuntime } from './metadata-runtime.mjs';
 import { allowedSiteUrl, clearSiteSession, denySitePermissions, siteViewOptions } from './site-policy.mjs';
 import { SiteBrowser, purgeSiteBrowser } from './site-browser.mjs';
 import { sweepSiteDownloads } from './site-downloads.mjs';
-import { DesktopUpdates } from './updates.mjs';
+import { DesktopUpdates, installationFromExecutable } from './updates.mjs';
 import { xrayDevelopmentDirectory } from './xray-release.mjs';
 import { createTrayMenu } from './tray-menu.mjs';
 import { completeStartup, readStartupChallenge, watchStartup } from './update-startup.mjs';
@@ -78,7 +81,9 @@ const xrayExecutable = path.join(packaged ? path.join(process.resourcesPath, 'bi
 const fixtureMode = !packaged && process.env.FORGE_QUALIFICATION === '1';
 const offscreenBenchmark = fixtureMode && process.env.FORGE_CANVAS_FIXTURE === '500';
 const qualifierDirectory = fixtureMode ? process.env.FORGE_QUALIFICATION_DATA : undefined;
-const installation = packaged ? process.env.FORGE_INSTALLATION_ROOT : undefined;
+const developmentProfile = !packaged ? process.env.FORGE_DEV_PROFILE_DIR : undefined;
+const installation = packaged ? process.env.FORGE_INSTALLATION_ROOT ??
+  installationFromExecutable(process.execPath, app.getVersion()) : undefined;
 const icon = nativeImage.createFromBuffer(readFileSync(new URL('./anvil.png', import.meta.url)));
 let leftAltPressed = false;
 function trackLeftAlt(input) {
@@ -89,7 +94,7 @@ const galleryExtensions = [...imageFormats, ...vectorFormats, ...videoFormats].f
 if (process.platform === 'win32') app.setAppUserModelId('Forge.Desktop');
 const startupChallenge = readStartupChallenge(installation, app.getVersion());
 const startupBarrier = startupChallenge ? Promise.withResolvers() : null;
-if (qualifierDirectory) app.setPath('userData', qualifierDirectory);
+if (qualifierDirectory || developmentProfile) app.setPath('userData', qualifierDirectory || developmentProfile);
 if (installation) {
   if (!path.isAbsolute(installation)) throw new Error('Invalid Forge installation path');
   const profile = path.join(path.dirname(installation), 'Profile');
@@ -120,7 +125,20 @@ if (!startupHardwareAcceleration) {
   app.commandLine.appendSwitch('disable-accelerated-video-decode');
 }
 process.env.FORGE_PIPELINE_GPU = hardwareAcceleration ? '1' : '0';
-const components = pipelineComponents(app.getPath('userData'));
+const builtInBin = packaged ? path.join(process.resourcesPath, 'bin') : undefined;
+let builtInPreparation;
+if (builtInBin) {
+  const started = performance.now();
+  try {
+    if (await prepareBuiltInComponents(builtInBin)) builtInPreparation = { duration: performance.now() - started };
+  } catch {
+    builtInPreparation = { duration: performance.now() - started, errorCode: 'BUILTIN_COMPONENTS_PREPARE' };
+  }
+}
+const builtInComponents = builtInBin ? path.join(builtInBin, 'forge-components') : path.join(root, '.local', 'builtin-components');
+const components = pipelineComponents(app.getPath('userData'), builtInComponents);
+process.env.FORGE_BUILTIN_COMPONENTS = builtInComponents;
+process.env.FORGE_MANAGED_OPENUSD_PYTHON = path.join(components.directory('openUsd'), 'python.exe');
 process.env.FORGE_PIPELINE_COMPONENTS = components.root;
 process.env.FORGE_PIPELINE_COMPONENT_WORKER = components.worker;
 const recentProjects = new RecentProjects(app.getPath('userData'));
@@ -182,7 +200,17 @@ const liveEditors = new LiveEditors(coreRequestWhenAvailable, copyProjectAsset, 
 const workflow = new WorkflowRunner(async (command, options) => {
   const projectId = openedProjectId;
   if (options?.needsLegacyMetadataRuntime) await installedMetadata?.ensure().catch(() => {});
-  return coreRequestWhenAvailable({ projectId }, command, options);
+  const deadline = performance.now() + 5_000;
+  for (;;) {
+    try {
+      const request = () => coreRequestWhenAvailable({ projectId }, command, { ...options, interactive: true });
+      return await (command.kind === 'runMetadataCleaner' ? components.track('openUsd', request) : request());
+    } catch (error) {
+      // CoreBusyError means this command was never submitted to Core.
+      if (!(error instanceof CoreBusyError) || performance.now() >= deadline) throw error;
+      await delay(50, undefined, { signal: options?.signal });
+    }
+  }
 },
   projectId => projectId === openedProjectId ? openedDirectory : undefined,
   (projectId, nodeId, status, view, signalSchedules, signalDelivery) => {
@@ -190,7 +218,8 @@ const workflow = new WorkflowRunner(async (command, options) => {
     if (window && !window.isDestroyed()) window.webContents.send('forge:project:workflow-event', { projectId, nodeId, status, view, signalSchedules, signalDelivery });
   }, rendererDirectory, () => hardwareAcceleration, event => diagnostics.workflowStep(event),
   (projectId, nodeId, context) => liveEditors.ready(projectId, nodeId, context),
-  (projectId, nodeId, expectedVersion, context) => liveEditors.render(projectId, nodeId, expectedVersion, context), privacyWork, privacyQueue);
+  (projectId, nodeId, expectedVersion, context) => liveEditors.render(projectId, nodeId, expectedVersion, context),
+  privacyWork, privacyQueue, scanSemanticSources);
 const editorRenderRequests = new Map();
 let directoryWatcher;
 let directoryWatchTimer;
@@ -201,7 +230,11 @@ const intelligent = new Intelligent({
   fixturePort: ollamaFixturePort,
 });
 let semanticOrderRequest;
+const transcribeManaged = (audio, duration, language, signal) => components.use('whisper', directory =>
+  transcribeWithWhisper(directory, audio, duration, language, signal, privacyWork));
 const transcription = new Transcription({
+  managedAvailable: () => components.installed('whisper'),
+  transcribeManaged,
   prepare: (request, destination, operationId) => core.request({ kind: 'researchTranscription', request, destination, operationId }),
   currentProject: () => openedProjectId,
   copy: exportAudio => copyProjectAsset(openedProjectId, 'wav', exportAudio),
@@ -213,17 +246,20 @@ const semanticPort = fixtureMode ? Number(process.env.FORGE_QUALIFICATION_TRANSC
 const objectRuntime = installedMetadata?.directory ?? process.env.FORGE_OBJECT_RUNTIME ??
   path.join(root, '.local', 'metadata-tools', 'file-intelligence-runtime');
 const speechPort = Number.isInteger(semanticPort) && semanticPort > 0 && semanticPort <= 65535 ? semanticPort : undefined;
-const bundledSpeech = Boolean(installedMetadata) || (fixtureMode && !speechPort &&
-  existsSync(path.join(objectRuntime, 'whisper', 'whisper-cli.exe')));
+const fixtureWhisper = fixtureMode && !speechPort && existsSync(path.join(objectRuntime, 'whisper', 'whisper-cli.exe'));
+const fixtureVocabulary = fixtureMode && existsSync(path.join(objectRuntime, 'open-vocabulary', 'owlvit.onnx'));
 if (path.isAbsolute(objectRuntime)) process.env.FORGE_OBJECT_RUNTIME = objectRuntime;
-process.env.FORGE_INSPECTION_SPEECH_PROFILE = bundledSpeech ? 'bundled' : speechPort ? `local:${speechPort}` : 'local';
+process.env.FORGE_INSPECTION_SPEECH_PROFILE = speechPort ? `local:${speechPort}` : fixtureWhisper ? 'bundled-fixture' : 'managed-whisper';
 const metadataIntelligence = new MetadataIntelligence({
   privacyWork,
   privacyQueue,
   rendererDirectory, objectRuntime: path.isAbsolute(objectRuntime) ? objectRuntime : undefined,
-  transcribe: (audio, duration, language, signal) => bundledSpeech
-    ? transcribeBundledWav(objectRuntime, audio, duration, language, signal, privacyWork)
-    : transcribeLocalWav(audio, duration, language, signal, speechPort),
+  useVocabulary: detect => fixtureVocabulary ? detect(path.join(objectRuntime, 'open-vocabulary')) : components.use('owlVit', detect),
+  transcribe: (audio, duration, language, signal) => {
+    if (speechPort) return transcribeLocalWav(audio, duration, language, signal, speechPort);
+    if (fixtureWhisper) return transcribeWithWhisper(path.join(objectRuntime, 'whisper'), audio, duration, language, signal, privacyWork);
+    return transcribeManaged(audio, duration, language, signal);
+  },
   prepare: (input, destination, signal) => metadataDetails(input, 'metadataSemantic', { destination }, { signal }),
   prepareFull: async (input, destination, signal) => {
     signal.throwIfAborted();
@@ -288,21 +324,21 @@ function bridge(command, handler, { needsCore = true, observe = true } = {}) {
     }
     if (quitting) return projectError('PROJECT_BUSY', 'Forge is closing.');
     const previousProjectId = openedProjectId;
-    const started = performance.now();
+    const timing = { started: performance.now() };
     let reply;
     try {
       if (needsCore && !existsSync(coreExecutable)) {
         reply = projectError('CORE_UNAVAILABLE', 'Build Forge Core before working with local projects.');
       } else {
         if (needsCore) core ??= new CoreClient(coreExecutable);
-        reply = await handler(payload);
+        reply = await handler(payload, timing);
       }
     } catch (error) {
       reply = error instanceof CoreBusyError
         ? projectError('CORE_BUSY', error.message)
         : projectError('CORE_UNAVAILABLE', 'Forge Core is not responding.');
     }
-    return observe ? diagnostics.observe(command, previousProjectId, reply, payload, started) : reply;
+    return observe ? diagnostics.observe(command, previousProjectId, reply, payload, timing.started) : reply;
   });
 }
 
@@ -311,6 +347,10 @@ function projectError(code, message) {
 }
 
 bridge('update-status', async () => ({ ok: true, value: await desktopUpdates.status() }), { needsCore: false });
+bridge('update-downloads', async () => {
+  await shell.openExternal('https://github.com/psewdon1m/forge/releases');
+  return { ok: true, value: null };
+}, { needsCore: false });
 bridge('pipeline-components-status', async () => ({ ok: true, value: await components.status() }), { needsCore: false, observe: false });
 bridge('pipeline-component-license', async id => {
   const url = components.terms(id);
@@ -319,13 +359,30 @@ bridge('pipeline-component-license', async id => {
   return { ok: true, value: null };
 }, { needsCore: false, observe: false });
 bridge('pipeline-components-install', async id => {
+  if (!components.terms(id)) return projectError('INVALID_INPUT', 'Unknown component.');
   try {
     await components.install(id);
+    if (openedProjectId) void refreshMetadataReaders({ projectId: openedProjectId }).catch(() => {});
     return { ok: true, value: await components.status() };
   } catch (error) {
-    return projectError('PIPELINE_COMPONENT_INSTALL', error.message);
+    return projectError(error.code === 'COMPONENT_CANCELED' ? 'PIPELINE_COMPONENT_CANCELED' : 'PIPELINE_COMPONENT_INSTALL', error.message);
   }
-}, { needsCore: false, observe: false });
+}, { needsCore: false });
+bridge('pipeline-components-cancel', async id => {
+  if (!components.terms(id)) return projectError('INVALID_INPUT', 'Unknown component.');
+  components.cancel(id);
+  return { ok: true, value: await components.status() };
+}, { needsCore: false });
+bridge('pipeline-components-remove', async id => {
+  if (!components.terms(id)) return projectError('INVALID_INPUT', 'Unknown component.');
+  try {
+    await components.remove(id);
+    if (openedProjectId) void refreshMetadataReaders({ projectId: openedProjectId }).catch(() => {});
+    return { ok: true, value: await components.status() };
+  } catch (error) {
+    return projectError('PIPELINE_COMPONENT_REMOVE', error.message);
+  }
+}, { needsCore: false });
 bridge('metadata-runtime-status', () => ({ ok: true, value: installedMetadata?.status() ?? { state: 'development' } }),
   { needsCore: false, observe: false });
 bridge('metadata-runtime-retry', () => {
@@ -334,6 +391,10 @@ bridge('metadata-runtime-retry', () => {
 }, { needsCore: false, observe: false });
 bridge('check-updates', async () => {
   const status = await desktopUpdates.check();
+  if (status.state === 'unavailable') {
+    const correlationId = await diagnostics.updaterUnavailable();
+    return { ok: true, value: { ...status, correlationId } };
+  }
   if (status.state !== 'error') return { ok: true, value: status };
   const correlationId = await diagnostics.recordUpdateMetadata('update-check', status);
   return { ok: true, value: { ...status, correlationId } };
@@ -380,7 +441,7 @@ async function restartForUpdate(id, backup, rollback = false) {
 }
 
 bridge('stage-update', async input => {
-  if (choosingDirectory) return projectError('PROJECT_BUSY', 'Wait for the current operation to finish.');
+  if (choosingDirectory || activeImport) return projectError('PROJECT_BUSY', 'Wait for the current operation to finish.');
   if (!input || !desktopUpdates.canStage(input)) {
     return projectError('INVALID_INPUT', 'Check for updates and select the verified release.');
   }
@@ -411,7 +472,7 @@ bridge('stage-update', async input => {
 }, { needsCore: false });
 
 async function chooseUpdateBackupAndRestart(id, rollback) {
-  if (choosingDirectory) return projectError('PROJECT_BUSY', 'Wait for the current operation to finish.');
+  if (choosingDirectory || activeImport) return projectError('PROJECT_BUSY', 'Wait for the current operation to finish.');
   choosingDirectory = true;
   try {
     const status = await desktopUpdates.status();
@@ -690,6 +751,7 @@ async function adoptDirectory(result, directory, expectedProjectId) {
     closeProjectSites();
     await liveEditors.clear();
   }
+  if (openedDirectory !== directory || openedProjectId !== space.projectId) clearWorkflowLiteralPreview();
   openedDirectory = directory;
   openedProjectId = space.projectId;
   workflow.observe(space.projectId, space, result.value.resolvedLinks);
@@ -782,8 +844,18 @@ bridge('discard-draft', async id => {
 });
 bridge('open', () => pickDirectory('open'));
 bridge('recent', async () => ({ ok: true, value: await recentProjects.list() }), { needsCore: false });
+bridge('open-in-background', async input => {
+  const draft = input?.draft === true;
+  const entry = draft ? (await recoverableDrafts()).find(item => item.id === input.id)
+    : await recentProjects.entry(input?.id);
+  if (!entry || !await inspectRecentProject(entry)) {
+    return projectError('PROJECT_UNAVAILABLE', 'The project folder is unavailable. Use Open project to find it.');
+  }
+  authorizedProjects.set(entry.id, entry.directory);
+  return { ok: true, value: { id: entry.id, title: entry.title, folderName: path.basename(entry.directory), temporary: draft } };
+}, { needsCore: false });
 bridge('open-recent', async id => {
-  if (choosingDirectory) return projectError('PROJECT_BUSY', 'A project selection is already in progress.');
+  if (choosingDirectory || activeImport || activeAnalysis) return projectError('PROJECT_BUSY', 'A project operation is already in progress.');
   choosingDirectory = true;
   try {
     const entry = await recentProjects.entry(id);
@@ -1062,6 +1134,7 @@ async function closeProject() {
     importedFiles.stop();
     await liveEditors.clear();
     projectResources.clear();
+    clearWorkflowLiteralPreview();
     openedDirectory = undefined;
     openedProjectId = undefined;
     workflow.observe(undefined, undefined);
@@ -1536,15 +1609,17 @@ bridge('clipboard-read', async input => {
   }
 }, { needsCore: false });
 
-bridge('import-assets', async input => {
-  if (choosingDirectory) return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
+bridge('import-assets', async (input, timing) => {
+  if (choosingDirectory || activeImport) return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
   if (!openedProjectId || input?.projectId !== openedProjectId) {
     return projectError('PROJECT_CHANGED', 'Open the project again before importing files.');
   }
   if (typeof input.operationId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(input.operationId)) {
     return projectError('INVALID_INPUT', 'Invalid import operation ID.');
   }
-  choosingDirectory = true;
+  const operation = { projectId: input.projectId, operationId: input.operationId, committing: false, cancelRequested: false };
+  activeImport = operation;
+  let releaseWorkflow;
   let clipboardDirectory;
   let clipboardFile;
   try {
@@ -1577,10 +1652,14 @@ bridge('import-assets', async input => {
       if (selected.canceled) return { ok: true, value: null };
       paths = selected.filePaths;
     }
+    timing.started = performance.now();
     if (!validImportPaths(paths)) return projectError('INVALID_INPUT', 'Select between 1 and 50 local files.');
     if (input.datasetCell && paths.length !== 1) return projectError('INVALID_INPUT', 'Choose one file for the cell.');
-    const operation = { projectId: input.projectId, operationId: input.operationId, committing: false, cancelRequested: false };
-    activeImport = operation;
+    releaseWorkflow = await workflow.reserveImport();
+    if (operation.cancelRequested) return projectError('IMPORT_CANCELED', 'Import canceled.');
+    const current = await core.request({ kind: 'view', renderEditorOutputs: false });
+    if (!current.ok) return current;
+    if (current.value.space.projectId !== input.projectId) return projectError('PROJECT_CHANGED', 'The project changed before import.');
     const observations = input.clipboardImageToken === undefined ? await importedFiles.observe(paths) : undefined;
     if (operation.cancelRequested) return projectError('IMPORT_CANCELED', 'Import canceled.');
     const imported = await core.request({
@@ -1588,7 +1667,7 @@ bridge('import-assets', async input => {
       galleryId: input.layoutId ?? input.galleryId,
       schemeId: input.schemeId,
       datasetCell: input.datasetCell,
-      request: { operationId: input.operationId, baseRevision: input.baseRevision, paths, position: input.position },
+      request: { operationId: input.operationId, baseRevision: current.value.revision, paths, position: input.position },
     }, {
       onProgress(progress) {
         operation.committing = progress.phase === 'committing';
@@ -1615,7 +1694,7 @@ bridge('import-assets', async input => {
     if (clipboardFile) await unlink(clipboardFile).catch(() => {});
     if (clipboardDirectory) await rmdir(clipboardDirectory).catch(() => {});
     activeImport = undefined;
-    choosingDirectory = false;
+    releaseWorkflow?.();
   }
 });
 
@@ -2030,7 +2109,11 @@ bridge('workflow-run', input => {
   if (input.layoutExport !== undefined && !validLayoutExport(input.layoutExport)) {
     return projectError('INVALID_INPUT', 'Choose valid Layout export settings.');
   }
-  return workflow.run(input.projectId, input.nodeId, 'Manual', undefined, undefined, input.layoutExport);
+  for (const preview of redactionPreviews.values()) {
+    if (preview.projectId === input.projectId && preview.background) preview.controller.abort();
+  }
+  return metadataAutoScan.foreground(() =>
+    workflow.run(input.projectId, input.nodeId, 'Manual', undefined, undefined, input.layoutExport));
 });
 
 bridge('linked-assets', input => {
@@ -2189,10 +2272,8 @@ bridge('dataset-page', input => {
   return core.request({ kind: 'datasetPage', nodeId, query });
 });
 
-bridge('dataset-workbook', input => {
-  const current = currentAsset(input);
-  return current.ok ? core.request({ kind: 'datasetWorkbook', nodeId: input.nodeId }) : current;
-});
+bridge('dataset-workbook', input =>
+  coreRequestWhenAvailable(input, { kind: 'datasetWorkbook', nodeId: input?.nodeId }));
 
 bridge('linked-dataset', input => {
   const current = currentAsset(input);
@@ -2476,6 +2557,34 @@ function metadataDetails(input, kind, details = {}, options) {
   return coreRequestWhenAvailable(input, { kind, ...details, targetId, resultId, versionId }, options);
 }
 
+bridge('metadata-comparison-preview', input => metadataAutoScan.foreground(() => withPrivacySlot(input, async () => {
+  const result = await metadataDetails(input, 'metadataComparisonPreview', {
+    fileSha256: input.fileSha256, side: input.side,
+  });
+  return assetPreviewForRenderer(result);
+})), { observe: false });
+
+bridge('metadata-layer-page', input => metadataAutoScan.foreground(() => withPrivacySlot(input, async () => {
+  if (!validLayerPage(input.page)) return projectError('INVALID_INPUT', 'Choose a page from the layer findings.');
+  const work = await privacyWork.create();
+  try {
+    const destination = path.join(work.directory, 'comparison.pdf');
+    const staged = await metadataDetails(input, 'metadataSemantic', { destination });
+    if (!staged.ok) return staged;
+    if (staged.value.kind !== 'pdf' || staged.value.status !== 'complete') {
+      return projectError('METADATA_COMPARISON_UNAVAILABLE', 'The PDF is outside the available comparison profile.');
+    }
+    if (staged.value.sha256 !== input.fileSha256) {
+      return projectError('SOURCE_CHANGED', 'The PDF changed. Run Forensic again before comparing it.');
+    }
+    const pair = await reviewPdfLayerPage(rendererDirectory, destination, input.page, staged.value.sha256);
+    return pair ? { ok: true, value: pair }
+      : projectError('METADATA_COMPARISON_UNAVAILABLE', 'A whole-page comparison could not be rendered.');
+  } finally {
+    await work.close();
+  }
+})), { observe: false });
+
 function notifyMetadataReports(projectId) {
   if (projectId === openedProjectId && window && !window.isDestroyed()) {
     window.webContents.send('forge:project:metadata-report-ready', projectId);
@@ -2506,7 +2615,8 @@ async function publishMetadataReport(input, kind, reply, expectedReaders, signal
   const work = await privacyWork.create();
   const staging = path.join(work.directory, 'report.json');
   try {
-    const payload = signal ? { ...reply.value, automaticProfile: 'bounded-v1' } : reply.value;
+    const payload = { ...reply.value, review: metadataPassReview(kind, reply.value),
+      ...(signal && { automaticProfile: 'bounded-v1' }) };
     await writeFile(staging, JSON.stringify(payload), { flag: 'wx', mode: 0o600 });
     const stored = await savedMetadataReport(input, kind, staging, signal, expectedReaders);
     if (!stored.ok) return stored;
@@ -2556,10 +2666,10 @@ bridge('redaction-cancel-preview', input => {
 }, { needsCore: false, observe: false });
 bridge('redaction-edit-draft', input => coreRequestWhenAvailable(input, {
   kind: 'editRedactionDraft', targetId: input.targetId, sourceVersion: input.sourceVersion, page: input.page,
-  binding: input.binding, revision: input.revision, action: input.action,
+  binding: input.binding, revision: input.revision, action: input.action, draftMode: input.draftMode === true,
 }), { observe: false });
 bridge('redaction-copy-mask', copyRedactionMask, { observe: false });
-bridge('redaction-find-masks', suggestRedactionMasks, { observe: false });
+bridge('redaction-find-masks', suggestRedactionMasks);
 bridge('redaction-thumbnails', loadRedactionThumbnails, { observe: false });
 bridge('redaction-cancel-copy', cancelRedactionReview, { needsCore: false, observe: false });
 bridge('redaction-cancel-scan', cancelRedactionReview, { needsCore: false, observe: false });
@@ -2573,9 +2683,6 @@ function cancelRedactionReview(input) {
   job.controller.abort();
   return { ok: true, value: true };
 }
-bridge('redaction-draft-retention', input => coreRequestWhenAvailable(input, {
-  kind: 'setRedactionDraftRetention', targetId: input.targetId, keep: input.keep,
-}), { observe: false });
 bridge('redaction-approve', input => withPrivacySlot(input, () => input.page !== undefined ? reviewRedactionDocument(input, true) : coreRequestWhenAvailable(input, {
   kind: 'approveRedaction', targetId: input.targetId, sourceVersion: input.sourceVersion,
   regions: input.regions, approvalToken: input.approvalToken, contextReviewed: input.contextReviewed === true,
@@ -2585,9 +2692,9 @@ bridge('redaction-revoke', input => coreRequestWhenAvailable(input, {
   targetId: input.targetId, sourceVersion: input.sourceVersion, page: input.page,
 }), { observe: false });
 
-bridge('semantic-review', input => reviewSemanticDocument(input), { observe: false });
-bridge('semantic-suggest-order', requestSemanticOrder, { observe: false });
-bridge('semantic-approve', input => reviewSemanticDocument(input, true), { observe: false });
+bridge('semantic-review', input => reviewSemanticDocument(input));
+bridge('semantic-suggest-order', requestSemanticOrder);
+bridge('semantic-approve', input => reviewSemanticDocument(input, true));
 bridge('semantic-revoke', input => coreRequestWhenAvailable(input, {
   kind: 'revokeSemanticApproval', targetId: input.targetId,
 }), { observe: false });
@@ -2601,16 +2708,19 @@ const validCanonicalPage = value => Number.isSafeInteger(value) && value >= 1 &&
 
 async function requestRedactionPreview(input) {
   const { operationId, projectId, targetId } = input;
-  if (operationId !== undefined && (!validRedactionId(operationId) || redactionPreviews.has(operationId))) {
+  const background = input.background === true;
+  if ((background && !operationId) || operationId !== undefined &&
+    (!validRedactionId(operationId) || redactionPreviews.has(operationId))) {
     return projectError('INVALID_INPUT', 'Choose a new preview request.');
   }
   const controller = operationId === undefined ? undefined : new AbortController();
   const signal = controller?.signal;
-  if (controller) redactionPreviews.set(operationId, { projectId, targetId, controller });
+  if (controller) redactionPreviews.set(operationId, { projectId, targetId, controller, background });
   try {
-    const result = await withPrivacySlot(input, () => input.page !== undefined ? reviewRedactionDocument(input, false, { signal })
+    const preview = () => withPrivacySlot(input, () => input.page !== undefined ? reviewRedactionDocument(input, false, { signal })
       : coreRequestWhenAvailable(input, { kind: 'redactionPreview', targetId, sourceVersion: input.sourceVersion,
-        regions: input.regions }, { signal }), { signal });
+        regions: input.regions }, { signal }), { signal, background });
+    const result = await (background ? preview() : metadataAutoScan.foreground(preview));
     return signal?.aborted ? projectError('CANCELLED', 'Preview canceled.') : result;
   } finally {
     if (controller) redactionPreviews.delete(operationId);
@@ -2670,28 +2780,56 @@ async function loadRedactionThumbnails(input) {
 async function suggestRedactionMasks(input) {
   const current = currentAsset(input);
   if (!current.ok) return current;
-  const { projectId, targetId, sourceVersion, operationId, page, binding, kind, query } = input;
+  const { projectId, targetId, sourceVersion, operationId, page, binding, kind, query, documentSource, quick } = input;
+  const document = documentSource !== undefined;
+  const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
   if (![targetId, sourceVersion, operationId].every(validRedactionId)
-      || typeof binding !== 'string' || !/^[a-f0-9]{64}$/.test(binding)
+      || !(document ? digest(documentSource) && page === undefined : digest(binding))
       || (page !== undefined && !validCanonicalPage(page))
       || !['text', 'faces'].includes(kind)
-      || (kind === 'text' && (typeof query !== 'string' || query.length > 128))) {
+      || (quick !== undefined && (quick !== true || !document || kind !== 'text'))
+      || (kind === 'text' && (typeof query !== 'string' || !query.trim() || query.length > 128))) {
     return projectError('REDACTION_MASK_INVALID', 'Choose a valid preview and mask search.');
   }
   const key = targetId.toLowerCase();
   if (redactionReviewJobs.has(key)) return projectError('PROJECT_BUSY', 'Another review operation is in progress.');
   const controller = new AbortController();
-  const timeout = AbortSignal.timeout(90_000);
+  const timeout = AbortSignal.timeout(document ? 180_000 : 90_000);
   const signal = AbortSignal.any([controller.signal, timeout]);
   redactionReviewJobs.set(key, { projectId, operationId, controller });
   let work;
   let release;
+  const ocr = [];
   try {
     release = await privacyQueue.acquire(projectId, { signal });
     signal.throwIfAborted();
     work = await privacyWork.create();
     const runtime = path.join(objectRuntime, 'ocr');
-    const inspectPage = preview => findRedactionMasks(preview, { kind, query }, { runtime, scratch: work.directory, signal });
+    const inspectPage = (preview, worker = 0) => findRedactionMasks(preview, { kind, query }, {
+      runtime, scratch: work.directory, signal,
+      ocr: document && kind === 'text' ? (ocr[worker] ??= visibleOcrSession(runtime, signal)) : undefined,
+    });
+    if (document) {
+      let reportedAt = -Infinity;
+      const options = {
+        textSearch: kind === 'text',
+        quickQuery: quick ? query : undefined,
+        reportProgress(processed, total) {
+          const now = performance.now();
+          if (processed !== total && now - reportedAt < 200) return;
+          reportedAt = now;
+          if (!signal.aborted && openedProjectId === projectId && window && !window.isDestroyed()) {
+            window.webContents.send('forge:project:redaction-search-progress', { projectId, targetId, operationId, processed, total });
+          }
+        },
+      };
+      const value = await withRedactionDocumentSource(path.join(work.directory, 'source.snapshot'),
+        destination => stageRedactionPreview(input, destination, signal),
+        (source, snapshot) => searchRedactionDocument(rendererDirectory, source, snapshot, documentSource, inspectPage, signal, options));
+      signal.throwIfAborted();
+      const active = currentAsset(input);
+      return active.ok ? { ok: true, value } : active;
+    }
     const inputForPreview = { projectId, targetId, sourceVersion, page, regions: [] };
     const preview = page === undefined
       ? await coreRequestWhenAvailable(inputForPreview, { kind: 'redactionPreview', targetId, sourceVersion, regions: [] }, { signal })
@@ -2708,11 +2846,14 @@ async function suggestRedactionMasks(input) {
     return active.ok ? { ok: true, value: result } : active;
   } catch (error) {
     if (controller.signal.aborted) return projectError('CANCELLED', 'Mask search cancelled.');
+    if (error.reply) return error.reply;
+    if (error.code === 'SOURCE_CHANGED') return projectError(error.code, error.message);
     if (error.code === 'PRIVACY_QUEUE_FULL') return projectError(error.code, error.message);
     return projectError(timeout.aborted ? 'LIMIT' : 'REDACTION_SCAN_UNAVAILABLE',
       timeout.aborted ? 'Mask search reached the time limit.' : 'Mask search is unavailable for this preview.');
   } finally {
     redactionReviewJobs.delete(key);
+    await Promise.all(ocr.map(session => session.close()));
     await work?.close();
     release?.();
   }
@@ -2782,7 +2923,7 @@ async function withSemanticVisualSource(input, sourceVersion, use, signal) {
   } finally { await work.close(); }
 }
 
-function scanSemanticSources(input) {
+function scanSemanticSources(input, { background = false } = {}) {
   const key = input.projectId + '/' + input.targetId;
   if (semanticVisualScans.has(key)) return semanticVisualScans.get(key);
   const scan = (async () => {
@@ -2792,7 +2933,7 @@ function scanSemanticSources(input) {
     const issues = new Map();
     const runtime = path.join(objectRuntime, 'ocr');
     const available = ['tesseract.cjs', 'eng.traineddata', 'rus.traineddata'].every(file => existsSync(path.join(runtime, file)));
-    const deadline = AbortSignal.timeout(180_000);
+    const deadline = AbortSignal.timeout(360_000);
     for (const sourceVersion of missing.value) {
       if (!available) {
         issues.set(sourceVersion, 'SEMANTIC_OCR_UNAVAILABLE');
@@ -2804,10 +2945,10 @@ function scanSemanticSources(input) {
           const result = await withSemanticVisualSource(input, sourceVersion, (source, snapshot) =>
             scanSemanticVisual(rendererDirectory, source, snapshot, runtime, deadline), deadline);
           return coreRequestWhenAvailable(input, { kind: 'recordSemanticVisual', targetId, sourceVersion, result }, { signal: deadline });
-        }, { signal: deadline });
-        if (!recorded.ok) issues.set(sourceVersion, recorded.error.code);
+        }, { signal: deadline, background });
+        if (!recorded.ok) issues.set(sourceVersion, deadline.aborted ? 'SEMANTIC_SCAN_TIMEOUT' : recorded.error.code);
       } catch (error) {
-        issues.set(sourceVersion, error.code ?? 'SEMANTIC_OCR_INCOMPLETE');
+        issues.set(sourceVersion, deadline.aborted ? 'SEMANTIC_SCAN_TIMEOUT' : error.code ?? 'SEMANTIC_OCR_INCOMPLETE');
       }
     }
     return { ok: true, value: issues };
@@ -2928,7 +3069,8 @@ async function reviewRedactionDocument(input, approving = false, { signal, inspe
       ...(approving && { approvalToken }) }, { signal });
     if (!reply.ok || approving) return reply;
     return { ok: true, value: { ...reply.value, png, width: render.pixels.width, height: render.pixels.height,
-      pageCount: render.pageCount, animated, rasterOutput: render.rasterOutput, thumbnail, ...(inspection && { inspection }) } };
+      pageCount: render.pageCount, animated, rasterOutput: render.rasterOutput, thumbnail,
+      pixelSha256: render.pixels.pixelSha256, ...(inspection && { inspection }) } };
   } catch (error) {
     if (error.reply) return error.reply;
     const safeCode = ['RENDER_MISMATCH', 'SOURCE_CHANGED', 'LIMIT', 'REDACTION_MASK_INVALID', 'REDACTION_TEXT_ENCODING', 'REDACTION_OFFICE_RUNTIME_UNAVAILABLE',
@@ -2941,8 +3083,24 @@ async function reviewRedactionDocument(input, approving = false, { signal, inspe
 bridge('metadata-intelligence', input => metadataAutoScan.foreground(async () => {
   const current = currentAsset(input);
   if (!current.ok) return current;
-  try { await installedMetadata?.ensure(); }
-  catch { return projectError('METADATA_RUNTIME_UNAVAILABLE', 'Forge could not install the signed Metadata runtime. Retry with an internet connection or run the full Forge installer.'); }
+  const customObjects = input.defaultProfile !== true && Array.isArray(input.objectQueries)
+    && input.objectQueries.some(query => typeof query === 'string' && query.trim());
+  if (input.defaultProfile !== true) {
+    if (customObjects && !fixtureVocabulary && !await components.installed('owlVit')) {
+      return projectError('COMPONENT_OWL_VIT_REQUIRED', componentRequired('owlVit').message);
+    }
+    if (input.transcribe === true && !fixtureWhisper && !speechPort && !await components.installed('whisper')) {
+      return projectError('COMPONENT_WHISPER_REQUIRED', componentRequired('whisper').message);
+    }
+  }
+  const speechOnly = input.defaultProfile !== true && input.transcribe === true && !customObjects;
+  if (!speechOnly) {
+    try { await installedMetadata?.ensure(); }
+    catch {
+      return projectError('METADATA_RUNTIME_UNAVAILABLE',
+        'Forge could not prepare the signed Metadata runtime. Retry from File analysis or run the full Forge installer.');
+    }
+  }
   const active = currentAsset(input);
   const options = input.defaultProfile === true
     ? { ...input, fullVideo: false, language: 'auto', transcribe: true, objectQueries: [], speechLimitMs: undefined }
@@ -3030,6 +3188,12 @@ async function metadataForensic(input, signal) {
   const asset = await metadataDetails(input, 'metadataImportAsset', {}, { signal });
   if (!asset.ok) return asset;
   const origin = asset.value ? await importedFiles.evidence(input.projectId, asset.value) : [];
+  const importAttributes = ({ state }) => ({
+    createdAt: state.createdAt,
+    modifiedAt: state.modifiedAt,
+    zoneId: state.zone.zoneId,
+    sidecars: state.sidecars ?? [],
+  });
   const evidence = origin.map(({ first, last }) => ({
     firstObservedAt: first.observedAt,
     lastObservedAt: last.observedAt,
@@ -3037,6 +3201,8 @@ async function metadataForensic(input, signal) {
     zoneChanged: JSON.stringify(first.state.zone) !== JSON.stringify(last.state.zone),
     timesChanged: first.state.createdAt !== last.state.createdAt || first.state.modifiedAt !== last.state.modifiedAt,
     sidecarsChanged: JSON.stringify(first.state.sidecars ?? []) !== JSON.stringify(last.state.sidecars ?? []),
+    firstAttributes: importAttributes(first),
+    lastAttributes: importAttributes(last),
   })).slice(0, 32);
   const value = { ...report.value, origin: evidence };
   if (value.fileSha256 && (value.pdfPageTree || value.checks.some(check => check.name === 'PDF revision recovery'))) {
@@ -3391,6 +3557,63 @@ bridge('preview-asset', async input => {
   return assetPreviewForRenderer(result);
 });
 
+const layoutMaskJobs = new Set();
+bridge('layout-auto-mask', async input => {
+  const state = currentAsset(input);
+  if (!state.ok) return state;
+  const { projectId, nodeId, versionId } = input;
+  const initial = await coreRequestWhenAvailable(input, { kind: 'view', renderEditorOutputs: false });
+  if (!initial.ok) return initial;
+  const layout = initial.value.space.nodes.find(node => node.id === nodeId && node.content.typeId === 'forge.layout');
+  if (!layout || !JSON.parse(layout.content.payload).layoutImports?.some(item => item.versionId === versionId)) {
+    return projectError('INVALID_INPUT', 'Choose an image from this Layout’s imported files.');
+  }
+  const details = await coreRequestWhenAvailable(input, { kind: 'assetDetails', nodeId, versionId });
+  if (!details.ok) return details;
+  const source = details.value;
+  if (!layoutImageFormats.includes(source.format)) return projectError('INVALID_INPUT', 'Choose an image for Auto Mask.');
+  const key = JSON.stringify([projectId, nodeId, versionId]);
+  if (layoutMaskJobs.has(key)) return projectError('PROJECT_BUSY', 'Auto Mask is already running for this image.');
+  const directory = openedDirectory;
+  const format = displayImageFormats.includes(source.format) ? 'png' : source.format;
+  layoutMaskJobs.add(key);
+  let copy;
+  let releaseWorkflow;
+  let operation;
+  try {
+    copy = await copyProjectAsset(projectId, format, destination =>
+      coreRequestWhenAvailable(input, { kind: 'exportViewerAsset', nodeId, versionId, destination }));
+    if (!copy.ok) return copy;
+    const name = path.parse(source.name).name.slice(0, 80).trim() || 'Image';
+    const output = path.join(copy.value.directory, name + ' - Auto Mask.png');
+    let raster = copy.value.file;
+    if (vectorFormats.includes(source.format)) {
+      raster = path.join(copy.value.directory, 'auto-mask-input.png');
+      const image = await layoutImage({ file: copy.value.file, format }, copy.value.directory, rendererDirectory, true);
+      await rasterizeLayoutArtwork(image, raster, copy.value.directory);
+    }
+    await components.cutout(raster, output);
+    if (openedProjectId !== projectId || openedDirectory !== directory) {
+      return projectError('PROJECT_CHANGED', 'Open the same Layout to apply Auto Mask.');
+    }
+    if (activeImport || choosingDirectory) return projectError('PROJECT_BUSY', 'Finish the current import before applying Auto Mask.');
+    operation = { projectId, operationId: randomUUID(), committing: true, cancelRequested: false };
+    activeImport = operation;
+    releaseWorkflow = await workflow.reserveImport();
+    const current = await core.request({ kind: 'view', renderEditorOutputs: false });
+    if (!current.ok) return current;
+    return await core.request({ kind: 'importAssets', galleryId: nodeId,
+      request: { operationId: operation.operationId, baseRevision: current.value.revision, paths: [output], position: { x: 0, y: 0 } } });
+  } catch (error) {
+    return projectError('LAYOUT_AUTO_MASK_FAILED', error.message);
+  } finally {
+    if (copy?.ok) await assetOpen.discard(copy.value.directory);
+    if (operation && activeImport === operation) activeImport = undefined;
+    releaseWorkflow?.();
+    layoutMaskJobs.delete(key);
+  }
+});
+
 bridge('layout-input-preview', async input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
@@ -3498,6 +3721,11 @@ bridge('live-editor-update', input => {
   return pending;
 });
 
+bridge('live-editor-scope-output', input => {
+  const current = currentAsset(input);
+  return current.ok ? liveEditors.scopeOutput(input) : current;
+}, { observe: false });
+
 bridge('live-editor-card-preview', async input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
@@ -3564,15 +3792,17 @@ async function openScopePixels(input, command, render) {
   return { ok: true, value: { src } };
 }
 
+const scopeSampleMode = input => ['exposure', 'native'].includes(input?.sampleMode) ? input.sampleMode : 'display';
+
 bridge('scope-pixels', input => openScopePixels(input, {
-  kind: 'exportScopePixels', nodeId: input?.nodeId, versionId: input?.versionId,
+  kind: 'exportScopePixels', nodeId: input?.nodeId, versionId: input?.versionId, sampleMode: scopeSampleMode(input),
 }));
 bridge('pipeline-scope-pixels', input => {
   const { draft, scopeId } = input ?? {};
   const directory = openedDirectory;
   if (draft !== undefined && !validPipelineDraft(draft)) return pipelineDraftLimit();
   return openScopePixels(input, {
-    kind: 'exportPipelineScopePixels', targetId: input?.targetId, scopeId,
+    kind: 'exportPipelineScopePixels', targetId: input?.targetId, scopeId, sampleMode: scopeSampleMode(input),
   }, draft && (destination => renderPipelinePreview({ ...input, viewId: scopeId, previewEdge: 1536 }, destination, directory, true)));
 });
 
@@ -3639,7 +3869,8 @@ bridge('editor-curves-input', async input => {
 bridge('pipeline-batch', async input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
-  const result = await core.request({ kind: 'runPipelineBatch', id: input.nodeId, operationId: input.operationId, baseRevision: input.baseRevision });
+  const result = await components.track('sam3', () =>
+    core.request({ kind: 'runPipelineBatch', id: input.nodeId, operationId: input.operationId, baseRevision: input.baseRevision }));
   if (!result.ok || input.projectId !== openedProjectId) return result;
   return core.request({ kind: 'view' });
 });
@@ -3659,7 +3890,7 @@ function pipelineDraftLimit() {
 
 function renderPipelinePreview(input, destination, directory, scope = false) {
   const { projectId, targetId, viewId, draft, previewEdge, inputPort } = input;
-  const key = JSON.stringify([projectId, targetId, viewId, inputPort]);
+  const key = JSON.stringify([projectId, targetId, viewId, inputPort, scope ? scopeSampleMode(input) : null]);
   const ticket = Symbol();
   pipelinePreviewRequests.set(key, ticket);
   const render = pipelinePreviewQueue.then(() => {
@@ -3668,10 +3899,10 @@ function renderPipelinePreview(input, destination, directory, scope = false) {
     if (!current.ok) return current;
     if (directory !== openedDirectory) return projectError('PROJECT_CHANGED', 'The image source changed.');
     if (!pipelinePreviewCore?.pid) pipelinePreviewCore = new CoreClient(coreExecutable);
-    return pipelinePreviewCore.request({
+    return components.track('sam3', () => pipelinePreviewCore.request({
       kind: 'exportPipelineDraft', directory, projectId, targetId, viewId, destination, draft, hardwareAcceleration, inputPort,
-      previewEdge: Number.isInteger(previewEdge) ? Math.max(128, Math.min(2304, previewEdge)) : undefined, scope,
-    });
+      previewEdge: Number.isInteger(previewEdge) ? Math.max(128, Math.min(2304, previewEdge)) : undefined, scope, sampleMode: scopeSampleMode(input),
+    }));
   });
   pipelinePreviewQueue = render.catch(() => {});
   return render.finally(() => {
@@ -3690,7 +3921,8 @@ bridge('editor-open-canvas-image', async input => {
   const directory = openedDirectory;
   let frame;
   const copy = await copyProjectAsset(projectId, 'png', async destination => {
-    if (!draft) return coreRequestWhenAvailable(input, { kind: 'exportEditorCanvasImage', targetId, viewId, destination });
+    if (!draft) return components.track('sam3', () =>
+      coreRequestWhenAvailable(input, { kind: 'exportEditorCanvasImage', targetId, viewId, destination }));
     const rendered = await renderPipelinePreview(input, destination, directory);
     if (rendered.ok) frame = rendered.value ?? undefined;
     return rendered;
@@ -3861,6 +4093,7 @@ function browserForSite(projectId, nodeId, createEmpty = false) {
       configureTestCertificate: fixtureMode ? useFixtureCertificate : undefined,
       trackAlt: trackLeftAlt, leftAltDown: () => leftAltPressed,
       url: url ?? reference?.url,
+      onHardReload: () => { void diagnostics.webHardReload({ projectId, nodeId, cinema: content.typeId === cinemaType }); },
     });
     siteBrowsers.set(nodeId, browser);
     return { ok: true, value: browser };
@@ -3994,7 +4227,7 @@ bridge('site-command', async input => {
     }
     else if (input.action === 'disable-proxy') return { ok: true, value: await browser.setProxy(null) };
     else if (input.action === 'go') await browser.navigate(input.address);
-    else if (['back', 'forward', 'reload'].includes(input.action)) browser.history(input.action);
+    else if (['back', 'forward', 'reload', 'hard-reload'].includes(input.action)) browser.history(input.action);
     else if (input.action === 'login') return { ok: true, value: browser.startLogin() };
     else if (input.action === 'discard-login') browser.discardLogin();
     else if (input.action === 'save-download') return { ok: true, value: await browser.saveDownload() };
@@ -4303,6 +4536,7 @@ app.whenReady().then(async () => {
   await documentEdits.restore();
   if (!startupChallenge) await openWindow();
   void diagnostics.start();
+  if (builtInPreparation) void diagnostics.builtInComponents(builtInPreparation);
 }).catch(() => {
   console.error('Forge startup failed.');
   app.exit(1);

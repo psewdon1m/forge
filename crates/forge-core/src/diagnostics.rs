@@ -77,8 +77,10 @@ pub enum Action {
     WorkflowStep,
     EditorDraftSave,
     PipelinePreview,
+    PipelineComponentsInstall,
     MediaPlayback,
     AudioAnalysis,
+    ImageAnalysis,
     ModelPreview,
     RendererExit,
     GpuExit,
@@ -101,10 +103,12 @@ impl Action {
             }
             Self::Apply | Self::SchemeRead | Self::SchemeExport => "Canvas",
             Self::PipelinePreview | Self::PipelineBatch => "Pipeline",
+            Self::PipelineComponentsInstall => "Components",
             Self::WorkflowRun | Self::WorkflowStep => "Workflow",
             Self::EditorDraftSave => "Editor",
             Self::RunMetadata => "Metadata",
             Self::RunPalette | Self::RunComparison | Self::AudioAnalysis => "Analysis",
+            Self::ImageAnalysis => "Image scopes",
             Self::MediaPlayback | Self::ModelPreview => "Viewer",
             Self::EditTextAsset
             | Self::ReplaceAsset
@@ -131,6 +135,7 @@ impl Action {
             Self::Apply => &[
                 ("add", "Add object"),
                 ("addConnected", "Add linked object"),
+                ("addReferenceMonitor", "Add Reference Monitor"),
                 ("deleteNode", "Delete object"),
                 ("deleteSelection", "Delete selection"),
                 ("archiveNode", "Archive object"),
@@ -145,10 +150,16 @@ impl Action {
                 ("connect", "Connect ports"),
                 ("disconnect", "Disconnect ports"),
                 ("editNote", "Edit note"),
+                ("editArrow", "Edit arrow"),
                 ("paste", "Paste selection"),
                 ("editEditorCanvas", "Edit Pipeline graph"),
                 ("editScheme", "Edit Scheme graph"),
                 ("editDataset", "Edit Dataset"),
+                (
+                    "metadataPrivateData",
+                    "Enable private Metadata details in Data",
+                ),
+                ("metadataPublicData", "Use public Metadata summary in Data"),
                 ("editChecklist", "Edit Checklist"),
                 ("editCalendar", "Edit Calendar"),
                 ("editGallery", "Edit Gallery"),
@@ -170,12 +181,24 @@ impl Action {
                     "completeCalendarSchedule",
                     "Complete Calendar schedule mark",
                 ),
-                ("forge.documents", "Create Documentary revision"),
+                ("forge.documents", "Create Documentation revision"),
+                ("forge.dataset", "Export Dataset worksheets from Signal"),
+                ("forge.content-redaction", "Render Content Redaction batch"),
+                (
+                    "forge.semantic-deidentification",
+                    "Render Semantic De-identification summary",
+                ),
                 ("forge.converter", "Convert files"),
                 ("forge.compressor", "Compress files"),
                 ("forge.metadata-cleaner", "Run Metadata Cleaner"),
+                ("metadataCleanerSafe", "Run Metadata Cleaner · Safe"),
+                (
+                    "metadataCleanerUncompromising",
+                    "Run Metadata Cleaner · Uncompromising",
+                ),
                 ("forge.saver", "Save workflow files"),
                 ("forge.signal-timer", "Send Signal Timer pulse"),
+                ("forge.signal-delay", "Delay incoming pulse"),
                 ("forge.indicator", "Record Indicator activation"),
                 ("forge.simple-editor", "Run Editor workflow step"),
                 ("editorRenderManual", "Render Editor video · Render button"),
@@ -187,10 +210,28 @@ impl Action {
                 ("layoutExportJob", "Run Layout export job"),
                 ("layoutExportActive", "Run active Layout export jobs"),
                 ("layoutExportSkipped", "Skip Layout export · no active jobs"),
+                ("layoutAutoMask", "Apply Layout Auto Mask"),
+                ("webHardReload", "Request hard reload in Web"),
+                ("cinemaHardReload", "Request hard reload in Cinema Viewer"),
             ],
-            Self::ImportAssets => &[("layoutImport", "Import Layout images")],
+            Self::ImportAssets => &[
+                ("layoutImport", "Import Layout images"),
+                ("layoutImportPicker", "Import Layout images through dialog"),
+                ("layoutImportDrop", "Import Layout images by drag and drop"),
+                ("importPicker", "Import files through dialog"),
+                ("importDrop", "Import files by drag and drop"),
+                ("importClipboard", "Import clipboard image"),
+            ],
             Self::RunMetadata => &[
+                (
+                    "searchRedactionMasks",
+                    "Find Content Redaction mask suggestions",
+                ),
+                ("reviewDisclosure", "Review Semantic De-identification"),
+                ("approveDisclosure", "Approve Semantic De-identification"),
+                ("suggestDisclosureOrder", "Suggest disclosure layout"),
                 ("metadataRuntime", "Prepare signed Metadata runtime"),
+                ("researchTranscription", "Transcribe Research audio"),
                 ("metadataDeep", "Metadata Inspection · Deep scan"),
                 ("metadataForensic", "Metadata Inspection · Forensic scan"),
                 (
@@ -230,12 +271,41 @@ impl Action {
                     "Metadata Inspection · Export recovered resource",
                 ),
             ],
+            Self::PipelineComponentsInstall => &[
+                ("prepareBuiltInComponents", "Prepare built-in components"),
+                ("installBiRefNetV2", "Install BiRefNet v2"),
+                ("installSam3", "Install SAM 3"),
+                ("installDepthAnythingV2", "Install Depth Anything V2"),
+                ("installOwlVit", "Install OWL-ViT"),
+                ("installWhisper", "Install Whisper"),
+                ("installOpenUsd", "Install OpenUSD"),
+                ("cancelSam3", "Cancel SAM 3 download"),
+                ("cancelOwlVit", "Cancel OWL-ViT download"),
+                ("cancelWhisper", "Cancel Whisper download"),
+                ("cancelOpenUsd", "Cancel OpenUSD download"),
+                ("removeSam3", "Remove SAM 3"),
+                ("removeOwlVit", "Remove OWL-ViT"),
+                ("removeWhisper", "Remove Whisper"),
+                ("removeOpenUsd", "Remove OpenUSD"),
+            ],
+            Self::PipelinePreview => &[
+                ("pipelineScopePixels", "Read Pipeline scope samples"),
+                ("pipelineExposurePixels", "Read Pipeline exposure samples"),
+            ],
+            Self::ImageAnalysis => &[
+                ("imageScopePixels", "Read image scope samples"),
+                ("exposurePixels", "Read exposure samples"),
+            ],
             Self::AudioAnalysis => &[
                 ("audioOverview", "Analyze audio overview"),
                 ("oscilloscopeSamples", "Read Oscilloscope samples"),
                 ("playbackWaveform", "Build playback waveform"),
             ],
             Self::SettingsSave => &[
+                ("installLocalComponent", "Install local component"),
+                ("installBiRefNet", "Install BiRefNet v2"),
+                ("installSam", "Install SAM 3"),
+                ("installParallax", "Install Depth Anything V2"),
                 ("chooseProjectFolder", "Set default project folder"),
                 ("resetProjectFolder", "Reset default project folder"),
                 ("enableHardwareAcceleration", "Enable hardware acceleration"),
@@ -308,8 +378,10 @@ impl Action {
             Self::WorkflowStep => "Run workflow action",
             Self::EditorDraftSave => "Save Editor adjustments",
             Self::PipelinePreview => "Render Pipeline preview",
+            Self::PipelineComponentsInstall => "Manage local component",
             Self::MediaPlayback => "Open media playback",
             Self::AudioAnalysis => "Analyze audio",
+            Self::ImageAnalysis => "Read image samples",
             Self::ModelPreview => "Render 3D preview",
             Self::RendererExit => "Renderer stopped unexpectedly",
             Self::GpuExit => "GPU process stopped unexpectedly",
@@ -620,6 +692,16 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "ARCHIVE_INVALID",
         "AUDIO_SCOPE_UNAVAILABLE",
         "AUDIO_TRACK_MISSING",
+        "BUILTIN_COMPONENTS_PREPARE",
+        "COMPONENT_OWL_VIT_REQUIRED",
+        "COMPONENT_WHISPER_REQUIRED",
+        "OPENUSD_COMPONENT_REQUIRED",
+        "TRANSCRIPTION_REVIEW_REQUIRED",
+        "TRANSCRIPTION_APPROVAL_REQUIRED",
+        "TRANSCRIPTION_BUSY",
+        "TRANSCRIPTION_INVALID",
+        "TRANSCRIPTION_NO_SPEECH",
+        "TRANSCRIPTION_UNAVAILABLE",
         "BACKUP_CHANGED",
         "BACKUP_CHECKSUM",
         "BACKUP_INVALID",
@@ -663,6 +745,9 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "METADATA_RUNTIME_INSTALL",
         "METADATA_RUNTIME_UNAVAILABLE",
         "OPEN_IO_ERROR",
+        "PIPELINE_COMPONENT_INSTALL",
+        "PIPELINE_COMPONENT_REQUIRED",
+        "PIPELINE_COMPONENT_RUN",
         "PROJECT_BUSY",
         "PROJECT_CATALOG",
         "PROJECT_CHANGED",
@@ -677,6 +762,13 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "GPU_EXIT",
         "LAYOUT_EXPORT_FAILED",
         "LAYOUT_EXPORT_PARTIAL",
+        "LAYOUT_AUTO_MASK_FAILED",
+        "PIPELINE_COMPONENT_REMOVE",
+        "REDACTION_SCAN_UNAVAILABLE",
+        "REDACTION_RENDER_UNSUPPORTED",
+        "REDACTION_MASK_INVALID",
+        "REDACTION_DRAFT_CHANGED",
+        "UPDATER_UNAVAILABLE",
         "REVISION_CONFLICT",
         "SAVER_DESTINATION_UNAVAILABLE",
         "SAVER_PATH_INVALID",
@@ -719,6 +811,39 @@ fn error_message(code: &str) -> Option<&'static str> {
             "Forge could not decode or analyze the audio. Check the file and local media tools."
         }
         "AUDIO_TRACK_MISSING" => "The connected file has no audio track.",
+        "BUILTIN_COMPONENTS_PREPARE" => {
+            "Forge could not prepare the built-in components. Repair the installation using the full Windows package."
+        }
+        "COMPONENT_OWL_VIT_REQUIRED" => {
+            "Install Find objects by description in Settings → Components."
+        }
+        "COMPONENT_WHISPER_REQUIRED" => {
+            "Install Local speech transcription in Settings → Components."
+        }
+        "OPENUSD_COMPONENT_REQUIRED" => "Install Binary USD support in Settings → Components.",
+        "TRANSCRIPTION_REVIEW_REQUIRED" => {
+            "Review the selected recording again before starting transcription."
+        }
+        "TRANSCRIPTION_APPROVAL_REQUIRED" => {
+            "Approve the recording and provider before starting transcription."
+        }
+        "TRANSCRIPTION_BUSY" => "Wait for the current transcription to finish or cancel it.",
+        "TRANSCRIPTION_INVALID" => {
+            "The transcription provider returned invalid text or timestamps."
+        }
+        "TRANSCRIPTION_NO_SPEECH" => "The provider found no speech segments.",
+        "TRANSCRIPTION_UNAVAILABLE" => {
+            "Local transcription could not finish. Check the selected provider and try again."
+        }
+        "LAYOUT_AUTO_MASK_FAILED" => {
+            "Forge could not create the masked image with the built-in BiRefNet v2 model."
+        }
+        "REDACTION_SCAN_UNAVAILABLE" => {
+            "Forge could not check the selected source for mask suggestions."
+        }
+        "UPDATER_UNAVAILABLE" => {
+            "Forge could not verify this installation for updates. Open the installed launcher or use release downloads."
+        }
         "CORE_UNAVAILABLE" => "The desktop service could not reach Forge Core.",
         "CORE_BUSY" | "PROJECT_BUSY" => "The service was busy with another operation.",
         "CLEAN_FORMAT_UNAVAILABLE" => {
@@ -772,6 +897,17 @@ fn error_message(code: &str) -> Option<&'static str> {
         "LINK_CARDINALITY" => "The input has no free connection slots.",
         "LINK_INCOMPATIBLE" => "The ports do not accept the same data type.",
         "MEDIA_WAVEFORM_UNAVAILABLE" => "Forge could not extract audio for the player timeline.",
+        "PIPELINE_COMPONENT_INSTALL" => {
+            "Forge could not set up the local model. Open Settings → Components for the installation status."
+        }
+        "PIPELINE_COMPONENT_CANCELED" => "The component download was canceled.",
+        "PIPELINE_COMPONENT_REMOVE" => {
+            "Forge could not remove the component. Check its card in Settings → Components."
+        }
+        "PIPELINE_COMPONENT_REQUIRED" => {
+            "This graph needs a local model. Open Settings → Components to check whether it can be installed."
+        }
+        "PIPELINE_COMPONENT_RUN" => "The local model could not complete the Pipeline operation.",
         "PROJECT_CHANGED" => "The active project changed before the operation completed.",
         "PROJECT_LOCKED" => "The project is locked by another process.",
         "PROJECT_CATALOG" => "The operation completed, but updating Recent Projects failed.",
@@ -878,7 +1014,10 @@ impl StoredEvent {
             Outcome::Success | Outcome::Canceled => Level::Info,
         };
         let automatic = row.action.operational()
-            || operation == Some("metadataRuntime")
+            || matches!(
+                operation,
+                Some("metadataRuntime" | "prepareBuiltInComponents")
+            )
             || row.details.as_ref().is_some_and(|details| {
                 matches!(
                     details.trigger,
@@ -900,9 +1039,68 @@ impl StoredEvent {
                 {
                     "Layout"
                 }
-                Action::WorkflowStep if is_editor_render(operation) => "Editor",
-                Action::WorkflowStep if operation == Some(crate::workflow::METADATA_CLEANER) => {
+                Action::Apply
+                    if matches!(
+                        operation,
+                        Some("metadataPrivateData" | "metadataPublicData")
+                    ) =>
+                {
                     "Metadata"
+                }
+                Action::WorkflowStep
+                    if matches!(operation, Some("webHardReload" | "cinemaHardReload")) =>
+                {
+                    "Web"
+                }
+                Action::SettingsSave
+                    if matches!(
+                        operation,
+                        Some(
+                            "installLocalComponent"
+                                | "installBiRefNet"
+                                | "installSam"
+                                | "installParallax"
+                        )
+                    ) =>
+                {
+                    "Components"
+                }
+                Action::RunMetadata if operation == Some("researchTranscription") => "Research",
+                Action::RunMetadata
+                    if matches!(
+                        operation,
+                        Some(
+                            "searchRedactionMasks"
+                                | "reviewDisclosure"
+                                | "approveDisclosure"
+                                | "suggestDisclosureOrder"
+                        )
+                    ) =>
+                {
+                    "Privacy"
+                }
+                Action::WorkflowStep if is_editor_render(operation) => "Editor",
+                Action::Apply if operation == Some("addReferenceMonitor") => "Image scopes",
+                Action::WorkflowStep
+                    if matches!(
+                        operation,
+                        Some(
+                            crate::workflow::METADATA_CLEANER
+                                | "metadataCleanerSafe"
+                                | "metadataCleanerUncompromising"
+                        )
+                    ) =>
+                {
+                    "Metadata"
+                }
+                Action::WorkflowStep if operation == Some("forge.dataset") => "Dataset",
+                Action::WorkflowStep
+                    if matches!(
+                        operation,
+                        Some("forge.content-redaction" | "forge.semantic-deidentification")
+                    ) =>
+                {
+                    "Privacy"
                 }
                 _ => row.action.component(),
             },

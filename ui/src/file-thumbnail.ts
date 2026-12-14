@@ -2,7 +2,7 @@ import type { MetadataPreview } from './project-api';
 
 export type FileThumbnail = Extract<MetadataPreview, { kind: 'text' | 'table' }> | { kind: 'image'; src: string; label: string };
 
-function previewBytes(base64: string) {
+export function previewBytes(base64: string) {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < bytes.length; index++) bytes[index] = binary.charCodeAt(index);

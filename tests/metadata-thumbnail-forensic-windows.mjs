@@ -113,6 +113,14 @@ try {
       assert.equal(match.evidence.thumbnailSha256, sha(changed));
       assert.deepEqual(bytes.subarray(match.evidence.thumbnailOffset, match.evidence.thumbnailOffset + match.evidence.thumbnailBytes), changed);
       assert(match.evidence.comparison.changedSamples > 64);
+      const selection = { ...select(name), fileSha256: report.fileSha256 };
+      const before = await request('metadataComparisonPreview', { ...selection, side: { kind: 'thumbnail', id: sha(changed) } });
+      const after = await request('metadataComparisonPreview', { ...selection, side: { kind: 'current' } });
+      assert.equal(before.kind, 'image');
+      assert.equal(after.kind, 'image');
+      assert.notEqual(sha(Buffer.from(before.png)), sha(Buffer.from(after.png)));
+      assert(!(await core.request({ kind: 'metadataComparisonPreview',
+        ...selection, side: { kind: 'thumbnail', id: '0'.repeat(64) } })).ok);
     } else {
       assert(!match, name);
       assert.equal(check?.status, /^(same|not-present)\./.test(name) ? 'complete' : 'partial', name);
@@ -129,7 +137,8 @@ try {
   }
   await writeFile(path.join(run, 'observations.json'), JSON.stringify({ reports, publicReport }, null, 2));
   console.log(JSON.stringify({ outcome: 'PASS', run, cases: Object.keys(fixtures).length, exactThumbnailSpans: true,
-    preservedSources: true, publicProjectionPrivateFieldsExcluded: true, coreSha256: sha(await readFile(executable)) }));
+    preservedSources: true, publicProjectionPrivateFieldsExcluded: true, privateComparisonPreview: true,
+    coreSha256: sha(await readFile(executable)) }));
 } finally {
   await core.close();
 }

@@ -156,6 +156,27 @@ try {
   assert.equal(matrix['02-image.png'].structure, 'ready');
   assert(Object.values(matrix).some(states => new Set(Object.values(states)).size > 1));
 
+  await chooseFile('01-document.pdf');
+  await chooseTab('Document');
+  const rawTag = fields.getByRole('button', { name: 'Raw tag', exact: true }).first();
+  await expect(rawTag).toBeVisible();
+  const tagGap = await rawTag.evaluate(button => {
+    const label = document.createRange();
+    label.selectNode(button.parentNode.firstChild);
+    return button.getBoundingClientRect().left - label.getBoundingClientRect().right;
+  });
+  assert(tagGap >= 10, `Raw tag gap was ${tagGap}px`);
+  await chooseTab('Intelligence');
+  const evidenceButton = fields.getByRole('button', { name: /^Show evidence/ }).first();
+  await expect(evidenceButton).toBeVisible();
+  const evidenceGap = await evidenceButton.evaluate(button => {
+    const label = button.parentElement.querySelector('span');
+    return button.getBoundingClientRect().left - label.getBoundingClientRect().right;
+  });
+  assert(evidenceGap >= 16, `Evidence gap was ${evidenceGap}px`);
+  await evidenceButton.click();
+  await expect(fields.getByRole('button', { name: 'Show all text' })).toBeVisible();
+
   await chooseFile('02-image.png');
   for (const [tab, pass] of Object.entries(separateViews)) {
     await chooseTab(tab);
@@ -177,13 +198,49 @@ try {
   assert(data.workbook.sheets.some(sheet => sheet.rows.some(row => row.cells[1] === 'Intelligence')));
   assert(!JSON.stringify(data).includes(marker));
 
+  const detailsToggle = page.getByRole('checkbox', { name: 'Include private details in Data' });
+  await expect(detailsToggle).not.toBeChecked();
+  const toggleOnOneLine = await detailsToggle.evaluate(input => {
+    const box = input.getBoundingClientRect();
+    const label = input.nextElementSibling.getBoundingClientRect();
+    return label.left > box.right && Math.abs(label.y + label.height / 2 - (box.y + box.height / 2)) < 2;
+  });
+  assert(toggleOnOneLine, 'The Data switch and label must stay on the same line');
+  await detailsToggle.click();
+  await expect(detailsToggle).toBeChecked();
+  await expect.poll(async () => {
+    const current = await value('datasetWorkbook', { projectId, nodeId: dataset });
+    return current.workbook.sheets.some(sheet => sheet.name === 'Inspection details' && !sheet.publicReport);
+  }).toBe(true);
+  const { workbook: detailed } = await value('datasetWorkbook', { projectId, nodeId: dataset });
+  const rows = detailed.sheets.find(sheet => sheet.name === 'Inspection details').rows.map(row => row.cells);
+  for (const name of Object.keys(fixtures)) assert(rows.some(([, , field, value]) => field === 'Name' && value === name), name);
+  for (const group of ['Deep', 'Forensic', 'Intelligence']) assert(rows.some(([, value]) => value === group), group);
+  assert(rows.some(([, group, field, value]) => group === 'Intelligence' && /^units\[\d+\]\.text$/.test(field) && value.includes(marker)));
+  assert(rows.some(([, group, field]) => group === 'Forensic' && /^checks\[\d+\]\.detail$/.test(field)));
+  assert(rows.some(([, group, field]) => group === 'Intelligence' && /^review\.risks\[\d+\]\.kind$/.test(field)));
+  await detailsToggle.click();
+  await expect(detailsToggle).not.toBeChecked();
+  await expect.poll(async () => {
+    const current = await value('datasetWorkbook', { projectId, nodeId: dataset });
+    return current.workbook.sheets.some(sheet => sheet.name === 'Inspection results') && !JSON.stringify(current).includes(marker);
+  }).toBe(true);
+
+  await expect.poll(async () => (await value('logsPage', {
+    before: null, query: 'component:Metadata',
+  })).rows.filter(row => row.action === 'apply').map(row => row.summary)).toEqual([
+    'Use public Metadata summary in Data', 'Enable private Metadata details in Data',
+  ]);
+
   const result = { outcome: 'PASS', run, installed: Boolean(slot), profileIsolated: true, coreSha256: sha(await readFile(executable)),
     files: files.length, initialQueue: Object.fromEntries(Object.entries(queued.stages).map(([pass, entry]) => [pass, entry.status])),
-    stageMatrix: matrix, separateViews: Object.keys(separateViews), originalsPreserved: true, windows1251Text: true };
+    stageMatrix: matrix, separateViews: Object.keys(separateViews), originalsPreserved: true, windows1251Text: true,
+    privateDataRows: rows.length, revertToPublicData: true, rawTagGapPx: tagGap, evidenceGapPx: evidenceGap,
+    evidenceNavigation: true, toggleOnOneLine };
   await writeFile(path.join(run, 'observations.json'), JSON.stringify(result, null, 2) + '\n');
   console.log(JSON.stringify(result));
 } catch (error) {
-  await page?.screenshot({ path: path.join(run, 'failure.png') }).catch(() => {});
+  await page?.screenshot({ path: path.join(run, 'failure.png'), timeout: 2000 }).catch(() => {});
   throw error;
 } finally {
   core.close();

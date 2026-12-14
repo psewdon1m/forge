@@ -82,7 +82,7 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Git qualification');
   await button(page, 'Create project').click();
-  await chromeCommand(page, 'Add object', 'Add Git');
+  await chromeCommand(page, 'New node', 'Git');
   await expect(page.getByText('1 objects · 0 links')).toBeVisible();
   const original = await view(page);
   const gitNode = original.space.nodes.find(node => node.content.typeId === 'forge.git');

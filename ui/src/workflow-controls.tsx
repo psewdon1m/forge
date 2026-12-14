@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Play, Save } from 'lucide-react';
 import type { AssetRef, MetadataCleanerStatus, ProjectView } from './project-api';
 import { formatBytes } from './byte-size';
+import { openComponent } from './component-navigation';
 import { ProjectDialog } from './project-chrome';
 import { isSignalKind, signalTypes } from './signal-controls';
 import { galleryReads } from './gallery-mosaic';
@@ -47,7 +48,7 @@ type Progress = {
   phase: 'preparing' | 'converting' | 'compressing' | 'finishing' | 'archiving' | 'saving' | 'rendering' | 'cleaning' | 'redacting';
   startedAt: number; finishedAt?: number; fraction?: number; remainingMs?: number; total?: number;
 };
-export type WorkflowStatus = { state: 'done' | 'error' | 'running'; pulse?: string; signalAt?: number; detail?: string; sourceVersion?: string;
+export type WorkflowStatus = { state: 'done' | 'error' | 'running'; pulse?: string; signalAt?: number; detail?: string; sourceVersion?: string; delayUntil?: number;
   conversion?: Progress; compression?: Progress; revision?: Progress; render?: Progress; cleaning?: Progress; redaction?: Progress };
 export type WorkflowEvent = {
   projectId: string; nodeId?: string; status?: WorkflowStatus; view?: ProjectView; signalSchedules?: Record<string, number>;
@@ -127,8 +128,9 @@ export function WorkflowControls({ kind, settings, status, disabled, onSave, onR
       setPathError('Could not open the folder picker.');
     } finally { setChoosing(false); }
   };
-  const field = (id: string, label: string, placeholder = '', type = 'text') => <label>{label}
-    <input type={type} value={String(draft[id] ?? '')} placeholder={placeholder}
+  const verified = config.requireVerification === true;
+  const field = (id: string, label: string, placeholder = '', locked = false) => <label>{label}
+    <input type="text" value={String(draft[id] ?? '')} placeholder={placeholder} disabled={locked}
       onChange={event => setDraft({ ...draft, [id]: event.currentTarget.value })} /></label>;
   return <form className="workflow-controls nodrag nopan nowheel nokey" data-kind={kind}
     onClick={event => event.stopPropagation()}
@@ -152,7 +154,19 @@ export function WorkflowControls({ kind, settings, status, disabled, onSave, onR
           </label>
           <button type="button" onClick={() => void chooseExportPath()} disabled={!projectId}>Choose</button>
         </div>
-        <label className="workflow-option"><input type="checkbox" checked={config.requireVerification === true}
+        <label className="workflow-option" data-help="Save inside the export path. Enter a folder name or a nested path such as final/v2.">
+          <input type="checkbox" checked={config.useSubfolder === true} onChange={event => {
+            const updated = { ...config, useSubfolder: event.currentTarget.checked };
+            setDraft(updated);
+            saveDraft(updated);
+          }} /> Save in subfolder
+        </label>
+        {config.useSubfolder === true && field('subfolder', 'Subfolder', 'new or final/v2')}
+        <div className="workflow-saver-names" data-help={verified ? 'Verified Export uses neutral filenames such as file-0001.pdf. Prefix and Suffix are saved for standard export.' : undefined}>
+          {field('prefix', 'Prefix', '', verified)}
+          {field('suffix', 'Suffix', '', verified)}
+        </div>
+        <label className="workflow-option" data-help="Publish the entire verified batch under neutral filenames such as file-0001.pdf."><input type="checkbox" checked={verified}
           onChange={event => {
             const requireVerification = event.currentTarget.checked;
             const policy = Object.values(publicationPolicies).find(policy => policy.policyId === config.policyId) ?? strictPublicationPolicy;
@@ -160,8 +174,7 @@ export function WorkflowControls({ kind, settings, status, disabled, onSave, onR
             setDraft(updated);
             saveDraft(updated);
           }} /> Verified Export</label>
-        {config.requireVerification === true
-          ? <><label>Verified formats
+        {verified && <label data-help="PDF outputs must contain only images. Select a set that includes every output format in the batch.">Verified formats
             <select value={Object.entries(publicationPolicies).find(([, policy]) => policy.policyId === config.policyId)?.[0] ?? 'raster'}
               onChange={event => {
                 const policy = publicationPolicies[event.currentTarget.value as keyof typeof publicationPolicies];
@@ -169,14 +182,12 @@ export function WorkflowControls({ kind, settings, status, disabled, onSave, onR
                 setDraft(updated);
                 saveDraft(updated);
               }}>
-              <option value="raster">PNG and image-only PDF</option>
-              <option value="artifacts">PNG, image-only PDF and GLB</option>
-              <option value="media">PNG, image-only PDF, GLB, WAV and MKV</option>
-              <option value="archives">PNG, image-only PDF, GLB, WAV, MKV and ZIP</option>
-              <option value="animations">All verified formats including APNG</option>
-            </select></label>
-            <small>Publishes a complete verified batch into the publication folder with neutral file names.</small></>
-          : <>{field('prefix', 'Prefix')}{field('suffix', 'Suffix')}</>}
+              <option value="raster">PNG, PDF</option>
+              <option value="artifacts">PNG, PDF, GLB</option>
+              <option value="media">PNG, PDF, GLB, WAV, MKV</option>
+              <option value="archives">PNG, PDF, GLB, WAV, MKV, ZIP</option>
+              <option value="animations">All formats incl. APNG</option>
+            </select></label>}
       </>}
       {kind !== 'saver' && <div className="workflow-buttons">
         <button type="submit" aria-label="Save workflow settings" disabled={!changed}><Save size={13} /> Save</button>
@@ -225,11 +236,21 @@ export function MetadataCleanerPreview({ projectId, targetId, revision, active, 
 }) {
   const [forecast, setForecast] = useState<{ revision: number; status: MetadataCleanerStatus }>();
   const [migration, setMigration] = useState<'safe' | 'uncompromising'>();
+  const [pendingSettings, setPendingSettings] = useState<WorkflowConfig>();
   const running = status?.state === 'running';
+  const busy = disabled || running || pendingSettings !== undefined;
   const legacy = settings.cleanerOptionsSchemaVersion !== 2;
-  const profile = settings.mode === 'uncompromising' ? 'uncompromising' : 'safe';
+  const displayed = pendingSettings ?? settings;
+  const profile = displayed.mode === 'uncompromising' ? 'uncompromising' : 'safe';
+  async function saveSettings(changes: WorkflowConfig) {
+    if (busy) return false;
+    const next = { ...settings, ...changes };
+    setPendingSettings(next);
+    try { return await onSave(next); }
+    finally { setPendingSettings(undefined); }
+  }
   function changeProfile(mode: 'safe' | 'uncompromising') {
-    void onSave({ ...settings, cleanerOptionsSchemaVersion: 2, mode }).then(saved => {
+    void saveSettings({ cleanerOptionsSchemaVersion: 2, mode }).then(saved => {
       if (saved) setMigration(undefined);
     });
   }
@@ -255,43 +276,45 @@ export function MetadataCleanerPreview({ projectId, targetId, revision, active, 
   const current = forecast?.revision === revision ? forecast.status : undefined;
   const total = (running ? status?.cleaning?.total : undefined) ?? current?.total;
   const plan = !legacy && !running ? current?.plan : undefined;
-  return <div className="workflow-controls nodrag nopan nowheel nokey" role="region" aria-label="Metadata Cleaner"
+  return <div className="workflow-controls nodrag nopan nowheel nokey" data-kind="metadataCleaner" role="region" aria-label="Metadata Cleaner"
     onClick={event => event.stopPropagation()}>
     {legacy ? <>
       <span>Legacy settings · {settings.mode === 'full' ? 'Full' : 'Balance'}</span>
-      {migration === undefined && <button type="button" disabled={disabled || running}
+      {migration === undefined && <button type="button" disabled={busy}
         onClick={() => setMigration('safe')}>Review migration</button>}
     </> : <label>Cleaning mode
-      <select aria-label="Cleaning mode" value={profile} disabled={disabled || running}
-        onChange={event => setMigration(event.currentTarget.value === 'uncompromising' ? 'uncompromising' : 'safe')}>
+      <select aria-label="Cleaning mode" value={profile} disabled={busy}
+        onChange={event => changeProfile(event.currentTarget.value === 'uncompromising' ? 'uncompromising' : 'safe')}>
         <option value="safe">Safe</option>
         <option value="uncompromising">Uncompromising</option>
       </select>
     </label>}
     {!legacy && <label className="workflow-option" data-help="Rebuilds connected GIF, animated PNG and animated WebP as opaque APNG with verified timing and loops. Requires an APNG-enabled Saver policy. Animated files inside ZIP are still converted to PDF.">
-      <input type="checkbox" checked={settings.preserveAnimation === true} disabled={disabled || running}
-        onChange={event => void onSave({ ...settings, preserveAnimation: event.currentTarget.checked })} /> Preserve animation
+      <input type="checkbox" checked={displayed.preserveAnimation === true} disabled={busy}
+        onChange={event => void saveSettings({ preserveAnimation: event.currentTarget.checked })} /> Preserve animation
     </label>}
     {!legacy && <label className="workflow-option" data-help="Rebuilds supported ZIP members under neutral names and flattens folders inside each archive. Office and text files become image-only PDFs. Safe can keep a private subset. Uncompromising requires every member.">
-      <input type="checkbox" checked={settings.rebuildZipMembers === true} disabled={disabled || running}
-        onChange={event => void onSave({ ...settings, rebuildZipMembers: event.currentTarget.checked })} /> Rebuild ZIP contents
+      <input type="checkbox" checked={displayed.rebuildZipMembers === true} disabled={busy}
+        onChange={event => void saveSettings({ rebuildZipMembers: event.currentTarget.checked })} /> Rebuild ZIP contents
     </label>}
-    {migration !== undefined && createPortal(<ProjectDialog title={legacy ? 'Migrate Metadata Cleaner' : 'Change cleaning profile'}
+    {legacy && migration !== undefined && createPortal(<ProjectDialog title="Migrate Metadata Cleaner"
       description="Supported images, documents, scenes and streams are rebuilt for a verified output profile. Safe can retain a private subset of a ZIP. Uncompromising requires every member. Original signatures and embedded C2PA Content Credentials are discarded. Choose the matching Verified Export formats in Saver."
       onClose={() => setMigration(undefined)}>
       <label>New cleaning profile
-        <select value={migration} disabled={disabled || running}
+        <select value={migration} disabled={busy}
           onChange={event => setMigration(event.currentTarget.value === 'uncompromising' ? 'uncompromising' : 'safe')}>
           <option value="safe">Safe</option><option value="uncompromising">Uncompromising</option>
         </select>
       </label>
       <div className="dialog-actions">
         <button type="button" onClick={() => setMigration(undefined)}>Cancel</button>
-        <button type="button" className="primary" disabled={disabled || running}
+        <button type="button" className="primary" disabled={busy}
           onClick={() => changeProfile(migration)}>Apply profile</button>
       </div>
     </ProjectDialog>, document.body)}
     <span>{total === undefined ? 'Counting files…' : `${total.toLocaleString()} ${total === 1 ? 'file' : 'files'}`}</span>
+    {current?.needsOpenUsd && <button type="button" onClick={() => openComponent('openUsd')}
+      data-help="Open the Binary USD support card in Components to prepare this USD workflow.">Install Binary USD support</button>}
     {plan && plan.formats.length > 0 && <details className="cleaner-plan">
       <summary>Planned outputs · {plan.candidates} eligible for checks · {plan.blocked} blocked</summary>
       <p>Known input size {formatBytes(plan.knownInputBytes)}. Verified Saver limit {formatBytes(plan.verifiedBatchLimit)} per batch.</p>

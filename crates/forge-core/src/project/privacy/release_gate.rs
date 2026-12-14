@@ -55,6 +55,24 @@ enum Producer {
 }
 
 impl Project {
+    pub(in crate::project) fn current_verified_pdf_proof(
+        &self,
+        file: &SourceFile,
+    ) -> Result<Option<receipts::VerifiedArtifact>> {
+        let SourceFile::Managed(asset) = file else {
+            return Ok(None);
+        };
+        if asset.format != AssetFormat::Pdf || !self.is_verified_privacy_version(asset.version_id) {
+            return Ok(None);
+        }
+        let receipt = receipts::for_asset(&self.connection, asset)?;
+        let (_, outputs) = self.approved_outputs((receipt.target_id, receipt.batch_id))?;
+        if !outputs.iter().any(|output| output == asset) {
+            return Err(approval_changed());
+        }
+        Ok(receipt.pdf_proof())
+    }
+
     pub fn publish_verified_export(
         &self,
         target: Uuid,
@@ -437,11 +455,18 @@ impl Project {
                     .get(&source.version_id())
                     .ok_or_else(approval_changed)?;
                 let active_plan = if matches!(kind, Producer::Redaction) {
-                    Some(
-                        self.redaction_approval_digest(space, producer, &source)
-                            .map_err(|_| approval_changed())?
-                            .ok_or_else(approval_changed)?,
-                    )
+                    let draft = self
+                        .redaction_draft_digest(space, producer, source.version_id())
+                        .map_err(|_| approval_changed())?;
+                    if expected.plan_digest.as_ref() == Some(&draft) {
+                        Some(draft)
+                    } else {
+                        Some(
+                            self.redaction_approval_digest(space, producer, &source)
+                                .map_err(|_| approval_changed())?
+                                .ok_or_else(approval_changed)?,
+                        )
+                    }
                 } else {
                     None
                 };

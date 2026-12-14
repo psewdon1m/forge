@@ -4,6 +4,7 @@ use std::{
     iter::Iterator,
 };
 
+use flate2::{Decompress, FlushDecompress, Status};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -14,6 +15,7 @@ const MAX_PDF_BYTES: usize = 128 * 1024 * 1024;
 const MAX_PAGES: usize = 128;
 const MAX_PAGE_PIXELS: u64 = 20_000_000;
 const MAX_PAGE_MPT: u32 = 14_400_000;
+const MAX_DECODED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -89,10 +91,39 @@ fn validate_plan(pages: &[Page]) -> io::Result<()> {
         }
         raster_bytes += pixels * 3;
     }
-    if raster_bytes > MAX_PDF_BYTES as u64 {
+    if raster_bytes > MAX_DECODED_BYTES {
         return Err(invalid("RESOURCE_BUDGET_EXCEEDED"));
     }
     Ok(())
+}
+
+fn compressed_pixel_digest(bytes: &[u8], expected: u64) -> io::Result<String> {
+    let mut decoder = Decompress::new(true);
+    let mut digest = Sha256::new();
+    let mut output = [0_u8; 32 * 1024];
+    loop {
+        let (before_in, before_out) = (decoder.total_in(), decoder.total_out());
+        let status = decoder
+            .decompress(
+                &bytes[before_in as usize..],
+                &mut output,
+                FlushDecompress::None,
+            )
+            .map_err(|_| malformed())?;
+        if decoder.total_out() > expected {
+            return Err(mismatch());
+        }
+        digest.update(&output[..(decoder.total_out() - before_out) as usize]);
+        if status == Status::StreamEnd {
+            if decoder.total_in() != bytes.len() as u64 || decoder.total_out() != expected {
+                return Err(mismatch());
+            }
+            return Ok(format!("{:x}", digest.finalize()));
+        }
+        if (decoder.total_in(), decoder.total_out()) == (before_in, before_out) {
+            return Err(malformed());
+        }
+    }
 }
 
 // This profile has a fixed canonical grammar. Walking its grammar from byte 0,
@@ -200,13 +231,24 @@ impl<'a> Reader<'a> {
         if (width, height) != (expected.width, expected.height) {
             return Err(mismatch());
         }
-        self.literal(b" /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length ")?;
+        self.literal(b" /ColorSpace /DeviceRGB /BitsPerComponent 8 ")?;
+        let compressed = self.rest.starts_with(b"/Filter /FlateDecode ");
+        if compressed {
+            self.literal(b"/Filter /FlateDecode ")?;
+        }
+        self.literal(b"/Length ")?;
         let length = self.number()?;
-        if u64::from(length) != u64::from(width) * u64::from(height) * 3 {
+        let expected_length = u64::from(width) * u64::from(height) * 3;
+        if !compressed && u64::from(length) != expected_length {
             return Err(malformed());
         }
         let pixels = self.stream(length)?;
-        if format!("{:x}", Sha256::digest(pixels)) != expected.pixel_sha256 {
+        let actual = if compressed {
+            compressed_pixel_digest(pixels, expected_length)?
+        } else {
+            format!("{:x}", Sha256::digest(pixels))
+        };
+        if actual != expected.pixel_sha256 {
             return Err(mismatch());
         }
 

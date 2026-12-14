@@ -1,4 +1,5 @@
 import { open } from 'node:fs/promises';
+import { deflateSync } from 'node:zlib';
 
 const maxBytes = 128 * 1024 * 1024;
 const maxPagePixels = 20_000_000;
@@ -26,7 +27,7 @@ function checkedPage(input) {
 
 // The strict writer accepts approved RGB pixels and geometry. It never opens a
 // source file and does not accept document properties, format streams or names.
-function writer(pageCount, limit) {
+function writer(pageCount, limit, compress = false) {
   if (!Number.isSafeInteger(pageCount) || pageCount < 1 || pageCount > 128) throw new RangeError('PAGE_BUDGET_EXCEEDED');
   const pieces = [Buffer.from('%PDF-1.4\n%\xe2\xe3\xcf\xd3\n', 'latin1')];
   const offsets = [];
@@ -60,7 +61,9 @@ function writer(pageCount, limit) {
     const image = offsets.length + 2;
     object(`/Type /Page /Parent 2 0 R /MediaBox [0 0 ${widthPt} ${heightPt}] `
       + `/Resources << /XObject << /Im0 ${image} 0 R >> >> /Contents ${image + 1} 0 R`);
-    stream(`/Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceRGB /BitsPerComponent 8 `, pixels);
+    const payload = compress ? deflateSync(pixels, { level: 3 }) : pixels;
+    const filter = compress ? '/Filter /FlateDecode ' : '';
+    stream(`/Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceRGB /BitsPerComponent 8 ${filter}`, payload);
     stream('', `q\n${widthPt} 0 0 ${heightPt} 0 0 cm\n/Im0 Do\nQ`);
   }
   function finish() {
@@ -83,7 +86,7 @@ export function encodePrivacyPdf(pages) {
 }
 
 export async function writePrivacyPdf(destination, pageCount, pages, limit, signal) {
-  const output = writer(pageCount, limit);
+  const output = writer(pageCount, limit, true);
   const file = await open(destination, 'wx', 0o600);
   try {
     await file.writeFile((async function* () {

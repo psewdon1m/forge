@@ -6,10 +6,12 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { _electron, expect } from '@playwright/test';
 import electron from 'electron';
-import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFString } from 'pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFString, rgb } from 'pdf-lib';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
 import { encodePrivacyPdf } from '../apps/desktop/privacy-pdf.mjs';
+import { encodeRasterPng } from '../apps/desktop/privacy-raster-sequence.mjs';
 import { chromeCommand, openSpaceNode } from './chrome-command.mjs';
+import { pdfAuthorRevision } from './document-fixtures.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const installation = process.env.FORGE_TEST_INSTALLATION;
@@ -51,6 +53,7 @@ const mutate = (find, replacement) => {
 };
 const suspect = '02-understated.pdf';
 const collision = '09-catalog-key-collision.pdf';
+const layered = '13-layered-revision.pdf';
 const privateLabel = 'PRIVATE_CATALOG_LABEL.txt';
 const privatePayload = 'PRIVATE_CATALOG_ATTACHMENT_BYTES';
 let networkConnections = 0;
@@ -111,6 +114,15 @@ try {
     '11-attachment-limit.pdf': await catalogFixture('limit'),
     '12-external-attachment-spec.pdf': await catalogFixture('external', localUrl),
   });
+  const layeredDocument = await PDFDocument.create({ updateMetadata: false });
+  const originalImage = await layeredDocument.embedPng(encodeRasterPng({
+    width: 400, height: 300, pixels: Buffer.alloc(400 * 300 * 3, 210),
+  }));
+  layeredDocument.addPage([400, 300]).drawImage(originalImage, { x: 0, y: 0, width: 400, height: 300 });
+  const painted = layeredDocument.addPage([400, 300]);
+  painted.drawImage(originalImage, { x: 0, y: 0, width: 400, height: 300 });
+  painted.drawRectangle({ x: 120, y: 95, width: 150, height: 70, color: rgb(0, 0.2, 0.65) });
+  fixtures[layered] = pdfAuthorRevision(Buffer.from(await layeredDocument.save({ useObjectStreams: false })), 'EARLIER REVISION FIXTURE');
   const request = async (kind, args = {}) => {
     const result = await core.request({ kind, ...args });
     assert(result.ok, JSON.stringify(result.error));
@@ -200,7 +212,7 @@ try {
   assert.deepEqual(reports['04-repeated-page.pdf'].disagreement, []);
   assert.equal(reports['05-page-box-limit.pdf'].status, 'partial');
   assert.equal(reports['05-page-box-limit.pdf'].tree.pages, 33);
-  assert.equal(reports['05-page-box-limit.pdf'].tree.visibleBoxes.length, 32);
+  assert.equal(reports['05-page-box-limit.pdf'].tree.visibleBoxes.length, 33);
   assert.deepEqual(reports['01-strict.pdf'].catalog, { coverage: 'complete', entries: 0 });
   for (const [name, entries] of [['06-named-attachments.pdf', 2], ['07-associated-only.pdf', 0], ['08-residual-only.pdf', 0]]) {
     assert.deepEqual(reports[name].catalog, { coverage: 'complete', entries });
@@ -242,12 +254,32 @@ try {
   for (const product of [publicJson, JSON.stringify(data)]) {
     assert(!/pdfJsCount|pageTreeCount|visibleBoxes|declaredPageCount|catalogEntries|pdfJsEntries|PRIVATE_CATALOG/u.test(product));
   }
+  await page.getByRole('button', { name: layered, exact: true }).click();
+  await inspector.getByRole('button', { name: 'Forensic', exact: true }).click();
+  const beforeAfter = forensic.getByRole('region', { name: 'Before and after comparison' });
+  await beforeAfter.getByRole('button', { name: 'Compare before and after' }).click();
+  const images = beforeAfter.locator('.comparison-layer img');
+  await expect(images).toHaveCount(2, { timeout: 20_000 });
+  await beforeAfter.getByRole('button', { name: 'Next comparison page' }).click();
+  await expect(beforeAfter).toContainText('Page 2 / 2');
+  await expect(images).toHaveCount(2, { timeout: 20_000 });
+  const options = beforeAfter.getByRole('combobox', { name: 'Reference' });
+  await expect(options.getByRole('option', { name: /Page 2 · Embedded image/ })).toHaveCount(1);
+  await options.selectOption('page-2');
+  await expect(images).toHaveCount(2, { timeout: 20_000 });
+  assert.notEqual(await images.nth(0).getAttribute('src'), await images.nth(1).getAttribute('src'));
+  for (const [label, mode] of [['Horizontal split', 'horizontal'], ['Vertical split', 'vertical'], ['Opacity', 'opacity']]) {
+    await beforeAfter.getByRole('button', { name: label, exact: true }).click();
+    await expect(beforeAfter.locator('.comparison-stage')).toHaveAttribute('data-mode', mode);
+  }
+  await expect(forensic.getByRole('region', { name: 'PDF page layers' }).getByText(/changed region/)).toBeVisible();
   assert.equal(networkConnections, 0);
   await writeFile(path.join(run, 'observations.json'), JSON.stringify(reports, null, 2));
   console.log(JSON.stringify({ outcome: 'PASS', run, installed: Boolean(slot), fixtures: files.length,
     strictVerifierAccepted: true, observedPageCountDisagreement: true, boundedGeometry: true,
     observedCatalogDisagreement: true, associatedAndResidualExcluded: true, incompleteCatalogStates: true, networkConnections,
-    publicEvidenceExcluded: true, sourcePreserved: true, rendererEntryChangeInvalidatesForensic: true }));
+    publicEvidenceExcluded: true, sourcePreserved: true, rendererEntryChangeInvalidatesForensic: true,
+    wholePdfLayerComparison: true, recoveredRevisionNavigation: true }));
 } finally {
   await core.close();
   await app?.close();

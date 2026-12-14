@@ -22,6 +22,7 @@ kamadak-exif = "=0.6.2"
 lopdf = { version = "=0.47.0", default-features = false }
 moxcms = "=0.8.1"
 png = "=0.18.1"
+pulldown-cmark = { version = "=0.13.6", default-features = false }
 quick-xml = "=0.42.0"
 quircs = "=0.10.3"
 roxmltree = "=0.20.0"

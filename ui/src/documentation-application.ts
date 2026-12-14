@@ -53,6 +53,7 @@ export const applicationChapters: DocChapter[] = [
           { title: 'Specialized stages', terms: [
             ['Curves', 'Remap values with control points. Choose the color space and channel, and adjust the curve or set precise In and Out values. The diagonal preserves the values.'],
             ['Blur', 'Choose a filter and pixel size. Lock the axes for an even blur or adjust them separately. Channels and Blend control the contribution of the result.'],
+            ['Lens', 'Adjust radial distortion, anamorphic squeeze and curvature on each axis. The white grid in the node preview shows the mapping over the source image. Only the image is passed to other nodes. Image out carries the warped image at the input dimensions.'],
             ['Invert', 'Connect an image to invert its RGB values while preserving alpha.'],
             ['Channel Separation', 'The nine individual outputs are opaque RGB images at the input size. R, G and B isolate their colors. Y′ shows BT.709 luma and Alpha shows the original coverage in grayscale. Cr and Cb encode red and blue minus BT.709 luma. V and U use the corresponding normalized BT.601 differences. Constant Luma keeps neutral gray luma across each chroma axis. Complementary uses red–cyan and blue–yellow. Set Input alpha to Premultiplied when the incoming RGB has already been multiplied by alpha. The RGBA toggles affect Image out only.'],
             ['Inverse Matrix', 'Reconnect Y′ and Cb / Cr for YCbCr or Y′ and U / V for YUV. Both operations accept the BT.709 Y′ from Channel Separation and both chroma representations. Connect the grayscale Alpha output to restore transparency. An unconnected Alpha port produces an opaque image. All inputs must have the same pixel dimensions. Direct links preserve Float32 precision until export.'],
@@ -72,8 +73,8 @@ export const applicationChapters: DocChapter[] = [
           ['Auto Mask', 'BiRefNet v2 estimates the foreground. Connect Mask out to Merge, or use Image out for the photo with transparency.'],
           ['Select Object', 'Enter a short object description, choose a match or click to add and remove points on the source. Choose Run to generate a mask with SAM 3.'],
           ['Parallax', 'Connect a grayscale depth map or use Depth Anything V2. Choose Preview depth, move the pointer, and click to save a static viewpoint for Image out.'],
-        ] }],
-        related: ['settings-components', 'pipeline-compositing'],
+        ], paragraphs: ['BiRefNet v2 and Depth Anything V2 are included in Forge. A connected depth map can supply depth directly. Running Select Object before installing SAM 3 opens its card in Settings → Components.'] }],
+        related: ['settings-components', 'pipeline-compositing', 'diagnostic-logs'],
       },
       {
         id: 'pipeline-monitors', title: 'Monitor a Pipeline stage',
@@ -84,6 +85,21 @@ export const applicationChapters: DocChapter[] = [
             ['Histogram', 'Distribution of values across luminance or color channels.'],
             ['RGB Parade', 'Channel levels along the source image’s horizontal axis.'],
             ['Waveform', 'Luminance levels along the source image’s horizontal axis.'],
+            ['False Color', 'Color signal zones using a fixed scale, a spectrum, a custom palette, or a matching ARRI LogC profile.'],
+            ['Stop Zone Map', 'Show exposure in stops relative to the configured gray reference. The readout identifies scene or display input.'],
+            ['Zebra', 'Show up to two threshold or range masks with independent striping.'],
+          ] },
+          { title: 'Exposure monitors', paragraphs: [
+            'In Pipeline, connect Image out to measure a stage or use Media A or B to inspect a video frame. On Space, connect a source or Editor’s Files output directly to Media. The monitors see saved photo edits and the latest rendered video. Open Video controls to play or seek to a frame.',
+            'Open the monitor to fit the full image in the workspace. It keeps the last image visible while measuring the next frame or applying settings. Use Analysis area to drag a region or move the pointer over the image to read a pixel. Monitor settings are saved with the project.',
+            'The node previews show the full legends. Stop Zone Map includes −6 through +6 stops, zero and the steps at ±0.5. False Color shows the active profile’s zones, including High signal and Very high signal in the default profile.',
+            'Open Statistics and export to review the full legend or save statistics as JSON, per-pixel maps and flags as FEM1, or the visible overlay as PNG.',
+            'Use Native RGB for a known unprocessed PNG, TIFF or JPEG. Select its transfer function, primaries, code range and stage. Camera warnings need matching pre-LUT LogC. Playback uses the decoded display frame. For scene-linear RAW and EXR, use Automatic.',
+          ] },
+          { title: 'Check a known signal', steps: [
+            'Add Reference Monitor on Space. Connect its Image output to an exposure monitor or to Pipeline’s Image input.',
+            'Open Stop Zone Map with Automatic input and Middle gray set to 0.18. The dedicated gray patch reads about zero stops relative to gray.',
+            'Use RGB Parade to inspect the RGB and CMY patches, or Waveform to see the gray steps and ramp. Take measurements on the original branch to avoid changes introduced by adjustments.',
           ] },
           { title: 'Compare two points', paragraphs: [
             'Connect one instance before an adjustment and another after. The scopes render inside their Pipeline cards. On Space, the corresponding standalone scope has a larger Plain with a pointer readout.',
@@ -95,7 +111,7 @@ export const applicationChapters: DocChapter[] = [
             ['Oscilloscope', 'Shows individual audio samples on a millisecond scale.'],
           ], paragraphs: ['Connect Media A or Media B from Import to Audio. The controls are on the card. When the source plays, the monitor follows its playback position.'] },
         ],
-        related: ['node-vectorscope', 'node-histogram', 'node-rgb-parade', 'node-waveform'],
+        related: ['node-reference-monitor', 'node-vectorscope', 'node-histogram', 'node-rgb-parade', 'node-waveform', 'node-false-color', 'node-stop-zone', 'node-zebra', 'diagnostic-logs'],
       },
     ],
   },
@@ -124,8 +140,9 @@ export const applicationChapters: DocChapter[] = [
           ['Grid spacing', 'Set the grid in Space and Scheme. Choose 8, 16, 24, 32, 48 or 64 px. The default is 16 px.'],
           ['Show minimap', 'Show the navigable overview in Space, Scheme and Pipeline. It is on by default.'],
           ['Auto-refresh imported files', 'On by default. Space and Scheme files follow changes at the original path, including replacements written by Saver, and publish updated versions to connected nodes. Turning this off pauses that refresh. Directory continues to read its selected folder live.'],
-          ['Layout workspace settings', 'Open Layout → Properties → Workspace settings to change colors, rulers and snapping for that canvas. Panels dock to the sides or move and scale with the artwork. Forge stores these choices with the project.'],
-          ['View Layout logs', 'See imports, automatic workspace saves and the results of exports from Layout.'],
+          ['Layout workspace settings', 'Open the Workspace settings panel in Layout to change colors, rulers and snapping for that canvas. Panels dock to the sides or move and scale with the artwork. Forge stores these choices with the project.'],
+          ['View import logs', 'See file import results by dialog, drag and drop or clipboard. Processing time starts after file selection.'],
+          ['View Layout logs', 'See imports, Auto Mask, automatic workspace saves and exports from Layout.'],
         ] }],
         related: ['space-navigation', 'live-file-sources', 'node-layout', 'diagnostic-logs'],
       },
@@ -139,8 +156,10 @@ export const applicationChapters: DocChapter[] = [
           ['View render logs', 'Open Logs filtered to Editor video renders to check the request, processing path, fallback and duration.'],
           ['Pipeline preview quality', 'Fast uses smaller working previews. Balanced is the default. Detail uses larger previews where possible. The graph determines the output resolution and Export controls the file format.'],
           ['Show resource indicators', 'Display CPU, RAM, disk and FPS in Space and Pipeline. The dot reflects the canvas rendering rate. Turning this off removes the overlay and stops its sampling.'],
+          ['View image scope logs', 'Find Reference Monitor creation and failures reading source samples for Space scopes. For a monitor in Pipeline, choose Pipeline in Logs.'],
+          ['Monitor settings', 'Open False Color, Stop Zone Map or Zebra to change its input interpretation, profile or measurement area. Forge saves these choices in the project.'],
         ] }],
-        related: ['pipeline-graph', 'node-editor', 'diagnostic-logs'],
+        related: ['pipeline-graph', 'pipeline-monitors', 'node-editor', 'diagnostic-logs'],
       },
       {
         id: 'settings-playback', title: 'Playback preferences', action: 'playback',
@@ -155,11 +174,11 @@ export const applicationChapters: DocChapter[] = [
       {
         id: 'settings-metadata', title: 'File analysis and the Metadata runtime', action: 'metadata',
         summary: 'Check whether the signed local analysis tools are ready and recover from an interrupted installation.',
-        keywords: 'metadata runtime c2pa ocr whisper yolox owl-vit openusd 7zip install retry file analysis',
+        keywords: 'metadata runtime c2pa ocr yolox 7zip install retry file analysis',
         sections: [
           { title: 'Tools supplied by Forge', paragraphs: [
-            'The standard installation includes ExifTool, FFmpeg and FFprobe for file properties and media streams. The extended component adds C2PA verification, object models, OCR, local Whisper, OpenUSD and archive tools.',
-            'Use Settings → File analysis to check the installed component. The full Windows installer includes it. An update can prepare the component after Forge opens.',
+            'The standard installation includes ExifTool, FFmpeg and FFprobe for file properties and media streams. The extended runtime adds C2PA verification, YOLOX object detection, OCR and 7-Zip. Search by description, speech transcription and USD processing have separate downloads in Settings → Components.',
+            'Use Settings → File analysis to check the signed runtime status. The full Windows installer includes the runtime. An update can prepare it after Forge opens.',
             'Forge renders PDF pages for layer comparison and cleaning. The extended component supplies OCR to help identify text in the compared regions.',
           ] },
           { title: 'Recover an interrupted installation', steps: [
@@ -167,17 +186,30 @@ export const applicationChapters: DocChapter[] = [
             'Choose Retry installation to fetch and verify the component for your current release. The full installer can install the bundled component offline.',
           ] },
         ],
-        related: ['node-metadata', 'metadata-evidence', 'metadata-intelligence', 'node-metadata-cleaner', 'diagnostic-logs'],
+        related: ['node-metadata', 'metadata-evidence', 'metadata-intelligence', 'node-metadata-cleaner', 'node-content-redaction', 'node-semantic-deidentification', 'settings-components', 'diagnostic-logs'],
       },
       {
-        id: 'settings-components', title: 'Install Pipeline components', action: 'components',
-        summary: 'Install local image models when you need them.',
-        sections: [{ title: 'Model installation', steps: [
-          'Open Settings → Components. Forge checks system memory and disk space for each CPU package.',
-          'Review the model size and license, then choose Accept terms and install. Forge verifies and tests the model before enabling it.',
-          'If you opened Settings from a node, choose Back to Pipeline to continue.',
-        ] }],
-        related: ['pipeline-components'],
+        id: 'settings-components', title: 'Manage local components', action: 'components',
+        summary: 'Install, cancel or remove downloadable components.',
+        keywords: 'sam 3 select object owl-vit whisper openusd windows cpu memory disk download cancel remove',
+        sections: [
+          { title: 'Check and install', steps: [
+            'Open Settings → Components. Forge checks Windows architecture, system RAM and available disk space. Each card shows the current package size and additional disk space for runtime setup.',
+            'Review License, choose Install, then Accept terms and install. Forge downloads pinned files and checks their sizes and checksums.',
+            'Use Cancel download on the card to stop that installation. Retry can reuse downloaded files that pass verification. Use Remove on an installed card, or Clear download to discard files retained after a failed or canceled setup. Choose Back to return when you came from a node.',
+          ] },
+          { title: 'Downloadable features', terms: [
+            ['Find objects by description', 'OWL-ViT searches for specified objects in Metadata Inspection.'],
+            ['Local speech transcription', 'Whisper transcribes speech in Metadata Inspection and recordings in Research.'],
+            ['Binary USD support', 'OpenUSD enables Metadata Cleaner to clean binary layers and verify supported USD scenes.'],
+            ['Object masks from text and points', 'SAM 3 powers Select Object in Pipeline.'],
+          ], paragraphs: ['Components run locally. Forge keeps them in the current profile when it updates, so features can reuse them without downloading them again.'] },
+          { title: 'Built-in models', terms: [
+            ['Foreground separation', 'BiRefNet v2 powers Auto Mask in Pipeline and on imported images in Layout.'],
+            ['Depth estimation for parallax', 'Depth Anything V2 estimates relative depth in Pipeline. A connected depth map can also supply depth.'],
+          ] },
+        ],
+        related: ['pipeline-components', 'node-layout', 'node-research', 'node-metadata-cleaner', 'settings-updates', 'diagnostic-logs'],
       },
       {
         id: 'settings-keyboard', title: 'Keyboard shortcuts', action: 'keyboard',
@@ -232,6 +264,11 @@ export const applicationChapters: DocChapter[] = [
             'Start Forge through its installed launcher and open Settings → Updates. Check the version and release channel, then choose Check for updates.',
             'Review the signed release’s notes and choose Install. Pick a destination for the settings backup ZIP. Keep the backup until the new version has started successfully.',
             'If the job is prepared but waiting, reopen Updates and choose Continue installation with the original ZIP.',
+            'After an update, installed downloads are available under Settings → Components when you open the same Forge profile.',
+          ] },
+          { title: 'Updater unavailable', paragraphs: [
+            'If the installed slot could not be verified, reopen the app through Forge Launcher and retry Check for updates. If it still cannot verify, use Open release downloads to choose the Windows installer from the published releases.',
+            'View update logs opens updater events. Use the displayed Logs reference to find a particular attempt. The updater selects the highest eligible signed Stable release even when GitHub’s Latest label points to an earlier release.',
           ] },
           { title: 'Roll back or uninstall', paragraphs: [
             'When Roll back to is available, select it and choose the original update ZIP. Rollback restores the settings captured by that update backup. Export a new settings archive first if you need a copy of your current preferences.',
@@ -260,7 +297,7 @@ export const applicationChapters: DocChapter[] = [
           ] },
           { title: 'Match the backup to the job', terms: [
             ['Project archive', 'Restores the project, files and history represented by that archive.'],
-            ['Documentary Archive', 'A ZIP of one node’s revision output. Use it to deliver that revision.'],
+            ['Documentation Archive', 'A ZIP of one node’s revision output. Use it to deliver that revision.'],
             ['Settings backup', 'Restores the supported profile preferences through Inspect settings archive.'],
             ['Update backup', 'The ZIP selected during installation. Use the original ZIP when the updater asks for it.'],
           ] },
@@ -270,7 +307,7 @@ export const applicationChapters: DocChapter[] = [
       {
         id: 'diagnostic-logs', title: 'Read and manage Logs', action: 'logs',
         summary: 'Use File → Logs to find warnings, errors and details about what Forge was doing.',
-        keywords: 'debug error warning info diagnostics logs retention cleanup export audio analysis oscilloscope waveform trigger settings calendar timer repeat saver destination source refresh editor draft save video render nvenc gpu cpu fallback layout import frames job files svg',
+        keywords: 'debug error warning info diagnostics logs retention cleanup export audio analysis oscilloscope waveform trigger settings calendar timer repeat saver destination source refresh editor draft save video render nvenc gpu cpu fallback layout import frames job files svg pipeline model install image scopes exposure zebra reference monitor research transcription whisper',
         sections: [
           { title: 'Investigate an event', steps: [
             'Open Logs and filter by level or search by text. Debug and Info help reconstruct what happened. Warning and Error draw attention to failures or recoverable problems.',
@@ -285,10 +322,22 @@ export const applicationChapters: DocChapter[] = [
             ['Video processing and Fallback', 'The details show the final or last attempted encoding and decoding path. A successful fallback remains an Info event. Live preview effects use a separate GPU or software path.'],
             ['Enable or disable hardware acceleration', 'A profile setting change. Use Settings → Performance → View render logs to inspect individual renders.'],
           ] },
+          { title: 'Files and local components', terms: [
+            ['Files shortcut', 'Find file operations. Import entries distinguish a dialog selection, drag and drop, or clipboard. The import duration starts after the picker closes and excludes the later Pipeline preview refresh.'],
+            ['Components shortcut', 'Find installation, cancellation and removal events for SAM 3, OWL-ViT, Whisper and OpenUSD. Prepare built-in components records unpacking of the bundled tools on a managed installation.'],
+            ['Research shortcut', 'Find audio transcription attempts, including cancellations, a missing component and provider errors. The event stores the result, duration and context IDs. The WAV, transcript and provider address stay out of Logs.'],
+            ['Updates shortcut', 'Find native updater verification and preparation problems. Search by the reference displayed in Settings → Updates.'],
+            ['Web', 'A hard reload records the request from Web or Cinema Viewer. Search component:Web for these events.'],
+          ] },
           { title: 'Layout imports and exports', terms: [
-            ['Layout shortcut', 'Filter to Layout image imports, workspace saves and exports. Successful automatic saves are Debug events.'],
+            ['Layout shortcut', 'Filter to Layout image imports, Auto Mask, workspace saves and exports. Successful automatic saves are Debug events.'],
             ['Export results', 'Quick export, Render frames, individual jobs and active jobs have distinct events. Details include the trigger, duration and file or job counts where available. A batch that writes some files and fails other jobs is a warning. Export Manager shows the failing jobs.'],
             ['Project history', 'Actual Layout export runs are also recorded in the project’s .history. Match a history entry’s run UUID to its Logs reference.'],
+          ] },
+          { title: 'Pipeline models and image scopes', terms: [
+            ['Pipeline shortcut', 'Show batch runs and failures preparing previews or reading scope samples. Run on a Select Object node with SAM 3 missing to open its card in Settings → Components.'],
+            ['Missing analysis component', 'Metadata Inspection records requests for missing downloads as warnings. Open the affected node to go to the matching component card.'],
+            ['Image scopes shortcut', 'Show Reference Monitor creation and failures reading source samples for standalone Space scopes. Successful preview reads and individual frames do not create events. Forge limits repeated background errors.'],
           ] },
           { title: 'Audio and settings events', terms: [
             ['Analyze audio overview', 'An issue while preparing Spectrum, Spectrogram or Audio Waveform. A connected file missing an audio track is reported as a warning.'],
@@ -305,8 +354,11 @@ export const applicationChapters: DocChapter[] = [
           ] },
           { title: 'File analysis events', terms: [
             ['Metadata shortcut', 'Show events from Metadata Inspection, Metadata Cleaner and the signed runtime. Search by an event name or reference when you need a particular step.'],
+            ['Metadata Inspection Data mode', 'A log entry records switching the linked Dataset between a public summary and private inspection details. The event omits the report data.'],
             ['Metadata Inspection', 'Logs records completed deep and forensic scans, import observations, content and full-video analyses, and report or asset exports. A canceled analysis or export is shown as canceled.'],
             ['Metadata Cleaner', 'Open the Cleaner workflow step for its mode, completed and failed counts, trigger and duration. A partial batch has a warning and no completion signal. The connected Dataset identifies the failed inputs, including PDFs that could not be flattened.'],
+            ['Privacy', 'Search component:Privacy for Content Redaction mask searches, Semantic De-identification review and approval, and verified renders. Source excerpts, recognition terms and recipient details stay out of Logs.'],
+            ['Dataset', 'Search component:Dataset for workbook exchanges and Signal runs that publish one CSV per worksheet.'],
             ['Signed Metadata runtime', 'A preparation event identifies a descriptor, download or installation failure. Use File analysis in Settings to check the component and retry. Logs omit metadata values, prompts, extracted text, file names and paths.'],
           ] },
           { title: 'Keep local diagnostics bounded', paragraphs: [
@@ -314,7 +366,7 @@ export const applicationChapters: DocChapter[] = [
             'Forge applies retention and rotates diagnostics at its storage limits. Cleanup applies to this profile’s diagnostics. Project workflow records are available as individual files in the project’s .history folder.',
           ] },
         ],
-        related: ['workflow-history', 'workflow-troubleshooting', 'node-editor', 'node-layout', 'node-saver', 'node-signal-timer', 'settings-performance', 'settings-metadata', 'live-file-sources', 'settings-storage'],
+        related: ['workflow-history', 'workflow-troubleshooting', 'node-editor', 'node-layout', 'node-saver', 'node-signal-timer', 'settings-performance', 'settings-components', 'pipeline-monitors', 'settings-metadata', 'live-file-sources', 'settings-storage'],
       },
     ],
   },

@@ -40,8 +40,8 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill(title);
   await page.getByRole('button', { name: 'Create project', exact: true }).click();
-  await chromeCommand(page, 'Add object', 'Add Scheme');
-  await chromeCommand(page, 'Add object', 'Add Pipeline');
+  await chromeCommand(page, 'New node', 'Scheme');
+  await chromeCommand(page, 'New node', 'Pipeline');
   const { space } = await view();
   const projectId = space.projectId;
   const ids = Object.fromEntries(space.nodes.filter(node => node.content.typeId).map(node => [node.content.typeId, node.id]));
@@ -188,6 +188,10 @@ try {
     await center(spaceRouter.locator('.react-flow__handle.target')));
   await expect(spaceLabel).toHaveText('Signal');
   const spaceArrowCard = card(spaceCanvas, spaceArrow).locator('.arrow-card');
+  assert.deepEqual(await spaceArrowCard.evaluate(element => {
+    const { left, top, width, height } = element.getBoundingClientRect();
+    return [.5, .15].map(y => element.contains(document.elementFromPoint(left + width / 2, top + height * y)));
+  }), [true, false], 'Only the visible arrow and its immediate tolerance capture the pointer');
   const routerCard = spaceRouter.locator('.junction-card');
   await color(spaceArrowCard, 'Red');
   await checkArrowColor(spaceArrowCard, mapNode('Space', spaceArrow), 'rgb(164, 59, 52)');
@@ -208,12 +212,27 @@ try {
   await chromeCommand(page, 'Edit', 'Undo');
   await checkArrowColor(spaceArrowCard, mapNode('Space', spaceArrow), 'rgb(164, 59, 52)');
   await expect(routerCard).toHaveAttribute('data-space-color', 'blue');
+  const originalNote = card(spaceCanvas, note).locator('.note-card');
+  await originalNote.locator('.card-body').getByText('Text', { exact: true }).dblclick();
+  await originalNote.getByRole('textbox', { name: 'Note text' }).fill('Text before duplication');
+  assert.equal((await view()).space.nodes.find(node => node.id === note).content.text, 'Text');
+  const noteBox = await originalNote.boundingBox();
+  assert.ok(noteBox);
+  await page.keyboard.down('Control');
+  try {
+    await drag({ x: noteBox.x + 4, y: noteBox.y + 8 }, { x: noteBox.x + 190, y: noteBox.y - 66 });
+  } finally {
+    await page.keyboard.up('Control');
+  }
+  await expect.poll(async () => (await view()).space.nodes.find(node => node.id !== note && node.content.kind === 'note')?.content.text)
+    .toBe('Text before duplication');
+  await spaceCanvas.focus();
 
   let scheme = await open(schemeId, 'Scheme');
   await reset();
   await expect(status('Scheme')).toContainText('0 objects · 0 links');
   await checkZoom('Scheme', scheme);
-  await add(scheme, 130, 105, 'Add object', 'Add checklist');
+  await add(scheme, 130, 105, 'New node', 'Checklist');
   await expect.poll(async () => (await doc(schemeId)).elements.length).toBe(1);
   const checklist = (await doc(schemeId)).elements[0];
   await scheme.getByRole('textbox', { name: 'New task' }).fill('Verify text route');
@@ -233,7 +252,7 @@ try {
   assert.equal(arrow.arrow.to, figure.id);
   await expect(status('Scheme')).toContainText('3 objects · 1 links');
 
-  await right(scheme, 40, 45, 'Add group', 'Scheme actions');
+  await right(scheme, 40, 45, 'Group', 'Scheme actions');
   await drag(await at(scheme, 90, 80), await at(scheme, 695, 320));
   await expect.poll(async () => (await doc(schemeId)).groups?.length).toBe(1);
   const group = (await doc(schemeId)).groups[0];
@@ -290,8 +309,8 @@ try {
   assert.equal(copied.color, 'teal');
   const textPort = (id, direction) => card(scheme, id).locator(`.react-flow__handle.${direction}[data-handleid="text"]`);
   await drag(await center(textPort(checklist.id, 'source')), await at(scheme, 720, 120));
-  await expect(menuItem('Compatible nodes', 'Add note')).toBeVisible();
-  await expect(menuItem('Compatible nodes', 'Add checklist')).toHaveCount(0);
+  await expect(menuItem('Compatible nodes', 'Note')).toBeVisible();
+  await expect(menuItem('Compatible nodes', 'Checklist')).toHaveCount(0);
   await menuItem('Compatible nodes', 'Junction').click();
   await expect.poll(async () => (await doc(schemeId)).elements.some(item => item.kind === 'junction')).toBe(true);
   const router = (await doc(schemeId)).elements.find(item => item.kind === 'junction');
@@ -299,7 +318,7 @@ try {
   await expect(card(scheme, router.id).locator('.junction-label')).toHaveText('TextContent');
   for (const y of [110, 250]) {
     await drag(await center(routerOutput), await at(scheme, 885, y));
-    await menuItem('Compatible nodes', 'Add note').click();
+    await menuItem('Compatible nodes', 'Note').click();
     await expect.poll(async () => (await doc(schemeId)).lines.filter(link => link.from === router.id).length)
       .toBe(y === 110 ? 1 : 2);
   }
@@ -363,8 +382,8 @@ try {
   await page.mouse.click(empty.x, empty.y, { button: 'right' });
   const context = page.getByRole('menu', { name: 'Pipeline actions' });
   await expect(context).toHaveCSS('scrollbar-width', 'none');
-  await expect(context.getByRole('menuitem')).toHaveText(['Add group', 'Paste']);
-  await menuItem('Pipeline actions', 'Add group').click();
+  await expect(context.getByRole('menuitem')).toHaveText(['Group', 'Paste']);
+  await menuItem('Pipeline actions', 'Group').click();
   await drag(await at(pipeline, 382, 120), await at(pipeline, 920, 462));
   await expect.poll(async () => (await doc(pipelineId)).groups?.length).toBe(1);
   const stage = (await doc(pipelineId)).groups[0];

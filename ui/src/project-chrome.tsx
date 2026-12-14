@@ -28,9 +28,10 @@ export function HistoryCommands({ canUndo, canRedo, onUndo, onRedo, shortcuts }:
   </div>;
 }
 
-export function ProjectChrome({ title, version, sample, tabs, active, locked, canUndo, canRedo, onUndo, onRedo,
+export function ProjectChrome({ title, plainTitle, onPlainBack, version, sample, tabs, active, locked, canUndo, canRedo, onUndo, onRedo,
   onSelect, onClose, onNew, menus, actions, onMenuOpen, shortcuts }: {
-  title: string; version: string; sample: boolean; tabs: ProjectTab[]; active: string; locked: boolean;
+  title: string; plainTitle?: string; onPlainBack: () => void;
+  version: string; sample: boolean; tabs: ProjectTab[]; active: string; locked: boolean;
   canUndo: boolean; canRedo: boolean; onUndo: () => void; onRedo: () => void;
   onSelect: (id: string) => void; onClose: (id: string) => void; onNew: () => void;
   menus: Menu[]; actions?: ReactNode; onMenuOpen: (open: boolean) => void;
@@ -50,10 +51,19 @@ export function ProjectChrome({ title, version, sample, tabs, active, locked, ca
   }
   return <header className="project-chrome">
     <div className="window-caption">
-      <h1 className="window-title" aria-label={title}><span className="brand-mark" aria-hidden="true" />
+      <h1 className="workspace-heading">{title}</h1>
+      <div className="window-title"><span className="brand-mark" aria-hidden="true" />
         <span className="window-product">Forge {version}</span>
-        <span className="window-project" title={title}> / {title}</span>
-      </h1>
+        <nav className="window-breadcrumbs" aria-label="Workspace path">
+          <span aria-hidden="true">/</span>
+          {plainTitle ? <>
+            <button className="window-project" type="button" aria-label="Back" title="Back to Space"
+              onClick={onPlainBack}>{title}</button>
+            <span aria-hidden="true">/</span>
+            <span className="window-plain" aria-current="page" title={plainTitle}>{plainTitle}</span>
+          </> : <span className="window-project" title={title}>{title}</span>}
+        </nav>
+      </div>
     </div>
     <div className="project-tabbar">
       <div className="project-tabs" ref={strip} role="group" aria-label="Open projects">

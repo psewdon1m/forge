@@ -1,5 +1,5 @@
-const maxText = 64 * 1024;
-const maxUnits = 256;
+const maxText = 1024 * 1024;
+const maxUnits = 4096;
 const vocabulary = {
   finance: ['invoice', 'payment', 'budget', 'amount', 'tax', 'счёт', 'счет', 'оплата', 'бюджет', 'налог'],
   legal: ['agreement', 'contract', 'party', 'clauses', 'liability', 'договор', 'сторона', 'условия', 'обязательства'],
@@ -15,17 +15,27 @@ const tokens = text => text.normalize('NFKC').toLowerCase().match(/\p{L}[\p{L}\p
 export function contentReport(source) {
   const units = [];
   let size = 0;
-  let limited = false;
+  let omitted = 0;
+  let observed = 0;
   return {
     add(text, method, location) {
       const cleaned = typeof text === 'string' ? text.toWellFormed().replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu, '').trim() : '';
       if (!cleaned) return;
-      size += Buffer.byteLength(cleaned);
-      if (size > maxText || units.length >= maxUnits) { limited = true; return; }
+      const bytes = Buffer.byteLength(cleaned);
+      observed += bytes;
+      if (size + bytes > maxText || units.length >= maxUnits) {
+        omitted++;
+        return;
+      }
+      size += bytes;
       units.push({ id: units.length + 1, text: cleaned, method, location });
     },
     finish() {
-      const checks = limited ? [{ name: 'Text result', status: 'limit', detail: 'The report is limited to 256 text units and 64 KiB.' }] : [];
+      const checks = omitted ? [{
+        name: 'Text result', status: 'limit',
+        detail: `Kept ${units.length} of ${units.length + omitted} text units from the completed reads. The report can store up to ${maxUnits} units or 1 MiB of UTF-8 text.`,
+        coverage: { retainedUnits: units.length, omittedUnits: omitted, retainedBytes: size, observedBytes: observed, maxUnits, maxBytes: maxText },
+      }] : [];
       return { source, units, checks, ...interpret(units) };
     },
   };

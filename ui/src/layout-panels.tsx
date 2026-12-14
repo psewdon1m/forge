@@ -7,6 +7,7 @@ export const layoutPanelNames = {
   properties: 'Properties',
   export: 'Export Manager',
   import: 'Import Manager',
+  workspace: 'Workspace settings',
 } as const;
 
 export type LayoutPanelId = keyof typeof layoutPanelNames;
@@ -16,7 +17,7 @@ export type FloatingPanelPosition = LayoutPoint & { space?: 'canvas'; size?: Flo
 type LayoutPanelState = { side: LayoutPanelSide; open: boolean; floating?: FloatingPanelPosition };
 type LayoutPanels = Record<LayoutPanelId, LayoutPanelState>;
 
-export const layoutPanelIds: LayoutPanelId[] = ['layers', 'properties', 'export', 'import'];
+export const layoutPanelIds: LayoutPanelId[] = ['layers', 'properties', 'export', 'import', 'workspace'];
 const clampFraction = (value: number) => Math.min(1, Math.max(0, value));
 
 function isPositiveFinite(value: unknown): value is number {
@@ -29,6 +30,7 @@ export function readLayoutPanels(value: unknown): LayoutPanels {
     properties: { side: 'right', open: true },
     export: { side: 'right', open: false },
     import: { side: 'right', open: false },
+    workspace: { side: 'right', open: false },
   };
   if (typeof value !== 'string') return panels;
   try {

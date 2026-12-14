@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { formatBytes } from './byte-size';
 import { ComparisonStage, comparisonFit, comparisonModes, type ComparisonMode } from './comparison-stage';
+import { ForensicComparison } from './metadata-forensic-comparison';
 import { readerIssueText, useMetadataReport } from './metadata-report';
 import type { MetadataForensic, MetadataSelection } from './project-api';
 
@@ -70,7 +71,7 @@ function PdfLayerEvidence({ pdfLayers, pdfLayerImages }: MetadataForensic) {
   </section>;
 }
 
-export function ForensicEvidence({ canRerun, ...selection }: MetadataSelection & { canRerun: boolean }) {
+export function ForensicEvidence({ canRerun, visual, ...selection }: MetadataSelection & { canRerun: boolean; visual: boolean }) {
   const [report, setReport] = useMetadataReport(selection, 'forensic');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -116,6 +117,7 @@ export function ForensicEvidence({ canRerun, ...selection }: MetadataSelection &
     <p className="metadata-report-message" role="status">{message}</p>
     {report && <>
       {report.fileSha256 && <p className="metadata-report-hash"><span>SHA-256</span><code>{report.fileSha256}</code></p>}
+      {visual && <ForensicComparison selection={selection} report={report} />}
       <PdfLayerEvidence key={report.fileSha256} {...report} />
       <div className="metadata-report-grid">
         <div className="metadata-report">

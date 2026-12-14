@@ -190,8 +190,7 @@ try {
   await page.getByRole('article', { name: 'Content Redaction', exact: true }).dblclick();
   const editor = page.getByRole('region', { name: 'Content Redaction review' });
   const canvas = editor.getByTestId('redaction-canvas');
-  const runRedaction = editor.getByRole('button', { name: 'Run verified redaction' });
-  await expect(runRedaction).toBeDisabled();
+  const runRedaction = editor.getByRole('button', { name: 'Render', exact: true });
   const original = [];
   const approved = [];
   for (const [index] of names.entries()) {
@@ -206,26 +205,25 @@ try {
     assert(pixel(pixels, 87, 13)[1] > 170, 'CSS local gradient');
     original.push(pixels);
     if (index === 0) {
+      await editor.getByRole('button', { name: 'Black box' }).click();
       const box = await canvas.boundingBox();
       assert(box);
       await page.mouse.move(box.x + box.width * 0.19, box.y + box.height * 0.18);
       await page.mouse.down();
       await page.mouse.move(box.x + box.width * 0.55, box.y + box.height * 0.59, { steps: 6 });
+      await expect(canvas.locator('.redaction-region')).toBeVisible();
       await page.mouse.up();
       await expect(editor.getByRole('heading', { name: '1 mask' })).toBeVisible();
     }
     await editor.getByRole('button', { name: 'Preview final' }).click();
-    const approve = editor.getByRole('button', { name: 'Approve final preview' });
-    await expect(approve).toBeEnabled();
-    const final = await capture(canvas.getByRole('img', { name: 'Final redaction preview' }));
+    const imageAfter = canvas.getByRole('img', { name: 'Final redaction preview' });
+    await expect(imageAfter).toBeVisible();
+    const final = await capture(imageAfter);
     if (index === 0) {
       assert.deepEqual(pixel(final, 48, 34), [0, 0, 0]);
       assert.deepEqual(pixel(final, 125, 18), [230, 190, 36]);
     } else assert.deepEqual(final, pixels);
     approved.push(final);
-    await approve.click();
-    await expect(editor.getByRole('button', { name: 'Page 1 Approved' })).toBeVisible();
-    if (index === 0) await expect(runRedaction).toBeDisabled();
   }
   assert.deepEqual(original[1], original[0]);
   await expect(runRedaction).toBeEnabled();

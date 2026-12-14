@@ -97,11 +97,21 @@ try {
   await writeFile(inputFile, text);
   const directory = await portal('directory', 'Private sources', 0, { folder: ['source'] });
   const targetId = await portal('semantic-deidentification', 'Semantic release', 350, {});
-  const saver = await portal('saver', 'Verified Saver', 700, { config: { folder: 'public', requireVerification: true,
-    policyId: 'privacy.strict-raster.v1', policyDigest: 'd822d4e39da38d33496eba08e05689ac77468743d819660a5239c12f24fbbcc6' } });
+  const verified = { requireVerification: true, policyId: 'privacy.strict-raster.v1',
+    policyDigest: 'd822d4e39da38d33496eba08e05689ac77468743d819660a5239c12f24fbbcc6' };
+  const saver = await portal('saver', 'Verified Saver', 700, { config: { folder: 'public', ...verified } });
+  const cleaner = await portal('metadata-cleaner', 'Clean verified summary', 1050,
+    { config: { cleanerOptionsSchemaVersion: 2, mode: 'uncompromising' } });
+  const cleanedReport = await portal('dataset', 'Cleaning report', 1400, {});
+  const cleanedSaver = await portal('saver', 'Cleaned summary Saver', 1750, { config: { folder: 'public-cleaned', ...verified } });
   await connect(directory, 'files', targetId, 'files');
   await connect(targetId, 'files', saver, 'files');
   await connect(targetId, 'signal', saver, 'trigger');
+  await connect(targetId, 'files', cleaner, 'files');
+  await connect(targetId, 'signal', cleaner, 'trigger');
+  await connect(cleaner, 'data', cleanedReport, 'data');
+  await connect(cleaner, 'files', cleanedSaver, 'files');
+  await connect(cleaner, 'signal', cleanedSaver, 'trigger');
   const { policy } = await value({ kind: 'semanticReview', targetId });
   await apply({ kind: 'editWorkflow', id: targetId, config: { disclosurePolicy: JSON.stringify({ ...policy, outputLanguage: 'en' }) } });
   core.close();
@@ -183,7 +193,15 @@ try {
   await approve.click();
   await expect(editor.getByRole('button', { name: 'Reopen approval' })).toBeVisible({ timeout: 40_000 });
   const callsBeforePublication = conversations.length;
-  assert.equal((await release()).value?.failed, 0);
+  const released = await release();
+  const report = await page.evaluate(async ({ projectId, nodeId }) =>
+    window.forge.project.datasetWorkbook({ projectId, nodeId }), { projectId: draft.projectId, nodeId: cleanedReport });
+  assert.equal(released.value?.failed, 0, JSON.stringify(report));
+  assert(report.value?.workbook.sheets.some(sheet => sheet.rows.some(row =>
+    row.cells[2] === 'Independent verification' && row.cells[3] === 'Passed')), JSON.stringify(report));
+  const cleanedPath = path.join(project, 'public-cleaned', 'publication', 'file-0001.pdf');
+  const cleaned = await readFile(cleanedPath);
+  assert(cleaned.subarray(0, 5).equals(Buffer.from('%PDF-')) && !cleaned.includes(secret));
   assert.equal(conversations.length, callsBeforePublication);
   const published = await readFile(output);
   assert(!published.includes(secret) && !published.includes('studio:1b'));
@@ -191,11 +209,16 @@ try {
   await editor.getByRole('button', { name: 'Save disclosure policy' }).click();
   await expect(image).toHaveAttribute('src', standard, { timeout: 40_000 });
   assert.equal((await release()).value?.failed, 1);
+  const stale = await page.evaluate(input => window.forge.project.runWorkflow(input),
+    { projectId: draft.projectId, nodeId: cleanedSaver });
+  assert.equal(stale.value?.failed, 1, JSON.stringify(stale));
+  assert.deepEqual(await readFile(cleanedPath), cleaned);
   assert.deepEqual(await readFile(output), published);
   assert.equal(await readFile(inputFile, 'utf8'), text);
   console.log(JSON.stringify({ outcome: 'PASS', run, installed: Boolean(slot), approvedFactsOnlyAtLoopback: true, unsupportedResponsesRejected: 8,
     providerRedirectRejected: true, staleSuggestionRejected: true, explicitPolicyAndHumanApproval: true,
     sameOrderForBothCounterfactuals: true, approvalInvalidatedOnOrderChange: true, publicationWithoutModelCall: true,
+    chainedCleanerRebuiltAndPublished: true,
     pdfSha256: createHash('sha256').update(published).digest('hex') }));
 } finally {
   gate?.resume.resolve();

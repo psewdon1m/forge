@@ -66,12 +66,33 @@ impl<'a> PeerScope<'a> {
         selected: &'a SourceFile,
         peers: &'a [MetadataFile],
     ) -> Self {
+        Self::with_timeout(project, selected, peers, DEADLINE)
+    }
+
+    pub(super) fn with_timeout(
+        project: &'a Project,
+        selected: &'a SourceFile,
+        peers: &'a [MetadataFile],
+        timeout: Duration,
+    ) -> Self {
         Self {
             project,
             selected,
             peers,
-            deadline: Instant::now() + DEADLINE,
+            deadline: Instant::now() + timeout,
         }
+    }
+
+    pub(super) fn has_embedded_peer(
+        &self,
+        selected_hash: Option<&str>,
+        eligible: impl Fn(&MetadataFile) -> bool,
+    ) -> bool {
+        self.peers.iter().any(|candidate| {
+            candidate.asset.version_id() != self.selected.version_id()
+                && eligible(candidate)
+                && selected_hash != comparison::hash(&candidate.asset)
+        })
     }
 
     pub(super) fn scan(

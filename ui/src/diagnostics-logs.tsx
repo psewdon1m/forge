@@ -8,7 +8,26 @@ import { ProjectDialog } from './project-chrome';
 
 export const metadataLogQuery = 'component:metadata';
 export const layoutLogQuery = 'component:layout';
+export const filesLogQuery = 'component:files';
+export const componentsLogQuery = 'component:components';
+export const updatesLogQuery = 'component:updates';
+export const privacyLogQuery = 'component:privacy';
+const pipelineLogQuery = 'component:pipeline';
+export const imageScopesLogQuery = 'component:image scopes';
 const editorLogQuery = 'component:editor';
+const cleanerModes = { balance: 'Balance', full: 'Full', safe: 'Safe', uncompromising: 'Uncompromising' } as const;
+const shortcutFilters = [
+  { label: 'Editor', query: editorLogQuery, help: 'Show video renders and problems saving photo or video adjustments.' },
+  { label: 'Files', query: filesLogQuery, help: 'Show imports through the dialog, drag and drop or clipboard, along with other file operations.' },
+  { label: 'Layout', query: layoutLogQuery, help: 'Show Layout imports, Auto Mask, workspace saves and frame exports.' },
+  { label: 'Metadata', query: metadataLogQuery, help: 'Show Metadata Inspection, Cleaner and runtime events.' },
+  { label: 'Components', query: componentsLogQuery, help: 'Show downloadable component operations and preparation of the built-in components.' },
+  { label: 'Pipeline', query: pipelineLogQuery, help: 'Show batch runs and failures reading Pipeline previews or exposure samples.' },
+  { label: 'Research', query: 'component:research', help: 'Show transcription results, cancellations and provider errors.' },
+  { label: 'Image scopes', query: imageScopesLogQuery, help: 'Show Reference Monitor creation and failures reading image samples for Space scopes.' },
+  { label: 'Updates', query: updatesLogQuery, help: 'Show updater availability, release verification and update preparation events.' },
+] as const;
+
 export const editorRenderLogQuery = 'Render Editor video';
 
 const clock = new Intl.DateTimeFormat(undefined, {
@@ -49,8 +68,10 @@ function Level({ value }: { value: LogLevel }) {
 function EventDetails({ row, onClose }: { row: LogsRow; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
   const info = row.details;
-  const layoutExport = row.component === 'Layout' && row.action === 'workflow-step';
+  const layoutExport = row.component === 'Layout' && row.action === 'workflow-step' && info?.operation !== 'layoutAutoMask';
   const svgRender = info?.operation === 'layoutRenderFrames';
+  const cleaningMode = info?.cleaningMode ?? (info?.operation === 'metadataCleanerSafe' ? 'safe'
+    : info?.operation === 'metadataCleanerUncompromising' ? 'uncompromising' : undefined);
   const fields = [
     ['Local time', fullTime.format(row.occurredAt)],
     ['UTC', new Date(row.occurredAt).toISOString()],
@@ -63,7 +84,7 @@ function EventDetails({ row, onClose }: { row: LogsRow; onClose: () => void }) {
     ['Project UUID', row.targetId],
     ['Node UUID', info?.nodeId],
     ['Revision', info?.revision],
-    ['Cleaning mode', info?.cleaningMode === 'full' ? 'Full' : info?.cleaningMode === 'balance' ? 'Balance' : undefined],
+    ['Cleaning mode', cleaningMode && cleanerModes[cleaningMode]],
     [layoutExport ? svgRender ? 'Files published' : 'Files exported' : 'Completed', info?.completed],
     [layoutExport ? 'Jobs failed' : 'Failed', info?.failed],
     ['App version', row.appVersion],
@@ -302,9 +323,7 @@ export function DiagnosticsLogs({ initialQuery, health, busy, onOpenGuide, notif
     </button>}
   </nav>;
 
-  const metadataSelected = query.trim().toLowerCase() === metadataLogQuery;
-  const editorSelected = query.trim().toLowerCase() === editorLogQuery;
-  const layoutSelected = query.trim().toLowerCase() === layoutLogQuery;
+  const currentQuery = query.trim().toLowerCase();
   return <section ref={section} className="diagnostics-log" aria-label="Application logs">
     <div className="logs-toolbar">
       <div className="logs-filters" role="group" aria-label="Severity">
@@ -317,15 +336,10 @@ export function DiagnosticsLogs({ initialQuery, health, busy, onOpenGuide, notif
           onChange={event => { setQuery(event.currentTarget.value); navigate([null]); }} />
       </label>
       <div className="logs-actions">
-        <button type="button" aria-pressed={editorSelected}
-          data-help="Show Editor video renders and problems saving photo or video adjustments."
-          onClick={() => { setQuery(editorSelected ? '' : editorLogQuery); navigate([null]); }}>Editor</button>
-        <button type="button" aria-pressed={layoutSelected}
-          data-help="Show Layout imports, workspace saves and frame exports."
-          onClick={() => { setQuery(layoutSelected ? '' : layoutLogQuery); navigate([null]); }}>Layout</button>
-        <button type="button" aria-pressed={metadataSelected}
-          data-help="Filter by Metadata Inspection, Cleaner and runtime events."
-          onClick={() => { setQuery(metadataSelected ? '' : metadataLogQuery); navigate([null]); }}>Metadata</button>
+        {shortcutFilters.map(filter => <button type="button" key={filter.query} aria-pressed={currentQuery === filter.query}
+          data-help={filter.help} onClick={() => { setQuery(currentQuery === filter.query ? '' : filter.query); navigate([null]); }}>
+          {filter.label}
+        </button>)}
         <button type="button" onClick={onOpenGuide}><BookOpen size={15} aria-hidden /> Logs guide</button>
         <button type="button" disabled={!api || busy} onClick={() => setStorage(true)}>Log storage</button>
         <button type="button" disabled={!api || exporting || busy} onClick={() => { void archive(); }}>

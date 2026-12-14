@@ -134,7 +134,7 @@ mod tests {
 }
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -154,6 +154,35 @@ struct Worker {
 
 thread_local! {
     static WORKER: RefCell<Option<Worker>> = const { RefCell::new(None) };
+    static KEEP_DOWNLOADED_WORKER: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) struct BatchWorker {
+    previous: bool,
+}
+
+impl BatchWorker {
+    pub(crate) fn keep_until_end() -> Self {
+        Self {
+            previous: KEEP_DOWNLOADED_WORKER.replace(true),
+        }
+    }
+}
+
+impl Drop for BatchWorker {
+    fn drop(&mut self) {
+        KEEP_DOWNLOADED_WORKER.set(self.previous);
+        if !self.previous {
+            WORKER.with_borrow_mut(|worker| {
+                if worker
+                    .as_ref()
+                    .is_some_and(|worker| worker.model == ComponentModel::Sam3)
+                {
+                    *worker = None;
+                }
+            });
+        }
+    }
 }
 
 fn read_replies(output: impl Read, replies: SyncSender<String>) {
@@ -177,7 +206,7 @@ impl Worker {
     ) -> Result<Self> {
         let mut command = Command::new(python);
         command
-            .args(["-I", "-X", "utf8"])
+            .args(["-I", "-B", "-X", "utf8"])
             .arg(worker)
             .args(["--worker", model.installation().0])
             .arg(directory)
@@ -241,14 +270,24 @@ pub(crate) fn mask(source: &RgbaImage, settings: &ComponentSettings) -> Result<G
     let model = settings.model();
     let (id, version, runtime) = model.installation();
     let unavailable = Error::Link("PIPELINE_COMPONENT_REQUIRED", model.message());
-    let root = std::env::var_os("FORGE_PIPELINE_COMPONENTS").map(PathBuf::from);
+    let optional = matches!(model, ComponentModel::Sam3);
+    let root_variable = if optional {
+        "FORGE_PIPELINE_COMPONENTS"
+    } else {
+        "FORGE_BUILTIN_COMPONENTS"
+    };
+    let root = std::env::var_os(root_variable).map(PathBuf::from);
     let worker_path = std::env::var_os("FORGE_PIPELINE_COMPONENT_WORKER").map(PathBuf::from);
     let (Some(root), Some(worker_path)) = (root, worker_path) else {
         return Err(unavailable);
     };
     let directory = root.join(id).join(version);
     let runtime = root.join("runtime-v1").join(runtime);
-    let python = runtime.join("Scripts").join("python.exe");
+    let python = if optional {
+        runtime.join("Scripts").join("python.exe")
+    } else {
+        runtime.join("python.exe")
+    };
     if !python.is_file()
         || !runtime.join("ready").is_file()
         || fs::read_to_string(directory.join("ready")).as_deref().ok() != Some(version)
@@ -291,6 +330,10 @@ pub(crate) fn mask(source: &RgbaImage, settings: &ComponentSettings) -> Result<G
         if let Some(worker) = cached.as_mut() {
             worker.used = Instant::now();
         }
+        if optional && !KEEP_DOWNLOADED_WORKER.get() {
+            // Release the downloaded runtime and weights when this request finishes.
+            *cached = None;
+        }
         match reply.as_deref() {
             Ok("ok\n" | "ok\r\n") => Ok(()),
             Ok("failed\n" | "failed\r\n") => Err(run_error()),
@@ -317,9 +360,11 @@ impl ComponentModel {
 
     fn message(self) -> &'static str {
         match self {
-            Self::BiRefNetV2 => "Install BiRefNet v2 in Settings → Components.",
+            Self::BiRefNetV2 => "Repair Forge to restore the built-in BiRefNet v2 component.",
             Self::Sam3 => "Install SAM 3 in Settings → Components.",
-            Self::Parallax => "Install Depth Anything V2 or connect a depth map.",
+            Self::Parallax => {
+                "Repair Forge to restore the built-in Depth Anything V2 component, or connect a depth map."
+            }
         }
     }
 }

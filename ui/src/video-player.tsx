@@ -91,11 +91,11 @@ export async function loadVideoScopeFrame({ asset, ...selection }: ScopeSource) 
   return { time: 0, pixels };
 }
 
-type VideoPlayerProps = VideoSelection & { name: string; poster?: string | null; viewer?: boolean } & (
+type VideoPlayerProps = VideoSelection & { name: string; poster?: string | null; viewer?: boolean; transportOnly?: boolean } & (
   { card: true; active?: boolean; onClose?: never } | { card?: false; active?: never; onClose: () => void }
 );
 
-export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevision, name, poster, onClose, card, viewer, active = true }: VideoPlayerProps) {
+export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevision, name, poster, onClose, card, viewer, transportOnly = false, active = true }: VideoPlayerProps) {
   const [src, setSrc] = useState<string>();
   const [error, setError] = useState('');
   const [closing, setClosing] = useState(false);
@@ -120,7 +120,7 @@ export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevisi
   const mediaKey = scopeMediaKey({ projectId, nodeId, versionId });
   const tracked = tracksScopeVideo(mediaKey);
   const api = window.forge?.project;
-  const waveform = useMediaWaveform(customControls ? src : undefined);
+  const waveform = useMediaWaveform(customControls && !transportOnly ? src : undefined);
   useEffect(() => {
     if (card && active) setRequested(true);
   }, [active, card]);
@@ -293,9 +293,11 @@ export function VideoPlayer({ projectId, nodeId, versionId, format, sourceRevisi
     const count = frames && (frames.count ?? Math.round(duration * frames.rate));
     const frame = frames && (frames.estimated ? '~' : '') + 'Frame ' +
       Math.min(count || Infinity, 1 + Math.floor(time * frames.rate)) + (count ? '/' + count : '');
-    return <section className={'space-video-preview' + (viewer ? ' file-viewer-video' : '')} aria-label={viewer ? 'Video player' : 'Video preview'}>
-      {(src || poster) && <MediaViewControls value={viewTools} onChange={key => setViewTools(current => ({ ...current, [key]: !current[key] }))} />}
-      <div className="space-video-picture" aria-busy={opening}>
+    return <section className={'space-video-preview' + (viewer ? ' file-viewer-video' : '')}
+      aria-label={transportOnly ? 'Video controls' : viewer ? 'Video player' : 'Video preview'}
+      data-transport-only={transportOnly || undefined}>
+      {!transportOnly && (src || poster) && <MediaViewControls value={viewTools} onChange={key => setViewTools(current => ({ ...current, [key]: !current[key] }))} />}
+      <div className="space-video-picture" aria-busy={opening} aria-hidden={transportOnly || undefined}>
         {video || (poster && <img className="space-video-poster" src={poster} alt="" draggable={false}
           onLoad={({ currentTarget: image }) => setAspect(image.naturalWidth / image.naturalHeight)}
           style={{ transform: mirror }} />)}

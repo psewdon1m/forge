@@ -42,7 +42,8 @@ try {
     await expect.poll(async () => (await state()).space.title).toBe(label);
     assert.equal((await state()).space.projectId, draft.space.projectId);
     await expect(active(label)).toHaveAttribute('aria-current', 'page');
-    await expect(title).toContainText('Forge ' + version + ' / ' + label);
+    await expect(title.locator('.window-product')).toHaveText('Forge ' + version);
+    await expect(title.getByRole('navigation', { name: 'Workspace path' }).locator('.window-project')).toHaveText(label);
   };
   const visibleItems = () => page.getByRole('menu').getByRole('menuitem').allTextContents();
   const state = () => page.evaluate(async () => (await window.forge.project.view()).value);
@@ -106,7 +107,7 @@ try {
   const duplicate = await page.evaluate(() => window.forge.project.create('First project'));
   assert.equal(duplicate.error?.code, 'PROJECT_FOLDER_EXISTS');
   assert.equal((await state()).space.projectId, manifest.projectId);
-  await page.getByRole('button', { name: 'Add note', exact: true }).click();
+  await page.getByRole('button', { name: 'Note', exact: true }).click();
   const note = page.getByLabel('Note text');
   await expect(note).toBeFocused();
   await note.fill('Retained note');
@@ -235,6 +236,16 @@ try {
   await chromeCommand(page, 'File', 'Close All Projects');
   await expect(tabs.locator('[data-project-tab]')).toHaveCount(0);
   await expect(title).toContainText('No project');
+  const recent = page.getByRole('region', { name: 'Recent projects' });
+  for (const name of ['First project', 'Second project', 'First project']) {
+    await recent.getByRole('button', { name, exact: true }).click({ modifiers: ['Control'] });
+  }
+  await expect(tabs.locator('[data-project-tab]')).toHaveCount(2);
+  await expect(title).toContainText('No project');
+  await expect(recent).toBeVisible();
+  await active('Second project').click();
+  await expect(active('Second project')).toHaveAttribute('aria-current', 'page');
+  assert.equal((await state()).space.title, 'Second project');
   await writeFile(path.join(run, 'observations.json'), JSON.stringify({
     outcome: 'PASS', twoProjects: true, firstSaveFromDraft: true, savedVersionInPlace: true, mergeUndoRedo: true, cutAndPaste: true,
     draftSavedOnSwitch: true, viewportRetained: true, reopenedRecent: true,

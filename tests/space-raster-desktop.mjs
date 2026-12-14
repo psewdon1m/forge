@@ -186,7 +186,7 @@ try {
   const offscreen = canvas.locator('.react-flow__node[data-id="' + stack[0].id + '"]');
   await expect(offscreen).toHaveCount(1);
   await expect(offscreen).not.toBeInViewport();
-  await chromeCommand(page, 'Add object', 'Add Dataset');
+  await chromeCommand(page, 'New node', 'Dataset');
   await expect(page.getByText('10 objects · 0 links')).toBeVisible();
   await expect(offscreen).not.toBeInViewport();
   await expect.poll(relativeNoteHeight).toBeCloseTo(measuredNoteHeight);

@@ -95,7 +95,7 @@ function crop(canvas: HTMLCanvasElement, [left, top, right, bottom]: Box, scale:
   return fragment.toDataURL('image/jpeg', .94);
 }
 
-export async function comparePdfLayers(page: PDFPageProxy, limit: number) {
+export async function comparePdfLayers(page: PDFPageProxy, limit: number, fullPage = false) {
   const natural = page.getViewport({ scale: 1 });
   const scale = Math.min(200 / 72, 2100 / Math.max(natural.width, natural.height));
   if (!(scale > 0 && Number.isFinite(scale))) throw new Error('The PDF page has invalid dimensions.');
@@ -123,6 +123,7 @@ export async function comparePdfLayers(page: PDFPageProxy, limit: number) {
   const [x0, y0, x1, y1, x2, y2] = coordinates;
   if (Math.abs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)) < .55) return null;
   const { canvas: after } = await render();
+  if (fullPage) return { before: before.toDataURL('image/jpeg', .94), after: after.toDataURL('image/jpeg', .94) };
   const pixels = (canvas: HTMLCanvasElement) => canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
   const differences = regions(pixels(before), pixels(after), anchor.bounds, scale);
   return {

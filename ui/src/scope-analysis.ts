@@ -1,6 +1,6 @@
-import type { ScopeKind } from './data-links';
+import type { PlotScopeKind } from './data-links';
 
-export type MeasureKind = ScopeKind | 'ycbcr';
+export type MeasureKind = PlotScopeKind | 'ycbcr';
 export type ScopePixels = Pick<ImageData, 'width' | 'height' | 'data'>;
 export type Region = { x: number; y: number; width: number; height: number };
 export type PixelRegion = { left: number; top: number; right: number; bottom: number };
@@ -28,7 +28,7 @@ export function chroma(r: number, g: number, b: number) {
   return { cb: (b - y) / 1.8556, cr: (r - y) / 1.5748 };
 }
 
-export function pixelRegion({ width, height }: ScopePixels, region?: Region): PixelRegion {
+export function pixelRegion({ width, height }: Pick<ScopePixels, 'width' | 'height'>, region?: Region): PixelRegion {
   if (!region) return { left: 0, top: 0, right: width, bottom: height };
   const left = Math.min(width - 1, Math.max(0, Math.floor(region.x * width)));
   const top = Math.min(height - 1, Math.max(0, Math.floor(region.y * height)));

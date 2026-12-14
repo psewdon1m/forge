@@ -109,6 +109,8 @@ export function SpaceMinimap({ nodes, edges, navigate, label = 'Space minimap' }
   </svg>;
 }
 
+const commandNames = new Intl.Collator('en', { sensitivity: 'base', numeric: true });
+
 export function SpaceCommandMenu({ title, screen, commands, search = false, twoColumns = false, hideScrollbar = false, onClose, onSelect }: {
   title: string; screen: ProjectPosition; commands: Command[]; search?: boolean; twoColumns?: boolean;
   hideScrollbar?: boolean;
@@ -118,6 +120,7 @@ export function SpaceCommandMenu({ title, screen, commands, search = false, twoC
   const searchInput = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
   const matches = commands.filter(command => !search || command.label.toLowerCase().includes(query.trim().toLowerCase()));
+  if (twoColumns) matches.sort((left, right) => commandNames.compare(left.label, right.label));
   const rows = twoColumns ? Math.ceil(matches.length / 2) : 0;
 
   useLayoutEffect(() => {

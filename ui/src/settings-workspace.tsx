@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, BookOpen, FileSearch, Gauge, Grid2X2, HardDrive, Keyboard, Package, Play, RefreshCw, Rocket, Search, X } from 'lucide-react';
 import { BackupSettings } from './backup-settings';
-import { editorRenderLogQuery, layoutLogQuery, LogStorageSettings, metadataLogQuery } from './diagnostics-logs';
+import { componentsLogQuery, editorRenderLogQuery, filesLogQuery, imageScopesLogQuery, layoutLogQuery, LogStorageSettings, metadataLogQuery, privacyLogQuery, updatesLogQuery } from './diagnostics-logs';
 import { HotkeySettings, type useHotkeys } from './hotkeys';
 import type { Notify } from './notifications';
 import { PipelineComponentSettings } from './pipeline-component-settings';
@@ -16,28 +16,28 @@ const sections = [
     fields: ['At startup', 'Home', 'Last project', 'Windows tray', 'Open Forge', 'Quit Forge'] },
   { id: 'workspace', title: 'Workspace', icon: Grid2X2, description: 'Set up the canvases and choose when imported files update.',
     fields: ['Snap to grid', 'Grid spacing', 'Show minimap', 'Auto-refresh imported files', 'Source changes',
-      'Layout workspace settings', 'Rulers and guides', 'Snap to objects and guides', 'Canvas, panel, accent and panel border colors', 'View Layout logs'] },
+      'Layout workspace settings', 'Rulers and guides', 'Snap to objects and guides', 'Canvas, panel, accent and panel border colors', 'View import logs', 'View Layout logs'] },
   { id: 'performance', title: 'Performance', icon: Gauge, description: 'Control graphics acceleration, preview quality and resource indicators.',
-    fields: ['Hardware acceleration', 'Pipeline preview quality', 'Show resource indicators', 'GPU', 'NVENC', 'CUDA', 'CPU', 'FPS', 'Editor render', 'Editor preview effects', 'software fallback', 'View render logs', 'RAW preview'] },
+    fields: ['Hardware acceleration', 'Pipeline preview quality', 'Show resource indicators', 'GPU', 'NVENC', 'CUDA', 'CPU', 'FPS', 'Editor render', 'Editor preview effects', 'software fallback', 'View render logs', 'RAW preview', 'View image scope logs', 'False Color', 'Stop Zone Map', 'Zebra', 'Reference Monitor'] },
   { id: 'playback', title: 'Playback', icon: Play, description: 'Choose how Forge plays audio and video files.',
     fields: ['Default volume', 'Loop audio and video'] },
   { id: 'metadata', title: 'File analysis', icon: FileSearch, description: 'Check the extended local runtime for Metadata Inspection and Metadata Cleaner.',
-    fields: ['Metadata runtime', 'Retry installation', 'View Metadata logs', 'ExifTool', 'FFmpeg', 'FFprobe', 'PDF layers', 'C2PA', 'Intelligence', 'YOLOX', 'OWL-ViT', 'OCR', 'Whisper', 'OpenUSD'] },
-  { id: 'components', title: 'Components', icon: Package, description: 'Install models for Pipeline on this computer.',
-    fields: ['BiRefNet v2', 'Auto Mask', 'SAM 3', 'Select Object', 'Depth Anything V2', 'Parallax'] },
+    fields: ['Metadata runtime', 'Retry installation', 'View Metadata logs', 'ExifTool', 'FFmpeg', 'FFprobe', 'PDF layers', 'Forensic', 'Privacy Risks', 'Content Redaction', 'Semantic De-identification', 'Verified Export', 'View privacy logs', 'C2PA', 'Intelligence', 'YOLOX', 'OCR', '7-Zip'] },
+  { id: 'components', title: 'Components', icon: Package, description: 'Manage downloads for image, speech and USD workflows.',
+    fields: ['SAM 3', 'Select Object', 'Object masks from text and points', 'OWL-ViT', 'Find objects by description', 'Whisper', 'Local speech transcription', 'OpenUSD', 'Binary USD', 'Cancel download', 'Clear download', 'Remove component', 'RAM', 'Disk space', 'View component logs'] },
   { id: 'keyboard', title: 'Keyboard', icon: Keyboard, description: 'Customize keyboard shortcuts and restore their defaults.',
     fields: ['Keyboard shortcuts', 'Reset shortcuts'] },
   { id: 'storage', title: 'Storage & backups', icon: HardDrive, description: 'Choose where projects start, manage backups, and control log storage.',
     fields: ['Default project folder', 'First save', 'Documents', 'Export project', 'Inspect archive', 'Export settings', 'Inspect settings archive', 'Log storage', 'Retention', 'Saver export path', 'Layout export folders', 'Editor draft', 'Editor adjustments', 'video timeline', 'crop settings'] },
   { id: 'updates', title: 'Updates', icon: RefreshCw, description: 'Check your installed version, manage updates and uninstall Forge.',
-    fields: ['Installed version', 'Release channel', 'Check for updates', 'Roll back', 'Uninstall Forge'] },
+    fields: ['Installed version', 'Release channel', 'Check for updates', 'Open release downloads', 'View update logs', 'Roll back', 'Uninstall Forge'] },
 ] as const;
 
 export type SettingsSection = typeof sections[number]['id'];
 type Props = {
   section: SettingsSection; onSection: (section: SettingsSection) => void;
   settings: ReturnType<typeof useSettings>; gpu: ReturnType<typeof useHardwareAcceleration>; hotkeys: ReturnType<typeof useHotkeys>;
-  busy: boolean; version?: string; channel: string; selectedComponent?: PipelineComponentId; onBackToPipeline?: () => void;
+  busy: boolean; version?: string; channel: string; selectedComponent?: PipelineComponentId; componentReturn?: { label: string; open: () => void };
   project?: { projectId: string; baseRevision: number }; onOpenLogs: (query?: string) => void; onOpenGuide: (section: SettingsSection) => void; notify: Notify;
 };
 
@@ -66,7 +66,7 @@ const runtimeStatus: Record<MetadataRuntimeStatus['state'], string> = {
   development: 'This development build uses locally configured tools and models.',
 };
 
-function MetadataRuntimeSettings({ onOpenLogs }: { onOpenLogs: () => void }) {
+function MetadataRuntimeSettings({ onOpenLogs, onOpenComponents }: { onOpenLogs: () => void; onOpenComponents: () => void }) {
   const api = window.forge?.project;
   const [status, setStatus] = useState<MetadataRuntimeStatus>();
   const [error, setError] = useState(false);
@@ -110,7 +110,7 @@ function MetadataRuntimeSettings({ onOpenLogs }: { onOpenLogs: () => void }) {
   return <section className="panel" aria-labelledby="settings-metadata-runtime">
     <h2 id="settings-metadata-runtime">Metadata runtime</h2>
     <p>Forge renders PDF pages for layer comparison and cleaning. The Windows package also includes ExifTool, FFmpeg and FFprobe for file tags and media streams.</p>
-    <p>The extended component supplies local object detection, OCR and speech transcription, C2PA verification, and tools for formats such as binary USD and 7z.</p>
+    <p>The extended runtime supplies standard object detection, OCR, C2PA verification and 7-Zip. Manage search by description, speech transcription and USD support under Components.</p>
     <p role="status">{error || !api ? 'Could not read the Metadata runtime status.' : status ? runtimeStatus[status.state] : 'Checking this installation…'}</p>
     {status?.state === 'notIncluded' && <p>Install the current full Windows release to use these capabilities.</p>}
     <div className="backup-actions">
@@ -119,6 +119,8 @@ function MetadataRuntimeSettings({ onOpenLogs }: { onOpenLogs: () => void }) {
         onClick={() => void retry()}>Retry installation</button>}
       <button type="button" disabled={!api} onClick={onOpenLogs}
         data-help="Show Metadata Inspection, Cleaner and runtime events in Logs.">View Metadata logs</button>
+      <button type="button" onClick={onOpenComponents}
+        data-help="Manage the downloads for object search by description, local speech transcription and binary USD.">Open Components</button>
     </div>
   </section>;
 }
@@ -201,7 +203,7 @@ function Volume({ value, disabled, change }: { value: number; disabled: boolean;
   </SettingRow>;
 }
 
-export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, busy, version, channel, project, onOpenLogs, onOpenGuide, notify, selectedComponent, onBackToPipeline }: Props) {
+export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, busy, version, channel, project, onOpenLogs, onOpenGuide, notify, selectedComponent, componentReturn }: Props) {
   const [query, setQuery] = useState('');
   const content = useRef<HTMLElement>(null);
   const focusBackup = useRef(false);
@@ -292,10 +294,11 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
             help="Update Space and Scheme file cards when the source changes, including when Saver replaces it. Directory reads its folder live."
             disabled={disabled} checked={desktop.refreshImportedFiles !== false}
             change={refreshImportedFiles => change({ refreshImportedFiles })} />
-          <p className="settings-behavior">For each Layout, open Properties → Workspace settings to set snapping, rulers, guides and canvas, panel, border and accent colors. Forge saves these choices with that Layout in the project.</p>
+          <p className="settings-behavior">For each Layout, open the Workspace settings panel to set snapping, rulers, guides and canvas, panel, border and accent colors. Forge saves these choices with that Layout in the project.</p>
           <div className="backup-actions">
+            <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(filesLogQuery)}>View import logs</button>
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(layoutLogQuery)}
-              data-help="Filter Logs to Layout imports, workspace saves and exports.">View Layout logs</button>
+              data-help="Filter Logs to Layout imports, Auto Mask, workspace saves and exports.">View Layout logs</button>
           </div>
         </div>}
         {section === 'performance' && <div className="settings-rows">
@@ -317,7 +320,10 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(editorRenderLogQuery)}>
               View render logs
             </button>
+            <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(imageScopesLogQuery)}
+              data-help="Find Reference Monitor creation and failures reading image samples for scopes in Space.">View image scope logs</button>
           </div>
+          <p className="settings-behavior">Open a False Color, Stop Zone Map or Zebra node to change its monitor settings. Forge saves the input settings, exposure profile and selected area with the project.</p>
         </div>}
         {section === 'playback' && <div className="settings-rows">
           <Volume value={desktop.playbackVolume} disabled={disabled}
@@ -326,8 +332,19 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
             disabled={disabled} checked={desktop.loopMedia} change={loopMedia => change({ loopMedia })} />
           <p className="settings-behavior">File playback continues when you open another view in the same project. Reopen the source player to pause it.</p>
         </div>}
-        {section === 'metadata' && <MetadataRuntimeSettings onOpenLogs={() => onOpenLogs(metadataLogQuery)} />}
-        {section === 'components' && <PipelineComponentSettings selected={selectedComponent} onBack={onBackToPipeline} />}
+        {section === 'metadata' && <>
+          <MetadataRuntimeSettings onOpenLogs={() => onOpenLogs(metadataLogQuery)} onOpenComponents={() => select('components')} />
+          <section className="panel" aria-labelledby="settings-privacy-workflows">
+            <h2 id="settings-privacy-workflows">Privacy workflows</h2>
+            <p>Metadata Cleaner rebuilds supported formats. Content Redaction covers selected visible content. Semantic De-identification creates a new summary from an explicit disclosure policy. Configure each workflow in its node.</p>
+            <div className="backup-actions">
+              <button type="button" onClick={() => onOpenLogs(privacyLogQuery)}
+                data-help="Show Content Redaction and Semantic De-identification events without source text or search terms.">View privacy logs</button>
+            </div>
+          </section>
+        </>}
+        {section === 'components' && <PipelineComponentSettings selected={selectedComponent} back={componentReturn}
+          onOpenLogs={reference => onOpenLogs(reference ?? componentsLogQuery)} />}
         {section === 'keyboard' && <HotkeySettings hotkeys={hotkeys} />}
         {section === 'storage' && <>
           <ProjectLocationSetting disabled={busy} />
@@ -339,6 +356,9 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
             focusBackup.current = true;
             select('storage');
           }} />
+          <div className="backup-actions">
+            <button type="button" onClick={() => onOpenLogs(updatesLogQuery)}>View update logs</button>
+          </div>
           <UninstallSettings busy={busy} notify={notify} />
         </>}
       </>}

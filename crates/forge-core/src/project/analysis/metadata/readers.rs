@@ -76,13 +76,23 @@ impl Project {
         let credentials = credential_readers().map(|path| reader_file_stamp(path.as_deref()));
         let media = executable("FORGE_MEDIA_FFMPEG", "ffmpeg");
         let speech = env::var("FORGE_INSPECTION_SPEECH_PROFILE").ok();
+        let components = env::var_os("FORGE_PIPELINE_COMPONENTS").map(PathBuf::from);
+        let optional_readers = local_files(
+            components.as_deref(),
+            &[
+                "owlVit/owlvit-q8-v1/ready",
+                "owlVit/owlvit-q8-v1/owlvit.onnx",
+                "whisper/whisper-tiny-v1/ready",
+                "whisper/whisper-tiny-v1/ggml-tiny.bin",
+            ],
+        );
         // These digests scope the cache, including the tools available to each reader.
         [
             ("deep", json!(["deep-v6", core, tools.stamp()])),
             (
                 "forensic",
                 json!([
-                    "forensic-v11",
+                    "forensic-v12",
                     core,
                     credentials,
                     pdf_renderer,
@@ -94,7 +104,7 @@ impl Project {
             (
                 "intelligence",
                 json!([
-                    "intelligence-v3",
+                    "intelligence-v4",
                     core,
                     ocr,
                     bundled_runtime,
@@ -102,7 +112,8 @@ impl Project {
                     local_files(runtime, INTELLIGENCE),
                     reader_file_stamp(media.as_deref()),
                     reader_file_stamp(tools.ffprobe.as_deref()),
-                    speech
+                    speech,
+                    optional_readers
                 ]),
             ),
         ]

@@ -30,6 +30,7 @@ mod video_color;
 #[cfg(windows)]
 mod windows;
 use details::{Inspection, Origin};
+pub use forensic::MetadataComparisonSide;
 pub use preview::MetadataPreview;
 use stats::CollectionStats;
 use tools::Tools;
@@ -69,6 +70,19 @@ struct MetadataFile {
     inspection: Option<Inspection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     issue: Option<String>,
+}
+
+fn redact_file_paths(file: &mut MetadataFile) {
+    if let Some(inspection) = &mut file.inspection {
+        for field in &mut inspection.fields {
+            field.protection = protected::hide_text(&mut field.value).or(field.protection);
+        }
+    }
+    if let Some(image) = &mut file.image {
+        for field in &mut image.fields {
+            field.protection = protected::hide_text(&mut field.value).or(field.protection);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -312,18 +326,7 @@ impl Project {
             .skip(offset)
             .take(end - offset)
             .map(|mut file| {
-                if let Some(inspection) = &mut file.inspection {
-                    for field in &mut inspection.fields {
-                        field.protection =
-                            protected::hide_text(&mut field.value).or(field.protection);
-                    }
-                }
-                if let Some(image) = &mut file.image {
-                    for field in &mut image.fields {
-                        field.protection =
-                            protected::hide_text(&mut field.value).or(field.protection);
-                    }
-                }
+                redact_file_paths(&mut file);
                 file
             })
             .collect();

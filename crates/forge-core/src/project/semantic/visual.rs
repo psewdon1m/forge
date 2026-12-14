@@ -19,6 +19,7 @@ use crate::project::privacy::{
 
 pub(super) const PROFILE: &str = "visible-rgb-v1/tesseract-7.0.0/tessdata-fast-4.1.0/eng+rus";
 const MAX_TEXT: usize = 256 * 1024;
+const MAX_SOURCE_PIXELS: u64 = 256_000_000;
 pub(super) const MIN_CONFIDENCE: u8 = 80;
 
 pub(in crate::project) type Scans = BTreeMap<Uuid, BTreeMap<Uuid, Scan>>;
@@ -99,12 +100,13 @@ pub(super) fn raster(format: AssetFormat) -> bool {
             | AssetFormat::Gif
             | AssetFormat::Webp
             | AssetFormat::Tiff
+            | AssetFormat::Raw
     )
 }
 
 pub(super) fn supported(format: AssetFormat) -> bool {
     raster(format)
-        || office::supported(format)
+        || !format.is_table() && office::supported(format)
         || matches!(
             format,
             AssetFormat::Pdf | AssetFormat::Svg | AssetFormat::Svgz
@@ -149,13 +151,13 @@ impl VisualResult {
             || !(1..=MAX_CANONICAL_PAGES as usize).contains(&self.page_count)
             || (matches!(
                 format,
-                AssetFormat::Jpeg | AssetFormat::Svg | AssetFormat::Svgz
+                AssetFormat::Jpeg | AssetFormat::Raw | AssetFormat::Svg | AssetFormat::Svgz
             ) && self.page_count != 1)
         {
             return Err(incomplete());
         }
         let hash = digest(&serde_json::to_vec(&self)?);
-        let mut budget = BatchBudget::raster_scan();
+        let mut budget = BatchBudget::new(MAX_CANONICAL_PAGE_PIXELS, MAX_SOURCE_PIXELS);
         let mut source_text = String::new();
         let mut locations = Vec::new();
         let mut page_starts = BTreeSet::new();
@@ -172,7 +174,12 @@ impl VisualResult {
             {
                 return Err(incomplete());
             }
-            budget.charge(pixels)?;
+            budget.charge(pixels).map_err(|_| {
+                Error::Link(
+                    "SEMANTIC_SCAN_PIXEL_LIMIT",
+                    "The source exceeds the visible OCR pixel limit",
+                )
+            })?;
             page_starts.insert(locations.len());
             for (index, line) in page.lines.iter().enumerate() {
                 let [x, y, width, height] = line.rect;

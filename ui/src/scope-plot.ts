@@ -1,4 +1,4 @@
-import type { ScopeKind } from './data-links';
+import type { PlotScopeKind } from './data-links';
 import { chroma, codeLevels, vectorSize, type Density, type Histogram, type Region, type ScopeAnalysis } from './scope-analysis';
 
 const rgb = ['R', 'G', 'B'];
@@ -27,7 +27,7 @@ function bin(position: number, size: number) {
   return Math.min(size - 1, Math.max(0, Math.round(position * (size - 1))));
 }
 
-export function scopePlot(kind: ScopeKind, width: number, height: number): Plot {
+export function scopePlot(kind: PlotScopeKind, width: number, height: number): Plot {
   if (kind === 'vectorscope') {
     const margin = height < 200 ? 20 : 64;
     const size = Math.max(1, Math.min(width, height) - margin);
@@ -133,7 +133,7 @@ function drawVectorGrid(ctx: CanvasRenderingContext2D, { x, y, width, height }: 
   }
 }
 
-function drawGrid(ctx: CanvasRenderingContext2D, kind: ScopeKind, plot: Plot, compact: boolean,
+function drawGrid(ctx: CanvasRenderingContext2D, kind: PlotScopeKind, plot: Plot, compact: boolean,
   settings: ScopeSettings, histogram?: Histogram) {
   const { x, y, width, height } = plot;
   ctx.font = (compact ? 9 : 12) + 'px monospace';
@@ -256,7 +256,7 @@ function rasterize(field: Density, peak: number, intensity: number, yCbCr: boole
   return canvas;
 }
 
-export function drawScope(ctx: CanvasRenderingContext2D, kind: ScopeKind, width: number, height: number,
+export function drawScope(ctx: CanvasRenderingContext2D, kind: PlotScopeKind, width: number, height: number,
   analysis: ScopeAnalysis | undefined, settings: ScopeSettings, levels?: LevelSelection) {
   ctx.fillStyle = backdrop;
   ctx.fillRect(0, 0, width, height);
@@ -300,7 +300,7 @@ export function histogramLevel(plot: Plot, x: number) {
   return bin((x - plot.x) / plot.width, codeLevels);
 }
 
-export function scopeReadout(kind: ScopeKind, plot: Plot, x: number, y: number,
+export function scopeReadout(kind: PlotScopeKind, plot: Plot, x: number, y: number,
   analysis: ScopeAnalysis | undefined, settings: ScopeSettings) {
   const horizontal = (x - plot.x) / plot.width, vertical = (y - plot.y) / plot.height;
   if (horizontal < 0 || horizontal > 1 || vertical < 0 || vertical > 1) return '';

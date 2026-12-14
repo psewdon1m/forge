@@ -86,17 +86,17 @@ export function SpacePort({ type, port, connectable, top, name }: {
     className="space-port" isConnectable={port?.occupied ? false : connectable} style={top ? { top } : undefined}
     data-connected={connected} data-required={required || undefined} title={port?.description ?? types}
     data-help={help}
-    aria-label={(name ?? (types ? direction + ' · ' + types : direction)) + (connected ? ', connected' : ', unconnected')}>
+    aria-label={(name ?? (port ? direction + ' · ' + (outputLabel(port) || types) : direction)) +
+      (connected ? ', connected' : ', unconnected')}>
     {required && <svg className="space-port-circle" viewBox="0 0 10 10" aria-hidden="true">
       <circle cx="5" cy="5" r="3.7" />
     </svg>}
   </Handle>;
 }
 
-export function CardOutputs({ outputs, inline = false, connectable, firstInput, labeledInputs }: {
-  outputs: (Port | undefined)[]; inline?: boolean; connectable?: boolean; firstInput?: Port; labeledInputs?: Port[];
+export function CardOutputs({ outputs, connectable, labeledInputs }: {
+  outputs: (Port | undefined)[]; connectable?: boolean; labeledInputs?: Port[];
 }) {
-  if (inline) return outputs.map(port => <InlineOutput key={port?.id} port={port} connectable={connectable} />);
   const rowCount = Math.max(outputs.length, labeledInputs?.length ?? 0);
   if (!rowCount) return null;
   return <div className="card-output-list">
@@ -109,7 +109,6 @@ export function CardOutputs({ outputs, inline = false, connectable, firstInput, 
           <SpacePort type="target" port={input} name={'Input · ' + outputLabel(input)} connectable={connectable} />
           <span className="card-output-label card-input-label">{outputLabel(input)}</span>
         </>}
-        {index === 0 && firstInput && <SpacePort type="target" port={firstInput} connectable={connectable} />}
         {hasOutput && <>
           <span className="card-output-label">{output ? outputLabel(output) : 'Images'}</span>
           <SpacePort type="source" port={output} connectable={connectable} />
@@ -117,13 +116,6 @@ export function CardOutputs({ outputs, inline = false, connectable, firstInput, 
       </div>;
     })}
   </div>;
-}
-
-function InlineOutput({ port, connectable }: { port?: Port; connectable?: boolean }) {
-  return <>
-    <span className="card-output-label note-output-label">{port && outputLabel(port)}</span>
-    <SpacePort type="source" port={port} connectable={connectable} />
-  </>;
 }
 
 export function CanvasTextCard({ id, title, text, checklist, selected, ready, cardRef, bodyRef, size, resizeHandle, noteValues, connectable, legacyHandles, textOutputOnly, hidePorts, spaceColor }: {
@@ -146,9 +138,8 @@ export function CanvasTextCard({ id, title, text, checklist, selected, ready, ca
     </div>
     {resizeHandle}
     {!hidePorts && <>
-      <CardOutputs outputs={outputs} inline={note} connectable={connectable} />
-      {ports.inputs.filter(port => !textOutputOnly || port.id !== 'tasks').map((port, index) => <SpacePort key={port.id} type="target" port={port} connectable={connectable}
-        top={(index + 1) * 100 / (ports.inputs.length + 1) + '%'} />)}
+      <CardOutputs outputs={outputs} labeledInputs={ports.inputs.filter(port => !textOutputOnly || port.id !== 'tasks')}
+        connectable={connectable} />
     </>}
     {legacyHandles}
   </article>;

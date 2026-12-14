@@ -222,18 +222,24 @@ pub(super) struct Batch {
     outputs: Vec<Output>,
 }
 
+struct DraftRender {
+    target: Uuid,
+    digests: BTreeMap<Uuid, String>,
+    pages: BTreeMap<Uuid, BTreeMap<u32, pdf::PagePlan>>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RedactionInputs {
     files: Vec<ReviewInput>,
     unavailable: usize,
-    keep_drafts: bool,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReviewInput {
     source_version: Uuid,
+    name: String,
     format: Option<AssetFormat>,
     supported: bool,
     paginated: bool,
@@ -244,6 +250,9 @@ struct ReviewInput {
     reviewed_pages: Vec<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     outdated_pages: Vec<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    edited_pages: Vec<u32>,
+    edited: bool,
     animation_release: bool,
 }
 
@@ -299,8 +308,23 @@ impl Project {
                     } else {
                         (None, Vec::new(), false)
                     };
+                let mut edits = self.edited_redaction_pages(target, source_version)?;
+                if renderer.is_some() {
+                    for (page, has_masks) in self.legacy_pdf_mask_pages(target, source_version)? {
+                        edits.entry(page).or_insert(has_masks);
+                    }
+                }
+                let edited = if renderer.is_some() {
+                    edits.values().any(|&edited| edited)
+                } else {
+                    edits
+                        .get(&0)
+                        .copied()
+                        .unwrap_or_else(|| regions.as_ref().is_some_and(|masks| !masks.is_empty()))
+                };
                 Ok(ReviewInput {
                     source_version,
+                    name: file.name().into(),
                     format,
                     supported: renderer.is_some()
                         || format.and_then(static_render_identity).is_some(),
@@ -314,14 +338,15 @@ impl Project {
                         Vec::new()
                     },
                     animation_release,
+                    edited_pages: edits
+                        .into_iter()
+                        .filter_map(|(page, edited)| (edited && page != 0).then_some(page))
+                        .collect(),
+                    edited,
                 })
             })
             .collect::<Result<_>>()?;
-        Ok(RedactionInputs {
-            files,
-            unavailable,
-            keep_drafts: self.keeps_redaction_drafts(target)?,
-        })
+        Ok(RedactionInputs { files, unavailable })
     }
 
     fn redaction_source(&self, target: Uuid, source: Uuid) -> Result<SourceFile> {
@@ -462,6 +487,77 @@ impl Project {
             .map(digest))
     }
 
+    pub(super) fn redaction_draft_digest(
+        &self,
+        space: &Space,
+        target: Uuid,
+        source: Uuid,
+    ) -> Result<String> {
+        self.draft_render_digest(target, source, preserve_animation(space, target)?)
+    }
+
+    fn draft_render_digest(&self, target: Uuid, source: Uuid, preserve: bool) -> Result<String> {
+        Ok(digest(&serde_json::to_vec(&(
+            "content-redaction-draft-render-v1",
+            source,
+            preserve,
+            self.redaction_draft_rows(target, source)?,
+            self.redaction_plan(target, source)?,
+            self.pdf_plans(target, source)?,
+        ))?))
+    }
+
+    pub fn begin_draft_redaction(&mut self, target: Uuid, id: Uuid) -> Result<RedactionInputs> {
+        let (space, _, _) = self.read_data_head()?;
+        let preserve = preserve_animation(&space, target)?;
+        let inputs = self.redaction_inputs(target)?;
+        if inputs.files.is_empty() || inputs.unavailable != 0 {
+            return Err(Error::Link(
+                "REDACTION_INPUT_MISSING",
+                "Connect available files before rendering",
+            ));
+        }
+        let digests = inputs
+            .files
+            .iter()
+            .map(|file| {
+                if !file.supported {
+                    return Err(unsupported());
+                }
+                Ok((
+                    file.source_version,
+                    self.draft_render_digest(target, file.source_version, preserve)?,
+                ))
+            })
+            .collect::<Result<_>>()?;
+        if self.redaction_drafts.renders.len() >= 4
+            || self.redaction_drafts.renders.contains_key(&id)
+        {
+            return Err(Error::Limit);
+        }
+        self.redaction_outputs.remove(&target);
+        self.redaction_drafts.renders.insert(
+            id,
+            DraftRender {
+                target,
+                digests,
+                pages: BTreeMap::new(),
+            },
+        );
+        Ok(inputs)
+    }
+
+    pub fn discard_draft_redaction(&mut self, target: Uuid, id: Uuid) {
+        if self
+            .redaction_drafts
+            .renders
+            .get(&id)
+            .is_some_and(|draft| draft.target == target)
+        {
+            self.redaction_drafts.renders.remove(&id);
+        }
+    }
+
     fn prepare_redacted_image(
         &self,
         target: Uuid,
@@ -491,11 +587,49 @@ impl Project {
         })
     }
 
+    fn prepare_redacted_image_draft(
+        &self,
+        target: Uuid,
+        source: &mut SourceFile,
+        plan_digest: String,
+        checkpoint: &mut impl FnMut() -> Result<()>,
+    ) -> Result<Prepared> {
+        let source_version = source.version_id();
+        let current = self.draft_mask((target, source_version, 0))?;
+        let (binding, regions) = match current {
+            Some((binding, regions)) => (Some(binding), regions),
+            None => match self.redaction_plan(target, source_version)? {
+                Some(bytes) => {
+                    let saved: Plan = serde_json::from_slice(&bytes).map_err(|_| outdated())?;
+                    (Some(saved.draft_binding()?), saved.regions)
+                }
+                None => (None, Vec::new()),
+            },
+        };
+        let (identity, image, plan, qr_review) = render(self, source, regions, checkpoint)?;
+        if !plan.regions.is_empty() && binding.as_deref() != Some(plan.draft_binding()?.as_str()) {
+            return Err(outdated());
+        }
+        qr_review.require_complete()?;
+        Ok(Prepared {
+            identity,
+            bytes: image.bytes,
+            format: AssetFormat::Png,
+            approval_digest: plan_digest,
+            verification: Verification::Png {
+                width: plan.width,
+                height: plan.height,
+                pixel_sha256: plan.preview_pixel_sha256,
+            },
+        })
+    }
+
     pub fn run_redaction(
         &mut self,
         target: Uuid,
         batch_id: Uuid,
         pdfs: Option<&BTreeMap<Uuid, PreparedRedactionPdf>>,
+        use_drafts: bool,
         mut observe: impl FnMut(u64, u64) -> Result<()>,
     ) -> Result<usize> {
         let (space, _, _) = self.read_data_head()?;
@@ -503,6 +637,23 @@ impl Project {
         let preserve_animation = preserve_animation(&space, target)?;
         if sources.is_empty() || unavailable != 0 {
             return Err(review_required());
+        }
+        let draft = if use_drafts {
+            Some(
+                self.redaction_drafts
+                    .renders
+                    .remove(&batch_id)
+                    .filter(|draft| draft.target == target)
+                    .ok_or_else(outdated)?,
+            )
+        } else {
+            None
+        };
+        if draft
+            .as_ref()
+            .is_some_and(|draft| draft.digests.len() != sources.len())
+        {
+            return Err(outdated());
         }
         let mut outputs = Vec::new();
         let mut receipts_out = Vec::new();
@@ -518,19 +669,45 @@ impl Project {
             if input_bytes > receipts::MAX_RELEASE_BYTES {
                 return Err(Error::Limit);
             }
-            let prepared = if let Some(renderer) = self.redaction_page_renderer(source) {
+            let current_digest = if let Some(draft) = &draft {
+                let version = source.version_id();
+                let current = self.draft_render_digest(target, version, preserve_animation)?;
+                if draft.digests.get(&version) != Some(&current) {
+                    return Err(outdated());
+                }
+                Some(current)
+            } else {
+                None
+            };
+            let mut prepared = if let Some(renderer) = self.redaction_page_renderer(source) {
                 let document = pdfs.and_then(|inputs| inputs.get(&source.version_id()));
+                let checked = if let Some(draft) = &draft {
+                    Some(draft.pages.get(&source.version_id()).ok_or_else(outdated)?)
+                } else {
+                    None
+                };
                 self.prepare_redacted_pages(
                     target,
                     source,
                     document,
                     renderer,
                     preserve_animation,
+                    checked,
+                    &mut checkpoint,
+                )?
+            } else if let Some(current_digest) = &current_digest {
+                self.prepare_redacted_image_draft(
+                    target,
+                    source,
+                    current_digest.clone(),
                     &mut checkpoint,
                 )?
             } else {
                 self.prepare_redacted_image(target, source, &mut checkpoint)?
             };
+            if let Some(current_digest) = current_digest {
+                prepared.approval_digest = current_digest;
+            }
             output_bytes = output_bytes
                 .checked_add(prepared.bytes.len() as u64)
                 .ok_or(Error::Limit)?;
@@ -593,6 +770,14 @@ impl Project {
             recheck_source(self, source, receipt.source_digest(), || {
                 observe(total - 1, total)
             })?;
+            if let Some(draft) = &draft {
+                let version = source.version_id();
+                if draft.digests.get(&version)
+                    != Some(&self.redaction_draft_digest(&space, target, version)?)
+                {
+                    return Err(outdated());
+                }
+            }
         }
         observe(total, total)?;
         receipts::replace_batch(&self.connection, target, &receipts_out)?;
@@ -680,9 +865,9 @@ impl Project {
                         "Result",
                         "Coverage",
                         if animated {
-                            "All approved animation states and playback timing"
+                            "All animation states and playback timing"
                         } else {
-                            "Complete for the approved raster pages"
+                            "Complete for the rendered raster pages"
                         },
                     ),
                     ("Result", "Independent verification", "Passed"),

@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { ScopeKind } from './data-links';
+import type { PlotScopeKind, ScopeKind } from './data-links';
+import { exposureKind, type ExposureSettings } from './exposure-analysis';
+import { ExposureMonitor } from './exposure-monitor';
 import { pixelRegion, type MeasureKind, type Region, type ScopeAnalysis } from './scope-analysis';
 import { defaultScopeSettings, drawScope, histogramLevel, histogramRangeCounts, scopePlot, scopeReadout,
   type LevelSelection, type ScopeSettings } from './scope-plot';
 import { prepareScopeAcceleration, requestScopeAnalysis, scopeAccelerationVersion, subscribeScopeAcceleration } from './scope-gpu';
 import { getScopeMedia, loadScopePixels, readScopeMedia, scopeMediaKey, subscribeScopeMedia,
   videoFrameTime, type ScopeBufferSource, type ScopeFrame, type ScopeSource } from './scope-media';
-import { loadVideoScopeFrame, videoFormat } from './video-player';
+import { loadVideoScopeFrame, videoFormat, VideoPlayer } from './video-player';
 
-const scopeLabels: Record<ScopeKind, string> = {
+const scopeLabels: Record<PlotScopeKind, string> = {
   vectorscope: 'Vectorscope', histogram: 'Histogram', rgbParade: 'RGB Parade', waveform: 'Waveform',
 };
 const number = new Intl.NumberFormat();
@@ -116,14 +118,23 @@ function RegionPicker({ pixels, selection, onChange }: {
   </div>;
 }
 
-export function SpaceScope({ id, projectId, kind, source, buffer, active = true, expanded = false,
-  emptyMessage = 'Connect one image or video' }: {
-  id: string; projectId: string; kind: ScopeKind; source?: ScopeSource; buffer?: ScopeBufferSource;
+type MonitorProps = {
+  id: string; projectId: string; source?: ScopeSource; buffer?: ScopeBufferSource;
   active?: boolean; expanded?: boolean; emptyMessage?: string;
-}) {
+  exposure?: ExposureSettings; onExposureChange?: (settings: ExposureSettings) => void;
+};
+
+export function SpaceScope({ kind, ...props }: MonitorProps & { kind: ScopeKind }) {
+  return exposureKind(kind) ? <ExposureMonitor kind={kind} {...props} /> : <PlotScope kind={kind} {...props} />;
+}
+
+function PlotScope({ id, projectId, kind, source, buffer, active = true, expanded = false,
+  emptyMessage = 'Connect one image or video' }: MonitorProps & { kind: PlotScopeKind }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [cursor, setCursor] = useState<Point>();
   const [selecting, showSelection] = useState(false);
+  const [showVideo, setShowVideo] = useState(false);
+  const video = source && videoFormat(source.asset.format) ? source.asset.format : undefined;
   const [stored, update] = useScopeSettings(projectId + ':' + id);
   const key = buffer?.key ?? (source && scopeMediaKey(source));
   const family = buffer?.family ?? key;
@@ -318,6 +329,7 @@ export function SpaceScope({ id, projectId, kind, source, buffer, active = true,
           onClick={event => { if (event.ctrlKey) { event.preventDefault(); update({ skinLine: false }); } }} onChange={event => update({ skinLine: event.currentTarget.checked })} />
         Skin tone guide
       </label>}
+      {video && <button aria-expanded={showVideo} onClick={() => setShowVideo(value => !value)}>Video controls</button>}
       <button disabled={!frame} aria-expanded={selecting} onClick={() => showSelection(value => !value)}>Analysis area</button>
       {selectedRegion && <>
         <span>{selectedRegion.right - selectedRegion.left} × {selectedRegion.bottom - selectedRegion.top} px</span>
@@ -327,6 +339,9 @@ export function SpaceScope({ id, projectId, kind, source, buffer, active = true,
     {expanded && selecting && frame &&
       <RegionPicker key={key} pixels={frame.pixels} selection={region}
         onChange={region => update({ region, regionSource: family })} />}
+    {expanded && showVideo && video && source && <div className="exposure-video">
+      <VideoPlayer key={key} {...source} format={video} name={source.asset.name} card active={active} transportOnly />
+    </div>}
     <div className="space-scope-plot" {...trackPointer}>
       <canvas ref={canvas} aria-label={scopeLabels[kind] + ' trace'} data-render-backend={result?.backend} />
       {expanded && cursor && <div className="space-scope-crosshair" aria-hidden="true">

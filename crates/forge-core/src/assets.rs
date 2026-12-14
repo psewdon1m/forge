@@ -1,9 +1,10 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     fs,
     io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
@@ -377,6 +378,7 @@ pub(crate) struct AssetStore {
     blobs: Dir,
     locations: RefCell<AssetLocations>,
     working_files: RefCell<Option<HashMap<u64, Vec<String>>>>,
+    import_reuse_deadline: Cell<Option<Instant>>,
 }
 
 pub(crate) struct ImportBatch<'a> {
@@ -406,6 +408,7 @@ impl AssetStore {
             blobs: root.open_dir_nofollow("assets")?,
             locations: RefCell::new(AssetLocations::load(db)?),
             working_files: RefCell::default(),
+            import_reuse_deadline: Cell::default(),
         })
     }
 
@@ -873,20 +876,61 @@ impl AssetStore {
         Ok((image, color))
     }
 
-    pub(crate) fn export_scope_pixels(&self, asset: &AssetRef, destination: &Path) -> Result<()> {
+    pub(crate) fn export_scope_pixels(
+        &self,
+        asset: &AssetRef,
+        destination: &Path,
+        sample_mode: crate::editor::ScopeSample,
+    ) -> Result<()> {
         let original = self.read_image_bytes(asset, || Ok(()))?;
-        Self::export_scope_pixel_bytes(original, asset.format, destination)
+        Self::export_scope_pixel_bytes(original, asset.format, destination, sample_mode)
     }
 
     pub(crate) fn export_scope_pixel_bytes(
         original: Vec<u8>,
         format: AssetFormat,
         destination: &Path,
+        sample_mode: crate::editor::ScopeSample,
     ) -> Result<()> {
+        use crate::editor::ScopeSample;
         use crate::palette::{ColorSource, PngColor, sample};
 
         if !crate::data_links::is_image(format) {
             return Err(Error::Invalid("Connect an image to the scope"));
+        }
+        if sample_mode == ScopeSample::Native {
+            if !matches!(
+                format,
+                AssetFormat::Png | AssetFormat::Tiff | AssetFormat::Jpeg
+            ) {
+                return Err(Error::Invalid(
+                    "Native RGB analysis accepts PNG, TIFF or JPEG",
+                ));
+            }
+            let (image, _) = Self::analysis_image_bytes(original, format, &mut || Ok(()))?;
+            let pixels = image.into_rgba32f();
+            return publish_export(destination, |output| {
+                write_exposure_scope(output, &pixels, 3)
+            });
+        }
+        if sample_mode == ScopeSample::Exposure
+            && matches!(format, AssetFormat::Raw | AssetFormat::Exr)
+        {
+            let pixels = if format == AssetFormat::Raw {
+                let settings = crate::editor::RawDevelop::default();
+                rendered_images::develop_raw(&original, settings.exposure, settings.balance)?
+            } else {
+                let catalog = rendered_images::exr_catalog(original.as_slice())?;
+                let pass = catalog
+                    .passes
+                    .iter()
+                    .find(|pass| pass.color)
+                    .ok_or(Error::Invalid("Connect a color OpenEXR pass"))?;
+                rendered_images::exr_pass(&original, &pass.id)?.0
+            };
+            return publish_export(destination, |output| {
+                write_exposure_scope(output, &pixels, 1)
+            });
         }
         let (mut image, color) = if matches!(
             format,
@@ -899,6 +943,18 @@ impl AssetStore {
         } else {
             Self::analysis_image_bytes(original, format, &mut || Ok(()))?
         };
+        if sample_mode == ScopeSample::Exposure
+            && matches!(color, ColorSource::Png(PngColor::Srgb))
+            && matches!(
+                image,
+                DynamicImage::ImageRgb16(_) | DynamicImage::ImageRgba16(_)
+            )
+        {
+            let pixels = image.into_rgba32f();
+            return publish_export(destination, |output| {
+                write_exposure_scope(output, &pixels, 2)
+            });
+        }
         if matches!(color, ColorSource::Decoder) {
             image
                 .apply_color_space(image::metadata::Cicp::SRGB, Default::default())
@@ -1256,12 +1312,18 @@ impl AssetStore {
         if let Some(batch) = import_batch {
             let candidates = import_candidates(db, batch.items, format, file_bytes)?;
             let local = storage::project_relative(batch.project_path, source)?;
-            let working = if local.is_some() {
-                Vec::new()
+            if local.is_none() {
+                self.start_import_reuse_search();
+            }
+            let working = if local.is_none() && candidates.is_empty() {
+                Some(self.root_candidates(file_bytes, &mut || progress(0, file_bytes))?)
             } else {
-                self.root_candidates(file_bytes)?
+                None
             };
-            if local.is_some() || !candidates.is_empty() || !working.is_empty() {
+            if local.is_some()
+                || !candidates.is_empty()
+                || working.as_ref().is_some_and(|paths| !paths.is_empty())
+            {
                 // Check for an existing blob before reserving disk space for a copy.
                 let mut budget = *remaining;
                 let (bytes, digest) = copy_and_hash_progress(
@@ -1303,6 +1365,10 @@ impl AssetStore {
                     }
                     Some(local)
                 } else {
+                    let working = match working {
+                        Some(paths) => paths,
+                        None => self.root_candidates(file_bytes, &mut checkpoint)?,
+                    };
                     self.find_working_copy(&working, &asset, &mut checkpoint)?
                 };
                 if let Some(path) = reference {
@@ -1599,6 +1665,24 @@ impl Write for AssetPrefix {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+pub(crate) fn write_exposure_scope(
+    output: &mut impl Write,
+    image: &image::Rgba32FImage,
+    encoding: u32,
+) -> Result<()> {
+    crate::editor::dimensions(image.width(), image.height())?;
+    write_scope_header(output, image.width(), image.height())?;
+    output.write_all(b"FEX1")?;
+    output.write_all(&encoding.to_le_bytes())?;
+    let mut buffer = Vec::with_capacity(64 * 1024);
+    for samples in image.as_raw().chunks(16 * 1024) {
+        buffer.clear();
+        buffer.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
+        output.write_all(&buffer)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn write_scope_header(output: &mut impl Write, width: u32, height: u32) -> Result<()> {
@@ -2099,4 +2183,57 @@ fn validate_docx(file: &mut File) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod exposure_scope_tests {
+    use super::*;
+    use crate::editor::ScopeSample;
+
+    fn exported_samples(bytes: &[u8], encoding: u32) -> Vec<f32> {
+        assert_eq!(&bytes[0..4], &1u32.to_le_bytes());
+        assert_eq!(&bytes[4..8], &1u32.to_le_bytes());
+        assert_eq!(&bytes[8..12], b"FEX1");
+        assert_eq!(&bytes[12..16], &encoding.to_le_bytes());
+        bytes[16..]
+            .chunks_exact(4)
+            .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn exposure_scope_keeps_native_png16_code_values() {
+        let pixel =
+            image::ImageBuffer::from_pixel(1, 1, image::Rgba([4_201u16, 32_769, 60_924, 65_535]));
+        let mut png = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba16(pixel)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let temp = crate::local_tool::Scratch::empty("exposure.raw").unwrap();
+        let file = &temp.file;
+        AssetStore::export_scope_pixel_bytes(
+            png.into_inner(),
+            AssetFormat::Png,
+            &file,
+            ScopeSample::Native,
+        )
+        .unwrap();
+        let bytes = std::fs::read(file).unwrap();
+        let expected = [4_201u16, 32_769, 60_924, 65_535].map(|code| f32::from(code) / 65_535.);
+        assert_eq!(exported_samples(&bytes, 3), expected);
+    }
+
+    #[test]
+    fn exposure_scope_keeps_linear_exr_below_black_and_above_white() {
+        let pixels = image::Rgba32FImage::from_pixel(1, 1, image::Rgba([-0.05, 0.18, 2.5, 1.0]));
+        let exr = encode_linear_exr(&pixels).unwrap();
+        let temp = crate::local_tool::Scratch::empty("exposure.raw").unwrap();
+        let file = &temp.file;
+        AssetStore::export_scope_pixel_bytes(exr, AssetFormat::Exr, file, ScopeSample::Exposure)
+            .unwrap();
+        let bytes = std::fs::read(file).unwrap();
+        for (actual, expected) in exported_samples(&bytes, 1).iter().zip(pixels.as_raw()) {
+            assert!((actual - expected).abs() < 0.0001);
+        }
+    }
 }

@@ -1,7 +1,7 @@
 import { useMemo, useState, type KeyboardEvent } from 'react';
 
 const definitions = {
-  addObject: { label: 'Add object in Space', keys: ['Tab'] },
+  addObject: { label: 'New node in Space', keys: ['Tab'] },
   newProject: { label: 'New project', keys: ['Ctrl+Shift+N'] },
   webSearch: { label: 'Web search', keys: ['Ctrl+N'] },
   openProject: { label: 'Open project', keys: ['Ctrl+O'] },

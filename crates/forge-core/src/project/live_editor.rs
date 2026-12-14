@@ -231,6 +231,9 @@ impl Project {
         if editor.is_some() {
             return Ok(editor);
         }
+        if let Some(file) = self.open_dataset_csv_asset(asset)? {
+            return Ok(Some(file));
+        }
         match self.open_cleaner_asset(asset)? {
             Some(file) => Ok(Some(file)),
             None => match self.open_redaction_asset(asset)? {

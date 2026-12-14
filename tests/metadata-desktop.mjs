@@ -193,7 +193,7 @@ try {
   await choose([camera]);
   await page.getByRole('button', { name: 'Import files', exact: true }).click();
   await imported(1);
-  await chromeCommand(page, 'Add object', 'Add Metadata Inspection');
+  await chromeCommand(page, 'New node', 'Metadata Inspection');
   await expect(page.getByText('2 objects · 0 links')).toBeVisible();
   const created = await view();
   const file = created.space.nodes.find(node => node.content.kind === 'asset');
@@ -229,6 +229,12 @@ try {
   await fields().getByRole('button', { name: 'Show import source' }).click();
   await expect(fields().getByText('https://example.test/camera.jpg', { exact: true })).toBeVisible();
   await expect(fields().getByText('camera.xmp', { exact: true })).toBeVisible();
+  const originPanel = fields().getByRole('region', { name: 'Import source', exact: true });
+  const originStatus = await fields().getByRole('status', { name: 'Origin status' }).boundingBox();
+  const originButton = await originPanel.getByRole('button', { name: 'Hide import source' }).boundingBox();
+  assert(originButton.y - (originStatus.y + originStatus.height) >= 7);
+  const observationRows = originPanel.getByRole('region', { name: 'First observation' }).locator('dl > div');
+  assert(await observationRows.count() > 3);
   await writeFile(camera + ':Zone.Identifier', '[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/updated.jpg\r\n');
   await expect.poll(async () => {
     const origin = await page.evaluate(input => window.forge.project.metadataOrigin(input), {
@@ -317,6 +323,20 @@ try {
   assert.equal(lineage.ok, true, JSON.stringify(lineage.error));
   const versions = lineage.value.findings.find(item => item.code === 'forgeVersions').evidence.versions;
   assert.deepEqual(versions.map(item => item.versionId), [newVersion, file.content.asset.versionId]);
+  const visualSelection = { ...target, resultId: second.id, versionId: newVersion, fileSha256: lineage.value.fileSha256 };
+  const staleComparison = await page.evaluate(input => window.forge.project.metadataComparisonPreview(input), {
+    ...visualSelection, fileSha256: '0'.repeat(64), side: { kind: 'current' },
+  });
+  assert.equal(staleComparison.error?.code, 'SOURCE_CHANGED');
+  await fields().getByRole('button', { name: 'Forensic', exact: true }).click();
+  const compareVersions = fields().getByRole('region', { name: 'Before and after comparison' });
+  await compareVersions.getByRole('button', { name: 'Compare before and after' }).click();
+  const comparisonViews = compareVersions.locator('.comparison-layer img');
+  await expect(comparisonViews).toHaveCount(2, { timeout: 20_000 });
+  assert.notEqual(await comparisonViews.nth(0).getAttribute('src'), await comparisonViews.nth(1).getAttribute('src'));
+  await compareVersions.getByRole('button', { name: 'Opacity', exact: true }).click();
+  await expect(compareVersions.locator('.comparison-stage')).toHaveAttribute('data-mode', 'opacity');
+  await compareVersions.getByRole('button', { name: 'Close comparison' }).click();
   const staleForensic = await page.evaluate(input => window.forge.project.metadataForensic(input), {
     ...target, resultId: first.id, versionId: file.content.asset.versionId,
   });
@@ -342,9 +362,9 @@ try {
   assert.equal(history.value.length, 2);
   await back();
 
-  await chromeCommand(page, 'Add object', 'Add Gallery');
+  await chromeCommand(page, 'New node', 'Gallery');
   await expect(page.getByText('3 objects · 1 links')).toBeVisible();
-  await chromeCommand(page, 'Add object', 'Add Metadata Inspection');
+  await chromeCommand(page, 'New node', 'Metadata Inspection');
   await expect(page.getByText('4 objects · 1 links')).toBeVisible();
   const collection = await view();
   const gallery = collection.space.nodes.find(node => node.content.typeId === 'forge.gallery');
@@ -450,8 +470,8 @@ try {
   await resizeWindow(1440, 900);
   const liveFile = path.join(project, 'live.json');
   await writeFile(liveFile, '{"initial":1}');
-  await chromeCommand(page, 'Add object', 'Add Directory');
-  await chromeCommand(page, 'Add object', 'Add Metadata Inspection');
+  await chromeCommand(page, 'New node', 'Directory');
+  await chromeCommand(page, 'New node', 'Metadata Inspection');
   const liveSpace = (await view()).space;
   const directory = liveSpace.nodes.find(node => node.content.typeId === 'forge.directory');
   const liveNode = liveSpace.nodes.find(node => node.content.typeId === 'forge.metadata' && ![metadata.id, metadata2.id].includes(node.id));

@@ -13,7 +13,7 @@ import { LayoutStage, type DrawingTool, type LayoutStageHandle, type LayoutTool 
 import { readLayoutGuides, type LayoutGuide } from './layout-alignment';
 import { LayoutToolMenu } from './layout-tool-menu';
 import { LayoutExportManager, LayoutQuickExport } from './layout-export-panel';
-import { importedLayoutSource, LayoutImportPanel, useLayoutImports, type LayoutInput } from './layout-import-panel';
+import { importedLayoutSource, LayoutImportPanel, useLayoutImports, type LayoutInput, type LayoutSource } from './layout-import-panel';
 import { loadLayoutArtwork, useLayoutArtworkMedia } from './layout-artwork-media';
 import { LayoutDockPanel, layoutPanelIds, layoutPanelNames, readLayoutPanels, type FloatingPanelPosition,
   type LayoutPanelId, type LayoutPanelSide } from './layout-panels';
@@ -34,7 +34,7 @@ const primitives = [
 const icons = { rectangle: Square, ellipse: Circle, line: Minus, arrow: ArrowUpRight, polygon: Triangle, star: Star,
   path: PenTool, text: Type, image: ImagePlus, video: Video, group: Folder,
   adjustment: SlidersHorizontal, boolean: SquareStack };
-const panelIcons = { layers: Layers, properties: Settings2, export: FolderOutput, import: FolderOpen };
+const panelIcons = { layers: Layers, properties: Settings2, export: FolderOutput, import: FolderOpen, workspace: SlidersHorizontal };
 
 function displayName(layer: LayoutLayer) {
   return layer.name?.trim() || (layer.kind === 'boolean' && layer.operation ? booleanOperations[layer.operation] : layerNames[layer.kind]);
@@ -52,19 +52,20 @@ function rowTarget(row: HTMLElement): LayoutTarget {
 type TreeDrag = { pointer: number; x: number; y: number; previous: LayoutTarget[]; mode: SelectionMode; dragging: boolean; copy?: LayoutTarget[] };
 export type LayoutSaveHandle = { flush: () => Promise<boolean>; drop: (token: string, client: LayoutPoint) => Promise<void> };
 
-export function LayoutPlain({ projectId, nodeId, config, inputs, importRevision, inputRevision, directoryEpoch, onImport, busy, visible, status, saveRef, onSave, onRun, onDirty }: {
+export function LayoutPlain({ projectId, nodeId, config, inputs, importRevision, inputRevision, directoryEpoch, onImport, onAutoMask, busy, visible, status, saveRef, onSave, onRun, onDirty }: {
   projectId: string; nodeId: string; config: WorkflowConfig; inputs: LayoutInput[]; importRevision: string; inputRevision: DataLink[]; directoryEpoch: number;
-  onImport: (dropToken?: string) => Promise<AssetRef[] | void> | undefined; busy: boolean; visible: boolean; status?: WorkflowStatus;
+  onImport: (dropToken?: string) => Promise<AssetRef[] | void> | undefined;
+  onAutoMask: (versionId: string) => Promise<AssetRef>; busy: boolean; visible: boolean; status?: WorkflowStatus;
   saveRef: Ref<LayoutSaveHandle>; onSave: (settings: WorkflowConfig) => Promise<boolean>; onRun: (request: LayoutExportRequest) => Promise<void>;
   onDirty: (dirty: boolean) => void;
 }) {
   const [frames, setFrames] = useState(() => [...readLayout(config.canvas), readCanvasLayers(config.canvasLayers)]);
   const hasSaved = useRef(typeof config.canvas === 'string');
-  const [canvasColor, setCanvasColor] = useState(() => readLayoutPaint(config.canvasColor, '#ffffff'));
-  const [panelColor, setPanelColor] = useState(() => readLayoutPaint(config.panelColor, undefined));
+  const [canvasColor, setCanvasColor] = useState(() => readLayoutPaint(config.canvasColor, '#dadada'));
+  const [panelColor, setPanelColor] = useState(() => readLayoutPaint(config.panelColor ?? '#ff55a0', undefined));
   const [accent, setAccent] = useState(() => readLayoutPaint(config.accentColor, '#286355'));
-  const [panelBorder, setPanelBorder] = useState(() => readLayoutPaint(config.panelBorderColor, undefined));
-  const [showRulers, setShowRulers] = useState(config.showRulers === 1);
+  const [panelBorder, setPanelBorder] = useState(() => readLayoutPaint(config.panelBorderColor ?? '#bababa', undefined));
+  const [showRulers, setShowRulers] = useState(config.showRulers !== 0);
   const [guides, setGuides] = useState<LayoutGuide[]>(() => readLayoutGuides(config.guides));
   const [snapping, setSnapping] = useState(config.snapping !== 0);
   const [docks, setDocks] = useState(() => readLayoutPanels(config.panels));
@@ -96,6 +97,8 @@ export function LayoutPlain({ projectId, nodeId, config, inputs, importRevision,
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const panelId = useId();
   const [importing, setImporting] = useState(false);
+  const [masking, setMasking] = useState<string>();
+  const [maskStatus, setMaskStatus] = useState<string>();
   const importWork = useRef<Promise<void>>(undefined);
   const stage = useRef<LayoutStageHandle>(null);
   const { catalog: sources, loading: loadingSources, issues: sourceIssues } = useLayoutImports(projectId, nodeId, inputs, importRevision, inputRevision, directoryEpoch);
@@ -163,6 +166,27 @@ export function LayoutPlain({ projectId, nodeId, config, inputs, importRevision,
     drop: (token, client) => importLatest.current(token, client),
   }), []);
 
+  async function maskImage(input: LayoutSource) {
+    if (disabled || masking) return;
+    setMasking(input.id);
+    setMaskStatus('Applying Auto Mask…');
+    const target = focused && !focused.locked && focused.layer.source === input.id ? focused.layer.id : undefined;
+    try {
+      if (!await flush()) throw new Error('Could not save Layout before applying Auto Mask.');
+      const generated = importedLayoutSource(nodeId, await onAutoMask(input.asset.versionId));
+      if (target) changeLayers(frame.id, new Map([[target, { source: generated.id }]]));
+      else {
+        setSource(generated.id);
+        setTool('image');
+      }
+      setMaskStatus(generated.asset.name + ' added to Imported.');
+    } catch (error) {
+      setMaskStatus(error instanceof Error ? error.message : 'Auto Mask failed.');
+    } finally {
+      setMasking(undefined);
+    }
+  }
+
   function importMedia(token?: string, client?: LayoutPoint) {
     if (disabled || importWork.current) return Promise.resolve();
     const point = stage.current?.point(client) ?? { x: 0, y: 0 };
@@ -175,22 +199,29 @@ export function LayoutPlain({ projectId, nodeId, config, inputs, importRevision,
       const count = Math.max(0, layerLimit - flattenLayers(board.items).length);
       const added: LayoutLayer[] = [];
       const signal = new AbortController().signal;
-      for (const [index, asset] of files.slice(0, count).entries()) {
-        const entry = importedLayoutSource(nodeId, asset);
-        const image = await loadLayoutArtwork(projectId, nodeId, entry, signal).catch(() => undefined);
-        if (image) previewCache.current.set(entry.id, { version: asset.versionId, image });
-        const ratio = image?.width && image.height ? image.width / image.height : 1.5;
-        const maxWidth = Math.min(320, board.id === layoutCanvasId ? 320 : board.width);
-        const maxHeight = Math.min(320, board.id === layoutCanvasId ? 320 : board.height);
-        const width = Math.max(1, Math.min(maxWidth, maxHeight * ratio));
-        const height = Math.max(1, width / ratio);
-        const offset = index * 24;
-        const x = point.x - board.x + offset;
-        const y = point.y - board.y + offset;
-        added.push({ ...newLayer('image', {
-          x: board.id === layoutCanvasId ? limit(x, -100000, 100000) : limit(x, 0, Math.max(0, board.width - width)),
-          y: board.id === layoutCanvasId ? limit(y, -100000, 100000) : limit(y, 0, Math.max(0, board.height - height)), width, height,
-        }, entry.id), name: asset.name });
+      const entries = files.slice(0, count).map(asset => importedLayoutSource(nodeId, asset));
+      for (let offset = 0; offset < entries.length; offset += 3) {
+        const batch = entries.slice(offset, offset + 3);
+        const previews = await Promise.all(batch.map(entry =>
+          loadLayoutArtwork(projectId, nodeId, entry, signal).catch(() => undefined)));
+        for (const [indexInBatch, entry] of batch.entries()) {
+          const { asset } = entry;
+          const image = previews[indexInBatch];
+          const index = offset + indexInBatch;
+          if (image) previewCache.current.set(entry.id, { version: asset.versionId, image });
+          const ratio = image?.width && image.height ? image.width / image.height : 1.5;
+          const maxWidth = Math.min(320, board.id === layoutCanvasId ? 320 : board.width);
+          const maxHeight = Math.min(320, board.id === layoutCanvasId ? 320 : board.height);
+          const width = Math.max(1, Math.min(maxWidth, maxHeight * ratio));
+          const height = Math.max(1, width / ratio);
+          const stagger = index * 24;
+          const x = point.x - board.x + stagger;
+          const y = point.y - board.y + stagger;
+          added.push({ ...newLayer('image', {
+            x: board.id === layoutCanvasId ? limit(x, -100000, 100000) : limit(x, 0, Math.max(0, board.width - width)),
+            y: board.id === layoutCanvasId ? limit(y, -100000, 100000) : limit(y, 0, Math.max(0, board.height - height)), width, height,
+          }, entry.id), name: asset.name });
+        }
       }
       if (!added.length) return;
       flushSync(() => {
@@ -244,7 +275,7 @@ export function LayoutPlain({ projectId, nodeId, config, inputs, importRevision,
       id: `${panelId}-${id}`, name: layoutPanelNames[id], side, open, row, floating, front: frontPanel === id,
       index: side === 'left' ? row : openDocks[side].length - 1 - row,
       onMove: (destination: LayoutPanelSide) => setDocks(current => ({ ...current, [id]: { open: current[id].open, side: destination } })),
-      onFloat: () => positionPanel(id, { x: side === 'left' ? .12 : .88, y: .12 + .24 * layoutPanelIds.indexOf(id) }),
+      onFloat: () => positionPanel(id, { x: side === 'left' ? .12 : .88, y: .12 + .18 * layoutPanelIds.indexOf(id) }),
       onPosition: (position: FloatingPanelPosition) => positionPanel(id, position),
       canvasPoint: (client: LayoutPoint) => stage.current?.point(client),
       canvasZoom: () => stage.current?.zoom,
@@ -759,10 +790,9 @@ export function LayoutPlain({ projectId, nodeId, config, inputs, importRevision,
           <Crop size={16}/></button>}
       </>}>
     {layerPanel}
-    <LayoutDockPanel {...panelProps('properties')} className="layout-properties">
+    <LayoutDockPanel {...panelProps('workspace')} className="layout-properties">
       <div className="layout-property-scroll">
-        <details className="layout-workspace-colors">
-          <summary>Workspace settings</summary>
+        <div className="layout-workspace-colors">
           <fieldset disabled={disabled}>
             <LayoutPaintPicker label="Canvas color" paint={canvasColor} onChange={setCanvasColor}/>
             <label className="layout-link-color"><input type="checkbox" checked={!panelColor}
@@ -774,7 +804,11 @@ export function LayoutPlain({ projectId, nodeId, config, inputs, importRevision,
             <label><input type="checkbox" checked={showRulers} onChange={event => setShowRulers(event.currentTarget.checked)}/> Show rulers and guides</label>
             <label><input type="checkbox" checked={snapping} onChange={event => setSnapping(event.currentTarget.checked)}/> Snap to objects and guides</label>
           </fieldset>
-        </details>
+        </div>
+      </div>
+    </LayoutDockPanel>
+    <LayoutDockPanel {...panelProps('properties')} className="layout-properties">
+      <div className="layout-property-scroll">
         {selected.length > 1 ? <p className="layout-selection-count">{selected.length} elements selected</p> :
           (frame.id !== layoutCanvasId || focused) && <LayoutInspector frame={frame} layer={focused?.layer} offset={focused ?? { x: 0, y: 0 }} disabled={disabled || !!focused?.locked}
             booleanOperand={container?.kind === 'boolean'}
@@ -790,6 +824,7 @@ export function LayoutPlain({ projectId, nodeId, config, inputs, importRevision,
     <LayoutDockPanel {...panelProps('import')} className="layout-import-manager">
       <LayoutImportPanel disabled={disabled} catalog={sources} issues={sourceIssues}
         loading={loadingSources} importing={importing} selected={linked}
+        masking={masking} maskStatus={maskStatus} onMask={item => void maskImage(item)}
         onImport={() => void importMedia()} onPlace={id => { setSource(id); setTool('image'); }}/>
     </LayoutDockPanel>
     </LayoutStage>

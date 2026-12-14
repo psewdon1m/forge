@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { MetadataIntelligence, MetadataIntelligenceProgress, MetadataSelection } from './project-api';
+import { openComponent } from './component-navigation';
+import type { MetadataIntelligence, MetadataIntelligenceProgress, MetadataSelection, PipelineComponentId } from './project-api';
 import { useMetadataReport } from './metadata-report';
 
 type Unit = MetadataIntelligence['units'][number];
@@ -46,6 +47,7 @@ export function IntelligenceEvidence({ video, image, canRerun, automaticRunning,
   const [objectLabels, setObjectLabels] = useState('');
   const [progress, setProgress] = useState<MetadataIntelligenceProgress | null>(null);
   const [message, setMessage] = useState('');
+  const [requiredComponent, setRequiredComponent] = useState<PipelineComponentId>();
   const [query, setQuery] = useState('');
   const [focused, setFocused] = useState<number>();
   const [count, setCount] = useState(12);
@@ -71,6 +73,7 @@ export function IntelligenceEvidence({ video, image, canRerun, automaticRunning,
     setBusy(true);
     setProgress(null);
     setMessage('');
+    setRequiredComponent(undefined);
     try {
       const objectQueries = objectLabels.split(',').map(label => label.trim()).filter(Boolean);
       const speechLimitMs = fullVideo && transcribe && speechScope === 'sample' ? 30_000 : undefined;
@@ -79,7 +82,11 @@ export function IntelligenceEvidence({ video, image, canRerun, automaticRunning,
         defaultProfile: !transcribe && !fullVideo && objectQueries.length === 0,
       });
       if (result?.ok) { setReport(result.value); setQuery(''); setFocused(undefined); setCount(12); }
-      else setMessage(result?.error.message ?? 'Intelligence analysis is unavailable.');
+      else {
+        setMessage(result?.error.message ?? 'Intelligence analysis is unavailable.');
+        if (result?.error.code === 'COMPONENT_OWL_VIT_REQUIRED') setRequiredComponent('owlVit');
+        if (result?.error.code === 'COMPONENT_WHISPER_REQUIRED') setRequiredComponent('whisper');
+      }
     } catch { setMessage('Could not analyze this file.'); }
     finally { setProgress(null); setBusy(false); }
   }
@@ -107,7 +114,7 @@ export function IntelligenceEvidence({ video, image, canRerun, automaticRunning,
         <h3>Content analysis</h3>
         {image && <label className="metadata-report-field">Objects to find (optional, English, comma-separated)
           <input value={objectLabels} maxLength={640} disabled={analyzing || saving}
-            data-help="Enter up to eight English descriptions for OWL-ViT. Leave blank to use the default YOLOX detector."
+            data-help="Enter up to eight English descriptions to search with the OWL-ViT download. Leave blank to use the default YOLOX detector."
             placeholder="helmet, American flag" onChange={event => setObjectLabels(event.target.value)} />
         </label>}
         <div className="metadata-report-actions">
@@ -126,7 +133,7 @@ export function IntelligenceEvidence({ video, image, canRerun, automaticRunning,
           <option value="everyFrame">Every frame</option><option value="sampled">Every two seconds</option>
         </select></label>
         <label className="metadata-report-check"><input type="checkbox" checked={includeSpeech}
-          data-help="Run local Whisper on the selected portion of the audio tracks."
+          data-help="Use the Local speech transcription download to run Whisper on the selected portion of the audio tracks."
           onChange={event => setIncludeSpeech(event.target.checked)} />
           Transcribe audio locally with Whisper</label>
         {includeSpeech && <>
@@ -149,6 +156,8 @@ export function IntelligenceEvidence({ video, image, canRerun, automaticRunning,
       : progress?.phase === 'queued' ? 'Waiting for the privacy analysis queue…'
       : progress?.phase === 'verify' ? 'Verifying selected version…' : 'Analyzing…'
       : message}</p>
+    {requiredComponent && <button type="button" onClick={() => openComponent(requiredComponent)}
+      data-help="Open the required download’s card in Settings → Components.">Open component settings</button>}
     {report && <>
       {report.source.sha256 && <p className="metadata-report-hash"><span>SHA-256</span><code>{report.source.sha256}</code></p>}
       {report.timeline ? <section className="metadata-report-panel" aria-label="Full video timeline">
@@ -175,26 +184,29 @@ export function IntelligenceEvidence({ video, image, canRerun, automaticRunning,
       <section className="metadata-report-panel">
       {report.summary.length > 0 && <>
         <h3>Key excerpts</h3>
-        <ul>{report.summary.map(id => <li key={id}>
-          <button type="button" onClick={() => evidence(id)}>Show evidence {id}</button>{' '}{byId.get(id)?.text}
+        <ul className="metadata-evidence-rows">{report.summary.map(id => <li key={id}>
+          <div className="metadata-evidence-row"><span>{byId.get(id)?.text}</span>
+            <button type="button" onClick={() => evidence(id)}>Show evidence {id}</button></div>
         </li>)}</ul>
       </>}
       {report.categories.length > 0 && <>
         <h3>Inferred topics</h3>
-        <ul>{report.categories.map(item => <li key={item.label}>
-          {item.label} · {item.matched.join(', ')}{' '}
-          <button type="button" onClick={() => evidence(item.evidence[0])}>Show evidence {item.evidence[0]}</button>
+        <ul className="metadata-evidence-rows">{report.categories.map(item => <li key={item.label}>
+          <div className="metadata-evidence-row"><span>{item.label} · {item.matched.join(', ')}</span>
+            <button type="button" onClick={() => evidence(item.evidence[0])}>Show evidence {item.evidence[0]}</button></div>
         </li>)}</ul>
       </>}
       {report.language && <p>Inferred text language {report.language.label}</p>}
       {report.keywords.length > 0 && <details><summary>Keywords</summary>
-        <ul>{report.keywords.map(item => <li key={item.term}>{item.term} · {item.count}{' '}
-          <button type="button" onClick={() => evidence(item.evidence[0])}>Show evidence {item.evidence[0]}</button>
+        <ul className="metadata-evidence-rows">{report.keywords.map(item => <li key={item.term}>
+          <div className="metadata-evidence-row"><span>{item.term} · {item.count}</span>
+            <button type="button" onClick={() => evidence(item.evidence[0])}>Show evidence {item.evidence[0]}</button></div>
         </li>)}</ul>
       </details>}
       {report.entities.length > 0 && <details><summary>Extracted entities</summary>
-        <ul>{report.entities.map(item => <li key={item.type + item.value}>{item.type} · {item.value}{' '}
-          <button type="button" onClick={() => evidence(item.evidence[0])}>Show evidence {item.evidence[0]}</button>
+        <ul className="metadata-evidence-rows">{report.entities.map(item => <li key={item.type + item.value}>
+          <div className="metadata-evidence-row"><span>{item.type} · {item.value}</span>
+            <button type="button" onClick={() => evidence(item.evidence[0])}>Show evidence {item.evidence[0]}</button></div>
         </li>)}</ul>
       </details>}
       <h3 ref={extract} tabIndex={-1}>Text evidence</h3>
@@ -202,7 +214,7 @@ export function IntelligenceEvidence({ video, image, canRerun, automaticRunning,
         <label className="metadata-report-field">Find in text <input value={query} data-help="Filter extracted text and transcripts in this report."
           onChange={event => { setQuery(event.target.value); setFocused(undefined); setCount(12); }} /></label>
         {focused && <button type="button" onClick={() => setFocused(undefined)}>Show all text</button>}
-        <ol>{visible.map(unit => <li key={unit.id} value={unit.id}><strong>{methodLabels[unit.method] ?? unit.method}
+        <ol className="metadata-text-evidence">{visible.map(unit => <li key={unit.id} value={unit.id}><strong>{methodLabels[unit.method] ?? unit.method}
           {coordinate(unit.location) && ' · ' + coordinate(unit.location)}</strong><p>{unit.text}</p></li>)}</ol>
         {!focused && visible.length === count && report.units.length > count &&
           <button type="button" onClick={() => setCount(value => value + 12)}>Show more text</button>}

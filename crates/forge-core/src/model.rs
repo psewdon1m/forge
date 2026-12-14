@@ -213,6 +213,12 @@ pub enum Change {
         id: Uuid,
         text: String,
     },
+    EditArrow {
+        id: Uuid,
+        position: Position,
+        size: NodeSize,
+        payload: String,
+    },
     SetDirectoryFolder {
         id: Uuid,
         folder: Vec<String>,
@@ -312,6 +318,10 @@ pub enum Change {
     SetPaletteColors {
         id: Uuid,
         colors: u8,
+    },
+    SetMetadataData {
+        id: Uuid,
+        detailed: bool,
     },
     AddConnected {
         node: Node,
@@ -503,6 +513,8 @@ impl Space {
                         Dataset::decode(payload)?;
                     } else if type_id == scheme::TYPE_ID && *schema_version == 1 {
                         scheme::Document::decode(payload)?;
+                    } else if crate::reference_monitor::is_monitor(&node.content) {
+                        crate::reference_monitor::asset(&node.content)?;
                     } else if crate::workflow::known(type_id) && *schema_version == 1 {
                         crate::workflow::Document::from_content(&node.content)?;
                     } else if type_id == crate::calendar::TYPE_ID && *schema_version == 1 {
@@ -622,6 +634,52 @@ impl Space {
                 Content::Note { text: current } => *current = text,
                 _ => return Err(Error::Invalid("That object is not a note")),
             },
+            Change::EditArrow {
+                id,
+                position,
+                size,
+                payload,
+            } => {
+                let node = self.node_mut(id)?;
+                let Content::Portal {
+                    type_id,
+                    schema_version: 1,
+                    payload: previous,
+                    ..
+                } = &mut node.content
+                else {
+                    return Err(Error::Invalid("Choose an arrow"));
+                };
+                if type_id != "forge.space.arrow" {
+                    return Err(Error::Invalid("Choose an arrow"));
+                }
+                #[derive(Deserialize)]
+                struct Arrow {
+                    kind: String,
+                    points: Vec<Position>,
+                }
+                let arrow: Arrow = serde_json::from_str(&payload)
+                    .map_err(|_| Error::Invalid("Invalid arrow geometry"))?;
+                let count = arrow.points.len();
+                let valid_count = match arrow.kind.as_str() {
+                    "straight" => count == 2,
+                    "bezier" => (4..=193).contains(&count) && (count - 1).is_multiple_of(3),
+                    _ => false,
+                };
+                if !valid_count
+                    || arrow
+                        .points
+                        .iter()
+                        .any(|p| !(0.0..=1.0).contains(&p.x) || !(0.0..=1.0).contains(&p.y))
+                {
+                    return Err(Error::Invalid("Invalid arrow geometry"));
+                }
+                position.validate()?;
+                size.validate()?;
+                node.position = position;
+                node.size = Some(size);
+                *previous = payload;
+            }
             Change::SetDirectoryFolder { id, folder } => {
                 let content = &mut self.node_mut(id)?.content;
                 let mut directory = crate::directory::Directory::from_content(content)?;
@@ -650,6 +708,9 @@ impl Space {
             }
             Change::SetPaletteColors { id, colors } => {
                 crate::palette::set_colors(&mut self.node_mut(id)?.content, colors)?
+            }
+            Change::SetMetadataData { id, detailed } => {
+                data_links::set_metadata_details(&mut self.node_mut(id)?.content, detailed)?;
             }
             Change::ImportDataset { id, text, options } => {
                 Dataset::import(&mut self.node_mut(id)?.content, &text, &options)?

@@ -269,8 +269,8 @@ fn convert(scratch: &Scratch, input: &str, output: &str) -> Result<Vec<u8>> {
         (python, vec!["-I", "-c", PY_LAYER_COPY, input, output])
     } else {
         return Err(Error::Link(
-            "CLEAN_FORMAT_UNAVAILABLE",
-            "OpenUSD is required to clean binary USD layers",
+            "OPENUSD_COMPONENT_REQUIRED",
+            "Install Binary USD support in Settings → Components to clean binary USD layers",
         ));
     };
     match run_bounded(

@@ -58,7 +58,7 @@ const fixtures = {
   '07-disjoint-rectangle-clip.pdf': pdf([[combine(text, 'q 0 0 30 30 re W n', rectangle, 'Q')]]),
   '08-multiple-content-streams.pdf': pdf([[text, rectangle]]),
   '09-unexpanded-form.pdf': pdf([['q /Form Do Q']]),
-  '10-many-pages.pdf': pdf(Array.from({ length: 33 }, () => ['q Q'])),
+  '10-many-pages.pdf': pdf(Array.from({ length: 38 }, (_, page) => [page === 37 ? combine(text, rectangle) : 'q Q'])),
   '11-transformed-rectangle.pdf': pdf([[combine('q 0 1 -1 0 180 0 cm', text, '45 110 100 25 re f Q')]]),
   '12-outside-page-crop.pdf': pdf([[combine(text, rectangle)]], '/CropBox [0 0 420 100]'),
   '13-nonpainting-text.pdf': pdf([[combine(text.replace('Tf ', 'Tf 3 Tr '), rectangle)]]),
@@ -72,6 +72,7 @@ const fixtures = {
   '21-adjustment-only-before-text.pdf': pdf([[combine(adjustedText.replace('[-600 () -400 (' + secret + ')] TJ',
     '[-600 () -400] TJ (' + secret + ') Tj'), '67 110 8 30 re f')]]),
   '22-unresolved-text-font.pdf': pdf([[combine(text.replace('/F1', '/Other'), rectangle)]]),
+  '23-page-budget.pdf': pdf(Array.from({ length: 129 }, () => ['q Q'])),
 };
 const rectangles = {
   '11-transformed-rectangle.pdf': [45, 45, 70, 145],
@@ -122,14 +123,14 @@ try {
     '03-transparent-fill.pdf': ['complete', null], '04-outline-only.pdf': ['complete', null],
     '05-fill-outside-text.pdf': ['complete', null], '06-image-under-fill.pdf': ['complete', [0, 1]],
     '07-disjoint-rectangle-clip.pdf': ['complete', null], '08-multiple-content-streams.pdf': ['complete', [1, 0]],
-    '09-unexpanded-form.pdf': ['partial', null], '10-many-pages.pdf': ['limit', null],
+    '09-unexpanded-form.pdf': ['partial', null], '10-many-pages.pdf': ['complete', [1, 0], 38],
     '11-transformed-rectangle.pdf': ['complete', [1, 0]], '12-outside-page-crop.pdf': ['complete', null],
     '13-nonpainting-text.pdf': ['complete', null],
     '14-shifted-horizontal-text.pdf': ['complete', [1, 0]], '15-fill-on-unadjusted-origin.pdf': ['complete', null],
     '16-clipped-cover.pdf': ['complete', [1, 0]], '17-complex-clipping.pdf': ['partial', null],
     '18-partly-covered-image.pdf': ['complete', [0, 1]], '19-restored-clipping.pdf': ['complete', [1, 0]],
     '20-annotations-outside-page-stream.pdf': ['partial', null], '21-adjustment-only-before-text.pdf': ['complete', [1, 0]],
-    '22-unresolved-text-font.pdf': ['partial', null],
+    '22-unresolved-text-font.pdf': ['partial', null], '23-page-budget.pdf': ['limit', null],
   };
   const results = {};
   for (const [name, bytes] of Object.entries(fixtures)) {
@@ -137,14 +138,14 @@ try {
     assert.equal(report.algorithm, 'forge.metadata.forensic.v9');
     assert.equal(report.fileSha256, sha(bytes), name);
     assert.deepEqual(await readFile(path.join(project, name)), bytes, name);
-    const [coverage, counts] = expected[name] ?? ['complete', name === 'overlay-after-text.pdf' ? [1, 0] : null];
+    const [coverage, counts, page = 1] = expected[name] ?? ['complete', name === 'overlay-after-text.pdf' ? [1, 0] : null];
     const status = report.checks.find(item => item.name === 'PDF covering fills');
     assert.equal(status?.status, coverage, JSON.stringify({ name, status, checks: report.checks }));
     const found = report.findings.filter(item => item.code === 'possiblePdfCoveringFill');
     if (counts) {
       assert.equal(found.length, 1, name);
       assert.equal(found[0].confidence, 'hypothesis');
-      assert.equal(found[0].evidence.page, 1);
+      assert.equal(found[0].evidence.page, page);
       assert.deepEqual([found[0].evidence.earlierTextOperations, found[0].evidence.earlierImageOperations], counts, name);
       if (rectangles[name]) {
         assert.deepEqual(found[0].evidence.rectangleUserSpace, rectangles[name]);

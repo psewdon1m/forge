@@ -49,8 +49,8 @@ try {
   await choose([file]);
   await button(page, 'Import files').click();
   await expect.poll(async () => (await api('view')).space.nodes.length).toBe(1);
-  await chromeCommand(page, 'Add object', 'Add Pipeline');
-  await chromeCommand(page, 'Add object', 'Add Palette');
+  await chromeCommand(page, 'New node', 'Pipeline');
+  await chromeCommand(page, 'New node', 'Palette');
   await button(page, 'Fit all').click();
   const { space } = await api('view');
   const projectId = space.projectId;

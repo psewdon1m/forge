@@ -131,7 +131,7 @@ export function UpdateSettings({ version, channel, busy, hasProject, onProjectBa
   }, [following, rollback, selection]);
 
   async function check() {
-    if (!updates || checking || following || !status || status.state === 'unavailable') return;
+    if (!updates || checking || following || !status) return;
     setSelection(undefined);
     setRollback(undefined);
     setProblem(undefined);
@@ -208,11 +208,16 @@ export function UpdateSettings({ version, channel, busy, hasProject, onProjectBa
     <div role="status" aria-atomic="true">
       <p className="updates-state">{heading}</p>
       {message && <p>{message}</p>}
-      {!checking && status?.state === 'error' && status.correlationId && <p>Logs reference <code>{status.correlationId}</code></p>}
+      {!checking && (status?.state === 'error' || status?.state === 'unavailable') && status.correlationId && <p>Logs reference <code>{status.correlationId}</code></p>}
     </div>
-    <button disabled={checking || following || !status || status.state === 'unavailable'} onClick={() => void check()}>
+    <button disabled={checking || following || !status || !updates} onClick={() => void check()}>
       <ArrowDownToLine size={15} aria-hidden="true" /> Check for updates
     </button>
+    {!checking && status?.state === 'unavailable' && updates && <button type="button" onClick={() => {
+      void updates.openDownloads().then(reply => {
+        if (!reply.ok) setProblem({ message: reply.error.message });
+      }).catch(() => setProblem({ message: 'The Forge downloads page could not be opened.' }));
+    }}>Open release downloads</button>}
     {!checking && status?.state === 'available' && <div className="updates-notes">
       <h3>Forge {status.candidate.version}</h3>
       <p>{formatBytes(status.candidate.packageBytes)}</p>

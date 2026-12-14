@@ -2,7 +2,9 @@ use std::io::{Cursor, Read};
 
 use quick_xml::{NsReader, events::Event, name::ResolveResult};
 
-use crate::{Error, Result, research::MAX_TEXT};
+use crate::{
+    Error, Result, project::content_redaction::word::detached_metadata_part, research::MAX_TEXT,
+};
 
 pub(super) const MAX_DOCX_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_XML: u64 = 8 * 1024 * 1024;
@@ -88,6 +90,7 @@ fn semantic_package(archive: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Result<()> 
             return Err(unreadable());
         }
         if !member.is_dir()
+            && !detached_metadata_part(&name)
             && !matches!(
                 name.as_ref(),
                 "[Content_Types].xml"
@@ -99,6 +102,7 @@ fn semantic_package(archive: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Result<()> 
                     | "word/commentsIds.xml"
                     | "word/numbering.xml"
                     | "word/styles.xml"
+                    | "word/stylesWithEffects.xml"
                     | "word/settings.xml"
                     | "word/fontTable.xml"
                     | "word/webSettings.xml"
@@ -111,10 +115,13 @@ fn semantic_package(archive: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Result<()> 
             return Err(unreadable());
         }
     }
-    if names.contains("word/styles.xml") {
+    for name in ["word/styles.xml", "word/stylesWithEffects.xml"] {
+        if !names.contains(&name.to_ascii_lowercase()) {
+            continue;
+        }
         let mut source = Vec::new();
         archive
-            .by_name("word/styles.xml")
+            .by_name(name)
             .map_err(|_| unreadable())?
             .take(MAX_XML + 1)
             .read_to_end(&mut source)?;
@@ -183,7 +190,8 @@ fn body_text(
                         "del" | "moveFrom" => skipped_depth = Some(depth),
                         "vanish" | "webHidden" | "altChunk" | "fldChar" | "fldSimple"
                         | "object" | "pict" | "drawing" | "txbxContent" | "footnoteReference"
-                        | "endnoteReference" | "AlternateContent"
+                        | "endnoteReference" | "AlternateContent" | "dataBinding" | "customXml"
+                        | "sdt"
                             if semantic =>
                         {
                             return Err(unreadable());

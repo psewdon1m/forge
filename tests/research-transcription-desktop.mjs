@@ -11,7 +11,8 @@ import { _electron, expect } from '@playwright/test';
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const qualification = path.join(root, '.local', 'qualification');
 await mkdir(qualification, { recursive: true });
-const real = process.argv.includes('--real');
+const managed = process.argv.includes('--managed');
+const real = managed || process.argv.includes('--real');
 const run = await mkdtemp(path.join(qualification, real ? 'transcription-real-' : 'transcription-ui-'));
 const project = path.join(run, 'Speech fixture');
 const archive = path.join(run, 'transcript.zip');
@@ -82,12 +83,12 @@ if (!real) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   providerPort = server.address().port;
 }
-assert.ok(Number.isInteger(providerPort) && providerPort > 0 && providerPort <= 65535);
+if (!managed) assert.ok(Number.isInteger(providerPort) && providerPort > 0 && providerPort <= 65535);
 
 async function launch(profile) {
   const app = await _electron.launch({ executablePath, args: [root], timeout: 25_000, env: { ...process.env,
     FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, profile),
-    FORGE_QUALIFICATION_TRANSCRIPTION_PORT: String(providerPort),
+    ...(!managed && { FORGE_QUALIFICATION_TRANSCRIPTION_PORT: String(providerPort) }),
   } });
   await app.evaluate(({ dialog }, archive) => {
     globalThis.speechPicker = [];
@@ -130,7 +131,7 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Speech fixture');
   await button(page, 'Create project').click();
-  await chromeCommand(page, 'Add object', 'Add Research');
+  await chromeCommand(page, 'New node', 'Research');
   await picker(app, [recording]);
   await button(page, 'Import files').click();
   await expect(operationNotice(page, 'Import', 'success')).toBeVisible();
@@ -156,18 +157,26 @@ try {
   await expect(searchStatus).toHaveText('2 saved versions indexed');
   await button(panel, 'Transcribe automatically').click();
   const automatic = panel.getByRole('region', { name: 'Automatic transcription', exact: true });
-  await automatic.getByLabel('Transcription provider').selectOption('whisper.cpp');
+  await automatic.getByLabel('Transcription provider').selectOption(managed ? 'installed' : 'whisper.cpp');
   await automatic.getByLabel('Transcription language').selectOption('en');
   await button(automatic, 'Review recording').click();
+  if (managed) {
+    await expect(button(automatic, 'Install Local speech transcription')).toBeVisible();
+    value(await call(page, 'installPipelineComponent', 'whisper'));
+    await button(automatic, 'Review recording').click();
+    await expect(automatic.getByText(/On this device/)).toBeVisible();
+  }
   await expect(automatic.getByText(file.content.asset.versionId, { exact: true })).toBeVisible();
   await expect(automatic.getByText(oldVersion, { exact: true })).toBeVisible();
   await expect(automatic.getByText(wavSha, { exact: true })).toBeVisible();
-  await expect(button(automatic, 'Send recording')).toBeDisabled();
+  const send = button(automatic, managed ? 'Transcribe recording' : 'Send recording');
+  await expect(send).toBeDisabled();
   assert.equal(requestCount, 0);
-  await automatic.getByLabel('Allow sending this WAV').check();
-  await button(automatic, 'Send recording').click();
+  await automatic.getByLabel(managed ? 'Allow local transcription of this WAV' : 'Allow sending this WAV').check();
+  await send.click();
   const preview = automatic.getByRole('region', { name: 'Transcript preview', exact: true });
-  const recognized = real ? /the green marker shows the reference light/i : /Fixture transcript with a marker/;
+  const recognized = managed ? /my fellow Americans|ask not/i
+    : real ? /the green marker shows the reference light/i : /Fixture transcript with a marker/;
   await expect(preview.getByText(recognized)).toBeVisible({ timeout: 25_000 });
   if (!real) await expect(preview.getByText(/<img> literal provider text/)).toBeVisible();
   await button(preview, 'Save automatic transcript').click();
@@ -221,6 +230,21 @@ try {
     assert.equal((await call(page, 'transcriptionReview', input)).error.code, 'SOURCE_NOT_FOUND');
   }
 
+  const researchLogs = async () => value(await call(page, 'logsPage', { before: null, query: 'component:research' })).rows;
+  await expect.poll(async () => (await researchLogs()).some(row => row.outcome === 'success')).toBe(true);
+  const events = await researchLogs();
+  assert.ok(events.every(row => row.component === 'Research' && row.summary === 'Transcribe Research audio'
+    && Number.isInteger(row.details?.durationMs) && !row.context));
+  if (!real) {
+    assert.equal(events.filter(row => row.outcome === 'canceled' && !row.error).length, 1);
+    assert.equal(events.find(row => row.error?.code === 'TRANSCRIPTION_APPROVAL_REQUIRED')?.outcome, 'warning');
+    assert.equal(events.find(row => row.error?.code === 'TRANSCRIPTION_INVALID')?.outcome, 'error');
+  }
+  const logged = JSON.stringify(events);
+  for (const privateValue of ['voice-note.wav', '127.0.0.1', 'Fixture transcript with a marker', wavSha, saved.material.transcriptOrigin.responseSha256]) {
+    assert.ok(!logged.includes(privateValue), 'Research diagnostics exposed recording or provider details');
+  }
+
   const before = await view(page);
   assert.deepEqual(document(before, targetId).sources[0], original);
   value(await call(page, 'exportBackup', { projectId, baseRevision: before.revision }));
@@ -240,7 +264,7 @@ try {
   await expect(restoredPanel.getByText(/Transcript by whisper\.cpp/)).toBeVisible();
   await expect(restoredPanel.getByRole('region', { name: 'Saved audio and transcript' }).getByText(recognized)).toBeVisible();
 
-  const details = { outcome: 'PASS', engine: real ? 'real whisper.cpp on Windows' : 'isolated whisper.cpp HTTP fixture',
+  const details = { outcome: 'PASS', engine: managed ? 'Forge-managed Whisper' : real ? 'real whisper.cpp on Windows' : 'isolated whisper.cpp HTTP fixture',
     audioSha256: wavSha, archiveSha256: createHash('sha256').update(await readFile(archive)).digest('hex'),
     providerResponseSha256: saved.material.transcriptOrigin.responseSha256, minutes: saved.material.durationMs / 60_000,
     segmentCount: saved.material.segments.length, recognizedTextVerified: true, explicitConsent: true,

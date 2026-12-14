@@ -165,7 +165,7 @@ try {
   assert.deepEqual(await readdir(dirs.inactive), []);
 
   // Signal must rerun the persisted jobs and forward their Files to the downstream Saver.
-  await button(page.locator('.plain-header'), 'Back').click();
+  await button(page.getByRole('navigation', { name: 'Workspace path' }), 'Back').click();
   await expect(pane).toBeHidden();
   const triggered = await api('runWorkflow', { projectId, nodeId: signal });
   assert.equal(triggered.failed, 0);
@@ -192,7 +192,7 @@ try {
     await manager.getByRole('region', { name, exact: true }).getByRole('checkbox', { name: 'Active' }).uncheck();
   }
   await expect(button(manager, 'Run active (0)')).toBeDisabled();
-  await button(page.locator('.plain-header'), 'Back').click();
+  await button(page.getByRole('navigation', { name: 'Workspace path' }), 'Back').click();
   await expect.poll(async () => (await activeJobs()).length).toBe(0);
   const skipped = await api('runWorkflow', { projectId, nodeId: signal });
   assert.equal(skipped.failed, 0);

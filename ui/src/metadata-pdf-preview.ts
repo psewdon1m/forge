@@ -2,6 +2,11 @@ import { AnnotationMode, getDocument, PDFWorker, type RenderTask } from 'pdfjs-d
 import PreviewWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&inline';
 
 export async function renderPdfPreview(bytes: Uint8Array, signal: AbortSignal, edge = 448): Promise<string | undefined> {
+  return (await renderPdfPagePreview(bytes, signal, 1, edge, AnnotationMode.DISABLE)).src;
+}
+
+export async function renderPdfPagePreview(bytes: Uint8Array, signal: AbortSignal, pageNumber: number, edge = 1440,
+  annotationMode = AnnotationMode.ENABLE) {
   signal.throwIfAborted();
   const port = new PreviewWorker();
   const worker = PDFWorker.create({ port });
@@ -26,17 +31,18 @@ export async function renderPdfPreview(bytes: Uint8Array, signal: AbortSignal, e
   port.addEventListener('error', stop, { once: true });
   try {
     const document = await Promise.race([loading.promise, interrupted]);
-    const page = await Promise.race([document.getPage(1), interrupted]);
+    if (pageNumber > document.numPages) return { pages: document.numPages };
+    const page = await Promise.race([document.getPage(pageNumber), interrupted]);
     const natural = page.getViewport({ scale: 1 });
     const longest = Math.max(natural.width, natural.height);
-    if (!(longest > 0 && Number.isFinite(longest))) return;
+    if (!(longest > 0 && Number.isFinite(longest))) return { pages: document.numPages };
     const viewport = page.getViewport({ scale: Math.min(1536, Math.max(16, edge)) / longest });
     const canvas = window.document.createElement('canvas');
     canvas.width = Math.max(1, Math.ceil(viewport.width));
     canvas.height = Math.max(1, Math.ceil(viewport.height));
-    drawing = page.render({ canvas, viewport, annotationMode: AnnotationMode.DISABLE, background: '#fff' });
+    drawing = page.render({ canvas, viewport, annotationMode, background: '#fff' });
     await Promise.race([drawing.promise, interrupted]);
-    return canvas.toDataURL('image/png');
+    return { pages: document.numPages, src: canvas.toDataURL('image/png') };
   } finally {
     window.clearTimeout(deadline);
     signal.removeEventListener('abort', stop);

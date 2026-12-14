@@ -18,6 +18,35 @@ pub(crate) const POOL: &str = "forge.pool";
 const MAX_LINKS: usize = 50_000;
 const MAX_ITEMS: usize = 5_000;
 
+pub(crate) fn metadata_details_enabled(content: &Content) -> bool {
+    matches!(content, Content::Portal { type_id, schema_version: 1, payload, .. }
+        if type_id == METADATA && serde_json::from_str::<serde_json::Value>(payload)
+            .ok().and_then(|value| value["privateData"].as_bool()) == Some(true))
+}
+
+pub(crate) fn set_metadata_details(content: &mut Content, detailed: bool) -> Result<()> {
+    let Content::Portal {
+        type_id,
+        schema_version: 1,
+        payload,
+        ..
+    } = content
+    else {
+        return Err(Error::Invalid("Expected a Metadata Inspection node"));
+    };
+    if type_id != METADATA {
+        return Err(Error::Invalid("Expected a Metadata Inspection node"));
+    }
+    let mut settings: serde_json::Map<String, serde_json::Value> = serde_json::from_str(payload)?;
+    if detailed {
+        settings.insert("privateData".into(), true.into());
+    } else {
+        settings.remove("privateData");
+    }
+    *payload = serde_json::to_string(&settings)?;
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash, Serialize)]
 pub enum DataType {
     FileCollection,
@@ -428,7 +457,10 @@ fn output(content: &Content, port: &str) -> Option<DataType> {
             (Some(crate::directory::DIRECTORY_TYPE), "fileCount" | "folderSize") => {
                 Some(DataType::TextContent)
             }
-            (Some(GALLERY), "images") => Some(DataType::ImageCollection),
+            (Some(GALLERY), "images")
+            | (Some(crate::reference_monitor::TYPE_ID), crate::reference_monitor::PORT) => {
+                Some(DataType::ImageCollection)
+            }
             (Some(crate::editor::TYPE_ID), "batch") => Some(DataType::FileCollection),
             (Some(crate::cinema::TYPE_ID), "batch") => Some(DataType::FileCollection),
             (Some(crate::editor::TYPE_ID), crate::editor::OUTPUT_PORT) => {
@@ -445,6 +477,8 @@ fn output(content: &Content, port: &str) -> Option<DataType> {
                 Some(DataType::ChecklistCompletionRecords)
             }
             (Some(crate::dataset::TYPE_ID), "rows") => Some(DataType::TabularData),
+            (Some(crate::dataset::TYPE_ID), "files") => Some(DataType::FileCollection),
+            (Some(crate::dataset::TYPE_ID), "signal") => Some(DataType::Signal),
             (Some(crate::intelligent::TYPE_ID), "data") => Some(DataType::TableSource),
             (Some(crate::scheme::TYPE_ID), "graph") => Some(DataType::GraphData),
             (Some(crate::scheme::TYPE_ID), "text") => Some(DataType::TextContent),
@@ -526,6 +560,7 @@ fn input(content: &Content, port: &str, data_type: DataType) -> Option<usize> {
         return Some(8);
     }
     match (portal_type(content), port, data_type) {
+        (Some(crate::dataset::TYPE_ID), "trigger", DataType::Signal) => Some(1),
         (Some(crate::cinema::TYPE_ID), "url", DataType::TextContent) => Some(1),
         (Some(kind), "audio", DataType::FileCollection) if crate::workflow::audio_scope(kind) => {
             Some(1)
@@ -625,15 +660,16 @@ pub(crate) fn is_gallery_input(content: &Content, port: &str) -> bool {
 }
 
 fn gallery_source(content: &Content, port: &str) -> bool {
-    match content {
-        Content::Asset { asset } => is_gallery_media(asset.format),
-        _ => matches!(
-            (portal_type(content), port),
-            (Some(GALLERY), "images")
-                | (Some(crate::directory::DIRECTORY_TYPE), "files")
-                | (Some(crate::editor::TYPE_ID), crate::editor::OUTPUT_PORT)
-        ),
-    }
+    crate::reference_monitor::output(content, port)
+        || match content {
+            Content::Asset { asset } => is_gallery_media(asset.format),
+            _ => matches!(
+                (portal_type(content), port),
+                (Some(GALLERY), "images")
+                    | (Some(crate::directory::DIRECTORY_TYPE), "files")
+                    | (Some(crate::editor::TYPE_ID), crate::editor::OUTPUT_PORT)
+            ),
+        }
 }
 
 fn audio_scope_format(format: AssetFormat) -> bool {
@@ -652,21 +688,22 @@ pub(crate) fn comparison_format(format: AssetFormat) -> bool {
 }
 
 pub(crate) fn comparison_source(content: &Content, port: &str) -> bool {
-    match content {
-        Content::Asset { asset } => {
-            matches!(port, "files" | "images") && comparison_format(asset.format)
+    crate::reference_monitor::output(content, port)
+        || match content {
+            Content::Asset { asset } => {
+                matches!(port, "files" | "images") && comparison_format(asset.format)
+            }
+            Content::Portal { type_id, .. } if type_id == POOL => port == "out",
+            _ if crate::file_filter::Filter::from_content(content).is_some() => {
+                output(content, port).is_some()
+            }
+            _ => matches!(
+                (portal_type(content), port),
+                (Some(GALLERY), "images" | "files")
+                    | (Some(crate::workflow::EDITOR), "files")
+                    | (Some(crate::editor::TYPE_ID), crate::editor::OUTPUT_PORT)
+            ),
         }
-        Content::Portal { type_id, .. } if type_id == POOL => port == "out",
-        _ if crate::file_filter::Filter::from_content(content).is_some() => {
-            output(content, port).is_some()
-        }
-        _ => matches!(
-            (portal_type(content), port),
-            (Some(GALLERY), "images" | "files")
-                | (Some(crate::workflow::EDITOR), "files")
-                | (Some(crate::editor::TYPE_ID), crate::editor::OUTPUT_PORT)
-        ),
-    }
 }
 
 fn opaque(content: &Content) -> bool {
@@ -697,6 +734,7 @@ fn opaque(content: &Content) -> bool {
                     | crate::calendar::TYPE_ID
                     | crate::web_sources::TYPE_ID
                     | crate::workflow::INDICATOR
+                    | crate::reference_monitor::TYPE_ID
             )
         )
 }
@@ -1124,6 +1162,7 @@ fn check_endpoints(
     }
     if portal_type(recipient) == Some(crate::editor::TYPE_ID)
         && matches!(target_port, "mediaA" | "mediaB")
+        && !crate::reference_monitor::output(provider, source_port)
         && !matches!(provider, Content::Asset { asset }
             if matches!(source_port, "files" | "images") && (audio_scope_format(asset.format) || is_gallery_media(asset.format)))
     {
@@ -1134,6 +1173,7 @@ fn check_endpoints(
     }
     if portal_type(recipient) == Some(crate::editor::TYPE_ID)
         && target_port == crate::editor::INPUT_PORT
+        && !crate::reference_monitor::output(provider, source_port)
         && !match provider {
             Content::Asset { asset } => {
                 matches!(source_port, "images" | "files")
@@ -1173,6 +1213,7 @@ fn check_endpoints(
     }
     if portal_type(recipient) == Some(PALETTE)
         && target_port == "images"
+        && !crate::reference_monitor::output(provider, source_port)
         && !match provider {
             Content::Asset { asset } => {
                 (source_port == "images" && is_image(asset.format))
@@ -1204,6 +1245,8 @@ fn check_endpoints(
     }
     if target_port == "media"
         && portal_type(recipient).is_some_and(crate::workflow::scope)
+        && !crate::reference_monitor::output(provider, source_port)
+        && !(portal_type(provider) == Some(crate::workflow::EDITOR) && source_port == "files")
         && !matches!(provider, Content::Asset { asset }
             if is_image(asset.format) || crate::video::is_video(asset.format))
     {

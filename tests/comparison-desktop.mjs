@@ -33,7 +33,7 @@ try {
   const plane = () => page.getByRole('region', { name: 'Comparison', exact: true });
   const menu = () => page.getByRole('region', { name: 'Data Links', exact: true });
   const fit = () => button(page, 'Fit all').click();
-  const make = name => chromeCommand(page, 'Add object', 'Add ' + name);
+  const make = name => chromeCommand(page, 'New node', name);
   const apply = async change => {
     const state = await view();
     return invoke('apply', { projectId: state.space.projectId, baseRevision: state.revision, operationId: randomUUID(), change });

@@ -43,7 +43,7 @@ try {
   await page.getByLabel('Project name', { exact: true }).fill('Close guard');
   await page.getByRole('button', { name: 'Create project', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Close guard', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Add note', exact: true }).click();
+  await page.getByRole('button', { name: 'Note', exact: true }).click();
   await expect(noteCard()).toBeVisible();
   await expect(editor()).toBeFocused();
   await expect(noteBody()).toHaveText('');
@@ -54,22 +54,22 @@ try {
     return [borderTopWidth, borderRightWidth, borderBottomWidth, borderLeftWidth];
   }), ['0px', '0px', '0px', '1px']);
   await expect(noteCard().locator('.react-flow__handle-right[title="TextContent"]')).toHaveCount(1);
-  await expect(noteCard().locator('.note-output-label')).toHaveText('Text');
+  await expect(noteCard().locator('.card-output-label:not(.card-input-label)')).toHaveText('Text');
   assert.deepEqual(await card.evaluate(node => {
     const bounds = node.getBoundingClientRect();
-    const label = node.querySelector('.note-output-label').getBoundingClientRect();
+    const label = node.querySelector('.card-output-label:not(.card-input-label)').getBoundingClientRect();
     const port = node.querySelector('.react-flow__handle-right').getBoundingClientRect();
     const body = node.querySelector('.card-body').getBoundingClientRect();
     return {
       inside: label.left >= bounds.left && label.right <= bounds.right,
       beforePort: label.right < port.left,
       aligned: Math.abs((label.top + label.bottom) - (port.top + port.bottom)) <= 2,
-      clearOfText: body.right <= label.left,
+      clearOfText: body.bottom <= label.top,
     };
   }), { inside: true, beforePort: true, aligned: true, clearOfText: true });
-  const oneLine = await card.evaluate(node => node.getBoundingClientRect().height);
+  const oneLine = await noteBody().evaluate(node => node.getBoundingClientRect().height);
   await editor().fill('One\nTwo\nThree');
-  await expect.poll(() => card.evaluate(node => node.getBoundingClientRect().height)).toBeGreaterThan(oneLine * 2.8);
+  await expect.poll(() => noteBody().evaluate(node => node.getBoundingClientRect().height)).toBeGreaterThan(oneLine * 2.8);
   await editor().clear();
   await editor().press('Control+s');
   await expect(noteCard()).toBeVisible();
@@ -103,7 +103,7 @@ try {
   }
   await page.keyboard.press('Escape');
 
-  await page.getByRole('button', { name: 'Add note', exact: true }).click();
+  await page.getByRole('button', { name: 'Note', exact: true }).click();
   await expect(editor()).toBeFocused();
   await expect(noteCard().locator('.card-body').getByRole('button')).toHaveCount(0);
   await expect(editor()).toHaveCSS('border-width', '0px');

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { GripVertical } from 'lucide-react';
+import { GripVertical, X } from 'lucide-react';
 import type { ChecklistItem } from './project-api';
 
 export const checklistType = 'forge.checklist';
@@ -25,29 +25,31 @@ function TaskCheckbox({ item, items, busy, onChange }: ChecklistItems & { item: 
     }} />;
 }
 
-export function ChecklistPreview({ items, busy, onChange }: ChecklistItems) {
-  return <>
-    <span>{checklistSummary(items)}</span>
-    {items.length > 0 && <ul className="checklist-preview" aria-label="Checklist preview">
-      {items.map(item => <li key={item.id}>
-        <TaskCheckbox item={item} items={items} busy={busy} onChange={onChange} />
-        <span>{item.label}</span>
-      </li>)}
-    </ul>}
-  </>;
+function TaskCompletion({ item }: { item: ChecklistItem }) {
+  if (!item.done) return null;
+  return <small className="checklist-completion">{item.completion
+    ? <>Completed <time dateTime={item.completion.occurredAt}>{new Date(item.completion.occurredAt).toLocaleString()}</time> · revision {item.completion.revision}</>
+    : 'Completed · time unavailable'}</small>;
 }
 
-export function Checklist({ items, busy, ready, label, onDraftChange, onAdd, onChange }: ChecklistItems & {
-  ready: boolean;
-  label: string;
-  onDraftChange: (label: string) => void;
-  onAdd: () => void;
+export function ChecklistPreview(props: ChecklistItems) {
+  return <Checklist {...props} preview />;
+}
+
+export function Checklist({ items, busy, ready = false, label = '', onDraftChange, onAdd, onChange, preview = false }: ChecklistItems & {
+  ready?: boolean;
+  label?: string;
+  onDraftChange?: (label: string) => void;
+  onAdd?: () => void;
+  preview?: boolean;
 }) {
   const taskRows = useRef(new Map<string, HTMLLIElement>());
   const restoreFocus = useRef<string | undefined>(undefined);
   const newTask = useRef<HTMLInputElement>(null);
   const focused = useRef(false);
   const dragged = useRef<string | undefined>(undefined);
+  const editingLabel = useRef<string | undefined>(undefined);
+  const [labelEdit, setLabelEdit] = useState<string>();
   const [dropTarget, setDropTarget] = useState<{ id: string; after: boolean }>();
 
   useLayoutEffect(() => {
@@ -82,14 +84,24 @@ export function Checklist({ items, busy, ready, label, onDraftChange, onAdd, onC
     setDropTarget(undefined);
   }
 
-  return <section className="checklist" aria-label="Checklist tasks">
+  function finishLabel(item: ChecklistItem, value?: string) {
+    if (editingLabel.current !== item.id) return;
+    editingLabel.current = undefined;
+    setLabelEdit(undefined);
+    const label = value?.trim();
+    if (label && label !== item.label && !busy) {
+      onChange(items.map(task => task.id === item.id ? { ...task, label } : task));
+    }
+  }
+
+  return <section className={preview ? 'checklist checklist-preview' : 'checklist'} data-preview={preview || undefined} aria-label={preview ? undefined : 'Checklist tasks'}>
     <span>{checklistSummary(items)}</span>
-    {items.length > 0 && <ul className="project-list checklist-list">
-      {items.map((item, index) => <li key={item.id} tabIndex={0} ref={node => {
+    {items.length > 0 && <ul className="project-list checklist-list" aria-label={preview ? 'Checklist preview' : undefined}>
+      {items.map((item, index) => <li key={item.id} tabIndex={preview ? undefined : 0} ref={node => {
         if (node) taskRows.current.set(item.id, node);
         else taskRows.current.delete(item.id);
       }} data-drop={dropTarget?.id === item.id ? (dropTarget.after ? 'after' : 'before') : undefined} onKeyDown={event => {
-        if (!event.altKey) return;
+        if (preview || !event.altKey) return;
         if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
         event.preventDefault();
         const after = event.key === 'ArrowDown';
@@ -113,28 +125,42 @@ export function Checklist({ items, busy, ready, label, onDraftChange, onAdd, onC
         move(id, item.id, event.clientY >= bounds.top + bounds.height / 2);
         clearDrag();
       }}>
-        <span className="checklist-grip" draggable={!busy} title="Drag to reorder" onDragStart={event => {
+        <span className="checklist-grip" draggable={!preview && !busy} title="Drag to reorder" onDragStart={event => {
           dragged.current = item.id;
           event.dataTransfer.effectAllowed = 'move';
           event.dataTransfer.setData('text/plain', item.id);
           event.dataTransfer.setDragImage(event.currentTarget.closest('li') ?? event.currentTarget, 0, 0);
         }} onDragEnd={clearDrag}><GripVertical size={15} aria-hidden /></span>
         <div className="checklist-task">
-          <label><TaskCheckbox item={item} items={items} busy={busy} onChange={onChange} />{item.label}</label>
-          {item.done && <small className="checklist-completion">
-            {item.completion
-              ? <>Completed <time dateTime={item.completion.occurredAt}>{new Date(item.completion.occurredAt).toLocaleString()}</time> · revision {item.completion.revision}</>
-              : 'Completed · time unavailable'}
-          </small>}
+          <div className="checklist-label">
+            <TaskCheckbox item={item} items={items} busy={busy} onChange={onChange} />
+            {preview ? <span className="checklist-task-label">{item.label}</span> : labelEdit === item.id
+              ? <textarea className="checklist-task-label checklist-task-edit nodrag nopan nokey" aria-label="Edit task"
+                defaultValue={item.label} maxLength={240} rows={1} autoFocus
+                onBlur={event => finishLabel(item, event.currentTarget.value)}
+                onKeyDown={event => {
+                  event.stopPropagation();
+                  if (event.key !== 'Enter' && event.key !== 'Escape') return;
+                  event.preventDefault();
+                  finishLabel(item, event.key === 'Enter' ? event.currentTarget.value : undefined);
+                  taskRows.current.get(item.id)?.focus({ preventScroll: true });
+                }} />
+              : <button type="button" className="checklist-task-label" title="Edit task" disabled={busy} onClick={() => {
+                editingLabel.current = item.id;
+                setLabelEdit(item.id);
+              }}>{item.label}</button>}
+          </div>
+          <TaskCompletion item={item} />
         </div>
-        <button disabled={busy} onClick={() => onChange(items.filter(task => task.id !== item.id))} aria-label={'Remove ' + item.label}>Remove</button>
+        <button className="checklist-remove" type="button" disabled={busy} title="Remove task"
+          onClick={() => onChange(items.filter(task => task.id !== item.id))} aria-label={'Remove ' + item.label}><X size={13} /></button>
       </li>)}
     </ul>}
-    <form onSubmit={event => {
+    <form inert={preview} onSubmit={event => {
       event.preventDefault();
-      if (label.trim() && items.length < 100 && !busy) onAdd();
+      if (label.trim() && items.length < 100 && !busy) onAdd?.();
     }}>
-      <label>New task<input ref={newTask} value={label} maxLength={240} readOnly={busy} onChange={event => onDraftChange(event.currentTarget.value)} /></label>
+      <label>New task<input ref={newTask} value={label} maxLength={240} readOnly={busy} onChange={event => onDraftChange?.(event.currentTarget.value)} /></label>
       <button className="primary" disabled={busy || !label.trim() || items.length >= 100}>Add task</button>
     </form>
   </section>;

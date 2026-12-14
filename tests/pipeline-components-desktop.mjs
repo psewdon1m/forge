@@ -5,15 +5,19 @@ import path from 'node:path';
 import executablePath from 'electron';
 import { _electron, expect } from '@playwright/test';
 import { chromeCommand, openSpaceNode } from './chrome-command.mjs';
+import { stageBuiltInComponents } from '../apps/desktop/pipeline-components.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const parent = path.join(root, '.local', 'qualification');
 await mkdir(parent, { recursive: true });
 const run = await mkdtemp(path.join(parent, 'pipeline-components-'));
+await stageBuiltInComponents(path.join(root, '.local', 'builtin-components'), path.join(root, '.local', 'component-downloads'));
 const installedProfile = process.env.FORGE_QUALIFIED_PIPELINE_COMPONENTS_PROFILE;
 const photo = process.env.FORGE_QUALIFIED_PIPELINE_COMPONENTS_PHOTO;
+const profile = installedProfile ?? path.join(run, 'Profile');
+if (!installedProfile) await mkdir(profile);
 const app = await _electron.launch({ executablePath, args: [root], env: {
-  ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: installedProfile ?? path.join(run, 'Profile'),
+  ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: profile,
 } });
 try {
   const page = await app.firstWindow();
@@ -51,7 +55,7 @@ try {
   await choose([image]);
   await button(page, 'Import files').click();
   await expect.poll(async () => (await view()).space.nodes.length).toBe(1);
-  await chromeCommand(page, 'Add object', 'Add Pipeline');
+  await chromeCommand(page, 'New node', 'Pipeline');
   const { space } = await view();
   const projectId = space.projectId;
   const source = space.nodes.find(node => node.content.asset);
@@ -67,7 +71,9 @@ try {
     kind, id: randomUUID(), position: { x, y: 140 }, height: 500, width: 328, text: '', component,
   });
   const auto = stage('autoMask', 420, { kind: 'autoMask' });
-  const sam = stage('selectObject', 780, { kind: 'selectObject', prompt: 'dog', points: [], candidate: 0 });
+  const sam = stage('selectObject', 780, {
+    kind: 'selectObject', prompt: process.env.FORGE_QUALIFIED_PIPELINE_COMPONENTS_PROMPT ?? 'dog', points: [], candidate: 0,
+  });
   const parallax = stage('parallax', 1140, { kind: 'parallax', strength: 0.08, x: 0.4, y: 0 });
   const line = (from, to, sourcePort = 'image', targetPort) => ({
     from, to, id: randomUUID(), route: 'orthogonal', text: '', sourcePort, targetPort,
@@ -110,18 +116,20 @@ try {
     }
     return { opaque, clear, sample };
   });
-  let dog;
+  let subject;
+  const components = await api('pipelineComponentsStatus');
+  assert.deepEqual(components.filter(component => component.builtIn && component.state === 'installed').map(item => item.id),
+    ['biRefNetV2', 'parallax']);
   if (!installedProfile) {
-    await button(node(auto.id), 'Run').click();
-    const settings = page.getByRole('region', { name: 'BiRefNet v2' });
+    await button(node(sam.id), 'Run').click();
+    const settings = page.getByRole('region', { name: 'Object masks from text and points' });
     await expect(settings).toHaveAttribute('data-selected', 'true');
-    await expect(settings.getByRole('button', { name: 'License' })).toBeVisible();
+    await expect(button(settings, 'License')).toBeVisible();
     await button(page, 'Back to Pipeline').click();
     await expect(node(auto.id)).toBeVisible();
-    console.log('Missing model opens its Settings entry and returns to Pipeline.');
+    console.log('Missing SAM 3 opens its Settings entry and returns to Pipeline.');
   } else {
-    const components = await api('pipelineComponentsStatus');
-    assert.equal(components.filter(component => component.state === 'installed').length, 3);
+    assert.equal(components.find(component => component.id === 'sam3')?.state, 'installed');
     await button(node(auto.id), 'Run').click();
     await expect(selectedForeground(auto.id)).toBeVisible({ timeout: 120_000 });
     const autoMask = await coverage(auto.id);
@@ -129,9 +137,9 @@ try {
     console.log('BiRefNet photo mask contains foreground and background.');
     await button(node(sam.id), 'Run').click();
     await expect(selectedForeground(sam.id)).toBeVisible({ timeout: 120_000 });
-    dog = await coverage(sam.id);
-    assert(dog.opaque > 10 && dog.clear > 10, 'SAM text must select a real dog');
-    console.log('SAM 3 text selected a dog in the photograph.');
+    subject = await coverage(sam.id);
+    assert(subject.opaque > 10 && subject.clear > 10, 'SAM text must select the subject');
+    console.log('SAM 3 text selected the subject in the photograph.');
   }
   await button(node(parallax.id), 'Preview depth').click();
   const preview = node(parallax.id).getByRole('img', { name: 'Interactive parallax preview. Click to keep this viewpoint.' });
@@ -149,12 +157,12 @@ try {
   console.log('Parallax renders pixels and the selected viewpoint persists.');
   const selected = button(node(sam.id), 'Select a point on the input image');
   await expect(selected).toBeVisible({ timeout: 40_000 });
-  if (dog?.sample) {
+  if (subject?.sample) {
     const input = node(sam.id).getByLabel('Object description');
     await input.fill('');
     await input.press('Enter');
     const bounds = await selected.boundingBox();
-    await selected.click({ position: { x: dog.sample.x * bounds.width, y: dog.sample.y * bounds.height } });
+    await selected.click({ position: { x: subject.sample.x * bounds.width, y: subject.sample.y * bounds.height } });
   } else {
     await selected.click();
   }
@@ -177,6 +185,44 @@ try {
       return JSON.parse(saved.content.payload).canvas.elements.filter(node => node.kind === 'autoMask').length;
     }).toBe(2);
     console.log('New node menu adds Auto Mask to the saved graph.');
+
+    await chromeCommand(page, 'File', 'Settings');
+    const search = page.getByRole('searchbox', { name: 'Search settings' });
+    const componentsHeading = page.getByRole('heading', { name: 'Components', exact: true });
+    for (const term of ['Select Object', 'OWL-ViT', 'Whisper', 'OpenUSD']) {
+      await search.fill(term);
+      await search.press('Enter');
+      await expect(componentsHeading).toBeVisible();
+    }
+    await button(page, 'File analysis').click();
+    await button(page, 'Open Components').click();
+    await expect(componentsHeading).toBeVisible();
+    await button(page, 'Section guide').click();
+    await expect(page.getByRole('heading', { name: 'Manage local components', exact: true })).toBeVisible();
+    await expect(page.getByText(/Forge keeps them in the current profile when it updates/)).toBeVisible();
+    await button(page, 'Open this section in Settings').click();
+    const cards = page.locator('.settings-component');
+    await expect(cards).toHaveCount(4);
+    assert.deepEqual(await cards.evaluateAll(items => items.map(item => item.getAttribute('aria-label')).sort()), [
+      'Binary USD support', 'Find objects by description', 'Local speech transcription', 'Object masks from text and points',
+    ]);
+    const speech = page.getByRole('region', { name: 'Local speech transcription' });
+    await app.evaluate(() => {
+      globalThis.fetch = (_url, options) => new Promise((_, reject) => {
+        options.signal.throwIfAborted();
+        options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
+      });
+    });
+    await button(speech, 'Install').click();
+    await button(speech, 'Accept terms and install').click();
+    await button(speech, 'Cancel download').click();
+    await expect(speech.getByText('Component installation canceled.', { exact: true })).toBeVisible();
+    await expect(button(speech, 'Install')).toBeEnabled();
+    assert.equal((await api('pipelineComponentsStatus')).find(entry => entry.id === 'owlVit')?.state, 'available');
+    await button(page, 'View component logs').click();
+    await expect(button(page, 'Install Whisper Canceled')).toBeVisible();
+    await expect(button(page, 'Cancel Whisper download')).toBeVisible();
+    console.log('Components search, four download cards, individual cancellation and Logs passed.');
   }
   console.log('Pipeline component qualification passed.');
 } finally {

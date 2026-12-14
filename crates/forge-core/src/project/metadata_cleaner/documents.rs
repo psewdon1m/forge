@@ -1,4 +1,5 @@
-use std::{io::Write, path::Path};
+use std::{fs, io::Write, path::Path};
+use uuid::Uuid;
 
 use super::super::{
     SourceFile,
@@ -112,4 +113,40 @@ pub(super) fn stage(
     let (source, identity) =
         SourceSnapshot::read(project, file, source_limit(format), || Ok(()))?.into_parts();
     prepare(format, &source)?.stage(format, &source, &identity.sha256, destination)
+}
+
+pub(super) fn stage_pdf(
+    project: &Project,
+    file: &mut SourceFile,
+    destination: &Path,
+) -> Result<serde_json::Value> {
+    let unavailable = || {
+        Error::Link(
+            "PRIVACY_WORK_UNAVAILABLE",
+            "Stage the PDF in the private workspace",
+        )
+    };
+    let root = crate::local_tool::private_work_root()?.ok_or_else(unavailable)?;
+    let parent = destination.parent().ok_or_else(unavailable)?;
+    let payload = fs::canonicalize(parent).map_err(|_| unavailable())?;
+    let lease = payload.parent().ok_or_else(unavailable)?;
+    let managed = lease
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix("work-"))
+        .is_some_and(|id| Uuid::parse_str(id).is_ok());
+    if !destination.is_absolute()
+        || payload.file_name().is_none_or(|name| name != "payload")
+        || lease.parent() != Some(root.as_path())
+        || !managed
+    {
+        return Err(unavailable());
+    }
+    let destination = payload.join(destination.file_name().ok_or_else(unavailable)?);
+    Ok(serde_json::to_value(project.stage_privacy_document(
+        file,
+        AssetFormat::Pdf,
+        false,
+        &destination,
+    )?)?)
 }

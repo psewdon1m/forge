@@ -95,7 +95,7 @@ try {
     await button('Fit all').click();
     await documentaryCard.locator('.card-head').dblclick();
   };
-  const gallery = page.getByRole('region', { name: 'Documentary revision files' });
+  const gallery = page.getByRole('region', { name: 'Documentation revision files' });
   const runSignal = () => ok(api('runWorkflow', { projectId, nodeId: signal }));
   const list = () => ok(api('documentaryFiles', { projectId, targetId: target, offset: 0, limit: 40 }));
   const revisionLabel = gallery.locator('.documentary-revision');
@@ -208,7 +208,7 @@ try {
   const failureRecords = await recordsFor(branched.pulse);
   assert.equal(failureRecords.length, 2);
   assert(failureRecords.some(record => record.name.includes('_documentary_') &&
-    record.text.includes('Manual · Signal — Documentary — Failed')));
+    record.text.includes('Manual · Signal — Documentation — Failed')));
   assert(failureRecords.some(record => record.name.includes('_saver_') &&
     record.text.includes('Manual · Signal — Independent Saver — Success')));
   assert.equal(await readFile(path.join(directory, 'Independent', 'Input.txt'), 'utf8'), 'Independent branch');
@@ -257,7 +257,7 @@ try {
   const successRecords = await recordsFor(succeeded.pulse);
   assert.equal(successRecords.length, 2);
   assert(successRecords.some(record => record.name.includes('_documentary_') &&
-    record.text.includes('Manual · Signal — Documentary — Success')));
+    record.text.includes('Manual · Signal — Documentation — Success')));
   assert(successRecords.some(record => record.name.includes('_saver_') &&
     record.text.includes('Manual · Signal — Archive Saver — Success')));
   assert(successRecords.every(record => record.text.split('\n').length === 2 && record.text.endsWith(' — Forge ' + version + '\n')));

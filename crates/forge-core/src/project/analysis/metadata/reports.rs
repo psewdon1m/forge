@@ -384,6 +384,7 @@ impl Project {
         number: &str,
         profiles: &BTreeMap<&str, String>,
         output: &mut Vec<[String; 5]>,
+        mut details: Option<&mut table::DetailRows>,
     ) -> Result<()> {
         let mut query = self.connection.prepare(
             "SELECT kind, report FROM metadata_reports WHERE target_id = ?1 AND result_id = ?2 AND version_id = ?3 ORDER BY kind",
@@ -403,7 +404,11 @@ impl Project {
             if let Some(report) =
                 current_report(self, asset, &row.get::<_, Vec<u8>>(1)?, profile, kind)?
             {
-                PublicReport::from_private(kind, &report).append_rows(number, output);
+                if let Some(details) = details.as_deref_mut() {
+                    details.report(number, kind.label(), &report)?;
+                } else {
+                    PublicReport::from_private(kind, &report).append_rows(number, output);
+                }
             }
         }
         Ok(())

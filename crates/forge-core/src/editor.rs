@@ -15,6 +15,7 @@ mod text;
 mod transform;
 
 pub use blur::Blur;
+mod lens;
 pub use channels::{Channels, ChromaRepresentation, ColorChannel};
 #[cfg(windows)]
 pub(crate) use color_processing::{Alpha, Range};
@@ -25,6 +26,7 @@ pub(crate) use curves::CurveOperation;
 pub use curves::{CurveColorSpace, CurveInput, Curves};
 pub use generator::{Background, Frame, Generator};
 pub use inverse_matrix::InverseMatrix;
+pub use lens::Lens;
 pub use merge::Merge;
 pub use shape_mask::ShapeMask;
 pub(crate) use text::font_revision;
@@ -45,9 +47,18 @@ use uuid::Uuid;
 #[derive(Clone, Copy)]
 pub enum PreviewTarget {
     View(Uuid),
-    Scope(Uuid),
+    Scope(Uuid, ScopeSample),
     Input(Uuid, crate::scheme::ImageInput),
 }
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ScopeSample {
+    #[default]
+    Display,
+    Exposure,
+    Native,
+}
+
 mod crop;
 pub use crop::Crop;
 

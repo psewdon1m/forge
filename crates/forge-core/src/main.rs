@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     io::{self, BufRead, Read, Write},
     path::PathBuf,
     sync::{
@@ -19,10 +19,10 @@ use forge_core::{
     AnalysisPhase, ClipboardAttachment, ComparisonMediaSelection, ComparisonRequest,
     ComparisonSide, DirectoryChange, DirectorySelection, DraftRasterSet, EditRequest,
     EditTextAssetRequest, EditorExportRequest, EditorPreviewRequest, Error, ImportProgress,
-    ImportRequest, MetadataRequest, PaletteRequest, PdfRedactionRender, PreparedCleanerArchive,
-    PreparedCleanerRaster, PreparedRedactionPdf, Project, RedactionDraftAction, RedactionMaskCopy,
-    RedactionRegion, ReplaceAssetRequest, Result, Viewport, create_settings_backup,
-    inspect_settings_backup, read_settings_backup,
+    ImportRequest, MetadataComparisonSide, MetadataRequest, PaletteRequest, PdfRedactionRender,
+    PreparedCleanerArchive, PreparedCleanerRaster, PreparedRedactionPdf, Project,
+    RedactionDraftAction, RedactionMaskCopy, RedactionRegion, ReplaceAssetRequest, Result,
+    Viewport, create_settings_backup, inspect_settings_backup, read_settings_backup,
 };
 use forge_core::{PreparedSemanticPdf, SemanticRender, VisualResult};
 use serde::{Deserialize, Serialize};
@@ -73,6 +73,13 @@ enum InputFrame {
 struct Incoming {
     request: Request,
     operation_state: Option<Arc<AtomicU8>>,
+}
+
+enum CoreEvent {
+    Input(Option<Incoming>),
+    End,
+    ImportProgress(Value),
+    ImportFinished(Response),
 }
 
 #[derive(Deserialize)]
@@ -241,6 +248,9 @@ enum Command {
         base_revision: i64,
         operation_id: Uuid,
         destination: PathBuf,
+    },
+    RenderDatasetCsv {
+        node_id: Uuid,
     },
     LiveEditorInput {
         id: Uuid,
@@ -532,16 +542,14 @@ enum Command {
         binding: String,
         revision: String,
         action: RedactionDraftAction,
+        #[serde(default)]
+        draft_mode: bool,
     },
     CopyRedactionMask {
         target_id: Uuid,
         source_version: Uuid,
         request: RedactionMaskCopy,
         rendered: DraftRasterSet,
-    },
-    SetRedactionDraftRetention {
-        target_id: Uuid,
-        keep: bool,
     },
     ApproveRedaction {
         target_id: Uuid,
@@ -577,10 +585,27 @@ enum Command {
         target_id: Uuid,
         source_version: Uuid,
     },
+    BeginDraftRedaction {
+        target_id: Uuid,
+        run_id: Uuid,
+    },
+    CheckDraftRedactionPage {
+        target_id: Uuid,
+        run_id: Uuid,
+        source_version: Uuid,
+        render: PdfRedactionRender,
+        original_raster: PathBuf,
+    },
+    DiscardDraftRedaction {
+        target_id: Uuid,
+        run_id: Uuid,
+    },
     RunRedaction {
         target_id: Uuid,
         operation_id: Uuid,
         pdfs: Option<BTreeMap<Uuid, PreparedRedactionPdf>>,
+        #[serde(default)]
+        use_drafts: bool,
     },
     SemanticReview {
         target_id: Uuid,
@@ -622,11 +647,14 @@ enum Command {
     },
     SemanticReleaseWork {
         target_id: Uuid,
+        #[serde(default)]
+        from_signal: bool,
     },
     RunSemanticRelease {
         target_id: Uuid,
         operation_id: Uuid,
         prepared: PreparedSemanticPdf,
+        signal_snapshot: Option<String>,
     },
     RunMetadataCleaner {
         target_id: Uuid,
@@ -654,6 +682,13 @@ enum Command {
         version_id: Uuid,
         #[serde(default)]
         embedded: bool,
+    },
+    MetadataComparisonPreview {
+        target_id: Uuid,
+        result_id: Uuid,
+        version_id: Uuid,
+        file_sha256: String,
+        side: MetadataComparisonSide,
     },
     MetadataLocation {
         target_id: Uuid,
@@ -761,6 +796,8 @@ enum Command {
     ExportPipelineScopePixels {
         target_id: Uuid,
         scope_id: Uuid,
+        #[serde(default)]
+        sample_mode: forge_core::editor::ScopeSample,
         destination: PathBuf,
     },
     ExportPipelineDraft {
@@ -774,6 +811,8 @@ enum Command {
         preview_edge: Option<u32>,
         #[serde(default)]
         scope: bool,
+        #[serde(default)]
+        sample_mode: forge_core::editor::ScopeSample,
         input_port: Option<forge_core::scheme::ImageInput>,
     },
     RunPipelineBatch {
@@ -842,6 +881,8 @@ enum Command {
     ExportScopePixels {
         node_id: Uuid,
         version_id: Uuid,
+        #[serde(default)]
+        sample_mode: forge_core::editor::ScopeSample,
         destination: PathBuf,
     },
     ExportAsset {
@@ -981,6 +1022,7 @@ fn execute(
             hardware_acceleration,
             preview_edge,
             scope,
+            sample_mode,
             input_port,
         } => {
             forge_core::editor::set_hardware_acceleration(hardware_acceleration);
@@ -989,7 +1031,7 @@ fn execute(
                 project_id,
                 target_id,
                 if scope {
-                    forge_core::editor::PreviewTarget::Scope(view_id)
+                    forge_core::editor::PreviewTarget::Scope(view_id, sample_mode)
                 } else if let Some(port) = input_port {
                     forge_core::editor::PreviewTarget::Input(view_id, port)
                 } else {
@@ -1205,6 +1247,9 @@ fn execute(
                     &destination,
                     || observe_analysis(AnalysisPhase::Working)
                 )?)),
+                Command::RenderDatasetCsv { node_id } => {
+                    Ok(json!(project.render_dataset_csv(node_id)?))
+                }
                 Command::LiveEditorInput { id } => {
                     Ok(serde_json::to_value(project.live_editor_input(id)?)?)
                 }
@@ -1592,6 +1637,7 @@ fn execute(
                     binding,
                     revision,
                     action,
+                    draft_mode,
                 } => Ok(serde_json::to_value(project.edit_redaction_draft(
                     target_id,
                     source_version,
@@ -1599,11 +1645,8 @@ fn execute(
                     &binding,
                     &revision,
                     action,
+                    draft_mode,
                 )?)?),
-                Command::SetRedactionDraftRetention { target_id, keep } => {
-                    project.set_redaction_draft_retention(target_id, keep)?;
-                    Ok(json!({}))
-                }
                 Command::CopyRedactionMask {
                     target_id,
                     source_version,
@@ -1672,12 +1715,33 @@ fn execute(
                 } => Ok(json!(
                     project.pdf_redaction_work(target_id, source_version)?
                 )),
+                Command::BeginDraftRedaction { target_id, run_id } => Ok(serde_json::to_value(
+                    project.begin_draft_redaction(target_id, run_id)?,
+                )?),
+                Command::CheckDraftRedactionPage {
+                    target_id,
+                    run_id,
+                    source_version,
+                    render,
+                    original_raster,
+                } => Ok(serde_json::to_value(project.check_draft_redaction_page(
+                    target_id,
+                    run_id,
+                    source_version,
+                    render,
+                    &original_raster,
+                )?)?),
+                Command::DiscardDraftRedaction { target_id, run_id } => {
+                    project.discard_draft_redaction(target_id, run_id);
+                    Ok(json!({}))
+                }
                 Command::RunRedaction {
                     target_id,
                     operation_id,
                     pdfs,
+                    use_drafts,
                 } => Ok(
-                    json!({"count": project.run_redaction(target_id, operation_id, pdfs.as_ref(), |bytes, total| {
+                    json!({"count": project.run_redaction(target_id, operation_id, pdfs.as_ref(), use_drafts, |bytes, total| {
                     observe_analysis(if bytes == total { AnalysisPhase::Committing } else { AnalysisPhase::Working })?;
                     observe(CommandProgress::Workflow { bytes, total })
                 })?}),
@@ -1739,17 +1803,23 @@ fn execute(
                     project.revoke_semantic_approval(target_id)?;
                     Ok(json!({}))
                 }
-                Command::SemanticReleaseWork { target_id } => {
-                    project.semantic_release_work(target_id)
-                }
+                Command::SemanticReleaseWork {
+                    target_id,
+                    from_signal,
+                } => project.semantic_release_work(target_id, from_signal),
                 Command::RunSemanticRelease {
                     target_id,
                     operation_id,
                     prepared,
+                    signal_snapshot,
                 } => {
-                    project.run_semantic_release(target_id, operation_id, prepared, || {
-                        observe_analysis(AnalysisPhase::Working)
-                    })?;
+                    project.run_semantic_release(
+                        target_id,
+                        operation_id,
+                        prepared,
+                        signal_snapshot.as_deref(),
+                        || observe_analysis(AnalysisPhase::Working),
+                    )?;
                     Ok(json!({"count": 1}))
                 }
                 Command::StageCleanerSvg {
@@ -1815,6 +1885,19 @@ fn execute(
                     embedded,
                 } => Ok(serde_json::to_value(project.metadata_preview(
                     target_id, result_id, version_id, embedded,
+                )?)?),
+                Command::MetadataComparisonPreview {
+                    target_id,
+                    result_id,
+                    version_id,
+                    file_sha256,
+                    side,
+                } => Ok(serde_json::to_value(project.metadata_comparison_preview(
+                    target_id,
+                    result_id,
+                    version_id,
+                    &file_sha256,
+                    side,
                 )?)?),
                 Command::MetadataLocation {
                     target_id,
@@ -1978,9 +2061,15 @@ fn execute(
                 Command::ExportPipelineScopePixels {
                     target_id,
                     scope_id,
+                    sample_mode,
                     destination,
                 } => {
-                    project.export_pipeline_scope_pixels(target_id, scope_id, &destination)?;
+                    project.export_pipeline_scope_pixels(
+                        target_id,
+                        scope_id,
+                        &destination,
+                        sample_mode,
+                    )?;
                     Ok(Value::Null)
                 }
                 Command::ExportEditorCanvasImage {
@@ -2075,9 +2164,10 @@ fn execute(
                 Command::ExportScopePixels {
                     node_id,
                     version_id,
+                    sample_mode,
                     destination,
                 } => {
-                    project.export_scope_pixels(node_id, version_id, &destination)?;
+                    project.export_scope_pixels(node_id, version_id, &destination, sample_mode)?;
                     Ok(Value::Null)
                 }
                 Command::ExportAsset {
@@ -2144,7 +2234,7 @@ fn settings_store(store: &mut Option<ProfileSettings>) -> Result<&mut ProfileSet
     ))
 }
 
-fn read_input(sender: &SyncSender<io::Result<Option<Incoming>>>) -> io::Result<()> {
+fn read_input(sender: &SyncSender<io::Result<CoreEvent>>) -> io::Result<()> {
     let mut input = io::stdin().lock();
     let mut line = Vec::new();
     let mut operations = HashMap::<(bool, Uuid), Weak<AtomicU8>>::new();
@@ -2217,7 +2307,7 @@ fn read_input(sender: &SyncSender<io::Result<Option<Incoming>>>) -> io::Result<(
             }
             Err(_) => None,
         };
-        if sender.send(Ok(incoming)).is_err() {
+        if sender.send(Ok(CoreEvent::Input(incoming))).is_err() {
             return Ok(());
         }
     }
@@ -2232,7 +2322,7 @@ fn write_frame(output: &mut impl Write, frame: &impl Serialize) -> io::Result<()
 fn send_command_progress(
     id: u64,
     state: &AtomicU8,
-    output: &mut impl Write,
+    mut emit: impl FnMut(Value) -> io::Result<()>,
 ) -> impl FnMut(CommandProgress) -> Result<()> {
     let mut last = None;
     let mut sent_at = Instant::now();
@@ -2241,10 +2331,7 @@ fn send_command_progress(
             CommandProgress::Import(progress) => progress,
             CommandProgress::Workflow { bytes, total } => {
                 if bytes == 0 || bytes == total || sent_at.elapsed() >= Duration::from_millis(150) {
-                    write_frame(
-                        output,
-                        &json!({ "id": id, "progress": { "bytes": bytes, "total": total } }),
-                    )?;
+                    emit(json!({ "id": id, "progress": { "bytes": bytes, "total": total } }))?;
                     sent_at = Instant::now();
                 }
                 return Ok(());
@@ -2279,8 +2366,7 @@ fn send_command_progress(
             _ => true,
         };
         if milestone || sent_at.elapsed() >= Duration::from_millis(75) {
-            write_frame(output, &json!({ "id": id, "progress": progress }))
-                .map_err(|_| Error::ImportCanceled)?;
+            emit(json!({ "id": id, "progress": progress })).map_err(|_| Error::ImportCanceled)?;
             sent_at = Instant::now();
             last = Some(progress);
         }
@@ -2381,66 +2467,204 @@ fn main() -> io::Result<()> {
     }
 
     let (sender, receiver) = mpsc::sync_channel(8);
+    let input = sender.clone();
     std::thread::spawn(move || {
-        if let Err(error) = read_input(&sender) {
-            let _ = sender.send(Err(error));
-        }
+        let event = read_input(&input).map(|()| CoreEvent::End);
+        let _ = input.send(event);
     });
     let mut output = io::BufWriter::new(io::stdout().lock());
-    let mut project = None;
+    let mut project: Option<Project> = None;
     let mut diagnostics = None;
     let mut settings = None;
-    for incoming in receiver {
-        let response = match incoming? {
-            Some(Incoming {
-                request,
-                operation_state,
-            }) => {
-                let fallback = AtomicU8::new(RUNNING);
-                let control = operation_state.as_deref().unwrap_or(&fallback);
-                let observer = send_command_progress(request.id, control, &mut output);
-                let result = execute(
-                    &mut project,
-                    &mut diagnostics,
-                    &mut settings,
-                    request.command,
-                    observer,
-                    |phase| check_analysis(control, phase),
-                );
-                match result {
-                    Ok(value) => Response {
-                        id: Some(request.id),
-                        result: Some(value),
-                        error: None,
-                    },
-                    Err(error) => {
-                        let current_revision = match &error {
-                            Error::StaleRevision { current } => Some(*current),
-                            _ => None,
-                        };
-                        Response {
-                            id: Some(request.id),
-                            result: None,
-                            error: Some(CommandError {
-                                code: error.code(),
-                                message: error.to_string(),
-                                current_revision,
-                            }),
-                        }
-                    }
-                }
+    let mut deferred = VecDeque::new();
+    let mut importing = false;
+    let mut input_open = true;
+    loop {
+        let event = if let Some(next) = (!importing).then(|| deferred.pop_front()).flatten() {
+            CoreEvent::Input(Some(next))
+        } else if !input_open && !importing {
+            break;
+        } else {
+            match receiver.recv() {
+                Ok(event) => event?,
+                Err(_) => break,
             }
-            None => Response {
-                id: None,
-                result: None,
-                error: Some(CommandError {
-                    code: "INVALID_INPUT",
-                    message: "Malformed Forge command".into(),
-                    current_revision: None,
-                }),
-            },
         };
-        write_frame(&mut output, &response)?;
+        let incoming = match event {
+            CoreEvent::Input(Some(incoming)) => incoming,
+            CoreEvent::Input(None) => {
+                write_frame(
+                    &mut output,
+                    &Response {
+                        id: None,
+                        result: None,
+                        error: Some(CommandError {
+                            code: "INVALID_INPUT",
+                            message: "Malformed Forge command".into(),
+                            current_revision: None,
+                        }),
+                    },
+                )?;
+                continue;
+            }
+            CoreEvent::End => {
+                input_open = false;
+                continue;
+            }
+            CoreEvent::ImportProgress(frame) => {
+                write_frame(&mut output, &frame)?;
+                continue;
+            }
+            CoreEvent::ImportFinished(response) => {
+                importing = false;
+                write_frame(&mut output, &response)?;
+                continue;
+            }
+        };
+        if importing && !read_during_import(&incoming.request.command) {
+            if deferred.len() < 32 {
+                deferred.push_back(incoming);
+            } else {
+                let response = command_response(
+                    incoming.request.id,
+                    Err(Error::Link(
+                        "PROJECT_BUSY",
+                        "Wait for the current import to finish before adding more writes",
+                    )),
+                );
+                write_frame(&mut output, &response)?;
+            }
+            continue;
+        }
+        let Incoming {
+            request,
+            operation_state,
+        } = incoming;
+        if matches!(request.command, Command::ImportAssets { .. })
+            && let Some(current) = &project
+        {
+            let worker = match current.import_worker() {
+                Ok(worker) => worker,
+                Err(error) => {
+                    write_frame(&mut output, &command_response(request.id, Err(error)))?;
+                    continue;
+                }
+            };
+            let events = sender.clone();
+            let id = request.id;
+            let started = std::thread::Builder::new()
+                .name("forge-import".to_owned())
+                .spawn(move || {
+                    let fallback = AtomicU8::new(RUNNING);
+                    let control = operation_state.as_deref().unwrap_or(&fallback);
+                    let observer = send_command_progress(id, control, |frame| {
+                        events
+                            .send(Ok(CoreEvent::ImportProgress(frame)))
+                            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))
+                    });
+                    let result = execute(
+                        &mut Some(worker),
+                        &mut None,
+                        &mut None,
+                        request.command,
+                        observer,
+                        |phase| check_analysis(control, phase),
+                    );
+                    let _ =
+                        events.send(Ok(CoreEvent::ImportFinished(command_response(id, result))));
+                });
+            match started {
+                Ok(_) => importing = true,
+                Err(error) => write_frame(&mut output, &command_response(id, Err(error.into())))?,
+            }
+            continue;
+        }
+        let fallback = AtomicU8::new(RUNNING);
+        let control = operation_state.as_deref().unwrap_or(&fallback);
+        let observer = send_command_progress(request.id, control, |frame| {
+            write_frame(&mut output, &frame)
+        });
+        let result = execute(
+            &mut project,
+            &mut diagnostics,
+            &mut settings,
+            request.command,
+            observer,
+            |phase| check_analysis(control, phase),
+        );
+        write_frame(&mut output, &command_response(request.id, result))?;
     }
     Ok(())
+}
+
+fn command_response(id: u64, result: Result<Value>) -> Response {
+    match result {
+        Ok(value) => Response {
+            id: Some(id),
+            result: Some(value),
+            error: None,
+        },
+        Err(error) => {
+            let current_revision = match &error {
+                Error::StaleRevision { current } => Some(*current),
+                _ => None,
+            };
+            Response {
+                id: Some(id),
+                result: None,
+                error: Some(CommandError {
+                    code: error.code(),
+                    message: error.to_string(),
+                    current_revision,
+                }),
+            }
+        }
+    }
+}
+
+fn read_during_import(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::View { .. }
+            | Command::PlainViewport { .. }
+            | Command::History { .. }
+            | Command::DirectoryList { .. }
+            | Command::DirectoryPreview { .. }
+            | Command::DirectorySelectionVersion { .. }
+            | Command::ExportDirectoryVideo { .. }
+            | Command::ImportedAssetSources { .. }
+            | Command::PoolContents { .. }
+            | Command::FileFilterPorts
+            | Command::ViewerDetails { .. }
+            | Command::ViewerExcerpt { .. }
+            | Command::ViewerTable { .. }
+            | Command::ExportViewerAsset { .. }
+            | Command::GalleryPage { .. }
+            | Command::GalleryPreview { .. }
+            | Command::ExportGalleryImage { .. }
+            | Command::ExportGalleryVideo { .. }
+            | Command::LiveEditorInput { .. }
+            | Command::LiveEditorExcerpt { .. }
+            | Command::LiveEditorOutput { .. }
+            | Command::LinkedAssets { .. }
+            | Command::LinkedText { .. }
+            | Command::DatasetRead { .. }
+            | Command::DatasetPreview { .. }
+            | Command::DatasetWorkbook { .. }
+            | Command::DatasetPage { .. }
+            | Command::SchemeRead { .. }
+            | Command::MetadataStatus { .. }
+            | Command::MetadataHistory { .. }
+            | Command::MetadataFiles { .. }
+            | Command::MetadataPreview { .. }
+            | Command::SettingsOpen { .. }
+            | Command::SettingsRead
+            | Command::SettingsSave { .. }
+            | Command::DiagnosticsOpen { .. }
+            | Command::DiagnosticsRecord { .. }
+            | Command::DiagnosticsPage { .. }
+            | Command::DiagnosticsExport { .. }
+            | Command::DiagnosticsClean { .. }
+            | Command::DiagnosticsMaintain
+    )
 }

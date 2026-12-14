@@ -49,11 +49,12 @@ function overlap(a, b) {
 }
 
 try {
-  const folder = path.join(workerData.runtime, 'open-vocabulary');
-  const require = createRequire(path.join(folder, 'package.json'));
+  const folder = workerData.vocabulary;
+  const require = createRequire(path.join(workerData.runtime, 'package.json'));
   const ort = require('onnxruntime-node');
   const portableTokenizer = path.join(folder, 'tokenizers');
-  const { Tokenizer } = require(existsSync(portableTokenizer) ? portableTokenizer : '@huggingface/tokenizers');
+  const { Tokenizer } = existsSync(portableTokenizer) ? require(portableTokenizer)
+    : createRequire(path.join(folder, 'package.json'))('@huggingface/tokenizers');
   const [tokenizerData, tokenizerConfig, model] = await Promise.all([
     readFile(path.join(folder, 'tokenizer.json'), 'utf8'),
     readFile(path.join(folder, 'tokenizer_config.json'), 'utf8'),

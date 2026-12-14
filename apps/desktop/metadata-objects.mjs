@@ -37,11 +37,13 @@ function exchange(worker, signal, pixels) {
   });
 }
 
-export async function withObjectDetector(runtime, signal, run, queries = []) {
-  const model = queries.length ? ['open-vocabulary', 'owlvit.onnx'] : ['yolox.onnx'];
-  if (!runtime || !await access(path.join(runtime, ...model)).then(() => true, () => false)) return run(null);
+export async function withObjectDetector(runtime, signal, run, queries = [], vocabulary) {
+  if (!runtime) return run(null);
+  vocabulary ??= path.join(runtime, 'open-vocabulary');
+  const model = queries.length ? path.join(vocabulary, 'owlvit.onnx') : path.join(runtime, 'yolox.onnx');
+  if (!await access(model).then(() => true, () => false)) return run(null);
   const source = queries.length ? './metadata-open-objects-worker.mjs' : './metadata-object-worker.mjs';
-  const worker = new Worker(new URL(source, import.meta.url), { workerData: { runtime, queries }, execArgv: [] });
+  const worker = new Worker(new URL(source, import.meta.url), { workerData: { runtime, vocabulary, queries }, execArgv: [] });
   // A worker may fail between exchanges. The next exchange also observes its exit.
   worker.on('error', () => {});
   try {

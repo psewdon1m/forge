@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { FolderOpen, ImagePlus } from 'lucide-react';
-import { layoutLinkedKey, layoutLocalKey, layoutMediaFormats } from '../../apps/desktop/layout-media-source.mjs';
+import { FolderOpen, ImagePlus, Scan } from 'lucide-react';
+import { layoutLinkedKey, layoutLocalKey, layoutMediaFormats, layoutImageFormats } from '../../apps/desktop/layout-media-source.mjs';
 import type { AssetFormat, AssetRef, DataLink } from './project-api';
 
 type Media = Pick<AssetRef, 'assetId' | 'name' | 'versionId' | 'format'>;
@@ -87,9 +87,11 @@ export function useLayoutImports(projectId: string, nodeId: string, inputs: Layo
   return { catalog, issues, loading };
 }
 
-export function LayoutImportPanel({ disabled, catalog, issues, loading, importing, selected, onImport, onPlace }: {
+export function LayoutImportPanel({ disabled, catalog, issues, loading, importing, selected, onImport, onPlace,
+  masking, maskStatus, onMask }: {
   disabled: boolean; catalog: LayoutSource[]; issues: string[]; loading: boolean; importing: boolean;
   selected: string; onImport: () => void; onPlace: (source: string) => void;
+  masking?: string; maskStatus?: string; onMask: (source: LayoutSource) => void;
 }) {
   return <>
     <div className="layout-export-actions">
@@ -97,19 +99,25 @@ export function LayoutImportPanel({ disabled, catalog, issues, loading, importin
         data-help="Add raster or vector images to this Layout’s library and place them as layers. You can also drop files on the canvas."><FolderOpen size={14}/> Import images…</button>
     </div>
     <div className="layout-import-catalog" aria-busy={loading || importing}>
+      {maskStatus && <p className="layout-mask-status" role="status">{maskStatus}</p>}
       {(['linked', 'imported'] as const).map(origin => {
         const items = catalog.filter(entry => entry.origin === origin);
         const title = origin === 'linked' ? 'From inputs' : 'Imported';
         return <section key={origin} aria-label={title}>
           <h3>{title} <span>{items.length}</span></h3>
           {!items.length && <p>{loading ? 'Loading…' : origin === 'linked' ? 'Connect an image or file collection.' : 'Import images or drop them on the canvas.'}</p>}
-          {items.length > 0 && <ul>{items.map(item => <li key={item.id}>
+          {items.length > 0 && <ul>{items.map(item => <li key={item.id} className="layout-import-item">
             <button type="button" title={`Place ${item.asset.name}`} aria-pressed={selected === item.id}
               data-help="Select this source, then click or drag on the canvas to place it."
               disabled={disabled || importing} onClick={() => onPlace(item.id)}>
               <ImagePlus size={15}/><span><strong>{item.asset.name}</strong>
                 <small>{item.asset.format.toUpperCase()}{origin === 'linked' && item.label !== item.asset.name ? ` · ${item.label}` : ''}</small></span>
             </button>
+            {origin === 'imported' && layoutImageFormats.includes(item.asset.format) && <button
+              className="layout-auto-mask" type="button" title="Auto Mask with BiRefNet v2"
+              aria-label={'Auto Mask ' + item.asset.name} disabled={disabled || importing || !!masking}
+              data-help="Create a foreground PNG with transparency and keep the original in Imported. If the selected layer uses this image, switch it to the new PNG."
+              onClick={() => onMask(item)}><Scan size={15} aria-hidden /></button>}
           </li>)}</ul>}
         </section>;
       })}

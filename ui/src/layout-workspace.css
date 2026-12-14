@@ -95,8 +95,9 @@
 .layout-rename > svg { flex: none; }
 .layout-rename > input {
   width: 100%; min-width: 0; height: 23px; padding: 2px 4px; font: inherit; font-size: 12px;
-  background: var(--layout-panel); color: var(--layout-panel-ink); border: 1px solid var(--layout-accent);
+  background: transparent; color: var(--layout-panel-ink); border: 0; border-bottom: 1px solid var(--layout-accent);
 }
+.layout-rename > input:focus-visible { outline: none; }
 .layout-stage, .layout-frame-view { position: absolute; inset: 0; overflow: clip; outline: none; }
 .layout-frame-view > svg { display: block; width: 100%; height: 100%; touch-action: none; user-select: none; }
 .layout-visible-area {
@@ -117,6 +118,7 @@
 .layout-pen-outline { fill: none; stroke: var(--layout-accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .layout-resize-handle { fill: #fafaf6; stroke: var(--layout-accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .layout-frame-view[data-tool=select] .layout-resize-handle { cursor: crosshair; }
+.layout-arrow-edit { color: var(--layout-accent); }
 .layout-snap-mark { pointer-events: none; }
 .layout-snap-mark line { stroke: var(--layout-accent); stroke-dasharray: 4 2; vector-effect: non-scaling-stroke; }
 .layout-snap-mark text { fill: var(--layout-accent); text-anchor: middle; font-family: var(--mono); }
@@ -146,6 +148,7 @@
   display: flex; justify-content: space-between; gap: 6px; pointer-events: none; z-index: 7;
 }
 .layout-topbar { inset-block-start: 8px; align-items: flex-start; flex-wrap: wrap; }
+.layout-plain[data-rulers=true] :is(.layout-topbar, .layout-bar) { inset-inline-start: calc(var(--layout-left) + 29px); }
 .layout-plain[data-rulers=true] .layout-topbar { inset-block-start: 25px; }
 .layout-topbar-end { min-width: 0; margin-inline-start: auto; display: flex; justify-content: flex-end; flex-wrap: wrap; align-items: flex-start; gap: 6px; }
 .layout-panel-toggles { display: flex; flex-wrap: wrap; gap: 3px; }
@@ -317,6 +320,9 @@
 }
 .layout-import-catalog button :is(strong, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .layout-import-catalog button:is(:hover, [aria-pressed=true]):not(:disabled) { background: var(--layout-selected); }
+.layout-import-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.layout-import-catalog .layout-auto-mask { width: auto; justify-content: center; padding: 5px; margin-inline-end: 5px; }
+.layout-mask-status { padding: 8px 12px; }
 .layout-import-catalog button[aria-pressed=true] { box-shadow: inset 2px 0 var(--layout-accent); }
 .layout-export-jobs { flex: 1; min-height: 0; overflow: auto; }
 .layout-export-job-header label, .layout-export-job-fields { font-size: 11px; }

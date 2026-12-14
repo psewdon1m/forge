@@ -86,11 +86,11 @@ try {
   await page.locator('.add-project').click();
   await button(page, 'Import files').click();
   await expectNoticeDetail(page, 'Import', 'success', 'Imported 5 of 5 files');
-  await chromeCommand(page, 'Add object', 'Add Oscilloscope');
-  await chromeCommand(page, 'Add object', 'Add Frequency Spectrum');
-  await chromeCommand(page, 'Add object', 'Add Spectrogram');
-  await chromeCommand(page, 'Add object', 'Add Audio Waveform');
-  await chromeCommand(page, 'Add object', 'Add Histogram');
+  await chromeCommand(page, 'New node', 'Oscilloscope');
+  await chromeCommand(page, 'New node', 'Frequency Spectrum');
+  await chromeCommand(page, 'New node', 'Spectrogram');
+  await chromeCommand(page, 'New node', 'Audio Waveform');
+  await chromeCommand(page, 'New node', 'Histogram');
   const space = await view();
   const find = name => space.nodes.find(item => item.content.asset?.name === name)?.id;
   const scope = type => space.nodes.find(item => item.content.typeId === 'forge.' + type)?.id;

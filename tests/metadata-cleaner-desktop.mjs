@@ -48,9 +48,9 @@ try {
   await page.getByLabel('Project name').fill(title);
   await button(page, 'Create project').click();
   await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
-  await chromeCommand(page, 'Add object', 'Add Metadata Inspection');
+  await chromeCommand(page, 'New node', 'Metadata Inspection');
   await expect(article('Metadata Inspection')).toBeVisible();
-  await chromeCommand(page, 'Add object', 'Add Metadata Cleaner');
+  await chromeCommand(page, 'New node', 'Metadata Cleaner');
   await expect(article('Metadata Cleaner')).toBeVisible();
   const graph = await value('view');
   const id = graph.space.nodes.find(node => node.content.typeId === 'forge.metadata-cleaner').id;

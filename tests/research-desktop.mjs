@@ -150,9 +150,9 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Field study');
   await button(page, 'Create project').click();
-  await chromeCommand(page, 'Add object', 'Add Research');
-  await chromeCommand(page, 'Add object', 'Add Web');
-  await chromeCommand(page, 'Add object', 'Add Gallery');
+  await chromeCommand(page, 'New node', 'Research');
+  await chromeCommand(page, 'New node', 'Web');
+  await chromeCommand(page, 'New node', 'Gallery');
   await picker(app, [textPath, imagePath, pdfPath, scanPath, brokenPath, longPath, audioPath, malformedWav]);
   await button(page, 'Import files').click();
   await expectNoticeDetail(page, 'Import', 'partial', 'Imported 7 of 8 files.');

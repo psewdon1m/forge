@@ -284,6 +284,18 @@ try {
     await expect(photo).toBeVisible();
     const original = await photo.getAttribute('src');
     await expect.poll(() => previewPixel(frame, .24)).toEqual([150, 166, 74, 255]);
+    const distortionGrid = editor.getByRole('checkbox', { name: 'Show distortion grid' });
+    const gridPath = frame.getByRole('img', { name: 'Lens distortion grid' }).locator('path').first();
+    await distortionGrid.check();
+    await expect(gridPath).toBeVisible();
+    const neutralGrid = await gridPath.getAttribute('d');
+    const distortion = editor.getByRole('slider', { name: 'Distortion', exact: true });
+    await distortion.fill('0.35');
+    await expect(gridPath).not.toHaveAttribute('d', neutralGrid);
+    await distortion.fill('0');
+    await ready();
+    await distortionGrid.uncheck();
+    await expect(gridPath).toHaveCount(0);
     for (const [name, setting] of adjustments) {
       const slider = editor.getByRole('slider', { name, exact: true });
       await slider.dispatchEvent('pointerdown', { button: 0 });
@@ -406,6 +418,87 @@ try {
     await play.click();
     await leave();
     console.log('PASS: photo preview stays stable through publishing and video effects preserve playback.');
+  }
+
+  async function verifyPdfEditing() {
+    const cardPhoto = cardPreview.locator('img');
+    let initialPdf;
+    await open('hidden.pdf', async () => {
+      await expect(cardPhoto).toBeVisible();
+      initialPdf = await cardPhoto.getAttribute('src');
+    });
+    await expect(editor.getByText('1 / 1')).toBeVisible();
+    const pdfPage = editor.getByLabel('PDF page', { exact: true });
+    await expect(pdfPage.locator('canvas').first()).toHaveAttribute('width', '900');
+    await expect(page.locator('.statusbar')).toHaveCount(0);
+    await expect(editor.getByRole('group', { name: 'Page navigation' })).toBeInViewport();
+    const pdfZoom = editor.getByRole('group', { name: 'PDF zoom', exact: true });
+    const zoomLevel = pdfZoom.getByLabel('PDF zoom level');
+    await expect(zoomLevel).toHaveText('100%');
+    const { width: initialWidth } = await pdfPage.boundingBox();
+    const pdfViewport = editor.locator('.live-pdf-scroll');
+    await zoomDocument(page, pdfViewport, -120);
+    await expect.poll(async () => (await pdfPage.boundingBox()).width).toBeGreaterThan(initialWidth * 1.2);
+    await pdfViewport.focus();
+    await expect(pdfViewport).toHaveCSS('outline-style', 'none');
+    await page.keyboard.press('Space');
+    await page.keyboard.press('Space');
+    await expect(zoomLevel).toHaveText('100%');
+    const clickPdf = async (x, y) => {
+      const { width, height } = await pdfPage.boundingBox();
+      await pdfPage.click({ position: { x: width * x, y: height * y } });
+    };
+    await button(editor, 'Add text').click();
+    await expect(editor.getByRole('navigation', { name: 'PDF tools' }).getByRole('textbox')).toHaveCount(0);
+    const inline = pdfPage.getByRole('textbox', { name: 'PDF page text' });
+    await clickPdf(.1, .7);
+    await expect(inline).toBeFocused();
+    await inline.fill('Added text\nSecond line');
+    await inline.press('End');
+    await inline.press('Space');
+    await inline.press('Space');
+    await expect(inline).toHaveValue('Added text\nSecond line  ');
+    await inline.fill('Added text\nSecond line');
+    await inline.press('Control+Enter');
+    await expect(inline).toHaveCount(0);
+    await ready();
+    await button(pdfZoom, 'Zoom in').click();
+    await expect(zoomLevel).toHaveText('125%');
+    await expect(pdfPage.locator('canvas').first()).toHaveAttribute('width', '1125');
+    await expect.poll(async () => (await pdfPage.boundingBox()).width / initialWidth).toBeCloseTo(1.25, 2);
+    await clickPdf(.11, .71);
+    await expect(inline).toHaveValue('Added text\nSecond line');
+    await inline.fill('Discarded');
+    await inline.press('Escape');
+    await expect(inline).toHaveCount(0);
+    await clickPdf(.11, .71);
+    await expect(inline).toHaveValue('Added text\nSecond line');
+    await inline.fill('Revised text');
+    await button(pdfZoom, 'Zoom out').click();
+    await expect(inline).toHaveCount(0);
+    await expect(zoomLevel).toHaveText('100%');
+    await ready();
+    await clickPdf(.11, .71);
+    await expect(inline).toHaveValue('Revised text');
+    await inline.press('Escape');
+    await button(pdfZoom, 'Zoom in').click();
+    await button(pdfZoom, 'Reset PDF zoom').click();
+    await expect(zoomLevel).toHaveText('100%');
+    await button(editor, 'Black box').click();
+    const bounds = await pdfPage.boundingBox();
+    await page.mouse.move(bounds.x + bounds.width * .06, bounds.y + bounds.height * .22);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + bounds.width * .75, bounds.y + bounds.height * .55);
+    await page.mouse.up();
+    await ready();
+    await leave();
+    await expect(cardPhoto).toBeVisible();
+    await expect(cardPhoto).not.toHaveAttribute('src', initialPdf);
+    await save();
+    const savedPdf = await PDFDocument.load(await readFile(file('hidden.pdf')));
+    assert.equal(savedPdf.getPageCount(), 1);
+    assert.ok(savedPdf.getPage(0).node.Resources().get(PDFName.of('XObject')));
+    assert.equal(savedPdf.getPage(0).node.Resources().get(PDFName.of('Font'))?.keys().length ?? 0, 0);
   }
 
   async function verifyEditingTools() {
@@ -1086,76 +1179,7 @@ try {
     const savedTab = execFileSync('tar.exe', ['-xOf', file('book.xlsx'), 'xl/sharedStrings.xml'], { encoding: 'utf8' });
     assert.match(savedTab, /Updated cell/);
 
-    let initialPdf;
-    await open('hidden.pdf', async () => {
-      await expect(cardPhoto).toBeVisible();
-      initialPdf = await cardPhoto.getAttribute('src');
-    });
-    await expect(editor.getByText('1 / 1')).toBeVisible();
-    const pdfPage = editor.getByLabel('PDF page', { exact: true });
-    await expect(pdfPage.locator('canvas').first()).toHaveAttribute('width', '900');
-    await expect(page.locator('.statusbar')).toHaveCount(0);
-    await expect.poll(() => editor.locator('.live-pdf-scroll').evaluate(element =>
-      Math.abs(element.getBoundingClientRect().bottom - window.innerHeight))).toBeLessThanOrEqual(1);
-    const pdfZoom = editor.getByRole('group', { name: 'PDF zoom', exact: true });
-    const zoomLevel = pdfZoom.getByLabel('PDF zoom level');
-    await expect(zoomLevel).toHaveText('100%');
-    const { width: initialWidth } = await pdfPage.boundingBox();
-    const pdfViewport = editor.locator('.live-pdf-scroll');
-    await zoomDocument(page, pdfViewport, -120);
-    await expect.poll(async () => (await pdfPage.boundingBox()).width).toBeGreaterThan(initialWidth * 1.2);
-    await zoomDocument(page, pdfViewport, 120);
-    await expect(zoomLevel).toHaveText('100%');
-    const clickPdf = async (x, y) => {
-      const { width, height } = await pdfPage.boundingBox();
-      await pdfPage.click({ position: { x: width * x, y: height * y } });
-    };
-    await button(editor, 'Add text').click();
-    await expect(editor.getByRole('navigation', { name: 'PDF tools' }).getByRole('textbox')).toHaveCount(0);
-    const inline = pdfPage.getByRole('textbox', { name: 'PDF page text' });
-    await clickPdf(.1, .7);
-    await expect(inline).toBeFocused();
-    await inline.fill('Added text\nSecond line');
-    await inline.press('Control+Enter');
-    await expect(inline).toHaveCount(0);
-    await ready();
-    await button(pdfZoom, 'Zoom in').click();
-    await expect(zoomLevel).toHaveText('125%');
-    await expect(pdfPage.locator('canvas').first()).toHaveAttribute('width', '1125');
-    await expect.poll(async () => (await pdfPage.boundingBox()).width / initialWidth).toBeCloseTo(1.25, 2);
-    await clickPdf(.11, .71);
-    await expect(inline).toHaveValue('Added text\nSecond line');
-    await inline.fill('Discarded');
-    await inline.press('Escape');
-    await expect(inline).toHaveCount(0);
-    await clickPdf(.11, .71);
-    await expect(inline).toHaveValue('Added text\nSecond line');
-    await inline.fill('Revised text');
-    await button(pdfZoom, 'Zoom out').click();
-    await expect(inline).toHaveCount(0);
-    await expect(zoomLevel).toHaveText('100%');
-    await ready();
-    await clickPdf(.11, .71);
-    await expect(inline).toHaveValue('Revised text');
-    await inline.press('Escape');
-    await button(pdfZoom, 'Zoom in').click();
-    await button(pdfZoom, 'Reset PDF zoom').click();
-    await expect(zoomLevel).toHaveText('100%');
-    await button(editor, 'Black box').click();
-    const bounds = await pdfPage.boundingBox();
-    await page.mouse.move(bounds.x + bounds.width * .06, bounds.y + bounds.height * .22);
-    await page.mouse.down();
-    await page.mouse.move(bounds.x + bounds.width * .75, bounds.y + bounds.height * .55);
-    await page.mouse.up();
-    await ready();
-    await leave();
-    await expect(cardPhoto).toBeVisible();
-    await expect(cardPhoto).not.toHaveAttribute('src', initialPdf);
-    await save();
-    const savedPdf = await PDFDocument.load(await readFile(file('hidden.pdf')));
-    assert.equal(savedPdf.getPageCount(), 1);
-    assert.ok(savedPdf.getPage(0).node.Resources().get(PDFName.of('XObject')));
-    assert.equal(savedPdf.getPage(0).node.Resources().get(PDFName.of('Font'))?.keys().length ?? 0, 0);
+    await verifyPdfEditing();
 
     const docxPage = owner => owner.getByRole('img', { name: 'First page preview' });
     const sourcePage = docxPage(card(assets.get('letter.docx')));
@@ -1521,20 +1545,25 @@ try {
     console.log('PASS: new photo and video effects, live and rendered pixels, Saver output, and copy presets.');
   }
 
-  const renderOnly = process.argv.includes('--render-workflow');
-  const manualOnly = process.argv.includes('--manual-controls');
-  const effectsOnly = process.argv.includes('--media-effects');
-  const opticsOnly = process.argv.includes('--optics');
-  if (opticsOnly) await verifyOpticsAndCopies();
-  if (!opticsOnly && !renderOnly && !effectsOnly) await verifyManualControls();
-  if (!opticsOnly && !renderOnly && !manualOnly) await verifyStableMediaEffects();
-  if (!opticsOnly && !effectsOnly && !manualOnly) {
-    if (!renderOnly) {
-      await verifyEditingTools();
-      await verifyOpticsAndCopies();
+  if (process.argv.includes('--pdf-editing')) {
+    await verifyPdfEditing();
+    console.log('PASS: PDF fit, cursor controls, and editing.');
+  } else {
+    const renderOnly = process.argv.includes('--render-workflow');
+    const manualOnly = process.argv.includes('--manual-controls');
+    const effectsOnly = process.argv.includes('--media-effects');
+    const opticsOnly = process.argv.includes('--optics');
+    if (opticsOnly) await verifyOpticsAndCopies();
+    if (!opticsOnly && !renderOnly && !effectsOnly) await verifyManualControls();
+    if (!opticsOnly && !renderOnly && !manualOnly) await verifyStableMediaEffects();
+    if (!opticsOnly && !effectsOnly && !manualOnly) {
+      if (!renderOnly) {
+        await verifyEditingTools();
+        await verifyOpticsAndCopies();
+      }
+      await verifyRenderWorkflow();
+      console.log('PASS: Editor render workflow, signal ports, focus and diagnostics' + (renderOnly ? '' : ', and editing tools'));
     }
-    await verifyRenderWorkflow();
-    console.log('PASS: Editor render workflow, signal ports, focus and diagnostics' + (renderOnly ? '' : ', and editing tools'));
   }
   console.log('Editor evidence: ' + run);
 } finally {

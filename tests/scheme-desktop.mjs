@@ -47,7 +47,7 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Lighting plan');
   await button(page, 'Create project').click();
-  await chromeCommand(page, 'Add object', 'Add Scheme');
+  await chromeCommand(page, 'New node', 'Scheme');
   ({ space: { projectId, nodes: [{ id: nodeId }] } } = await view(page));
   await enter(page, nodeId);
   const panel = page.getByRole('region', { name: 'Scheme editor' });
@@ -60,8 +60,7 @@ try {
   await expect(canvas.getByRole('group', { name: 'Scheme minimap' })).toBeVisible();
   await expect(panel.getByRole('button', { name: 'Save scheme' })).toHaveCount(0);
   assert(bounds.height > 350);
-  const background = await canvas.evaluate(element => getComputedStyle(element).backgroundColor);
-  await expect(page.locator('.plain-header')).toHaveCSS('background-color', background);
+  await expect(page.locator('.plain-header')).toHaveCount(0);
   const snap = button(panel, 'Snap to grid');
   if (await snap.getAttribute('aria-pressed') === 'true') await snap.click();
   await expect(snap).toHaveAttribute('aria-pressed', 'false');
@@ -81,17 +80,17 @@ try {
     await page.mouse.up();
   }
 
-  await button(page, 'Add note').click();
+  await button(page, 'Note').click();
   const note = canvas.getByRole('textbox', { name: 'Note text' });
   await expect(note).toBeFocused();
   await note.press('Escape');
   await expect(nodes).toHaveCount(0);
-  await menu(80, 70, 'Add note');
+  await menu(80, 70, 'Note');
   await note.fill('План съёмки\nKey light');
   await note.press('Escape');
   await expect.poll(async () => (await document()).elements[0]?.text).toBe('План съёмки\nKey light');
 
-  await menu(420, 65, 'Add checklist');
+  await menu(420, 65, 'Checklist');
   await canvas.getByRole('textbox', { name: 'New task' }).fill('Charge lights');
   await canvas.getByRole('textbox', { name: 'New task' }).press('Enter');
   await expect.poll(async () => (await document()).elements[1]?.items?.length).toBe(1);
@@ -104,7 +103,7 @@ try {
   await expect(checklistCard.locator('.card-head')).toHaveText('Checklist');
   await expect(checklistCard.locator('.card-output-label')).toHaveText(['Text']);
   await expect(checklistCard.locator('.react-flow__handle.source[data-handleid="completions"]')).toHaveCount(0);
-  await expect(canvas.locator('.note-card .note-output-label')).toHaveText('Text');
+  await expect(canvas.locator('.note-card .card-output-label:not(.card-input-label)')).toHaveText('Text');
   await expect(checkbox).toBeChecked();
 
   await menu(350, 255, 'Rectangle');
@@ -184,7 +183,7 @@ try {
   await page.keyboard.press('Control+c');
   await menu(315, 470, 'Paste');
   await expect.poll(async () => (await document()).elements.length).toBe(9);
-  await expect(button(page, 'Add note')).toBeEnabled();
+  await expect(button(page, 'Note')).toBeEnabled();
   const inserted = (await document()).elements.at(-1);
   await expect(canvas.locator('.react-flow__node[data-id="' + inserted.id + '"]')).toHaveClass(/\bselected\b/);
   await page.keyboard.press('Backspace');
@@ -211,7 +210,7 @@ try {
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const body = await wrapper.boundingBox();
     assert(body);
-    const start = original.arrow ? await wrapper.locator('.scheme-arrow-hit').evaluate(path => {
+    const start = original.arrow ? await wrapper.locator('.canvas-arrow-hit').evaluate(path => {
       for (const portion of [.5, .4, .6, .3, .7]) {
         const point = path.getPointAtLength(path.getTotalLength() * portion);
         const { x, y } = point.matrixTransform(path.getScreenCTM());
@@ -255,8 +254,23 @@ try {
     await canvas.focus();
     await page.keyboard.press('Control+z');
     await expect.poll(async () => (await document()).elements).toEqual(before);
-    await expect(button(page, 'Add note')).toBeEnabled();
+    await expect(button(page, 'Note')).toBeEnabled();
   }
+  const drawn = (await document()).elements.find(item => item.arrow?.kind === 'bezier');
+  const drawnArrow = canvas.locator('.react-flow__node[data-id="' + drawn.id + '"]');
+  const hit = await drawnArrow.locator('.canvas-arrow-hit').evaluate(line => {
+    const point = line.getPointAtLength(line.getTotalLength() / 2).matrixTransform(line.getScreenCTM());
+    return { x: point.x, y: point.y };
+  });
+  await page.mouse.click(hit.x, hit.y);
+  const control = button(drawnArrow, 'Move Bézier control point 1');
+  const knob = await control.boundingBox();
+  assert(knob);
+  await page.mouse.move(knob.x + knob.width / 2, knob.y + knob.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(knob.x + knob.width / 2 + 15, knob.y + knob.height / 2 - 25, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => (await document()).elements.find(item => item.id === drawn.id).arrow.points).not.toEqual(drawn.arrow.points);
   savedGraph = await graph();
   assert.equal(savedGraph.elements.length, 8);
   assert.equal(savedGraph.elements.find(item => item.arrow?.kind === 'bezier').arrow.points.length, 7);
@@ -289,6 +303,29 @@ try {
     const arrow = (await view(page)).space.nodes.find(node => node.content.typeId === 'forge.space.arrow');
     return arrow ? JSON.parse(arrow.content.payload).points.length : 0;
   }).toBe(7);
+
+  const spaceArrow = (await view(page)).space.nodes.find(node => node.content.typeId === 'forge.space.arrow');
+  await button(space, 'Fit all').click();
+  const spacePath = space.locator('.react-flow__node[data-id="' + spaceArrow.id + '"] .canvas-arrow-hit');
+  const body = await spacePath.evaluate(line => {
+    const point = line.getPointAtLength(line.getTotalLength() / 2).matrixTransform(line.getScreenCTM());
+    return { x: point.x, y: point.y };
+  });
+  await page.mouse.click(body.x, body.y);
+  const head = button(space, 'Move arrowhead');
+  const headBox = await head.boundingBox();
+  assert(headBox);
+  await page.mouse.move(headBox.x + headBox.width / 2, headBox.y + headBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(headBox.x + headBox.width / 2 + 26, headBox.y + headBox.height / 2 - 14, { steps: 5 });
+  await page.mouse.up();
+  const spacePayload = async () => (await view(page)).space.nodes.find(node => node.id === spaceArrow.id).content.payload;
+  await expect.poll(spacePayload).not.toBe(spaceArrow.content.payload);
+  await expect(head).toBeVisible();
+  await button(page, 'Undo').click();
+  await expect.poll(spacePayload).toBe(spaceArrow.content.payload);
+  await button(page, 'Redo').click();
+  await expect.poll(spacePayload).not.toBe(spaceArrow.content.payload);
 
   const targetId = randomUUID();
   const linkId = randomUUID();

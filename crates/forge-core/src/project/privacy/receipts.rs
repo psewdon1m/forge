@@ -340,6 +340,13 @@ pub(in crate::project) struct Receipt {
 }
 
 impl Receipt {
+    pub(super) fn pdf_proof(&self) -> Option<VerifiedArtifact> {
+        (self.profile == PROFILE_PDF).then(|| VerifiedArtifact {
+            profile: PROFILE_PDF,
+            approved_digest: self.approved_digest.clone(),
+        })
+    }
+
     pub(super) fn version_id(&self) -> Uuid {
         self.version_id
     }

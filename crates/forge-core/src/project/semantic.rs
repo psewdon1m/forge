@@ -2,6 +2,7 @@ mod assertion;
 mod counterfactual;
 mod facts;
 mod links;
+mod native;
 mod policy;
 pub(super) mod visual;
 
@@ -29,20 +30,23 @@ use super::{
     },
 };
 use crate::{
-    text_input,
+    data_links::{self, DataType},
+    dataset, text_input,
     workflow::{Document, SEMANTIC_DEIDENTIFICATION},
 };
 use facts::{Evidence, NeutralDocument, neutral_document};
 
 const MAX_FILES: usize = 32;
 const MAX_DOCX: u64 = 8 * 1024 * 1024;
-const MAX_TOTAL: u64 = 32 * 1024 * 1024;
+const MAX_VISUAL_SOURCE: u64 = 32 * 1024 * 1024;
+const MAX_TOTAL: u64 = super::content_redaction::sequence::MAX_RAW_SOURCE_BYTES;
 const RENDERER: &str = "neutral-report-v1/electron-45.4.1/pdfjs-6.5.438";
 
 pub(super) struct Batch {
     id: Uuid,
     asset: AssetRef,
     file: File,
+    signal_approval: Option<Approval>,
 }
 
 #[derive(Deserialize)]
@@ -119,6 +123,50 @@ struct Approval {
     artifact_sha256: String,
 }
 
+impl Draft {
+    fn release_document(&self) -> Result<NeutralDocument> {
+        if let Some(code) = self.blocked {
+            return Err(Error::Link(
+                code,
+                "The connected sources do not establish a verifiable summary under the current disclosure policy. Open Semantic De-identification for details.",
+            ));
+        }
+        self.document.ok_or_else(review_required)
+    }
+
+    fn verify_render(
+        self,
+        snapshot: &str,
+        sources: Vec<SourceIdentity>,
+        render: SemanticRender,
+    ) -> Result<Approval> {
+        if self.snapshot.as_deref() != Some(snapshot) {
+            return Err(outdated());
+        }
+        let document = self.release_document()?;
+        let render = render.verify(document)?;
+        Ok(Approval {
+            schema_version: 4,
+            renderer: RENDERER.into(),
+            snapshot: snapshot.into(),
+            policy_digest: digest(&serde_json::to_vec(&self.policy)?),
+            sources,
+            document,
+            preview_sha256: render.preview_sha256,
+            pixels: render.pixels,
+            visual_profile: self
+                .sources
+                .iter()
+                .any(|source| source.version.is_some())
+                .then(|| visual::PROFILE.into()),
+            auditor: links::PROFILE.into(),
+            counterfactual_profile: counterfactual::PROFILE.into(),
+            assertion_profile: assertion::PROFILE.into(),
+            artifact_sha256: render.artifact_sha256,
+        })
+    }
+}
+
 fn review_required() -> Error {
     Error::Link(
         "SEMANTIC_REVIEW_REQUIRED",
@@ -149,9 +197,13 @@ fn valid_hash(value: &str) -> bool {
 
 fn source_limit(format: AssetFormat) -> Result<u64> {
     match format {
-        AssetFormat::Txt | AssetFormat::Json => Ok(text_input::MAX_DOCUMENT_BYTES),
+        AssetFormat::Txt | AssetFormat::Md | AssetFormat::Json => {
+            Ok(text_input::MAX_DOCUMENT_BYTES)
+        }
         AssetFormat::Docx => Ok(MAX_DOCX),
-        format if visual::supported(format) => Ok(MAX_TOTAL),
+        AssetFormat::Raw => Ok(super::content_redaction::sequence::MAX_RAW_SOURCE_BYTES),
+        format if format.is_table() => dataset::source_table_limit(format).ok_or_else(unsupported),
+        format if visual::supported(format) => Ok(MAX_VISUAL_SOURCE),
         _ => Err(unsupported()),
     }
 }
@@ -197,7 +249,10 @@ impl Project {
                 .fold(0_u64, u64::saturating_add)
                 > MAX_TOTAL
         {
-            return Err(Error::Limit);
+            return Err(Error::Link(
+                "SEMANTIC_SOURCE_LIMIT",
+                "The sources exceed the Semantic input file count or byte budget",
+            ));
         }
         Ok((files, unavailable, policy))
     }
@@ -228,14 +283,22 @@ impl Project {
                     let scan = self.semantic_visual_scan(target, &identity)?;
                     return Ok((identity, scan.inventory.clone(), Some(scan)));
                 }
+                let limit = source_limit(format)?;
+                if format.is_table() && source.bytes() > limit {
+                    return Err(Error::Link(
+                        "SEMANTIC_TABLE_LIMIT",
+                        "The source exceeds the supported table size",
+                    ));
+                }
                 let (bytes, identity) =
-                    SourceSnapshot::read(self, &mut source, source_limit(format)?, || Ok(()))?
-                        .into_parts();
+                    SourceSnapshot::read(self, &mut source, limit, || Ok(()))?.into_parts();
                 let inventory = match format {
                     AssetFormat::Docx => {
                         facts::inventory(&semantic_docx_text(&bytes, &mut || Ok(()))?)?
                     }
                     AssetFormat::Json => facts::structured(&text(&bytes, format)?)?,
+                    AssetFormat::Md => native::markdown(&text(&bytes, format)?)?,
+                    format if format.is_table() => native::table(&bytes, format)?,
                     _ => facts::inventory(&text(&bytes, format)?)?,
                 };
                 Ok::<_, Error>((identity, inventory, None))
@@ -262,6 +325,10 @@ impl Project {
                         "Visible pages and states scanned with local OCR"
                     } else if format == Some(AssetFormat::Docx) {
                         "Final body text"
+                    } else if format == Some(AssetFormat::Md) {
+                        "Markdown body read directly"
+                    } else if format.is_some_and(AssetFormat::is_table) {
+                        "Table cells read directly"
                     } else {
                         "Bounded text profile"
                     };
@@ -325,6 +392,11 @@ impl Project {
             "Incomplete"
         } else if !visual_hashes.is_empty() {
             "Complete for the supported text and visible-page OCR profiles"
+        } else if reports
+            .iter()
+            .any(|report| report.format.is_some_and(AssetFormat::is_table))
+        {
+            "Complete for the supported text and table profiles"
         } else {
             "Complete for the supported text profile"
         };
@@ -399,27 +471,7 @@ impl Project {
                 "Open every source page that supports an allowed assertion before approval",
             ));
         }
-        let document = draft.document.ok_or_else(review_required)?;
-        let render = render.verify(document)?;
-        let approval = Approval {
-            schema_version: 4,
-            renderer: RENDERER.into(),
-            snapshot: snapshot.into(),
-            policy_digest: digest(&serde_json::to_vec(&draft.policy)?),
-            sources,
-            document,
-            preview_sha256: render.preview_sha256,
-            pixels: render.pixels,
-            visual_profile: draft
-                .sources
-                .iter()
-                .any(|source| source.version.is_some())
-                .then(|| visual::PROFILE.into()),
-            auditor: links::PROFILE.into(),
-            counterfactual_profile: counterfactual::PROFILE.into(),
-            assertion_profile: assertion::PROFILE.into(),
-            artifact_sha256: render.artifact_sha256,
-        };
+        let approval = draft.verify_render(snapshot, sources, render)?;
         let serialized = serde_json::to_vec(&approval)?;
         let token = digest(&serialized);
         let saved = self.semantic_approval(target)?;
@@ -473,11 +525,21 @@ impl Project {
         space: &Space,
         target: Uuid,
     ) -> Result<(Approval, String, Vec<SourceFile>)> {
-        let (mut sources, unavailable, policy) = self.semantic_input(space, target)?;
         let bytes = self
             .semantic_approval(target)?
             .ok_or_else(review_required)?;
         let approval: Approval = serde_json::from_slice(&bytes).map_err(|_| outdated())?;
+        let sources = self.validate_semantic_approval(space, target, &approval)?;
+        Ok((approval, digest(&bytes), sources))
+    }
+
+    fn validate_semantic_approval(
+        &self,
+        space: &Space,
+        target: Uuid,
+        approval: &Approval,
+    ) -> Result<Vec<SourceFile>> {
+        let (mut sources, unavailable, policy) = self.semantic_input(space, target)?;
         sources.sort_by_key(SourceFile::version_id);
         let has_visual = sources
             .iter()
@@ -500,11 +562,39 @@ impl Project {
         {
             return Err(outdated());
         }
-        Ok((approval, digest(&bytes), sources))
+        Ok(sources)
     }
 
-    pub fn semantic_release_work(&self, target: Uuid) -> Result<serde_json::Value> {
+    fn require_semantic_signal(space: &Space, target: Uuid) -> Result<()> {
+        if data_links::resolved_links(&space.nodes, &space.links)
+            .iter()
+            .any(|link| {
+                link.data_type == DataType::Signal
+                    && link.target.node_id == target
+                    && link.target.port_id == "trigger"
+            })
+        {
+            Ok(())
+        } else {
+            Err(review_required())
+        }
+    }
+
+    pub fn semantic_release_work(
+        &self,
+        target: Uuid,
+        from_signal: bool,
+    ) -> Result<serde_json::Value> {
         let (space, _, _) = self.read_data_head()?;
+        if from_signal {
+            Self::require_semantic_signal(&space, target)?;
+            let (draft, _) = self.semantic_inventory(target)?;
+            return Ok(serde_json::json!({
+                "document": draft.release_document()?,
+                "counterfactualVariants": draft.counterfactual_variants,
+                "snapshot": draft.snapshot,
+            }));
+        }
         let (approval, _, sources) = self.current_semantic_approval(&space, target)?;
         self.check_semantic_snapshots(sources, &approval.sources, &mut || Ok(()))?;
         Ok(serde_json::json!({
@@ -535,19 +625,29 @@ impl Project {
         target: Uuid,
         batch: Uuid,
         prepared: PreparedSemanticPdf,
+        signal_snapshot: Option<&str>,
         mut checkpoint: impl FnMut() -> Result<()>,
     ) -> Result<()> {
         let (space, _, _) = self.read_data_head()?;
-        let (approval, plan_digest, _) = self.current_semantic_approval(&space, target)?;
-        let proof = prepared.render.verify(approval.document)?;
-        if proof.pixels != approval.pixels
-            || proof.artifact_sha256 != approval.artifact_sha256
-            || proof.preview_sha256 != approval.preview_sha256
-        {
-            return Err(counterfactual::leak(
-                "The rebuilt public document differs from the approved layout or bytes",
-            ));
-        }
+        let (approval, plan_digest) = if let Some(snapshot) = signal_snapshot {
+            Self::require_semantic_signal(&space, target)?;
+            let (draft, sources) = self.semantic_inventory(target)?;
+            let approval = draft.verify_render(snapshot, sources, prepared.render)?;
+            let digest = digest(&serde_json::to_vec(&approval)?);
+            (approval, digest)
+        } else {
+            let (approval, plan_digest, _) = self.current_semantic_approval(&space, target)?;
+            let proof = prepared.render.verify(approval.document)?;
+            if proof.pixels != approval.pixels
+                || proof.artifact_sha256 != approval.artifact_sha256
+                || proof.preview_sha256 != approval.preview_sha256
+            {
+                return Err(counterfactual::leak(
+                    "The rebuilt public document differs from the approved layout or bytes",
+                ));
+            }
+            (approval, plan_digest)
+        };
         let pdf = read_bounded(&prepared.destination, receipts::MAX_RASTER_BYTES)?;
         let asset = AssetRef {
             asset_id: Uuid::new_v4(),
@@ -562,14 +662,19 @@ impl Project {
                 "The published PDF differs from the approved PDF bytes",
             ));
         }
-        let expected = serde_json::to_vec(&[approval.pixels])?;
+        let expected = serde_json::to_vec(std::slice::from_ref(&approval.pixels))?;
         let proof = receipts::verify_pdf(&pdf, &expected, &asset, &mut checkpoint)?;
         let (space, _, _) = self.read_data_head()?;
-        let (_, current_digest, current_sources) =
-            self.current_semantic_approval(&space, target)?;
-        if current_digest != plan_digest {
-            return Err(outdated());
-        }
+        let current_sources = if signal_snapshot.is_some() {
+            Self::require_semantic_signal(&space, target)?;
+            self.validate_semantic_approval(&space, target, &approval)?
+        } else {
+            let (_, current_digest, sources) = self.current_semantic_approval(&space, target)?;
+            if current_digest != plan_digest {
+                return Err(outdated());
+            }
+            sources
+        };
         self.check_semantic_snapshots(current_sources, &approval.sources, &mut checkpoint)?;
         let mut file = ephemeral()?;
         file.write_all(&pdf)?;
@@ -577,7 +682,7 @@ impl Project {
         checkpoint()?;
         let primary = approval.sources.first().cloned().ok_or_else(outdated)?;
         let receipt = Receipt::verified(target, batch, primary, &asset, proof)
-            .bind_semantic_plan(plan_digest, approval.sources);
+            .bind_semantic_plan(plan_digest, approval.sources.clone());
         receipts::replace_batch(&self.connection, target, &[receipt])?;
         self.semantic_outputs.insert(
             target,
@@ -585,6 +690,7 @@ impl Project {
                 id: batch,
                 asset,
                 file,
+                signal_approval: signal_snapshot.is_some().then_some(approval),
             },
         );
         Ok(())
@@ -627,10 +733,24 @@ impl Project {
         plan_digest: Option<&str>,
         expected: &[SourceIdentity],
     ) -> Result<Vec<SourceFile>> {
-        let (approval, digest, sources) = self.current_semantic_approval(space, target)?;
+        let signal_approval = self
+            .semantic_outputs
+            .get(&target)
+            .and_then(|batch| batch.signal_approval.as_ref());
+        let (approved, digest, sources) = if let Some(approval) = signal_approval {
+            Self::require_semantic_signal(space, target)?;
+            (
+                approval.sources.clone(),
+                digest(&serde_json::to_vec(approval)?),
+                self.validate_semantic_approval(space, target, approval)?,
+            )
+        } else {
+            let (approval, digest, sources) = self.current_semantic_approval(space, target)?;
+            (approval.sources, digest, sources)
+        };
         let ids: HashSet<_> = expected.iter().map(|source| source.version_id).collect();
         if plan_digest != Some(digest.as_str())
-            || approval.sources != expected
+            || approved != expected
             || ids.len() != expected.len()
         {
             return Err(outdated());
@@ -639,16 +759,25 @@ impl Project {
     }
 
     pub(super) fn semantic_table(&self, target: Uuid) -> Vec<[String; 5]> {
-        if !self.semantic_outputs.contains_key(&target) {
+        let Some(batch) = self.semantic_outputs.get(&target) else {
             return Vec::new();
-        }
+        };
+        let (policy, risk, approval) = if batch.signal_approval.is_some() {
+            (
+                "Configured disclosure policy",
+                "Evaluated under the supplied recipient context",
+                "Verified on incoming Signal",
+            )
+        } else {
+            ("Reviewed disclosure", "Reviewed by operator", "Approved")
+        };
         [
-            ("Policy", "Reviewed disclosure"),
+            ("Policy", policy),
             ("Coverage", "Supported reconstruction profile"),
             ("Reconstruction", "Allowed facts and fixed template"),
             ("Counterfactual tests", "Passed for the template"),
-            ("Inference risk", "Reviewed by operator"),
-            ("Approval", "Approved"),
+            ("Inference risk", risk),
+            ("Approval", approval),
             ("Independent verification", "Passed"),
         ]
         .map(|(field, value)| {

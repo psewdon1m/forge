@@ -416,53 +416,55 @@ try {
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
   await page.getByRole('article', { name: 'Content Redaction', exact: true }).dblclick();
   const panel = page.getByRole('region', { name: 'Content Redaction review' });
-  await expect(panel.getByRole('button', { name: 'Reopen approval' })).toBeVisible();
-  await panel.getByRole('button', { name: 'Reopen approval' }).click();
-  await expect(panel.getByRole('button', { name: 'Run verified redaction' })).toBeDisabled();
+  const render = panel.getByRole('button', { name: 'Render', exact: true });
+  await expect(render).toBeEnabled();
   await panel.getByRole('button', { name: 'Remove mask 1' }).click();
+  await expect(panel.getByRole('heading', { name: '0 masks' })).toBeVisible();
   await panel.getByRole('button', { name: 'Rotate view' }).click();
-  await panel.getByRole('button', { name: 'Zoom in' }).click();
+  const photoView = panel.getByLabel('Photo view', { exact: true });
+  await photoView.hover();
+  await page.mouse.wheel(0, -120);
+  await expect(photoView).toHaveAttribute('data-zoomed', 'true');
+  await panel.getByRole('button', { name: 'Black box' }).click();
   const canvas = panel.getByTestId('redaction-canvas');
   await expect(canvas.getByRole('img', { name: 'Canonical source preview' })).toBeVisible();
+  await expect(canvas).toHaveClass(/\beditable\b/);
   const box = await canvas.boundingBox();
   // Rotate the canonical (4.5, 3.5)→(11.5, 10.5) mask into the viewport; use reverse drag.
   const at = (x, y) => [box.x + (1 - y / dimensions.height) * box.width, box.y + x / dimensions.width * box.height];
+  assert.equal(await canvas.evaluate((element, [x, y]) => element.contains(document.elementFromPoint(x, y)), at(11.5, 10.5)), true,
+    'The start of the drag must hit the visible part of the zoomed and rotated image.');
   await page.mouse.move(...at(11.5, 10.5));
   await page.mouse.down();
   await page.mouse.move(...at(4.5, 3.5), { steps: 8 });
+  await expect(canvas.locator('.redaction-region')).toBeVisible();
   await page.mouse.up();
   await expect(panel.getByRole('heading', { name: '1 mask' })).toBeVisible();
   await panel.getByRole('button', { name: 'Preview final' }).click();
-  await panel.getByRole('button', { name: 'Approve final preview' }).click();
-  await expect(panel.getByRole('button', { name: 'Run verified redaction' })).toBeEnabled();
+  await expect(render).toBeEnabled();
+  await expect(panel.getByRole('img', { name: 'Final redaction preview' })).toBeVisible();
   const displayed = await panel.getByRole('img', { name: 'Final redaction preview' }).getAttribute('src');
   assert.equal(displayed, 'data:image/png;base64,' + directBytes.toString('base64'));
-  await panel.getByRole('button', { name: 'Run verified redaction' }).click();
+  await render.click();
   await expect.poll(async () => {
     const value = await page.evaluate(async nodeId => window.forge.project.datasetWorkbook({ projectId: (await window.forge.project.view()).value.space.projectId, nodeId }), report);
     return JSON.stringify(value).includes('Passed');
   }).toBe(true);
-  await expect(panel.getByRole('button', { name: 'Run verified redaction' })).toBeEnabled();
+  await expect(render).toBeEnabled();
   await expect(panel.getByRole('alert')).toHaveCount(0);
   assert.deepEqual(await readFile(path.join(project, 'desktop', 'publication', 'file-0001.png')), directBytes);
-  console.log('Desktop approval persists across reopen. Reverse drag on the zoomed, rotated preview produced the same canonical mask and verified bytes.');
+  console.log('The legacy mask is editable after reopening. Reverse drag on the zoomed, rotated preview produced the same canonical mask and verified bytes.');
   if (jpegRedaction) {
     await page.getByRole('button', { name: 'Back', exact: true }).click();
     await page.getByRole('article', { name: 'JPEG Redaction', exact: true }).dblclick();
-    await expect(panel.getByRole('button', { name: 'Run verified redaction' })).toBeDisabled();
+    await expect(render).toBeEnabled();
     await expect(panel.getByRole('heading', { name: '1 mask' })).toBeVisible();
     await panel.getByRole('button', { name: 'Preview final' }).click();
-    const context = panel.getByRole('checkbox', { name: 'I reviewed the visible area outside the masks' });
-    const approvePreview = panel.getByRole('button', { name: 'Approve final preview' });
-    await expect(context).toBeEnabled();
-    await expect(approvePreview).toBeDisabled();
-    await context.check();
-    await expect(approvePreview).toBeEnabled();
-    await approvePreview.click();
-    await expect(panel.getByRole('button', { name: 'Reopen approval' })).toBeVisible();
-    console.log('Desktop retains masks from a legacy JPEG approval and requires a new context confirmation.');
+    await expect(panel.getByText(/Inspect the area outside JPEG masks/)).toBeVisible();
+    await expect(render).toBeEnabled();
+    console.log('Desktop retains masks from a legacy JPEG approval and displays the JPEG context hint.');
   }
-  await writeFile(path.join(project, 'sources', 'unreviewed.txt'), 'An extra connected file awaiting approval.');
+  await writeFile(path.join(project, 'sources', 'unsupported.mp3'), 'An extra connected file without a visual rendering profile.');
   const blocked = await page.evaluate(async nodeId => {
     const api = window.forge.project;
     const view = await api.view();
@@ -472,7 +474,7 @@ try {
   assert.equal(blocked.value.failed, 1);
   assert.equal(blocked.value.success, 0);
   assert.deepEqual(await readFile(path.join(project, 'desktop', 'publication', 'file-0001.png')), directBytes);
-  console.log('A newly connected unreviewed input blocks the full batch and its downstream signal.');
+  console.log('A newly connected unsupported input blocks the full batch and its downstream signal.');
 
   await app.close();
   app = undefined;

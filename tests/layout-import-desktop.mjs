@@ -169,6 +169,8 @@ try {
   await button(manager(), 'Import images…').click();
   for (const name of names.slice(3, 5)) await expect(local().getByText(name, { exact: true })).toBeVisible();
   await expect(images()).toHaveCount(4);
+  await expect(button(manager(), 'BiRefNet v2')).toHaveCount(0);
+  await expect(button(local(), 'Auto Mask chooser.png')).toBeVisible();
 
   const cdp = await page.context().newCDPSession(page);
   try {
@@ -225,14 +227,16 @@ try {
   await window.evaluate((current, [width, height]) => current.setContentSize(width, height), size);
   await window.dispose();
   await expect.poll(() => page.evaluate(() => innerWidth)).toBe(size[0]);
-  for (const name of ['Layers', 'Properties', 'Export Manager']) {
+  await button(pane(), 'Show Workspace settings').click();
+  panelScroll['Workspace settings'] = '.layout-property-scroll';
+  for (const name of ['Layers', 'Properties', 'Export Manager', 'Workspace settings']) {
     await button(panel(name), `Place ${name} on canvas`).click();
     await expect(panel(name)).toHaveAttribute('data-floating', 'true');
     await expect(panel(name)).toHaveAttribute('data-anchor', 'canvas');
     const scrollingArea = panel(name).locator(panelScroll[name]);
     await expect(scrollingArea).toHaveCSS('scrollbar-width', 'none');
-    if (name === 'Properties') {
-      await panel(name).getByText('Workspace settings', { exact: true }).click();
+    if (name === 'Workspace settings') {
+      await scrollingArea.evaluate(element => { element.style.maxHeight = '120px'; });
       assert.ok(await scrollingArea.evaluate(element => element.scrollHeight > element.clientHeight));
       const box = await scrollingArea.boundingBox();
       const view = await world().getAttribute('transform');
@@ -241,16 +245,17 @@ try {
       await expect.poll(() => scrollingArea.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
       await expect(world()).toHaveAttribute('transform', view);
     }
-    await button(panel(name), `Dock ${name} to ${moved[name]}`).click();
+    await button(panel(name), `Dock ${name} to ${moved[name] ?? 'right'}`).click();
     await expect(panel(name)).toHaveAttribute('data-floating', 'false');
   }
+  await button(panel('Workspace settings'), 'Close Workspace settings').click();
   await button(panel('Properties'), 'Close Properties').click();
   await expect(panel('Properties')).toBeHidden();
   await expect(panel('Export Manager')).toBeVisible();
   await expect(panel('Import Manager')).toBeVisible();
   await expect.poll(async () => JSON.parse((await stored()).config.panels)).toEqual({
     layers: { side: 'right', open: true }, properties: { side: 'left', open: false },
-    export: { side: 'left', open: true }, import: { side: 'left', open: true },
+    export: { side: 'left', open: true }, import: { side: 'left', open: true }, workspace: { side: 'right', open: false },
   });
   const placeImport = button(panel('Import Manager'), 'Place Import Manager on canvas');
   await expect(async () => {
@@ -327,7 +332,7 @@ try {
   await expect(panel('Import Manager')).toBeHidden();
   await button(pane(), 'Show Import Manager').click();
   assert.deepEqual(await header.boundingBox(), finalHeader, 'reopening should retain the last position');
-  await button(page.locator('.plain-header'), 'Back').click();
+  await button(page.getByRole('navigation', { name: 'Workspace path' }), 'Back').click();
   await expect(cardPreview().locator('image')).toHaveCount(5);
   await expect(cardPreview().locator('image[href^="data:image/svg+xml;base64,"]')).toHaveCount(2);
   assert.deepEqual((await stored()).output, [], 'the canvas preview must be available before rendering');
@@ -367,7 +372,7 @@ try {
   assert.equal([...artwork.matchAll(/href="data:image\/png;base64,/g)].length, 3);
 
   await expect(button(pane(), 'Export frames')).toBeEnabled();
-  await button(page.locator('.plain-header'), 'Back').click();
+  await button(page.getByRole('navigation', { name: 'Workspace path' }), 'Back').click();
   const free = { id: randomUUID(), kind: 'rectangle', name: 'Free artwork', x: -900, y: -400,
     width: 200, height: 120, fill: '#b012a3', text: '' };
   const second = { id: randomUUID(), name: 'Second frame', x: 1470, y: 600, width: 300, height: 450,
@@ -399,9 +404,10 @@ try {
   const migrated = (await scenePanels()).export.floating;
   assert.equal(migrated.x, 600);
   assert.equal(migrated.y, 120);
-  const imports = async () => (await api('logsPage', { before: null, query: 'component:layout' })).rows
-    .filter(row => row.details?.operation === 'layoutImport' && row.details.nodeId === layout);
-  await expect.poll(async () => (await imports()).length).toBeGreaterThanOrEqual(2);
+  const importRoutes = async () => (await api('logsPage', { before: null, query: 'component:layout' })).rows
+    .filter(row => row.details?.nodeId === layout)
+    .map(row => row.details.operation);
+  await expect.poll(importRoutes).toEqual(expect.arrayContaining(['layoutImportPicker', 'layoutImportDrop']));
   console.log('Layout import, anchored panel scaling, panel scrolling, persistence and Space Fit all preview PASS:', run);
 } finally {
   await app.close().catch(() => {});

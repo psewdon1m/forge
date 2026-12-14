@@ -38,7 +38,10 @@ export function PoolPlain(props: Props) {
   return <section className="documentary-plain" aria-label="Pool contents">
     {error ? <p role="alert">{error}</p> : !contents ? <p role="status">Reading Pool…</p> : <>
       <header className="documentary-revision">{contents.files.length} files</header>
-      {contents.text && <pre className="documentary-text">{contents.text}</pre>}
+      {contents.text && <details className="pool-linked-text">
+        <summary>Linked text</summary>
+        <pre>{contents.text}</pre>
+      </details>}
       {contents.files.map(file => <DocumentaryFile key={file.versionId} file={file} projectId={props.projectId} targetId={props.nodeId} />)}
     </>}
   </section>;

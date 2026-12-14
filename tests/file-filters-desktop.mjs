@@ -58,8 +58,8 @@ try {
   const linked = (targetId, linkId, sourceRevision) => ({ projectId, targetId, linkId, offset: 0, limit: 100, sourceRevision });
   const inventory = (targetId, linkId) => value('linkedAssets', linked(targetId, linkId));
 
-  await button(page, 'Add object').click();
-  const items = page.getByRole('menu', { name: 'Add object', exact: true }).getByRole('menuitem');
+  await button(page, 'New node').click();
+  const items = page.getByRole('menu', { name: 'New node', exact: true }).getByRole('menuitem');
   await expect(items.first()).toBeVisible();
   const icons = await items.evaluateAll(buttons => buttons.map(item => ({
     label: item.textContent.trim(), shape: item.querySelector('svg')?.innerHTML,
@@ -70,8 +70,8 @@ try {
     assert(!shapes.has(shape), `${label} repeats the icon for ${shapes.get(shape)}`);
     shapes.set(shape, label);
   }
-  await chromeCommand(page, 'Add object', 'Add File Type Filter');
-  await chromeCommand(page, 'Add object', 'Add File Extension Filter');
+  await chromeCommand(page, 'New node', 'File Type Filter');
+  await chromeCommand(page, 'New node', 'File Extension Filter');
   const card = name => page.getByRole('article', { name, exact: true });
   const typeCard = card('File Type Filter');
   const extensionCard = card('File Extension Filter');

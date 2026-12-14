@@ -28,6 +28,90 @@ const MAX_ROWS: usize = 2_000;
 const MAX_COLUMNS: usize = 256;
 const MAX_PAYLOAD: usize = 1024 * 1024;
 
+pub(crate) struct SourceTable {
+    pub(crate) sheet: Option<usize>,
+    pub(crate) rows: Vec<SourceRow>,
+    pub(crate) has_computed_ranges: bool,
+}
+
+pub(crate) struct SourceRow {
+    pub(crate) number: usize,
+    pub(crate) cells: Vec<SourceCell>,
+}
+
+pub(crate) struct SourceCell {
+    pub(crate) value: String,
+    pub(crate) formula: bool,
+}
+
+pub(crate) fn source_table_limit(format: AssetFormat) -> Option<u64> {
+    match format {
+        AssetFormat::Csv | AssetFormat::Tsv => Some(MAX_INPUT as u64),
+        AssetFormat::Xlsx => Some(xlsx::MAX_XLSX_BYTES),
+        _ => None,
+    }
+}
+
+pub(crate) fn delimited_source(text: &str, format: AssetFormat) -> Result<SourceTable> {
+    if text.len() > MAX_PAYLOAD {
+        return Err(Error::Limit);
+    }
+    let delimiter = if format == AssetFormat::Tsv {
+        '\t'
+    } else {
+        infer_delimiter(text.trim_start())
+    };
+    let records = read_records(text, delimiter, usize::MAX).map_err(|issue| issue.error())?;
+    let rows = records
+        .into_iter()
+        .map(|row| SourceRow {
+            number: row.line,
+            cells: row
+                .cells
+                .into_iter()
+                .map(|value| SourceCell {
+                    value,
+                    formula: false,
+                })
+                .collect(),
+        })
+        .collect();
+    Ok(SourceTable {
+        sheet: None,
+        rows,
+        has_computed_ranges: false,
+    })
+}
+
+pub(crate) fn workbook_sources(bytes: &[u8]) -> Result<Vec<SourceTable>> {
+    xlsx::source_tables(bytes)
+}
+
+pub(crate) fn infer_delimiter(input: &str) -> char {
+    let mut counts = [0usize; 3];
+    let mut quoted = false;
+    for ch in input.chars() {
+        if ch == '"' {
+            quoted = !quoted;
+        } else if !quoted {
+            match ch {
+                ',' => counts[0] += 1,
+                ';' => counts[1] += 1,
+                '\t' => counts[2] += 1,
+                '\n' | '\r' => break,
+                _ => {}
+            }
+        }
+    }
+    if counts[1] > counts[0] && counts[1] >= counts[2] {
+        ';'
+    } else if counts[2] > counts[0] && counts[2] > counts[1] {
+        '\t'
+    } else {
+        ','
+    }
+}
+
 pub(crate) fn table_asset(store: &AssetStore, asset: &AssetRef) -> Result<Workbook> {
     let max_bytes = if asset.format == AssetFormat::Xlsx {
         xlsx::MAX_XLSX_BYTES

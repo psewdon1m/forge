@@ -13,7 +13,7 @@ use super::{
     Document, LIMIT, LoadOptions, MAX_PDF_BYTES, Read, STREAM_LIMIT, classify, io, restrict_memory,
 };
 
-const PAGES: usize = 32;
+const PAGES: usize = 128;
 const STREAMS: usize = 128;
 const PAGE_BYTES: usize = 2 * 1024 * 1024;
 const OPERATIONS: usize = 16_384;

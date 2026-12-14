@@ -12,8 +12,7 @@ const installation = process.env.FORGE_TEST_INSTALLATION;
 const active = installation && JSON.parse(await readFile(path.join(installation, 'active.json'), 'utf8'));
 const bin = installation && path.join(installation, 'slots', active.slot, 'resources', 'bin');
 const executable = bin ? path.join(bin, 'forge-core.exe') : process.env.FORGE_DEV_CORE_EXECUTABLE;
-const python = bin ? path.join(bin, 'metadata-tools', 'file-intelligence', 'openusd', 'python.exe')
-  : process.env.FORGE_METADATA_USD_PYTHON;
+const python = process.env.FORGE_MANAGED_OPENUSD_PYTHON ?? process.env.FORGE_METADATA_USD_PYTHON;
 assert(executable && python);
 const qualification = path.join(root, '.local', 'qualification');
 await mkdir(qualification, { recursive: true });

@@ -58,20 +58,23 @@ function extract(source, target, members = []) {
   execFileSync('tar.exe', ['-xf', source, '-C', target, ...members], { windowsHide: true, timeout: 120_000, stdio: 'inherit' });
 }
 
-export async function assembleMetadataRuntime(output, version, commitSha, office) {
+export async function assembleMetadataRuntime(output, version, commitSha, office, { legacyModels = true } = {}) {
+  const moved = /^(?:python\.zip|usd\.whl|whisper(?:-|\.zip)|ggml-tiny\.bin|owlvit|tokenizers\.tgz)/;
+  const selectedSources = Object.entries(sources).filter(([name]) => legacyModels || !moved.test(name));
+  const selectedMaterials = Object.fromEntries(Object.entries(materials).filter(([name]) => legacyModels || !moved.test(name)));
   await mkdir(intelligenceCache, { recursive: true });
   const scratch = await mkdtemp(path.join(path.dirname(output), 'metadata-stage-'));
   try {
     await stageIntelligenceRuntime(output);
-    await stageOpenVocabulary(output, true);
+    if (legacyModels) await stageOpenVocabulary(output, true);
     const notices = path.join(output, 'notices');
     const python = path.join(output, 'openusd');
     const usd = path.join(python, 'Lib', 'site-packages');
     const whisper = path.join(output, 'whisper');
     const sevenZip = path.join(output, '7zip');
     const ocr = path.join(output, 'ocr');
-    await Promise.all([notices, usd, whisper, sevenZip, ocr].map(dir => mkdir(dir, { recursive: true })));
-    await Promise.all(Object.entries(sources).map(async ([name, [url, digest]]) => {
+    await Promise.all([notices, sevenZip, ocr, ...(legacyModels ? [usd, whisper] : [])].map(dir => mkdir(dir, { recursive: true })));
+    await Promise.all(selectedSources.map(async ([name, [url, digest]]) => {
       const folder = name.endsWith('.txt') ? notices : name === 'ggml-tiny.bin' ? whisper : scratch;
       await writeFile(path.join(folder, name), await intelligenceDownload(name, [url, 'sha256', digest]), { flag: 'wx' });
     }));
@@ -84,15 +87,17 @@ export async function assembleMetadataRuntime(output, version, commitSha, office
       cp(path.join(scratch, 'ocr-eng.traineddata'), path.join(ocr, 'eng.traineddata')),
       cp(path.join(scratch, 'ocr-rus.traineddata'), path.join(ocr, 'rus.traineddata')),
     ]);
-    extract(path.join(scratch, 'python.zip'), python);
-    await writeFile(path.join(python, 'python313._pth'), 'python313.zip\n.\nLib\\site-packages\nimport site\n');
-    await cp(fileURLToPath(new URL('./windows/openusd-sitecustomize.py', import.meta.url)), path.join(python, 'sitecustomize.py'));
-    extract(path.join(scratch, 'usd.whl'), usd);
-    await cp(path.join(usd, 'usd_core-26.8.dist-info', 'licenses', 'LICENSE.txt'), path.join(notices, 'openusd-license.txt'));
-    await cp(path.join(python, 'LICENSE.txt'), path.join(notices, 'python-license.txt'));
-    const whisperFiles = ['whisper-cli.exe', 'whisper.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll'];
-    extract(path.join(scratch, 'whisper.zip'), scratch, whisperFiles.map(name => 'Release/' + name));
-    await Promise.all(whisperFiles.map(name => cp(path.join(scratch, 'Release', name), path.join(whisper, name))));
+    if (legacyModels) {
+      extract(path.join(scratch, 'python.zip'), python);
+      await writeFile(path.join(python, 'python313._pth'), 'python313.zip\n.\nLib\\site-packages\nimport site\n');
+      await cp(fileURLToPath(new URL('./windows/openusd-sitecustomize.py', import.meta.url)), path.join(python, 'sitecustomize.py'));
+      extract(path.join(scratch, 'usd.whl'), usd);
+      await cp(path.join(usd, 'usd_core-26.8.dist-info', 'licenses', 'LICENSE.txt'), path.join(notices, 'openusd-license.txt'));
+      await cp(path.join(python, 'LICENSE.txt'), path.join(notices, 'python-license.txt'));
+      const whisperFiles = ['whisper-cli.exe', 'whisper.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll'];
+      extract(path.join(scratch, 'whisper.zip'), scratch, whisperFiles.map(name => 'Release/' + name));
+      await Promise.all(whisperFiles.map(name => cp(path.join(scratch, 'Release', name), path.join(whisper, name))));
+    }
     const msi = path.join(scratch, '7zip.msi');
     const extracted = path.join(scratch, '7zip-install');
     execFileSync('msiexec.exe', ['/a', msi, '/qn', 'TARGETDIR=' + extracted], { windowsHide: true, timeout: 120_000, stdio: 'inherit' });
@@ -103,10 +108,12 @@ export async function assembleMetadataRuntime(output, version, commitSha, office
     extract(path.join(scratch, 'onnx-nuget.zip'), path.join(notices, 'onnxruntime'), ['LICENSE', 'ThirdPartyNotices.txt']);
     await writeFile(path.join(notices, 'Sources.txt'), [
       '7-Zip 26.06 corresponding source: https://github.com/ip7z/7zip/releases/download/26.06/7z2606-src.tar.xz',
-      'OpenUSD source: https://github.com/PixarAnimationStudios/OpenUSD/tree/v26.08',
       'ONNX Runtime source: https://github.com/microsoft/onnxruntime',
-      'OWL-ViT is distributed under Apache-2.0. See the model cards and the Apache-2.0 text in this directory.',
-      'Whisper model source: https://github.com/openai/whisper',
+      ...(legacyModels ? [
+        'OpenUSD source: https://github.com/PixarAnimationStudios/OpenUSD/tree/v26.08',
+        'OWL-ViT is distributed under Apache-2.0. See the model cards and the Apache-2.0 text in this directory.',
+        'Whisper model source: https://github.com/openai/whisper',
+      ] : []),
       'Tesseract.js Core source: https://github.com/naptha/tesseract.js-core/tree/v7.0.0',
     ].join('\n') + '\n');
     const officeRuntime = office && await stageOfficeRuntime(office.source, output, office.signedBin, commitSha);
@@ -114,19 +121,19 @@ export async function assembleMetadataRuntime(output, version, commitSha, office
     await writeRecord(path.join(output, 'metadata-sbom.cdx.json'), {
       bomFormat: 'CycloneDX', specVersion: '1.6', version: 1,
       metadata: { component: { type: 'application', name: 'Forge Metadata Runtime', version } },
-      components: [...components.map(([type, name, version, license, key]) => ({
+      components: [...components.filter(([, , , , key]) => legacyModels || !moved.test(key)).map(([type, name, version, license, key]) => ({
         type, name, version, licenses: [{ expression: license }],
-        hashes: [{ alg: materials[key].algorithm === 'sha512' ? 'SHA-512' : 'SHA-256', content: materials[key].digest }],
-        externalReferences: [{ type: 'distribution', url: materials[key].url }],
+        hashes: [{ alg: selectedMaterials[key].algorithm === 'sha512' ? 'SHA-512' : 'SHA-256', content: selectedMaterials[key].digest }],
+        externalReferences: [{ type: 'distribution', url: selectedMaterials[key].url }],
       })), ...(officeRuntime ? [{ type: 'container', name: 'Forge private Office renderer', version: '7.4.7',
         hashes: [{ alg: 'SHA-256', content: officeRuntime.sha256 }],
         externalReferences: [{ type: 'vcs', url: officeSource }],
         properties: [{ name: 'forge:container-package-inventory', value: '/etc/forge-office-packages' }],
       }] : [])],
     });
-    const runtimeMaterials = officeRuntime ? { ...materials,
+    const runtimeMaterials = officeRuntime ? { ...selectedMaterials,
       'office.tar.gz': { url: officeSource, algorithm: 'sha256', digest: officeRuntime.sha256 },
-    } : materials;
+    } : selectedMaterials;
     await writeRecord(path.join(output, 'metadata-provenance.json'), {
       schemaVersion: 1, version, commitSha, materials: runtimeMaterials,
       builder: process.env.GITHUB_WORKFLOW_REF ?? 'local qualification',
@@ -145,7 +152,7 @@ export async function packageMetadataRuntime(staging, delivery, version, commitS
   try {
     const source = path.join(scratch, 'component');
     const signedBin = path.join(staging, 'resources', 'bin');
-    const runtimeMaterials = await assembleMetadataRuntime(source, version, commitSha, { source: officeSource, signedBin });
+    const runtimeMaterials = await assembleMetadataRuntime(source, version, commitSha, { source: officeSource, signedBin }, { legacyModels: false });
     const name = metadataRuntimeName(version);
     const archive = path.join(delivery, name);
     execFileSync(helper, ['pack-metadata-runtime', source, archive], { windowsHide: true, stdio: 'inherit', timeout: 180_000 });

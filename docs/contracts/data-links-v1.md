@@ -56,6 +56,12 @@ Tree and Space preview listings use filesystem metadata for just the requested f
 
 A Directory file identity comes from its relative path within the project. Its version adds the Windows handle fingerprint, including file ID, size, modified time and ChangeTime. Collection cursors are invalidated when the ordered versions or unavailable entries change. Reading pins the ancestor directories and opens the file with shared reading only. It checks the handle before and after bounded copying and records SHA-256 after a successful read. Historical previews also check the recorded digest. The current link, collection revision and selected version identify the source for the read.
 
+## Reference Monitor
+
+Reference Monitor is a Space source with an Image output and zero inputs. It provides one immutable full-range 1920 × 1080 RGB PNG with a 16-bit sample depth and an sRGB tag. The chart has RGB and CMY patches, an eleven-step encoded grayscale wedge, a 1920-sample encoded ramp, reference black and white, and a middle-gray patch. Middle gray represents 0.18 in linear light. Its stored sRGB code is 30235 out of 65535. The chart is a Forge test pattern inspired by color bars. Its full-range SDR values represent relative light and do not specify physical display luminance. [sRGB transfer function](https://www.w3.org/TR/css-color-4/#color-conversion-code) · [PNG sample depth and sRGB metadata](https://www.w3.org/TR/png-3/)
+
+The preview and the expanded Plain read the same registered image as the Image output. An unchanged Pipeline branch preserves the original PNG. Pipeline processing and the exposure monitors accept the original 16-bit RGB samples without an intermediate 8-bit conversion. The original is stored with the project and included in its backup. Run tests/reference-monitor-desktop.mjs to exercise the ports and image transfer.
+
 ## Palette
 
 An active ImageCollection input supplies the images. The Palette card saves an even target count from 2 through 20. Forge calculates automatically when the source, link or count changes. Empty collections and collections without visible pixels produce a successful empty result. Sources with fewer distinct colors can yield fewer swatches than the target.

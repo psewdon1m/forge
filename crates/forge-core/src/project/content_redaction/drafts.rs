@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Error, Project, RedactionRegion, Result, Uuid, raster, redaction_content};
+use super::{Error, Project, RedactionRegion, Result, Uuid, raster};
 
 const MAX_SCOPES: usize = 256;
 const MAX_DRAFTS: usize = 1024;
@@ -165,7 +165,7 @@ struct StoredDraft {
 #[derive(Default)]
 pub(in crate::project) struct DraftStore {
     scopes: BTreeMap<Key, DraftScope>,
-    session: BTreeMap<Key, StoredDraft>,
+    pub(super) renders: BTreeMap<Uuid, super::DraftRender>,
 }
 
 impl DraftStore {
@@ -199,31 +199,57 @@ fn write_draft(connection: &Connection, key: Key, draft: &StoredDraft) -> Result
 }
 
 impl Project {
-    pub(super) fn keeps_redaction_drafts(&self, target: Uuid) -> Result<bool> {
-        Ok(self.connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM privacy_redaction_draft_settings WHERE target_id = ?1)",
-            [target.to_string()],
-            |row| row.get(0),
-        )?)
+    pub(super) fn draft_mask(&self, key: Key) -> Result<Option<(String, Vec<RedactionRegion>)>> {
+        let (target, source, page) = binding_row(key);
+        let saved: Option<(String, Vec<u8>)> = self.connection.query_row(
+            "SELECT binding, history FROM privacy_redaction_drafts WHERE target_id=?1 AND source_version_id=?2 AND page=?3",
+            params![target, source, page], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        saved
+            .map(|(binding, bytes)| {
+                let history: History = serde_json::from_slice(&bytes)?;
+                Ok((binding, history.current()?.to_vec()))
+            })
+            .transpose()
+    }
+
+    pub(super) fn redaction_draft_rows(
+        &self,
+        target: Uuid,
+        source: Uuid,
+    ) -> Result<Vec<(u32, String, Vec<u8>)>> {
+        let mut query = self.connection.prepare(
+            "SELECT page, binding, history FROM privacy_redaction_drafts WHERE target_id=?1 AND source_version_id=?2 ORDER BY page",
+        )?;
+        let rows = query.query_map(params![target.to_string(), source.to_string()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(super) fn edited_redaction_pages(
+        &self,
+        target: Uuid,
+        source: Uuid,
+    ) -> Result<BTreeMap<u32, bool>> {
+        self.redaction_draft_rows(target, source)?
+            .into_iter()
+            .map(|(page, _, bytes)| {
+                let history: History = serde_json::from_slice(&bytes)?;
+                Ok((page, !history.current()?.is_empty()))
+            })
+            .collect()
     }
 
     fn redaction_draft(&self, key: Key, binding: &str) -> Result<Option<History>> {
-        if self.keeps_redaction_drafts(key.0)? {
-            let (target, source, page) = binding_row(key);
-            let bytes: Option<Vec<u8>> = self.connection.query_row(
-                "SELECT history FROM privacy_redaction_drafts WHERE target_id=?1 AND source_version_id=?2 AND page=?3 AND binding=?4",
-                params![target, source, page, binding], |row| row.get(0),
-            ).optional()?;
-            return bytes
-                .map(|bytes| serde_json::from_slice(&bytes).map_err(Into::into))
-                .transpose();
-        }
-        Ok(self
-            .redaction_drafts
-            .session
-            .get(&key)
-            .filter(|draft| draft.binding == binding)
-            .map(|draft| draft.history.clone()))
+        let (target, source, page) = binding_row(key);
+        let bytes: Option<Vec<u8>> = self.connection.query_row(
+            "SELECT history FROM privacy_redaction_drafts WHERE target_id=?1 AND source_version_id=?2 AND page=?3 AND binding=?4",
+            params![target, source, page, binding], |row| row.get(0),
+        ).optional()?;
+        bytes
+            .map(|bytes| serde_json::from_slice(&bytes).map_err(Into::into))
+            .transpose()
     }
 
     fn draft_history(&self, key: Key, scope: &DraftScope) -> Result<History> {
@@ -285,18 +311,17 @@ impl Project {
                 "SELECT EXISTS(SELECT 1 FROM privacy_redaction_drafts WHERE target_id=?1 AND source_version_id=?2 AND page=?3)",
                 params![target, source, page], |row| row.get(0),
             )?;
-            if !existed && !self.redaction_drafts.session.contains_key(&key) {
+            if !existed {
                 new_rows += 1;
             }
         }
         if new_rows > 0 {
-            let used = self.redaction_drafts.session.len() + new_rows;
-            if used > MAX_DRAFTS {
+            if new_rows > MAX_DRAFTS {
                 return Err(Error::Limit);
             }
             let at_limit: bool = self.connection.query_row(
                 "SELECT count(*) > ?1 FROM privacy_redaction_drafts",
-                [(MAX_DRAFTS - used) as i64],
+                [(MAX_DRAFTS - new_rows) as i64],
                 |row| row.get(0),
             )?;
             if at_limit {
@@ -308,12 +333,7 @@ impl Project {
 
     fn store_redaction_draft(&mut self, key: Key, draft: StoredDraft) -> Result<()> {
         self.require_draft_capacity([key])?;
-        if self.keeps_redaction_drafts(key.0)? {
-            write_draft(&self.connection, key, &draft)?;
-        } else {
-            self.redaction_drafts.session.insert(key, draft);
-        }
-        Ok(())
+        write_draft(&self.connection, key, &draft)
     }
 
     pub(super) fn copy_raster_draft_mask(
@@ -375,21 +395,15 @@ impl Project {
         }
         if !changed_pages.is_empty() {
             self.require_draft_capacity(writes.iter().map(|(key, _)| *key))?;
-            let keep = self.keeps_redaction_drafts(target)?;
             let tx = self.connection.transaction()?;
-            if keep {
-                for (key, draft) in &writes {
-                    write_draft(&tx, *key, draft)?;
-                }
+            for (key, draft) in &writes {
+                write_draft(&tx, *key, draft)?;
             }
             for page in &changed_pages {
                 tx.execute("DELETE FROM privacy_redaction_pdf_pages WHERE target_id=?1 AND source_version_id=?2 AND page=?3",
                     params![target.to_string(), source.to_string(), page])?;
             }
             tx.commit()?;
-            if !keep {
-                self.redaction_drafts.session.extend(writes);
-            }
             for page in &changed_pages {
                 self.redaction_drafts
                     .scopes
@@ -435,6 +449,7 @@ impl Project {
         binding: &str,
         revision: &str,
         action: RedactionDraftAction,
+        draft_mode: bool,
     ) -> Result<DraftView> {
         let file = self.redaction_source(target, source)?;
         if page == Some(0) || self.redaction_page_renderer(&file).is_some() != page.is_some() {
@@ -447,7 +462,7 @@ impl Project {
             .get(&key)
             .filter(|scope| scope.binding == binding)
             .ok_or_else(stale)?;
-        if scope.approved {
+        if scope.approved && !draft_mode {
             return Err(Error::Link(
                 "REDACTION_DRAFT_APPROVED",
                 "Reopen the approval before editing this mask plan",
@@ -467,66 +482,8 @@ impl Project {
                     history,
                 },
             )?;
+            self.redaction_outputs.remove(&target);
         }
         Ok(view)
-    }
-
-    pub fn set_redaction_draft_retention(&mut self, target: Uuid, keep: bool) -> Result<()> {
-        let (space, _, _) = self.read_data_head()?;
-        redaction_content(&space, target)?;
-        if keep == self.keeps_redaction_drafts(target)? {
-            return Ok(());
-        }
-        let target_id = target.to_string();
-        let tx = self.connection.transaction()?;
-        let mut session = Vec::new();
-        if keep {
-            tx.execute(
-                "INSERT INTO privacy_redaction_draft_settings (target_id) VALUES (?1)",
-                [&target_id],
-            )?;
-            for (&key, draft) in self
-                .redaction_drafts
-                .session
-                .iter()
-                .filter(|(key, _)| key.0 == target)
-            {
-                write_draft(&tx, key, draft)?;
-            }
-        } else {
-            {
-                let mut rows = tx.prepare("SELECT source_version_id, page, binding, history FROM privacy_redaction_drafts WHERE target_id=?1")?;
-                let mut query = rows.query([&target_id])?;
-                while let Some(row) = query.next()? {
-                    let source: String = row.get(0)?;
-                    let history: Vec<u8> = row.get(3)?;
-                    if let (Ok(source), Ok(history)) =
-                        (Uuid::parse_str(&source), serde_json::from_slice(&history))
-                    {
-                        session.push((
-                            (target, source, row.get(1)?),
-                            StoredDraft {
-                                binding: row.get(2)?,
-                                history,
-                            },
-                        ));
-                    }
-                }
-            }
-            tx.execute(
-                "DELETE FROM privacy_redaction_drafts WHERE target_id=?1",
-                [&target_id],
-            )?;
-            tx.execute(
-                "DELETE FROM privacy_redaction_draft_settings WHERE target_id=?1",
-                [&target_id],
-            )?;
-        }
-        tx.commit()?;
-        self.redaction_drafts
-            .session
-            .retain(|key, _| key.0 != target);
-        self.redaction_drafts.session.extend(session);
-        Ok(())
     }
 }

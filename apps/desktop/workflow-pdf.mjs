@@ -1,8 +1,10 @@
 import { BrowserWindow } from 'electron';
 import { createHash } from 'node:crypto';
 import { open, unlink, writeFile } from 'node:fs/promises';
+import { promisify } from 'node:util';
+import { deflateRaw, inflateRaw } from 'node:zlib';
 import { withDocumentRenderer } from './document-renderer.mjs';
-import { recognizePdfPage, recognizeVisiblePage } from './workflow-ocr.mjs';
+import { recognizePdfPage, visibleOcrSession } from './workflow-ocr.mjs';
 import { writePrivacyPdf } from './privacy-pdf.mjs';
 import { encodeRasterPng, maskRasterState, readRasterSequence } from './privacy-raster-sequence.mjs';
 import { literalDocumentInput, literalDocumentMarkup, maxStagedLiteralBytes } from './privacy-literal.mjs';
@@ -18,20 +20,94 @@ const escape = value => String(value).replace(/[&<>"']/g, character => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;',
 })[character]);
 
-export async function printWorkflowPdf(content, destination) {
+async function printPdfBytes(content, signal) {
+  signal?.throwIfAborted();
   const window = new BrowserWindow({
     show: false,
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false },
   });
+  const abort = () => { if (!window.isDestroyed()) window.destroy(); };
+  signal?.addEventListener('abort', abort, { once: true });
   try {
     const page = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">' +
       '<style>body{margin:0;color:#171717;font-family:Arial,sans-serif}pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.4}</style>' + content;
     await window.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(page));
-    const bytes = await window.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true });
-    await writeFile(destination, bytes, { flag: 'wx' });
-    return createHash('sha256').update(bytes).digest('hex');
+    return await window.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true });
   } finally {
-    window.destroy();
+    signal?.removeEventListener('abort', abort);
+    abort();
+  }
+}
+
+export async function printWorkflowPdf(content, destination, signal) {
+  const bytes = await printPdfBytes(content, signal);
+  await writeFile(destination, bytes, { flag: 'wx', signal });
+  return byteDigest(bytes);
+}
+
+const literalPdfCacheLimit = 8 * 1024 * 1024;
+const literalRasterCacheLimit = 16 * 1024 * 1024;
+const literalPdfEntries = 4;
+const packRaster = promisify(deflateRaw);
+const unpackRaster = promisify(inflateRaw);
+let literalPdfPreview = new Map();
+let literalPdfScope = new AbortController();
+
+export function clearWorkflowLiteralPreview() {
+  literalPdfScope.abort();
+  literalPdfScope = new AbortController();
+  literalPdfPreview = new Map();
+}
+
+async function stageLiteralPdf(bytes, destination, digest, signal) {
+  signal?.throwIfAborted();
+  const cache = literalPdfPreview;
+  let entry = cache.get(digest);
+  if (!entry) {
+    for (const [key, previous] of cache) {
+      if (cache.size < literalPdfEntries) break;
+      if (previous.ready) cache.delete(key);
+    }
+    if (cache.size >= literalPdfEntries) {
+      throw pdfError('PRIVACY_QUEUE_FULL', 'Wait for the current text documents to finish rendering.');
+    }
+    const deadline = AbortSignal.any([literalPdfScope.signal, AbortSignal.timeout(25_000)]);
+    entry = {
+      ready: false, rasterBytes: 0, pages: new Map(),
+      pdf: printPdfBytes(literalDocumentMarkup(bytes, maxStagedLiteralBytes), deadline),
+    };
+    cache.set(digest, entry);
+    entry.pdf.then(pdf => {
+      entry.ready = true;
+      if (pdf.length > literalPdfCacheLimit) cache.delete(digest);
+    }, () => cache.delete(digest));
+  }
+  const pdf = await entry.pdf;
+  signal?.throwIfAborted();
+  await writeFile(destination, pdf, { flag: 'wx', signal });
+  return { sha256: byteDigest(pdf), entry };
+}
+
+async function literalPage(entry, number, render) {
+  const cached = entry.pages.get(number);
+  if (cached) {
+    const { packed, ...page } = await cached;
+    return { ...page, pixels: await unpackRaster(packed) };
+  }
+  // Preview and publication must use the same pixels, even across renderer windows.
+  const pending = (async () => {
+    const { pixels, ...page } = await render(number, 'rgb');
+    return { ...page, packed: await packRaster(pixels, { level: 1 }) };
+  })();
+  entry.pages.set(number, pending);
+  try {
+    const { packed, ...page } = await pending;
+    if (entry.rasterBytes + packed.length <= literalRasterCacheLimit) entry.rasterBytes += packed.length;
+    else entry.pages.delete(number);
+    return { ...page, pixels: await unpackRaster(packed) };
+  } catch (error) {
+    entry.pages.delete(number);
+    throw error;
   }
 }
 
@@ -88,14 +164,14 @@ function pdfError(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
-async function renderPrivacyPages(rendererDirectory, source, sourceSha256, render, expectedSheets, signal = AbortSignal.timeout(60_000)) {
+async function renderPrivacyPages(rendererDirectory, source, sourceSha256, render, expectedSheets, signal = AbortSignal.timeout(60_000), literalEntry) {
   return withDocumentRenderer(rendererDirectory, 'workflow-pdf.html', source, async ({ size, evaluate }) => {
     async function invoke(method, args) {
       const result = await evaluate('window.workflowPdf.' + method + '(...' + JSON.stringify(args) + ')');
       if ('error' in result) throw pdfError('REDACTION_RENDER_UNSUPPORTED', 'The PDF could not be rendered completely.');
       return result.value;
     }
-    const count = await invoke('open', [size, Boolean(sourceSha256)]);
+    const count = await invoke('open', [size, Boolean(sourceSha256), Boolean(literalEntry)]);
     if (!Number.isSafeInteger(count) || count < 1 || count > documentLimits.pages) throw pdfError('LIMIT', 'PDF page limit reached.');
     if (expectedSheets) {
       const sheets = await invoke('worksheetPages', []);
@@ -105,11 +181,21 @@ async function renderPrivacyPages(rendererDirectory, source, sourceSha256, rende
         throw pdfError('RENDER_MISMATCH', 'The Office preview did not contain every expected visible worksheet in order.');
       }
     }
-    return render(count, async (number, format, regions) => {
+    const readRaster = async (number, format, regions) => {
       const image = await invoke('raster', [number, format, ...(regions ? [regions] : [])]);
       return { width: image.pixelWidth, height: image.pixelHeight, widthMpt: Math.round(image.width * 1000),
-        heightMpt: Math.round(image.height * 1000), pixels: image.bytes, preview: image.preview };
-    }, signal, { nativeTextDiffers: (number, visible) => invoke('nativeTextDiffers', [number, visible]),
+        heightMpt: Math.round(image.height * 1000), pixels: image.bytes, preview: image.preview,
+        ...(image.pixelDigest && { pixelSha256: Buffer.from(image.pixelDigest).toString('hex'),
+          previewWidth: image.previewWidth, previewHeight: image.previewHeight }) };
+    };
+    const raster = literalEntry ? async (number, format, regions) => {
+      if (format !== 'rgb' && format !== 'review') return readRaster(number, format, regions);
+      const page = maskRasterState(await literalPage(literalEntry, number, readRaster), regions);
+      signal.throwIfAborted();
+      return format === 'review' ? { ...page, preview: encodeRasterPng(page) } : page;
+    } : readRaster;
+    return render(count, raster, signal, { nativeTextDiffers: (number, visible) => invoke('nativeTextDiffers', [number, visible]),
+      nativeTextMayMatch: (number, query) => invoke('nativeTextMayMatch', [number, query]),
       semanticText: () => invoke('semanticText', []) });
   }, { label: 'Privacy PDF rendering', timeout: 25_000, signal, temporarySourceSha256: sourceSha256 });
 }
@@ -196,21 +282,24 @@ async function renderDocumentPages(rendererDirectory, source, { format, sha256, 
   if (format === 'docx') return renderPrivacyWordPages(rendererDirectory, source, stagedSha256 ?? sha256, render, deadline);
   const office = officeInput(format);
   if (!office && !literalDocumentInput(format)) throw pdfError('REDACTION_RENDER_UNSUPPORTED', 'A complete rendering profile is unavailable.');
-  const bytes = await readStagedDocument(source, stagedSha256 ?? sha256, office ? documentLimits.officeStagedBytes : maxStagedLiteralBytes);
+  const verifiedDigest = stagedSha256 ?? sha256;
+  const bytes = await readStagedDocument(source, verifiedDigest, office ? documentLimits.officeStagedBytes : maxStagedLiteralBytes);
   const intermediate = source + '.pdf';
   try {
-    const pdfSha256 = office ? await renderOfficeInContainer(format, bytes, intermediate, runtimeSha256, deadline)
-      : await printWorkflowPdf(literalDocumentMarkup(bytes, maxStagedLiteralBytes), intermediate);
-    return await renderPrivacyPages(rendererDirectory, intermediate, pdfSha256, (count, raster, signal) => {
+    const { sha256: pdfSha256, entry } = office
+      ? { sha256: await renderOfficeInContainer(format, bytes, intermediate, runtimeSha256, deadline) }
+      : await stageLiteralPdf(bytes, intermediate, verifiedDigest, deadline);
+    return await renderPrivacyPages(rendererDirectory, intermediate, pdfSha256, (count, raster, signal, presentation) => {
       if (expectedPages !== undefined && expectedPages !== count) {
         throw pdfError('RENDER_MISMATCH', 'The Office preview did not contain every expected visible slide.');
       }
-      return render(count, raster, signal);
-    }, expectedSheets, deadline);
+      return render(count, raster, signal, office ? undefined : presentation);
+    }, expectedSheets, deadline, entry);
   } finally { await unlink(intermediate).catch(() => {}); }
 }
 
 const semanticOcrProfile = 'visible-rgb-v1/tesseract-7.0.0/tessdata-fast-4.1.0/eng+rus';
+const semanticPixelLimits = { ...rasterScanLimits, totalLimit: 256_000_000 };
 
 function semanticOfficeProof(snapshot) {
   return officeInput(snapshot.format) ? {
@@ -222,22 +311,39 @@ export async function scanSemanticVisual(rendererDirectory, source, snapshot, ru
   const office = semanticOfficeProof(snapshot);
   return renderDocumentPages(rendererDirectory, source, { ...snapshot, runtimeSha256: office?.runtimeSha256 }, async (pageCount, raster, signal, presentation) => {
     const pages = [];
-    const pixels = new BatchBudget(rasterScanLimits);
+    const pixels = new BatchBudget(semanticPixelLimits);
     let textBytes = 0;
-    for (let number = 1; number <= pageCount; number++) {
-      signal.throwIfAborted();
-      const page = await raster(number, 'rgb');
-      if (!pixels.charge(page.width * page.height)) throw pdfError('LIMIT', 'The source exceeds the visible OCR pixel limit.');
-      const lines = await recognizeVisiblePage(encodeRasterPng(page), runtime, signal);
+    async function scanPage(number, ocr) {
+      const page = await raster(number, 'review');
+      if (!pixels.charge(page.width * page.height)) {
+        throw pdfError('SEMANTIC_SCAN_PIXEL_LIMIT', 'The source exceeds the visible OCR pixel limit.');
+      }
+      const lines = await ocr.recognize(page.preview);
       const visible = lines.map(line => line.text).join('\n');
       textBytes += Buffer.byteLength(visible) + 1;
-      if (textBytes > 256 * 1024) throw pdfError('LIMIT', 'The source exceeds the visible OCR text limit.');
+      if (textBytes > 256 * 1024) {
+        throw pdfError('SEMANTIC_SCAN_TEXT_LIMIT', 'The source exceeds the visible OCR text limit.');
+      }
       if (lines.some(line => Buffer.byteLength(line.text) > 2048)) {
         throw pdfError('SEMANTIC_OCR_INCOMPLETE', 'A visible line exceeds the OCR evidence limit.');
       }
       const nativeTextDiffers = await presentation?.nativeTextDiffers?.(number, visible) ?? false;
-      pages.push({ number, width: page.width, height: page.height, pixelSha256: byteDigest(page.pixels),
-        nativeTextDiffers, lines });
+      return { number, width: page.width, height: page.height, pixelSha256: byteDigest(page.pixels),
+        nativeTextDiffers, lines };
+    }
+    const sessions = Array.from({ length: Math.min(pageCount, 2) }, () => visibleOcrSession(runtime, signal, 25_000));
+    try {
+      for (let first = 1; first <= pageCount; first += sessions.length) {
+        signal.throwIfAborted();
+        const batch = await Promise.allSettled(sessions.slice(0, pageCount - first + 1)
+          .map((ocr, index) => scanPage(first + index, ocr)));
+        for (const result of batch) {
+          if (result.status === 'rejected') throw result.reason;
+          pages.push(result.value);
+        }
+      }
+    } finally {
+      await Promise.all(sessions.map(ocr => ocr.close()));
     }
     signal.throwIfAborted();
     return { profile: semanticOcrProfile, sha256: snapshot.sha256, pageCount, pages, ...(office && { office }) };
@@ -311,6 +417,52 @@ export function renderRedactionThumbnails(rendererDirectory, source, snapshot, e
   }, deadline);
 }
 
+export function searchRedactionDocument(rendererDirectory, source, snapshot, expected, inspectPage, signal, { textSearch, quickQuery, reportProgress }) {
+  const runtimeSha256 = officeInput(snapshot.format) ? officeRuntimeDigest() : undefined;
+  const stopAfter = Date.now() + 145_000;
+  const renderedPdf = snapshot.format === 'pdf' || literalDocumentInput(snapshot.format);
+  const quick = renderedPdf && quickQuery !== undefined;
+  const format = quick ? 'quick-search' : renderedPdf ? 'search' : 'review';
+  const workers = renderedPdf && textSearch ? 2 : 1;
+  return renderDocumentPages(rendererDirectory, source, { ...snapshot, runtimeSha256 }, async (pageCount, raster, signal, presentation) => {
+    const identity = thumbnailSource(snapshot, runtimeSha256, pageCount);
+    if (identity !== expected) throw pdfError('SOURCE_CHANGED', 'The source changed. Reopen its review before searching.');
+    const pages = [];
+    reportProgress(0, pageCount);
+    let nextPage = 1;
+    async function searchPage(page, worker) {
+      signal.throwIfAborted();
+      if (quick) {
+        const shouldInspect = await presentation.nativeTextMayMatch(page, quickQuery).catch(() => {
+          signal.throwIfAborted();
+          return true;
+        });
+        if (!shouldInspect) return { page, result: null, textLayerOnly: true };
+      }
+      let rendered;
+      try { rendered = await raster(page, format); }
+      catch { signal.throwIfAborted(); }
+      if (!rendered || rendered.preview.byteLength > documentLimits.previewBytes) {
+        return { page, result: null };
+      }
+      const { preview, pixels, width, height, pixelSha256, previewWidth, previewHeight } = rendered;
+      const result = await inspectPage({ png: Buffer.from(preview), width, height, previewWidth, previewHeight,
+        compareNativeText: presentation?.nativeTextDiffers && (text => presentation.nativeTextDiffers(page, text)) }, worker);
+      return { page, result, pixelSha256: pixelSha256 ?? byteDigest(pixels) };
+    }
+    const scans = await Promise.allSettled(Array.from({ length: workers }, async (_, worker) => {
+      while (nextPage <= pageCount && Date.now() < stopAfter) {
+        const page = nextPage++;
+        pages.push(await searchPage(page, worker));
+        reportProgress(pages.length, pageCount);
+      }
+    }));
+    for (const scan of scans) if (scan.status === 'rejected') throw scan.reason;
+    pages.sort((left, right) => left.page - right.page);
+    return { source: identity, pageCount, pages, quick };
+  }, signal);
+}
+
 export function renderRedactionDraftPages(rendererDirectory, source, snapshot, request, deadline) {
   const runtimeSha256 = officeInput(snapshot.format) ? officeRuntimeDigest() : undefined;
   return renderDocumentPages(rendererDirectory, source, { ...snapshot, runtimeSha256 }, async (pageCount, raster, signal, presentation) => {
@@ -334,13 +486,28 @@ export function renderRedactionDraftPages(rendererDirectory, source, snapshot, r
   }, deadline);
 }
 
-export async function rebuildPrivacyRaster(rendererDirectory, source, destination, planFile, limit, { approvedRegions, sourceSha256, format = 'pdf', stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence, forceRasterPdf, svgViewport } = {}) {
+export async function rebuildPrivacyRaster(rendererDirectory, source, destination, planFile, limit, { approvedRegions, sourceSha256, format = 'pdf', stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence, forceRasterPdf, svgViewport, draftPage, preserveAnimation } = {}) {
   const snapshot = { format, sha256: sourceSha256, stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence, forceRasterPdf, svgViewport };
   return renderDocumentPages(rendererDirectory, source, snapshot, async (count, raster, signal, presentation) => {
     if (approvedRegions && approvedRegions.length !== count) throw pdfError('RENDER_MISMATCH', 'The PDF page count differs from the approved preview.');
+    const readPage = async number => {
+      if (!draftPage) return raster(number, 'rgb', approvedRegions?.[number - 1]);
+      const page = await raster(number, 'rgb');
+      const { pixels, width, height, widthMpt, heightMpt } = page;
+      const fingerprint = byteDigest(pixels);
+      const regions = await draftPage({
+        page: number, pageCount: count, sourceSha256, runtimeSha256, rasterOutput: presentation?.rasterOutput,
+        previewSha256: fingerprint, pixels: { width, height, widthMpt, heightMpt, pixelSha256: fingerprint },
+      }, pixels, signal);
+      return maskRasterState(page, regions);
+    };
+    if (draftPage && preserveAnimation && presentation?.animated) {
+      for (let number = 1; number <= count; number++) await readPage(number);
+      return;
+    }
     const plan = [];
     if (presentation?.rasterOutput === 'png') {
-      const page = await raster(1, 'rgb', approvedRegions?.[0]);
+      const page = await readPage(1);
       const { pixels, ...geometry } = page;
       const png = encodeRasterPng(page);
       if (png.byteLength > limit) throw pdfError('LIMIT', 'The PNG exceeds the output size limit.');
@@ -350,7 +517,7 @@ export async function rebuildPrivacyRaster(rendererDirectory, source, destinatio
     }
     const pages = (async function* () {
       for (let number = 1; number <= count; number++) {
-        const { pixels, preview: _preview, ...geometry } = await raster(number, 'rgb', approvedRegions?.[number - 1]);
+        const { pixels, preview: _preview, ...geometry } = await readPage(number);
         plan.push({ ...geometry, pixelSha256: byteDigest(pixels) });
         yield { ...geometry, pixels };
       }
@@ -359,7 +526,7 @@ export async function rebuildPrivacyRaster(rendererDirectory, source, destinatio
     signal.throwIfAborted();
     await writeFile(planFile, JSON.stringify(plan), { flag: 'wx', mode: 0o600, signal });
     return bytes;
-  });
+  }, draftPage ? AbortSignal.timeout(240_000) : undefined);
 }
 
 export async function withRedactionDocumentSource(destination, stage, use) {

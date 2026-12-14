@@ -114,7 +114,67 @@ pub(super) fn decode_xlsx(source: impl Read, title: &str) -> Result<Workbook> {
     Ok(workbook)
 }
 
+pub(super) fn source_tables(bytes: &[u8]) -> Result<Vec<SourceTable>> {
+    if bytes.len() as u64 > MAX_XLSX_BYTES {
+        return Err(Error::Limit);
+    }
+    let has_computed_ranges = check_parts(bytes, true)?;
+    let mut input = Xlsx::new(Cursor::new(bytes)).map_err(|_| invalid())?;
+    let names = input.sheet_names();
+    if !(1..=16).contains(&names.len()) {
+        return Err(Error::Limit);
+    }
+    let mut tables = Vec::with_capacity(names.len());
+    let mut stored_bytes = 0;
+    for (index, name) in names.iter().enumerate() {
+        let formulas = input.worksheet_formula(name).map_err(|_| invalid())?;
+        let values = input.worksheet_range_ref(name).map_err(|_| invalid())?;
+        let mut rows = Vec::new();
+        if let Some((last_row, last_column)) = values
+            .end()
+            .into_iter()
+            .chain(formulas.end())
+            .reduce(|(row, col), (next_row, next_col)| (row.max(next_row), col.max(next_col)))
+        {
+            if last_row as usize >= MAX_GRID_ROWS || last_column as usize >= MAX_COLUMNS {
+                return Err(Error::Limit);
+            }
+            for row in 0..=last_row {
+                let mut cells = Vec::with_capacity(last_column as usize + 1);
+                for column in 0..=last_column {
+                    let value = values
+                        .get_value((row, column))
+                        .map(|value| Data::from(value.clone()).to_string())
+                        .unwrap_or_default();
+                    stored_bytes += value.len() + 2;
+                    if stored_bytes > MAX_PAYLOAD || !valid_cell(&value) {
+                        return Err(Error::Limit);
+                    }
+                    let formula = formulas
+                        .get_value((row, column))
+                        .is_some_and(|value| !value.is_empty());
+                    cells.push(SourceCell { value, formula });
+                }
+                rows.push(SourceRow {
+                    number: row as usize + 1,
+                    cells,
+                });
+            }
+        }
+        tables.push(SourceTable {
+            sheet: Some(index + 1),
+            rows,
+            has_computed_ranges,
+        });
+    }
+    Ok(tables)
+}
+
 pub(super) fn check_archive(bytes: &[u8], editing: bool) -> Result<()> {
+    check_parts(bytes, editing).map(|_| ())
+}
+
+fn check_parts(bytes: &[u8], editing: bool) -> Result<bool> {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid())?;
     let (max_parts, max_expansion) = if editing {
         (512, MAX_EXPANDED_BYTES)
@@ -125,6 +185,7 @@ pub(super) fn check_archive(bytes: &[u8], editing: bool) -> Result<()> {
         return Err(Error::Limit);
     }
     let mut expanded: u64 = 0;
+    let mut has_computed_ranges = false;
     for index in 0..zip.len() {
         let part = zip.by_index(index).map_err(|_| invalid())?;
         expanded = expanded.checked_add(part.size()).ok_or(Error::Limit)?;
@@ -140,16 +201,17 @@ pub(super) fn check_archive(bytes: &[u8], editing: bool) -> Result<()> {
         if xml.len() as u64 != limit {
             return Err(invalid());
         }
-        check_xml(&xml, editing)?;
+        has_computed_ranges |= check_xml(&xml, editing)?;
     }
-    Ok(())
+    Ok(has_computed_ranges)
 }
 
-fn check_xml(xml: &[u8], editing: bool) -> Result<()> {
+fn check_xml(xml: &[u8], editing: bool) -> Result<bool> {
     let mut reader = XmlReader::from_reader(xml);
     let mut in_sheet_data = false;
     let mut rows = 0;
     let mut columns = 0;
+    let mut has_computed_ranges = false;
     loop {
         match reader.read_event().map_err(|_| invalid())? {
             Event::Start(node) | Event::Empty(node) => {
@@ -169,6 +231,14 @@ fn check_xml(xml: &[u8], editing: bool) -> Result<()> {
                             return Err(Error::Limit);
                         }
                     }
+                    "f" if in_sheet_data => {
+                        if let Some(kind) = node.try_get_attribute("t").map_err(|_| invalid())? {
+                            // Computed ranges can cache values in cells without their own formula.
+                            has_computed_ranges |=
+                                matches!(kind.value.as_ref(), "array" | "dataTable");
+                        }
+                        continue;
+                    }
                     _ => continue,
                 }
                 if let Some(reference) = node.try_get_attribute("r").map_err(|_| invalid())?
@@ -179,7 +249,7 @@ fn check_xml(xml: &[u8], editing: bool) -> Result<()> {
             }
             Event::End(node) if node.local_name().as_ref() == "sheetData" => in_sheet_data = false,
             Event::DocType(_) => return Err(invalid()),
-            Event::Eof => return Ok(()),
+            Event::Eof => return Ok(has_computed_ranges),
             _ => {}
         }
     }

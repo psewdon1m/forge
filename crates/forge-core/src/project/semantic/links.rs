@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use super::{
-    facts::{Fact, Inventory},
+    facts::{Fact, Inventory, TableLocation},
     policy::{BackgroundFact, DisclosurePolicy, FactKind},
     visual::{Location, MIN_CONFIDENCE},
 };
@@ -40,6 +40,8 @@ struct Anchor {
     excerpt: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     visual: Option<Location>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    table: Option<TableLocation>,
 }
 
 #[derive(Clone)]
@@ -182,6 +184,7 @@ impl Observations {
             field: None,
             excerpt: excerpt(text),
             visual: None,
+            table: None,
         };
         if let Some((field, value)) = text.split_once(':')
             && let Some(kind) = labeled(&field.trim().to_lowercase())
@@ -189,6 +192,15 @@ impl Observations {
         {
             self.insert(record, kind, value, anchor())?;
         }
+        self.observe_contacts(record, text, anchor)
+    }
+
+    fn observe_contacts(
+        &mut self,
+        record: usize,
+        text: &str,
+        anchor: impl Fn() -> Anchor,
+    ) -> Result<()> {
         for token in text.split_whitespace().filter(|token| token.contains('@')) {
             let token = token.trim_matches(|ch: char| !ch.is_alphanumeric() && !"_+-".contains(ch));
             if let Some(value) = normalized(Kind::Contact, token) {
@@ -196,6 +208,33 @@ impl Observations {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn observe_cell(
+        &mut self,
+        record: usize,
+        location: TableLocation,
+        header: &str,
+        text: &str,
+    ) -> Result<()> {
+        let anchor = || Anchor {
+            line: location.row,
+            field: None,
+            excerpt: excerpt(text),
+            visual: None,
+            table: Some(location),
+        };
+        let kind = match header {
+            "name" | "имя" => None,
+            "full name" | "person name" | "employee name" => Some(Kind::Person),
+            _ => labeled(header),
+        };
+        if let Some(kind) = kind
+            && let Some(value) = normalized(kind, text)
+        {
+            self.insert(record, kind, value, anchor())?;
+        }
+        self.observe_contacts(record, text, anchor)
     }
 
     pub(super) fn observe_actor(&mut self, record: usize, line: usize, name: &str) -> Result<()> {
@@ -209,6 +248,7 @@ impl Observations {
                     field: None,
                     excerpt: excerpt(name),
                     visual: None,
+                    table: None,
                 },
             )?;
         }
@@ -250,6 +290,7 @@ impl Observations {
                     field: None,
                     excerpt: excerpt(sentence),
                     visual: None,
+                    table: None,
                 },
             )?;
         }
@@ -299,6 +340,7 @@ impl Observations {
                         field: Some(field),
                         excerpt: excerpt(&display),
                         visual: None,
+                        table: None,
                     },
                 )?;
             }

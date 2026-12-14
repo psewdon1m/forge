@@ -34,6 +34,8 @@ export const layoutTextLimit: number;
 export function validFontFamily(value: unknown): value is string;
 export function layoutFontFamily(family: string): string;
 export function layerTransform(layer: LayoutLayer): string;
+export function layoutLinePoints(layer: LayoutLayer): [{ x: number; y: number }, { x: number; y: number }];
+export function layoutLinePath(layer: LayoutLayer): string;
 export function validateLayoutFrame(frame: LayoutFrame): void;
 export const layoutCanvasId: string;
 export function layoutCanvas(items?: LayoutLayer[]): LayoutFrame;

@@ -16,14 +16,17 @@ export const analysisTypes = {
 } as const;
 export type AnalysisKind = keyof typeof analysisTypes;
 
-export const scopeTypes = {
+const plotScopeTypes = {
   vectorscope: 'forge.vectorscope', histogram: 'forge.histogram', rgbParade: 'forge.rgb-parade', waveform: 'forge.waveform',
 } as const;
+export type PlotScopeKind = keyof typeof plotScopeTypes;
+export const scopeTypes = { ...plotScopeTypes, falseColor: 'forge.false-color', stopZone: 'forge.stop-zone', zebra: 'forge.zebra' } as const;
 export type ScopeKind = keyof typeof scopeTypes;
 export function scopeKind(kind: string): kind is ScopeKind {
   return Object.hasOwn(scopeTypes, kind);
 }
 export type Port = { id: string; types: DataType[]; label?: string; description?: string; occupied?: boolean; required?: boolean };
+export const referenceMonitorType = 'forge.reference-monitor';
 export const junctionType = 'forge.junction';
 export const poolType = 'forge.pool';
 const poolTypes: DataType[] = ['FileCollection', 'ImageCollection', 'TextContent', 'ColorPalette', 'MetadataCollection',
@@ -41,13 +44,16 @@ export function audioScopeSource(kind: string, format: AssetFormat | undefined, 
   return kind === 'asset' && Boolean(format && audioScopeFormat(format)) && port === 'files';
 }
 
+const referenceOutput = (kind: string, port: string) => kind === 'referenceMonitor' && port === 'image';
+
 export function scopeSource(kind: string, format: AssetFormat | undefined, port: string) {
-  return kind === 'asset' && !!format && ((port === 'files' && videoFormat(format)) ||
+  if (kind === 'simpleEditor') return port === 'files';
+  return referenceOutput(kind, port) || kind === 'asset' && !!format && ((port === 'files' && videoFormat(format)) ||
     ((port === 'images' || port === 'files') && imageFormat(format)));
 }
 
 export function paletteSource(kind: string, format: AssetFormat | undefined, port: string) {
-  return isFileFilterKind(kind) || (kind === 'editor' && port === 'image') ||
+  return referenceOutput(kind, port) || isFileFilterKind(kind) || (kind === 'editor' && port === 'image') ||
     (port === 'images' && (kind === 'gallery' || (kind === 'asset' && !!format && imageFormat(format)))) ||
     (port === 'files' && kind === 'asset' && !!format && videoFormat(format));
 }
@@ -56,10 +62,11 @@ export function gallerySource(kind: string, format: AssetFormat | undefined, por
   if (kind === 'asset' && format) {
     return (port === 'files' || port === 'images') && (imageFormat(format) || vectorFormat(format) || videoFormat(format));
   }
-  return (kind === 'directory' && port === 'files') || (kind === 'gallery' && port === 'images') || (kind === 'editor' && port === 'image');
+  return referenceOutput(kind, port) || (kind === 'directory' && port === 'files') || (kind === 'gallery' && port === 'images') || (kind === 'editor' && port === 'image');
 }
 
 export function comparisonSource(kind: string, format: AssetFormat | undefined, port: string) {
+  if (referenceOutput(kind, port)) return true;
   if (isFileFilterKind(kind)) return true;
   if (kind === 'pool') return port === 'out';
   if (kind === 'gallery') return port === 'images' || port === 'files';
@@ -70,7 +77,7 @@ export function comparisonSource(kind: string, format: AssetFormat | undefined, 
 }
 
 export function editorSource(kind: string, format: AssetFormat | undefined, port: string) {
-  return (kind === 'pool' && port === 'out') || (kind === 'editor' && port === 'image') || (kind === 'gallery' && port === 'images') ||
+  return referenceOutput(kind, port) || (kind === 'pool' && port === 'out') || (kind === 'editor' && port === 'image') || (kind === 'gallery' && port === 'images') ||
     (kind === 'asset' && (format === 'jpeg' || format === 'png' || format === 'raw' || format === 'exr') && (port === 'images' || port === 'files'));
 }
 
@@ -110,11 +117,15 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
   if (audioScopeKind(kind)) return {
     inputs: [{ id: 'audio', types: ['FileCollection'], label: 'Audio', description: 'One audio or video file', required: true }], outputs: [],
   };
+  if (kind === 'referenceMonitor') return {
+    inputs: [], outputs: [{ id: 'image', label: 'Image', types: ['ImageCollection'] }],
+  };
   if (scopeKind(kind)) return {
-    inputs: [{ id: 'media', types: fileCollections, label: 'Media', description: 'One image or video file', required: true }], outputs: [],
+    inputs: [{ id: 'media', types: fileCollections, label: 'Media', description: 'One image or video, including the result from Editor’s Files output', required: true }], outputs: [],
   };
   if (isSignalKind(kind)) return { inputs: kind === 'signalSchedule'
     ? [{ id: 'schedule', types: ['CalendarSchedules'], label: 'Schedule', description: 'Choose a dated schedule mark from a Calendar' }]
+    : kind === 'signalDelay' ? [{ ...signalInput, required: true, description: 'Waits for an incoming pulse, then forwards it after the configured delay.' }]
     : [], outputs: [signalPort] };
   if (kind === 'indicator') return {
     inputs: [{ ...signalInput, required: true, description: 'Flashes once per incoming signal. A new connection replaces the current one.' }],
@@ -189,8 +200,11 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
   ] };
   if (kind === 'dataset') return { inputs: [
     { id: 'data', types: ['TableSource', 'FileCollection', 'TabularData', 'ColorPalette', 'ChecklistCompletionRecords', 'MetadataCollection', 'CalendarRecords'], label: 'Data', description: 'Tables, file collections, and outputs from nodes such as Metadata Inspection and Metadata Cleaner' },
+    { ...signalInput, description: 'Export all worksheets as CSV. A new Signal connection replaces the previous one.' },
   ], outputs: [
     { id: 'rows', types: ['TabularData'], label: 'Data', description: 'Complete workbook, including all worksheets' },
+    { id: 'files', types: ['FileCollection'], label: 'Files', description: 'One CSV per worksheet from the latest signal run' },
+    { ...signalPort, description: 'Sends a pulse after all CSV files are ready.' },
   ] };
   if (kind === 'scheme') return { inputs: [], outputs: [
     { id: 'graph', types: ['GraphData'], label: 'Data', description: 'Scheme objects, text, tasks, and connections' },

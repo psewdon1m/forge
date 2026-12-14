@@ -109,7 +109,7 @@ try {
   const button = name => page.getByRole('button', { name, exact: true });
   const card = id => page.locator(`.react-flow__node[data-id="${id}"]`);
   const asset = async name => (await view()).space.nodes.find(node => node.content.asset?.name === name);
-  const add = name => chromeCommand(page, 'Add object', 'Add ' + name);
+  const add = name => chromeCommand(page, 'New node', name);
   const enter = async id => {
     await button('Fit all').click();
     await card(id).press('Enter');

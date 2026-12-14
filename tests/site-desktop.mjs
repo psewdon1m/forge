@@ -115,6 +115,7 @@ await Promise.all([unlink(keyPath), unlink(certPath)]);
 const fingerprint = new X509Certificate(cert).fingerprint256;
 const lighting = 'Fixture light settings.\n';
 let requestCount = 0;
+let cacheControl;
 const routes = new Map();
 const server = createServer({ key, cert }, (request, response) => {
   const route = new URL(request.url, 'https://127.0.0.1').pathname;
@@ -151,6 +152,7 @@ const server = createServer({ key, cert }, (request, response) => {
   }
   if (route === '/unsafe') throw new Error('The HTTP redirect must never reach the fixture');
   requestCount++;
+  cacheControl = request.headers['cache-control'];
   const account = request.headers.cookie?.includes('lighting_session=signed-in') ? 'Signed in' : 'Guest';
   response.setHeader('Content-Type', 'text/html; charset=utf-8');
   response.end('<!doctype html><title>Studio lighting</title><h1>Studio lighting</h1><p id="account">' + account +
@@ -290,7 +292,7 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Studio lighting reference');
   await button(page, 'Create project').click();
-  await chromeCommand(page, 'Add object', 'Add Web');
+  await chromeCommand(page, 'New node', 'Web');
   ({ space: { projectId, nodes: [{ id: firstId, content: { plainId: firstPlainId } }] } } = await view(page));
   assert.equal(await account(app), null);
   await page.locator('.react-flow__node[data-id="' + firstId + '"]').dblclick();
@@ -316,8 +318,18 @@ try {
   await button(page, 'Next page').click();
   await expect(address).toHaveValue(origin + '/reference');
   const beforeReload = requestCount;
-  await button(page, 'Reload').click();
+  await address.press('Control+r');
   await expect.poll(() => requestCount).toBeGreaterThan(beforeReload);
+  const beforeLocalizedReload = requestCount;
+  await address.dispatchEvent('keydown', { key: 'г', code: 'KeyR', ctrlKey: true, bubbles: true });
+  await expect.poll(() => requestCount).toBeGreaterThan(beforeLocalizedReload);
+  const beforeHardReload = requestCount;
+  await address.press('Control+Shift+r');
+  await expect.poll(() => requestCount).toBeGreaterThan(beforeHardReload);
+  await expect.poll(() => cacheControl).toContain('no-cache');
+  await expect.poll(async () => (await page.evaluate(() => window.forge.project.logsPage({
+    before: null, query: 'component:Web',
+  }))).value?.rows.map(row => row.summary)).toContain('Request hard reload in Web');
   await go(page, 'http://127.0.0.1/');
   await expect(page.getByRole('alert').filter({ hasText: 'Only HTTPS pages' })).toBeVisible();
   await go(page, origin + '/expired');
@@ -433,7 +445,7 @@ try {
   }
   await button(page, 'Back').click();
   await expect(card.locator('.card-output-label')).toHaveText('URL');
-  await chromeCommand(page, 'Add object', 'Add Web');
+  await chromeCommand(page, 'New node', 'Web');
   secondId = (await view(page)).space.nodes.find(node => node.id !== firstId).id;
   await page.locator('.react-flow__node[data-id="' + secondId + '"]').dblclick();
   await go(page, origin + '/');

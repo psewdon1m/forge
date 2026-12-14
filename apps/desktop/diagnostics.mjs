@@ -9,11 +9,11 @@ const actions = new Set([
   'edit-text-asset', 'replace-asset', 'open-edit-copy', 'import-edit-copy', 'discard-edit-copy',
   'open-asset', 'download-asset', 'run-palette', 'run-metadata', 'run-comparison',
   'backup-export', 'backup-inspect', 'backup-restore', 'logs-export', 'remove-project',
-  'dataset-read', 'dataset-export', 'scheme-read', 'scheme-export', 'pipeline-batch', 'workflow-run',
-  'settings-save', 'settings-backup-export', 'settings-backup-inspect', 'settings-backup-restore',
+  'dataset-read', 'dataset-export', 'scheme-read', 'scheme-export', 'pipeline-batch', 'pipeline-components-install', 'workflow-run',
+  'settings-save', 'settings-backup-export', 'settings-backup-inspect', 'settings-backup-restore', 'workflow-step',
 ]);
 const appActions = new Set([
-  'backup-inspect', 'logs-export', 'settings-save',
+  'backup-inspect', 'logs-export', 'settings-save', 'pipeline-components-install',
   'settings-backup-export', 'settings-backup-inspect', 'settings-backup-restore',
 ]);
 const cancelWithNull = new Set([
@@ -23,13 +23,25 @@ const cancelWithNull = new Set([
 ]);
 const cancelWithFalse = new Set(['directory-change', 'download-asset', 'discard-edit-copy', 'dataset-export', 'scheme-export']);
 const metadataOperations = new Map([
+  ['transcription-start', 'researchTranscription'],
   ['metadata-deep', 'metadataDeep'], ['metadata-forensic', 'metadataForensic'], ['metadata-origin', 'metadataOrigin'],
   ['metadata-export-deep', 'metadataRawExport'], ['metadata-export-forensic', 'metadataForensicExport'],
   ['metadata-export-intelligence', 'metadataIntelligenceExport'], ['metadata-export-video-timeline', 'metadataTimelineExport'],
   ['metadata-export-artifact', 'metadataEmbeddedExport'], ['metadata-export-recovered', 'metadataRecoveredExport'],
+
+]);
+const prerequisiteWarnings = new Set([
+  'AUDIO_TRACK_MISSING', 'COMPONENT_OWL_VIT_REQUIRED', 'COMPONENT_WHISPER_REQUIRED', 'OPENUSD_COMPONENT_REQUIRED',
+  'SEMANTIC_BUSY', 'TRANSCRIPTION_REVIEW_REQUIRED', 'TRANSCRIPTION_APPROVAL_REQUIRED', 'TRANSCRIPTION_BUSY',
+  'TRANSCRIPTION_NO_SPEECH',
+]);
+const privacyOperations = new Map([
+  ['redaction-find-masks', 'searchRedactionMasks'], ['semantic-review', 'reviewDisclosure'],
+  ['semantic-approve', 'approveDisclosure'], ['semantic-suggest-order', 'suggestDisclosureOrder'],
 ]);
 const backgroundActions = new Map([
   ['editor-open-canvas-image', 'pipeline-preview'], ['pipeline-scope-pixels', 'pipeline-preview'],
+  ['scope-pixels', 'image-analysis'],
   ['video-open', 'media-playback'], ['directory-video-open', 'media-playback'], ['viewer-asset', 'media-playback'],
   ['audio-scope', 'audio-analysis'], ['oscilloscope-segment', 'audio-analysis'],
   ['media-waveform', 'audio-analysis'], ['model-open', 'model-preview'],
@@ -37,7 +49,17 @@ const backgroundActions = new Map([
 const audioOperations = new Map([
   ['audio-scope', 'audioOverview'], ['oscilloscope-segment', 'oscilloscopeSamples'], ['media-waveform', 'playbackWaveform'],
 ]);
+const componentOperations = new Map([
+  ['sam3', 'Sam3'], ['owlVit', 'OwlVit'], ['whisper', 'Whisper'], ['openUsd', 'OpenUsd'],
+]);
+const imageScopeOperations = new Map([
+  ['scope-pixels', { display: 'imageScopePixels', exposure: 'exposurePixels' }],
+  ['pipeline-scope-pixels', { display: 'pipelineScopePixels', exposure: 'pipelineExposurePixels' }],
+]);
+const referenceAdds = new Set(['add', 'addConnected']);
+const exposureSample = mode => mode === 'native' || mode === 'exposure';
 const transientCodes = new Set(['CORE_BUSY', 'PROJECT_BUSY', 'PROJECT_CHANGED', 'SOURCE_CHANGED', 'PREVIEW_SUPERSEDED']);
+
 const levels = new Set(['debug', 'info', 'warning', 'error']);
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const operationName = /^[a-zA-Z0-9.-]{1,48}$/;
@@ -53,7 +75,7 @@ function detailsFor(action, input, reply, started) {
   const result = reply.value;
   const change = action === 'apply' ? input?.change : undefined;
   const nodeId = change?.target?.nodeId ?? change?.node?.id ?? change?.id ?? input?.targetId ?? input?.nodeId ?? input?.layoutId;
-  const imported = action === 'import-assets' && Array.isArray(result?.items)
+  const imported = (action === 'import-assets' || action === 'layout-auto-mask') && Array.isArray(result?.items)
     ? result.items.filter(item => item?.asset).length : undefined;
   return {
     operation: name(change?.kind), nodeId: validId(nodeId),
@@ -120,23 +142,44 @@ export class DesktopDiagnostics {
     const hardware = command === 'hardware-acceleration-save';
     const intelligence = command === 'metadata-intelligence';
     const metadata = intelligence || metadataOperations.has(command);
-    let action = metadata ? 'run-metadata' : command === 'remove-recent' ? 'remove-project' : location || hardware ? 'settings-save' : command;
+    const privacyOperation = privacyOperations.get(command);
+    const componentAction = command === 'pipeline-components-install' ? 'install'
+      : command === 'pipeline-components-remove' ? 'remove' : command === 'pipeline-components-cancel' ? 'cancel' : undefined;
+    const layoutMask = command === 'layout-auto-mask';
+    let action = componentAction ? 'pipeline-components-install'
+      : metadata || privacyOperation ? 'run-metadata' : layoutMask ? 'workflow-step'
+      : location || hardware ? 'settings-save' : command === 'remove-recent' ? 'remove-project' : command;
     const autoRefresh = command === 'settings-save' ? input?.preferences?.desktop?.refreshImportedFiles : undefined;
     const layoutSave = command === 'apply' && input?.change?.kind === 'editWorkflow' && typeof input.change.config?.canvas === 'string';
-    const operation = intelligence ? (input?.fullVideo === true ? 'metadataFullVideo' : 'metadataIntelligence')
+    const referenceAdd = command === 'apply' && referenceAdds.has(input?.change?.kind)
+      && input.change.node?.content?.typeId === 'forge.reference-monitor';
+    const scopeOperations = imageScopeOperations.get(command);
+    const operation = privacyOperation ?? (intelligence ? (input?.fullVideo === true ? 'metadataFullVideo' : 'metadataIntelligence')
       : metadata ? metadataOperations.get(command)
       : location ? (input === true ? 'resetProjectFolder' : 'chooseProjectFolder')
       : hardware && typeof input === 'boolean' ? (input ? 'enableHardwareAcceleration' : 'disableHardwareAcceleration')
       : typeof autoRefresh === 'boolean' ? (autoRefresh ? 'enableImportedFileRefresh' : 'disableImportedFileRefresh')
+      : command === 'apply' && input?.change?.kind === 'setMetadataData' && typeof input.change.detailed === 'boolean'
+        ? (input.change.detailed ? 'metadataPrivateData' : 'metadataPublicData')
       : layoutSave ? 'layoutSave'
-      : command === 'import-assets' && validId(input?.layoutId) ? 'layoutImport'
-      : audioOperations.get(command);
+      : referenceAdd ? 'addReferenceMonitor'
+      : command === 'import-assets'
+        ? (validId(input?.layoutId) ? (input?.dropToken !== undefined ? 'layoutImportDrop' : 'layoutImportPicker')
+          : input?.dropToken !== undefined ? 'importDrop' : input?.clipboardImageToken !== undefined ? 'importClipboard' : 'importPicker')
+      : componentAction && componentOperations.has(input) ? componentAction + componentOperations.get(input)
+      : layoutMask ? 'layoutAutoMask'
+      : scopeOperations ? scopeOperations[exposureSample(input?.sampleMode) ? 'exposure' : 'display']
+      : audioOperations.get(command));
+    if (componentAction && !operation) return reply;
+    if (privacyOperation && !reply.ok && transientCodes.has(reply.error.code)) return reply;
     if (command === 'run-metadata' && !reply.ok && transientCodes.has(reply.error.code)) return reply;
     if (!actions.has(action)) {
       action = command === 'live-editor-update' && reply.error?.code === 'EDITOR_DRAFT_SAVE'
         ? 'editor-draft-save' : backgroundActions.get(command);
-      if (!action || reply.ok || transientCodes.has(reply.error.code)) return reply;
-      const key = JSON.stringify([command, validId(input?.projectId ?? previousProjectId), validId(input?.nodeId), codeName(reply.error.code)]);
+      if (!action || reply.ok || transientCodes.has(reply.error.code) ||
+          (action === 'pipeline-preview' && reply.error.code === 'PIPELINE_COMPONENT_REQUIRED')) return reply;
+      const key = JSON.stringify([command, operation, validId(input?.projectId ?? previousProjectId),
+        validId(input?.scopeId ?? input?.nodeId ?? input?.targetId), codeName(reply.error.code)]);
       const previous = this.#recentFailures.get(key);
       const now = Date.now();
       if (previous !== undefined && now - previous < 15_000) return reply;
@@ -144,15 +187,16 @@ export class DesktopDiagnostics {
       this.#recentFailures.set(key, now);
       if (this.#recentFailures.size > 64) this.#recentFailures.delete(this.#recentFailures.keys().next().value);
     }
-    const details = detailsFor(action, input, reply, started);
+    const details = detailsFor(layoutMask ? command : action, input, reply, started);
     if (operation) details.operation = operation;
+    if (referenceAdd) details.nodeId = validId(input.change.node.id);
     const code = reply.ok ? (details.failed ? (action === 'workflow-run' ? 'WORKFLOW_FAILED' : 'IMPORT_PARTIAL') :
       reply.warning ? 'PROJECT_CATALOG' : null) : reply.error.code;
     const canceled = reply.ok
       ? (reply.value === null && (location || cancelWithNull.has(action))) || (reply.value === false && (metadata || cancelWithFalse.has(action)))
-      : code === 'CANCELLED' || code === 'IMPORT_CANCELED' || code === 'SEMANTIC_CANCELED';
+      : code === 'CANCELLED' || code === 'IMPORT_CANCELED' || code === 'SEMANTIC_CANCELED' || code === 'PIPELINE_COMPONENT_CANCELED' || code === 'TRANSCRIPTION_CANCELED';
     const outcome = canceled ? 'canceled' : code === 'FORBIDDEN' ? 'denied' :
-      code === 'AUDIO_TRACK_MISSING' || code === 'SEMANTIC_BUSY' || (metadata && code === 'SOURCE_CHANGED')
+      prerequisiteWarnings.has(code) || (metadata && code === 'SOURCE_CHANGED')
         ? 'warning' : reply.ok ? (code ? 'warning' : 'success') : 'error';
     const projectId = appActions.has(action) ? null :
       reply.value?.space?.projectId ?? reply.value?.projectId ?? input?.projectId ?? previousProjectId;
@@ -169,6 +213,12 @@ export class DesktopDiagnostics {
     });
   }
 
+  builtInComponents({ duration, errorCode }) {
+    return this.#record('pipeline-components-install', errorCode ? 'error' : 'success', {
+      errorCode, details: { operation: 'prepareBuiltInComponents', durationMs: count(Math.round(duration)) },
+    });
+  }
+
   metadataRuntime({ duration, errorCode }) {
     return this.#record('run-metadata', errorCode ? 'error' : 'success', {
       errorCode, details: { operation: 'metadataRuntime', durationMs: count(Math.round(duration)) },
@@ -178,11 +228,13 @@ export class DesktopDiagnostics {
   workflowStep({ projectId, nodeId, type, pulse, trigger, duration, errorCode, revision, cleaning, layoutRun }) {
     const partial = (errorCode === 'CLEAN_PARTIAL' && cleaning?.cleaned > 0) || errorCode === 'LAYOUT_EXPORT_PARTIAL';
     const outcome = partial ? 'warning' : errorCode ? 'error' : 'success';
+    const mode = cleaning?.mode;
+    const operation = mode === 'safe' ? 'metadataCleanerSafe' : mode === 'uncompromising' ? 'metadataCleanerUncompromising' : layoutRun?.operation ?? type;
     return this.#record('workflow-step', outcome, {
       projectId, correlationId: pulse, errorCode,
-      details: { nodeId: validId(nodeId), operation: name(layoutRun?.operation ?? type), trigger, revision: count(revision),
+      details: { nodeId: validId(nodeId), operation: name(operation), trigger, revision: count(revision),
         completed: count(cleaning?.cleaned ?? layoutRun?.completed), failed: count(cleaning?.failed ?? layoutRun?.failed),
-        cleaningMode: cleaning?.mode === 'balance' || cleaning?.mode === 'full' ? cleaning.mode : undefined,
+        cleaningMode: mode === 'balance' || mode === 'full' ? mode : undefined,
         durationMs: duration === undefined ? undefined : count(Math.round(duration)) },
     });
   }
@@ -224,6 +276,18 @@ export class DesktopDiagnostics {
     const result = await this.#enqueue(() => this.#request({ kind: 'diagnosticsClean', maintenance }));
     if (result.ok) this.#onStored();
     return result;
+  }
+
+  webHardReload({ projectId, nodeId, cinema }) {
+    return this.#record('workflow-step', 'success', {
+      projectId, details: { nodeId: validId(nodeId), operation: cinema ? 'cinemaHardReload' : 'webHardReload' },
+    });
+  }
+
+  async updaterUnavailable() {
+    const correlationId = randomUUID();
+    await this.#record('update-check', 'warning', { errorCode: 'UPDATER_UNAVAILABLE', correlationId });
+    return correlationId;
   }
 
   recordUpdate(job) {

@@ -132,8 +132,8 @@ try {
   await choose(app, [clips[2]]);
   await button(page, 'Import files').click();
   await checkImport(page, 'success', 'Imported 1 of 1 files');
-  await chromeCommand(page, 'Add object', 'Add Gallery');
-  await chromeCommand(page, 'Add object', 'Add Palette');
+  await chromeCommand(page, 'New node', 'Gallery');
+  await chromeCommand(page, 'New node', 'Palette');
   await expect(page.getByText('3 objects · 0 links')).toBeVisible();
   const created = await view(page);
   const source = created.space.nodes.find(node => node.content.kind === 'asset');
@@ -330,7 +330,7 @@ try {
   assert.equal(result.skippedVideos, 4);
   assert.deepEqual(new Set(result.aggregate.map(color => color.hex)), new Set(['#35794B', '#FF0000']));
   await button(page, 'Back').click();
-  await button(page, 'Add note').click();
+  await button(page, 'Note').click();
   const noteEditor = page.getByRole('textbox', { name: 'Note text' });
   await noteEditor.fill('Still images');
   await noteEditor.press('Escape');

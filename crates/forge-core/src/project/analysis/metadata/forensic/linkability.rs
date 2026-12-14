@@ -1,4 +1,7 @@
-use std::{borrow::Cow, time::Instant};
+use std::{
+    borrow::Cow,
+    time::{Duration, Instant},
+};
 
 use roxmltree::{Document, ParsingOptions};
 
@@ -17,6 +20,7 @@ use crate::{
 const THUMBNAIL_CHECK: &str = "Shared EXIF thumbnails";
 const XMP_CHECK: &str = "Shared XMP identifiers";
 const MEMBERS_CHECK: &str = "Shared container members";
+const MEMBER_COMPARISON_TIME: Duration = Duration::from_secs(12);
 const XMP_MAX: usize = 256 * 1024;
 const XMP_JPEG: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 const XMP_EXTENSION: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
@@ -86,10 +90,15 @@ pub(super) fn compare(
         }
         return;
     }
-    let scope = PeerScope::new(project, selected, peers);
     if images {
-        compare_images(&scope, report, kind, data);
+        compare_images(
+            &PeerScope::new(project, selected, peers),
+            report,
+            kind,
+            data,
+        );
     } else {
+        let scope = PeerScope::with_timeout(project, selected, peers, MEMBER_COMPARISON_TIME);
         compare_members(&scope, report, data, tools);
     }
 }
@@ -175,6 +184,10 @@ fn compare_images(
 }
 
 fn compare_members(scope: &PeerScope<'_>, report: &mut ForensicReport, data: &[u8], tools: &Tools) {
+    if !scope.has_embedded_peer(report.file_sha256.as_deref(), readable_container) {
+        report.check(MEMBERS_CHECK, "complete", "There are no other supported containers with different source bytes in this inspection.");
+        return;
+    }
     let mut expanded = intelligence::LINKABLE_EXPANDED_BYTES;
     let (selected, status) = intelligence::member_digests(
         scope.selected.name(),
@@ -230,7 +243,14 @@ fn compare_members(scope: &PeerScope<'_>, report: &mut ForensicReport, data: &[u
     } else {
         "Compared decoded, nonempty top-level PDF attachments and ZIP members in this Metadata result."
     };
-    coverage.report(report, MEMBERS_CHECK, detail);
+    if coverage.0 == Status::Limit {
+        report.check(MEMBERS_CHECK, "limit", format!(
+            "{detail} Coverage is bounded to {} comparison files, 8 MiB per file, 48 MiB of peer input and a {}-second deadline. Individual members also have decoded-size limits.",
+            super::peers::MAX_PEERS_PER_PURPOSE, MEMBER_COMPARISON_TIME.as_secs()
+        ));
+    } else {
+        coverage.report(report, MEMBERS_CHECK, detail);
+    }
 }
 
 fn readable_container(file: &MetadataFile) -> bool {

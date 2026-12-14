@@ -281,6 +281,12 @@ pub(super) fn pixels(
                 )
             }
             _ => {
+                if let Some(pixels) = source.reference_pixels(db, root)? {
+                    return Ok(Rc::new(WorkingImage::Float(
+                        small_float(&pixels, scale),
+                        ColorEncoding::EncodedSrgb,
+                    )));
+                }
                 let image = source.pixels(db, root)?;
                 let (width, height) = size(image.width(), image.height(), scale);
                 let image = if scale == 1. {

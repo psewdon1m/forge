@@ -5,8 +5,8 @@ use serde_json::{Value as Json, json};
 use super::*;
 
 const MAX_INPUT: u64 = 32 * 1024 * 1024;
-const MAX_TEXT: usize = 64 * 1024;
-const MAX_UNITS: usize = 256;
+const MAX_TEXT: usize = 1024 * 1024;
+const MAX_UNITS: usize = 4096;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -243,9 +243,13 @@ fn text_lines(report: &mut SemanticSource, text: &str, method: &'static str) {
         if line.is_empty() && method != "subtitleText" {
             continue;
         }
-        if report.units.len() >= MAX_UNITS || bytes + line.len() > MAX_TEXT {
+        if report.units.len() == MAX_UNITS {
             report.status = "limit";
             break;
+        }
+        if bytes + line.len() > MAX_TEXT {
+            report.status = "limit";
+            continue;
         }
         bytes += line.len();
         report.units.push(TextUnit {

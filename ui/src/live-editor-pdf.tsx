@@ -1,16 +1,16 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { ArrowLeft, ArrowRight, Maximize, Minus, Plus, Square, Type, Undo2 } from 'lucide-react';
+import { Square, Type, Undo2 } from 'lucide-react';
 import { getDocument, PDFWorker, type PDFDocumentProxy } from 'pdfjs-dist';
 import ViewerWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&inline';
 import { degrees, PDFDocument } from 'pdf-lib';
-import { limitPdfZoom, maximumPdfZoom, minimumPdfZoom, useDocumentZoomWheel } from './document-zoom';
+import { limitPdfZoom, useDocumentZoomWheel, useDoubleSpaceFit } from './document-zoom';
+import { PageControls, PdfZoomControls } from './document-view-controls';
 import type { PublishDocument } from './live-editor';
 
 type Position = { x: number; y: number };
 type CoverMark = Position & { kind: 'cover'; page: number; w: number; h: number };
 type TextMark = Position & { kind: 'text'; page: number; text: string; size: number };
 type Mark = CoverMark | TextMark;
-const zoomStep = 1.25;
 const textLineHeight = 1.2;
 
 function paint(canvas: HTMLCanvasElement, marks: readonly Mark[]) {
@@ -70,7 +70,8 @@ export default function PdfEditor({ bytes, publish, report }: {
 }) {
   const [doc, setDoc] = useState<PDFDocumentProxy>();
   const [page, setPage] = useState(0);
-  const [raster, setRaster] = useState<{ page: number; pageWidth: number; width: number; height: number }>();
+  const [raster, setRaster] = useState<{ page: number; width: number; height: number }>();
+  const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [zoom, setZoom] = useState(1);
   const [marks, setMarks] = useState<Mark[]>([]);
   const [coverDraft, setCoverDraft] = useState<CoverMark>();
@@ -81,6 +82,15 @@ export default function PdfEditor({ bytes, publish, report }: {
   const overlay = useRef<HTMLCanvasElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   useDocumentZoomWheel(scroller, factor => setZoom(current => limitPdfZoom(current * factor)), Boolean(raster));
+  function fitPage() { setZoom(1); scroller.current?.scrollTo(0, 0); }
+  useDoubleSpaceFit(scroller, fitPage, Boolean(raster));
+  useEffect(() => {
+    const element = scroller.current;
+    if (!element) return;
+    const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => setViewport({ width, height }));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
   const start = useRef<Position>(undefined);
   const renderJob = useRef<AbortController>(undefined);
   const reportRef = useRef(report);
@@ -123,7 +133,7 @@ export default function PdfEditor({ bytes, publish, report }: {
       target.width = bitmap.width;
       target.height = bitmap.height;
       target.getContext('2d')?.drawImage(bitmap, 0, 0);
-      setRaster({ page, pageWidth: base.width * baseScale, width: bitmap.width, height: bitmap.height });
+      setRaster({ page, width: bitmap.width, height: bitmap.height });
     }).catch(error => { if (alive) reportRef.current(error.message); });
     return () => { alive = false; render?.cancel(); };
   }, [doc, page, renderZoom]);
@@ -191,11 +201,11 @@ export default function PdfEditor({ bytes, publish, report }: {
     scroller.current?.scrollTo(0, 0);
   }
 
+  const ratio = raster ? raster.width / raster.height : undefined;
+  const fitWidth = ratio ? Math.min(viewport.width, viewport.height * ratio) : 0;
+
   return <div className="live-pdf" aria-label="PDF editor">
     <nav className="live-pdf-toolbar" aria-label="PDF tools">
-      <button type="button" aria-label="Previous page" disabled={!page} onClick={() => changePage(page - 1)}><ArrowLeft size={15} /></button>
-      <output>{page + 1} / {doc?.numPages ?? '—'}</output>
-      <button type="button" aria-label="Next page" disabled={!doc || page + 1 >= doc.numPages} onClick={() => changePage(page + 1)}><ArrowRight size={15} /></button>
       <button type="button" aria-pressed={tool === 'cover'} onClick={() => setTool(tool === 'cover' ? undefined : 'cover')}
         data-help="Drag to cover a region with black. The result is flattened so covered content cannot be selected.">
         <Square size={14} /> Black box</button>
@@ -206,12 +216,14 @@ export default function PdfEditor({ bytes, publish, report }: {
         value={textSize} onChange={event => setTextSize(event.currentTarget.valueAsNumber)} />}
     </nav>
     <div className="live-pdf-stage">
-      <div className="live-pdf-scroll" ref={scroller}>
+      <div className="live-pdf-scroll" ref={scroller} tabIndex={0} aria-label="PDF view">
+        <div className="live-pdf-scroll-inner">
         <div className="live-pdf-page" data-tool={tool} aria-label="PDF page" data-loading={raster?.page !== page || undefined}
-          style={{ '--pdf-page-width': raster ? raster.pageWidth + 'px' : '100%', '--pdf-zoom': zoom,
-            aspectRatio: raster ? raster.width / raster.height : undefined } as CSSProperties}
+          style={{ width: fitWidth ? fitWidth * zoom : undefined, aspectRatio: ratio }}
           onPointerDown={event => {
-            if (raster?.page !== page || event.button !== 0 || !tool) return;
+            if (raster?.page !== page || event.button !== 0) return;
+            if (!textDraft) scroller.current?.focus({ preventScroll: true });
+            if (!tool) return;
             const position = point(event);
             if (tool === 'text') {
               event.preventDefault();
@@ -257,16 +269,12 @@ export default function PdfEditor({ bytes, publish, report }: {
               }
             }} />}
         </div>
-      </div>
-      <div className="live-pdf-zoom" role="group" aria-label="PDF zoom">
-        <button type="button" aria-label="Zoom out" data-help="Reduce the size of the PDF page on screen."
-          disabled={zoom <= minimumPdfZoom} onClick={() => setZoom(limitPdfZoom(zoom / zoomStep))}><Minus size={15} /></button>
-        <output aria-label="PDF zoom level">{Math.round(zoom * 100)}%</output>
-        <button type="button" aria-label="Zoom in" data-help="Magnify the PDF page on screen."
-          disabled={zoom >= maximumPdfZoom} onClick={() => setZoom(limitPdfZoom(zoom * zoomStep))}><Plus size={15} /></button>
-        <button type="button" aria-label="Reset PDF zoom" data-help="Return the PDF page to its initial size."
-          onClick={() => { setZoom(1); scroller.current?.scrollTo(0, 0); }}><Maximize size={15} /></button>
+        </div>
       </div>
     </div>
+    {doc && <div className="document-view-footer">
+      <PdfZoomControls zoom={zoom} onZoom={setZoom} onFit={fitPage} />
+      <PageControls page={page + 1} total={doc.numPages} onPage={number => changePage(number - 1)} />
+    </div>}
   </div>;
 }

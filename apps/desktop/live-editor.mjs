@@ -186,6 +186,26 @@ export class LiveEditors {
     }
   }
 
+  async scopeOutput(input) {
+    const result = await this.#source(input);
+    if (!result.ok) return result;
+    const entry = result.value;
+    if (!editorMedia(entry.asset.format)) return failed('INVALID_INPUT', 'Connect an image or video to Editor.');
+    if (!video.has(entry.asset.format)) {
+      let pending = entry.pending;
+      while (pending) {
+        const output = await pending;
+        if (pending === entry.pending) {
+          if (!output.ok) return output;
+          break;
+        }
+        pending = entry.pending;
+      }
+    }
+    if (this.#editors.get(this.#key(input)) !== entry) return superseded();
+    return succeeded(entry.outputAsset ?? entry.asset);
+  }
+
   async cardVideo(input) {
     const result = await this.#source(input);
     if (!result.ok) return result;

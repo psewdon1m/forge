@@ -33,7 +33,7 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name', { exact: true }).fill(title);
   await button(page, 'Create project').click();
-  await chromeCommand(page, 'Add object', 'Add Pipeline');
+  await chromeCommand(page, 'New node', 'Pipeline');
   const { space } = await api('view');
   const projectId = space.projectId;
   const editorId = space.nodes.find(item => item.content.typeId === 'forge.pipeline').id;

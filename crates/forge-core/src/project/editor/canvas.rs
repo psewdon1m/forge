@@ -6,7 +6,7 @@ use crate::{
     editor::{
         Blur, Channels, ChromaRepresentation, ColorChannel, ComponentSettings, Contrast, Corrector,
         CorrectorScopes, Crop, CurveColorSpace, CurveInput, CurveOperation, Frame, Grade,
-        GradeMode, InverseMatrix, Merge, PipelineDelivery, ProcessingControls, components,
+        GradeMode, InverseMatrix, Lens, Merge, PipelineDelivery, ProcessingControls, components,
     },
     scheme::{ImageInput, ShapeKind, SourcePort},
 };
@@ -64,6 +64,10 @@ enum Step {
         source: usize,
         settings: Blur,
     },
+    Lens {
+        source: usize,
+        settings: Lens,
+    },
     Invert {
         source: usize,
     },
@@ -108,6 +112,7 @@ impl Step {
             | Self::Curves { source, .. }
             | Self::Contrast { source, .. }
             | Self::Blur { source, .. }
+            | Self::Lens { source, .. }
             | Self::Invert { source }
             | Self::Channels { source, .. }
             | Self::Channel { source, .. } => [Some(source), None, None, None],
@@ -142,6 +147,7 @@ impl Step {
             | Self::Curves { source, .. }
             | Self::Contrast { source, .. }
             | Self::Blur { source, .. }
+            | Self::Lens { source, .. }
             | Self::Invert { source }
             | Self::Channels { source, .. }
             | Self::Channel { source, .. } => *source = indices[*source],
@@ -251,6 +257,25 @@ fn developed_raw(
 }
 
 impl WorkingImage {
+    fn write_sample(self, output: &mut impl Write, mode: editor::ScopeSample) -> Result<()> {
+        if mode == editor::ScopeSample::Native {
+            return Err(Error::Invalid(
+                "Native RGB requires an unprocessed source file",
+            ));
+        }
+        if mode == editor::ScopeSample::Exposure
+            && let Self::Float(image, encoding) = &self
+        {
+            let id = if *encoding == ColorEncoding::LinearSrgb {
+                1
+            } else {
+                2
+            };
+            return crate::assets::write_exposure_scope(output, image, id);
+        }
+        self.write_scope(output)
+    }
+
     fn write_scope(self, output: &mut impl Write) -> Result<()> {
         let range = match &self {
             Self::Float(image, ColorEncoding::LinearSrgb) => Some(SceneRange::measure(image)),
@@ -428,7 +453,9 @@ impl Target {
         match self {
             Self::Export => element.kind == ShapeKind::Export,
             Self::View(id) => {
-                element.id == id && (element.kind == ShapeKind::View || element.component.is_some())
+                element.id == id
+                    && (matches!(element.kind, ShapeKind::View | ShapeKind::Lens)
+                        || element.component.is_some())
             }
             Self::Scope(id) => element.id == id && element.kind.is_scope(),
             Self::Corrector(id) => element.id == id && element.kind == ShapeKind::Corrector,
@@ -550,6 +577,7 @@ impl Plan {
                 | Step::Curves { .. }
                 | Step::Contrast { .. }
                 | Step::Blur { .. }
+                | Step::Lens { .. }
                 | Step::Invert { .. }
                 | Step::Channels { .. }
                 | Step::Channel { .. }
@@ -703,7 +731,10 @@ impl Plan {
                             AssetStore::open(root, db, false)?.exr_pass(asset, pass)?;
                         WorkingImage::Float(image, ColorEncoding::from_linear(color))
                     }
-                    Step::Source(ref source) => WorkingImage::Bytes(source.pixels(db, root)?),
+                    Step::Source(ref source) => match source.reference_pixels(db, root)? {
+                        Some(pixels) => WorkingImage::Float(pixels, ColorEncoding::EncodedSrgb),
+                        None => WorkingImage::Bytes(source.pixels(db, root)?),
+                    },
                     Step::Grade {
                         source,
                         reference,
@@ -772,6 +803,12 @@ impl Plan {
                             }
                         }
                     }
+                    Step::Lens { source, settings } => match Rc::unwrap_or_clone(take(source)) {
+                        WorkingImage::Bytes(image) => WorkingImage::Bytes(settings.render(image)),
+                        WorkingImage::Float(image, linear) => {
+                            WorkingImage::Float(settings.render_float(image), linear)
+                        }
+                    },
                     Step::Component {
                         source,
                         depth,
@@ -892,6 +929,18 @@ impl Plan {
 }
 
 impl RenderSource {
+    fn reference_pixels(&self, db: &Connection, root: &Dir) -> Result<Option<Rgba32FImage>> {
+        let Self::Asset(asset) = self else {
+            return Ok(None);
+        };
+        if !crate::reference_monitor::is_asset(asset) {
+            return Ok(None);
+        }
+        let (image, _) =
+            AssetStore::open(root, db, false)?.analysis_image(asset, &mut || Ok(()))?;
+        Ok(Some(image.into_rgba32f()))
+    }
+
     fn frame(&self, db: &Connection, root: &Dir) -> Result<Frame> {
         match self {
             Self::Asset(asset) => {
@@ -965,6 +1014,7 @@ impl Resolver<'_> {
                 | Step::Curves { source, .. }
                 | Step::Contrast { source, .. }
                 | Step::Blur { source, .. }
+                | Step::Lens { source, .. }
                 | Step::Invert { source }
                 | Step::Channels { source, .. }
                 | Step::Channel { source, .. }
@@ -996,6 +1046,11 @@ impl Resolver<'_> {
                 content: Content::Portal { type_id, .. },
                 ..
             }) if type_id == editor::TYPE_ID => self.editor(*id, Target::Export, depth + 1),
+            Some(source) if crate::reference_monitor::is_monitor(&source.content) => {
+                let asset = crate::reference_monitor::asset(&source.content)?
+                    .ok_or(Error::AssetUnavailable)?;
+                self.push(Step::Source(RenderSource::Asset(asset)))
+            }
             Some(source) if matches!(&source.content, Content::Portal { type_id, .. } if type_id == GALLERY) =>
             {
                 if !self.source_assets.contains_key(&source.id) {
@@ -1348,6 +1403,16 @@ impl Resolver<'_> {
                     source
                 }
             }
+            ShapeKind::Lens => {
+                let source = input(self, ImageInput::Image)?;
+                if let Some(source) = source
+                    && let Some(settings) = element.lens.filter(|settings| settings.active())
+                {
+                    self.push(Step::Lens { source, settings })?
+                } else {
+                    source
+                }
+            }
             ShapeKind::ShapeMask => {
                 if let (Some(frame), Some(settings)) =
                     (self.frame(editor_id, canvas, depth)?, &element.shape_mask)
@@ -1571,6 +1636,7 @@ pub(in crate::project) fn output_asset(
         Step::Curves { .. } => "Curves.png",
         Step::Contrast { .. } => "Contrast.png",
         Step::Blur { .. } => "Blur.png",
+        Step::Lens { .. } => "Lens.png",
         Step::Invert { .. } => "Invert.png",
         Step::Channels { .. } | Step::Channel { .. } => "Channels.png",
         Step::InverseMatrix { .. } => "Inverse Matrix.png",
@@ -1610,6 +1676,7 @@ impl Project {
         operation_id: Uuid,
         base_revision: i64,
     ) -> Result<i64> {
+        let _worker = components::BatchWorker::keep_until_end();
         let (space, head, _) = self.read_data_head()?;
         if head != base_revision {
             return Err(Error::StaleRevision { current: head });
@@ -1618,6 +1685,11 @@ impl Project {
             .ok_or(Error::Invalid("Connect a Gallery or an image to Pipeline"))?;
         let inputs = match &source.content {
             Content::Asset { asset } if editor::accepts_format(asset.format) => vec![asset.clone()],
+            content if crate::reference_monitor::is_monitor(content) => {
+                crate::reference_monitor::asset(content)?
+                    .into_iter()
+                    .collect()
+            }
             Content::Portal { type_id, .. } if type_id == GALLERY => {
                 let collection = gallery(source)?;
                 let mut statement = self.connection.prepare(ASSET_METADATA_QUERY)?;
@@ -1790,6 +1862,7 @@ impl Project {
         target: Uuid,
         scope: Uuid,
         destination: &Path,
+        sample_mode: editor::ScopeSample,
     ) -> Result<()> {
         let (space, _, _) = self.read_data_head()?;
         let plan = Plan::resolve(
@@ -1804,12 +1877,15 @@ impl Project {
         if let Some((RenderSource::Asset(asset), transforms)) = plan.linear()
             && transforms.is_empty()
         {
-            return AssetStore::open(&self.root, &self.connection, false)?
-                .export_scope_pixels(asset, destination);
+            return AssetStore::open(&self.root, &self.connection, false)?.export_scope_pixels(
+                asset,
+                destination,
+                sample_mode,
+            );
         }
         let image = plan.working(&self.connection, &self.root, plan.output, None)?;
         crate::assets::publish_export(destination, |output| {
-            Rc::unwrap_or_clone(image).write_scope(output)
+            Rc::unwrap_or_clone(image).write_sample(output, sample_mode)
         })
     }
 
@@ -1852,7 +1928,7 @@ impl Project {
             &space,
             target,
             match preview {
-                editor::PreviewTarget::Scope(id) => Target::Scope(id),
+                editor::PreviewTarget::Scope(id, _) => Target::Scope(id),
                 editor::PreviewTarget::View(id) => Target::View(id),
                 editor::PreviewTarget::Input(id, port) => Target::Input(id, port),
             },
@@ -1862,6 +1938,25 @@ impl Project {
         .ok_or(Error::AssetUnavailable)?;
         tx.commit()?;
         preview::start_project(project_id, directory);
+        if let editor::PreviewTarget::Scope(_, mode) = preview
+            && mode != editor::ScopeSample::Display
+        {
+            if let Some((RenderSource::Asset(asset), transforms)) = plan.linear()
+                && transforms.is_empty()
+            {
+                AssetStore::open(&root, &db, false)?.export_scope_pixels(
+                    asset,
+                    destination,
+                    mode,
+                )?;
+            } else {
+                let image = plan.working(&db, &root, plan.output, None)?;
+                crate::assets::publish_export(destination, |output| {
+                    Rc::unwrap_or_clone(image).write_sample(output, mode)
+                })?;
+            }
+            return Ok(None);
+        }
         let edge = preview_edge.unwrap_or(preview::DRAFT_EDGE);
         let scale = preview::scale(
             &db,
@@ -1871,7 +1966,7 @@ impl Project {
         )?;
         plan.preview_scale = Some(scale);
         plan.preview_keys = Some(preview::stage_keys(&plan.steps, scale)?);
-        if matches!(preview, editor::PreviewTarget::Scope(_)) {
+        if matches!(preview, editor::PreviewTarget::Scope(_, _)) {
             let image = plan.working(&db, &root, plan.output, None)?;
             crate::assets::publish_export(destination, |output| {
                 Rc::unwrap_or_clone(image).write_scope(output)

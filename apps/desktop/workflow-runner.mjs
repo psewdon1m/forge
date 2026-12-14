@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
 import { copyFile, link, lstat, mkdir, mkdtemp, open, realpath, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 import { ffmpeg, runWorkflowMedia as media } from './media-decoder.mjs';
 import { inspectVideo, nvencExecutable, videoDemuxer } from './video-acceleration.mjs';
 import { writeWorkflowDocx } from './workflow-docx.mjs';
@@ -31,14 +32,16 @@ const compressorType = 'forge.compressor';
 const cleanerType = 'forge.metadata-cleaner';
 const redactionType = 'forge.content-redaction';
 const semanticType = 'forge.semantic-deidentification';
+const datasetType = 'forge.dataset';
 const indicatorType = 'forge.indicator';
+const signalDelayType = 'forge.signal-delay';
 const editorType = 'forge.simple-editor';
 const compressible = new Set(['jpg', 'jpeg', 'png', 'webp', ...video]);
 const defaultDocumentaryFolder = '.docs/archive';
-const workflowLabel = node => node.content.typeId === documentsType && node.label === 'Documents' ? 'Documentary' : node.label;
+const workflowLabel = node => node.content.typeId === documentsType && ['Documents', 'Documentary'].includes(node.label) ? 'Documentation' : node.label;
 const historyEvents = new Map([
   [documentsType, 'documentary'], [converterType, 'converter'], [compressorType, 'compressor'], ['forge.saver', 'saver'],
-  [cleanerType, 'metadata-cleaner'], [redactionType, 'content-redaction'], [semanticType, 'semantic-deidentification'], [indicatorType, 'indicator'], ['forge.layout', 'layout-export'],
+  [cleanerType, 'metadata-cleaner'], [redactionType, 'content-redaction'], [semanticType, 'semantic-deidentification'], [indicatorType, 'indicator'], [signalDelayType, 'signal-delay'], ['forge.layout', 'layout-export'],
 ]);
 const layoutOperations = {
   layoutRenderFrames: 'Render frames',
@@ -97,8 +100,8 @@ const signalModes = new Map([
 ]);
 const legacySignal = 'forge.signal';
 const isSignal = type => type === legacySignal || signalModes.has(type);
-const runnable = new Set([documentsType, converterType, compressorType, cleanerType, redactionType, semanticType, 'forge.saver',
-  'forge.layout', editorType, legacySignal, ...signalModes.keys()]);
+const runnable = new Set([documentsType, converterType, compressorType, cleanerType, redactionType, semanticType, datasetType, 'forge.saver',
+  'forge.layout', editorType, signalDelayType, legacySignal, ...signalModes.keys()]);
 const filenameExt = value => path.extname(value).slice(1).toLowerCase();
 const nameOf = value => path.basename(value, path.extname(value));
 
@@ -268,6 +271,16 @@ export function saverExportFolder(project, value) {
   return { folder: absolute, external: true };
 }
 
+function saverSubfolder(project, baseFolder, subfolder) {
+  const destination = saverExportFolder(project, baseFolder);
+  if (subfolder === undefined) return destination;
+  if (!subfolder.trim()) throw new Error('Enter a subfolder path.');
+  const children = subfolder.trim().split(/[\\/]+/).map(safePart);
+  if (destination.external) return { ...destination, subfolder: children };
+  const relative = './' + [...destination.segments, ...children].join('/');
+  return { ...destination, segments: relativeFolder(relative, 'root') };
+}
+
 async function openSaverFolder(project, destination) {
   if (!destination.external) return folderIn(project, destination.segments);
   let folder = destination.folder;
@@ -278,9 +291,10 @@ async function openSaverFolder(project, destination) {
     });
     if (existing) {
       if (!(await stat(existing)).isDirectory()) throw new Error('Choose a destination folder.');
+      const segments = [...missing, ...(destination.subfolder ?? [])];
       // Recheck the real destination in case a drive or junction resolves to project internals.
-      saverExportFolder(await realpath(project), path.join(existing, ...missing));
-      return folderIn(existing, missing);
+      saverExportFolder(await realpath(project), path.join(existing, ...segments));
+      return folderIn(existing, segments);
     }
     const parent = path.dirname(folder);
     if (parent === folder) throw new Error('The destination drive or network share is unavailable.');
@@ -357,6 +371,9 @@ function linkedExportFolder(source) {
 
 export class WorkflowRunner {
   #active = false;
+  #activeWork = new Set();
+  #activeRun;
+  #importReservation;
   #paused = false;
   #request;
   #resolve;
@@ -368,6 +385,7 @@ export class WorkflowRunner {
   #renderEditor;
   #privacyWork;
   #privacyQueue;
+  #scanSemanticSources;
   #schedule = new Map();
   #timer;
   #project;
@@ -376,7 +394,7 @@ export class WorkflowRunner {
   #editorWork = limitWork(4);
 
   constructor(request, resolve, report, rendererDirectory, acceleration = () => true, diagnose = () => {},
-    awaitEditor = async () => {}, renderEditor = async () => {}, privacyWork, privacyQueue) {
+    awaitEditor = async () => {}, renderEditor = async () => {}, privacyWork, privacyQueue, scanSemanticSources) {
     this.#request = request;
     this.#resolve = resolve;
     this.#report = report;
@@ -387,10 +405,26 @@ export class WorkflowRunner {
     this.#renderEditor = renderEditor;
     this.#privacyWork = privacyWork;
     this.#privacyQueue = privacyQueue;
+    this.#scanSemanticSources = scanSemanticSources;
+  }
+
+  async #acquirePrivacyWork(projectId, background) {
+    if (!this.#privacyQueue) return;
+    const signal = AbortSignal.timeout(180_000);
+    let release;
+    try {
+      release = await this.#privacyQueue.acquire(projectId, { signal, background });
+      signal.throwIfAborted();
+      return release;
+    } catch (error) {
+      release?.();
+      if (signal.aborted) throw workflowError('PRIVACY_QUEUE_TIMEOUT', 'The privacy analysis queue reached its waiting time limit.');
+      throw error;
+    }
   }
 
   pause() {
-    if (this.#active || this.#paused) return false;
+    if (this.#active || this.#paused || this.#importReservation) return false;
     this.#paused = true;
     clearTimeout(this.#timer);
     return true;
@@ -401,12 +435,39 @@ export class WorkflowRunner {
     this.#arm();
   }
 
+  async reserveImport() {
+    const reservation = { ...Promise.withResolvers(), blocksActiveWork: false };
+    this.#importReservation = reservation;
+    clearTimeout(this.#timer);
+    await this.#activeRun?.importReady.promise;
+    reservation.blocksActiveWork = true;
+    await Promise.all(this.#activeWork);
+    return () => {
+      this.#importReservation = undefined;
+      reservation.resolve();
+      this.#arm();
+    };
+  }
+
+  async #withActiveWork(task) {
+    // Imports wait for work already in progress. Delays hold no reservation while counting down.
+    while (this.#importReservation?.blocksActiveWork) await this.#importReservation.promise;
+    const completion = Promise.withResolvers();
+    this.#activeWork.add(completion.promise);
+    try { return await task(); }
+    finally {
+      this.#activeWork.delete(completion.promise);
+      completion.resolve();
+    }
+  }
+
   signalSchedules() {
     return Object.fromEntries([...this.#schedule].flatMap(([id, schedule]) =>
       Number.isFinite(schedule.next) ? [[id, schedule.next]] : []));
   }
 
   observe(projectId, space, links = space?.links ?? []) {
+    if (this.#activeRun && this.#activeRun.projectId !== projectId) this.#activeRun.cancel.abort();
     let changed = this.#project !== projectId;
     if (changed) this.#schedule.clear();
     this.#project = projectId;
@@ -457,7 +518,7 @@ export class WorkflowRunner {
 
   #arm() {
     clearTimeout(this.#timer);
-    if (!this.#project || this.#active || this.#paused || !this.#resolve(this.#project)) return;
+    if (!this.#project || this.#active || this.#paused || this.#importReservation || !this.#resolve(this.#project)) return;
     const next = Math.min(...Array.from(this.#schedule.values(), schedule => schedule.next));
     if (!Number.isFinite(next)) return;
     this.#timer = setTimeout(() => {
@@ -472,14 +533,18 @@ export class WorkflowRunner {
   }
 
   async run(projectId, nodeId, cause = 'Manual', scheduledAt, editorVersion, layoutExport) {
+    while (this.#importReservation) await this.#importReservation.promise;
     const root = this.#resolve(projectId);
     if (!root || this.#active || this.#paused) return { ok: false, error: { code: 'PROJECT_BUSY', message: 'Wait for the active workflow or project operation.' } };
     clearTimeout(this.#timer);
     this.#active = true;
+    const cancel = new AbortController();
+    const importReady = Promise.withResolvers();
+    this.#activeRun = { projectId, cancel, importReady };
     const pulse = randomUUID();
     const useCore = limitWork(4);
     const request = (command, options) => useCore(async () => {
-      if (this.#resolve(projectId) !== root) throw new Error('The project changed during the workflow.');
+      if (cancel.signal.aborted || this.#resolve(projectId) !== root) throw new Error('The project changed during the workflow.');
       return requireValue(await this.#request(command, options));
     });
     let success = 0, failed = 0;
@@ -487,9 +552,10 @@ export class WorkflowRunner {
     let editorRender;
     let editorRenderError;
     try {
-      const initial = await request({ kind: 'view', renderEditorOutputs: false });
+      const initial = await this.#withActiveWork(() => request({ kind: 'view', renderEditorOutputs: false }));
       const start = initial.space.nodes.find(node => node.id === nodeId && runnable.has(node.content.typeId));
       if (!start) throw new Error('Choose a workflow object in the open project.');
+      if (start.content.typeId === signalDelayType) throw new Error('Connect an incoming signal to Signal Delay.');
       if (layoutExport && start.content.typeId !== 'forge.layout') throw new Error('Choose a Layout node.');
       const links = initial.resolvedLinks ?? initial.space.links ?? [];
       let calendarCompletion;
@@ -570,6 +636,10 @@ export class WorkflowRunner {
         });
         const started = performance.now();
         let cleaning;
+        if (node.content.typeId === cleanerType) {
+          const config = settings(node);
+          cleaning = { mode: config.mode ?? (config.cleanerOptionsSchemaVersion === undefined ? 'balance' : undefined) };
+        }
         const layoutRequest = id === start.id ? layoutExport : undefined;
         let layoutRun;
         if (node.content.typeId === 'forge.layout') {
@@ -585,22 +655,15 @@ export class WorkflowRunner {
           } });
         const editor = node.content.typeId === editorType;
         const startEditor = editor && id === start.id;
-        const renderContext = { pulse, trigger, signalAt, requestedBy: startEditor ? 'manual' : 'signal' };
+        const renderContext = { pulse, trigger, signalAt, requestedBy: startEditor ? 'manual' : 'signal', background: cause !== 'Manual' };
         if (!editor) report('running');
         let releasePrivacyWork;
         try {
           const type = node.content.typeId;
-          if (this.#privacyQueue && ([cleanerType, redactionType, semanticType].includes(type)
+          if (this.#privacyQueue && ([cleanerType, redactionType].includes(type)
             || (type === 'forge.saver' && settings(node).requireVerification === true))) {
             report('running', 'Waiting for the privacy analysis queue.');
-            const signal = AbortSignal.timeout(180_000);
-            try {
-              releasePrivacyWork = await this.#privacyQueue.acquire(projectId, { signal, background: cause !== 'Manual' });
-              signal.throwIfAborted();
-            } catch (error) {
-              if (signal.aborted) throw workflowError('PRIVACY_QUEUE_TIMEOUT', 'The privacy analysis queue reached its waiting time limit.');
-              throw error;
-            }
+            releasePrivacyWork = await this.#acquirePrivacyWork(projectId, renderContext.background);
             report('running');
           }
           let detail;
@@ -643,12 +706,39 @@ export class WorkflowRunner {
           releasePrivacyWork?.();
         }
       };
+      const delaySignal = async id => {
+        const node = nodes.get(id);
+        const signalAt = arrivals.get(id);
+        const seconds = settings(node).seconds ?? 1;
+        const delayUntil = signalAt + seconds * 1000;
+        this.#report(projectId, id, { state: 'running', pulse, signalAt, delayUntil });
+        importReady.resolve();
+        await wait(Math.max(0, delayUntil - Date.now()), undefined, { ref: false, signal: cancel.signal });
+        return this.#withActiveWork(async () => {
+          if (cancel.signal.aborted || this.#resolve(projectId) !== root) return false;
+          let errorCode;
+          try {
+            await this.#history(root, reason, node, 'Success', pulse);
+            success++;
+            this.#report(projectId, id, { state: 'done', pulse, signalAt });
+          } catch (error) {
+            failed++;
+            errorCode = 'PROJECT_HISTORY_WRITE_FAILED';
+            this.#report(projectId, id, { state: 'error', pulse, signalAt, detail: error.message });
+          }
+          this.#diagnose({ projectId, nodeId: id, type: signalDelayType, pulse, trigger,
+            duration: Math.max(0, Date.now() - signalAt), errorCode });
+          return !errorCode;
+        });
+      };
       const jobs = new Map();
       for (const id of order) {
         const job = Promise.all(dependencies.get(id).map(source => jobs.get(source))).then(async upstream => {
           if (upstream.includes(false)) return false;
           const type = nodes.get(id)?.content.typeId;
-          const done = type === indicatorType || isSignal(type) ? await runNode(id) : await runAction(() => runNode(id));
+          const done = type === signalDelayType ? await delaySignal(id)
+            : type === indicatorType || isSignal(type) ? await this.#withActiveWork(() => runNode(id))
+              : await runAction(() => this.#withActiveWork(() => runNode(id)));
           if (!done) return false;
           dispatch(id);
           return true;
@@ -657,9 +747,9 @@ export class WorkflowRunner {
       }
       const rejected = (await Promise.allSettled(jobs.values())).find(result => result.status === 'rejected');
       if (rejected) throw rejected.reason;
-      const final = !failed && calendarCompletion
-        ? await this.#completeCalendarMark(request, calendarCompletion, projectId, pulse)
-        : await request({ kind: 'view' });
+      const final = await this.#withActiveWork(() => !failed && calendarCompletion
+        ? this.#completeCalendarMark(request, calendarCompletion, projectId, pulse)
+        : request({ kind: 'view' }));
       this.observe(projectId, final.space, final.resolvedLinks);
       if (signal) this.#report(projectId, nodeId, failed
         ? { state: 'error', pulse, detail: 'One or more workflow actions failed.' } : { state: 'done', pulse });
@@ -670,6 +760,8 @@ export class WorkflowRunner {
       return { ok: false, error: { code: 'WORKFLOW_FAILED', message: error.message } };
     } finally {
       this.#active = false;
+      this.#activeRun = undefined;
+      importReady.resolve();
       this.#arm();
     }
   }
@@ -708,6 +800,10 @@ export class WorkflowRunner {
 
   async #perform(root, initial, node, request, updateProgress, renderContext, cleanerProgress, layoutRun) {
     const type = node.content.typeId;
+    if (type === datasetType) {
+      const count = await request({ kind: 'renderDatasetCsv', nodeId: node.id });
+      return count === 1 ? '1 CSV ready' : `${count} CSV files ready`;
+    }
     const config = settings(node);
     const own = link => link.target.nodeId === node.id;
     const incoming = (initial.resolvedLinks ?? initial.space.links ?? []).filter(own);
@@ -751,62 +847,92 @@ export class WorkflowRunner {
       }
     }
     if (type === semanticType) {
-      const release = await request({ kind: 'semanticReleaseWork', targetId: node.id });
-      const work = await this.#privacyWork.create();
-      const scratch = work.directory;
-      const destination = path.join(scratch, 'approved.pdf');
+      const projectId = initial.space.projectId;
+      const targetId = node.id;
+      const fromSignal = renderContext?.signalAt !== undefined;
+      if (fromSignal && this.#scanSemanticSources) {
+        const issues = requireValue(await this.#scanSemanticSources({ projectId, targetId }, { background: renderContext.background }));
+        if (issues.size) {
+          const code = issues.values().next().value;
+          const reason = {
+            SEMANTIC_SCAN_TIMEOUT: 'The visible-source scan timed out.',
+            SEMANTIC_SCAN_PIXEL_LIMIT: 'The visible-source scan reached its pixel budget.',
+            SEMANTIC_SCAN_TEXT_LIMIT: 'The visible-source scan reached its text budget.',
+            SEMANTIC_OCR_UNAVAILABLE: 'The local OCR runtime is unavailable.',
+          }[code] ?? 'The source scan could not be completed.';
+          throw workflowError(code, reason + ' Open Semantic De-identification for details.');
+        }
+      }
+      const unlock = await this.#acquirePrivacyWork(projectId, renderContext?.background);
+      let work;
       try {
-        const { render } = await prepareSemanticReport(this.#rendererDirectory, scratch, release, destination);
-        await request({ kind: 'runSemanticRelease', targetId: node.id, operationId: randomUUID(), prepared: { destination, render } });
-        return 'One verified public summary';
+        const release = await request({ kind: 'semanticReleaseWork', targetId, fromSignal });
+        work = await this.#privacyWork.create();
+        const destination = path.join(work.directory, 'summary.pdf');
+        const { render } = await prepareSemanticReport(this.#rendererDirectory, work.directory, release, destination);
+        await request({ kind: 'runSemanticRelease', targetId, operationId: randomUUID(), prepared: { destination, render },
+          ...(fromSignal && { signalSnapshot: release.snapshot }) });
+        return fromSignal ? 'One public summary verified on incoming Signal' : 'One verified public summary';
       } finally {
-        await work.close();
+        unlock?.();
+        await work?.close();
       }
     }
     if (type === redactionType) {
       const started = performance.now();
-      const { files, unavailable } = await request({ kind: 'redactionInputs', targetId: node.id });
-      if (!files.length || unavailable || files.some(file => !file.supported || (file.paginated
-        ? file.reviewedPages?.length !== file.pageCount || !file.pageCount : file.regions === null))) {
-        throw workflowError('REDACTION_REVIEW_REQUIRED', 'Review and approve the final preview for every connected file and page.');
-      }
-      const documents = files.filter(file => file.paginated && !file.animationRelease);
-      const run = pdfs => request({ kind: 'runRedaction', targetId: node.id, operationId: randomUUID(), pdfs }, {
-        onProgress: ({ bytes, total }) => {
-          const fraction = documents.length ? 0.5 + 0.5 * bytes / total : bytes / total;
-          updateProgress({ phase: 'redacting', fraction, total,
-            remainingMs: fraction ? (performance.now() - started) * (1 - fraction) / fraction : undefined });
-        },
-      });
-      let count;
-      if (documents.length) {
-        const work = await this.#privacyWork.create();
-        const scratch = work.directory;
-        try {
-          const pdfs = {};
-          const budget = new BatchBudget(verifiedRasterOutputLimits);
-          for (const [index, file] of documents.entries()) {
-            const binding = { targetId: node.id, sourceVersion: file.sourceVersion };
-            const regions = await request({ kind: 'pdfRedactionWork', ...binding });
-            const destination = path.join(scratch, `redacted-${index}.pdf`);
-            const plan = path.join(scratch, `plan-${index}.json`);
-            pdfs[file.sourceVersion] = await withRedactionDocumentSource(path.join(scratch, `source-${index}.snapshot`),
-              sourceFile => request({ kind: 'stageRedactionDocument', ...binding, destination: sourceFile }), async (sourceFile, { format, sha256, stagedSha256, expectedPages, expectedSheets, rasterSequence, svgViewport }) => {
-                const runtimeSha256 = officeInput(format) ? officeRuntimeDigest() : undefined;
-                await rebuildWithinBudget(this.#rendererDirectory, sourceFile, destination, plan, budget,
-                  { approvedRegions: regions, sourceSha256: sha256, format, stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence, svgViewport });
-                return { sha256, destination, plan, runtimeSha256 };
+      const runId = randomUUID();
+      const targetId = node.id;
+      const { files } = await request({ kind: 'beginDraftRedaction', targetId, runId });
+      const documents = files.filter(file => file.paginated);
+      let work;
+      try {
+        if (documents.length) work = await this.#privacyWork.create();
+        const pdfs = {};
+        const budget = new BatchBudget(verifiedRasterOutputLimits);
+        for (const [index, file] of documents.entries()) {
+          const scratch = work.directory;
+          const binding = { targetId, sourceVersion: file.sourceVersion };
+          const destination = path.join(scratch, `redacted-${index}.pdf`);
+          const plan = path.join(scratch, `plan-${index}.json`);
+          const originalRaster = path.join(scratch, 'original-page.rgb');
+          const result = await withRedactionDocumentSource(path.join(scratch, `source-${index}.snapshot`),
+            sourceFile => request({ kind: 'stageRedactionDocument', ...binding, destination: sourceFile }), async (sourceFile, { format, sha256, stagedSha256, expectedPages, expectedSheets, rasterSequence, svgViewport }) => {
+              const runtimeSha256 = officeInput(format) ? officeRuntimeDigest() : undefined;
+              const bytes = await rebuildPrivacyRaster(this.#rendererDirectory, sourceFile, destination, plan, budget.nextLimit, {
+                sourceSha256: sha256, format, stagedSha256, expectedPages, expectedSheets, runtimeSha256, rasterSequence, svgViewport,
+                preserveAnimation: config.preserveAnimation === true,
+                async draftPage(render, pixels, signal) {
+                  await writeFile(originalRaster, pixels, { flag: 'wx', mode: 0o600, signal });
+                  try {
+                    const regions = await request({ kind: 'checkDraftRedactionPage', ...binding, runId, render, originalRaster });
+                    updateProgress({ phase: 'redacting', fraction: (index + render.page / render.pageCount) / (2 * documents.length), total: files.length });
+                    return regions;
+                  } finally { await unlink(originalRaster).catch(() => {}); }
+                },
               });
-            updateProgress({ phase: 'redacting', fraction: (index + 1) / (2 * documents.length), total: files.length });
-          }
-          ({ count } = await run(pdfs));
-        } finally {
-          await work.close();
+              if (bytes === undefined) return;
+              if (!budget.charge(bytes)) throw workflowError('LIMIT_EXCEEDED', 'The rendered files exceed the verified output limit.');
+              return { sha256, destination, plan, runtimeSha256 };
+            });
+          if (result) pdfs[file.sourceVersion] = result;
         }
-      } else {
-        ({ count } = await run());
+        const { count } = await request({ kind: 'runRedaction', targetId, operationId: runId, useDrafts: true, pdfs }, {
+          onProgress: ({ bytes, total }) => {
+            const fraction = documents.length ? 0.5 + 0.5 * bytes / total : bytes / total;
+            updateProgress({ phase: 'redacting', fraction, total,
+              remainingMs: fraction ? (performance.now() - started) * (1 - fraction) / fraction : undefined });
+          },
+        });
+        return count === 1 ? '1 file redacted and verified' : `${count} files redacted and verified`;
+      } catch (error) {
+        if (error.code === 'REDACTION_PLAN_OUTDATED') {
+          throw workflowError(error.code, 'The source, preview or masks changed. Review the current masks and render again.');
+        }
+        throw error;
+      } finally {
+        await request({ kind: 'discardDraftRedaction', targetId, runId }).catch(() => {});
+        await work?.close();
       }
-      return count === 1 ? '1 file redacted and verified' : `${count} files redacted and verified`;
     }
     const rules = type === converterType ? conversionRules(config.rules) : undefined;
     if (rules && !sourceLinks.length) throw workflowError('WORKFLOW_INPUT_MISSING', 'Connect a file or Directory first.');
@@ -821,7 +947,8 @@ export class WorkflowRunner {
       const overrideFor = pathLink && JSON.stringify([pathLink.id, linkedFolder]);
       const folder = linkedFolder && config.exportPathOverrideFor !== overrideFor ? linkedFolder : config.folder;
       try {
-        saverDestination = saverExportFolder(root, folder);
+        const subfolder = config.useSubfolder === true ? String(config.subfolder ?? '') : undefined;
+        saverDestination = saverSubfolder(root, folder, subfolder);
       } catch (error) {
         throw workflowError('SAVER_PATH_INVALID', error.message);
       }
@@ -938,10 +1065,11 @@ export class WorkflowRunner {
                 });
               continue;
             }
-            if (cleanerDocumentInput(format)) {
+            if ((verified && format === 'pdf') || cleanerDocumentInput(format)) {
               await withRedactionDocumentSource(source,
                 destination => request({ kind: 'stageCleanerDocument', targetId: node.id, sourceVersion: versionId, destination }),
                 async (sourceFile, snapshot) => {
+                  if (snapshot.alreadyVerified) return;
                   const { sha256, stagedSha256, expectedPages, expectedSheets } = snapshot;
                   const runtimeSha256 = officeInput(format) ? officeRuntimeDigest() : undefined;
                   await rebuildWithinBudget(this.#rendererDirectory, sourceFile, destination, plan, budget,
@@ -953,15 +1081,10 @@ export class WorkflowRunner {
             await request({ kind: 'exportLinkedWorkflowFile', targetId: node.id, linkId: link.id, sourceRevision, versionId, destination: source });
             if ((await stat(source)).size > budget.remaining) continue;
             const sha256 = await fileDigest(createReadStream(source));
-            if (plan) {
-              await rebuildPrivacyRaster(this.#rendererDirectory, source, destination, plan, budget.nextLimit);
-              if (await fileDigest(createReadStream(source)) !== sha256) {
-                throw workflowError('SOURCE_CHANGED', 'The PDF source changed during rendering. Run Cleaner again.');
-              }
-            } else await flattenWorkflowPdf(this.#rendererDirectory, source, destination);
+            await flattenWorkflowPdf(this.#rendererDirectory, source, destination);
             const bytes = (await stat(destination)).size;
             if (!budget.charge(bytes)) { await unlink(destination); continue; }
-            preparedRasters[versionId] = { sha256, destination, ...(plan && { plan }) };
+            preparedRasters[versionId] = { sha256, destination };
           } catch (error) {
             if (error.code === 'SOURCE_CHANGED') throw error;
             // Core records each input without a complete render as failed.

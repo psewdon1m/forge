@@ -53,7 +53,7 @@ try {
   await selectFiles(files);
   await button(page, 'Import files').click();
   await expect.poll(async () => (await view()).space.nodes.length).toBe(4);
-  await chromeCommand(page, 'Add object', 'Add Pipeline');
+  await chromeCommand(page, 'New node', 'Pipeline');
   const initial = await view();
   const projectId = initial.space.projectId;
   const pipeline = initial.space.nodes.find(node => node.content.typeId === 'forge.pipeline');

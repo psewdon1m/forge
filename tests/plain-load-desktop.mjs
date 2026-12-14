@@ -42,7 +42,7 @@ try {
   await page.getByLabel('Project name').fill('Plain load qualification');
   await page.getByRole('button', { name: 'Create project', exact: true }).click();
   for (const name of ['Scheme', 'Intelligent', 'Research', 'Dataset']) {
-    await chromeCommand(page, 'Add object', 'Add ' + name);
+    await chromeCommand(page, 'New node', name);
     await expect(page.locator('.react-flow__node').filter({ hasText: name }).first()).toBeVisible();
   }
   const view = await page.evaluate(() => window.forge.project.view());

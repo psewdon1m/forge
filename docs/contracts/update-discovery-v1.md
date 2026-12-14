@@ -1,6 +1,6 @@
 # Stable update discovery
 
-**Settings → Updates** shows the installed version and availability of the native helper. It reads the active slot locally when opened. **Check for updates** starts a fresh metadata check. Creating or reopening a project does not initiate an update request. Development and unmanaged binaries report that a managed installation is required.
+**Settings → Updates** shows the installed version and availability of the native helper. It reads the active slot locally when opened. **Check for updates** starts a fresh metadata check. Creating or reopening a project does not initiate an update request. Development and unmanaged binaries report that a managed installation is required. An explicit check that cannot verify the installation returns a Logs reference. Open release downloads opens the public release list in the system browser.
 
 The app uses the already installed helper from the active slot. IPC carries a fixed command and returns status, version and safe display text. The renderer cannot direct the helper to a user-supplied feed or provide a manifest, key, URL or installed digest. The helper verifies the current slot through the launcher's trusted manifest and loads any authenticated transition retained with that slot. The check does not download the package.
 

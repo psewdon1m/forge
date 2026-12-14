@@ -251,6 +251,8 @@ try {
   if (withVisual) {
     await createFolder('visual', await visualFixtures());
     await createFolder('public-visual');
+    await createFolder('signal-visual', { 'scan.png': rasterFixture('Document processing is complete.', canaries[5]) });
+    await createFolder('public-signal-visual');
   }
   await createFolder('public-first');
   await createFolder('public-second');
@@ -448,8 +450,37 @@ try {
   const firstSaver = await saver(first, 'First release', 'public-first', 15);
   await saver(second, 'Second release', 'public-second', 325);
   await saver(english, 'English release', 'public-english', 1740);
-  const signal = await portal('signal-button', 'Try unapproved release', 0, -200);
-  await wire(signal, 'signal', first, 'trigger');
+  await createFolder('public-signal');
+  const automatic = await semanticSource('english', 'Semantic from signal', 4490);
+  const automaticSignal = await portal('signal-button', 'Verify with signal', -250, 4490);
+  await wire(automaticSignal, 'signal', automatic, 'trigger');
+  await saver(automatic, 'Signal release', 'public-signal', 4490);
+  const automaticReport = await portal('dataset', 'Signal report', 920, 4490, { workbook: { title: 'Signal report', sheets: [] } });
+  await wire(automatic, 'data', automaticReport, 'data');
+  const nativeInputs = {
+    '01-table.tsv': 'processingStatus\treceiptConfirmed\ncomplete\ttrue\n',
+    '02-text.md': '---\nstatus: declined\n---\n\n**Document processing is complete.**\n',
+  };
+  await createFolder('native-claims', nativeInputs);
+  await createFolder('public-native');
+  const native = await semanticSource('native-claims', 'Semantic native claims', 5350);
+  const nativeSignal = await portal('signal-button', 'Verify native claims', -250, 5350);
+  await wire(nativeSignal, 'signal', native, 'trigger');
+  await saver(native, 'Native release', 'public-native', 5350);
+  const nativeReview = await request({ kind: 'semanticReview', targetId: native });
+  assert.deepEqual(await request({ kind: 'semanticVisualInputs', targetId: native }), []);
+  assert.deepEqual(nativeReview.document, { language: 'ru', processing: 'complete', receiptConfirmed: true, removedSection: false });
+  assert.deepEqual(nativeReview.sources[0].evidence[0].table, { row: 2, column: 1 });
+  assert.equal(nativeReview.sources[1].evidence[0].line, 5);
+  const blockedSignal = await portal('signal-button', 'Verify unsupported source', -250, 640);
+  await wire(blockedSignal, 'signal', unknown, 'trigger');
+  let visualSignal;
+  if (withVisual && !withoutOcr) {
+    const automaticVisual = await semanticSource('signal-visual', 'Semantic OCR from signal', 4810);
+    visualSignal = await portal('signal-button', 'Verify scan with signal', -250, 4810);
+    await wire(visualSignal, 'signal', automaticVisual, 'trigger');
+    await saver(automaticVisual, 'Signal OCR release', 'public-signal-visual', 4810);
+  }
   console.log('Policy, clause-scoped assertions, private source inventory and known recipient risks passed.');
   core.close();
 
@@ -465,9 +496,46 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await page.getByRole('button', { name: 'Fit all', exact: true }).click();
-  await page.getByRole('article', { name: 'Try unapproved release', exact: true }).getByRole('button', { name: 'Send signal' }).click();
+  const runWorkflow = nodeId => page.evaluate(async nodeId => {
+    const api = window.forge.project;
+    const { space } = (await api.view()).value;
+    return api.runWorkflow({ projectId: space.projectId, nodeId });
+  }, nodeId);
+  const unapproved = await runWorkflow(first);
+  assert(unapproved.ok && unapproved.value.failed === 1, JSON.stringify(unapproved.error));
   await expect(page.getByRole('article', { name: 'Semantic first', exact: true })).toContainText(/approve the new document/i);
   await assert.rejects(readdir(path.join(project, 'public-first', 'publication')), { code: 'ENOENT' });
+  const signalRun = await runWorkflow(automaticSignal);
+  assert(signalRun.ok && signalRun.value.failed === 0 && signalRun.value.success === 2, JSON.stringify(signalRun.error));
+  assert.deepEqual(await readdir(path.join(project, 'public-signal', 'publication')), ['file-0001.pdf']);
+  const signalReport = await page.evaluate(async nodeId => {
+    const api = window.forge.project;
+    const { space } = (await api.view()).value;
+    return api.datasetWorkbook({ projectId: space.projectId, nodeId });
+  }, automaticReport);
+  assert(signalReport.ok, JSON.stringify(signalReport.error));
+  const signalDisclosure = signalReport.value.workbook.sheets.find(sheet => sheet.name === 'Disclosure review');
+  assert(signalDisclosure?.rows.some(row => row.cells[2] === 'Approval' && row.cells[3] === 'Verified on incoming Signal'));
+  const audit = new DatabaseSync(path.join(project, '.forge', 'workspace.sqlite'), { readOnly: true });
+  try {
+    assert.equal(audit.prepare('SELECT plan FROM privacy_semantic_approvals WHERE target_id = ?').get(automatic), undefined);
+  } finally { audit.close(); }
+  const nativeRun = await runWorkflow(nativeSignal);
+  assert(nativeRun.ok && nativeRun.value.failed === 0 && nativeRun.value.success === 2, JSON.stringify(nativeRun.error));
+  assert.deepEqual(await readdir(path.join(project, 'public-native', 'publication')), ['file-0001.pdf']);
+  const nativeAudit = new DatabaseSync(path.join(project, '.forge', 'workspace.sqlite'), { readOnly: true });
+  try {
+    const receipt = nativeAudit.prepare('SELECT receipt FROM privacy_receipts WHERE target_id = ?').get(native);
+    const sources = JSON.parse(Buffer.from(receipt.receipt).toString('utf8')).semanticSources;
+    assert.deepEqual(sources.map(source => source.sha256).sort(), Object.values(nativeInputs).map(digest).sort());
+  } finally { nativeAudit.close(); }
+  if (visualSignal) {
+    const ocrRun = await runWorkflow(visualSignal);
+    assert(ocrRun.ok && ocrRun.value.failed === 0 && ocrRun.value.success === 2, JSON.stringify(ocrRun.error));
+    assert.deepEqual(await readdir(path.join(project, 'public-signal-visual', 'publication')), ['file-0001.pdf']);
+  }
+  const blockedRun = await runWorkflow(blockedSignal);
+  assert(blockedRun.ok && blockedRun.value.failed === 1 && blockedRun.value.success === 0, JSON.stringify(blockedRun.error));
 
   async function firstReviewInDesktop(approvalToken) {
     return page.evaluate(async ({ targetId, approvalToken }) => {
@@ -522,6 +590,11 @@ try {
     if (index === 0) {
       await expect(editor.getByText('Possible links across sources were found.', { exact: false })).toBeVisible();
       await expect(editor.getByText('The source describes a unique role.', { exact: false })).toBeVisible();
+      const disclosure = editor.getByRole('region', { name: 'Disclosure policy' });
+      await expect(disclosure.getByRole('combobox', { name: 'Publication audience' })).toHaveCSS('border-top-width', '0px');
+      await expect(disclosure.getByRole('checkbox', { name: 'Document processing status' })).toHaveCSS('appearance', 'none');
+      const acknowledgement = editor.getByText('I reviewed the allowed facts and residual inference risk.', { exact: true });
+      await expect(acknowledgement.locator('..')).toHaveCSS('display', 'grid');
     }
     if (folder === 'public-second') {
       const evidence = editor.getByRole('region', { name: 'Private source evidence' });
@@ -567,6 +640,7 @@ try {
         await editor.getByText(source, { exact: true }).click();
         await editor.getByRole('button', { name: 'Inspect page ' + num, exact: true }).click();
         const proof = editor.getByRole('img', { name: 'Private source page' });
+        await expect(preview).toBeHidden();
         await expect(proof).toBeVisible();
         const proofImage = await proof.getAttribute('src');
         await writeFile(path.join(run, 'private-fixture-page-' + num + '.png'), Buffer.from(proofImage.split(',')[1], 'base64'));
@@ -596,7 +670,7 @@ try {
     const bytes = await readFile(path.join(destination, 'file-0001.pdf'));
     await verifyPdf(bytes, approved);
     published.push(bytes);
-    await page.locator('.plain-header').getByRole('button', { name: 'Back', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Workspace path' }).getByRole('button', { name: 'Back', exact: true }).click();
   }
   assert.deepEqual(published[0], published[1]);
   assert.notDeepEqual(published[0], published[2]);
@@ -630,7 +704,7 @@ try {
     assert(!name.startsWith('docProps/') && !canaries.some(canary => xml.includes(canary)));
     assert.doesNotMatch(xml, /Semantic De-identification|release-status-anonymous-v1|HOST-TEST-123|TargetMode="External"/u);
   }
-  await page.locator('.plain-header').getByRole('button', { name: 'Back', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Workspace path' }).getByRole('button', { name: 'Back', exact: true }).click();
   if (withVisual && !withoutOcr) {
     assert.deepEqual(published[0], published[3]);
     const imagePath = path.join(project, 'visual', '02-image.png');
@@ -647,7 +721,7 @@ try {
     await expect(editor.getByRole('alert')).toContainText('The local English and Russian OCR component is unavailable.');
     await expect(editor.getByRole('button', { name: 'Approve public summary' })).toBeDisabled();
     await expect(editor.getByRole('img', { name: 'Final public summary' })).toHaveCount(0);
-    await page.locator('.plain-header').getByRole('button', { name: 'Back', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Workspace path' }).getByRole('button', { name: 'Back', exact: true }).click();
   }
   await page.getByRole('article', { name: 'competing-actors', exact: true }).dblclick();
   const competingEditor = page.getByRole('region', { name: 'Semantic De-identification review' });
@@ -656,7 +730,7 @@ try {
   await competingEvidence.getByText('Competing actor names · Needs review', { exact: true }).click();
   await expect(competingEvidence.getByText('Source 1 · Line 2', { exact: true })).toBeVisible();
   await expect(competingEditor.getByRole('button', { name: 'Approve public summary' })).toBeDisabled();
-  await page.locator('.plain-header').getByRole('button', { name: 'Back', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Workspace path' }).getByRole('button', { name: 'Back', exact: true }).click();
   const db = new DatabaseSync(path.join(project, '.forge', 'workspace.sqlite'));
   let receipt;
   let approvedPlan;
@@ -733,8 +807,10 @@ try {
     crossRecordLinks: true, separateRecordsDoNotBridge: true, linkedRiskBlocksUnderKnownContext: true,
     uniqueRoleRiskBlocksUnderKnownContext: true, privateCluesExcludedFromRelease: true,
     receiptActorsLinkedAcrossTextJsonAndWord: true, competingActorNamesRequireReview: true,
-    oldApprovalRequiresCurrentAssertionAndAuditorProfiles: true, neutralPublicWorkbookAndDefaultName: true, ...(withVisual && !withoutOcr && {
+    oldApprovalRequiresCurrentAssertionAndAuditorProfiles: true, neutralPublicWorkbookAndDefaultName: true,
+    incomingSignalVerifiedAndPublished: true, signalDidNotCreateOperatorApproval: true, unsupportedSignalBlocked: true, ...(withVisual && !withoutOcr && {
       hiddenPdfTextExcluded: true, scannedPageAndImageFacts: true, requiredPrivatePageReview: true,
+      incomingSignalRanLocalOcr: true,
       incorrectSnapshotIncompleteAndLowConfidenceOcrRejected: true, sourcePixelsExcludedFromRelease: true,
       changedVisualInputBlocked: true, crossPageQuotationExcluded: true, boundedVisualAntecedentEvidence: true,
       receiptActorLinkedFromOcrCoordinates: true,

@@ -1,11 +1,16 @@
 .metadata-evidence {
+  display: grid;
+  justify-items: start;
+  gap: 16px;
+  margin-block-start: 8px;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.metadata-evidence > button + button {
-  margin-inline-start: 8px;
-}
+.metadata-evidence section { min-width: 0; max-width: 100%; }
+.metadata-evidence h3, .metadata-evidence h4 { margin: 0 0 10px; }
+.metadata-evidence [aria-label="First observation"],
+.metadata-evidence [aria-label="Latest observation"] { margin-block-start: 18px; }
 
 .metadata-evidence pre {
   max-block-size: 28rem;
@@ -20,6 +25,7 @@
   display: grid;
   align-content: start;
   gap: 16px;
+  margin-block-start: 8px;
   min-width: 0;
   width: 100%;
   max-width: 1320px;
@@ -49,6 +55,15 @@
 }
 .metadata-report-panel h3 { margin: 0 0 12px; font-size: 16px; }
 .metadata-report-panel h3:not(:first-child) { margin-block-start: 18px; }
+.metadata-evidence-rows, .metadata-text-evidence {
+  display: grid; gap: 10px; margin-block: 12px 18px; padding-inline-start: 22px;
+}
+.metadata-evidence-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: start; gap: 12px 18px; min-width: 0;
+}
+.metadata-evidence-row > span { overflow-wrap: anywhere; padding-block: 7px; }
+.metadata-text-evidence p { margin: 6px 0 0; line-height: 1.55; }
 .metadata-report-panel h3 small { margin-inline-start: 8px; font: 11px var(--mono); color: var(--muted); }
 .metadata-report-list { list-style: none; margin: 0; padding: 0; }
 .metadata-report-list > li { border-block-start: 1px solid var(--line); padding-block: 9px; }
@@ -82,7 +97,13 @@
 @media (max-width: 860px) {
   .metadata-report-grid { grid-template-columns: minmax(0, 1fr); }
 }
+@media (max-width: 550px) {
+  .metadata-evidence-row { grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 4px; }
+}
 .metadata-pdf-layers { margin-block: 14px; }
 .metadata-pdf-layers select { max-width: min(43vw, 460px); margin-inline-start: 5px; }
 .metadata-pdf-comparison { height: 230px; margin-block: 12px; }
 .metadata-pdf-comparison .comparison-view { height: 100%; }
+.metadata-whole-comparison { height: clamp(340px, 66vh, 850px); margin-block-start: 12px; }
+.metadata-whole-comparison .comparison-view { height: 100%; }
+.metadata-before-after > .metadata-report-actions + .metadata-report-actions { margin-block-start: 12px; }

@@ -1,3 +1,4 @@
+import { exposureLabels } from './exposure-analysis';
 import type { ProjectPosition, SchemeDocument, SchemeElement, SchemeGraph } from './project-api';
 import { ArrowPath } from './space-arrows';
 
@@ -5,11 +6,12 @@ export const schemeLabels: Record<SchemeElement['kind'], string> = {
   rectangle: 'Rectangle', ellipse: 'Circle', diamond: 'Diamond', text: 'Note', line: 'Line',
   note: 'Note', checklist: 'Checklist', asset: 'File', arrow: 'Arrow', import: 'Import', export: 'Export', view: 'Viewer', crop: 'Crop',
   frequencySpectrum: 'Frequency Spectrum', spectrogram: 'Spectrogram', audioWaveform: 'Audio Waveform', oscilloscope: 'Oscilloscope',
+  ...exposureLabels,
   vectorscope: 'Vectorscope', histogram: 'Histogram', rgbParade: 'RGB Parade', waveform: 'Waveform',
   background: 'Background', frame: 'Frame', transform: 'Transform', merge: 'Merge', editorText: 'Text',
   tonalAdjustment: 'Tonal Adjustment', chromaticAdjustment: 'Chromatic Adjustment', statisticalAdjustment: 'Statistical Adjustment',
   processingControls: 'Processing Controls', rawDevelop: 'RAW Develop', autoMask: 'Auto Mask', selectObject: 'Select Object', parallax: 'Parallax', exrSlicer: 'EXR Slicer',
-  corrector: 'Corrector', curves: 'Curves', contrast: 'Contrast', blur: 'Blur', shapeMask: 'Shape mask', channels: 'Channel Separation',
+  corrector: 'Corrector', curves: 'Curves', contrast: 'Contrast', blur: 'Blur', lens: 'Lens', shapeMask: 'Shape mask', channels: 'Channel Separation',
   inverseMatrix: 'Inverse Matrix', invert: 'Invert',
   junction: 'Junction',
 };

@@ -148,8 +148,7 @@ try {
   assert(reply.ok, JSON.stringify(reply.error));
   const editor = page.getByRole('region', { name: 'Content Redaction review' });
   const canvas = editor.getByTestId('redaction-canvas');
-  const approve = editor.getByRole('button', { name: 'Approve final preview' });
-  const start = editor.getByRole('button', { name: 'Run verified redaction' });
+  const start = editor.getByRole('button', { name: 'Render', exact: true });
   const proofs = new Map();
 
   for (const format of ['png', 'pdf']) {
@@ -180,23 +179,25 @@ try {
     assert.equal(partial.value.qrReview.blocking, true);
     const blocked = await invoke('redactionApprove', { ...selection, regions: [region], approvalToken: partial.value.approvalToken });
     assert.equal(blocked.error?.code, 'REDACTION_QR_INCOMPLETE');
-    await expect(start).toBeDisabled();
 
+    await editor.getByRole('button', { name: 'Black box' }).click();
     const box = await canvas.boundingBox();
     assert(box);
     const { width, height } = initial.value;
     await page.mouse.move(box.x + region.x0 * box.width / width, box.y + region.y0 * box.height / height);
     await page.mouse.down();
-    await page.mouse.move(box.x + region.x1 * box.width / width, box.y + region.y1 * box.height / height);
+    await page.mouse.move(box.x + region.x1 * box.width / width, box.y + region.y1 * box.height / height, { steps: 4 });
+    await expect(canvas.locator('.redaction-region')).toBeVisible();
     await page.mouse.up();
     const preview = editor.getByRole('button', { name: 'Preview final' });
     await preview.click();
     await expect(editor.getByRole('alert')).toContainText('quiet zone');
-    await expect(approve).toBeDisabled();
-    await editor.getByRole('button', { name: 'Edit selection' }).click();
+    const refused = await invoke('runWorkflow', { projectId, nodeId: targetId });
+    assert.equal(refused.value?.failed, 1);
+    await editor.getByRole('button', { name: 'Black box' }).click();
     for (const suggestion of await suggestions.all()) await suggestion.click();
     await preview.click();
-    await expect(approve).toBeEnabled({ timeout: 30_000 });
+    await expect(editor.getByRole('img', { name: 'Final redaction preview' })).toBeVisible({ timeout: 30_000 });
     const proof = await editor.getByRole('img', { name: 'Final redaction preview' }).evaluate((img, masks) => {
       const canvas = document.createElement('canvas');
       canvas.width = img.naturalWidth;
@@ -217,8 +218,11 @@ try {
     }, masks);
     assert(proof.black && proof.retained);
     proofs.set(format, { width, height, pixelSha256: checksum(Buffer.from(proof.rgb, 'base64')) });
-    await approve.click();
-    await expect(editor.getByRole('button', { name: 'Reopen approval' })).toBeVisible();
+    const current = await invoke('redactionPreview', { ...selection, regions: [] });
+    const regions = current.value.draft.regions;
+    const final = await invoke('redactionPreview', { ...selection, regions });
+    const legacy = await invoke('redactionApprove', { ...selection, regions, approvalToken: final.value.approvalToken });
+    assert(legacy.ok, JSON.stringify(legacy.error));
   }
   await start.click();
   const publication = path.join(destination, 'publication');

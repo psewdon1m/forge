@@ -108,17 +108,64 @@ async function bundledOcr(runtime, image, signal, strict = false) {
   }
 }
 
-export async function recognizeVisiblePage(png, runtime, signal) {
+function requireVisibleRuntime(runtime) {
   const completeRuntime = runtime && ['tesseract.cjs', 'eng.traineddata', 'rus.traineddata']
     .every(file => existsSync(path.join(runtime, file)));
   if (!completeRuntime) {
     throw Object.assign(new Error('The local English and Russian OCR component is unavailable'), { code: 'SEMANTIC_OCR_UNAVAILABLE' });
   }
+}
+
+function incompleteVisibleOcr() {
+  return Object.assign(new Error('The visible page could not be inventoried completely by local OCR'), { code: 'SEMANTIC_OCR_INCOMPLETE' });
+}
+
+export async function recognizeVisiblePage(png, runtime, signal) {
+  requireVisibleRuntime(runtime);
   if (png.length <= 16 * 1024 * 1024) {
     const result = await bundledOcr(runtime, png, signal, true);
     if (result) return result.lines;
   }
-  throw Object.assign(new Error('The visible page could not be inventoried completely by local OCR'), { code: 'SEMANTIC_OCR_INCOMPLETE' });
+  throw incompleteVisibleOcr();
+}
+
+export function visibleOcrSession(runtime, signal, pageTimeout = 12_000) {
+  let worker;
+  async function close() {
+    const current = worker;
+    worker = undefined;
+    await current?.terminate();
+  }
+  return {
+    close,
+    async recognize(png) {
+      signal.throwIfAborted();
+      if (png.length > 16 * 1024 * 1024) throw incompleteVisibleOcr();
+      if (!worker) {
+        requireVisibleRuntime(runtime);
+        worker = new Worker(new URL('./workflow-ocr-worker.mjs', import.meta.url), {
+          workerData: { runtime, strict: true, reuse: true },
+          env: {}, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 128 },
+        });
+      }
+      try {
+        const timeout = AbortSignal.timeout(pageTimeout);
+        const deadline = AbortSignal.any([signal, timeout]);
+        const result = once(worker, 'message', { signal: deadline });
+        worker.postMessage(png);
+        const [lines] = await result;
+        if (!lines) throw incompleteVisibleOcr();
+        return lines;
+      } catch (error) {
+        await close();
+        signal.throwIfAborted();
+        if (error.cause?.name === 'TimeoutError') {
+          throw Object.assign(new Error('The OCR page reached its time limit.'), { code: 'SEMANTIC_SCAN_TIMEOUT' });
+        }
+        throw incompleteVisibleOcr();
+      }
+    },
+  };
 }
 
 export async function recognizePdfPage(rasterize, directory, { structured = false, faces = false, signal, runtime } = {}) {

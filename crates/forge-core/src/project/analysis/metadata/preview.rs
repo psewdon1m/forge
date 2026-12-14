@@ -31,6 +31,23 @@ pub enum MetadataPreview {
     Table { rows: Vec<Vec<String>> },
 }
 
+pub(super) fn comparison_pdf(bytes: &[u8]) -> Result<MetadataPreview> {
+    if bytes.len() as u64 > MAX_PDF_BYTES {
+        return Err(Error::Link(
+            "METADATA_COMPARISON_LIMIT",
+            "PDF comparison supports files up to 24 MiB per version",
+        ));
+    }
+    Ok(MetadataPreview::Pdf {
+        base64: STANDARD.encode(bytes),
+    })
+}
+
+pub(super) fn comparison_image(bytes: Vec<u8>, format: AssetFormat) -> Result<MetadataPreview> {
+    visual(crate::assets::visual_thumbnail_bytes(bytes, format, 1440)?)
+        .ok_or(Error::AssetUnavailable)
+}
+
 pub(super) fn render(project: &Project, file: MetadataFile) -> Result<Option<MetadataPreview>> {
     let MetadataFile {
         asset, inspection, ..

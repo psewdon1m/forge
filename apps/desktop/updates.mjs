@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { uuidPattern } from './update-startup.mjs';
@@ -14,6 +15,26 @@ const channelCodes = new Set(['channelOffline', 'channelDns', 'channelTls', 'cha
   'channelIndexHttp', 'channelMetadataHttp', 'invalidIndex', 'noRelease', 'untrustedRelease', 'versionConflict',
   'selectionChanged', 'incompatibleRelease', 'unsupportedUpdatePolicy']);
 const assetHosts = new Set(['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com']);
+
+export function installationFromExecutable(executable, version) {
+  if (!path.isAbsolute(executable) || path.basename(executable) !== 'Forge.exe' || !stable.test(version)) return;
+  const slot = path.dirname(executable);
+  const slots = path.dirname(slot);
+  const root = path.dirname(slots);
+  const slotId = path.basename(slot);
+  if (!uuidPattern.test(slotId) || path.basename(slots) !== 'slots' || path.basename(root) !== 'Installation') return;
+  try {
+    const record = path.join(root, 'active.json');
+    if (statSync(record).size > 8 * 1024 || !existsSync(path.join(root, 'Forge Launcher.exe')) ||
+        !existsSync(path.join(slot, '.forge-install-manifest.json')) ||
+        !existsSync(path.join(slot, '.forge-install-manifest.sig'))) return;
+    const active = JSON.parse(readFileSync(record, 'utf8'));
+    if (active.schemaVersion === 1 && digest.test(active.packageSha256) &&
+        active.slot === slotId && active.version === version) return root;
+  } catch {
+    // A missing or damaged record remains subject to the installer's recovery flow.
+  }
+}
 
 function validHttpFailure(http, index = false) {
   return Number.isInteger(http?.status) && http.status >= 100 && http.status < 600 && http.status !== 200 &&
@@ -183,7 +204,7 @@ export class DesktopUpdates {
     }
     try {
       const { stdout } = await execute(this.#helper, [command], {
-        windowsHide: true, timeout: command === 'check-updates' ? 70_000 : 5_000,
+        windowsHide: true, timeout: command === 'check-updates' ? 70_000 : 18_000,
         maxBuffer: maximumResponse, encoding: 'utf8',
       });
       const value = JSON.parse(stdout);

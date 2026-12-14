@@ -73,7 +73,7 @@ pub(super) fn inspect(report: &mut ForensicReport, name: &str, bytes: &[u8]) -> 
         &scratch.directory,
         &["--inspect-pdf-exposure"],
         File::open(&scratch.file)?.into(),
-        (Duration::from_secs(5), 128 * 1024),
+        (Duration::from_secs(12), 256 * 1024),
         &mut || Ok(()),
     )?;
     let scan: Scan = match output {
@@ -89,12 +89,21 @@ pub(super) fn inspect(report: &mut ForensicReport, name: &str, bytes: &[u8]) -> 
                 return Ok(());
             }
         },
-        ToolOutput::TimedOut | ToolOutput::OutputLimit => {
+        ToolOutput::TimedOut => {
             stop(
                 report,
                 Coverage::Limit,
                 "limit",
-                "The PDF exposure worker reached its time or output limit.",
+                "The covering-fill scan stopped after its 12-second worker deadline.",
+            );
+            return Ok(());
+        }
+        ToolOutput::OutputLimit => {
+            stop(
+                report,
+                Coverage::Limit,
+                "limit",
+                "The covering-fill worker exceeded its 256 KiB response budget.",
             );
             return Ok(());
         }
@@ -128,7 +137,14 @@ pub(super) fn inspect(report: &mut ForensicReport, name: &str, bytes: &[u8]) -> 
         Coverage::Invalid => ("partial", "The PDF could not be parsed for covering fills."),
         Coverage::Unavailable => ("unavailable", "The PDF exposure worker could not complete."),
     };
-    report.check(CHECK, status, detail);
+    report.check(
+        CHECK,
+        status,
+        format!(
+            "{detail} Scanned {} of {} indexed pages. The page scan is capped at 128 pages.",
+            scan.pages_checked, scan.page_tree.pages
+        ),
+    );
     if matches!(scan.page_tree.coverage, Coverage::Complete)
         && let Some(declared) = scan.page_tree.declared_pages
         && declared != scan.page_tree.pages

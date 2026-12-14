@@ -221,6 +221,19 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, busy
   }
 
   const locked = !connected || Boolean(state?.clearing || state?.loginOpen) || busy;
+  const reload = useEffectEvent((hard: boolean) => { if (!locked && state?.hasPage) void run({ action: hard ? 'hard-reload' : 'reload' }); });
+  useEffect(() => {
+    if (!visible || confirmClear) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing ||
+          (event.code !== 'KeyR' && event.key.toLowerCase() !== 'г')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.repeat) reload(event.shiftKey);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [visible, confirmClear]);
   const networking = proxyBusy || state?.proxy === 'connecting';
   const download = state?.download;
   const displayStatus = error || state?.status || 'Opening browser…';
@@ -230,7 +243,7 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, busy
         onClick={() => { void run({ action: 'back' }); }}><ArrowLeft size={15} aria-hidden /></button>
       <button aria-label="Next page" title="Next page" disabled={locked || !state?.canForward}
         onClick={() => { void run({ action: 'forward' }); }}><ArrowRight size={15} aria-hidden /></button>
-      <button disabled={locked || !state?.hasPage} onClick={() => { void run({ action: 'reload' }); }}>Reload</button>
+      <button disabled={locked || !state?.hasPage} title="Reload (Ctrl+R). Hard reload (Ctrl+Shift+R)." onClick={() => { void run({ action: 'reload' }); }}>Reload</button>
       <form className="site-location" onSubmit={event => {
         event.preventDefault();
         void run({ action: 'go', address });

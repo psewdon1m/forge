@@ -118,7 +118,7 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Shoot Dataset');
   await button(page, 'Create project').click();
-  await chromeCommand(page, 'Add object', 'Add Dataset');
+  await chromeCommand(page, 'New node', 'Dataset');
   await expect(page.getByText('1 objects · 0 links')).toBeVisible();
   ({ space: { projectId, nodes: [{ id: nodeId }] } } = value(await call(page, 'view')));
   await expect(card(page, nodeId).getByRole('img', { name: 'Untitled table preview' })).toBeVisible();
@@ -350,9 +350,9 @@ try {
   await button(page, 'Back').click();
   await expect(cardPreview).toBeVisible();
   await expect(shownSheet).toHaveAttribute('data-preview-sheet', 'Sheet 1');
-  await expect(card(page, nodeId).getByText('Data', { exact: true })).toBeVisible();
+  await expect(card(page, nodeId).locator('.card-output-label:not(.card-input-label)').filter({ hasText: /^Data$/ })).toBeVisible();
 
-  await chromeCommand(page, 'Add object', 'Add Intelligent');
+  await chromeCommand(page, 'New node', 'Intelligent');
   await expect(page.getByText('2 objects · 0 links', { exact: true })).toBeVisible();
   const view = value(await call(page, 'view'));
   const intelligent = view.space.nodes.find(node => node.id !== nodeId);
@@ -373,7 +373,7 @@ try {
   await expect(shownSheet).toHaveAttribute('data-preview-sheet', 'Sheet 2');
   assert.deepEqual(value(await call(page, 'linkedDataset', { projectId, targetId: intelligent.id, linkId })), saved);
 
-  await chromeCommand(page, 'Add object', 'Add Dataset');
+  await chromeCommand(page, 'New node', 'Dataset');
   await expect(page.getByText('3 objects · 1 links', { exact: true })).toBeVisible();
   const importId = value(await call(page, 'view')).space.nodes.find(node => node.id !== nodeId && node.id !== intelligent.id).id;
   await button(page, 'Fit all').click();
@@ -504,7 +504,7 @@ try {
   assert.deepEqual(written.rows[0].cells.slice(0, 2), ['Dataset', 'datasetRows']);
   assert.ok(Number(written.rows[0].cells[2]) > 0);
   await button(page, 'Back').click();
-  await chromeCommand(page, 'Add object', 'Add Palette');
+  await chromeCommand(page, 'New node', 'Palette');
   await expect(page.getByText('7 objects · 5 links', { exact: true })).toBeVisible();
   const palette = value(await call(page, 'view')).space.nodes.find(node => node.content.typeId === 'forge.palette');
   await button(page, 'Fit all').click();

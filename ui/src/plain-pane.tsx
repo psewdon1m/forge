@@ -1,5 +1,4 @@
-import { Component, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft } from 'lucide-react';
+import { Component, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 export const plainWheelPause = 160;
 
@@ -20,27 +19,24 @@ class PlainErrorBoundary extends Component<{ children: ReactNode }, { failed: bo
   }
 }
 
-export function PlainPane({ id, title, site, assetVersion, mediaDrop, onBack, onWheelBack, wheelEnabled, onDirty, children }: {
+export function PlainPane({ id, title, site, assetVersion, mediaDrop, onWheelBack, wheelEnabled, onDirty, children }: {
   id: string;
   title: string;
   site: boolean;
   assetVersion?: string;
   mediaDrop?: boolean;
-  onBack: () => void;
   onWheelBack: () => void;
   wheelEnabled: boolean;
   onDirty: (id: string, dirty: boolean) => void;
   children: (reportDirty: (dirty: boolean) => void) => ReactNode;
 }) {
-  const headingId = useId();
   const pane = useRef<HTMLElement>(null);
-  const heading = useRef<HTMLHeadingElement>(null);
   const [draggingMedia, setDraggingMedia] = useState(false);
   const lastBackWheel = useRef(-Infinity);
   const leftAlt = useRef(false);
   const reportDirty = useCallback((dirty: boolean) => onDirty(id, dirty), [id, onDirty]);
   useLayoutEffect(() => {
-    heading.current?.focus({ preventScroll: true });
+    pane.current?.focus({ preventScroll: true });
   }, [assetVersion]);
   useEffect(() => () => reportDirty(false), [reportDirty]);
 
@@ -72,11 +68,16 @@ export function PlainPane({ id, title, site, assetVersion, mediaDrop, onBack, on
       lastBackWheel.current = now;
       if (newGesture) onWheelBack();
     };
+    const path = document.querySelector('.window-breadcrumbs');
     boundary.addEventListener('wheel', wheel, { capture: true, passive: false });
-    return () => boundary.removeEventListener('wheel', wheel, true);
+    path?.addEventListener('wheel', wheel as EventListener, { capture: true, passive: false });
+    return () => {
+      boundary.removeEventListener('wheel', wheel, true);
+      path?.removeEventListener('wheel', wheel as EventListener, true);
+    };
   }, [onWheelBack, wheelEnabled]);
 
-  return <section ref={pane} className="plain-workbench plain" aria-labelledby={headingId} data-plain-id={id}
+  return <section ref={pane} className="plain-workbench plain" aria-label={title} data-plain-id={id} tabIndex={-1}
     data-forge-file-drop={mediaDrop ? id : undefined}
     data-dragging-media={mediaDrop && draggingMedia || undefined}
     onDragOver={event => {
@@ -90,10 +91,6 @@ export function PlainPane({ id, title, site, assetVersion, mediaDrop, onBack, on
       if (!(next instanceof Node) || !event.currentTarget.contains(next)) setDraggingMedia(false);
     }}
     onDrop={() => setDraggingMedia(false)}>
-    <header className="plain-header">
-      <button type="button" onClick={onBack}><ArrowLeft size={15} aria-hidden /> Back</button>
-      <h2 id={headingId} ref={heading} tabIndex={-1}>{title}</h2>
-    </header>
     <div className={site ? 'plain-content site-shell' : 'plain-content'}>
       <PlainErrorBoundary key={id}>{children(reportDirty)}</PlainErrorBoundary>
     </div>

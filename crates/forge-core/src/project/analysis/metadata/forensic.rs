@@ -22,6 +22,20 @@ const ALGORITHM: &str = "forge.metadata.forensic.v9";
 const TAIL_LIMIT: usize = 4 * 1024 * 1024;
 const MAX_CANDIDATES: usize = 8;
 
+#[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "id",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
+pub enum MetadataComparisonSide {
+    Current,
+    Version(Uuid),
+    Thumbnail(String),
+    PdfRevision(String),
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ForensicReport {
@@ -55,7 +69,7 @@ struct Finding {
 struct Check {
     name: &'static str,
     status: &'static str,
-    detail: &'static str,
+    detail: std::borrow::Cow<'static, str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<ReaderIssue>,
 }
@@ -101,7 +115,12 @@ impl ForensicReport {
         }
     }
 
-    fn check(&mut self, name: &'static str, status: &'static str, detail: &'static str) {
+    fn check(
+        &mut self,
+        name: &'static str,
+        status: &'static str,
+        detail: impl Into<std::borrow::Cow<'static, str>>,
+    ) {
         self.check_with_reason(name, status, detail, None);
     }
 
@@ -109,13 +128,13 @@ impl ForensicReport {
         &mut self,
         name: &'static str,
         status: &'static str,
-        detail: &'static str,
+        detail: impl Into<std::borrow::Cow<'static, str>>,
         reason: Option<ReaderIssue>,
     ) {
         self.checks.push(Check {
             name,
             status,
-            detail,
+            detail: detail.into(),
             reason,
         });
     }
@@ -139,6 +158,79 @@ impl ForensicReport {
 }
 
 impl Project {
+    pub fn metadata_comparison_preview(
+        &self,
+        target: Uuid,
+        result: Uuid,
+        version: Uuid,
+        file_sha256: &str,
+        side: MetadataComparisonSide,
+    ) -> Result<MetadataPreview> {
+        let mut file = self.current_metadata_file(target, result, version)?.asset;
+        let format = file.format().ok_or(Error::AssetUnavailable)?;
+        if format != AssetFormat::Pdf && !is_image(format) {
+            return Err(Error::AssetUnavailable);
+        }
+        let (mut bytes, sha256) = deep::verified_bytes(self, &mut file)?;
+        if sha256 != file_sha256 {
+            return Err(Error::Link(
+                "SOURCE_CHANGED",
+                "The file changed. Run Forensic again before comparing it.",
+            ));
+        }
+        match side {
+            MetadataComparisonSide::Thumbnail(expected) if is_image(format) => {
+                let thumbnail = representations::thumbnail_bytes(boundaries::kind(&bytes), &bytes)
+                    .ok()
+                    .flatten()
+                    .filter(|data| digest(data) == expected)
+                    .ok_or(Error::AssetUnavailable)?;
+                preview::comparison_image(thumbnail.to_vec(), AssetFormat::Jpeg)
+            }
+            MetadataComparisonSide::PdfRevision(id) if format == AssetFormat::Pdf => {
+                let layout = Kind::Pdf.layout(&bytes).ok_or(Error::AssetUnavailable)?;
+                let (revisions, _) = pdf_prefixes(&bytes, &format!("{version}:{sha256}"), &layout);
+                let revision = revisions
+                    .iter()
+                    .find(|item| item.id == id)
+                    .ok_or(Error::AssetUnavailable)?;
+                preview::comparison_pdf(&bytes[..revision.bytes])
+            }
+            MetadataComparisonSide::Version(id) => {
+                let SourceFile::Managed(current) = &file else {
+                    return Err(Error::AssetUnavailable);
+                };
+                let saved: Option<String> = self.connection.query_row(
+                    "SELECT previous.metadata FROM asset_versions previous JOIN asset_versions current \
+                     ON current.version_id=?1 AND previous.rowid<current.rowid \
+                     WHERE previous.version_id=?2 AND json_extract(previous.metadata, '$.assetId')=?3 \
+                     AND json_extract(current.metadata, '$.assetId')=?3",
+                    params![version.to_string(), id.to_string(), current.asset_id.to_string()],
+                    |row| row.get(0),
+                ).optional()?;
+                let previous: AssetRef =
+                    serde_json::from_str(&saved.ok_or(Error::AssetUnavailable)?)?;
+                let previous_format = previous.format;
+                if (format == AssetFormat::Pdf && previous_format != AssetFormat::Pdf)
+                    || (is_image(format) && !is_image(previous_format))
+                {
+                    return Err(Error::AssetUnavailable);
+                }
+                bytes.clear();
+                SourceSnapshot::copy(
+                    self,
+                    &mut SourceFile::Managed(previous),
+                    &mut bytes,
+                    MAX_FILE_BYTES,
+                    || Ok(()),
+                )?;
+                comparison_preview(bytes, previous_format)
+            }
+            MetadataComparisonSide::Current => comparison_preview(bytes, format),
+            _ => Err(Error::AssetUnavailable),
+        }
+    }
+
     pub fn metadata_forensic(
         &self,
         target: Uuid,
@@ -249,6 +341,14 @@ impl Project {
             output.write_all(selected)?;
             Ok(())
         })
+    }
+}
+
+fn comparison_preview(bytes: Vec<u8>, format: AssetFormat) -> Result<MetadataPreview> {
+    if format == AssetFormat::Pdf {
+        preview::comparison_pdf(&bytes)
+    } else {
+        preview::comparison_image(bytes, format)
     }
 }
 

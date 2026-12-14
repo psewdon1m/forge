@@ -220,7 +220,7 @@ try {
       { name: 'Empty', rows: [] },
       { name: 'Details', rows: [[1, { A: 'Third worksheet', B: { formula: '2+2' } }]] },
     ])),
-    writeFile(csv, Array.from({ length: 80 }, (_, row) => (row + 1) + ',' + (row === 75 ? '"Quoted, value"' : 'Item')).join('\r\n')),
+    writeFile(csv, Array.from({ length: 1050 }, (_, row) => (row + 1) + ',' + (row === 1046 ? '"Quoted, value"' : 'Item')).join('\r\n')),
     writeFile(tsv, 'Key\tValue\tExtra\n1\t"Line one\nLine two"\tLast column'),
   ]);
   await writeFile(wordFile, wordBytes);
@@ -239,13 +239,19 @@ try {
   const workbook = await openFile('table-viewer.xlsx');
   await expect(workbook.getByRole('cell', { name: long, exact: true })).toBeVisible();
   await expect(workbook.getByRole('cell', { name: 'Twelfth row, sixth column', exact: true })).toHaveCount(1);
-  const rowPage = workbook.getByRole('spinbutton', { name: 'Rows page' });
-  await rowPage.fill('24');
-  await rowPage.press('Enter');
-  const columnPage = workbook.getByRole('spinbutton', { name: 'Columns page' });
-  await columnPage.fill('4');
-  await columnPage.press('Enter');
-  await expect(workbook.getByRole('cell', { name: 'Far coordinate', exact: true })).toHaveCount(1);
+  await workbook.getByRole('cell', { name: long, exact: true }).dblclick();
+  const cellDetail = workbook.getByRole('dialog', { name: 'A1', exact: true });
+  await expect(cellDetail.getByText(long, { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(cellDetail).toHaveCount(0);
+  await expect(workbook.getByRole('spinbutton')).toHaveCount(0);
+  const workbookScroll = workbook.getByLabel('Table data');
+  await workbookScroll.evaluate(element => element.scrollTo(element.scrollWidth, element.scrollHeight));
+  await expect(workbook.getByRole('cell', { name: 'Far coordinate', exact: true })).toBeInViewport();
+  await expect(workbook.getByRole('columnheader', { name: 'Z', exact: true })).toBeInViewport();
+  await expect(workbook.getByRole('rowheader', { name: '1501', exact: true })).toBeInViewport();
+  const position = await workbookScroll.evaluate(element => [element.scrollLeft, element.scrollTop]);
+  assert(position.every(offset => offset > 0));
   const tabs = workbook.getByRole('combobox', { name: 'Sheet' });
   await expect(tabs.getByRole('option')).toHaveText(['Summary', 'Empty', 'Details']);
   await tabs.selectOption({ label: 'Empty' });
@@ -257,8 +263,16 @@ try {
   await close('table-viewer.xlsx');
 
   const csvViewer = await openFile('table-viewer.csv');
-  await csvViewer.getByRole('button', { name: 'Next rows' }).click();
-  await expect(csvViewer.getByRole('cell', { name: 'Quoted, value', exact: true })).toBeVisible();
+  const csvScroll = csvViewer.getByLabel('Table data');
+  await csvScroll.hover();
+  await page.mouse.wheel(0, 1900);
+  await expect(csvViewer.getByRole('cell', { name: '64', exact: true })).toBeInViewport();
+  await expect(csvViewer.getByRole('cell', { name: '65', exact: true })).toBeInViewport();
+  await csvScroll.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await expect(csvViewer.getByRole('cell', { name: 'Quoted, value', exact: true })).toBeInViewport();
+  assert(await csvViewer.getByRole('row').count() < 100);
+  await csvScroll.evaluate(element => { element.scrollTop = 0; });
+  await expect(csvViewer.getByRole('cell', { name: '1', exact: true })).toBeInViewport();
   await close('table-viewer.csv');
   const tsvViewer = await openFile('table-viewer.tsv');
   await expect(tsvViewer.getByRole('cell', { name: 'Line one Line two', exact: true })).toBeVisible();
@@ -315,7 +329,10 @@ try {
   await page.mouse.wheel(0, 120);
   await expect.poll(() => pdfScroll.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
   await expect.poll(async () => (await pdfPage.boundingBox()).width).toBeGreaterThan(initialPdfWidth * 1.2);
-  await zoomDocument(page, pdfScroll, 120);
+  await pdfScroll.focus();
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Space');
+  await expect.poll(() => pdfScroll.evaluate(element => element.scrollTop)).toBe(0);
   await expect.poll(async () => (await pdfPage.boundingBox()).width / initialPdfWidth).toBeCloseTo(1, 2);
   await close('zoom-viewer.pdf');
   assert.equal((await state()).revision, beforeViewing.revision);
@@ -328,6 +345,7 @@ try {
     noStagedExportAfterRejection: true, verifiedReadsDoNotChangeRevision: true,
     replacementKeepsCardAndAssetId: true, undoRestoresOriginalVersionAndPreview: true,
     busyDatabaseDoesNotCommitText: true, textSavePreservesBomAndCrlf: true,
+    continuousTableScrolling: true, tableRowAndColumnHeadersStayVisible: true, tableCellsCanBeReadInFull: true,
   }, null, 2) + '\n');
   console.log('Asset import, read-only viewer, download and version APIs PASS. Evidence: ' + run);
 } finally {

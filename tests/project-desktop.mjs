@@ -47,7 +47,7 @@ try {
   await page.getByLabel('Project name').fill(title);
   await page.getByRole('button', { name: 'Create project' }).click();
   await expect(page.getByRole('heading', { name: title })).toBeVisible();
-  await page.getByRole('button', { name: 'Add note' }).click();
+  await page.getByRole('button', { name: 'Note' }).click();
   await expect(page.getByText('1 objects · 0 links')).toBeVisible();
   await expect(page.locator('.canvas').getByLabel('Note text')).toBeFocused();
   await page.getByLabel('Note text').fill('Initial saved note');
@@ -75,7 +75,7 @@ try {
   await page.getByLabel('Note text').press('Escape');
   await expect(page.locator('.react-flow__node:has(.note-card)')).toBeFocused();
   await expect(page.getByText(note)).toBeVisible();
-  await chromeCommand(page, 'Add object', 'Add checklist');
+  await chromeCommand(page, 'New node', 'Checklist');
   await expect(page.getByText('2 objects · 0 links', { exact: true })).toBeVisible();
   await page.locator('.react-flow__node:has(.checklist-card) .card-head').dblclick();
   const plain = page.getByRole('region', { name: 'Checklist tasks' });

@@ -64,6 +64,8 @@ pub struct CleanerStatus {
     pub last: Option<CleanerSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     plan: Option<preview::Plan>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    needs_open_usd: bool,
 }
 
 #[derive(Deserialize)]
@@ -560,12 +562,27 @@ impl Project {
     pub fn metadata_cleaner_status(&self, target: Uuid) -> Result<CleanerStatus> {
         let (space, _, _) = self.read_data_head()?;
         let (files, unavailable, options) = self.cleaner_input(&space, target)?;
+        let last = self.cleaner_outputs.get(&target);
+        let open_usd =
+            crate::local_tool::executable("FORGE_METADATA_USD_PYTHON", "usd-python").is_some();
+        let legacy_usdcat = !options.mode.versioned()
+            && crate::local_tool::executable("FORGE_METADATA_USDCAT", "usdcat").is_some();
+        let needs_open_usd = !open_usd
+            && !legacy_usdcat
+            && (files.iter().any(|file| {
+                file.format() == Some(AssetFormat::Usd)
+                    && (options.mode.versioned()
+                        || !file.name().to_ascii_lowercase().ends_with(".usda"))
+            }) || last.is_some_and(|batch| {
+                batch
+                    .report
+                    .iter()
+                    .any(|entry| entry.reason_code == Some("OPENUSD_COMPONENT_REQUIRED"))
+            }));
         Ok(CleanerStatus {
             total: files.len() + unavailable,
-            last: self
-                .cleaner_outputs
-                .get(&target)
-                .map(|batch| batch.summary.clone()),
+            last: last.map(|batch| batch.summary.clone()),
+            needs_open_usd,
             plan: options
                 .mode
                 .versioned()
@@ -688,11 +705,16 @@ impl Project {
                 "SOURCE_CHANGED",
                 "The connected document changed",
             ))?;
-        let format = source
-            .format()
-            .filter(|&format| verified_document_profile(format))
-            .ok_or_else(unsupported)?;
-        documents::stage(self, &mut source, format, destination)
+        match source.format() {
+            Some(AssetFormat::Pdf) if self.current_verified_pdf_proof(&source)?.is_some() => {
+                Ok(serde_json::json!({ "alreadyVerified": true }))
+            }
+            Some(AssetFormat::Pdf) => documents::stage_pdf(self, &mut source, destination),
+            Some(format) if verified_document_profile(format) => {
+                documents::stage(self, &mut source, format, destination)
+            }
+            _ => Err(unsupported()),
+        }
     }
 
     pub fn stage_cleaner_archive(
@@ -830,12 +852,24 @@ impl Project {
                     } else {
                         leaf_limit(format).ok_or_else(unsupported)?
                     });
+                    let verified_pdf = self.current_verified_pdf_proof(&input)?;
                     let (source, identity) = SourceSnapshot::read(self, &mut input, limit, || {
                         observe(start, total_units)
                     })?
                     .into_parts();
                     raster_budget.charge(source.len() as u64)?;
                     observe(start + 25, total_units)?;
+                    if let Some(proof) = verified_pdf {
+                        let asset = output_asset(index, AssetFormat::Pdf, &source);
+                        let mut handle = ephemeral()?;
+                        handle.write_all(&source)?;
+                        handle.rewind()?;
+                        verified.push(Receipt::verified(target, run, identity, &asset, proof));
+                        entry.state = CleanerEntryState::Cleaned;
+                        entry.verified_output = Some(AssetFormat::Pdf);
+                        entry.detail = "Preserved the independently verified image-only PDF and its exact pixels.".into();
+                        return Ok(Some(CleanedFile { asset, handle }));
+                    }
                     if zip_input {
                         let prepared =
                             prepared_archives.and_then(|files| files.get(&identity.version_id));
@@ -1085,6 +1119,7 @@ impl Project {
                         }
                         Error::Link(
                             "CLEAN_FORMAT_UNAVAILABLE"
+                            | "OPENUSD_COMPONENT_REQUIRED"
                             | "CLEAN_SCENE_UNSUPPORTED"
                             | "CLEAN_OBJ_UNSUPPORTED"
                             | "CLEAN_OBJ_MATERIAL_UNSUPPORTED"

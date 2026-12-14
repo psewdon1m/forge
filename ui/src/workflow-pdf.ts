@@ -10,6 +10,7 @@ declare global {
     workflowPdf: { open: typeof open; page: typeof convertPage; layers: typeof compareLayers; views: typeof pageViews;
       catalogAttachmentCount: typeof catalogAttachmentCount;
       raster: typeof rasterPage; worksheetPages: typeof worksheetPages; nativeTextDiffers: typeof nativeTextDiffers;
+      nativeTextMayMatch: typeof nativeTextMayMatch;
       semanticText: typeof semanticText };
   }
 }
@@ -61,6 +62,7 @@ class LocalPdfSource extends PDFDataRangeTransport {
 }
 
 let pdf: PDFDocumentProxy;
+let literalRaster = false;
 let interrupted: Promise<never>;
 
 async function reply<T>(task: () => Promise<T>) {
@@ -73,7 +75,8 @@ async function reply<T>(task: () => Promise<T>) {
   }
 }
 
-function open(size: number, privateReview = false) {
+function open(size: number, privateReview = false, literal = false) {
+  literalRaster = literal;
   let reject: (error: unknown) => void;
   interrupted = new Promise((_, fail) => { reject = fail; });
   return reply(async () => {
@@ -87,6 +90,7 @@ function open(size: number, privateReview = false) {
       maxImageSize: 50_000_000,
       canvasMaxAreaInBytes: 64 * 1024 * 1024,
       ...(privateReview ? { useSystemFonts: false } : {}),
+      ...(literal ? { disableFontFace: true, isOffscreenCanvasSupported: false } : {}),
     });
     pdf = await loading.promise;
     if (privateReview) {
@@ -112,7 +116,10 @@ function catalogAttachmentCount() {
   return reply(async () => (await pdf.getAttachments())?.size ?? 0);
 }
 
-async function renderPage(page: Awaited<ReturnType<PDFDocumentProxy['getPage']>>, format: 'png' | 'jpeg' | 'rgb' | 'review', regions?: RedactionRegion[]) {
+type PdfPage = Awaited<ReturnType<PDFDocumentProxy['getPage']>>;
+type RasterDimensions = { width: number; height: number; pixelWidth: number; pixelHeight: number };
+
+async function withRenderedPage<T>(page: PdfPage, read: (canvas: HTMLCanvasElement, dimensions: RasterDimensions) => Promise<T>) {
   const natural = page.getViewport({ scale: 1 });
   const longest = Math.max(natural.width, natural.height);
   if (!(longest > 0 && Number.isFinite(longest))) throw new Error('The PDF page has invalid dimensions.');
@@ -120,14 +127,27 @@ async function renderPage(page: Awaited<ReturnType<PDFDocumentProxy['getPage']>>
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.ceil(viewport.width));
   canvas.height = Math.max(1, Math.ceil(viewport.height));
+  // Literal documents are compared across preview, Cleaner and Redaction windows.
+  // Pin their canvas backing to software so readback never switches raster paths.
+  if (literalRaster) canvas.getContext('2d', { willReadFrequently: true });
   try {
+    if (literalRaster) {
+      // Some pages introduce glyphs that the preceding pages never drew.
+      // Warm the page's paths before reading the canonical raster.
+      await page.render({ canvas, viewport, annotationMode: AnnotationMode.ENABLE, background: '#fff' }).promise;
+    }
     await page.render({ canvas, viewport, annotationMode: AnnotationMode.ENABLE, background: '#fff' }).promise;
-    const dimensions = { width: natural.width, height: natural.height, pixelWidth: canvas.width, pixelHeight: canvas.height };
+    return await read(canvas, { width: natural.width, height: natural.height, pixelWidth: canvas.width, pixelHeight: canvas.height });
+  } finally { canvas.width = canvas.height = 0; }
+}
+
+function renderPage(page: PdfPage, format: 'png' | 'jpeg' | 'rgb' | 'review', regions?: RedactionRegion[]) {
+  return withRenderedPage(page, async (canvas, dimensions) => {
     if (format === 'rgb' || format === 'review') {
       return { ...dimensions, ...await opaquePageRgb(canvas, regions, format === 'review') };
     }
     return { ...dimensions, bytes: await canvasBytes(canvas, format) };
-  } finally { canvas.width = canvas.height = 0; }
+  });
 }
 
 function convertPage(number: number, format: 'txt' | 'png' | 'jpeg') {
@@ -144,34 +164,51 @@ function convertPage(number: number, format: 'txt' | 'png' | 'jpeg') {
   });
 }
 
-function compareLayers(number: number, limit: number) {
+function compareLayers(number: number, limit: number, fullPage = false) {
   return reply(async () => {
     const page = await pdf.getPage(number);
-    try { return await comparePdfLayers(page, limit); }
+    try { return await comparePdfLayers(page, limit, fullPage); }
     finally { page.cleanup(); }
   });
 }
 
-function nativeTextDiffers(number: number, visible: string) {
-  return reply(async () => {
-    const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-    const page = await pdf.getPage(number);
-    const stream = page.streamTextContent().getReader();
-    let text = '';
-    try {
-      for (;;) {
-        const entry = await stream.read();
-        if (entry.done) break;
-        for (const item of entry.value.items) {
-          if ('str' in item) text += item.str;
-          if (text.length > 256 * 1024) throw new Error('The PDF text comparison exceeds the inventory limit.');
-        }
+const compactText = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
+async function readNativeText(number: number) {
+  const page = await pdf.getPage(number);
+  const stream = page.streamTextContent().getReader();
+  const parts: string[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const entry = await stream.read();
+      if (entry.done) break;
+      for (const item of entry.value.items) {
+        if (!('str' in item) || !item.str) continue;
+        size += item.str.length;
+        if (size > 256 * 1024) throw new Error('The PDF text comparison exceeds the inventory limit.');
+        parts.push(item.str);
       }
-      return normalize(text) !== normalize(visible);
-    } finally {
-      await stream.cancel().catch(() => {});
-      page.cleanup();
     }
+    return parts.join('');
+  } finally {
+    await stream.cancel().catch(() => {});
+    page.cleanup();
+  }
+}
+
+function nativeTextDiffers(number: number, visible: string) {
+  return reply(async () => compactText(await readNativeText(number)) !== compactText(visible));
+}
+
+function nativeTextMayMatch(number: number, query: string) {
+  return reply(async () => {
+    const text = await readNativeText(number);
+    const compact = compactText(text);
+    // A short or unusable text layer may be a page number over a scanned image.
+    if (compact.length < 48) return true;
+    const needle = compactText(query);
+    return !needle || compact.includes(needle);
   });
 }
 
@@ -188,12 +225,33 @@ function semanticText() {
   });
 }
 
-function rasterPage(number: number, format: 'png' | 'rgb' | 'review' = 'png', regions?: RedactionRegion[]) {
+function rasterPage(number: number, format: 'png' | 'rgb' | 'review' | 'search' | 'quick-search' = 'png', regions?: RedactionRegion[]) {
   return reply(async () => {
     const page = await pdf.getPage(number);
-    try { return await renderPage(page, format, regions); }
+    try {
+      if (format !== 'search' && format !== 'quick-search') return await renderPage(page, format, regions);
+      return await withRenderedPage(page, async (canvas, dimensions) => {
+        const { bytes } = await opaquePageRgb(canvas, undefined, false);
+        const pixelDigest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+        const source = format === 'quick-search' ? smallerOcrCanvas(canvas) : canvas;
+        try {
+          return { ...dimensions, pixelDigest, preview: await canvasBytes(source, 'png'),
+            previewWidth: source.width, previewHeight: source.height };
+        } finally { if (source !== canvas) source.width = source.height = 0; }
+      });
+    }
     finally { page.cleanup(); }
   });
+}
+
+function smallerOcrCanvas(canvas: HTMLCanvasElement) {
+  const scale = 1650 / Math.max(canvas.width, canvas.height);
+  if (scale >= 1) return canvas;
+  const smaller = document.createElement('canvas');
+  smaller.width = Math.max(1, Math.round(canvas.width * scale));
+  smaller.height = Math.max(1, Math.round(canvas.height * scale));
+  smaller.getContext('2d', { alpha: false })!.drawImage(canvas, 0, 0, smaller.width, smaller.height);
+  return smaller;
 }
 
 function worksheetPages() {
@@ -211,4 +269,4 @@ function worksheetPages() {
 }
 
 window.workflowPdf = { open, page: convertPage, layers: compareLayers, views: pageViews, catalogAttachmentCount,
-  raster: rasterPage, worksheetPages, nativeTextDiffers, semanticText };
+  raster: rasterPage, worksheetPages, nativeTextDiffers, nativeTextMayMatch, semanticText };

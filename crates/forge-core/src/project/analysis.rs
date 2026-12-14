@@ -16,7 +16,7 @@ mod records;
 mod text_diff;
 
 pub use self::comparison::{ComparisonMediaSelection, ComparisonRequest, ComparisonSide};
-pub use self::metadata::{MetadataRequest, MetadataSummary};
+pub use self::metadata::{MetadataComparisonSide, MetadataRequest, MetadataSummary};
 use self::records::{AnalysisKind, AnalysisRecords};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -252,7 +252,7 @@ impl Project {
             LinkedCollection::Managed(collection) => collection.skipped_videos(),
             LinkedCollection::Editor(_)
             | LinkedCollection::Directory(..)
-            | LinkedCollection::Privacy(_)
+            | LinkedCollection::Generated(_)
             | LinkedCollection::Live { .. } => 0,
         };
         let mut combined = Histogram::default();

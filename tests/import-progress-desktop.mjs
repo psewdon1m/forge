@@ -26,9 +26,13 @@ try {
 const copies = [2, 3, 4].map(index => path.join(run, 'large-' + index + '.txt'));
 await Promise.all(copies.map(file => link(large, file)));
 
+const installation = process.env.FORGE_TEST_INSTALLATION;
+const active = installation && JSON.parse(await readFile(path.join(installation, 'active.json'), 'utf8'));
 const app = await _electron.launch({
-  executablePath, args: [root],
-  env: { ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile') },
+  executablePath: active ? path.join(installation, 'slots', active.slot, 'Forge.exe') : executablePath,
+  args: active ? [] : [root],
+  env: { ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile'),
+    ...(installation && { FORGE_INSTALLATION_ROOT: installation }) },
 });
 try {
   await app.evaluate(({ dialog }, fixture) => {
@@ -63,10 +67,11 @@ try {
       const progress = { bytes: bar.value, total: bar.max };
       const start = performance.now();
       try {
-        const recent = await window.forge.project.recent();
+        const [recent, view] = await Promise.all([window.forge.project.recent(), window.forge.project.view()]);
         globalThis.canceledAfterCopy = {
           ...progress, dashboardQueryMs: Math.round(performance.now() - start),
           projectListed: recent.ok && recent.value.some(project => project.title === 'Import progress fixture'),
+          revisionDuringCopy: view.value?.revision,
           copyingWhenDashboardReplied: button.isConnected && !button.disabled,
         };
       } catch (error) {
@@ -80,6 +85,7 @@ try {
   await importButton.click();
   const observed = await (await page.waitForFunction(() => globalThis.canceledAfterCopy, undefined, { polling: 10 })).jsonValue();
   assert.equal(observed.projectListed, true, JSON.stringify(observed));
+  assert.equal(observed.revisionDuringCopy, 1, JSON.stringify(observed));
   assert.equal(observed.copyingWhenDashboardReplied, true, JSON.stringify(observed));
   await expect(operationNotice(page, 'Cancel import', 'success')).toBeVisible();
   await expect(progress).toHaveCount(0);
@@ -99,7 +105,7 @@ try {
   await app.evaluate((_electron, file) => { globalThis.nextImport = [file]; }, small);
   await importButton.click();
   await expect(operationNotice(page, 'Import', 'success')).toBeVisible();
-  assert.equal((await page.evaluate(() => window.forge.project.view())).value.revision, 2);
+  await expect.poll(async () => (await page.evaluate(() => window.forge.project.view())).value.revision).toBe(2);
   await writeFile(path.join(run, 'observations.json'), JSON.stringify({
     platform: process.platform, observed, inputBatchBytes: observed.total * (copies.length + 1) + Buffer.byteLength('Retry this file'),
     actualUiCancel: true, unchangedRevision: 1, successfulRetryRevision: 2,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import electron from 'electron';
@@ -91,7 +91,7 @@ try {
     await expect(instrument.locator('button').first()).toHaveCSS('border-top-color', accent);
   }
 
-  await chromeCommand(page, 'Add object', 'Add Indicator');
+  await chromeCommand(page, 'New node', 'Indicator');
   const indicator = article('Indicator');
   await expect(indicator).toBeVisible();
   await expect(indicator).toHaveCSS('border-top-width', '0px');
@@ -482,7 +482,51 @@ try {
   const timerDeliveries = await page.evaluate(id => window.testSignalDeliveries.filter(event => event.sourceId === id), timerId);
   assert.deepEqual(new Set((await timerEvents('Send Signal Timer pulse')).map(row => row.correlationId)),
     new Set(timerDeliveries.map(event => event.pulse)));
-  console.log('Signal controls, one-shot and repeating timers, synchronized fan-out, Indicator flashes and Calendar behavior PASS. Evidence: ' + run);
+  await app.evaluate(() => { Date.now = globalThis.testSystemNow; });
+  await chromeCommand(page, 'New node', 'Signal Delay');
+  const delay = article('Signal Delay');
+  const delayId = (await value('view')).space.nodes.find(node => node.content.typeId === 'forge.signal-delay').id;
+  const seconds = delay.getByLabel('Delay (seconds)');
+  await seconds.focus();
+  await expect(seconds).toHaveCSS('outline-style', 'none');
+  await expect(seconds).toHaveCSS('border-bottom-width', '2px');
+  await expect(seconds).toHaveValue('1');
+  await seconds.fill('0');
+  await expect(button(delay, 'Save signal settings')).toBeDisabled();
+  await seconds.fill('4');
+  await button(delay, 'Save signal settings').click();
+  await expect.poll(async () => {
+    const { space } = await value('view');
+    return JSON.parse(space.nodes.find(node => node.id === delayId).content.payload).config?.seconds;
+  }).toBe(4);
+  await connect(buttonId, 'signal', delayId, 'trigger');
+  await connect(delayId, 'signal', indicatorId, 'trigger');
+  await chromeCommand(page, 'File', 'Close Project');
+  await button(recent, 'Signals').click();
+  await button(page, 'Fit all').click();
+  await expect(seconds).toHaveValue('4');
+  await expect(delay.locator('.space-port[data-connected=true]')).toHaveCount(2);
+  const fixture = path.join(run, 'during-signal-delay.txt');
+  await writeFile(fixture, 'Import while a pulse is waiting');
+  await app.evaluate(({ dialog }, file) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
+  }, fixture);
+  await page.evaluate(() => { window.testSignalDeliveries = []; });
+  await send.click();
+  await expect(delay).toHaveAttribute('data-state', 'running');
+  await button(page, 'Import files').click();
+  await expect(page.getByText('during-signal-delay.txt', { exact: true })).toBeVisible();
+  await expect(delay).toHaveAttribute('data-state', 'running');
+  await expect(delay).toHaveAttribute('data-state', 'done', { timeout: 8000 });
+  const delayed = await page.evaluate(id => window.testSignalDeliveries.filter(event => event.sourceId === id), delayId);
+  const initialPulse = await page.evaluate(id => window.testSignalDeliveries.find(event => event.sourceId === id), buttonId);
+  assert.equal(delayed.length, 1);
+  assert.equal(delayed[0].pulse, initialPulse.pulse);
+  assert(delayed[0].signalAt - initialPulse.signalAt >= 4000);
+  assert(delayed[0].targets.some(target => target.nodeId === indicatorId));
+  await expect.poll(async () => (await value('logsPage', { before: null, query: 'Delay incoming pulse' })).rows
+    .find(row => row.details?.operation === 'forge.signal-delay')?.correlationId).toBe(initialPulse.pulse);
+  console.log('Signal controls, Signal Delay, import during a pending pulse, one-shot and repeating timers, synchronized fan-out, Indicator flashes and Calendar behavior PASS. Evidence: ' + run);
 } finally {
   await app.close();
 }

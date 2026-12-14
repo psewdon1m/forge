@@ -129,10 +129,12 @@ try {
   await primitiveTool.click();
   await expect(menu('Primitives').getByRole('menuitemradio')).toHaveText(['Rectangle', 'Line', 'Arrow', 'Ellipse', 'Polygon', 'Star', 'Image / video']);
   await page.keyboard.press('Escape');
-  const settings = properties.getByText('Workspace settings', { exact: true });
-  await settings.click();
-  await properties.getByLabel('Snap to objects and guides').uncheck();
-  await settings.click();
+  const workspace = pane.getByRole('complementary', { name: 'Workspace settings' });
+  const showSettings = () => button(pane, 'Show Workspace settings').click();
+  const hideSettings = () => button(pane, 'Hide Workspace settings').click();
+  await showSettings();
+  await workspace.getByLabel('Snap to objects and guides').uncheck();
+  await hideSettings();
   const addEffect = kind => properties.getByLabel('Add effect').selectOption(kind);
   const effectPanel = kind => properties.getByRole('group', { name: effectNames[kind], exact: true });
   const fullArea = await page.locator('.plain-content:has(> .layout-plain)').boundingBox();
@@ -197,7 +199,7 @@ try {
   await page.keyboard.up('Control');
   await expect(zoomLevel).not.toHaveText(wheelZoom);
   await page.keyboard.up('Space');
-  const heading = page.locator('.plain-header').getByRole('heading', { name: 'Layout', exact: true });
+  const heading = page.locator('.plain-workbench');
   await heading.focus();
   await page.keyboard.press('Space');
   await page.keyboard.press('Space');
@@ -313,17 +315,17 @@ try {
   assert.match(svg, /<feDisplacementMap/);
   assert.match(svg, /<mask /);
   assert.equal(JSON.parse((await api('view')).space.nodes.find(node => node.id === layout).content.payload).output.length, 1);
-  await button(page.locator('.plain-header'), 'Back').click();
+  await button(page.getByRole('navigation', { name: 'Workspace path' }), 'Back').click();
   await open();
   await expect(canvas.locator('[data-frame-id]')).toHaveCount(2);
   await button(tree, 'Plate.png').click();
   await expect(properties.getByLabel('Left %')).toHaveValue('15');
-  await expect(tree).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await expect(tree).toHaveCSS('background-color', 'rgb(255, 85, 160)');
   await expect(properties).toHaveCSS('border-left-width', '1px');
-  await settings.click();
-  async function openPaint(label) {
-    await button(properties, label).click();
-    const picker = properties.getByRole('dialog', { name: label, exact: true });
+  await showSettings();
+  async function openPaint(label, area = properties) {
+    await button(area, label).click();
+    const picker = area.getByRole('dialog', { name: label, exact: true });
     await expect(picker).toBeVisible();
     return picker;
   }
@@ -338,16 +340,17 @@ try {
     await hexField(picker).press('Escape');
     await expect(picker).toBeHidden();
   }
-  const canvasPaint = await openPaint('Canvas color');
+  await workspace.getByLabel('Match panels to canvas').check();
+  const canvasPaint = await openPaint('Canvas color', workspace);
   await setHex(canvasPaint, '#26394c');
   await closePaint(canvasPaint);
   await expect(tree).toHaveCSS('background-color', 'rgb(38, 57, 76)');
   await page.evaluate(() => Object.defineProperty(window, 'EyeDropper', { configurable: true, value: class {
     async open() { return { sRGBHex: '#eff4fb' }; }
   } }));
-  await properties.getByLabel('Match panels to canvas').uncheck();
-  const panelColor = button(properties, 'Panel color');
-  const panelSampler = button(properties, 'Panel color eyedropper');
+  await workspace.getByLabel('Match panels to canvas').uncheck();
+  const panelColor = button(workspace, 'Panel color');
+  const panelSampler = button(workspace, 'Panel color eyedropper');
   const swatch = panelColor.locator('.layout-paint-chip');
   const positions = await Promise.all([
     panelColor.locator('.layout-paint-label').boundingBox(),
@@ -358,11 +361,12 @@ try {
   assert.ok(positions.every((box, index) => box && (index === 0 || box.x >= positions[index - 1].x + positions[index - 1].width)));
   await expect(panelColor).toHaveCSS('border-top-width', '0px');
   await panelSampler.click();
-  await expect(properties.getByRole('dialog', { name: 'Panel color', exact: true })).toBeHidden();
+  await expect(workspace.getByRole('dialog', { name: 'Panel color', exact: true })).toBeHidden();
   await expect(swatch.locator('span')).toHaveCSS('background-color', 'rgb(239, 244, 251)');
   await expect(tree).toHaveCSS('background-color', 'rgb(239, 244, 251)');
   await expect(properties).toHaveCSS('background-color', 'rgb(239, 244, 251)');
   await expect(pane).toHaveCSS('background-color', 'rgb(38, 57, 76)');
+  await hideSettings();
 
   await button(tree.getByRole('list', { name: 'Layout elements' }), 'Group').dblclick();
   const rename = tree.getByRole('textbox', { name: 'Rename element' });
@@ -447,7 +451,7 @@ try {
   await expect(button(tree, 'Temporary rectangle')).toBeVisible();
   await renderFrames();
   await expect.poll(() => readFile(exported, 'utf8').catch(() => ''), { timeout: 30_000 }).toContain('operator="xor"');
-  await button(page.locator('.plain-header'), 'Back').click();
+  await button(page.getByRole('navigation', { name: 'Workspace path' }), 'Back').click();
   await open();
   await button(tree, 'Exclude').click();
   await expect(booleanMode).toHaveValue('exclude');
@@ -464,7 +468,7 @@ try {
   await rename.fill('Renamed original');
   await rename.press('Enter');
   await expect(canvas.locator('[data-frame-label]')).toHaveText('Renamed original');
-  await button(page.locator('.plain-header'), 'Back').click();
+  await button(page.getByRole('navigation', { name: 'Workspace path' }), 'Back').click();
   await expect(pane).toBeHidden();
   await open();
   await expect(canvas.locator('[data-frame-label]')).toHaveText('Renamed original');
@@ -490,7 +494,7 @@ try {
   const adjustedFile = path.join(project, 'delivery', 'Renamed original.svg');
   await expect.poll(() => readFile(adjustedFile, 'utf8').catch(() => ''), { timeout: 30_000 }).toContain('k2="0.65"');
   assert.match(await readFile(adjustedFile, 'utf8'), /<feBlend [^>]*mode="screen"/);
-  await button(page.locator('.plain-header'), 'Back').click();
+  await button(page.getByRole('navigation', { name: 'Workspace path' }), 'Back').click();
   await open();
   await adjustmentRow.click();
   await expect(properties.getByRole('spinbutton', { name: 'Opacity %', exact: true })).toHaveValue('65');
@@ -756,7 +760,7 @@ try {
     return !!live && !!exported && live.isEqualNode(exported);
   }, [inlineMarkup, await readFile(adjustedFile, 'utf8')]);
   assert.equal(matchMarkup, true, 'SVG must use the same typography and line positions as the canvas');
-  await button(page.locator('.plain-header'), 'Back').click();
+  await button(page.getByRole('navigation', { name: 'Workspace path' }), 'Back').click();
   await open();
   await button(tree, 'Typography sample').click();
   await expect(font).toHaveValue('Times New Roman');
@@ -769,10 +773,19 @@ try {
   await expect(button(tree, 'Arrow')).toHaveAttribute('aria-pressed', 'true');
   const direction = properties.getByLabel('Reverse direction');
   await expect(direction).toBeChecked();
-  const arrow = canvas.locator('path[stroke-linejoin="round"]');
+  const arrow = canvas.locator('path[stroke-linejoin="round"]:not([stroke="transparent"])');
   const reversePath = await arrow.getAttribute('d');
   await direction.uncheck();
   await expect(arrow).not.toHaveAttribute('d', reversePath);
+  const movedFrom = await arrow.getAttribute('d');
+  const tipHandle = button(canvas, 'Move arrowhead');
+  const tip = await tipHandle.boundingBox();
+  assert(tip);
+  await page.mouse.move(tip.x + tip.width / 2, tip.y + tip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(tip.x + tip.width / 2 + 34, tip.y + tip.height / 2 + 16, { steps: 5 });
+  await page.mouse.up();
+  await expect(arrow).not.toHaveAttribute('d', movedFrom);
   await place('Polygon', [.41, .09], [.50, .22]);
   await expect(button(tree, 'Polygon')).toHaveAttribute('aria-pressed', 'true');
   await expect(properties.getByLabel('Sides', { exact: true })).toHaveValue('3');
@@ -786,7 +799,7 @@ try {
   assert.equal((await canvas.locator('polygon').last().getAttribute('points')).split(' ').length, 14);
   await place('Line', [.67, .15], [.76, .15]);
   await expect(button(tree, 'Line')).toHaveAttribute('aria-pressed', 'true');
-  await expect(world.locator('line')).toBeAttached();
+  await expect(world.locator('line:not([stroke="transparent"])')).toBeAttached();
   await chooseTool('Linked media', 'Motion.webm');
   await place('Image', [.74, .34], [.90, .55]);
   const videoRow = button(tree, 'Motion.webm');
@@ -858,7 +871,7 @@ try {
   assert.doesNotMatch(freehand, /Z$/);
   await renderFrames();
   await expect.poll(() => readFile(adjustedFile, 'utf8').catch(() => ''), { timeout: 30_000 }).toContain(`d="${freehand}"`);
-  await button(page.locator('.plain-header'), 'Back').click();
+  await button(page.getByRole('navigation', { name: 'Workspace path' }), 'Back').click();
   await open();
   await expect(pencilRow).toBeVisible();
   await expect(pencilPath).toHaveAttribute('d', freehand);
@@ -889,7 +902,7 @@ try {
   assert.match(paintSvg, /<linearGradient /);
   assert.match(paintSvg, /<radialGradient /);
   assert.match(paintSvg, /<pattern [^>]+width="12" height="12"/);
-  await button(page.locator('.plain-header'), 'Back').click();
+  await button(page.getByRole('navigation', { name: 'Workspace path' }), 'Back').click();
   await open();
   await button(tree, 'Paint sample').click();
   const reopenedFill = await openPaint('Fill color');
@@ -905,7 +918,7 @@ try {
   const frameName = properties.getByRole('textbox', { name: 'Frame name', exact: true });
   await frameName.fill('');
   await expect(pane.getByRole('alert')).toHaveText('Name every Layout frame.');
-  await button(page.locator('.plain-header'), 'Back').click();
+  await button(page.getByRole('navigation', { name: 'Workspace path' }), 'Back').click();
   await expect(frameName).toBeVisible();
   await frameName.fill('Saved on close');
   await button(page, 'Close Layout studio').click();
@@ -923,17 +936,17 @@ try {
   await expect(canvas.locator('.layout-artboard-outline')).toHaveCount(0);
   await transparency.uncheck();
   await expect(canvas.locator('.layout-artboard-outline')).toHaveCount(1);
-  await settings.click();
-  const accentPaint = await openPaint('Accent color');
+  await showSettings();
+  const accentPaint = await openPaint('Accent color', workspace);
   await setHex(accentPaint, '#1954cf');
   await closePaint(accentPaint);
   await expect(button(toolbar, 'Select')).toHaveCSS('background-color', 'rgb(25, 84, 207)');
-  const borderPaint = await openPaint('Panel border color');
+  const borderPaint = await openPaint('Panel border color', workspace);
   await setHex(borderPaint, '#a21c93');
   await closePaint(borderPaint);
   await expect(tree).toHaveCSS('border-right-color', 'rgb(162, 28, 147)');
   await expect(properties).toHaveCSS('border-left-color', 'rgb(162, 28, 147)');
-  const rulers = properties.getByLabel('Show rulers and guides');
+  const rulers = workspace.getByLabel('Show rulers and guides');
   await rulers.check();
   const topRuler = canvas.getByRole('button', { name: 'Horizontal ruler', exact: true });
   const leftRuler = canvas.getByRole('button', { name: 'Vertical ruler', exact: true });
@@ -956,7 +969,7 @@ try {
   await canvas.locator('.layout-guide[data-axis=x]').press('Delete');
   await expect(canvas.locator('.layout-guide')).toHaveCount(1);
   await rulers.uncheck();
-  await settings.click();
+  await hideSettings();
 
   const firstBoard = await board.boundingBox();
   const center = { x: firstBoard.x + firstBoard.width / 2, y: firstBoard.y + firstBoard.height / 2 };
@@ -1016,7 +1029,7 @@ try {
   await button(pane, 'Show Export Manager').click();
   await expect(renderButton).toBeDisabled();
   await button(pane, 'Hide Export Manager').click();
-  await button(page.locator('.plain-header'), 'Back').click();
+  await button(page.getByRole('navigation', { name: 'Workspace path' }), 'Back').click();
   await open();
   await expect(canvas.locator('[data-frame-id]')).toHaveCount(0);
   await expect(looseRow).toBeVisible();

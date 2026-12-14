@@ -1,4 +1,9 @@
 use super::*;
+use std::{collections::VecDeque, time::Duration};
+
+const IMPORT_REUSE_SCAN_BUDGET: Duration = Duration::from_millis(150);
+const IMPORT_REUSE_BUDGET: Duration = Duration::from_millis(250);
+const IMPORT_REUSE_TIMEOUT: &str = "IMPORT_REUSE_TIMEOUT";
 
 #[derive(Default)]
 pub(crate) struct AssetLocations(pub(super) HashMap<Uuid, String>);
@@ -175,11 +180,33 @@ impl AssetStore {
         Ok(file)
     }
 
-    fn index_working_files(&self) -> Result<HashMap<u64, Vec<String>>> {
+    pub(super) fn start_import_reuse_search(&self) {
+        // The same store handles the whole batch. Explicit cleanup can still compare the full tree.
+        if self.import_reuse_deadline.get().is_none() {
+            self.import_reuse_deadline
+                .set(Some(Instant::now() + IMPORT_REUSE_BUDGET));
+        }
+    }
+
+    fn index_working_files(
+        &self,
+        deadline: Option<Instant>,
+        checkpoint: &mut impl FnMut() -> Result<()>,
+    ) -> Result<HashMap<u64, Vec<String>>> {
         let mut files = HashMap::<u64, Vec<String>>::new();
-        let mut folders = vec![(self.root.try_clone()?, String::new(), 0)];
-        while let Some((dir, prefix, depth)) = folders.pop() {
-            for entry in dir.entries()? {
+        let mut folders = VecDeque::from([(self.root.try_clone()?, String::new(), 0)]);
+        'walk: while let Some((dir, prefix, depth)) = folders.pop_front() {
+            checkpoint()?;
+            if deadline.is_some_and(|end| Instant::now() >= end) {
+                break;
+            }
+            for (index, entry) in dir.entries()?.enumerate() {
+                if deadline.is_some_and(|end| Instant::now() >= end) {
+                    break 'walk;
+                }
+                if index % 64 == 0 {
+                    checkpoint()?;
+                }
                 let entry = entry?;
                 let Ok(name) = entry.file_name().into_string() else {
                     continue;
@@ -195,7 +222,8 @@ impl AssetStore {
                 } else {
                     format!("{prefix}/{name}")
                 };
-                let Ok(meta) = dir.symlink_metadata(&name) else {
+                // On Windows the directory enumeration already supplied these attributes.
+                let Ok(meta) = entry.metadata() else {
                     continue;
                 };
                 if is_reparse(&meta) {
@@ -203,7 +231,7 @@ impl AssetStore {
                 }
                 if meta.is_dir() && depth < 32 {
                     if let Ok(child) = dir.open_dir_nofollow(&name) {
-                        folders.push((child, path, depth + 1));
+                        folders.push_back((child, path, depth + 1));
                     }
                 } else if meta.is_file()
                     && (1..=MAX_SPACE_IMPORT_BYTES).contains(&meta.len())
@@ -219,10 +247,18 @@ impl AssetStore {
         Ok(files)
     }
 
-    pub(super) fn root_candidates(&self, bytes: u64) -> Result<Vec<String>> {
+    pub(super) fn root_candidates(
+        &self,
+        bytes: u64,
+        checkpoint: &mut impl FnMut() -> Result<()>,
+    ) -> Result<Vec<String>> {
         if self.working_files.borrow().is_none() {
+            let deadline = self
+                .import_reuse_deadline
+                .get()
+                .map(|end| end - (IMPORT_REUSE_BUDGET - IMPORT_REUSE_SCAN_BUDGET));
             self.working_files
-                .replace(Some(self.index_working_files()?));
+                .replace(Some(self.index_working_files(deadline, checkpoint)?));
         }
         Ok(self
             .working_files
@@ -264,8 +300,22 @@ impl AssetStore {
             .filter(|path| same_name(path))
             .chain(paths.iter().filter(|path| !same_name(path)))
         {
-            if self.verified_path(path, asset, checkpoint)?.is_some() {
-                return Ok(Some(path.clone()));
+            let deadline = self.import_reuse_deadline.get();
+            let mut check = || {
+                checkpoint()?;
+                if deadline.is_some_and(|end| Instant::now() >= end) {
+                    return Err(Error::Link(
+                        IMPORT_REUSE_TIMEOUT,
+                        "Working copy search reached its time limit",
+                    ));
+                }
+                Ok(())
+            };
+            match check().and_then(|()| self.verified_path(path, asset, &mut check)) {
+                Ok(Some(_)) => return Ok(Some(path.clone())),
+                Ok(None) => {}
+                Err(Error::Link(IMPORT_REUSE_TIMEOUT, _)) => break,
+                Err(error) => return Err(error),
             }
         }
         Ok(None)
@@ -293,6 +343,9 @@ impl AssetStore {
         db: &Connection,
         asset: &AssetRef,
     ) -> Result<Option<String>> {
+        if crate::reference_monitor::is_asset(asset) {
+            return Ok(None);
+        }
         let mut query = db.prepare(
             "SELECT version_id, json_extract(metadata,'$.format'), NULL
              FROM asset_versions WHERE json_extract(metadata,'$.bytes')=?1 AND json_extract(metadata,'$.sha256')=?2
@@ -322,7 +375,11 @@ impl AssetStore {
                 return Ok(Some(path));
             }
         }
-        self.find_working_copy(&self.root_candidates(asset.bytes)?, asset, &mut || Ok(()))
+        self.find_working_copy(
+            &self.root_candidates(asset.bytes, &mut || Ok(()))?,
+            asset,
+            &mut || Ok(()),
+        )
     }
 
     pub(crate) fn compact(&self, db: &Connection) -> Result<AssetCleanup> {
@@ -336,6 +393,9 @@ impl AssetStore {
         let mut groups: HashMap<_, Vec<&AssetRef>> = HashMap::new();
         for asset in &assets {
             asset.validate()?;
+            if crate::reference_monitor::is_asset(asset) {
+                continue;
+            }
             groups
                 .entry((asset.bytes, asset.sha256.as_str()))
                 .or_default()
@@ -346,7 +406,7 @@ impl AssetStore {
         let tx = db.unchecked_transaction()?;
         for group in groups.values() {
             let sample = group[0];
-            let candidates = self.root_candidates(sample.bytes)?;
+            let candidates = self.root_candidates(sample.bytes, &mut || Ok(()))?;
             let mut canonical = self.find_working_copy(&candidates, sample, &mut || Ok(()))?;
             if canonical.is_none() && group.len() > 1 {
                 for asset in group {

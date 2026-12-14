@@ -384,7 +384,9 @@ fn clean_member(
             }
             match super::clean(format, leaf, content.to_vec(), mode) {
                 Ok(cleaned) => cleaned,
-                Err(Error::Link("CLEAN_FORMAT_UNAVAILABLE", _)) => return Ok(None),
+                Err(Error::Link("CLEAN_FORMAT_UNAVAILABLE" | "OPENUSD_COMPONENT_REQUIRED", _)) => {
+                    return Ok(None);
+                }
                 Err(error) => return Err(error),
             }
         }

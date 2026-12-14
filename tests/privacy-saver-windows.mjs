@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { link, mkdir, mkdtemp, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { crc32, deflateSync } from 'node:zlib';
+import { crc32, deflateSync, inflateSync } from 'node:zlib';
 import electron from 'electron';
 import { _electron, expect } from '@playwright/test';
 import { PDFDocument, PDFName, PDFNumber, PDFRawStream, rgb } from 'pdf-lib';
@@ -85,7 +85,8 @@ try {
   const folder = await portal('directory', 'Files', -350, 20, { folder: ['files'] });
   const button = await portal('signal-button', 'Signal Button', -350, 245);
   const cleaner = await portal('metadata-cleaner', 'Metadata Cleaner', 20, 20, { config: legacy });
-  const report = await portal('dataset', 'Cleaner report', 20, 275);
+  const reportPayload = { workbook: { title: 'Cleaner report', sheets: [] } };
+  const report = await portal('dataset', 'Cleaner report', 20, 275, reportPayload);
   const saver = await portal('saver', 'Saver', 400, 20, { config: saverConfig });
   const ordinary = await portal('saver', 'Ordinary Saver', 400, 340, { config: { folder: 'alternative' } });
   const legacyRelay = await portal('metadata-cleaner', 'Legacy relay', 400, 570, { config: legacy });
@@ -95,7 +96,15 @@ try {
   const ordinaryLink = await connect(cleaner, 'files', ordinary, 'files');
   await connect(cleaner, 'files', legacyRelay, 'files');
   await connect(cleaner, 'signal', saver, 'trigger');
+  const reports = [];
+  for (let index = 0; index < 11; index++) {
+    const extra = await portal('dataset', 'Parallel report ' + (index + 1), -325 + (index % 4) * 235,
+      710 + Math.floor(index / 4) * 180, reportPayload);
+    await connect(cleaner, 'data', extra, 'data');
+    reports.push(extra);
+  }
   await connect(cleaner, 'data', report, 'data');
+  reports.push(report);
   await mkdir(sources);
   await mkdir(directory);
   await mkdir(alternative);
@@ -188,7 +197,8 @@ try {
   assert.deepEqual(await readdir(alternative), []);
 
   await configure(cleaner, legacy);
-  await configure(saver, { folder: 'desktop-release' });
+  const desktopBase = path.join(run, 'desktop-release');
+  await configure(saver, { folder: desktopBase, prefix: 'standard-', suffix: '-copy' });
   core.close();
   app = await _electron.launch({ executablePath: slot ? path.join(slot, 'Forge.exe') : electron, args: slot ? [] : [root],
     env: slot ? { ...process.env, FORGE_INSTALLATION_ROOT: installation } : {
@@ -210,17 +220,52 @@ try {
   const migration = page.getByRole('dialog', { name: 'Migrate Metadata Cleaner' });
   await migration.getByLabel('New cleaning profile').selectOption('uncompromising');
   await migration.getByRole('button', { name: 'Apply profile' }).click();
-  await expect(cleanerCard.getByLabel('Cleaning mode')).toHaveValue('uncompromising');
+  const mode = cleanerCard.getByLabel('Cleaning mode');
+  await expect(mode).toHaveValue('uncompromising');
+  await mode.selectOption('safe');
+  await expect(mode).toHaveValue('safe');
+  await expect(page.getByRole('dialog', { name: 'Change cleaning profile' })).toHaveCount(0);
+  await mode.selectOption('uncompromising');
+  await expect(mode).toHaveValue('uncompromising');
+  await expect(mode).toHaveCSS('border-top-width', '0px');
+  for (const name of ['Preserve animation', 'Rebuild ZIP contents']) {
+    const option = cleanerCard.getByRole('checkbox', { name });
+    await expect(option).toHaveCSS('appearance', 'none');
+    await option.click();
+    await expect(option).toBeChecked();
+    await option.click();
+    await expect(option).not.toBeChecked();
+  }
   const saverCard = page.locator('.react-flow__node[data-id="' + saver + '"]');
-  await saverCard.getByRole('checkbox', { name: 'Verified Export' }).check();
+  const verification = saverCard.getByRole('checkbox', { name: 'Verified Export' });
+  const prefix = saverCard.getByLabel('Prefix');
+  const suffix = saverCard.getByLabel('Suffix');
+  await expect(prefix).toBeEnabled();
+  await verification.check();
+  await expect(verification).toHaveCSS('appearance', 'none');
+  await expect(saverCard.getByLabel('Verified formats')).toHaveCSS('border-top-width', '0px');
+  await expect(prefix).toBeVisible();
+  await expect(prefix).toBeDisabled();
+  await expect(prefix).toHaveValue('standard-');
+  await expect(suffix).toBeDisabled();
+  await expect(suffix).toHaveValue('-copy');
+  await verification.uncheck();
+  await expect(prefix).toBeEnabled();
+  await expect(suffix).toBeEnabled();
+  await verification.check();
+  await saverCard.getByRole('checkbox', { name: 'Save in subfolder' }).click();
+  const subfolder = saverCard.getByLabel('Subfolder', { exact: true });
+  await subfolder.fill('final/v2');
+  await subfolder.press('Enter');
   await expect.poll(() => page.evaluate(async saver => {
     const view = await window.forge.project.view();
     const node = view.value?.space.nodes.find(node => node.id === saver);
-    return node && JSON.parse(node.content.payload).config.requireVerification;
+    const config = node && JSON.parse(node.content.payload).config;
+    return config?.requireVerification === true && config.useSubfolder === true && config.subfolder === 'final/v2';
   }, saver)).toBe(true);
   await page.getByRole('article', { name: 'Signal Button', exact: true }).getByRole('button', { name: 'Send signal' }).click();
   await expect(cleanerCard.getByRole('alert')).toContainText('2 of 3 files cleaned', { timeout: 45_000 });
-  const desktopOutput = path.join(project, 'desktop-release', 'publication');
+  const desktopOutput = path.join(desktopBase, 'final', 'v2', 'publication');
   await assert.rejects(readdir(desktopOutput), { code: 'ENOENT' });
 
   // A second Directory contains just the approved inputs. The same graph
@@ -254,6 +299,21 @@ try {
   await expect(cleanerCard.getByText('3 files', { exact: true })).toBeVisible();
   await page.getByRole('article', { name: 'Signal Button', exact: true }).getByRole('button', { name: 'Send signal' }).click();
   await expect(saverCard.locator('[data-state="done"]')).toBeVisible({ timeout: 45_000 });
+  const allReports = await page.evaluate(async ids => {
+    const api = window.forge.project;
+    const { value: { space } } = await api.view();
+    return Promise.all(ids.map(nodeId => api.datasetWorkbook({ projectId: space.projectId, nodeId })));
+  }, reports);
+  for (const reply of allReports) {
+    assert(reply.ok, JSON.stringify(reply.error));
+    const sheet = reply.value.workbook.sheets.find(item => item.name === 'Sanitization results');
+    assert(sheet?.rows.some(row => row.cells[2] === 'Mode' && row.cells[3] === 'Uncompromising'));
+    assert(sheet?.rows.some(row => row.cells[2] === 'Independent verification' && row.cells[3] === 'Passed'));
+  }
+  for (const reportId of reports) {
+    await expect(page.locator(`.react-flow__node[data-id="${reportId}"] [data-preview-sheet="Sanitization results"]`))
+      .toBeVisible({ timeout: 15_000 });
+  }
   const publishedNames = await readdir(desktopOutput);
   assert.equal(publishedNames.length, 3);
   assert.equal(publishedNames.filter(name => /^file-000\d\.png$/u.test(name)).length, 2);
@@ -275,7 +335,7 @@ try {
   const height = painted.dict.lookup(PDFName.of('Height'), PDFNumber).asNumber();
   const x = Math.floor(width * 70 / 88), y = Math.floor(height * 26 / 52);
   const pixelOffset = (y * width + x) * 3;
-  const [red, green, blue] = painted.getContents().subarray(pixelOffset, pixelOffset + 3);
+  const [red, green, blue] = inflateSync(painted.getContents()).subarray(pixelOffset, pixelOffset + 3);
   assert(red > 215 && green < 60 && blue > 170, 'The form background must survive as visible pixels');
   assert.deepEqual(await readFile(approvedPdf), inputPdf);
   await writeFile(path.join(run, 'observed.json'), JSON.stringify({ verifiedFiles: 3, verifiedPdfPages: 2, currentGraph: true, partialSignalBlocked: true,
@@ -284,7 +344,8 @@ try {
     migrationExplicit: true, pdfFormAppearancePreserved: true, pdfActionsAttachmentsAndHistoryExcluded: true,
     desktopPublication: desktopOutput }, null, 2));
   console.log(JSON.stringify({ outcome: 'PASS', run, installed: Boolean(slot), verifiedFiles: 3, verifiedPdfPages: 2,
-    explicitMigration: true, workflowSignal: true, pdfFormAppearancePreserved: true, pdfActionsAttachmentsAndHistoryExcluded: true }));
+    explicitMigration: true, workflowSignal: true, pdfFormAppearancePreserved: true, pdfActionsAttachmentsAndHistoryExcluded: true,
+    parallelDatasetPreviews: reports.length }));
 } finally {
   core.close();
   if (app) await app.close();

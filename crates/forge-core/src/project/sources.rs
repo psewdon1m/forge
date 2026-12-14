@@ -3,8 +3,9 @@ use std::{borrow::Cow, collections::HashMap};
 use super::*;
 use crate::directory::DirectoryFile;
 
-fn privacy_assets(project: &Project, type_id: &str, target: Uuid) -> Vec<AssetRef> {
+fn generated_assets(project: &Project, type_id: &str, target: Uuid) -> Vec<AssetRef> {
     match type_id {
+        crate::dataset::TYPE_ID => project.dataset_csv_assets(target),
         crate::workflow::CONTENT_REDACTION => project.redaction_assets(target),
         crate::workflow::SEMANTIC_DEIDENTIFICATION => project.semantic_assets(target),
         _ => project.cleaner_assets(target),
@@ -439,7 +440,7 @@ impl FolderStamp {
 pub(super) enum LinkedCollection<'a> {
     Managed(ManagedCollection<'a>),
     Editor(Option<AssetRef>),
-    Privacy(Vec<AssetRef>),
+    Generated(Vec<AssetRef>),
     Directory(Uuid, directory::FileCollection),
     Live {
         files: Vec<SourceFile>,
@@ -521,9 +522,12 @@ impl<'a> LinkedCollection<'a> {
                             .map(SourceFile::Managed),
                     );
                 }
-                Content::Portal { type_id, .. } if crate::workflow::privacy_producer(type_id) => {
+                Content::Portal { type_id, .. }
+                    if type_id == crate::dataset::TYPE_ID
+                        || crate::workflow::privacy_producer(type_id) =>
+                {
                     additions.extend(
-                        privacy_assets(project, type_id, source.id)
+                        generated_assets(project, type_id, source.id)
                             .into_iter()
                             .map(SourceFile::Managed),
                     );
@@ -617,9 +621,9 @@ impl<'a> LinkedCollection<'a> {
             return Ok(Self::Editor(project.live_editor_asset(space, node.id)));
         }
         if let Content::Portal { type_id, .. } = &node.content
-            && crate::workflow::privacy_producer(type_id)
+            && (type_id == crate::dataset::TYPE_ID || crate::workflow::privacy_producer(type_id))
         {
-            return Ok(Self::Privacy(privacy_assets(project, type_id, node.id)));
+            return Ok(Self::Generated(generated_assets(project, type_id, node.id)));
         }
         if matches!(&node.content, Content::Portal { type_id, .. } if type_id == data_links::POOL) {
             return Self::pool(project, space, node.id);
@@ -639,7 +643,7 @@ impl<'a> LinkedCollection<'a> {
         match self {
             Self::Managed(files) => files.len(),
             Self::Editor(asset) => usize::from(asset.is_some()),
-            Self::Privacy(files) => files.len(),
+            Self::Generated(files) => files.len(),
             Self::Directory(_, files) => files.files.len(),
             Self::Live { files, .. } => files.len(),
         }
@@ -653,7 +657,7 @@ impl<'a> LinkedCollection<'a> {
                 .map(|asset| asset.version_id.to_string())
                 .unwrap_or_default(),
             Self::Directory(_, files) => files.revision.clone(),
-            Self::Privacy(files) => {
+            Self::Generated(files) => {
                 digest(&serde_json::to_vec(files).expect("asset references serialize"))
             }
             Self::Live { revision, .. } => revision.clone(),
@@ -662,7 +666,7 @@ impl<'a> LinkedCollection<'a> {
 
     pub(super) fn unavailable_count(&self) -> usize {
         match self {
-            Self::Managed(_) | Self::Editor(_) | Self::Privacy(_) => 0,
+            Self::Managed(_) | Self::Editor(_) | Self::Generated(_) => 0,
             Self::Directory(_, files) => files.unavailable_count,
             Self::Live { folders, .. } => {
                 folders.iter().map(|folder| folder.unavailable_count).sum()
@@ -687,7 +691,7 @@ impl<'a> LinkedCollection<'a> {
                 .cloned()
                 .map(SourceFile::Directory)
                 .collect()),
-            Self::Privacy(files) => Ok(files[range]
+            Self::Generated(files) => Ok(files[range]
                 .iter()
                 .cloned()
                 .map(SourceFile::Managed)
@@ -710,7 +714,7 @@ impl<'a> LinkedCollection<'a> {
                 .find(|item| item.version_id == id)
                 .cloned()
                 .map(SourceFile::Directory)),
-            Self::Privacy(files) => Ok(files
+            Self::Generated(files) => Ok(files
                 .iter()
                 .find(|file| file.version_id == id)
                 .cloned()
@@ -723,7 +727,7 @@ impl<'a> LinkedCollection<'a> {
 
     pub(super) fn verify_revision(&self, project: &Project) -> Result<()> {
         let folders = match self {
-            Self::Managed(_) | Self::Editor(_) | Self::Privacy(_) => return Ok(()),
+            Self::Managed(_) | Self::Editor(_) | Self::Generated(_) => return Ok(()),
             Self::Directory(id, files) => vec![(*id, files.revision.as_str())],
             Self::Live { folders, .. } => folders
                 .iter()

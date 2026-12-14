@@ -147,9 +147,9 @@ export class MetadataIntelligence {
   }
 }
 
-async function scanPdfContent(report, source, directory, rendererDirectory, runtime, automatic, signal) {
-  const pageLimit = automatic ? 128 : 8;
-  const ocrLimit = automatic ? 16 : 4;
+async function scanPdfContent(report, source, directory, rendererDirectory, runtime, signal) {
+  const pageLimit = 128;
+  const ocrLimit = 16;
   const coverage = {
     totalKnown: null, visited: 0, textPages: 0, ocrAttempted: 0, ocrComplete: 0, unreadable: 0,
     ocrSkippedLimit: 0, ocrRasterFailed: 0, ocrNoResult: 0, pageLimitSkipped: null, pageReadInterrupted: null,
@@ -237,7 +237,7 @@ async function analyzeContent(identity, units, embedded, source, directory, inpu
     }
     if (input.embeddedPreview) check('Embedded image', 'partial', 'OCR and object detection use the RAW file’s embedded preview.');
     if (identity.kind === 'pdf') {
-      checks.push(await scanPdfContent(report, source, directory, services.rendererDirectory, runtime, input.automatic, signal));
+      checks.push(await scanPdfContent(report, source, directory, services.rendererDirectory, runtime, signal));
     }
     if (identity.kind === 'image') {
       let png = await safePng(source);
@@ -264,13 +264,14 @@ async function analyzeContent(identity, units, embedded, source, directory, inpu
       }
       if (input.objectQueries.length) {
         try {
-          const queried = await withObjectDetector(services.objectRuntime, signal, async detector => {
+          const detect = vocabulary => withObjectDetector(services.objectRuntime, signal, async detector => {
             if (!detector) return null;
             const size = openDetector.input[0];
             const rgb = await decode(source, directory, ['-map', '0:V:0', '-vf', 'scale=' + size + ':' + size + ':flags=bicubic',
               '-frames:v', '1', '-pix_fmt', 'rgb24', '-c:v', 'rawvideo', '-threads', '1', '-f', 'rawvideo'], size * size * 3, signal);
             return rgb ? detector(rgb) : null;
-          }, input.objectQueries);
+          }, input.objectQueries, vocabulary);
+          const queried = await (services.useVocabulary ? services.useVocabulary(detect) : detect());
           if (queried) signals.push({ kind: 'openObjectRegions', ...openDetector, confidence: 'inferred',
             queries: input.objectQueries, detections: queried });
           check('Requested objects', queried ? 'complete' : 'unavailable', 'Local OWL-ViT searches for the requested English descriptions.');

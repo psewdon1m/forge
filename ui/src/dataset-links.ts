@@ -5,6 +5,8 @@ import type { DataLink, DatasetWorkbook } from './project-api';
 
 type Source = [linkId: string, resultId?: string];
 type DatasetInputs = [nodeId: string, sources: Source[]][];
+const parallelRefreshes = 4;
+const retryable = new Set(['CORE_BUSY', 'PROJECT_BUSY', 'REVISION_CONFLICT']);
 export const LiveDatasets = createContext<ReadonlyMap<string, DatasetWorkbook>>(new Map());
 
 export function useLiveDatasetWorkbooks(projectId: string, links: DataLink[], palettes: ReturnType<typeof useLivePalettes>,
@@ -35,6 +37,7 @@ export function useLiveDatasetWorkbooks(projectId: string, links: DataLink[], pa
     if (!api || !projectId || paused || key === '[]') return;
     let active = true;
     const datasets: DatasetInputs = JSON.parse(key);
+    const pending = datasets.values();
 
     async function refresh(nodeId: string) {
       try {
@@ -50,14 +53,20 @@ export function useLiveDatasetWorkbooks(projectId: string, links: DataLink[], pa
             });
             return;
           }
-          if (reply.error.code !== 'PROJECT_BUSY' && reply.error.code !== 'REVISION_CONFLICT') return;
+          if (!retryable.has(reply.error.code)) return;
           await new Promise(resolve => window.setTimeout(resolve, 200));
         }
       } catch {
         // The workbook's saved sheets are still available if the project closes during the read.
       }
     }
-    for (const [nodeId] of datasets) void refresh(nodeId);
+    async function refreshPending() {
+      for (const [nodeId] of pending) {
+        if (!active) return;
+        await refresh(nodeId);
+      }
+    }
+    for (let worker = 0; worker < Math.min(parallelRefreshes, datasets.length); worker++) void refreshPending();
     return () => { active = false; };
   }, [key, paused, projectId, reportRevision, revision]);
 

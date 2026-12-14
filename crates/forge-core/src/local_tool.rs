@@ -14,6 +14,14 @@ pub(crate) fn executable(variable: &str, basename: &str) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(variable).map(PathBuf::from) {
         return (path.is_absolute() && path.is_file()).then_some(path);
     }
+    if basename == "usd-python" {
+        if let Some(path) = std::env::var_os("FORGE_MANAGED_OPENUSD_PYTHON").map(PathBuf::from) {
+            let ready = path
+                .parent()
+                .is_some_and(|directory| directory.join("ready").is_file());
+            return (path.is_absolute() && ready && path.is_file()).then_some(path);
+        }
+    }
     let installed = std::env::current_exe().ok().and_then(|file| {
         let home = file.parent()?.join("metadata-tools");
         let bundled = match basename {

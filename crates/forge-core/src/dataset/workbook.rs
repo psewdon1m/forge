@@ -632,13 +632,26 @@ impl Workbook {
         delimiter: Delimiter,
         out: &mut impl Write,
     ) -> Result<()> {
+        if self
+            .sheets
+            .get(index)
+            .is_some_and(|sheet| sheet.height() == 0)
+        {
+            return Err(Error::Invalid("Add data before exporting a worksheet"));
+        }
+        self.write_sheet(index, delimiter, out)
+    }
+
+    pub(crate) fn write_sheet(
+        &self,
+        index: usize,
+        delimiter: Delimiter,
+        out: &mut impl Write,
+    ) -> Result<()> {
         let sheet = self
             .sheets
             .get(index)
             .ok_or(Error::Invalid("That Dataset worksheet is missing"))?;
-        if sheet.height() == 0 {
-            return Err(Error::Invalid("Add data before exporting a worksheet"));
-        }
         for row in 0..sheet.height() {
             let fields: Vec<_> = sheet.fields(row).collect();
             write_row(

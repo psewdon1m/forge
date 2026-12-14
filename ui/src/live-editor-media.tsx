@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState }
 import { Crop, Pipette, RotateCcw } from 'lucide-react';
 import { resetEditorControl } from './editor-reset';
 import { LiveEffectsFrame } from './live-editor-effects';
+import { defaultLens, LensGrid } from './editor-lens';
 import { timelineSegments } from '../../apps/desktop/editor-timeline-placement.mjs';
 import { visualEffects } from '../../apps/desktop/live-editor-visuals.mjs';
 import { editedMediaSize, EditorMediaFrame } from './live-editor-framing';
@@ -140,6 +141,7 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
   const publication = useRef<ReturnType<PublishEditor>>(undefined);
   const renderRequest = useRef(0);
   const sliderDrag = useRef<NumericKey>(undefined);
+  const [showLensGrid, setShowLensGrid] = useState(false);
   const reportRef = useRef(report);
   reportRef.current = report;
   useLayoutEffect(() => () => { renderRequest.current++; }, []);
@@ -531,6 +533,7 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
             {exactPhoto && <img className="live-media-processed" src={exactPhoto} alt=""
               data-exact-result={loadedResult === exactPhoto || undefined} hidden={loadedResult !== exactPhoto}
               onLoad={() => setLoadedResult(exactPhoto)} />}
+            {showLensGrid && !cropActive && <LensGrid lens={{ ...defaultLens, ...previewAdjustments }} />}
           </>
         )}>
         {video ? src && <video ref={element => { player.current = element; mediaElement.current = element; }} src={src} crossOrigin="anonymous" preload="metadata" playsInline
@@ -595,7 +598,11 @@ export function MediaEditor({ projectId, nodeId, sourceId, asset, recipe, previe
             onChange={event => updateAdjustments({ ...currentAdjustments(), grainColored: event.currentTarget.checked })} />
         </label>
       </fieldset>
-      <fieldset disabled={!canAdjust}><legend>Lens</legend>{lens.map(adjust)}</fieldset>
+      <fieldset disabled={!canAdjust}><legend>Lens</legend>{lens.map(adjust)}
+        <label className="live-media-grain-color">Show distortion grid
+          <input type="checkbox" checked={showLensGrid} onChange={event => setShowLensGrid(event.currentTarget.checked)} />
+        </label>
+      </fieldset>
       {boxes.map(({ key, name, first, last, firstLabel, lastLabel, color }) => <fieldset key={key} disabled={!canAdjust}>
         <legend>{name}</legend>
         {adjust([key, name + ' size', 0, .5])}

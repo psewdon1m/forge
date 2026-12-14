@@ -15,6 +15,7 @@ mod local_tool;
 mod model;
 mod palette;
 mod project;
+mod reference_monitor;
 pub mod research;
 pub mod scheme;
 pub mod settings;
@@ -55,12 +56,12 @@ pub use project::{
     AnalysisPhase, AssetPage, BackupInfo, ChecklistRecordPage, ClipboardAttachment,
     ComparisonMediaSelection, ComparisonRequest, ComparisonSide, DocumentaryPage, DraftRasterSet,
     EditRequest, EditTextAssetRequest, EditorExportRequest, EditorPreviewRequest,
-    FlattenedCleanerPdf, LinkedText, MetadataRequest, MetadataSummary, PaletteFrame,
-    PaletteRequest, PaletteStatus, PaletteSummary, PdfRedactionRender, PreparedCleanerArchive,
-    PreparedCleanerRaster, PreparedRedactionPdf, Project, ProjectView, RedactionDraftAction,
-    RedactionMaskCopy, RedactionRegion, RefreshImportedAssets, ReplaceAssetRequest, ResearchStatus,
-    RevisionEntry, SettingsBackupInfo, create_settings_backup, inspect_settings_backup,
-    read_settings_backup,
+    FlattenedCleanerPdf, LinkedText, MetadataComparisonSide, MetadataRequest, MetadataSummary,
+    PaletteFrame, PaletteRequest, PaletteStatus, PaletteSummary, PdfRedactionRender,
+    PreparedCleanerArchive, PreparedCleanerRaster, PreparedRedactionPdf, Project, ProjectView,
+    RedactionDraftAction, RedactionMaskCopy, RedactionRegion, RefreshImportedAssets,
+    ReplaceAssetRequest, ResearchStatus, RevisionEntry, SettingsBackupInfo, create_settings_backup,
+    inspect_settings_backup, read_settings_backup,
 };
 pub use project::{PreparedSemanticPdf, SemanticRender, VisualResult};
 pub use project::{

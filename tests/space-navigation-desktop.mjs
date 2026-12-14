@@ -91,10 +91,10 @@ try {
 
   await clickCanvas(410, 180, 'right');
   await expect(menu('Space actions')).toBeVisible();
-  for (const name of ['Add note', 'Add object', 'Import files']) {
+  for (const name of ['Note', 'New node', 'Import files']) {
     await expect(menu('Space actions').getByRole('menuitem', { name, exact: true })).toBeEnabled();
   }
-  await menu('Space actions').getByRole('menuitem', { name: 'Add note', exact: true }).click();
+  await menu('Space actions').getByRole('menuitem', { name: 'Note', exact: true }).click();
   const noteEditor = canvas().getByLabel('Note text');
   await expect(noteEditor).toBeFocused();
   await noteEditor.press('Space');
@@ -160,12 +160,21 @@ try {
   await expect(canvas().getByLabel('Note text')).toBeVisible();
   await expect(page.locator('.plain-workbench')).toHaveCount(0);
   await page.getByLabel('Note text').press('Tab');
-  await expect(menu('Add object')).toHaveCount(0);
+  await expect(menu('New node')).toHaveCount(0);
   await page.getByRole('button', { name: 'Reset view', exact: true }).click();
   await clickCanvas(260, 160);
   await page.keyboard.press('Tab');
-  await expect(menu('Add object')).toBeVisible();
-  const objectMenu = menu('Add object');
+  await expect(menu('New node')).toBeVisible();
+  const objectMenu = menu('New node');
+  const nodeChoices = objectMenu.getByRole('menuitem');
+  const names = await nodeChoices.locator('.command-label').allTextContents();
+  const compareNames = new Intl.Collator('en', { sensitivity: 'base', numeric: true }).compare;
+  assert.deepEqual(names, [...names].sort(compareNames));
+  assert.ok(names.length > 2 && names.every(name => !/^Add\b/i.test(name)));
+  const rightColumn = Math.ceil(names.length / 2);
+  const first = await nodeChoices.first().boundingBox();
+  const right = await nodeChoices.nth(rightColumn).boundingBox();
+  assert.ok(first && right && right.x > first.x && Math.abs(right.y - first.y) < 2);
   const searchQuery = objectMenu.getByRole('textbox', { name: 'Search objects' });
   await expect(searchQuery).toHaveCSS('opacity', '0');
   await expect(objectMenu).toHaveCSS('scrollbar-width', 'none');
@@ -217,9 +226,9 @@ try {
   const originalZoom = await page.getByLabel('Zoom level').textContent();
   assert.notEqual(originalZoom, '100%');
   await openSettings(page, 'Keyboard');
-  const hotkey = page.getByRole('button', { name: 'Change shortcut for Add object in Space' });
+  const hotkey = page.getByRole('button', { name: 'Change shortcut for New node in Space' });
   await hotkey.click();
-  const recording = page.getByRole('button', { name: 'Set shortcut for Add object in Space' });
+  const recording = page.getByRole('button', { name: 'Set shortcut for New node in Space' });
   await recording.press('Control+n');
   await expect(page.getByRole('alert').filter({ hasText: 'Ctrl+N is assigned' })).toBeVisible();
   await recording.press('Control+k');
@@ -238,10 +247,10 @@ try {
   await expect(page.getByLabel('Zoom level')).toHaveText(originalZoom);
   await clickCanvas(300, 180);
   await page.keyboard.press('Tab');
-  await expect(menu('Add object')).toHaveCount(0);
+  await expect(menu('New node')).toHaveCount(0);
   await clickCanvas(300, 180);
   await page.keyboard.press('Control+k');
-  await expect(menu('Add object')).toBeVisible();
+  await expect(menu('New node')).toBeVisible();
   await page.keyboard.press('Escape');
 
   await app.evaluate(() => globalThis.forgeQualification.showForge());

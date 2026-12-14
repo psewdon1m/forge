@@ -371,18 +371,19 @@ doc.save(sys.argv[1])`, path.join(sources, names[1])]);
   const editor = page.getByRole('region', { name: 'Content Redaction review' });
   const canvas = editor.getByTestId('redaction-canvas');
   const preview = editor.getByRole('button', { name: 'Preview final' });
-  const approve = editor.getByRole('button', { name: 'Approve final preview' });
-  const go = editor.getByRole('button', { name: 'Run verified redaction' });
+  const after = canvas.getByRole('img', { name: 'Final redaction preview' });
+  const go = editor.getByRole('button', { name: 'Render', exact: true });
   const approved = [];
   for (const { format } of inputs) {
     await editor.getByRole('button', { name: new RegExp(`\\b${format.toUpperCase()}\\b`) }).click();
     const pages = [];
     for (let number = 1; number <= expectedPages[format]; number++) {
-      const button = editor.getByRole('button', { name: `Page ${number} Needs review` });
+      const button = editor.getByRole('button', { name: `Page ${number}`, exact: true });
       await expect(button).toBeVisible({ timeout: 30_000 });
       if (number !== 1) await button.click();
       await expect(preview).toBeEnabled({ timeout: 30_000 });
       if (number === 1 && format === 'pptx') {
+        await editor.getByRole('button', { name: 'Black box' }).click();
         const box = await canvas.boundingBox();
         assert(box);
         await page.mouse.move(box.x + box.width * 0.04, box.y + box.height * 0.05);
@@ -392,10 +393,8 @@ doc.save(sys.argv[1])`, path.join(sources, names[1])]);
         await expect(editor.getByRole('heading', { name: '1 mask' })).toBeVisible();
       }
       await preview.click();
-      await expect(approve).toBeEnabled({ timeout: 30_000 });
-      pages.push(await approvedPixels(canvas.getByRole('img', { name: 'Final redaction preview' })));
-      await approve.click();
-      await expect(editor.getByRole('button', { name: `Page ${number} Approved` })).toBeVisible({ timeout: 30_000 });
+      await expect(after).toBeVisible({ timeout: 30_000 });
+      pages.push(await approvedPixels(after));
     }
     approved.push(pages);
   }
@@ -421,7 +420,7 @@ doc.save(sys.argv[1])`, path.join(sources, names[1])]);
     assert.deepEqual(await readFile(path.join(sources, names[index])), originals[index]);
     tool(process.env.FORGE_TEST_PDFTOPPM ?? 'pdftoppm', ['-r', '96', '-png', output, path.join(run, `published-${inputs[index].format}`)]);
   }
-  await page.locator('.plain-header').getByRole('button', { name: 'Back', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Workspace path' }).getByRole('button', { name: 'Back', exact: true }).click();
   const executeCleaner = async nodeId => {
     const result = await page.evaluate(async id => {
       const api = window.forge.project;

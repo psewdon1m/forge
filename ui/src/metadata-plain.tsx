@@ -275,7 +275,8 @@ function FileFields({ file, selection, canReveal, collection, group, setGroup }:
     {active === 'Raw tags' ? <RawMetadata key={key} {...evidenceSelection} canRerun={canRerun('deep')}
       sourceTag={focusedTag?.key === key ? focusedTag.tag : undefined} />
       : active === 'Origin' ? <ImportedOrigin key={key} {...evidenceSelection} />
-      : active === 'Forensic' ? <ForensicEvidence key={key} {...evidenceSelection} canRerun={canRerun('forensic')} />
+      : active === 'Forensic' ? <ForensicEvidence key={key} {...evidenceSelection} canRerun={canRerun('forensic')}
+        visual={file.asset.format === 'pdf' || Boolean(file.asset.format && imageFormat(file.asset.format))} />
       : active === 'Intelligence' ? <IntelligenceEvidence key={key} {...evidenceSelection} canRerun={canRerun('intelligence')}
         automaticRunning={auto?.stages.intelligence.status === 'running'}
         video={file.inspection?.mime?.startsWith('video/') === true}
@@ -546,9 +547,33 @@ function MetadataFiles({ projectId, targetId, result, canReveal, status, group, 
   </section>;
 }
 
-export function MetadataPlain({ projectId, targetId, result }: AnalysisTarget & { result?: LiveResult }) {
+export function readMetadataPrivateData(payload: string) {
+  try {
+    return JSON.parse(payload)?.privateData === true;
+  } catch {
+    return false;
+  }
+}
+
+export function MetadataPlain({ projectId, targetId, result, privateData, dataBusy, onPrivateData }: AnalysisTarget & {
+  result?: LiveResult;
+  privateData: boolean;
+  dataBusy: boolean;
+  onPrivateData: (enabled: boolean) => Promise<boolean>;
+}) {
   const [group, setGroup] = useState('General');
   return <section className="metadata-panel" aria-label="Metadata analysis" aria-busy={result?.pending || undefined}>
+    <div className="metadata-data-settings">
+      <label>
+        <input type="checkbox" checked={privateData} disabled={dataBusy} aria-describedby="metadata-data-note"
+          data-help="Send filenames, tags and extracted evidence to connected Dataset sheets and their exports. Turn this off to use the public Inspection results sheet again."
+          onChange={event => void onPrivateData(event.currentTarget.checked)} />
+        <span>Include private details in Data</span>
+      </label>
+      <span id="metadata-data-note">{privateData
+        ? 'Linked sheets and their exports can include file names, extracted text and evidence.'
+        : 'Linked sheets receive a public inspection summary.'}</span>
+    </div>
     {result?.summary ? <MetadataFiles projectId={projectId} targetId={targetId} result={result.summary}
       group={group} setGroup={setGroup} canReveal={!result.pending && !result.error} status={result.pending ? 'Updating metadata…' : result.error} />
       : <p className="metadata-message" role={result?.error ? 'alert' : 'status'}>

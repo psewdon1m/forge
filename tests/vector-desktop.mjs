@@ -79,7 +79,7 @@ try {
   await fit();
   for (const file of visuals) await imageLoaded(card(file.id).locator('img.asset-card-preview'));
 
-  await chromeCommand(page, 'Add object', 'Add Gallery');
+  await chromeCommand(page, 'New node', 'Gallery');
   const gallery = await graphNode('gallery');
   await fit();
   await card(gallery.id).press('Enter');
@@ -110,7 +110,7 @@ try {
   await expect(page.getByRole('dialog', { name: 'Illustrator.ai' })).toHaveCount(0);
   await back();
 
-  await chromeCommand(page, 'Add object', 'Add Metadata Inspection');
+  await chromeCommand(page, 'New node', 'Metadata Inspection');
   const metadata = await graphNode('metadata');
   const metadataTarget = { projectId: (await view()).space.projectId, targetId: metadata.id };
   await connect(gallery.id + ':images', metadata.id + ':files');
@@ -131,7 +131,7 @@ try {
   }
   await back();
 
-  await chromeCommand(page, 'Add object', 'Add Comparison');
+  await chromeCommand(page, 'New node', 'Comparison');
   const comparison = await graphNode('comparison');
   await connect(gallery.id + ':images', comparison.id + ':sources');
   await expect(card(comparison.id).locator('.comparison-layer img')).toHaveCount(2);

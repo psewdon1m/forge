@@ -1330,30 +1330,7 @@ fn le32(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("header"))
 }
 
-pub(super) fn infer_delimiter(input: &str) -> char {
-    let mut counts = [0usize; 3];
-    let mut quoted = false;
-    for ch in input.chars() {
-        if ch == '"' {
-            quoted = !quoted;
-        } else if !quoted {
-            match ch {
-                ',' => counts[0] += 1,
-                ';' => counts[1] += 1,
-                '\t' => counts[2] += 1,
-                '\n' | '\r' => break,
-                _ => {}
-            }
-        }
-    }
-    if counts[1] > counts[0] && counts[1] >= counts[2] {
-        ';'
-    } else if counts[2] > counts[0] && counts[2] > counts[1] {
-        '\t'
-    } else {
-        ','
-    }
-}
+pub(super) use crate::dataset::infer_delimiter;
 
 pub(super) fn icc_description(bytes: &[u8]) -> Option<String> {
     let count = be32(bytes.get(..132)?, 128) as usize;

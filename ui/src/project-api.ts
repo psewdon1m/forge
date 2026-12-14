@@ -111,11 +111,12 @@ export type EditorMaskGeometry =
   | { kind: 'polygon'; points: EditorMaskPoint[] };
 export type EditorShapeMask = { geometry: EditorMaskGeometry; feather: number; opacity: number; invert: boolean };
 export type EditorCurveInput = { kind: 'image'; src: string } | { kind: 'sample'; values: [number, number, number, number] };
-export type PipelineComponentId = 'biRefNetV2' | 'sam3' | 'parallax';
+export type PipelineComponentId = 'biRefNetV2' | 'sam3' | 'parallax' | 'owlVit' | 'whisper' | 'openUsd';
 export type PipelineComponentsStatus = {
-  id: PipelineComponentId; title: string; detail: string; bytes: number; runtimeNeeded: boolean; runtimeDiskReserve?: number;
-  state: 'available' | 'unavailable' | 'preparing' | 'downloading' | 'verifying' | 'failed' | 'installed';
-  received?: number; message?: string;
+  id: PipelineComponentId; title: string; detail: string; bytes: number; minRamGiB: number;
+  builtIn: boolean; runtimeNeeded: boolean; runtimeDiskReserve?: number;
+  state: 'available' | 'unavailable' | 'preparing' | 'downloading' | 'verifying' | 'finishing' | 'canceling' | 'removing' | 'failed' | 'installed';
+  received?: number; message?: string; hasDownload: boolean;
 };
 export type SelectionPoint = { x: number; y: number; include: boolean };
 export type PipelineComponentSettings =
@@ -142,7 +143,7 @@ export type PipelineSourceInfo = {
   raw?: { camera: string; profile: string; whiteBalance: boolean; width: number; height: number };
   exr?: { deepParts: number; passes: { id: string; label: string; channels: string[]; width: number; height: number; color: boolean }[] };
 };
-export type SchemeKind = 'rectangle' | 'ellipse' | 'diamond' | 'text' | 'line' | 'note' | 'checklist' | 'asset' | 'arrow' | 'import' | 'export' | 'view' | 'crop' | 'vectorscope' | 'histogram' | 'rgbParade' | 'waveform' | 'frequencySpectrum' | 'spectrogram' | 'audioWaveform' | 'oscilloscope' | 'background' | 'frame' | 'transform' | 'merge' | 'editorText' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'shapeMask' | 'channels' | 'inverseMatrix' | 'invert' | 'tonalAdjustment' | 'chromaticAdjustment' | 'statisticalAdjustment' | 'processingControls' | 'rawDevelop' | 'exrSlicer' | 'autoMask' | 'selectObject' | 'parallax' | 'junction';
+export type SchemeKind = 'rectangle' | 'ellipse' | 'diamond' | 'text' | 'line' | 'note' | 'checklist' | 'asset' | 'arrow' | 'import' | 'export' | 'view' | 'crop' | 'vectorscope' | 'histogram' | 'rgbParade' | 'waveform' | 'falseColor' | 'stopZone' | 'zebra' | 'frequencySpectrum' | 'spectrogram' | 'audioWaveform' | 'oscilloscope' | 'background' | 'frame' | 'transform' | 'merge' | 'editorText' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'lens' | 'shapeMask' | 'channels' | 'inverseMatrix' | 'invert' | 'tonalAdjustment' | 'chromaticAdjustment' | 'statisticalAdjustment' | 'processingControls' | 'rawDevelop' | 'exrSlicer' | 'autoMask' | 'selectObject' | 'parallax' | 'junction';
 export type SchemeElement = {
   id: string; kind: SchemeKind; position: ProjectPosition; width: number; height: number; text: string; angle?: number;
   color?: SpaceColor;
@@ -158,6 +159,7 @@ export type SchemeElement = {
   curves?: EditorCurves;
   contrast?: EditorContrast;
   blur?: EditorBlur;
+  lens?: import('./editor-lens').EditorLens;
   shapeMask?: EditorShapeMask;
   channels?: EditorRgbaMask;
   chroma?: PipelineChromaRepresentation;
@@ -167,6 +169,7 @@ export type SchemeElement = {
   controls?: EditorProcessingControls;
   rawDevelop?: EditorRawDevelop;
   component?: PipelineComponentSettings;
+  exposure?: import('./exposure-analysis').ExposureSettings;
   delivery?: 'auto' | 'sdrPng' | 'linearExr';
   arrow?: { kind: 'straight' | 'bezier'; points: ProjectPosition[]; from?: string; to?: string };
 };
@@ -202,6 +205,7 @@ export type Swatch = { hex: string; basisPoints: number };
 export type AnalysisTarget = { projectId: string; targetId: string };
 export type MetadataCleanerStatus = {
   total: number;
+  needsOpenUsd?: boolean;
   last: { id: string; mode: 'balance' | 'full' | 'safe' | 'uncompromising'; total: number; cleaned: number; failed: number; partial?: number } | null;
   plan?: {
     candidates: number; blocked: number; knownInputBytes: number; verifiedBatchLimit: number;
@@ -220,11 +224,14 @@ export type RedactionSuggestions = {
   suggestions: { region: RedactionRegion; label?: string }[];
   alternativeText?: 'different' | 'matches' | 'unchecked';
 };
+export type RedactionDocumentSearch = { source: string; pageCount: number; quick: boolean;
+  pages: { page: number; result: RedactionSuggestions | null; pixelSha256?: string; textLayerOnly?: boolean }[] };
 export type RedactionThumbnail = { source: string; png: string };
 export type RedactionThumbnails = { source: string; thumbnails: { page: number; png: string }[]; stopped?: 'render' | 'limit' };
-export type RedactionInput = { sourceVersion: string; format: AssetFormat | null; supported: boolean; paginated: boolean; regions: RedactionRegion[] | null;
-  pageCount?: number; reviewedPages?: number[]; outdatedPages?: number[]; animated?: boolean; animationRelease?: boolean };
+export type RedactionInput = { sourceVersion: string; name: string; format: AssetFormat | null; supported: boolean; paginated: boolean; regions: RedactionRegion[] | null;
+  pageCount?: number; edited: boolean; editedPages?: number[]; reviewedPages?: number[]; outdatedPages?: number[]; animated?: boolean; animationRelease?: boolean };
 export type RedactionPreview = { png: string; width: number; height: number; approvalToken: string; approvalOutdated: boolean;
+  pixelSha256?: string;
   pageCount?: number; outdatedPages?: number[]; approvedRegions?: RedactionRegion[] | null; animated?: boolean; rasterOutput?: 'png' | 'pdf';
   thumbnail?: RedactionThumbnail;
   contextReviewRequired?: boolean;
@@ -251,20 +258,21 @@ export type SemanticReview = {
     pages?: { number: number; width: number; height: number; nativeTextDiffers: boolean; lineCount: number }[];
     evidence: { line: number; excerpt: string; fact: { kind: 'processing' | 'processing-negated' | 'receipt'; value: string | boolean };
       assertion?: { language: 'ru' | 'en'; antecedentLine?: number; antecedentVisual?: SemanticVisualLocation };
-      visual?: SemanticVisualLocation }[] }[];
+      visual?: SemanticVisualLocation; table?: SemanticTableLocation }[] }[];
   visualReviewRequired: { sourceVersion: string; page: number; viewed: boolean }[];
   blocked: string | null; linkIndicators: number; rareRole: boolean;
   linkAudit: {
     findings: { kind: 'contact' | 'person' | 'competing-actors' | 'personnel-id' | 'event-reference' | 'unique-role'
         | 'role-and-unit' | 'role-unit-and-age' | 'unit-and-date';
       relation: 'observed' | 'observed-match' | 'hypothesis' | 'ambiguous';
-      evidence: { source: number; anchors: { line: number; field?: string; excerpt: string; visual?: SemanticVisualLocation }[] }[] }[];
+      evidence: { source: number; anchors: { line: number; field?: string; excerpt: string; visual?: SemanticVisualLocation; table?: SemanticTableLocation }[] }[] }[];
     components: { sources: number[]; relatedFacts: SemanticFactClass[] }[];
     omittedFindings: number; uncertainVisualClues: number; ambiguousActorRecords: number; blockReason: SemanticBackground | null;
   };
   png?: string; approved?: boolean; approvalToken?: string; canSuggestOrder?: boolean;
 };
 type SemanticVisualLocation = { page: number; box: [number, number, number, number]; confidence: number };
+export type SemanticTableLocation = { sheet?: number; row: number; column: number };
 export type AnalysisRun = AnalysisTarget & { operationId: string; baseRevision: number };
 export type EditorSelection = { linkId: string; sourceRevision: string; versionId: string };
 export type EditorOperation =
@@ -400,6 +408,7 @@ export type MetadataIntelligenceProgress = {
 };
 export type MetadataForensic = {
   pdfLayers?: { pages: number; scannedPages: number; rasterOnlyPages?: number; comparablePages: number; partial: boolean;
+    changedPages?: number[];
     regions: { page: number; box: [number, number, number, number]; label?: string; beforeText?: string; afterText?: string }[] };
   pdfLayerImages?: { before: string; after: string }[];
   algorithm: string;
@@ -419,6 +428,7 @@ export type MetadataForensic = {
     zoneChanged: boolean; timesChanged: boolean; sidecarsChanged: boolean;
   }[];
 };
+export type MetadataComparisonSide = { kind: 'current' } | { kind: 'version' | 'thumbnail' | 'pdfRevision'; id: string };
 export type MetadataArchiveEntry = { name: string; bytes: number | null; packedBytes: number | null; encrypted: boolean };
 export type FileInspection = {
   format: string; mime: string; dimensions?: [number, number]; fields: MetadataField[]; location: boolean;
@@ -497,7 +507,8 @@ export type ViewerTablePage = {
 };
 export type MetadataPreview =
   | { kind: 'image'; src: string }
-  | { kind: 'svg' | 'pdf' | 'font'; base64: string }
+  | { kind: 'pdf'; base64: string }
+  | { kind: 'svg' | 'font'; base64: string }
   | { kind: 'text'; text: string }
   | { kind: 'table'; rows: string[][] };
 export type ImportResult = {
@@ -540,13 +551,14 @@ export type ProjectChange =
   | { kind: 'setSpaceColors'; ids: string[]; color: SpaceColor | null }
   | { kind: 'renameProject'; title: string }
   | { kind: 'editNote'; id: string; text: string }
+  | { kind: 'editArrow'; id: string; position: ProjectPosition; size: ProjectNodeSize; payload: string }
   | { kind: 'setDirectoryFolder'; id: string; folder: string[] }
   | { kind: 'setDirectoryExclusion'; id: string; folder: string[]; excluded: boolean }
   | ({ kind: 'editChecklist'; id: string } & ChecklistData)
   | ({ id: string } & DatasetChange)
   | { kind: 'editDataset'; id: string; edit: DatasetWorkbookEdit }
   | { kind: 'editScheme'; id: string; document: SchemeDocument }
-  | { kind: 'editWorkflow'; id: string; config: import('./workflow-controls').WorkflowConfig }
+  | { kind: 'editWorkflow'; id: string; config: import('./workflow-controls').WorkflowConfig | import('./exposure-analysis').ExposureSettings }
   | { kind: 'editCalendar'; id: string; entries: CalendarEntry[] }
   | { kind: 'editSources'; id: string; links: SourceBookmark[] }
   | { kind: 'editSite'; id: string; site: SiteData }
@@ -555,6 +567,7 @@ export type ProjectChange =
   | { kind: 'editEditorCanvas'; id: string; document: SchemeDocument }
   | { kind: 'editGallery'; id: string; items: GalleryItem[] }
   | { kind: 'setPaletteColors'; id: string; colors: PaletteColors }
+  | { kind: 'setMetadataData'; id: string; detailed: boolean }
   | { kind: 'connect'; id: string; source: LinkPort; target: LinkPort }
   | { kind: 'disconnect'; id: string }
   | { kind: 'deleteSelection'; ids: string[] }
@@ -595,7 +608,7 @@ export type UpdateJob = {
 };
 export type UpdateStatus = { installedVersion: string; lastJob?: UpdateJob | null } & (
   | { state: 'ready' | 'upToDate' | 'offline' }
-  | { state: 'unavailable'; message: string }
+  | { state: 'unavailable'; message: string; correlationId?: string }
   | { state: 'incompatible'; version: string }
   | { state: 'available'; candidate: UpdateCandidate }
   | { state: 'error'; code: string; message: string; correlationId?: string }
@@ -615,7 +628,7 @@ export type LogsRow = {
   summary: string; actor: string; target: string; targetId: string | null; correlationId: string;
   severity: LogLevel; action: string; appVersion: string | null; component: string; transport: string;
   details: { operation?: string; durationMs?: number; revision?: number; nodeId?: string; completed?: number; failed?: number;
-    cleaningMode?: 'balance' | 'full';
+    cleaningMode?: 'balance' | 'full' | 'safe' | 'uncompromising';
     trigger?: 'manual' | 'signal-button' | 'scheduled-date' | 'scheduled-interval' | 'timer-once' | 'timer-repeat';
     renderBackend?: 'nvenc-cuda' | 'nvenc' | 'cpu-cuda' | 'cpu'; renderFallback?: boolean } | null;
   context: { stage: string; code: string; http?: { status: number; endpoint: string } } | null;
@@ -645,7 +658,7 @@ export type TranscriptionLanguage = 'auto' | 'en' | 'ru';
 export type TranscriptOrigin = { provider: 'whisper.cpp'; sourceRevision: string; requestedLanguage: TranscriptionLanguage;
   detectedLanguage: string; completedAt: number; responseSha256: string };
 export type AudioMaterial = { kind: 'audio'; asset: AssetRef; durationMs: number; segments: TranscriptSegment[]; transcriptOrigin?: TranscriptOrigin };
-export type TranscriptionReview = { id: string; provider: 'whisper.cpp'; endpoint: string; sourceId: string; revision: string;
+export type TranscriptionReview = { id: string; provider: 'whisper.cpp'; endpoint: string; transport: 'installed' | 'external'; sourceId: string; revision: string;
   asset: AssetRef; durationMs: number; language: TranscriptionLanguage };
 export type TranscriptionResult = { id: string; sourceId: string; segments: TranscriptSegment[]; origin: TranscriptOrigin };
 export type ResearchMaterial = { kind: 'text'; text: string; includesSiteQuote?: boolean } | { kind: 'site'; reference: SiteReference } |
@@ -687,7 +700,7 @@ export type ModelReview = {
 export type ModelResult = { id: string; occurredAt: number; provider: ModelProvider; model: string; digest: string;
   responseSha256: string; text: string; materials: ModelManifestItem[] };
 export type SiteBounds = { x: number; y: number; width: number; height: number };
-export type SiteAction = 'back' | 'forward' | 'reload' | 'mute' | 'disable-proxy' | 'login' | 'discard-login' | 'save-download' | 'cancel-download' | 'dismiss-download' | 'clear';
+export type SiteAction = 'back' | 'forward' | 'reload' | 'hard-reload' | 'mute' | 'disable-proxy' | 'login' | 'discard-login' | 'save-download' | 'cancel-download' | 'dismiss-download' | 'clear';
 export type SiteCommand = { action: 'go'; address: string } | { action: 'set-proxy'; link: string } |
   { action: 'cinema-focus'; journal: boolean } | { action: SiteAction };
 export type SiteState = {
@@ -708,6 +721,7 @@ declare global {
       updates: {
         status(): Promise<Reply<UpdateStatus>>;
         check(): Promise<Reply<UpdateStatus>>;
+        openDownloads(): Promise<Reply<null>>;
         stage(selection: UpdateSelection): Promise<Reply<UpdateJob | null>>;
         restart(id: string): Promise<Reply<null>>;
         rollback(id: string): Promise<Reply<null>>;
@@ -722,6 +736,7 @@ declare global {
         open(): Promise<Reply<ProjectView | null>>;
         recent(): Promise<Reply<RecentProject[]>>;
         openRecent(id: string): Promise<Reply<ProjectView>>;
+        openInBackground(input: { id: string; draft: boolean }): Promise<Reply<{ id: string; title: string; folderName: string; temporary: boolean }>>;
         removeRecent(input: { id: string; mode: 'forget' | 'delete' }): Promise<Reply<{ removed: boolean; closed: boolean } | null>>;
         activate(id: string): Promise<Reply<ProjectView>>;
         saveAs(input: { projectId: string; baseRevision: number; title?: string }): Promise<Reply<ProjectView | null>>;
@@ -758,6 +773,7 @@ declare global {
         saveViewport(input: { projectId: string; viewport: ProjectViewport; nodeId?: string }): Promise<Reply<null>>;
         plainViewport(input: { projectId: string; nodeId: string }): Promise<Reply<ProjectViewport | null>>;
         history(before?: number): Promise<Reply<ProjectRevision[]>>;
+        layoutAutoMask(input: AssetSelection): Promise<Reply<ImportResult>>;
         importAssets(input: { projectId: string; operationId: string; baseRevision: number; position: ProjectPosition; dropToken?: string; galleryId?: string; schemeId?: string; layoutId?: string; datasetCell?: DatasetCellAddress; clipboardImageToken?: string }): Promise<Reply<ImportResult | null>>;
         galleryPage(input: { projectId: string; nodeId: string; sourceRevision?: string; offset: number; limit: number; includeImageDimensions?: boolean }): Promise<Reply<AssetPage>>;
         galleryPreview(input: { projectId: string; nodeId: string; sourceRevision: string; versionId: string; thumbnailEdge?: number }): Promise<Reply<AssetPreview>>;
@@ -781,7 +797,7 @@ declare global {
         modelSend(input: AnalysisTarget & { planId: string; approveSite: boolean }): Promise<Reply<ModelResult>>;
         modelCancel(input: AnalysisTarget): Promise<Reply<null>>;
         modelSave(input: AnalysisTarget & { baseRevision: number; operationId: string; resultId: string; datasetTargetId?: string }): Promise<Reply<{ revision: number }>>;
-        transcriptionReview(input: AnalysisTarget & { sourceId: string; revision: string; provider: 'whisper.cpp'; language: TranscriptionLanguage }): Promise<Reply<TranscriptionReview>>;
+        transcriptionReview(input: AnalysisTarget & { sourceId: string; revision: string; provider: 'whisper.cpp'; transport?: 'installed' | 'external'; language: TranscriptionLanguage }): Promise<Reply<TranscriptionReview>>;
         transcriptionStart(input: AnalysisTarget & { planId: string; approve: boolean }): Promise<Reply<TranscriptionResult>>;
         transcriptionCancel(input: AnalysisTarget & { planId: string }): Promise<Reply<null>>;
         transcriptionSave(input: AnalysisTarget & { baseRevision: number; operationId: string; resultId: string }): Promise<Reply<{ revision: number }>>;
@@ -823,21 +839,24 @@ declare global {
         pipelineComponentsStatus(): Promise<Reply<PipelineComponentsStatus[]>>;
         openPipelineComponentTerms(id: PipelineComponentId): Promise<Reply<null>>;
         installPipelineComponent(id: PipelineComponentId): Promise<Reply<PipelineComponentsStatus[]>>;
+        cancelPipelineComponent(id: PipelineComponentId): Promise<Reply<PipelineComponentsStatus[]>>;
+        removePipelineComponent(id: PipelineComponentId): Promise<Reply<PipelineComponentsStatus[]>>;
         metadataRuntimeStatus(): Promise<Reply<MetadataRuntimeStatus>>;
         retryMetadataRuntime(): Promise<Reply<MetadataRuntimeStatus>>;
         metadataCleanerStatus(input: AnalysisTarget): Promise<Reply<MetadataCleanerStatus>>;
-        redactionInputs(input: AnalysisTarget): Promise<Reply<{ files: RedactionInput[]; unavailable: number; keepDrafts: boolean }>>;
-        redactionPreview(input: RedactionRequest & { regions: RedactionRegion[]; operationId?: string }): Promise<Reply<RedactionPreview>>;
+        redactionInputs(input: AnalysisTarget): Promise<Reply<{ files: RedactionInput[]; unavailable: number }>>;
+        redactionPreview(input: RedactionRequest & { regions: RedactionRegion[]; operationId?: string; background?: boolean }): Promise<Reply<RedactionPreview>>;
         redactionCancelPreview(input: AnalysisTarget & { operationId: string }): Promise<Reply<boolean>>;
-        redactionEditDraft(input: RedactionRequest & Pick<RedactionDraft, 'binding' | 'revision'> & { action: RedactionDraftAction }): Promise<Reply<RedactionDraft>>;
+        redactionEditDraft(input: RedactionRequest & Pick<RedactionDraft, 'binding' | 'revision'> & { action: RedactionDraftAction; draftMode?: boolean }): Promise<Reply<RedactionDraft>>;
         redactionCopyMask(input: AnalysisTarget & { sourceVersion: string; operationId: string;
           request: Pick<RedactionDraft, 'binding' | 'revision'> & { page: number; index: number; destination: RedactionCopyDestination } }): Promise<Reply<RedactionCopyResult>>;
         redactionCancelCopy(input: AnalysisTarget & { operationId: string }): Promise<Reply<boolean>>;
         redactionFindMasks(input: RedactionRequest & RedactionMaskSearch & { operationId: string; binding: string }): Promise<Reply<RedactionSuggestions>>;
+        redactionFindDocumentMasks(input: AnalysisTarget & RedactionMaskSearch & { sourceVersion: string; operationId: string; documentSource: string; quick?: true }): Promise<Reply<RedactionDocumentSearch>>;
+        onRedactionSearchProgress(callback: (progress: AnalysisTarget & { operationId: string; processed: number; total: number }) => void): () => void;
         redactionCancelScan(input: AnalysisTarget & { operationId: string }): Promise<Reply<boolean>>;
         redactionThumbnails(input: AnalysisTarget & { sourceVersion: string; source: string; pages: number[]; operationId: string }): Promise<Reply<RedactionThumbnails>>;
         redactionCancelThumbnails(input: AnalysisTarget & { operationId: string }): Promise<Reply<boolean>>;
-        redactionDraftRetention(input: AnalysisTarget & { keep: boolean }): Promise<Reply<object>>;
         semanticReview(input: AnalysisTarget): Promise<Reply<SemanticReview>>;
         semanticSuggestOrder(input: AnalysisTarget & { model: string }): Promise<Reply<{ order: SemanticReportOrder }>>;
         semanticSourcePage(input: AnalysisTarget & { sourceVersion: string; page: number }): Promise<Reply<{ png: string; width: number; height: number }>>;
@@ -848,6 +867,8 @@ declare global {
         metadataHistory(input: AnalysisTarget & { before?: number }): Promise<Reply<AnalysisHistoryItem<MetadataSummary>[]>>;
         metadataFiles(input: AnalysisTarget & { resultId: string; offset: number; limit: number }): Promise<Reply<MetadataPage>>;
         metadataPreview(input: AnalysisTarget & { resultId: string; versionId: string; embedded?: boolean }): Promise<Reply<MetadataPreview | null>>;
+        metadataComparisonPreview(input: MetadataSelection & { fileSha256: string; side: MetadataComparisonSide }): Promise<Reply<MetadataPreview>>;
+        metadataLayerPage(input: MetadataSelection & { fileSha256: string; page: number }): Promise<Reply<{ before: string; after: string }>>;
         metadataLocation(input: AnalysisTarget & { resultId: string; versionId: string }): Promise<Reply<ExifLocation | null>>;
         metadataDeep(input: MetadataSelection): Promise<Reply<MetadataDeep>>;
         metadataProtectedTag(input: MetadataSelection & { fileSha256: string; reader: string; key: string }): Promise<Reply<unknown>>;
@@ -892,8 +913,9 @@ declare global {
         gitDiff(input: GitCard & { path: string; side: GitSide; revision: string }): Promise<Reply<GitPatch>>;
         gitMutate(input: GitCard & { action: GitAction; revision: string }): Promise<Reply<GitSnapshot>>;
         changeDirectory(input: { projectId: string; nodeId: string; baseRevision: number; change: DirectoryChange }): Promise<Reply<boolean>>;
-        pipelineScopePixels(input: { projectId: string; targetId: string; scopeId: string; draft?: SchemeDocument }): Promise<Reply<{ src: string }>>;
-        scopePixels(input: AssetSelection): Promise<Reply<{ src: string }>>;
+        pipelineScopePixels(input: { projectId: string; targetId: string; scopeId: string; draft?: SchemeDocument; sampleMode?: 'exposure' | 'native' }): Promise<Reply<{ src: string }>>;
+        scopePixels(input: AssetSelection & { sampleMode?: 'exposure' | 'native' }): Promise<Reply<{ src: string }>>;
+        liveEditorScopeOutput(input: AssetSelection): Promise<Reply<AssetRef>>;
         previewAsset(input: AssetSelection & { videoFrame?: boolean }): Promise<Reply<AssetPreview>>;
         previewLayoutInput(input: { projectId: string; targetId: string; linkId: string; sourceRevision: string; versionId: string; format: AssetFormat }): Promise<Reply<AssetPreview>>;
         viewerAsset(input: AssetSelection & { audioCompatibility?: boolean; editorPixels?: boolean }): Promise<Reply<{ src: string; media: boolean; bytes: number; pdf?: boolean }>>;

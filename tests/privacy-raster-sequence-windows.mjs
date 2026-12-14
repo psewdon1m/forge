@@ -294,23 +294,21 @@ many[0].save(target/'over-budget.gif',save_all=True,append_images=many[1:],durat
   const editor = page.getByRole('region', { name: 'Content Redaction review' });
   const canvas = editor.getByTestId('redaction-canvas');
   const preview = editor.getByRole('button', { name: 'Preview final' });
-  const approve = editor.getByRole('button', { name: 'Approve final preview' });
-  const execute = editor.getByRole('button', { name: 'Run verified redaction' });
-  await expect(execute).toBeDisabled();
+  const imageAfter = canvas.getByRole('img', { name: 'Final redaction preview' });
+  const execute = editor.getByRole('button', { name: 'Render', exact: true });
 
   const approved = [];
   for (const [index, fixture] of fixtures.entries()) {
     await editor.getByRole('button', { name: new RegExp(`^Source ${index + 1} ·`) }).click();
     const pages = [];
     const label = fixture.animated ? 'State' : 'Page';
-    if (fixture.animated) await expect(editor.getByText(/Animation timing and looping are removed/)).toBeVisible();
+    if (fixture.animated) await expect(editor.getByText('Output: one PDF page per state.')).toBeVisible();
     let copiedMask;
     if (index === 0) {
-      const previews = editor.getByRole('navigation', { name: 'Animation states' }).getByTestId('redaction-page-thumbnail');
-      await expect(previews).toHaveCount(1);
-      await editor.getByRole('button', { name: 'Load thumbnails', exact: true }).click();
-      await expect(previews).toHaveCount(fixture.pages, { timeout: 25_000 });
-      await editor.getByRole('button', { name: 'State 2 Needs review', exact: true }).click();
+      const states = editor.getByRole('navigation', { name: 'Animation states' }).getByRole('button');
+      await expect(states).toHaveCount(fixture.pages, { timeout: 25_000 });
+      await editor.getByRole('button', { name: 'State 2', exact: true }).click();
+      await editor.getByRole('button', { name: 'Black box' }).click();
       await expect(canvas).toHaveClass(/editable/);
       await canvas.scrollIntoViewIfNeeded();
       await expect.poll(() => canvas.evaluate(element => {
@@ -322,6 +320,7 @@ many[0].save(target/'over-budget.gif',save_all=True,append_images=many[1:],durat
       await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.18);
       await page.mouse.down();
       await page.mouse.move(box.x + box.width * 0.65, box.y + box.height * 0.7, { steps: 6 });
+      await expect(canvas.locator('.redaction-region')).toBeVisible();
       await page.mouse.up();
       await expect(editor.getByRole('heading', { name: '1 mask' })).toBeVisible();
       const current = await page.evaluate(async ({ targetId, sourceVersion }) => {
@@ -337,14 +336,14 @@ many[0].save(target/'over-budget.gif',save_all=True,append_images=many[1:],durat
       await expect(editor.getByRole('status').filter({ hasText: 'Mask applied to 3 of 3 destinations' })).toBeVisible();
     }
     for (let number = 1; number <= fixture.pages; number++) {
-      const button = editor.getByRole('button', { name: `${label} ${number} Needs review` });
+      const button = editor.getByRole('button', { name: new RegExp(`^${label} ${number}(?:$| ·)`) });
       await expect(button).toBeVisible();
       if (number > 1 || copiedMask) await button.click();
       await expect(preview).toBeEnabled();
       if (copiedMask) await expect(editor.getByRole('heading', { name: '1 mask' })).toBeVisible();
       await preview.click();
-      await expect(approve).toBeEnabled();
-      const pixels = await capture(canvas.getByRole('img', { name: 'Final redaction preview' }));
+      await expect(imageAfter).toBeVisible();
+      const pixels = await capture(imageAfter);
       const expected = Buffer.from(decoded[index][number - 1].pixels);
       if (copiedMask) {
         const { x0, y0, x1, y1 } = copiedMask;
@@ -353,9 +352,6 @@ many[0].save(target/'over-budget.gif',save_all=True,append_images=many[1:],durat
       assert.deepEqual(pixels.pixels, expected);
       pages.push({ width: pixels.width, height: pixels.height, widthMpt: pixels.width * 750,
         heightMpt: pixels.height * 750, pixelSha256: digest(pixels.pixels) });
-      await approve.click();
-      await expect(editor.getByRole('button', { name: `${label} ${number} Approved` })).toBeVisible();
-      if (index < fixtures.length - 1 || number < fixture.pages) await expect(execute).toBeDisabled();
     }
     approved.push(pages);
   }
@@ -394,9 +390,10 @@ many[0].save(target/'over-budget.gif',save_all=True,append_images=many[1:],durat
     return api.runWorkflow({ projectId: space.projectId, nodeId });
   }, target);
   const playback = editor.getByRole('checkbox', { name: 'Preserve animation' });
+  await editor.getByLabel('Redaction settings').click();
   await playback.click();
   await expect(playback).toBeChecked();
-  await expect(editor.getByText(/Verified APNG preserves frame timing/)).toBeVisible();
+  await expect(editor.getByText('Output: APNG with frame timing.')).toBeVisible();
   assert((await changeSaverPolicy(rasterPolicy)).ok);
   const stalePdf = await runWorkflow(saver);
   assert(stalePdf.ok && stalePdf.value.failed === 1, JSON.stringify(stalePdf));
@@ -442,8 +439,9 @@ many[0].save(target/'over-budget.gif',save_all=True,append_images=many[1:],durat
     const { space } = (await api.view()).value;
     return (await api.datasetWorkbook({ projectId: space.projectId, nodeId })).value;
   }, redactionData);
-  assert.match(JSON.stringify(animationData), /All approved animation states and playback timing/u);
+  assert.match(JSON.stringify(animationData), /All animation states and playback timing/u);
   assert(!JSON.stringify(animationData).includes('HOST-TEST-123'));
+  if (!await playback.isVisible()) await editor.getByLabel('Redaction settings').click();
   await playback.click();
   await expect(playback).not.toBeChecked();
   const staleApng = await runWorkflow(saver);

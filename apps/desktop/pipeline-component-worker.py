@@ -11,7 +11,7 @@ from threading import Thread
 
 import numpy as np
 import onnxruntime as ort
-from PIL import Image
+from PIL import Image, ImageChops, ImageOps
 
 MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
@@ -174,6 +174,16 @@ def main():
                      {"prompt": "square", "points": [], "candidate": 0}, probe=True)
         if output.size != image.size or output.mode != "L":
             raise ValueError("Model probe returned an invalid image")
+    elif mode == "--cutout" and component == "biRefNetV2" and len(arguments) == 2:
+        source_file, output_file = map(Path, arguments)
+        with Image.open(source_file) as source:
+            if source.width * source.height > 100_000_000:
+                raise ValueError("Image exceeds the Auto Mask pixel limit")
+            image = ImageOps.exif_transpose(source).convert("RGBA")
+        foreground = birefnet(Path(directory), image.convert("RGB"))
+        image.putalpha(ImageChops.multiply(image.getchannel("A"), foreground))
+        with output_file.open("xb") as destination:
+            image.save(destination, format="PNG")
     elif mode == "--run" and len(arguments) == 3:
         process_files(component, Path(directory), arguments)
     elif mode == "--worker" and not arguments:

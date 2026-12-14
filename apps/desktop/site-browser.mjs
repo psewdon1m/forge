@@ -80,6 +80,7 @@ export class SiteBrowser {
   #xrayExecutable;
   #trackAlt;
   #leftAltDown;
+  #onHardReload;
   #bounds;
   #popup;
   #candidate;
@@ -90,7 +91,7 @@ export class SiteBrowser {
     address: '', title: '', status: 'Enter an HTTPS address to open a page.', level: 'ready',
   };
 
-  constructor(window, { projectId, plainId, anonymous, profileDirectory, xrayExecutable, configureTestCertificate, trackAlt, leftAltDown, url, cinema = false }) {
+  constructor(window, { projectId, plainId, anonymous, profileDirectory, xrayExecutable, configureTestCertificate, trackAlt, leftAltDown, onHardReload, url, cinema = false }) {
     this.#window = window;
     this.#cinema = cinema;
     this.#partition = sitePartition(projectId, plainId, anonymous);
@@ -106,6 +107,7 @@ export class SiteBrowser {
     this.#muted = this.#local.settings.muted === true;
     this.#trackAlt = trackAlt;
     this.#leftAltDown = leftAltDown;
+    this.#onHardReload = onHardReload;
     this.#downloads = new SiteDownloads(this.#profile, profileDirectory, () => this.#emit());
     window.on('resize', this.#layout);
     this.#ready = (async () => {
@@ -397,6 +399,13 @@ export class SiteBrowser {
     contents.on('leave-html-full-screen', () => { htmlFullscreen = false; });
     contents.on('before-input-event', (event, input) => {
       this.#trackAlt(input);
+      if (active() && view.getVisible() && !this.#popup && input.type === 'keyDown' && input.control &&
+          !input.alt && !input.meta && !input.isComposing &&
+          (input.code === 'KeyR' || input.key.toLowerCase() === 'г')) {
+        event.preventDefault();
+        if (!input.isAutoRepeat) this.history(input.shift ? 'hard-reload' : 'reload');
+        return;
+      }
       if (this.#cinema && active() && view.getVisible() && !this.#popup && this.#controls?.onCinemaShortcut &&
           input.type === 'keyDown' && input.key === 'Tab' && !input.isComposing && !input.shift && !input.alt && !input.meta) {
         event.preventDefault();
@@ -489,6 +498,10 @@ export class SiteBrowser {
     if (action === 'back' && history.canGoBack()) history.goBack();
     if (action === 'forward' && history.canGoForward()) history.goForward();
     if (action === 'reload') contents.reload();
+    if (action === 'hard-reload') {
+      contents.reloadIgnoringCache();
+      this.#onHardReload?.();
+    }
   }
 
   startLogin() {

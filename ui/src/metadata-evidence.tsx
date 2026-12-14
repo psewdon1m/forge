@@ -85,8 +85,10 @@ export function RawMetadata({ projectId, targetId, resultId, versionId, sourceTa
   }
 
   return <section className="metadata-evidence" aria-label="Raw metadata" aria-busy={busy}>
-    {canRerun && <button type="button" disabled={busy} onClick={() => void scan()}>Re-run Deep</button>}
-    {report && <button type="button" disabled={busy} onClick={() => void exportReport()}>Export inspection summary</button>}
+    {(canRerun || report) && <div className="metadata-report-actions">
+      {canRerun && <button type="button" disabled={busy} onClick={() => void scan()}>Re-run Deep</button>}
+      {report && <button type="button" disabled={busy} onClick={() => void exportReport()}>Export inspection summary</button>}
+    </div>}
     {busy && <p role="status">Reading metadata…</p>}
     {message && <p role="status">{message}</p>}
     {report?.extractors.map(({ tool, version, status, reason, tags, protectedPathTags }) => {
@@ -120,14 +122,14 @@ function Observation({ title, data }: { title: string; data: MetadataObservation
   const { state: { createdAt, modifiedAt, zone, sidecars }, observedAt } = data;
   return <section aria-label={title}>
     <h4>{title}</h4>
-    <dl className="metadata-properties">
-      <dt>Observed</dt><dd>{new Date(observedAt).toLocaleString()}</dd>
-      <dt>Original created</dt><dd>{new Date(createdAt).toLocaleString()}</dd>
-      <dt>Original modified</dt><dd>{new Date(modifiedAt).toLocaleString()}</dd>
-      <dt>Zone.Identifier</dt><dd>{zoneStatus[zone.status]}{zone.zoneId === undefined ? '' : ' · Zone ' + zone.zoneId}</dd>
-      {zone.hostUrl && <><dt>Download URL</dt><dd>{zone.hostUrl}</dd></>}
-      {zone.referrerUrl && <><dt>Referrer URL</dt><dd>{zone.referrerUrl}</dd></>}
-      {!!sidecars?.length && <><dt>Related sidecars</dt><dd>{sidecars.join(', ')}</dd></>}
+    <dl className="metadata-properties metadata-origin-properties">
+      <div><dt>Observed</dt><dd>{new Date(observedAt).toLocaleString()}</dd></div>
+      <div><dt>Original created</dt><dd>{new Date(createdAt).toLocaleString()}</dd></div>
+      <div><dt>Original modified</dt><dd>{new Date(modifiedAt).toLocaleString()}</dd></div>
+      <div><dt>Zone.Identifier</dt><dd>{zoneStatus[zone.status]}{zone.zoneId === undefined ? '' : ' · Zone ' + zone.zoneId}</dd></div>
+      {zone.hostUrl && <div><dt>Download URL</dt><dd>{zone.hostUrl}</dd></div>}
+      {zone.referrerUrl && <div><dt>Referrer URL</dt><dd>{zone.referrerUrl}</dd></div>}
+      {!!sidecars?.length && <div><dt>Related sidecars</dt><dd>{sidecars.join(', ')}</dd></div>}
     </dl>
   </section>;
 }

@@ -1,7 +1,8 @@
 import type { AssetRef, AssetSelection } from './project-api';
+import { toSrgb, type ExposurePixels, type ExposureRead } from './exposure-analysis';
 
 export type ScopeSource = AssetSelection & { asset: Pick<AssetRef, 'name' | 'format'>; viewer?: boolean };
-export type ScopeBufferSource = { key: string; family: string; name: string; read: () => Promise<ScopeFrame> };
+export type ScopeBufferSource = { key: string; family: string; name: string; read: () => Promise<ScopeFrame>; readExposure?: (sample: ExposureRead) => Promise<ScopeFrame> };
 type ScopePixelsReply = ReturnType<NonNullable<Window['forge']>['project']['scopePixels']>;
 
 export async function loadScopePixels(request: ScopePixelsReply): Promise<ScopeFrame> {
@@ -17,6 +18,24 @@ export async function loadScopePixels(request: ScopePixelsReply): Promise<ScopeF
     const width = view.getUint32(0, true);
     const height = view.getUint32(4, true);
     const end = 8 + width * height * 4;
+    if (width && height && buffer.byteLength === 16 + width * height * 16 && view.getUint32(8, false) === 0x46455831) {
+      const encoding = view.getUint32(12, true);
+      if (encoding < 1 || encoding > 3) throw new Error('Unknown exposure sample encoding.');
+      const data = new Float32Array(buffer, 16, width * height * 4);
+      const input = encoding === 1 ? 'linear' : encoding === 2 ? 'encoded' : 'native';
+      const scale = Math.min(1, 960 / Math.max(width, height));
+      const pixels = new ImageData(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
+      for (let y = 0; y < pixels.height; y++) for (let x = 0; x < pixels.width; x++) {
+        const from = 4 * (Math.floor(y * height / pixels.height) * width + Math.floor(x * width / pixels.width));
+        const to = (y * pixels.width + x) * 4;
+        for (let channel = 0; channel < 3; channel++) {
+          const sample = data[from + channel];
+          pixels.data[to + channel] = (input === 'linear' ? toSrgb(sample) : sample) * 255;
+        }
+        pixels.data[to + 3] = 255 * data[from + 3];
+      }
+      return { pixels, exposure: { width, height, data, input } };
+    }
     const hasSceneRange = buffer.byteLength === end + 16 &&
       String.fromCharCode(...new Uint8Array(buffer, end, 4)) === 'FSR1';
     if (!width || !height || (buffer.byteLength !== end && !hasSceneRange)) {
@@ -34,6 +53,7 @@ export async function loadScopePixels(request: ScopePixelsReply): Promise<ScopeF
 }
 export type ScopeFrame = {
   pixels: ImageData;
+  exposure?: ExposurePixels;
   time?: number;
   sceneRange?: { aboveWhite: number; belowBlack: number; peak: number };
 };
@@ -48,6 +68,18 @@ type Entry = {
 
 const entries = new Map<string, Entry>();
 let videoSources = new Set<string>();
+const additionalVideoSources = new Map<string, number>();
+
+export function trackScopeVideo(key: string) {
+  additionalVideoSources.set(key, (additionalVideoSources.get(key) ?? 0) + 1);
+  return () => {
+    const count = (additionalVideoSources.get(key) ?? 1) - 1;
+    if (count) additionalVideoSources.set(key, count);
+    else additionalVideoSources.delete(key);
+    const entry = entries.get(key);
+    if (entry) removeUnused(key, entry);
+  };
+}
 
 export function scopeMediaKey({ projectId, versionId }: AssetSelection) {
   return projectId + ':' + versionId;
@@ -61,11 +93,11 @@ export function updateScopeVideoSources(sources: Iterable<ScopeSource>) {
 }
 
 function removeUnused(key: string, entry: Entry) {
-  if (!entry.listeners.size && !entry.pending && !videoSources.has(key)) entries.delete(key);
+  if (!entry.listeners.size && !entry.pending && !tracksScopeVideo(key)) entries.delete(key);
 }
 
 export function tracksScopeVideo(key: string) {
-  return videoSources.has(key);
+  return videoSources.has(key) || additionalVideoSources.has(key);
 }
 
 export function getScopeMedia(key: string) {

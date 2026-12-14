@@ -13,7 +13,7 @@ export const guide: DocChapter[] = [
           { title: 'Build a small project', steps: [
             'Choose New project and press Ctrl+S to give it a name and select its folder. You can also open an existing Forge project by choosing its folder.',
             'On Space, choose Import files or drop two photos from Windows Explorer. Forge places one File node per accepted file.',
-            'Use Add object or press Tab over the canvas to add a Gallery. Connect each File output to Gallery’s Files input.',
+            'Open New node or press Tab over the canvas and choose Gallery. Connect each File output to Gallery’s Files input.',
             'Open Gallery to inspect both items. Connect Gallery’s Visuals output to Palette’s Media input to see a color analysis.',
           ] },
           { title: 'Choose the right canvas', terms: [
@@ -31,7 +31,7 @@ export const guide: DocChapter[] = [
         sections: [
           { title: 'From draft to project', paragraphs: [
             'New project starts a draft. Use Save Project or Save Project As to select a permanent folder. Forge can offer recovery for drafts with edits after an interrupted session. Closing a draft with unsaved work gives you a choice to save or discard it.',
-            'A saved project opens as a tab. Switch between tabs to work on different projects. The Welcome screen and Open Recent list projects whose saved folders are still available. If you moved a project, choose Open project and browse to its current folder.',
+            'A saved project opens as a tab. Ctrl-click project cards on Welcome to open several background tabs without leaving the page. Switch between tabs to work on different projects. If you moved a project, choose Open project and browse to its current folder.',
           ] },
           { title: 'Return from the Windows tray', paragraphs: [
             'Closing the window sends Forge to the tray. Left-click or right-click the tray icon and choose Open Forge to return, or Quit Forge to close the app.',
@@ -46,7 +46,7 @@ export const guide: DocChapter[] = [
       },
       {
         id: 'project-revisions', title: 'Undo, save and revisions',
-        summary: 'Use undo for a recent edit, mark a point in the project’s history with Save Version, and use Documentary for a snapshot of selected inputs.',
+        summary: 'Use undo for a recent edit, mark a point in the project’s history with Save Version, and use Documentation for a snapshot of selected inputs.',
         sections: [
           { title: 'Undo and saved revisions', paragraphs: [
             'Use Undo and Redo from the toolbar or Edit menu. Undoing an edit can restore a removed node or connection. Save Project commits pending work. Save Version creates a revision you can identify later.',
@@ -54,7 +54,7 @@ export const guide: DocChapter[] = [
           ] },
           { title: 'Three records with different purposes', terms: [
             ['Project revision', 'A version of the project state, including objects and links.'],
-            ['Documentary revision', 'A published set of files made by one Documentary node. The node shows the latest successful result.'],
+            ['Documentation revision', 'A published set of files made by one Documentation node. The node shows the latest successful result.'],
             ['.history event', 'A small text record of a supported operation, with its time, trigger, result, run ID and Forge version.'],
           ] },
         ],
@@ -74,12 +74,13 @@ export const guide: DocChapter[] = [
           { title: 'Move around', terms: [
             ['Pan and zoom', 'Hold Space or enable the hand button in the canvas controls. Then drag with the left mouse button or slide two fingers on the touchpad to pan. Press Escape to exit the hand tool. Use the wheel to zoom outside pan mode, or pinch to zoom. Drag the viewport rectangle in the minimap to move a long distance.'],
             ['Fit all and Reset view', 'Fit all frames the content. Press Space twice quickly on the canvas to invoke it. Reset view returns to the canvas origin and 100% zoom.'],
-            ['Open a Plain', 'Use the arrow in a node header, double-click the node, or focus it and press Enter. Back, Esc or Alt + mouse wheel returns to the parent view where supported.'],
+            ['Open a Plain', 'Use the arrow in a node header, double-click the node, or focus it and press Enter. Click the project name in the title-bar path to return to Space. Esc or Alt + mouse wheel also returns where supported.'],
             ['Canvas footer', 'Space, Scheme and Pipeline show their own object and link counts and zoom controls. Other views use that area for their content.'],
             ['Control hints', 'Rest the pointer on a button, field or port for about a second to see a short explanation. Move the pointer to dismiss it.'],
           ] },
           { title: 'Create and arrange objects', paragraphs: [
-            'Press Tab with the pointer on the canvas to open the creation menu near the cursor. Right-click for editing commands. Drag a node by its header or body to reposition it. Select multiple items before moving, copying or deleting a selection.',
+            'Press Tab with the pointer on Space, Scheme or Pipeline to open the node menu. The available nodes are listed alphabetically in two columns. Right-click for editing commands. Drag a node by its header or body to reposition it. Select multiple items before moving, copying or deleting a selection.',
+            'Ctrl-drag a Note to duplicate its current text. Click close to an arrow’s line or head to select it. Drag its endpoint or Bézier markers to reshape it. Connect labeled ports and use View → Data Links to inspect their accepted types.',
             'Use Group selection or draw a group frame. Drag the group frame to move its members together. Grab a member itself to move it individually. You can select, copy or delete members as ordinary objects.',
             'Use the Color menu on Space or Scheme to mark objects, arrows and groups where supported. A mixed selection can receive one color. Pipeline supports group colors. The minimap reflects assigned colors and Reset color restores the default.',
           ] },
@@ -91,22 +92,22 @@ export const guide: DocChapter[] = [
         summary: 'Build a diagram using figures, notes, checklists, files and arrows. Scheme has its own camera and canvas contents.',
         sections: [
           { title: 'Figures and arrows', paragraphs: [
-            'Add a rectangle, circle, diamond, note or checklist. Use the arrow tools to draw straight or Bézier arrows between items. When drawing an arrow into empty space, choose a figure to create at its endpoint or finish the arrow there.',
+            'Add a rectangle, circle, diamond, note or checklist. Use the arrow tools to draw straight or Bézier arrows between items. When drawing an arrow into empty space, choose a figure to create at its endpoint or finish the arrow there. Select an existing arrow and drag its endpoints or Bézier points to edit it. Drop an endpoint on an object to attach it.',
             'A typed text wire works differently from a drawn arrow. TXT and Markdown files offer a Text output. Drag a compatible text wire onto empty space to see possible targets or add a Junction. Other imported Scheme files can be opened on the canvas.',
           ] },
           { title: 'Move a canvas between projects', paragraphs: [
             'Use Save canvas to write Scheme’s JSON description. Use Import canvas to explicitly load that description into a Scheme. Import files and Explorer drop treat a JSON file as a normal File node.',
-            'Scheme’s Data output exposes diagram data on Space. Connect it to Documentary to render a PDF of that Scheme, or select it as context in Intelligent.',
+            'Scheme’s Data output exposes diagram data on Space. Connect it to Documentation to render a PDF of that Scheme, or select it as context in Intelligent.',
           ] },
         ],
         related: ['typed-connections', 'file-import', 'node-scheme', 'node-documentary'],
       },
       {
         id: 'pipeline-graph', title: 'Build an image Pipeline',
-        summary: 'Pipeline evaluates images through processing nodes to Viewer, scopes and Export. Media inputs supply Viewer and audio scopes.',
+        summary: 'Pipeline evaluates images through processing nodes to Viewer, scopes and Export. Media inputs supply Viewer, exposure monitors and audio scopes.',
         sections: [
           { title: 'From image input to result', steps: [
-            'On Space, connect a supported file, a Gallery, or a compatible Pool output to Pipeline’s Image input. JPG, PNG, camera RAW and OpenEXR are supported direct file inputs.',
+            'On Space, connect a supported file, a Gallery, a compatible Pool output or a Reference Monitor to Pipeline’s Image input. JPG, PNG, camera RAW and OpenEXR are supported direct file inputs.',
             'Open Pipeline. Import supplies the current input image on the inner canvas. To work on a different individual image, change the linked File on Space.',
             'Press Tab to add a processing node such as Tonal Adjustment. Connect Import to its Image in, then connect Image out to Viewer. Adjust a control and watch the preview update.',
             'Connect the result to Export to make it available from Pipeline’s Image output on Space. Run batch applies the setup to multiple inputs and publishes files on Batch.',
@@ -116,7 +117,7 @@ export const guide: DocChapter[] = [
             'View keeps the last rendered image visible while the next preview is being prepared. Pipeline preview quality controls the working preview resolution. The final Export path uses the graph’s image result.',
           ] },
         ],
-        related: ['pipeline-endpoints', 'pipeline-color', 'pipeline-compositing', 'settings-performance'],
+        related: ['pipeline-endpoints', 'pipeline-color', 'pipeline-compositing', 'pipeline-monitors', 'pipeline-components', 'settings-performance'],
       },
     ],
   },
@@ -135,9 +136,10 @@ export const guide: DocChapter[] = [
             ['Format checks', 'Forge checks the contents in addition to the extension. A format reader may impose its own limits for dimensions, decode size, page count or supported encoding.'],
           ] },
           { title: 'What goes into the project', paragraphs: [
-            'A file already within the project root can be referenced at its existing path. A supported external file can be copied into project assets. If Forge finds the same stored bytes, a repeat import can add another node that points to the existing version. The same version can be used from different levels of the project.',
+            'A file already within the project root can be referenced at its existing path. A supported external file can be copied into project assets. If Forge finds the same registered bytes, a repeat import can add another node that points to the existing version. When searching unregistered working files takes longer than the interactive import budget, Forge stores its own copy and continues. The same version can be used from different levels of the project.',
             'Two files with the same name can contain different data. Forge keeps version references for project history. Deleting a card from the canvas removes the reference from the active view. Historical revisions can still need the file.',
-            'Review the import report for individual failures. You can cancel a copy while it is running. Finishing import indicates that Forge is completing the commit.',
+            'Review the import report for individual failures. You can cancel a copy while it is running. Finishing import indicates that Forge is completing the commit. Space shows the new cards before background Pipeline previews finish refreshing.',
+            'To investigate a slow import, open Logs and choose Files. The event distinguishes dialog, drag and drop, and clipboard. Duration for a selected file begins after confirmation in the file picker. For imports into Layout, choose Layout.',
           ] },
         ],
         related: ['live-file-sources', 'file-formats', 'file-viewer', 'backup-restore'],
@@ -193,7 +195,7 @@ export const guide: DocChapter[] = [
       },
       {
         id: 'file-viewer', title: 'Preview and inspect files',
-        summary: 'Open a file from Space, Scheme, Gallery, Documentary or Pool. The viewer fits available media within the window and preserves its aspect ratio.',
+        summary: 'Open a file from Space, Scheme, Gallery, Documentation or Pool. The viewer fits available media within the window and preserves its aspect ratio.',
         sections: [
           { title: 'Images and pages', paragraphs: [
             'The viewer fits the complete picture and uses its normal background around the media. Bars encoded in a file keep their original appearance. Open a still image, scroll to zoom and press Space twice to reset its view.',
@@ -201,7 +203,7 @@ export const guide: DocChapter[] = [
             'Use the page controls to move through a multipage document. Text previews show an excerpt. The full text view uses pages for longer files.',
             'DOCX opens as a read-only document with its page layout, fonts, paragraph formatting, tables and images. Scroll to read the next page. Forge shows a notice when a font needs a substitute.',
             'Hold Ctrl while scrolling to zoom in a DOCX or PDF, both in the file viewer and in Editor.',
-            'For XLSX, choose a worksheet in the Sheet menu. CSV and TSV open as single tables. The Rows and Columns controls move through large tables. Enter a page number and press Enter to jump directly.',
+            'Scroll vertically or horizontally to explore the entire table. For XLSX, choose a worksheet in the Sheet menu. Double-click a cell to read its full value.',
             'Use Esc or Alt + mouse wheel to leave the file viewer. To work on a copy in another application, use the available file actions such as Download original or, for eligible documents, Edit copy and Import changes.',
           ] },
           { title: 'Playback and 3D', terms: [
@@ -255,7 +257,7 @@ export const guide: DocChapter[] = [
             ['ExportPath and Signal', 'A project-relative folder and a pulse that starts work. Connect both result data and Signal to automate a dependent operation.'],
           ] },
           { title: 'Live input or snapshot', paragraphs: [
-            'Note, Pool and many analysis nodes show current upstream data. Gallery captures accepted files into its own ordered collection. Documentary captures a revision on a run. Dataset can display linked sheets next to its own editable sheets.',
+            'Note, Pool and many analysis nodes show current upstream data. Gallery captures accepted files into its own ordered collection. Documentation captures a revision on a run. Dataset can display linked sheets next to its own editable sheets.',
             'Junction routes an upstream value and preserves downstream compatibility. Pool collects different types and lets each consumer select matching data. A group organizes the canvas visually.',
           ] },
         ],
@@ -272,11 +274,11 @@ export const guide: DocChapter[] = [
         summary: 'A Signal starts a task. The next task starts after a successful result has been published.',
         keywords: 'trigger signal documentary saver compressor converter schedule workflow history tutorial editor video render nvenc',
         sections: [
-          { title: 'Example · Documentary to Saver', steps: [
-            'Connect a File, Directory’s Files, or Scheme’s Data to Documentary’s Assets.',
-            'Connect Signal Button’s Signal to Documentary’s Signal input. Connect Documentary’s Signal output to Saver’s Signal input.',
+          { title: 'Example · Documentation to Saver', steps: [
+            'Connect a File, Directory’s Files, or Scheme’s Data to Documentation’s Assets.',
+            'Connect Signal Button’s Signal to Documentation’s Signal input. Connect Documentation’s Signal output to Saver’s Signal input.',
             'Choose Patch if you want the individual revision files, or Archive if you want one ZIP. Connect that output to Saver’s Files input.',
-            'Set Saver’s destination or wire Documentary’s Export path to Saver. Press Pulse and wait for Documentary to finish. Saver then receives the signal and saves its chosen result.',
+            'Set Saver’s destination or wire Documentation’s Export path to Saver. Press Pulse and wait for Documentation to finish. Saver then receives the signal and saves its chosen result.',
           ] },
           { title: 'Example · Render Editor video and save it', steps: [
             'Connect one video File card to Editor’s Files input. Edit the clips in the workbench. The editing preview updates as you work.',
@@ -304,7 +306,7 @@ export const guide: DocChapter[] = [
         summary: 'Find one text file per supported event in the project’s .history folder. Use Logs for detailed application diagnostics.',
         sections: [
           { title: 'Which events are recorded', paragraphs: [
-            'History includes Documentary, Converter, Compressor, Metadata Cleaner, Layout export and Saver results along with each Indicator activation. Creating or restoring a full project archive and removing a project from Forge also have entries where the project folder is available.',
+            'History includes Documentation, Converter, Compressor, Metadata Cleaner, Layout export and Saver results along with each Indicator activation. Creating or restoring a full project archive and removing a project from Forge also have entries where the project folder is available.',
             'Each line records the event time, cause, action or node, result, run UUID and Forge version. Search Logs by that UUID to trace the same pulse. Indicator entries use the shared arrival timestamp for their branch.',
           ] },
           { title: 'Identify the trigger', terms: [

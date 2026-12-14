@@ -43,7 +43,7 @@ try {
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width);
   };
   const canvasCard = id => page.locator(`.react-flow__node[data-id="${id}"]`);
-  const back = () => button(page.locator('.plain-header'), 'Back');
+  const back = () => button(page.getByRole('navigation', { name: 'Workspace path' }), 'Back');
   const canvas = page.getByLabel('Space canvas', { exact: true });
   const camera = () => canvas.locator('.react-flow__viewport').evaluate(element => element.style.transform);
   const nextPaint = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -75,16 +75,17 @@ try {
     await fit();
     await button(page, 'Zoom out').click();
     await card.press('Enter');
-    const pane = page.getByRole('region', { name, exact: true });
-    const header = pane.locator('.plain-header');
-    await expect(header.getByRole('heading', { name, exact: true })).toBeFocused();
+    const pane = page.getByRole('region', { name, exact: true }).and(page.locator('.plain-workbench'));
+    const currentPath = page.getByRole('navigation', { name: 'Workspace path' }).locator('[aria-current="page"]');
+    await expect(currentPath).toHaveText(name);
+    await expect(pane).toBeFocused();
     await expect(back()).toBeVisible();
     await expect(page.getByLabel('Open beside', { exact: true })).toHaveCount(0);
     await expect(page.getByRole('group', { name: 'Shown panel', exact: true })).toHaveCount(0);
     await expect(page.locator('.plain-workbench')).toHaveCount(1);
     await expect(page.locator('.statusbar')).toHaveCount(0);
     const [buttonBounds, headingBounds, contentBounds] = await Promise.all([
-      back().boundingBox(), header.getByRole('heading').boundingBox(), pane.locator('.plain-content').boundingBox(),
+      back().boundingBox(), currentPath.boundingBox(), pane.locator('.plain-content').boundingBox(),
     ]);
     assert.ok(buttonBounds && headingBounds && contentBounds);
     assert.ok(buttonBounds.x < headingBounds.x && buttonBounds.y + buttonBounds.height <= contentBounds.y);
@@ -174,7 +175,7 @@ try {
   });
   await expect.poll(native).toMatchObject({ visible: true });
   const siteBounds = (await native()).bounds;
-  const siteHeader = await sitePanel.locator('.plain-header').boundingBox();
+  const siteHeader = await page.locator('.project-chrome').boundingBox();
   assert.ok(siteHeader && siteBounds.y >= siteHeader.y + siteHeader.height);
   assert.ok(siteBounds.x >= 0 && siteBounds.width > 1200 && siteBounds.x + siteBounds.width <= 1440);
   assert.ok(Math.abs(siteBounds.y + siteBounds.height - await page.evaluate(() => window.innerHeight)) <= 1);
@@ -268,13 +269,13 @@ try {
   await leaveAndCheckView(() => page.keyboard.press('Escape'));
   await expect(page.getByLabel('Space status', { exact: true })).toBeVisible();
 
-  await chromeCommand(page, 'Add object', 'Add Layout');
+  await chromeCommand(page, 'New node', 'Layout');
   const layout = (await view()).space.nodes.find(node => node.content.typeId === 'forge.layout');
   assert.ok(layout);
   const layoutPane = await open(layout.id, 'Layout');
   await expect.poll(() => fillsContent(layoutPane.locator('.layout-frame-view'))).toBe(true);
   await back().click();
-  await chromeCommand(page, 'Add object', 'Add Calendar');
+  await chromeCommand(page, 'New node', 'Calendar');
   const calendar = (await view()).space.nodes.find(node => node.content.typeId === 'forge.calendar');
   assert.ok(calendar);
   const calendarPane = await open(calendar.id, 'Calendar');

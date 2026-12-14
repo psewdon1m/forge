@@ -49,9 +49,9 @@ try {
   const { workbook, sourceRevision } = await call('datasetWorkbook', { nodeId: dataset });
   assert(workbook.sheets.some(sheet => sheet.name === 'Inspection results'));
   assert(!JSON.stringify(workbook).includes('INSPECTOR_PRIVATE'));
-  const exportSheet = async (sheet, suffix) => {
-    const destination = path.join(run, 'sheet-' + sheet + '.' + suffix);
-    await call('exportWorkbook', { nodeId: dataset, sourceRevision, sheet, destination });
+  const exportSheet = async (sheet, suffix, revision = sourceRevision, name = 'sheet') => {
+    const destination = path.join(run, `${name}-${sheet}.${suffix}`);
+    await call('exportWorkbook', { nodeId: dataset, sourceRevision: revision, sheet, destination });
     return { destination, bytes: await readFile(destination) };
   };
   const csv = await exportSheet(0, 'csv');
@@ -71,8 +71,18 @@ try {
   const { workbook: opened } = await call('datasetRead', { path: xlsx.destination });
   assert.deepEqual(opened.sheets[0].rows[0].cells.slice(0, literals.length), literals);
   assert(opened.sheets.some(sheet => sheet.name === 'Inspection results'));
+  await apply({ kind: 'setMetadataData', id: targetId, detailed: true });
+  const { workbook: privateBook, sourceRevision: privateRevision } = await call('datasetWorkbook', { nodeId: dataset });
+  const privateIndex = privateBook.sheets.findIndex(sheet => sheet.name === 'Inspection details' && !sheet.publicReport);
+  assert(privateIndex > 0);
+  assert(privateBook.sheets[privateIndex].rows.some(row => row.cells[2] === 'Name' && row.cells[3] === 'source.json'));
+  const privateExport = await exportSheet(privateIndex, 'xlsx', privateRevision, 'private');
+  const { workbook: privateOpened } = await call('datasetRead', { path: privateExport.destination });
+  assert.deepEqual(privateOpened.sheets[privateIndex].rows.slice(1).map(row => row.cells.slice(0, 5)),
+    privateBook.sheets[privateIndex].rows.map(row => row.cells.slice(0, 5)));
   const evidence = { outcome: 'PASS', run, installed: Boolean(slot), coreSha256: createHash('sha256').update(await readFile(executable)).digest('hex'),
-    formulaLikeDatasetTextNeutralizedInCsvAndTsv: true, xlsxStringRoundTrip: true, privateInspectionTextFiltered: true };
+    formulaLikeDatasetTextNeutralizedInCsvAndTsv: true, xlsxStringRoundTrip: true, privateInspectionTextFiltered: true,
+    detailedInspectionXlsxRoundTrip: true };
   await writeFile(path.join(run, 'observations.json'), JSON.stringify(evidence, null, 2) + '\n');
   console.log(JSON.stringify(evidence));
 } finally { core.close(); }

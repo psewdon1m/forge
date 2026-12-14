@@ -53,7 +53,7 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name', { exact: true }).fill('Editor Text qualification');
   await button(page, 'Create project').click();
-  await chromeCommand(page, 'Add object', 'Add Pipeline');
+  await chromeCommand(page, 'New node', 'Pipeline');
   const editorId = (await state()).nodes.find(item => item.content.typeId === 'forge.pipeline').id;
   const editor = page.getByLabel('Space canvas', { exact: true }).locator(`.react-flow__node[data-id="${editorId}"]`);
   const preview = editor.locator('.asset-card-preview');

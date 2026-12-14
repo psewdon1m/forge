@@ -49,10 +49,15 @@ impl CleanerMode {
 pub(crate) const SAVER: &str = "forge.saver";
 pub(crate) const INDICATOR: &str = "forge.indicator";
 pub(crate) const SIGNAL_SCHEDULE: &str = "forge.signal-schedule";
+pub(crate) const SIGNAL_DELAY: &str = "forge.signal-delay";
 pub(crate) fn signal(kind: &str) -> bool {
     matches!(
         kind,
-        "forge.signal" | "forge.signal-button" | SIGNAL_SCHEDULE | "forge.signal-timer"
+        "forge.signal"
+            | "forge.signal-button"
+            | SIGNAL_SCHEDULE
+            | "forge.signal-timer"
+            | SIGNAL_DELAY
     )
 }
 
@@ -72,11 +77,18 @@ pub(crate) fn accepts_calendar_schedule(content: &Content) -> bool {
         _ => false,
     }
 }
+pub(crate) fn exposure_scope(kind: &str) -> bool {
+    matches!(
+        kind,
+        "forge.false-color" | "forge.stop-zone" | "forge.zebra"
+    )
+}
+
 pub(crate) fn scope(kind: &str) -> bool {
     matches!(
         kind,
         "forge.vectorscope" | "forge.histogram" | "forge.rgb-parade" | "forge.waveform"
-    )
+    ) || exposure_scope(kind)
 }
 
 pub(crate) fn audio_scope(kind: &str) -> bool {
@@ -175,7 +187,7 @@ pub(crate) fn known(kind: &str) -> bool {
 }
 
 pub(crate) fn accepts_signal(kind: &str) -> bool {
-    kind == INDICATOR || (known(kind) && !signal(kind))
+    matches!(kind, INDICATOR | SIGNAL_DELAY) || (known(kind) && !signal(kind))
 }
 
 pub(crate) fn produces_files(kind: &str) -> bool {
@@ -245,8 +257,11 @@ impl Document {
                 schema_version: 1,
                 payload,
                 ..
-            } if known(type_id) => {
+            } if known(type_id) || exposure_scope(type_id) => {
                 let document = Self::decode(payload)?;
+                if type_id == SIGNAL_DELAY {
+                    document.validate_signal_delay()?;
+                }
                 if type_id == METADATA_CLEANER {
                     document.cleaner_mode()?;
                 }
@@ -257,6 +272,19 @@ impl Document {
             }
             _ => Err(Error::Invalid("Choose a workflow object")),
         }
+    }
+
+    fn validate_signal_delay(&self) -> Result<()> {
+        if let Some(seconds) = self.config.get("seconds")
+            && !seconds
+                .as_u64()
+                .is_some_and(|seconds| (1..=86_400).contains(&seconds))
+        {
+            return Err(Error::Invalid(
+                "Signal Delay requires 1 to 86400 whole seconds",
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn cleaner_mode(&self) -> Result<CleanerMode> {
@@ -296,8 +324,19 @@ impl Document {
         archive_name: Option<String>,
     ) -> Result<()> {
         let mut document = Self::from_content(content)?;
+        if matches!(content, Content::Portal { type_id, .. } if exposure_scope(type_id))
+            && (output.is_some()
+                || config
+                    .as_ref()
+                    .is_some_and(|value| !value.is_object() || value.to_string().len() > 16 * 1024))
+        {
+            return Err(Error::Invalid("Invalid exposure monitor settings"));
+        }
         if let Some(config) = config {
             document.config = config;
+            if matches!(content, Content::Portal { type_id, .. } if type_id == SIGNAL_DELAY) {
+                document.validate_signal_delay()?;
+            }
             if matches!(content, Content::Portal { type_id, .. } if type_id == METADATA_CLEANER) {
                 document.cleaner_mode()?;
             }

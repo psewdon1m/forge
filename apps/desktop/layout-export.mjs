@@ -117,6 +117,21 @@ async function rasterFrame(frame, file, scratch, opaque) {
   });
 }
 
+export async function rasterizeLayoutArtwork(image, destination, scratch) {
+  const png = 'data:image/png;base64,';
+  if (image.src.startsWith(png)) {
+    await writeFile(destination, Buffer.from(image.src.slice(png.length), 'base64'), { flag: 'wx' });
+    return;
+  }
+  if (!/^data:image\/svg\+xml;base64,[a-zA-Z0-9+/=]+$/.test(image.src)) throw new Error('Could not rasterize the Layout artwork.');
+  const scale = Math.min(1, 8192 / Math.max(image.width, image.height));
+  const width = Math.max(1, Math.round(image.width * scale));
+  const height = Math.max(1, Math.round(image.height * scale));
+  await rasterFrame({ width, height, svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+    <image href="${image.src}" width="${width}" height="${height}" preserveAspectRatio="none"/></svg>` },
+    destination, scratch, false);
+}
+
 const rasterEncoders = {
   jpeg: ['-c:v', 'mjpeg', '-q:v', '1', '-pix_fmt', 'yuvj444p'],
   webp: ['-c:v', 'libwebp', '-pix_fmt', 'bgra', '-lossless', '1', '-compression_level', '6'],

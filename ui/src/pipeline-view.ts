@@ -9,7 +9,7 @@ type Source = {
   { selection: AssetSelection } |
   { projectId: string; targetId: string; viewId: string; draft?: SchemeDocument; initialDraft?: SchemeDocument; previewEdge: number; draftEdge: number; firstFor?: string; inputPort?: 'image' | 'reference' | 'depth'; pixelReadable?: boolean }
 );
-type ViewState = { ready: boolean; error?: string; src?: string; frame?: EditorFrame };
+type ViewState = { ready: boolean; error?: string; src?: string; frame?: EditorFrame; aspect?: number };
 
 type ImageApi = NonNullable<Window['forge']>['project'];
 type ImageReply = ReturnType<ImageApi['editorOpenImage']>;
@@ -161,7 +161,7 @@ class ViewRenderer {
       lease = undefined;
       previous?.release();
       const frame = 'frame' in reply.value ? reply.value.frame as EditorFrame | undefined : undefined;
-      this.report({ ready: true, src: decoded.src, frame });
+      this.report({ ready: true, src: decoded.src, frame, aspect: decoded.naturalWidth / decoded.naturalHeight });
     } catch (error) {
       if (!isDraft && !this.ended && this.desired?.key === source.key) {
         this.report({ ready: !!this.image, src: this.image?.src, error: error instanceof Error ? error.message : 'Could not load the image.' });

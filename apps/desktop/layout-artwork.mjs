@@ -148,11 +148,23 @@ function shape(layer, attributes = '') {
 }
 
 function lineMarkup(layer, attributes) {
+  if (layer.kind === 'line') {
+    const { x, y, width, height } = layer;
+    return `<line x1="${x}" y1="${layer.lineUp ? y + height : y}" x2="${x + width}" y2="${layer.lineUp ? y : y + height}"${attributes}/>`;
+  }
+  return `<path d="${layoutLinePath(layer)}" fill="none" stroke-linecap="round" stroke-linejoin="round"${attributes}/>`;
+}
+
+export function layoutLinePoints(layer) {
   const { x, y, width, height } = layer;
   const a = { x, y: layer.lineUp ? y + height : y };
   const b = { x: x + width, y: layer.lineUp ? y : y + height };
-  if (layer.kind === 'line') return `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"${attributes}/>`;
-  const [start, tip] = layer.reverse ? [b, a] : [a, b];
+  return layer.kind === 'arrow' && layer.reverse ? [b, a] : [a, b];
+}
+
+export function layoutLinePath(layer) {
+  const [start, tip] = layoutLinePoints(layer);
+  if (layer.kind === 'line') return `M${start.x} ${start.y} L${tip.x} ${tip.y}`;
   const length = Math.hypot(tip.x - start.x, tip.y - start.y);
   const ux = (tip.x - start.x) / length;
   const uy = (tip.y - start.y) / length;
@@ -160,7 +172,7 @@ function lineMarkup(layer, attributes) {
   const backX = tip.x - ux * head;
   const backY = tip.y - uy * head;
   const half = head * .54;
-  return `<path d="M${start.x} ${start.y} L${tip.x} ${tip.y} M${backX - uy * half} ${backY + ux * half} L${tip.x} ${tip.y} L${backX + uy * half} ${backY - ux * half}" fill="none" stroke-linecap="round" stroke-linejoin="round"${attributes}/>`;
+  return `M${start.x} ${start.y} L${tip.x} ${tip.y} M${backX - uy * half} ${backY + ux * half} L${tip.x} ${tip.y} L${backX + uy * half} ${backY - ux * half}`;
 }
 
 function imageMarkup(layer, image) {
@@ -371,7 +383,10 @@ export function paintLayoutFrame(frame, images, prefix, preview = false, viewpor
       const source = `<g transform="${inverseTransform(layer)}">${lowerLayers}</g>`;
       underlay = `<g pointer-events="none" mask="url(#${maskId})">${wrapFilter(source, createFilter(area, backdrop))}</g>`;
     }
-    const target = preview && layer.kind !== 'group' ? `<rect ${box(area)} fill="transparent" pointer-events="all"/>` : '';
+    const target = !preview || layer.kind === 'group' ? '' :
+      layer.kind === 'line' || layer.kind === 'arrow'
+        ? lineMarkup(layer, ' stroke="transparent" stroke-width="9" vector-effect="non-scaling-stroke" pointer-events="stroke"')
+        : `<rect ${box(area)} fill="transparent" pointer-events="all"/>`;
     const painted = wrapFilter(body, foregroundFilter);
     const artwork = glass ? `<g opacity=".18">${painted}</g>` : painted;
     if (!lowerLayers) return { markup: `<g id="${id}"${style}${selected}>${target}${artwork}</g>`, source: id };

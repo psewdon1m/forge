@@ -89,11 +89,11 @@ try {
     await links.getByRole('button', { name: 'Close links' }).click();
   }
 
-  await chromeCommand(page, 'Add object', 'Add Directory');
+  await chromeCommand(page, 'New node', 'Directory');
   await expect(page.getByText('1 objects · 0 links')).toBeVisible();
-  await chromeCommand(page, 'Add object', 'Add Metadata Inspection');
+  await chromeCommand(page, 'New node', 'Metadata Inspection');
   await expect(page.getByText('2 objects · 0 links')).toBeVisible();
-  await chromeCommand(page, 'Add object', 'Add Comparison');
+  await chromeCommand(page, 'New node', 'Comparison');
   await expect(page.getByText('3 objects · 0 links')).toBeVisible();
   const created = await view();
   const ids = Object.fromEntries(created.space.nodes.map(node => [node.content.typeId, node.id]));
@@ -157,7 +157,7 @@ try {
   await expect.poll(async () => (await api('metadataStatus', meta)).value?.state).toBe('current');
   assert.deepEqual((await api('metadataHistory', meta)).value.find(item => item.summary.id === oldMeta.id)?.summary, oldMeta);
 
-  await chromeCommand(page, 'Add object', 'Add Research');
+  await chromeCommand(page, 'New node', 'Research');
   await expect(page.getByText('4 objects · 1 links')).toBeVisible();
   const research = (await view()).space.nodes.find(node => node.content.typeId === 'forge.research').id;
   for (const [port, title] of [['fileCount', 'File count'], ['folderSize', 'Folder size']]) {
@@ -254,7 +254,7 @@ try {
   await back();
 
   const addNote = async text => {
-    await page.getByRole('button', { name: 'Add note', exact: true }).click();
+    await page.getByRole('button', { name: 'Note', exact: true }).click();
     const field = page.getByRole('textbox', { name: 'Note text' });
     await field.fill(text);
     await field.press('Escape');
@@ -296,7 +296,7 @@ try {
       lanes.every(lane => Math.hypot(lane.tip.x - lanes[0].tip.x, lane.tip.y - lanes[0].tip.y) < .1);
   })).toBe(true);
   assert.ok(await card(display).evaluate(node => {
-    const label = node.querySelector('.note-output-label').getBoundingClientRect();
+    const label = node.querySelector('.card-output-label:not(.card-input-label)').getBoundingClientRect();
     const port = node.querySelector('.react-flow__handle-right').getBoundingClientRect();
     return label.right < port.left && Math.abs((label.top + label.bottom) - (port.top + port.bottom)) <= 2;
   }));

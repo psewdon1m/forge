@@ -14,15 +14,33 @@ Choose **Editor** in Logs to find video renders and failed writes of photo or vi
 
 **Render Editor video** records the initiating action, elapsed time and the final or last attempted encoding and decoding backend. The fallback field appears when the render switches processing paths. **Settings → Performance → View render logs** opens only those render events. Live effects can use a GPU or software path independently of encoding.
 
+## Files and local components
+
+Choose **Files** in Logs or **View import logs** in Workspace settings. Import events identify the dialog, drag and drop, or clipboard. They include file counts, duration and the resulting revision where available. For dialog imports the duration starts after file selection. Canvas publication and preview loading occur after the measured request. Interactive imports limit the search for unregistered working copies. This keeps a large project tree from delaying the import.
+
+The **Components** filter in Logs includes component installation, cancellation and removal events. Search **component:Web** to see requests for hard reloads from Web and Cinema Viewer.
+
 ## Layout
 
-Choose **Layout** in Logs or **View Layout logs** in **Settings → Workspace**. Layout imports include the node and file counts. Successful workspace autosaves are Debug events. Failed saves retain their error code and reference.
+Choose **Layout** in Logs or **View Layout logs** in **Settings → Workspace**. Layout imports identify the dialog or drag and drop and include the node and file counts. **Apply Layout Auto Mask** records an attempt to create a foreground PNG. Successful workspace autosaves are Debug events. Failed saves retain their error code and reference.
 
 Use the event name to distinguish **Export frames**, **Render frames**, an individual export job and active jobs. Events include the trigger, duration and applicable counts. A partial job batch has a warning, and Export Manager names the failing jobs. The app logs a skipped export when there are no active jobs. Completed or failed export attempts also produce a project `.history` entry. Match its run UUID to the reference in Logs.
 
+## Pipeline and image scopes
+
+Choose **View component logs** in **Settings → Components** to inspect downloads, cancellations and removals for SAM 3, OWL-ViT, Whisper and OpenUSD. This filter also shows preparation of built-in tools from the managed release package when Forge needs to unpack them. Search by component name or choose **View event** on a card after a failure. Choose **Pipeline** in Logs for batch and preview events.
+
+## Research transcription
+
+Choose **Research** in Logs to find audio transcription attempts. Use the result, duration and event reference to follow up. The diagnostic record omits the recording, transcript and provider address. A canceled run has the canceled outcome. Missing local Whisper and a run with no detected speech are warnings.
+
+Choose **Image scopes** in Logs or **View image scope logs** in **Settings → Performance**. This filter shows Reference Monitor creation and failures reading source samples for Space scopes. Native and automatic high-precision exposure reads have a separate event name from standard display reads. Successful reads and transient background failures produce no event. Repeated failures are rate-limited per source or Pipeline scope.
+
+Events use controlled operation names and error codes. Model prompts, clicked coordinates, media, local paths and model download URLs are excluded from the audit export.
+
 ## File analysis
 
-Use **Metadata** in Logs or **View Metadata logs** in **Settings → File analysis** to filter those events. Metadata Inspection records the result and duration of extended scans and exports. Progress polls and preview reads are omitted. Metadata Cleaner records Safe or Uncompromising along with the completed and failed file counts. Historical and compatibility runs can show Balance or Full. A partial batch is logged as a warning. Open the linked Dataset for per-file details, including PDFs withheld because page rendering failed, and the field groups removed from successful files.
+Use **Metadata** in Logs or **View Metadata logs** in **Settings → File analysis** to filter those events. Metadata Inspection records the result and duration of extended scans and exports. Search **component:Privacy** for redaction mask searches, disclosure review and approval, and verified render results. Search **component:Dataset** for worksheet export from Signal. Progress polls and preview reads are omitted. Metadata Cleaner records Safe or Uncompromising along with the completed and failed file counts. Historical and compatibility runs can show Balance or Full. A partial batch is logged as a warning. Open the linked Dataset for per-file details, including PDFs withheld because page rendering failed, and the field groups removed from successful files.
 
 **Prepare signed Metadata runtime** records the result of an installation attempt and identifies descriptor, download or installer failures. Settings shows the current state and lets the user retry. The event payload omits metadata values, source or destination paths, recognition prompts and reports.
 
@@ -44,4 +62,4 @@ The archive contains a manifest, an audit JSONL stream, a separate error array, 
 
 From a verified managed install, `manifest.json` also records the installed package SHA-256 and the last native update job, when present. The job includes its ID, phase, source and target versions, and target package SHA-256. Match `update.job.id` to the `correlationId` of the `update-stage` event. This links the package and durable job to the UTC time at which Settings recorded preparation. The snapshot comes from the local updater without a network request. Export still works when the updater is unavailable or the app runs outside a managed install. In those cases the manifest omits `update`.
 
-Copy the Logs reference shown in Updates and match it to an `update-check` or `update-stage` event. Release-channel failures record a controlled reason. HTTP failures also record the numeric status and an approved host. A selection rejected during verification has an audit reference before any update job or ZIP exists. A package HTTP failure uses its durable job ID and records the download stage. These events exclude URLs, response bodies and transport exception text.
+Use **Updates** in Logs or **View update logs** in Settings. Copy the Logs reference shown in Updates and match it to an `update-check` or `update-stage` event. Release-channel failures record a controlled reason. HTTP failures also record the numeric status and an approved host. A selection rejected during verification has an audit reference before any update job or ZIP exists. A package HTTP failure uses its durable job ID and records the download stage. These events exclude URLs, response bodies and transport exception text.

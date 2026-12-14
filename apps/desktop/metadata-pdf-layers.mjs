@@ -7,6 +7,22 @@ const imageBudget = 2 * 1024 * 1024;
 const catalogAttachmentLimit = 64;
 const fieldLabel = /^([\p{L}\p{M}][\p{L}\p{M}\s()._-]{1,62})\s*[:;>|]\s*\S/u;
 
+export function validLayerPage(page) {
+  return Number.isSafeInteger(page) && page >= 1 && page <= pageLimit;
+}
+
+export async function reviewPdfLayerPage(rendererDirectory, source, page, sourceSha256) {
+  return withDocumentRenderer(rendererDirectory, 'workflow-pdf.html', source, async ({ size, evaluate }) => {
+    const opened = await evaluate(`window.workflowPdf.open(${size})`);
+    if ('error' in opened || page > opened.value) return;
+    const review = await evaluate(`window.workflowPdf.layers(${page}, 0, true)`);
+    const pair = review.value;
+    if (!pair || ![pair.before, pair.after].every(src => typeof src === 'string' &&
+      src.startsWith('data:image/jpeg;base64,') && src.length <= imageBudget)) return;
+    return pair;
+  }, { label: 'PDF layer page comparison', timeout: 15_000, temporarySourceSha256: sourceSha256 });
+}
+
 function matchedLine(lines, [left, top, right, bottom]) {
   let best, overlap = 0;
   for (const { box, text } of lines) {
@@ -30,7 +46,7 @@ export async function inspectPdfLayers(rendererDirectory, source, directory, ocr
     const catalogAttachments = compareCatalogAttachments ? await invoke('catalogAttachmentCount', []).catch(() => undefined) : undefined;
     const visibleBoxes = await invoke('views', []).catch(() => []);
     signal?.throwIfAborted();
-    const result = { pages, scannedPages: 0, rasterOnlyPages: 0, comparablePages: 0, partial: pages > pageLimit, regions: [] };
+    const result = { pages, scannedPages: 0, rasterOnlyPages: 0, comparablePages: 0, partial: pages > pageLimit, regions: [], changedPages: [] };
     const images = [];
     let budget = imageBudget;
     for (let page = 1; page <= Math.min(pages, pageLimit); page++) {
@@ -46,6 +62,7 @@ export async function inspectPdfLayers(rendererDirectory, source, directory, ocr
       if (compared.rasterOnly) { result.rasterOnlyPages++; continue; }
       result.comparablePages++;
       if (!compared.total) continue;
+      result.changedPages.push(page);
       if (compared.crops.length < compared.total) result.partial = true;
       if (!compared.crops.length) continue;
       const ocr = async png => {

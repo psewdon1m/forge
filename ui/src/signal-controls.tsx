@@ -8,6 +8,7 @@ export const signalTypes = {
   signalButton: 'forge.signal-button',
   signalSchedule: 'forge.signal-schedule',
   signalTimer: 'forge.signal-timer',
+  signalDelay: 'forge.signal-delay',
 } as const;
 export type SignalKind = keyof typeof signalTypes;
 export const signalInstrumentSize = { width: 232, height: 232 };
@@ -43,6 +44,7 @@ export function SignalIndicator({ title, color, selected, status, input }: {
     <div className="signal-indicator-lens" aria-hidden="true">
       {status?.pulse && status.signalAt !== undefined && <IndicatorFlash key={status.pulse} signalAt={status.signalAt} />}
     </div>
+    <span className="signal-indicator-input">Signal</span>
     {input}
   </article>;
 }
@@ -110,10 +112,11 @@ function ScheduleFace({ date, waiting }: { date?: Date; waiting: boolean }) {
 
 export function SignalControls({ kind, title, color, selected, input, output, schedules, settings, status, nextAt, disabled, onSave, onRun }: SignalControlsProps) {
   const scheduled = kind === 'signalSchedule';
+  const delayed = kind === 'signalDelay';
   const repeat = settings.timerMode === 'repeat';
   const linked = scheduled && schedules !== undefined;
   const date = typeof settings.date === 'boolean' ? undefined : settings.date;
-  const saved = scheduled ? linked ? String(settings.scheduleEntryId ?? '') : localDate(date) : String(settings.minutes ?? '');
+  const saved = scheduled ? linked ? String(settings.scheduleEntryId ?? '') : localDate(date) : String(delayed ? settings.seconds ?? 1 : settings.minutes ?? '');
   const [draft, setDraft] = useState(saved);
   const [saving, setSaving] = useState(false);
   const [pickingDate, setPickingDate] = useState(false);
@@ -125,10 +128,10 @@ export function SignalControls({ kind, title, color, selected, input, output, sc
   const liveDate = linked ? chosen && localScheduleDate(chosen.date, chosen.scheduleTime ?? '')
     : settings.scheduleEntryId ? undefined : new Date(String(settings.date ?? ''));
   const displayDate = liveDate && Number.isFinite(liveDate.valueOf()) ? liveDate : undefined;
-  const minutes = Number(draft);
-  const valid = !draft || (scheduled ? linked ? schedules.some(entry => entry.id === draft) : Boolean(typedDate)
-    : /^\d+$/.test(draft) && Number.isInteger(minutes) && minutes >= 1 && minutes <= 525600);
-  const canSave = valid && (draft !== saved || (!scheduled && Boolean(draft) && nextAt === undefined));
+  const interval = Number(draft);
+  const valid = scheduled ? !draft || (linked ? schedules.some(entry => entry.id === draft) : Boolean(typedDate))
+    : (!draft && !delayed) || (/^\d+$/.test(draft) && interval >= 1 && interval <= (delayed ? 86400 : 525600));
+  const canSave = valid && (draft !== saved || (kind === 'signalTimer' && Boolean(draft) && nextAt === undefined));
   const statusText = status?.state === 'running' ? 'Running…' : status?.state === 'error' ? status.detail || 'Failed' : '';
   function save(config: WorkflowConfig) {
     setSaving(true);
@@ -143,7 +146,7 @@ export function SignalControls({ kind, title, color, selected, input, output, sc
         disabled={busy} aria-label="Send signal" onClick={event => { event.stopPropagation(); onRun(); }}>
         Pulse
       </button> : scheduled ? <ScheduleFace date={displayDate} waiting={linked} />
-        : <Countdown nextAt={nextAt} />}
+        : <Countdown nextAt={delayed ? status?.delayUntil : nextAt} />}
     </div>
     {kind !== 'signalButton' && <form className="signal-settings nodrag nopan nowheel nokey"
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onSubmit={event => {
@@ -151,7 +154,8 @@ export function SignalControls({ kind, title, color, selected, input, output, sc
         if (busy || !canSave) return;
         save(scheduled
           ? { ...settings, date: typedDate?.toISOString() ?? '', scheduleEntryId: linked ? draft : '' }
-          : { ...settings, minutes: draft ? minutes : '', timerDueAt: draft ? Date.now() + minutes * 60_000 : '' });
+          : delayed ? { ...settings, seconds: interval }
+            : { ...settings, minutes: draft ? interval : '', timerDueAt: draft ? Date.now() + interval * 60_000 : '' });
       }}>
         {linked ? <label>Calendar mark
           <select aria-label="Calendar mark" value={draft} disabled={saving}
@@ -162,7 +166,7 @@ export function SignalControls({ kind, title, color, selected, input, output, sc
             {schedules.map(entry => <option key={entry.id} value={entry.id}>{entry.label} · {entry.date} {entry.scheduleTime}</option>)}
           </select>
         </label> : <div className="signal-settings-field">
-          <label>{scheduled ? 'Date and time' : 'Delay (minutes)'}
+          <label>{scheduled ? 'Date and time' : delayed ? 'Delay (seconds)' : 'Delay (minutes)'}
             <input type="text" inputMode={scheduled ? undefined : 'numeric'} maxLength={scheduled ? 16 : 6}
               placeholder={scheduled ? 'YYYY-MM-DD HH:mm' : undefined} value={draft} disabled={saving}
               onChange={event => setDraft(event.currentTarget.value)} />
@@ -170,7 +174,7 @@ export function SignalControls({ kind, title, color, selected, input, output, sc
           {scheduled && <button type="button" className="signal-picker-trigger" aria-label="Open date picker"
             aria-haspopup="dialog" disabled={saving} onClick={() => setPickingDate(true)}><CalendarDays size={13} /></button>}
         </div>}
-        {!scheduled && <label className="signal-timer-repeat"
+        {kind === 'signalTimer' && <label className="signal-timer-repeat"
           data-help="Repeat the pulse at the saved interval. Clear the checkbox to stop after the next pulse.">
           <input type="checkbox" checked={repeat} disabled={busy} onChange={event => {
             const enabled = event.currentTarget.checked;
@@ -183,7 +187,7 @@ export function SignalControls({ kind, title, color, selected, input, output, sc
         <button type="submit" disabled={busy || !canSave} aria-label="Save signal settings">Save</button>
       </form>}
     <div className="signal-footer">
-      {input && <span>Schedule</span>}
+      {input && <span>{delayed ? 'Signal' : 'Schedule'}</span>}
       <output className="signal-status" title={statusText}>{statusText}</output>
       <span>Signal</span>
     </div>

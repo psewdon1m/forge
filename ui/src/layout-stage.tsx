@@ -1,13 +1,14 @@
 import { useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type Ref } from 'react';
 import { getViewportForBounds, type Viewport } from '@xyflow/react';
 import { Crosshair, Hand, Maximize } from 'lucide-react';
-import { artworkBounds, layerTransform, layoutCanvasId, type LayoutAsset, type LayoutBounds, type LayoutFrame, type LayoutLayer, type LayoutKind } from '../../apps/desktop/layout-artwork.mjs';
+import { artworkBounds, layerTransform, layoutCanvasId, layoutLinePath, layoutLinePoints, type LayoutAsset, type LayoutBounds, type LayoutFrame, type LayoutLayer, type LayoutKind } from '../../apps/desktop/layout-artwork.mjs';
 import { useCanvasSpaceKey } from './canvas-space-key';
 import { CanvasZoom } from './canvas-status-bar';
 import { snapLayoutMove, type LayoutGuide, type LayoutSnap } from './layout-alignment';
 import { LayoutArtworkView } from './layout-artwork-view';
 import { LayoutRulers } from './layout-rulers';
-import { combinedLayoutBounds, combineSelection, layoutExtents, limit, locateLayer, rotateDelta, selectionMode, selectionRoots, targetKey,
+import { ArrowHandle } from './space-arrows';
+import { combinedLayoutBounds, combineSelection, layoutExtents, limit, locateLayer, rotateDelta, selectionMode, selectionRoots, targetKey, updateLayers,
   type LayoutTarget, type SelectionMode } from './layout-model';
 
 type Point = { x: number; y: number };
@@ -33,6 +34,31 @@ type Gesture = { pointer: number; client: Point; origin: Point; zoom: number } &
 function bounds(start: Point, end: Point): LayoutBounds {
   return { x: Math.min(start.x, end.x), y: Math.min(start.y, end.y),
     width: limit(Math.abs(end.x - start.x), 1, 8192), height: limit(Math.abs(end.y - start.y), 1, 8192) };
+}
+
+function arrowEndpoints(layer: LayoutLayer): [Point, Point] {
+  const center = { x: layer.x + layer.width / 2, y: layer.y + layer.height / 2 };
+  const world = (point: Point) => {
+    const delta = rotateDelta((point.x - center.x) * (layer.flipX ? -1 : 1),
+      (point.y - center.y) * (layer.flipY ? -1 : 1), layer.rotation);
+    return { x: center.x + delta.x, y: center.y + delta.y };
+  };
+  const [start, tip] = layoutLinePoints(layer);
+  return [world(start), world(tip)];
+}
+
+function moveArrowPoint(layer: LayoutLayer, index: number, delta: Point): Partial<LayoutLayer> {
+  const points = arrowEndpoints(layer);
+  points[index] = { x: points[index].x + delta.x, y: points[index].y + delta.y };
+  const [start, tip] = points;
+  const local = rotateDelta(tip.x - start.x, tip.y - start.y, -(layer.rotation ?? 0));
+  const dx = local.x * (layer.flipX ? -1 : 1);
+  const dy = local.y * (layer.flipY ? -1 : 1);
+  const width = limit(Math.abs(dx), 1, 8192);
+  const height = limit(Math.abs(dy), 1, 8192);
+  return { x: limit((start.x + tip.x - width) / 2, -100000, 100000),
+    y: limit((start.y + tip.y - height) / 2, -100000, 100000), width, height,
+    lineUp: (dx < 0) !== (dy < 0), reverse: dx < 0 };
 }
 
 function segmentDistanceSquared(point: Point, start: Point, end: Point) {
@@ -163,6 +189,7 @@ export function LayoutStage({ frames, frame, selected, images, tool, blocked, ca
   const [snapMarks, setSnapMarks] = useState<LayoutSnap[]>([]);
   const [pathDraft, setPathDraft] = useState<{ frame: LayoutFrame; points: Point[] }>();
   const [pencilDraft, setPencilDraft] = useState<Point[]>();
+  const [arrowDraft, setArrowDraft] = useState<{ frameId: string; id: string; patch: Partial<LayoutLayer> }>();
   const pencilAnimation = useRef(0);
   const canvas = useRef<HTMLDivElement>(null);
   const viewArea = useRef<HTMLDivElement>(null);
@@ -187,7 +214,7 @@ export function LayoutStage({ frames, frame, selected, images, tool, blocked, ca
   }
 
   const spaceKey = useCanvasSpaceKey(canvas, navigationEnabled, fitAll, target =>
-    target.matches('.plain-header h2') && !!canvas.current?.closest('.plain-workbench')?.contains(target));
+    target === canvas.current?.closest('.plain-workbench'));
   useLayoutEffect(() => { fitAll(); }, []);
 
   const drawingKeys = useEffectEvent((event: KeyboardEvent) => {
@@ -196,8 +223,7 @@ export function LayoutStage({ frames, frame, selected, images, tool, blocked, ca
     const target = event.target;
     if (!(target instanceof Element) || target.closest('input, textarea, select, [contenteditable], [role="menu"], [role="dialog"]')) return;
     const root = canvas.current;
-    if (!root || !root.contains(target) &&
-      !(target.matches('.plain-header h2') && root.closest('.plain-workbench')?.contains(target))) return;
+    if (!root || !root.contains(target) && target !== root.closest('.plain-workbench')) return;
     event.preventDefault();
     if (spaceKey.hand) spaceKey.toggleHand();
     onDrawingTool(event.shiftKey ? 'pencil' : 'pen');
@@ -506,16 +532,32 @@ export function LayoutStage({ frames, frame, selected, images, tool, blocked, ca
         }}
         onLostPointerCapture={() => { gesture.current = undefined; setDraggingCanvas(false); setDraft(undefined); setSnapMarks([]); resetPencil(); }}>
         <g className="layout-world" transform={`translate(${camera.x} ${camera.y}) scale(${zoom})`}>
-        {frames.filter(board => board.id !== layoutCanvasId || board.items.length).map(board => <g key={board.id}
+        {frames.filter(board => board.id !== layoutCanvasId || board.items.length).map(board => {
+          const draft = arrowDraft?.frameId === board.id ? arrowDraft : undefined;
+          const location = draft && locateLayer(board.items, draft.id);
+          const preview = draft && location ? { ...board, items: updateLayers(board.items, location.parent,
+            items => items.map(layer => layer.id === draft.id ? { ...layer, ...draft.patch } : layer)) } : board;
+          return <g key={board.id}
           data-frame-id={board.id !== layoutCanvasId ? board.id : undefined} data-canvas-layer-owner={board.id === layoutCanvasId || undefined}
           transform={`translate(${board.x} ${board.y})`}>
-          <LayoutArtworkView frame={board} images={images} edit labelSize={12 / zoom}
+          <LayoutArtworkView frame={preview} images={images} edit labelSize={12 / zoom}
             active={selected.some(item => item.frameId === board.id && !item.layerId)}/>
           {selected.filter(item => item.frameId === board.id && item.layerId).map(({ layerId }) => {
             const id = layerId!;
             const location = locateLayer(board.items, id);
             if (!location || location.hidden || location.layer.kind === 'adjustment') return null;
             const { layer } = location;
+            const editable = !location.locked && !blocked && !spaceKey.panning && tool === 'select' && selected.length === 1;
+            if (layer.kind === 'arrow') {
+              const drawn = draft?.id === id ? { ...layer, ...draft.patch } : layer;
+              return <g key={id} data-layout-layer={id} transform={`translate(${location.x} ${location.y})`} className="layout-arrow-edit">
+                <path className="layout-layer-outline" transform={layerTransform(drawn)} d={layoutLinePath(drawn)} />
+                {editable && arrowEndpoints(drawn).map((point, index) => <ArrowHandle key={index} point={point}
+                  index={index} count={2} zoom={zoom}
+                  onDraft={delta => setArrowDraft(delta && { frameId: board.id, id, patch: moveArrowPoint(layer, index, delta) })}
+                  onEdit={(_, delta) => onLayers(board.id, new Map([[id, moveArrowPoint(layer, index, delta)]]))} />)}
+              </g>;
+            }
             const container = layer.kind === 'group' || layer.kind === 'boolean';
             const corners = [['nw', layer.x, layer.y], ['ne', layer.x + layer.width, layer.y],
               ['sw', layer.x, layer.y + layer.height], ['se', layer.x + layer.width, layer.y + layer.height]] as const;
@@ -523,12 +565,14 @@ export function LayoutStage({ frames, frame, selected, images, tool, blocked, ca
             const handles = sizing === 'auto-width' ? [] : sizing === 'auto-height' ?
               [['w', layer.x, layer.y + layer.height / 2], ['e', layer.x + layer.width, layer.y + layer.height / 2]] as const : corners;
             return <g key={id} data-layout-layer={id} transform={`translate(${location.x} ${location.y}) ${container ? '' : layerTransform(layer)}`}>
-              <rect className="layout-layer-outline" data-group={container} x={layer.x} y={layer.y} width={layer.width} height={layer.height}/>
+              {layer.kind === 'line'
+                ? <path className="layout-layer-outline" d={layoutLinePath(layer)}/>
+                : <rect className="layout-layer-outline" data-group={container} x={layer.x} y={layer.y} width={layer.width} height={layer.height}/>}
               {!location.locked && !blocked && selected.length === 1 && !container && handles.map(([key, x, y]) =>
                 <rect key={key} className="layout-resize-handle" data-resize={key} x={x - 4 / zoom} y={y - 4 / zoom} width={8 / zoom} height={8 / zoom}/>)}
             </g>;
           })}
-        </g>)}
+        </g>; })}
         {draft && <rect className="layout-gesture-outline" {...draft}/>}
         {snapMarks.map(({ axis, position, start, end, gaps }) => <g key={axis} className="layout-snap-mark" data-snap-axis={axis}>
           {gaps ? gaps.map(gap => <g key={gap.start}>
