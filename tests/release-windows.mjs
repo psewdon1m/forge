@@ -390,7 +390,17 @@ async function installDelayedSource() {
 }
 
 async function copyFixtureRuntime(source, staging, version, commitSha = testCommit) {
-  await cp(source, staging, { recursive: true, filter: file => !path.basename(file).startsWith('.forge-install-') });
+  const bin = path.join('resources', 'bin');
+  const packed = path.join(source, bin, 'forge-components.tar.gz');
+  assert.ok((await stat(packed)).isFile(), 'The staged runtime should retain its built-in component archive');
+  const expanded = new Set([
+    path.join(bin, 'forge-components'),
+    path.join(bin, 'metadata-tools', 'ffprobe.exe'),
+  ]);
+  await cp(source, staging, {
+    recursive: true,
+    filter: file => !path.basename(file).startsWith('.forge-install-') && !expanded.has(path.relative(source, file)),
+  });
   for (const relative of ['forge-package.json', 'resources/app/package.json']) {
     const file = path.join(staging, relative);
     const original = JSON.parse(await readFile(file, 'utf8'));
