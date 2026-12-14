@@ -85,7 +85,7 @@ const privateServer = createServer((_request, response) => { requests++; respons
 await new Promise(resolve => privateServer.listen(0, '127.0.0.1', resolve));
 const identifier = 'http://127.0.0.1:' + privateServer.address().port + '/PRIVATE_XMP_REFERENCE';
 const documentId = 'xmp.did:PRIVATE_SOURCE_DOCUMENT';
-const pdfName = '11-source.pdf';
+const pdfName = '01-source.pdf';
 const zipName = '12-matching-archive.zip';
 const attachment = 'PRIVATE_PDF_ATTACHMENT.txt';
 const zipMember = 'PRIVATE_ZIP_MEMBER.txt';
@@ -99,6 +99,7 @@ const peerName = '02-shared.png';
 const first = jpeg(thumbnail, xmp(`m:DocumentID="${documentId}" d:identifier="${identifier}"`));
 const fixtures = {
   [selectedName]: first,
+  [pdfName]: await withAttachments([[attachment, payload]]),
   [peerName]: png(thumbnail, xmp('', `<m:OriginalDocumentID>${documentId}</m:OriginalDocumentID>` +
     `<d:identifier rdf:resource="${identifier}"/>`), true),
   '03-identifier-only.jpg': jpeg(otherThumbnail, xmp(`m:DocumentID="${documentId}"`)),
@@ -106,7 +107,6 @@ const fixtures = {
   '05-foreign-namespace.jpg': jpeg(otherThumbnail, xmp(`fake:DocumentID="${documentId}"`)),
   '06-ambiguous.png': png(null, xmp(`m:DocumentID="${documentId}"`, '<m:DocumentID>xmp.did:DIFFERENT_DOCUMENT</m:DocumentID>')),
   '07-no-linkable-fields.png': png(null, null),
-  [pdfName]: await withAttachments([[attachment, payload]]),
   [zipName]: zip([{ name: zipMember, bytes: payload }, { name: 'second-name.txt', bytes: payload, compressed: true }]),
   '13-same-name-different.pdf': await withAttachments([[attachment, different]]),
   '14-unsafe-path.zip': zip([{ name: '../unsafe.txt', bytes: payload }]),
@@ -288,8 +288,9 @@ try {
     { timeout: 100_000 }).toBe(true);
   await openSpaceNode(page, page.locator(`.react-flow__node[data-id="${targetId}"]`));
   const documentAuto = { ...documentSelection, projectId, resultId: current.latest.id };
-  await expect.poll(async () => !!(await value('metadataAutoStatus', documentAuto))?.risks.some(row => row.kind === 'sharedContainerMember'),
-    { timeout: 100_000 }).toBe(true);
+  await expect.poll(async () => (await value('metadataAutoStatus', documentAuto))?.risks.map(row => row.kind), {
+    timeout: 100_000, message: 'Automatic Forensic analysis reports the shared PDF/ZIP attachment',
+  }).toContain('sharedContainerMember');
   await page.getByRole('button', { name: file(sourceScan, pdfName).name, exact: true }).click();
   const inspector = page.getByRole('region', { name: 'Selected file fields' });
   await inspector.getByRole('button', { name: 'Privacy Risks', exact: true }).click();
