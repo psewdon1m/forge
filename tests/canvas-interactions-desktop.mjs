@@ -341,6 +341,11 @@ try {
   await get('apply', { projectId, operationId: crypto.randomUUID(), baseRevision: (await view()).revision,
     change: { kind: 'editEditorCanvas', id: pipelineId, document: { ...preview, elements: [...preview.elements, frame] } } });
   await chromeCommand(page, 'File', 'Revert to Saved Project…');
+  const revertDrafts = page.getByRole('dialog', { name: 'Revert to Saved Project?' });
+  if (await revertDrafts.isVisible()) {
+    await revertDrafts.getByRole('button', { name: 'Revert project', exact: true }).click();
+    await expect(revertDrafts).toHaveCount(0);
+  }
   const pipeline = await open(pipelineId, 'Pipeline');
   await reset();
   await expect(status('Pipeline')).toContainText((preview.elements.length + 1) + ' objects · ' + preview.lines.length + ' links');
