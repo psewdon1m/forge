@@ -2055,7 +2055,8 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
           'points' in drawing ? 'Esc to cancel' : 'Shift for 1:1 · Esc to cancel'}</kbd>
       </div>}
       {notice && <p className="scheme-notice" role="alert">{notice}</p>}
-      {menu && <SpaceCommandMenu title={menu.mode === 'objects' ? 'New node' : menu.mode === 'selection' ? 'Object actions' :
+      {/* Keep the embedded menu's accessible name for Kernel hosts. */}
+      {menu && <SpaceCommandMenu title={menu.mode === 'objects' ? (portable ? 'Add object' : 'New node') : menu.mode === 'selection' ? 'Object actions' :
         menu.mode === 'color' ? 'Object color' : menu.mode === 'link' ? 'Link actions' :
           menu.mode === 'compatible' ? 'Compatible nodes' : menu.mode === 'arrowTarget' ? 'Arrow target' : canvasName + ' actions'}
         screen={screen} commands={commands} search={menu.mode === 'objects' || menu.mode === 'compatible'}
