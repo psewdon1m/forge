@@ -616,7 +616,7 @@ async function reopenFixture(record, env) {
   });
   originalProcess = app.process();
   const window = await hideFixtureWindow();
-  await expect(window.getByRole('banner').getByRole('heading')).toContainText('Forge ' + record.version + ' /');
+  await expect(window.getByRole('banner').getByText('Forge ' + record.version, { exact: true })).toBeVisible();
   return window;
 }
 
@@ -861,7 +861,7 @@ try {
       (_details, callback) => callback({ cancel: true }));
   }, { dir: run, videoFiles });
   const window = await hideFixtureWindow();
-  await expect(window.getByRole('banner').getByRole('heading')).toContainText('Forge ' + active.version + ' /');
+  await expect(window.getByRole('banner').getByText('Forge ' + active.version, { exact: true })).toBeVisible();
   await chromeCommand(window, 'File', 'Projects');
   await window.getByLabel('Project name').fill('Installed Forge smoke');
   await window.getByRole('button', { name: 'Create project', exact: true }).click();

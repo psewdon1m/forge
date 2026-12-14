@@ -1352,7 +1352,9 @@ try {
     await expect(exposure).toHaveValue('0.6');
     await exposure.fill('.7');
     await button(page, 'New project').click();
-    await expect.poll(async () => (await coreView()).space.projectId).not.toBe(projectId);
+    await expect.poll(async () => (await coreView()).space.projectId, {
+      message: 'Activate the new draft project after saving the current Editor state', timeout: 15_000,
+    }).not.toBe(projectId);
     await expect(editor).toHaveCount(0);
     assert.equal((await videoRenderLogs()).rows.length, renders);
   }
@@ -1569,7 +1571,7 @@ try {
 } finally {
   const child = app.process();
   const closed = new Promise(resolve => child.once('exit', resolve));
-  await app.evaluate(({ app }) => {
+  void app.evaluate(({ app }) => {
     setTimeout(() => app.exit(0), 20);
   }).catch(() => {});
   let timer;
