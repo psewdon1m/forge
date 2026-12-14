@@ -96,7 +96,9 @@ try {
   paper.pushOperators(PDFOperator.of('EMC'));
   await layered.attach(new TextEncoder().encode(privateTitle), 'hidden.txt');
   await writeFile(path.join(input, 'layered.pdf'), await layered.save());
-  const python = slot && path.toNamespacedPath(path.join(slot, 'resources', 'bin', 'metadata-tools', 'file-intelligence', 'openusd', 'python.exe'));
+  const managedUsd = process.env.FORGE_MANAGED_OPENUSD_PYTHON;
+  if (slot) assert.ok(managedUsd, 'The installed qualification must provide the optional OpenUSD component');
+  const python = managedUsd && path.toNamespacedPath(managedUsd);
   const scene = path.join(input, 'scene.USDC');
   const fileCount = python ? 8 : 7;
   if (python) {

@@ -284,8 +284,7 @@ if (candidate) {
   assert(office, 'The installed Office descriptor must match the verified Metadata Runtime');
   officeRuntimeSha256 = await fileDigest(path.join(office.root, officeArchiveName));
   assert.equal(officeRuntimeSha256, office.sha256);
-  const usd = checked(path.join(component, 'openusd', 'python.exe'), ['-I', '-c', 'from pxr import Usd; print(Usd.GetVersion())'], { env: cleanToolEnv });
-  assert.match(usd, /\(0, 26, 8\)/);
+  await assert.rejects(stat(path.join(component, 'openusd')), { code: 'ENOENT' });
   assert.match(checked(path.join(component, 'c2patool.exe'), ['--version'], { env: cleanToolEnv }), /0\.29\.0/);
   assert.match(checked(path.join(component, '7zip', '7z.exe'), ['i'], { env: cleanToolEnv }), /\bRar5\b/);
 }
@@ -1315,10 +1314,15 @@ try {
     const components = pipelineComponents(candidateProfile, path.join(candidateBin, 'forge-components'));
     const shipped = await components.status();
     assert.deepEqual(shipped.filter(item => item.state === 'installed').map(item => item.id), ['biRefNetV2', 'parallax']);
-    await Promise.all(['owlVit', 'whisper', 'openUsd'].map(id => components.install(id)));
+    const optional = ['owlVit', 'whisper', 'openUsd'];
+    await Promise.all(optional.map(id => components.install(id)));
+    for (const id of optional) assert.equal(await components.installed(id), true, id + ' installation did not complete');
+    const usdPython = path.join(components.directory('openUsd'), 'python.exe');
+    const usd = checked(usdPython, ['-I', '-c', 'from pxr import Usd; print(Usd.GetVersion())'], { env: cleanToolEnv });
+    assert.match(usd, /\(0, 26, 8\)/);
     const environment = { ...cleanToolEnv, APPDATA: fresh.APPDATA,
       FORGE_TEST_INSTALLATION: installation, FORGE_METADATA_TEST_FIXTURES: fixtures,
-      FORGE_MANAGED_OPENUSD_PYTHON: path.join(components.directory('openUsd'), 'python.exe') };
+      FORGE_MANAGED_OPENUSD_PYTHON: usdPython };
     for (const test of ['renderer-assets-desktop', 'metadata-intelligence-desktop', 'metadata-pdf-coverage-desktop',
       'metadata-speech-coverage-desktop', 'metadata-png-inventory-windows', 'metadata-apng-inventory-desktop', 'metadata-photoshop-inventory-desktop',
       'metadata-heif-inventory-desktop', 'metadata-exr-inventory-desktop', 'metadata-webp-inventory-desktop', 'metadata-source-binding-windows',
