@@ -27,7 +27,7 @@ try {
   await page.getByRole('button', { name: 'Create project', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Space raster', exact: true })).toBeVisible();
   const portals = [['checklist', '{"items":[]}'], ['gallery', '{"items":[]}'], ['directory', '{}']];
-  const positions = [[648, 428], [650, 690], [990, 690], [-720, -90], [-720, -46], [1770, -90], [-625, 875], [1740, 1130]];
+  const positions = [[648, 428], [650, 690], [990, 690], [-720, -90], [-720, -46], [3450, -90], [-625, 875], [1740, 1130]];
   const nodes = positions.map(([x, y], index) => ({
     id: randomUUID(), position: { x, y }, label: 'Card ' + index,
     content: portals[index] ? { kind: 'portal', typeId: 'forge.' + portals[index][0], plainId: randomUUID(),
