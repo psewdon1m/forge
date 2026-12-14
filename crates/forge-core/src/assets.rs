@@ -2214,7 +2214,7 @@ mod exposure_scope_tests {
         AssetStore::export_scope_pixel_bytes(
             png.into_inner(),
             AssetFormat::Png,
-            &file,
+            file,
             ScopeSample::Native,
         )
         .unwrap();

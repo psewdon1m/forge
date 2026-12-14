@@ -18,6 +18,14 @@ pub enum RedactionDraftAction {
     Redo,
 }
 
+pub struct RedactionDraftEdit<'a> {
+    pub page: Option<u32>,
+    pub binding: &'a str,
+    pub revision: &'a str,
+    pub action: RedactionDraftAction,
+    pub draft_mode: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum MaskCopyDestination {
@@ -445,12 +453,15 @@ impl Project {
         &mut self,
         target: Uuid,
         source: Uuid,
-        page: Option<u32>,
-        binding: &str,
-        revision: &str,
-        action: RedactionDraftAction,
-        draft_mode: bool,
+        edit: RedactionDraftEdit<'_>,
     ) -> Result<DraftView> {
+        let RedactionDraftEdit {
+            page,
+            binding,
+            revision,
+            action,
+            draft_mode,
+        } = edit;
         let file = self.redaction_source(target, source)?;
         if page == Some(0) || self.redaction_page_renderer(&file).is_some() != page.is_some() {
             return Err(stale());

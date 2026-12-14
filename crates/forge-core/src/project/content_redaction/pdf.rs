@@ -870,11 +870,13 @@ impl Project {
         target: Uuid,
         source: &mut SourceFile,
         rendered: Option<&PreparedRedactionPdf>,
-        renderer: &str,
         preserve: bool,
         checked: Option<&BTreeMap<u32, PagePlan>>,
         checkpoint: &mut impl FnMut() -> Result<()>,
     ) -> Result<Prepared> {
+        let renderer = self
+            .redaction_page_renderer(source)
+            .ok_or_else(unsupported)?;
         let approved = if let Some(checked) = checked {
             Self::validate_pdf_plan(checked, source.version_id(), renderer)?;
             let render = &checked[&1].render;

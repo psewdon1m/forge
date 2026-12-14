@@ -1,5 +1,6 @@
 use super::protected::{self, Protection};
 use super::public_projection::public_format;
+use super::reports::ReportRows;
 use super::*;
 use serde_json::Value;
 
@@ -235,8 +236,10 @@ impl Project {
                 &file.asset,
                 &number,
                 &profiles,
-                &mut rows,
-                details.as_mut(),
+                match &mut details {
+                    Some(details) => ReportRows::Detailed(details),
+                    None => ReportRows::Public(&mut rows),
+                },
             )?;
         }
 

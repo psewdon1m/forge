@@ -94,8 +94,10 @@ try {
   await window.getByRole('menuitem', { name: 'Load sample', exact: true }).click();
   await expect(window.getByText('3 objects · 1 links')).toBeVisible();
   await window.getByText('Visual references', { exact: true }).dblclick();
-  await expect(window.getByRole('heading', { name: 'Visual references' })).toBeVisible();
-  await window.getByRole('button', { name: 'Back' }).click();
+  const workspacePath = window.getByRole('navigation', { name: 'Workspace path' });
+  await expect(workspacePath.locator('[aria-current="page"]')).toHaveText('Visual references');
+  await expect(window.getByRole('region', { name: 'Visual references' })).toBeVisible();
+  await workspacePath.getByRole('button', { name: 'Back', exact: true }).click();
   await window.getByRole('button', { name: 'Note' }).click();
   await window.getByLabel('Note text').fill('Smoke test note');
   await expect(window.getByText('4 objects · 1 links')).toBeVisible();

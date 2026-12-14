@@ -13,6 +13,11 @@ use super::*;
 
 const REPORT_LIMIT: u64 = 8 * 1024 * 1024;
 
+pub(super) enum ReportRows<'a> {
+    Public(&'a mut Vec<[String; 5]>),
+    Detailed(&'a mut table::DetailRows),
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReportEnvelope {
@@ -383,8 +388,7 @@ impl Project {
         asset: &SourceFile,
         number: &str,
         profiles: &BTreeMap<&str, String>,
-        output: &mut Vec<[String; 5]>,
-        mut details: Option<&mut table::DetailRows>,
+        mut output: ReportRows<'_>,
     ) -> Result<()> {
         let mut query = self.connection.prepare(
             "SELECT kind, report FROM metadata_reports WHERE target_id = ?1 AND result_id = ?2 AND version_id = ?3 ORDER BY kind",
@@ -404,10 +408,11 @@ impl Project {
             if let Some(report) =
                 current_report(self, asset, &row.get::<_, Vec<u8>>(1)?, profile, kind)?
             {
-                if let Some(details) = details.as_deref_mut() {
-                    details.report(number, kind.label(), &report)?;
-                } else {
-                    PublicReport::from_private(kind, &report).append_rows(number, output);
+                match &mut output {
+                    ReportRows::Public(rows) => {
+                        PublicReport::from_private(kind, &report).append_rows(number, rows);
+                    }
+                    ReportRows::Detailed(rows) => rows.report(number, kind.label(), &report)?,
                 }
             }
         }

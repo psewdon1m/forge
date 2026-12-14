@@ -32,7 +32,7 @@ use super::{
 use crate::workflow::CONTENT_REDACTION;
 use serde::{Deserialize, Serialize};
 
-pub use drafts::{RedactionDraftAction, RedactionMaskCopy};
+pub use drafts::{RedactionDraftAction, RedactionDraftEdit, RedactionMaskCopy};
 pub use pdf::{DraftRasterSet, PdfRedactionRender, PreparedRedactionPdf};
 pub(in crate::project) use raster::JpegRendering;
 pub use raster::RedactionRegion;
@@ -679,7 +679,7 @@ impl Project {
             } else {
                 None
             };
-            let mut prepared = if let Some(renderer) = self.redaction_page_renderer(source) {
+            let mut prepared = if self.redaction_page_renderer(source).is_some() {
                 let document = pdfs.and_then(|inputs| inputs.get(&source.version_id()));
                 let checked = if let Some(draft) = &draft {
                     Some(draft.pages.get(&source.version_id()).ok_or_else(outdated)?)
@@ -690,7 +690,6 @@ impl Project {
                     target,
                     source,
                     document,
-                    renderer,
                     preserve_animation,
                     checked,
                     &mut checkpoint,

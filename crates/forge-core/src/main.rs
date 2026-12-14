@@ -21,8 +21,9 @@ use forge_core::{
     EditTextAssetRequest, EditorExportRequest, EditorPreviewRequest, Error, ImportProgress,
     ImportRequest, MetadataComparisonSide, MetadataRequest, PaletteRequest, PdfRedactionRender,
     PreparedCleanerArchive, PreparedCleanerRaster, PreparedRedactionPdf, Project,
-    RedactionDraftAction, RedactionMaskCopy, RedactionRegion, ReplaceAssetRequest, Result,
-    Viewport, create_settings_backup, inspect_settings_backup, read_settings_backup,
+    RedactionDraftAction, RedactionDraftEdit, RedactionMaskCopy, RedactionRegion,
+    ReplaceAssetRequest, Result, Viewport, create_settings_backup, inspect_settings_backup,
+    read_settings_backup,
 };
 use forge_core::{PreparedSemanticPdf, SemanticRender, VisualResult};
 use serde::{Deserialize, Serialize};
@@ -71,7 +72,7 @@ enum InputFrame {
 }
 
 struct Incoming {
-    request: Request,
+    request: Box<Request>,
     operation_state: Option<Arc<AtomicU8>>,
 }
 
@@ -1641,11 +1642,13 @@ fn execute(
                 } => Ok(serde_json::to_value(project.edit_redaction_draft(
                     target_id,
                     source_version,
-                    page,
-                    &binding,
-                    &revision,
-                    action,
-                    draft_mode,
+                    RedactionDraftEdit {
+                        page,
+                        binding: &binding,
+                        revision: &revision,
+                        action,
+                        draft_mode,
+                    },
                 )?)?),
                 Command::CopyRedactionMask {
                     target_id,
@@ -2286,7 +2289,7 @@ fn read_input(sender: &SyncSender<io::Result<CoreEvent>>) -> io::Result<()> {
                     state
                 });
                 Some(Incoming {
-                    request: *request,
+                    request,
                     operation_state,
                 })
             }
@@ -2540,6 +2543,7 @@ fn main() -> io::Result<()> {
             request,
             operation_state,
         } = incoming;
+        let request = *request;
         if matches!(request.command, Command::ImportAssets { .. })
             && let Some(current) = &project
         {
