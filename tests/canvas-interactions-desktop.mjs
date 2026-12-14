@@ -243,7 +243,7 @@ try {
   await menuItem('Object actions', 'Straight arrow').click();
   const end = await at(scheme, 480, 175);
   await page.mouse.click(end.x, end.y);
-  await menuItem('Arrow target', 'Add Circle').click();
+  await menuItem('Arrow target', 'Circle').click();
   await expect.poll(async () => (await doc(schemeId)).elements.length).toBe(3);
   let diagram = await doc(schemeId);
   const figure = diagram.elements.find(item => item.kind === 'ellipse');

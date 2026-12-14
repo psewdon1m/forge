@@ -36,7 +36,7 @@
 .layout-dock-panel[data-side=left] { inset-inline-start: var(--layout-panel-inset); --layout-side-count: var(--layout-left-count); }
 .layout-dock-panel[data-side=right] { inset-inline-end: var(--layout-panel-inset); --layout-side-count: var(--layout-right-count); }
 .layout-dock-panel[data-floating=true] {
-  inset: auto; width: var(--layout-float-width); height: var(--layout-float-height); z-index: 4;
+  inset: auto; width: var(--layout-float-width); height: var(--layout-float-height); z-index: 8;
   left: calc(var(--layout-float-left) + (var(--layout-float-area-width) - var(--layout-float-width)) * var(--layout-panel-x));
   top: calc(var(--layout-float-top) + (var(--layout-float-area-height) - var(--layout-float-height)) * var(--layout-panel-y));
   box-shadow: 0 4px 16px #0003;
@@ -49,7 +49,7 @@
   transform: scale(calc(var(--layout-camera-zoom) / var(--layout-panel-reference-zoom, var(--layout-camera-zoom))));
   transform-origin: top left;
 }
-.layout-dock-panel[data-floating=true][data-front=true] { z-index: 5; }
+.layout-dock-panel[data-floating=true][data-front=true] { z-index: 9; }
 .layout-dock-panel[data-floating=true] > .layout-panel-heading { cursor: move; touch-action: none; user-select: none; }
 .layout-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .layout-dock-panel > .layout-panel-heading {

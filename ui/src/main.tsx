@@ -11,7 +11,7 @@ import {
 import {
   Archive, ArchiveRestore, PanelsTopLeft, Activity, ChartSpline, Waves, ChartNoAxesColumn, CircleDot, AudioLines, CalendarDays, CalendarClock, Timer, Hourglass, Bookmark, Files, Zap, FileCog, Package, ArrowDownToLine as SaveToDisk, ArrowDownToLine, ArrowLeft, ArrowUpRight, Box, Columns2, Crosshair, FileText, FolderOpen, GitBranch, Globe, Grid2X2, ListChecks, Maximize,
   AlignJustify, Minus, Network, Palette, Play, Plus, SlidersHorizontal, X, Link2, Scan, Square, Spline, ZoomIn, ZoomOut, FilePlus, Folder, History, Info, Lightbulb, Power, Save, SaveAll, Scissors, Copy, ClipboardPaste, Trash2, Undo2, Redo2, RotateCcw, Eraser, Filter, ListFilter,
-  BookOpenText, BrainCircuit, ChartBarStacked, ChartScatter, Clapperboard, FileSearch, Hand, Images, Layers, ScanLine, ShieldCheck, SquareActivity, StickyNote, Table2, Waypoints, Workflow,
+  BookOpenText, BrainCircuit, ChartBarStacked, ChartScatter, Clapperboard, FileSearch, Hand, Images, Layers, Monitor, ScanLine, ShieldCheck, SquareActivity, SquareStack, StickyNote, SwatchBook, Table2, Waypoints, Workflow,
 } from 'lucide-react';
 import '@fontsource-variable/space-grotesk';
 import '@fontsource/ibm-plex-mono/400.css';
@@ -130,7 +130,7 @@ const kindLabel: Record<CardKind, string> = {
 };
 const kindIcon = {
   vectorscope: CircleDot, histogram: ChartNoAxesColumn, rgbParade: AudioLines, waveform: Activity,
-  falseColor: Palette, stopZone: Layers, zebra: AlignJustify, referenceMonitor: Grid2X2,
+  falseColor: SwatchBook, stopZone: SquareStack, zebra: AlignJustify, referenceMonitor: Monitor,
   frequencySpectrum: ChartSpline, spectrogram: ChartBarStacked, audioWaveform: Waves, oscilloscope: SquareActivity,
   layout: PanelsTopLeft, documents: Files, converter: FileCog, compressor: Package, saver: SaveToDisk, metadataCleaner: Eraser,
   contentRedaction: ScanLine,

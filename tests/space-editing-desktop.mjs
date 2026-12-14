@@ -299,8 +299,13 @@ try {
     const body = await element.boundingBox();
     const originalPosition = await cardBoundsInViewport(wrapper);
     assert(original && body && originalPosition);
-    const x = body.x + body.width / 2;
-    const y = body.y + body.height / 2;
+    const hitPath = element.locator('.canvas-arrow-hit');
+    const { x, y } = await hitPath.count()
+      ? await hitPath.evaluate(line => {
+        const point = line.getPointAtLength(line.getTotalLength() / 2).matrixTransform(line.getScreenCTM());
+        return { x: point.x, y: point.y };
+      })
+      : { x: body.x + body.width / 2, y: body.y + body.height / 2 };
     await page.keyboard.down('Control');
     await page.mouse.move(x, y);
     await page.mouse.down();

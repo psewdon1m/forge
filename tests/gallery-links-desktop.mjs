@@ -224,7 +224,8 @@ try {
   await expect(galleryView()).toBeVisible();
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   for (const [id, label] of [[palette.id, 'Palette'], [metadata.id, 'Metadata']]) {
-    await expect(card(id).locator('.card-output-label')).toHaveText(label);
+    await expect(card(id).locator('.card-input-label')).toHaveText(id === palette.id ? 'Media' : 'Files');
+    await expect(card(id).locator('.card-output-label:not(.card-input-label)')).toHaveText(label);
     await expect(port(id, 'source', label.toLowerCase())).toBeVisible();
   }
   for (const handle of [galleryImages(), galleryCount()]) {
