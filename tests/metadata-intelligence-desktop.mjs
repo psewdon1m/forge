@@ -147,7 +147,7 @@ try {
     '06-captions.srt': Buffer.from('1\n00:00:00,100 --> 00:00:01,400\nThe meeting agenda\n\n2\n00:00:01,500 --> 00:00:02,500\nReview all attendees\n'),
     '07-person.png': await readFile(path.join(runtime, 'astronaut.png')),
     '08-vector.svg': Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><title>Technical configuration</title><text>Check the server protocol.</text></svg>'),
-    '09-large.txt': Buffer.from('word '.repeat(16_000)),
+    '09-large.txt': Buffer.from('word '.repeat(220_000) + '\nReadable text after the oversized line.\n'),
     '10-data.json': Buffer.from('{"status":"approved","date":"2026-12-15","purpose":"Report"}\n'),
     '11-unknown.bin': Buffer.from('001120deaae755ffab00', 'hex'),
     '12-broken.pdf': Buffer.from('%PDF-1.6\ndamaged file\n'),
@@ -317,7 +317,9 @@ try {
     reports['07-person.png:open-vocabulary'] = queried.value;
   }
   assert((await scan('08-vector.svg')).units.some(unit => /server protocol/i.test(unit.text) && unit.method === 'svgText'));
-  assert.equal((await scan('09-large.txt')).source.status, 'limit');
+  const large = await scan('09-large.txt');
+  assert.equal(large.source.status, 'limit');
+  assert.deepEqual(large.units.map(unit => [unit.location.line, unit.text]), [[2, 'Readable text after the oversized line.']]);
   assert((await scan('10-data.json')).entities.some(item => item.value === '2026-12-15'));
   assert.equal((await scan('11-unknown.bin')).source.status, 'unsupported');
   assert.equal((await scan('12-broken.pdf')).checks.find(item => item.name === 'PDF pages').status, 'unreadable');
