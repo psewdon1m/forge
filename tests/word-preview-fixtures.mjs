@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { inflateSync } from 'node:zlib';
 import { zipSync } from 'fflate';
 import { PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
 
@@ -53,7 +54,16 @@ export async function assertSavedPreviewInPdf(picture, reference) {
   const images = pdf.context.enumerateIndirectObjects().map(([, object]) => object)
     .filter(object => object instanceof PDFRawStream && object.dict.get(PDFName.of('Subtype'))?.toString() === '/Image');
   assert.equal(images.length, 1);
-  const pixels = images[0].getContents();
+  const image = images[0];
+  const { dict } = image;
+  const filter = dict.get(PDFName.of('Filter'))?.toString();
+  assert.ok(filter === undefined || filter === '/FlateDecode');
+  assert.equal(dict.get(PDFName.of('ColorSpace')).toString(), '/DeviceRGB');
+  assert.equal(dict.get(PDFName.of('BitsPerComponent')).asNumber(), 8);
+  const expectedSize = dict.get(PDFName.of('Width')).asNumber() * dict.get(PDFName.of('Height')).asNumber() * 3;
+  assert.ok(expectedSize > 0 && expectedSize <= 60_000_000);
+  const pixels = filter ? inflateSync(image.getContents(), { maxOutputLength: expectedSize }) : image.getContents();
+  assert.equal(pixels.length, expectedSize);
   let matching = 0;
   for (let i = 0; i < pixels.length; i += 3) {
     if (pixels[i] === 197 && pixels[i + 1] === 203 && pixels[i + 2] === 207) matching++;

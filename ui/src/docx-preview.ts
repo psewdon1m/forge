@@ -65,6 +65,7 @@ window.firstDocxPage = async size => {
 const privateZoom = 0.75;
 let privateEditor: ReturnType<typeof createDocxEditor> | undefined;
 let privatePageCount = 0;
+let currentPrivateZoom = privateZoom;
 
 async function openPrivateDocx(size: number) {
   if (!Number.isSafeInteger(size) || size < 1 || size > 32 * 1024 * 1024) throw new Error('The Word document exceeds the rendering limit.');
@@ -86,12 +87,22 @@ async function openPrivateDocx(size: number) {
   }
   privateEditor = editor;
   privatePageCount = count;
+  currentPrivateZoom = privateZoom;
   return count;
 }
 
 async function privatePage(number: number) {
   const editor = privateEditor;
   if (!editor || !Number.isSafeInteger(number) || number < 1 || number > privatePageCount) throw new Error('The Word page is unavailable.');
+  const geometry = editor.getPageGeometry()[number - 1]?.box;
+  if (!geometry || geometry.width <= 0 || geometry.height <= 0) throw new Error('The Word page size is unavailable.');
+  // The hidden Windows viewport can be smaller than the requested window size.
+  const zoom = Math.min(privateZoom, (innerWidth - 24) * .75 / geometry.width, (innerHeight - 24) * .75 / geometry.height);
+  if (zoom !== currentPrivateZoom) {
+    editor.setZoom(zoom);
+    currentPrivateZoom = zoom;
+    await frame();
+  }
   const host = document.getElementById('document')!;
   const displayed = () => host.querySelector<HTMLElement>(`.docx-page[data-page-index="${number - 1}"]`);
   editor.scrollToPage(number);
@@ -110,8 +121,8 @@ async function privatePage(number: number) {
   if (x < 0 || y < 0 || x + width > innerWidth || y + height > innerHeight || width < 1 || height < 1) {
     throw new Error('The complete Word page does not fit the renderer.');
   }
-  return { rect: { x, y, width, height }, widthMpt: Math.round(bounds.width * 750 / privateZoom),
-    heightMpt: Math.round(bounds.height * 750 / privateZoom) };
+  return { rect: { x, y, width, height }, widthMpt: Math.round(bounds.width * 750 / zoom),
+    heightMpt: Math.round(bounds.height * 750 / zoom) };
 }
 
 async function capturedPageRgb(png: string, regions: RedactionRegion[] | undefined, preview: boolean) {

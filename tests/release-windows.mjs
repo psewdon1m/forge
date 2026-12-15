@@ -1323,6 +1323,7 @@ try {
     const environment = { ...cleanToolEnv, APPDATA: fresh.APPDATA,
       FORGE_TEST_INSTALLATION: installation, FORGE_METADATA_TEST_FIXTURES: fixtures,
       FORGE_MANAGED_OPENUSD_PYTHON: usdPython };
+    const failedTests = [];
     for (const test of ['renderer-assets-desktop', 'metadata-intelligence-desktop', 'metadata-pdf-coverage-desktop',
       'metadata-speech-coverage-desktop', 'metadata-png-inventory-windows', 'metadata-apng-inventory-desktop', 'metadata-photoshop-inventory-desktop',
       'metadata-heif-inventory-desktop', 'metadata-exr-inventory-desktop', 'metadata-webp-inventory-desktop', 'metadata-source-binding-windows',
@@ -1334,10 +1335,16 @@ try {
       'privacy-redaction-windows', 'privacy-tiff-windows', 'privacy-photoshop-windows', 'privacy-avif-grid-windows',
       'privacy-heif-hlg-large-windows', 'privacy-jpeg-gain-windows', 'privacy-semantic-windows', 'privacy-semantic-model-desktop',
       'privacy-cleaner-obj-windows', 'privacy-cleaner-fbx-windows', 'privacy-cleaner-usd-windows']) {
-      execFileSync(process.execPath, ['tests/' + test + '.mjs'], {
-        cwd: root, env: environment, stdio: 'inherit', windowsHide: true, timeout: 12 * 60_000,
-      });
+      try {
+        execFileSync(process.execPath, ['tests/' + test + '.mjs'], {
+          cwd: root, env: environment, stdio: 'inherit', windowsHide: true, timeout: 12 * 60_000,
+        });
+      } catch (error) {
+        console.error('Installed qualification failed:', test, error.code ?? error.status);
+        failedTests.push(test);
+      }
     }
+    assert.deepEqual(failedTests, [], 'Every installed Metadata and Privacy scenario must pass');
   }
   const evidence = {
     outcome: 'PASS', platform: 'windows-x64', channel: 'test signing key', version: workspaceVersion,

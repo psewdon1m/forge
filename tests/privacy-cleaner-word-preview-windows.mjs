@@ -100,19 +100,34 @@ try {
   const window = await app.browserWindow(page);
   await window.evaluate(win => { win.show(); win.webContents.setBackgroundThrottling(false); });
   await window.dispose();
-  await app.evaluate(({ dialog }, folder) => {
+  await app.evaluate(({ app, dialog }, folder) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
+    app.on('browser-window-created', (_event, renderer) => {
+      renderer.webContents.once('did-finish-load', () => {
+        if (renderer.webContents.getURL() === 'forge-app://renderer/docx-preview.html') renderer.setContentSize(1024, 700);
+      });
+    });
   }, project);
   await chromeCommand(page, 'File', 'Projects');
   await page.getByRole('button', { name: 'Open project', exact: true }).click();
   await expect(page.getByRole('group', { name: 'Open projects' })).toContainText(title);
+  await page.evaluate(() => {
+    window.cleanerQualification = [];
+    window.forge.project.onWorkflow(event => {
+      if (event.status?.state === 'error') window.cleanerQualification.push(event.status.detail);
+    });
+  });
   const digests = [];
   const outputs = ['file-0001.pdf', 'file-0002.pdf', 'file-0003.pdf', 'file-0004.pdf', 'file-0005.pdf'];
   for (const { cleaner, mode } of routes) {
     const result = await page.evaluate(input => window.forge.project.runWorkflow(input), {
       projectId: start.space.projectId, nodeId: cleaner,
     });
-    assert(result.ok && !result.value.failed, JSON.stringify(result));
+    assert(result.ok, JSON.stringify(result.error));
+    if (result.value.failed) {
+      const details = await page.evaluate(() => window.cleanerQualification);
+      assert.fail('Cleaner ' + mode + ' failed: ' + JSON.stringify(details));
+    }
     const publication = path.join(project, mode, 'publication');
     await expect.poll(() => readdir(publication).catch(() => []), { timeout: 45_000 }).toEqual(outputs);
     const [saved, reference, icon, legacy, unicode] = await Promise.all(outputs.map(name => readFile(path.join(publication, name))));
