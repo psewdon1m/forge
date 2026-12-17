@@ -68,7 +68,7 @@ Connect an image or video to **Media** on False Color, Stop Zone Map or Zebra. C
 
 | Monitor | Metric | Interpretation |
 | --- | --- | --- |
-| False Color | Luma on a nominal 0–100 IRE scale | Fixed zones, a continuous spectrum or custom ranges describe signal levels. ARRI profiles require matching native pre-LUT LogC samples and an eligible exposure index. A mismatch falls back to fixed signal zones. |
+| False Color | Luma on a nominal 0–100 IRE scale | Choose fixed zones, a nine-band spectrum or custom ranges. ARRI profiles require matching native pre-LUT LogC samples and an eligible exposure index. A mismatch falls back to fixed signal zones. |
 | Stop Zone Map | `log2(linear luminance / middle gray)` | The default gray reference is 0.18. Zero stops is the gray reference. The legend includes negative and positive bands through ±6 stops, and statistics count samples outside that range. Display frames yield display-relative stops. Scene-relative readings require a suitable linear or declared pre-LUT source. |
 | Zebra | Two independent IRE rules | Each rule can match above a threshold, below a threshold, inside a band or outside a band. The displayed stripes mark matching areas. Coverage is measured over each full mask, including pixels between visible stripes. |
 
