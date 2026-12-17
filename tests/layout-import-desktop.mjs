@@ -386,7 +386,9 @@ try {
   await expect(panel('Import Manager')).toHaveAttribute('data-floating', 'true');
   assert.deepEqual(await savedPosition(), position, 'floating coordinates and size should survive a restart');
   await assertPanelScale();
-  await button(panel('Import Manager'), 'Dock Import Manager to left').click();
+  // Fit All can leave a canvas-anchored panel partly outside the viewport on a small window.
+  await button(panel('Import Manager'), 'Dock Import Manager to left').press('Enter');
+  await expect(panel('Import Manager')).toHaveAttribute('data-floating', 'false');
   await button(pane(), 'Show Properties').click();
   for (const [name, side] of Object.entries(moved)) await expect(panel(name)).toHaveAttribute('data-side', side);
   await button(panel('Export Manager'), 'Move Export Manager to right').click();
