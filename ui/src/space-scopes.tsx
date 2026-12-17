@@ -6,9 +6,11 @@ import { pixelRegion, type MeasureKind, type Region, type ScopeAnalysis } from '
 import { defaultScopeSettings, drawScope, histogramLevel, histogramRangeCounts, scopePlot, scopeReadout,
   type LevelSelection, type ScopeSettings } from './scope-plot';
 import { prepareScopeAcceleration, requestScopeAnalysis, scopeAccelerationVersion, subscribeScopeAcceleration } from './scope-gpu';
-import { getScopeMedia, loadScopePixels, readScopeMedia, scopeMediaKey, subscribeScopeMedia,
+import { getScopeMedia, loadScopePixels, readScopeMedia, scopeMediaKey, subscribeScopeMedia, trackScopeVideo,
   videoFrameTime, type ScopeBufferSource, type ScopeFrame, type ScopeSource } from './scope-media';
 import { loadVideoScopeFrame, videoFormat, VideoPlayer } from './video-player';
+import { WavelengthPlot } from './wavelength-monitor';
+import { cie1931Attribution } from './cie1931-locus.mjs';
 
 const scopeLabels: Record<PlotScopeKind, string> = {
   vectorscope: 'Vectorscope', histogram: 'Histogram', rgbParade: 'RGB Parade', waveform: 'Waveform',
@@ -125,9 +127,38 @@ type MonitorProps = {
 };
 
 export function SpaceScope({ kind, ...props }: MonitorProps & { kind: ScopeKind }) {
+  if (kind === 'wavelength') return <WavelengthScope {...props} />;
   return exposureKind(kind) ? <ExposureMonitor kind={kind} {...props} /> : <PlotScope kind={kind} {...props} />;
 }
 
+function WavelengthScope({ source, buffer, active = true, expanded = false, emptyMessage = 'Connect one image or video', projectId, id }: MonitorProps) {
+  const [showVideo, setShowVideo] = useState(false);
+  const key = buffer?.key ?? (source && scopeMediaKey(source));
+  const subscribe = useCallback((listener: () => void) => key && active ? subscribeScopeMedia(key, listener) : () => {}, [key, active]);
+  const snapshot = useCallback(() => key && active ? getScopeMedia(key) : undefined, [key, active]);
+  const frame = useSyncExternalStore(subscribe, snapshot);
+  const video = source && videoFormat(source.asset.format) ? source.asset.format : undefined;
+  const name = buffer?.name ?? source?.asset.name;
+  useLayoutEffect(() => video && key && active ? trackScopeVideo(key) : undefined, [video, key, active]);
+  useEffect(() => {
+    if (key && active && (buffer || source)) readScopeMedia(key, buffer?.read ?? (() => decodeSource(source!)));
+  }, [key, active, source, buffer]);
+  return <section className={'space-scope' + (expanded ? ' space-scope-expanded' : '')} aria-label="Wavelength Monitor">
+    <div className="space-scope-info">
+      <span className="space-scope-status">{!name ? emptyMessage : frame?.error ??
+        (frame?.frame ? name + (frame.frame.time === undefined ? '' : ' · ' + videoFrameTime(frame.frame.time)) : 'Reading ' + name + '…')}</span>
+      {expanded && <span title={cie1931Attribution}>Dominant wavelength · 380–780 nm</span>}
+    </div>
+    {expanded && source && video && <div className="scope-controls">
+      <button aria-expanded={showVideo} onClick={() => setShowVideo(value => !value)}>Video controls</button>
+    </div>}
+    {expanded && showVideo && source && video && <div className="exposure-video">
+      <VideoPlayer key={key} {...source} format={video} name={source.asset.name} card active={active} transportOnly />
+    </div>}
+    <WavelengthPlot pixels={frame?.frame?.pixels} sourceKey={key} expanded={expanded}
+      projectId={projectId} id={id} pipeline={Boolean(buffer || source?.viewer)} />
+  </section>;
+}
 function PlotScope({ id, projectId, kind, source, buffer, active = true, expanded = false,
   emptyMessage = 'Connect one image or video' }: MonitorProps & { kind: PlotScopeKind }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -137,6 +168,7 @@ function PlotScope({ id, projectId, kind, source, buffer, active = true, expande
   const video = source && videoFormat(source.asset.format) ? source.asset.format : undefined;
   const [stored, update] = useScopeSettings(projectId + ':' + id);
   const key = buffer?.key ?? (source && scopeMediaKey(source));
+  useLayoutEffect(() => video && key && active ? trackScopeVideo(key) : undefined, [video, key, active]);
   const family = buffer?.family ?? key;
   const subscribe = useCallback((listener: () => void) => key && active
     ? subscribeScopeMedia(key, listener) : () => {}, [key, active]);

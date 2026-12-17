@@ -20,7 +20,8 @@ const plotScopeTypes = {
   vectorscope: 'forge.vectorscope', histogram: 'forge.histogram', rgbParade: 'forge.rgb-parade', waveform: 'forge.waveform',
 } as const;
 export type PlotScopeKind = keyof typeof plotScopeTypes;
-export const scopeTypes = { ...plotScopeTypes, falseColor: 'forge.false-color', stopZone: 'forge.stop-zone', zebra: 'forge.zebra' } as const;
+export const scopeTypes = { ...plotScopeTypes, falseColor: 'forge.false-color', stopZone: 'forge.stop-zone', zebra: 'forge.zebra',
+  wavelength: 'forge.wavelength' } as const;
 export type ScopeKind = keyof typeof scopeTypes;
 export function scopeKind(kind: string): kind is ScopeKind {
   return Object.hasOwn(scopeTypes, kind);

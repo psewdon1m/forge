@@ -30,7 +30,7 @@ try {
   };
   const view = (renderEditorOutputs = false) => api('view', { renderEditorOutputs });
   const nodesOf = (space, type) => space.nodes.filter(n => n.content.typeId === type);
-  for (const name of ['Reference Monitor', 'Reference Monitor', 'Stop Zone Map', 'Pipeline']) {
+  for (const name of ['Reference Monitor', 'Reference Monitor', 'Stop Zone Map Monitor', 'Pipeline']) {
     await chromeCommand(page, 'New node', name);
   }
   const { space } = await view();
@@ -81,7 +81,7 @@ try {
 
   await page.keyboard.press('Escape');
   await openSpaceNode(page, onNode(canvas, pipe.id));
-  await chromeCommand(page, 'New node', 'Stop Zone Map');
+  await chromeCommand(page, 'New node', 'Stop Zone Map Monitor');
   const graph = JSON.parse(nodesOf((await view()).space, 'forge.pipeline')[0].content.payload).canvas;
   const port = graph.elements.find(n => n.kind === 'import');
   const stop = graph.elements.find(n => n.kind === 'stopZone');

@@ -22,6 +22,7 @@ pub mod settings;
 mod site;
 mod storage;
 mod text_input;
+mod typing_trainer;
 mod video;
 mod wav;
 mod web_sources;

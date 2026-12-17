@@ -31,7 +31,7 @@ export const guide: DocChapter[] = [
         sections: [
           { title: 'From draft to project', paragraphs: [
             'New project starts a draft. Use Save Project or Save Project As to select a permanent folder. Forge can offer recovery for drafts with edits after an interrupted session. Closing a draft with unsaved work gives you a choice to save or discard it.',
-            'A saved project opens as a tab. Ctrl-click project cards on Welcome to open several background tabs without leaving the page. Switch between tabs to work on different projects. If you moved a project, choose Open project and browse to its current folder.',
+            'A saved project opens as a tab. Ctrl-click project cards on Welcome to open several background tabs without leaving the page. Switch between tabs to work on different projects. File → Open Recent can reuse the current empty draft tab. If the draft has edits, the recent project opens in another tab. If you moved a project, choose Open project and browse to its current folder.',
           ] },
           { title: 'Return from the Windows tray', paragraphs: [
             'Closing the window sends Forge to the tray. Left-click or right-click the tray icon and choose Open Forge to return, or Quit Forge to close the app.',
@@ -104,7 +104,7 @@ export const guide: DocChapter[] = [
       },
       {
         id: 'pipeline-graph', title: 'Build an image Pipeline',
-        summary: 'Pipeline evaluates images through processing nodes to Viewer, scopes and Export. Media inputs supply Viewer, exposure monitors and audio scopes.',
+        summary: 'Pipeline evaluates images through processing nodes to Viewer, monitors and Export. Media inputs also supply Viewer, image and video monitors, and audio monitors.',
         sections: [
           { title: 'From image input to result', steps: [
             'On Space, connect a supported file, a Gallery, a compatible Pool output or a Reference Monitor to Pipeline’s Image input. JPG, PNG, camera RAW and OpenEXR are supported direct file inputs.',
@@ -178,7 +178,7 @@ export const guide: DocChapter[] = [
             ['3D scenes and CAD', '.obj, .fbx, .gltf, .glb, .usd, .usda, .usdc, .usdz, .abc, .step and .stp'],
           ] },
           { title: 'Documents and other files', terms: [
-            ['Documents and presentations', '.txt, .md, .pdf, .docx, .odt, .pptx'],
+            ['Documents and presentations', '.txt, .md, .htm, .html, .pdf, .docx, .odt, .pptx'],
             ['Vector artwork', '.svg, .svgz, .ai with an embedded PDF, .eps, .epsf'],
             ['Tables and structured text', '.csv, .tsv, .xlsx, .json'],
             ['Archives', '.zip, .7z, .rar'],
@@ -201,6 +201,7 @@ export const guide: DocChapter[] = [
             'The viewer fits the complete picture and uses its normal background around the media. Bars encoded in a file keep their original appearance. Open a still image, scroll to zoom and press Space twice to reset its view.',
             'Use the view buttons for thirds, center axes and diagonals. Each guide works independently. Flip horizontally or vertically to inspect the image or video from a different orientation without editing the file.',
             'Use the page controls to move through a multipage document. Text previews show an excerpt. The full text view uses pages for longer files.',
+            'An imported HTML or HTM document up to 2 MiB can run inline scripts on its Space card and in the File viewer. Use a self-contained document with embedded assets. The isolated viewer blocks network requests and access to other files or to Forge commands.',
             'DOCX opens as a read-only document with its page layout, fonts, paragraph formatting, tables and images. Scroll to read the next page. Forge shows a notice when a font needs a substitute.',
             'Hold Ctrl while scrolling to zoom in a DOCX or PDF, both in the file viewer and in Editor.',
             'Scroll vertically or horizontally to explore the entire table. For XLSX, choose a worksheet in the Sheet menu. Double-click a cell to read its full value.',

@@ -281,17 +281,68 @@ async function capture(app, page) {
   await Promise.all([chromeScreenshot, pageScreenshot].map((file, index) => writeFile(file, Buffer.from(captures[index], 'base64'))));
 }
 
+async function checkSourceProxy(app, page, projectId) {
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(window => !window.getParentWindow()).showInactive());
+  const sourceUrl = origin + '/source-kill-switch';
+  await chromeCommand(page, 'New node', 'Sources');
+  const sources = (await view(page)).space.nodes.find(node => node.content.typeId === 'forge.sources');
+  await button(page, 'Fit all').click();
+  await page.locator('.react-flow__node[data-id="' + sources.id + '"]').dblclick();
+  const address = page.getByRole('textbox', { name: 'Link address' });
+  await address.focus();
+  await expect(address).toHaveCSS('outline-style', 'none');
+  await address.fill(sourceUrl);
+  await button(page, 'Add link').click();
+  const saved = page.locator('.source-card').filter({ hasText: sourceUrl });
+  await expect(saved).toBeVisible();
+  await expect(saved.locator('img')).toBeVisible({ timeout: 12_000 });
+  const initialHits = routes.get('/source-kill-switch');
+  assert.match(value(await invoke(page, 'sourcePreview', { projectId, nodeId: sources.id, url: sourceUrl })).image,
+    /^data:image\/jpeg/);
+  assert.equal(routes.get('/source-kill-switch'), initialHits);
+  await saved.click();
+  const sourceProxy = await fixtureVlessProxy('127.0.0.4');
+  await connectProxy(page, sourceProxy.link);
+  await expect.poll(() => clientAddress(app)).toBe('127.0.0.4');
+  await stopFixtureClient(app, await resolvedProxy(app));
+  await expect(page.getByRole('alert').filter({ hasText: 'Xray stopped. Web access is blocked.' })).toBeVisible();
+  await go(page, origin + '/must-not-load-after-source-xray-exit');
+  assert.equal(routes.get('/must-not-load-after-source-xray-exit'), undefined);
+  const proxyExit = once(sourceProxy.process, 'exit');
+  sourceProxy.process.kill();
+  await proxyExit;
+  const hits = routes.get('/source-kill-switch');
+  await button(page, 'Back to links').click();
+  const preview = value(await invoke(page, 'sourcePreview', { projectId, nodeId: sources.id, url: sourceUrl }));
+  assert.equal(preview, null);
+  await saved.click();
+  await expect(page.getByRole('alert').filter({ hasText: 'Web access is blocked' })).toBeVisible();
+  assert.equal(routes.get('/source-kill-switch'), hits);
+  await button(page, 'VLESS proxy').click();
+  await button(page, 'Disconnect').click();
+  await expect.poll(() => clientAddress(app)).toBe('127.0.0.1');
+  await expect.poll(async () => value(await invoke(page, 'logsPage', { before: null, query: 'component:Web' })).rows
+    .filter(row => row.details?.nodeId === sources.id).map(row => row.summary)).toEqual(expect.arrayContaining([
+    'Connect Sources VLESS proxy', 'Disconnect Sources VLESS proxy',
+  ]));
+}
+
 let app;
 let firstId;
 let firstPlainId;
 let secondId;
 let projectId;
-try {
+async function runQualification() {
   app = await launch();
   let page = await app.firstWindow();
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Studio lighting reference');
   await button(page, 'Create project').click();
+  if (process.argv.includes('--sources-only')) {
+    await checkSourceProxy(app, page, (await view(page)).space.projectId);
+    console.log('Sources thumbnail, live VLESS route, fail-closed reopening and explicit disconnect passed.');
+    return;
+  }
   await chromeCommand(page, 'New node', 'Web');
   ({ space: { projectId, nodes: [{ id: firstId, content: { plainId: firstPlainId } }] } } = await view(page));
   assert.equal(await account(app), null);
@@ -388,7 +439,9 @@ try {
   await button(page, 'Unmute Web').click();
   await expect(button(page, 'Mute Web')).toBeVisible();
 
-  await native(app, `(async () => {
+  await go(page, origin + '/autoplay');
+  await expect.poll(() => native(app, 'location.pathname')).toBe('/autoplay');
+  const autoStarted = await native(app, `(async () => {
     document.body.style.margin = 0;
     const canvas = document.createElement('canvas');
     canvas.width = 320; canvas.height = 180;
@@ -402,11 +455,17 @@ try {
     frame();
     const video = document.createElement('video');
     video.id = 'live';
+    video.autoplay = true;
+    video.muted = true;
     video.style.width = '100vw';
     video.srcObject = canvas.captureStream(24);
     document.body.replaceChildren(video);
-    await video.play();
-  })()`, true);
+    try { await video.play(); } catch {}
+    return !video.paused;
+  })()`);
+  assert.equal(autoStarted, false);
+  await expect.poll(() => native(app, 'document.querySelector("#live")?.paused')).toBe(true);
+  await native(app, 'document.querySelector("#live").play()', true);
   const viewId = await app.evaluate(({ BrowserWindow }) => {
     const main = BrowserWindow.getAllWindows().find(item => !item.getParentWindow());
     return main.contentView.children.find(child => child.webContents && child.webContents !== main.webContents && child.getVisible()).webContents.id;
@@ -422,8 +481,16 @@ try {
   const firstFrame = await live.getAttribute('src');
   await expect(live).not.toHaveAttribute('src', firstFrame);
   assert.ok(await app.evaluate(({ webContents }, id) => webContents.fromId(id).isAudioMuted(), viewId));
+  await card.getByRole('button', { name: 'Pause Web video' }).click();
+  await expect(card.getByRole('button', { name: 'Play Web video' })).toBeVisible();
   await openExisting(page, firstId);
   await expect.poll(() => native(app, 'document.querySelector("#live")?.currentTime ?? 0')).toBeGreaterThan(0);
+  await expect.poll(() => native(app, 'document.querySelector("#live")?.paused')).toBe(true);
+  await button(page, 'Back').click();
+  await card.getByRole('button', { name: 'Play Web video' }).click();
+  await expect(card.getByRole('button', { name: 'Pause Web video' })).toBeVisible();
+  await openExisting(page, firstId);
+  await expect.poll(() => native(app, 'document.querySelector("#live")?.paused')).toBe(false);
   await expect(button(page, 'Mute Web')).toBeVisible();
   await button(page, 'Mute Web').click();
   await button(page, 'Reload').click();
@@ -548,6 +615,11 @@ try {
   if (xray) {
     await connectProxy(page, 'vless://unusable');
     await expect(page.getByRole('alert').filter({ hasText: 'This VLESS link needs a UUID, server and port.' })).toBeVisible();
+    await expect.poll(async () => {
+      const { rows } = value(await invoke(page, 'logsPage', { before: null, query: 'WEB_PROXY_NOT_APPLIED', level: 'warning' }));
+      assert.ok(!JSON.stringify(rows).includes('vless://unusable'));
+      return rows.some(row => row.summary === 'Connect Web VLESS proxy' && row.details?.nodeId === secondId);
+    }).toBe(true);
     await go(page, origin + '/must-not-load-after-invalid-link');
     assert.equal(routes.get('/must-not-load-after-invalid-link'), undefined);
     await button(page, 'Disconnect').click();
@@ -598,6 +670,7 @@ try {
   await chromeCommand(page, 'File', 'Revert to Saved Project…');
   await expect(page.locator('.react-flow__node[data-id="' + targetId + '"]')).toBeAttached();
   await checkQuickSite(app, page);
+  if (xray && !useLongProfile) await checkSourceProxy(app, page, restoredId);
   console.log(JSON.stringify({
     outcome: 'PASS', run, profilePathLength: profileDirectory.length, migratedLongProfile: useLongProfile,
     chromeScreenshot, pageScreenshot,
@@ -607,6 +680,10 @@ try {
     canceledAndOccupiedDestinationPreserved: true, sanitizedUrlRoundTrip: true, frameworkIsolated: true, liveMutedVideo: true, vless: Boolean(xray), independentVlessRoutes: Boolean(xray), failClosed: Boolean(xray),
     coreSha256: createHash('sha256').update(await readFile(process.env.FORGE_DEV_CORE_EXECUTABLE ?? path.join(root, '.local/bin/forge-core.exe'))).digest('hex'),
   }, null, 2));
+}
+
+try {
+  await runQualification();
 } finally {
   if (app) await app.close();
   for (const proxy of proxies) proxy.process.kill();

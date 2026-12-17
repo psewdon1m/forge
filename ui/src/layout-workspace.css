@@ -42,15 +42,42 @@
   box-shadow: 0 4px 16px #0003;
 }
 .layout-dock-panel[data-floating=true][data-anchor=canvas] {
+  --layout-panel-scale: calc(var(--layout-camera-zoom) / var(--layout-panel-reference-zoom, 1));
+  --layout-panel-resize-hit: clamp(6px, 14px / var(--layout-panel-scale), 30px);
+  --layout-panel-edge-hit: clamp(3px, 6px / var(--layout-panel-scale), 16px);
   left: calc(var(--layout-camera-x) + var(--layout-panel-x) * var(--layout-camera-zoom));
   top: calc(var(--layout-camera-y) + var(--layout-panel-y) * var(--layout-camera-zoom));
   width: var(--layout-panel-width, var(--layout-float-width));
   height: var(--layout-panel-height, var(--layout-float-height));
-  transform: scale(calc(var(--layout-camera-zoom) / var(--layout-panel-reference-zoom, var(--layout-camera-zoom))));
+  transform: scale(var(--layout-panel-scale));
   transform-origin: top left;
 }
 .layout-dock-panel[data-floating=true][data-front=true] { z-index: 9; }
 .layout-dock-panel[data-floating=true] > .layout-panel-heading { cursor: move; touch-action: none; user-select: none; }
+.layout-plain button.layout-panel-resize {
+  position: absolute; z-index: 2; touch-action: none;
+  min-width: 0; min-height: 0; padding: 0; border: 0; background: transparent;
+  width: var(--layout-panel-resize-hit); height: var(--layout-panel-resize-hit);
+}
+.layout-panel-resize[data-x="-1"] { left: 0; }
+.layout-panel-resize[data-x="1"] { right: 0; }
+.layout-plain .layout-panel-resize[data-x="0"] {
+  inset-inline: var(--layout-panel-resize-hit); width: auto; height: var(--layout-panel-edge-hit);
+}
+.layout-panel-resize[data-y="-1"] { top: 0; }
+.layout-panel-resize[data-y="1"] { bottom: 0; }
+.layout-plain .layout-panel-resize[data-y="0"] {
+  inset-block: var(--layout-panel-resize-hit); width: var(--layout-panel-edge-hit); height: auto;
+}
+.layout-panel-resize:not([data-x="0"], [data-y="0"])::before {
+  content: ''; position: absolute; inset: 23%;
+  border: 1px solid var(--layout-accent); background: var(--layout-panel-surface);
+  opacity: 0; pointer-events: none;
+}
+.layout-dock-panel:is([data-front=true], :hover, :focus-within) .layout-panel-resize::before { opacity: 1; }
+.layout-plain button.layout-panel-resize:focus-visible {
+  outline: 1px solid var(--layout-accent); outline-offset: -1px;
+}
 .layout-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .layout-dock-panel > .layout-panel-heading {
   min-height: 43px; padding: 6px 12px; border-bottom: 1px solid var(--layout-rule);

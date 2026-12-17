@@ -284,9 +284,9 @@ try {
     const { x, y } = new DOMPoint(left, top).matrixTransform(matrix.inverse());
     return { x, y };
   });
-  const anchor = await readAnchor();
+  let anchor = await readAnchor();
   await expect.poll(async () => (await savedPosition())?.x ?? Infinity).toBeCloseTo(anchor.x, 0);
-  const position = await savedPosition();
+  let position = await savedPosition();
   assert.equal(position.space, 'canvas');
   const cameraZoom = () => world().evaluate(element => element.getScreenCTM().a);
   const floatingBox = () => panel('Import Manager').boundingBox();
@@ -316,6 +316,33 @@ try {
   await assertPanelScale();
   const zoomedAnchor = await readAnchor();
   assert.ok(Math.abs(zoomedAnchor.x - anchor.x) < .2 && Math.abs(zoomedAnchor.y - anchor.y) < .2);
+  async function resizeFloating(edge, dx, dy, keepRatio = false) {
+    const handle = await button(panel('Import Manager'), 'Resize Import Manager from ' + edge).boundingBox();
+    const before = await floatingBox();
+    const x = handle.x + handle.width / 2, y = handle.y + handle.height / 2;
+    await page.mouse.move(x, y);
+    if (keepRatio) await page.keyboard.down('Shift');
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 6 });
+    await page.mouse.up();
+    if (keepRatio) await page.keyboard.up('Shift');
+    await expect.poll(async () => (await floatingBox()).width).toBeGreaterThan(before.width);
+    return [before, await floatingBox()];
+  }
+  const [beforeResize, afterResize] = await resizeFloating('bottom right', 52, 30);
+  assert.ok(Math.abs(afterResize.width - beforeResize.width - 52) < 1);
+  assert.ok(Math.abs(afterResize.height - beforeResize.height - 30) < 1);
+  assert.equal(afterResize.x, beforeResize.x);
+  assert.equal(afterResize.y, beforeResize.y);
+  const [beforeConstrained, afterConstrained] = await resizeFloating('top left', -26, -5, true);
+  assert.ok(Math.abs(afterConstrained.width / afterConstrained.height - beforeConstrained.width / beforeConstrained.height) < .003);
+  assert.ok(Math.abs(afterConstrained.x + afterConstrained.width - beforeConstrained.x - beforeConstrained.width) < 1);
+  assert.ok(Math.abs(afterConstrained.y + afterConstrained.height - beforeConstrained.y - beforeConstrained.height) < 1);
+  const expectedWidth = afterConstrained.width * position.size.zoom / await cameraZoom();
+  await expect.poll(async () => (await savedPosition()).size.width).toBeCloseTo(expectedWidth, 1);
+  position = await savedPosition();
+  anchor = await readAnchor();
+  await assertPanelScale();
   const area = await pane().locator('.layout-visible-area').boundingBox();
   const pan = { x: area.x + area.width * .82, y: area.y + area.height * .24 };
   const viewBeforePan = await world().getAttribute('transform');
@@ -327,11 +354,11 @@ try {
   const pannedAnchor = await readAnchor();
   assert.ok(Math.abs(pannedAnchor.x - anchor.x) < .2 && Math.abs(pannedAnchor.y - anchor.y) < .2);
   assert.deepEqual(await savedPosition(), position, 'camera changes must leave the saved anchor in place');
-  const finalHeader = await header.boundingBox();
+  const finalBox = await floatingBox();
   await button(panel('Import Manager'), 'Close Import Manager').click();
   await expect(panel('Import Manager')).toBeHidden();
   await button(pane(), 'Show Import Manager').click();
-  assert.deepEqual(await header.boundingBox(), finalHeader, 'reopening should retain the last position');
+  assert.deepEqual(await floatingBox(), finalBox, 'reopening should retain the last position and dimensions');
   await button(page.getByRole('navigation', { name: 'Workspace path' }), 'Back').click();
   await expect(cardPreview().locator('image')).toHaveCount(5);
   await expect(cardPreview().locator('image[href^="data:image/svg+xml;base64,"]')).toHaveCount(2);
@@ -408,7 +435,7 @@ try {
     .filter(row => row.details?.nodeId === layout)
     .map(row => row.details.operation);
   await expect.poll(importRoutes).toEqual(expect.arrayContaining(['layoutImportPicker', 'layoutImportDrop']));
-  console.log('Layout import, anchored panel scaling, panel scrolling, persistence and Space Fit all preview PASS:', run);
+  console.log('Layout import, floating panel resize and zoom, scrolling, persistence and Space Fit all preview PASS:', run);
 } finally {
   await app.close().catch(() => {});
 }

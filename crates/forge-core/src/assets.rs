@@ -38,6 +38,7 @@ pub const MAX_FILES: usize = 50;
 const MAX_PIXELS: u64 = 40_000_000;
 const MAX_IMAGE_ALLOC: u64 = 384 * 1024 * 1024;
 const TEXT_PREVIEW_BYTES: usize = 64 * 1024;
+const HTML_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
 pub const MAX_EDIT_TEXT_BYTES: usize = 256 * 1024;
 const IMAGE_PREVIEW_EDGE: u32 = 512;
 
@@ -76,6 +77,7 @@ pub enum AssetFormat {
     Psb,
     Txt,
     Md,
+    Html,
     Pdf,
     Docx,
     Odt,
@@ -178,6 +180,7 @@ impl AssetFormat {
             ) => Ok(Self::Raw),
             Some("txt") => Ok(Self::Txt),
             Some("md") => Ok(Self::Md),
+            Some("html" | "htm") => Ok(Self::Html),
             Some("pdf") => Ok(Self::Pdf),
             Some("docx") => Ok(Self::Docx),
             Some("odt") => Ok(Self::Odt),
@@ -235,6 +238,7 @@ impl AssetFormat {
             Self::Psb => "psb",
             Self::Txt => "txt",
             Self::Md => "md",
+            Self::Html => "html",
             Self::Pdf => "pdf",
             Self::Docx => "docx",
             Self::Odt => "odt",
@@ -417,6 +421,18 @@ impl AssetStore {
             return self.visual_thumbnail(asset, IMAGE_PREVIEW_EDGE);
         }
         match asset.format {
+            AssetFormat::Html => {
+                if asset.bytes > HTML_PREVIEW_BYTES {
+                    return Err(Error::Invalid("HTML preview supports files up to 2 MiB"));
+                }
+                let mut bytes = Vec::with_capacity(asset.bytes as usize);
+                self.copy_verified(asset, &mut bytes)?;
+                let (text, _) = text_input::decode(&bytes, true).ok_or(Error::AssetIntegrity)?;
+                Ok(AssetPreview::Text {
+                    text: text.into_owned(),
+                    truncated: false,
+                })
+            }
             AssetFormat::Txt | AssetFormat::Md | AssetFormat::Csv | AssetFormat::Tsv => {
                 let mut prefix = AssetPrefix(Vec::with_capacity(TEXT_PREVIEW_BYTES));
                 self.copy_verified(asset, &mut prefix)?;
@@ -1857,7 +1873,7 @@ fn validate_content(file: &mut File, format: AssetFormat) -> Result<()> {
             file.read_to_end(&mut original)?;
             decode_display_image(&original, format, None).map(|_| ())
         }
-        AssetFormat::Txt | AssetFormat::Md => validate_text(file),
+        AssetFormat::Txt | AssetFormat::Md | AssetFormat::Html => validate_text(file),
         AssetFormat::Pdf => validate_pdf(file),
         AssetFormat::Ai => validate_pdf(file).map_err(|error| match error {
             Error::Invalid(_) => {

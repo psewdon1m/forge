@@ -3,6 +3,7 @@ import { formatBytes } from './byte-size';
 import { createPortal } from 'react-dom';
 import { AudioPlayer, audioFormats } from './audio-player';
 import { AnimatedPicture } from './animated-picture';
+import { HtmlAssetPreview } from './html-asset-preview';
 import { imageFormat } from './data-links';
 import { limitPdfZoom, useDocumentZoomWheel, useDoubleSpaceFit } from './document-zoom';
 import { PageControls } from './document-view-controls';
@@ -51,7 +52,7 @@ function FileContents({ asset, sourceRevision, projectId, nodeId, poster }: File
 
   useEffect(() => {
     const api = window.forge?.project;
-    if (!api || video || model || table) return;
+    if (!api || video || model || table || format === 'html') return;
     const input = { projectId, nodeId, versionId };
     const controller = new AbortController();
     const { signal } = controller;
@@ -89,7 +90,7 @@ function FileContents({ asset, sourceRevision, projectId, nodeId, poster }: File
     }
     void load().catch(error => { if (!signal.aborted) setError(error.message || 'Could not read this file.'); });
     return () => { controller.abort(); if (lease) void release(lease); };
-  }, [projectId, nodeId, versionId, video, model, pdf, image, audio, docx, office, textFile, table]);
+  }, [projectId, nodeId, versionId, format, video, model, pdf, image, audio, docx, office, textFile, table]);
 
   useEffect(() => {
     if (!textFile || !src) return;
@@ -168,6 +169,8 @@ function FileContents({ asset, sourceRevision, projectId, nodeId, poster }: File
   }, [page, pdfPages, pdfZoom]);
 
   if (error) return <p role="alert">{error}</p>;
+  if (format === 'html') return <HtmlAssetPreview key={versionId} projectId={projectId} nodeId={nodeId}
+    versionId={versionId} name={name} expanded />;
   const playbackId = projectId + ':' + nodeId + ':' + versionId + ':viewer';
   if (model) return <Suspense fallback={<p role="status">Opening 3D scene…</p>}><ModelViewer
     projectId={projectId} nodeId={nodeId} versionId={versionId} format={format} name={name} /></Suspense>;

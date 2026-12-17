@@ -82,6 +82,7 @@ pub enum Action {
     AudioAnalysis,
     ImageAnalysis,
     ModelPreview,
+    HtmlPreview,
     RendererExit,
     GpuExit,
     UpdateCheck,
@@ -118,7 +119,8 @@ impl Action {
             | Self::OpenAsset
             | Self::DownloadAsset
             | Self::ImportAssets
-            | Self::RefreshImportedFiles => "Files",
+            | Self::RefreshImportedFiles
+            | Self::HtmlPreview => "Files",
             Self::DatasetRead | Self::DatasetExport => "Dataset",
             Self::UpdateCheck | Self::UpdateStage => "Updates",
             Self::SettingsSave
@@ -131,11 +133,43 @@ impl Action {
     }
 
     fn operation(self, operation: &str) -> Option<(&'static str, &'static str)> {
+        if matches!(self, Self::PipelinePreview | Self::ImageAnalysis) {
+            let monitor_operations = [
+                ("exposureWebGpu", "Exposure monitor · WebGPU"),
+                (
+                    "exposureCpuSmall",
+                    "Exposure monitor · CPU for a small frame",
+                ),
+                (
+                    "exposureCpuPrecision",
+                    "Exposure monitor · CPU for high-precision input",
+                ),
+                ("exposureCpuDisabled", "Exposure monitor · GPU disabled"),
+                (
+                    "exposureCpuUnavailable",
+                    "Exposure monitor · WebGPU unavailable",
+                ),
+                ("exposureCpuLimit", "Exposure monitor · GPU resource limit"),
+                ("exposureCpuFallback", "Exposure monitor · Switched to CPU"),
+                (
+                    "exposureStatisticsCpuFallback",
+                    "Exposure statistics · Switched to CPU",
+                ),
+                ("wavelengthWebGpu", "Wavelength Monitor · WebGPU"),
+            ];
+            if let Some(entry) = monitor_operations
+                .into_iter()
+                .find(|(key, _)| *key == operation)
+            {
+                return Some(entry);
+            }
+        }
         let known: &[(&str, &str)] = match self {
             Self::Apply => &[
                 ("add", "Add object"),
                 ("addConnected", "Add linked object"),
                 ("addReferenceMonitor", "Add Reference Monitor"),
+                ("addWavelengthMonitor", "Add Wavelength Monitor"),
                 ("deleteNode", "Delete object"),
                 ("deleteSelection", "Delete selection"),
                 ("archiveNode", "Archive object"),
@@ -166,6 +200,7 @@ impl Action {
                 ("editSources", "Edit Sources"),
                 ("editSite", "Edit Web card"),
                 ("editWorkflow", "Edit workflow settings"),
+                ("editTypingTrainer", "Save Typing Trainer"),
                 ("layoutSave", "Save Layout workspace"),
                 ("setSpaceColors", "Set object colors"),
                 ("setSpaceColor", "Set object color"),
@@ -213,6 +248,10 @@ impl Action {
                 ("layoutAutoMask", "Apply Layout Auto Mask"),
                 ("webHardReload", "Request hard reload in Web"),
                 ("cinemaHardReload", "Request hard reload in Cinema Viewer"),
+                ("webProxyConnect", "Connect Web VLESS proxy"),
+                ("webProxyDisconnect", "Disconnect Web VLESS proxy"),
+                ("sourcesProxyConnect", "Connect Sources VLESS proxy"),
+                ("sourcesProxyDisconnect", "Disconnect Sources VLESS proxy"),
             ],
             Self::ImportAssets => &[
                 ("layoutImport", "Import Layout images"),
@@ -383,6 +422,7 @@ impl Action {
             Self::AudioAnalysis => "Analyze audio",
             Self::ImageAnalysis => "Read image samples",
             Self::ModelPreview => "Render 3D preview",
+            Self::HtmlPreview => "Open HTML preview",
             Self::RendererExit => "Renderer stopped unexpectedly",
             Self::GpuExit => "GPU process stopped unexpectedly",
             Self::UpdateCheck => "Check Stable release metadata",
@@ -687,6 +727,8 @@ impl Observation {
 fn safe_error(value: Option<&str>) -> &'static str {
     const CODES: &[&str] = &[
         "ASSET_INTEGRITY",
+        "HTML_PREVIEW_UNAVAILABLE",
+        "WEB_PROXY_NOT_APPLIED",
         "PRIVACY_WORK_UNAVAILABLE",
         "ASSET_UNAVAILABLE",
         "ARCHIVE_INVALID",
@@ -805,6 +847,8 @@ fn safe_error(value: Option<&str>) -> &'static str {
 fn error_message(code: &str) -> Option<&'static str> {
     Some(match code {
         "ASSET_INTEGRITY" => "The stored file did not match its integrity check.",
+        "HTML_PREVIEW_UNAVAILABLE" => "Forge could not read the complete HTML file for preview.",
+        "WEB_PROXY_NOT_APPLIED" => "The browser did not complete the requested proxy change.",
         "PRIVACY_WORK_UNAVAILABLE" => "The private workspace is unavailable.",
         "ASSET_UNAVAILABLE" => "The source file or asset version could not be read.",
         "AUDIO_SCOPE_UNAVAILABLE" => {
@@ -1048,7 +1092,17 @@ impl StoredEvent {
                     "Metadata"
                 }
                 Action::WorkflowStep
-                    if matches!(operation, Some("webHardReload" | "cinemaHardReload")) =>
+                    if matches!(
+                        operation,
+                        Some(
+                            "webHardReload"
+                                | "cinemaHardReload"
+                                | "webProxyConnect"
+                                | "webProxyDisconnect"
+                                | "sourcesProxyConnect"
+                                | "sourcesProxyDisconnect"
+                        )
+                    ) =>
                 {
                     "Web"
                 }
@@ -1080,7 +1134,14 @@ impl StoredEvent {
                     "Privacy"
                 }
                 Action::WorkflowStep if is_editor_render(operation) => "Editor",
-                Action::Apply if operation == Some("addReferenceMonitor") => "Image scopes",
+                Action::Apply
+                    if matches!(
+                        operation,
+                        Some("addReferenceMonitor" | "addWavelengthMonitor")
+                    ) =>
+                {
+                    "Image scopes"
+                }
                 Action::WorkflowStep
                     if matches!(
                         operation,

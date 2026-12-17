@@ -1,25 +1,27 @@
 import type { DocArticle, DocChapter } from './documentation-types';
+import { monitorLabels } from './monitor-labels';
 
 function node(id: string, title: string, portKind: string | undefined, summary: string,
   paragraphs: readonly string[], related?: readonly string[], keywords?: string): DocArticle {
   return { id: 'node-' + id, title, portKind, summary, sections: [{ title: 'How to use it', paragraphs }], related, keywords };
 }
 
-function videoScope(id: string, title: string, portKind: string, summary: string, use: string): DocArticle {
-  return node(id, title, portKind, summary, [
+function videoScope(id: string, portKind: keyof typeof monitorLabels, summary: string, use: string): DocArticle {
+  return node(id, monitorLabels[portKind], portKind, summary, [
     use,
     'Connect one image or video to Media. Editor’s Files output also connects directly. Photos follow saved edits and video uses the latest render. Seek the video to inspect a specific frame, or open the scope to read values under the pointer.',
-    'Pipeline also provides this scope as a display node inside the graph. Connect an image stage to see the result at that point.',
+    'In Pipeline, connect an Image output to measure a stage or Media A or B from Import to measure an image or video file.',
   ], ['pipeline-monitors', 'node-palette']);
 }
 
-function audioScope(id: string, title: string, portKind: string, summary: string, use: string): DocArticle {
-  return node(id, title, portKind, summary, [
+function audioScope(id: string, portKind: keyof typeof monitorLabels, summary: string, use: string): DocArticle {
+  return node(id, monitorLabels[portKind], portKind, summary, [
     'Connect one supported audio file or a video with an audio track. The source player supplies the time position for the analysis. If there is no audio track, the monitor shows a message and Logs records a warning.',
     use,
     'The monitors analyze Float32 samples at the source sample rate. Stereo controls use the first two channels of multichannel sources. A decoded sample above 0 dBFS can occur in compressed audio.',
     'Open the scope for a larger graph, controls and a pointer readout. Analysis position is shared by monitors connected to the same file. During playback the position follows the player.',
-  ], ['file-viewer', 'node-frequency-spectrum', 'node-spectrogram', 'node-audio-waveform', 'node-oscilloscope'].filter(target => target !== 'node-' + id));
+    'In Pipeline, connect Media A or Media B from Import to Audio.',
+  ], ['pipeline-monitors', 'file-viewer', 'node-frequency-spectrum', 'node-spectrogram', 'node-audio-waveform', 'node-oscilloscope'].filter(target => target !== 'node-' + id));
 }
 
 export const nodeChapters: DocChapter[] = [
@@ -29,6 +31,7 @@ export const nodeChapters: DocChapter[] = [
     articles: [
       node('file', 'File', 'asset', 'A local file or a versioned project asset. One File port adapts to the destination.',
         ['Open the node to preview or play the file. Its Space output can supply the file itself, images from a still image, text from TXT or MD, or table data from CSV, TSV or XLSX.',
+          'Open a self-contained HTML or HTM file to interact with it on Space or in the File viewer. Inline JavaScript runs in an isolated preview with network access blocked.',
           'A File in Scheme offers Text only for TXT or MD. Other Scheme files can be opened in place as references.',
           'Repeating an import can create a second node that references the same stored file version.'],
         ['file-import', 'live-file-sources', 'file-viewer', 'typed-connections']),
@@ -63,10 +66,15 @@ export const nodeChapters: DocChapter[] = [
           'An incoming Signal writes one numbered CSV per local or linked worksheet to Files. Connect Files and the outgoing Signal to Saver to keep the CSVs on disk.'],
         ['node-metadata', 'node-palette', 'node-intelligent', 'link-types']),
       node('checklist', 'Checklist', 'checklist', 'Track tasks on Space and share their text and completion records.',
-        ['s’s Tasks output to bring scheduled tasks into the list.',
+        ['Connect Calendar’s Tasks output to bring scheduled tasks into the list.',
           'Click task text in an expanded Checklist to edit it in place. Enter applies the change and Escape cancels it.',
           'Use Text to include checklist contents in a Note. Use Data to read structured completion records in Dataset.'],
         ['node-calendar', 'node-dataset']),
+      node('typing-trainer', 'Typing Trainer', 'typingTrainer', 'Practice typing with suggested Russian and English text or your own material.',
+        ['Add Typing Trainer on Space and open it. For Suggested text, select content categories, languages and letter case independently. Russian and English can run in the same exercise. Punctuation, digits and special symbols can each run by themselves.',
+          'Practice text scrolls along one line. Hide Practice settings to center it. In Suggested text, choose Endless to continue until Finish, or set a limit of 1–60 minutes with Timed. The timer starts on the first character and counts active typing time. Custom text ends after the passage. Use Backspace to correct an error or Escape to pause.',
+          'The result shows words and characters per minute, accuracy and common mistakes. Forge keeps the latest result on the node. Duplicating it copies the practice settings and starts with an empty result. Key sounds are optional.'],
+        ['space-navigation'], 'keyboard practice endless ru en wpm cpm'),
       node('calendar', 'Calendar', 'calendar', 'A month view for dates, events and tasks.',
         ['Open Calendar to add an entry to a day or use its agenda. Use the month controls to move through dates.',
           'Right-click a day and choose Add schedule mark. Give it a title and enter the local time in HH:mm. Connect Schedules to Signal Schedule and select that mark on the button. Calendar marks it Done after a successful scheduled run.',
@@ -144,27 +152,31 @@ export const nodeChapters: DocChapter[] = [
         'The source has one Image output and no inputs. Connect Image to an exposure scope, Comparison, Palette or Pipeline. Forge stores one exact PNG in the project, reuses it for multiple Reference Monitors and includes it in a project backup.',
         'The chart uses full-range 16-bit sRGB with a D65 white point. The bottom row contains black at code 0, 18% linear gray at 30235, and white at 65535. A display’s physical luminance depends on its calibration.',
       ], ['pipeline-monitors', 'node-stop-zone', 'node-rgb-parade']),
-      videoScope('vectorscope', 'Vectorscope', 'vectorscope', 'See how chroma is distributed around neutral.',
+      videoScope('vectorscope', 'vectorscope', 'See how chroma is distributed around neutral.',
         'The center represents neutral chroma. Direction indicates hue and distance from the center indicates chroma strength. Use the plotted targets to orient the display.'),
-      videoScope('histogram', 'Histogram', 'histogram', 'See the distribution of channel values across the frame.',
+      videoScope('histogram', 'histogram', 'See the distribution of channel values across the frame.',
         'The horizontal axis runs from low to high levels. The vertical extent represents the sample distribution. Look for channel clipping or for a narrow range of values.'),
-      videoScope('rgb-parade', 'RGB Parade', 'rgbParade', 'Compare the red, green and blue channels side by side.',
+      videoScope('rgb-parade', 'rgbParade', 'Compare the red, green and blue channels side by side.',
         'Each panel preserves horizontal position in the source while plotting the level of one channel. Compare corresponding regions to spot imbalance or clipping.'),
-      videoScope('waveform', 'Waveform', 'waveform', 'Plot image luminance over the horizontal position of the source.',
+      videoScope('waveform', 'waveform', 'Plot image luminance over the horizontal position of the source.',
         'The horizontal axis follows the image from left to right. Vertical position indicates level. This scope shows where shadows, highlights and clipped regions occur across the frame.'),
-      videoScope('false-color', 'False Color', 'falseColor', 'Color the regions of the frame that fall inside exposure zones.',
+      videoScope('wavelength', 'wavelength', 'See the dominant wavelengths estimated from an image or video frame.',
+        'The card and the opened monitor show sampled RGB colors grouped into 5 nm bands from 380 to 780 nm. Point at the expanded plot or use the arrow keys to read a band. In Pipeline, connect Image, Media A or Media B. Neutral colors and purples have separate counts. RGB values do not establish the physical spectrum of the light.'),
+      node('color', 'Color', 'color', 'Keep a solid color swatch on Space.',
+        ['Open the card and choose a color or enter a six-digit HEX code. The card and the Plain use the saved color.']),
+      videoScope('false-color', 'falseColor', 'Color the regions of the frame that fall inside exposure zones.',
         'Choose a fixed, spectrum, custom or matching camera profile under Monitor settings. Open Statistics and export to see the zone ranges and share of valid pixels.'),
-      videoScope('stop-zone', 'Stop Zone Map', 'stopZone', 'Measure stops relative to middle gray.',
+      videoScope('stop-zone', 'stopZone', 'Measure stops relative to middle gray.',
         'Use a scene-linear source for scene-relative stops. The map can also show display-relative values for an ordinary frame. Set Middle gray to the correct reference for the input.'),
-      videoScope('zebra', 'Zebra', 'zebra', 'Stripe pixels that meet one or two exposure thresholds or ranges.',
+      videoScope('zebra', 'zebra', 'Stripe pixels that meet one or two exposure thresholds or ranges.',
         'Set each Zebra independently. Statistics count the unstriped masks. Use Analysis area to select part of the image. Open Statistics and export to save both masks.'),
-      audioScope('frequency-spectrum', 'Frequency Spectrum', 'frequencySpectrum', 'Inspect frequency against signal level in decibels.',
+      audioScope('frequency-spectrum', 'frequencySpectrum', 'Inspect frequency against signal level in decibels.',
         'The graph shows peak amplitude in dBFS per frequency band. Choose FFT size from 1024 to 8192, frequency scale and channel mode. Stereo Power averages left and right power. The Hann window is gain-compensated. The legend shows the effective hop, window duration, frequency resolution and Nyquist. Long files can use a larger hop to bound the overview size. Smoothing and peak hold apply to this graph only.'),
-      audioScope('spectrogram', 'Spectrogram', 'spectrogram', 'See how the recording’s frequency content changes over time.',
+      audioScope('spectrogram', 'spectrogram', 'See how the recording’s frequency content changes over time.',
         'Time runs horizontally, frequency vertically, and color represents dBFS. The raw vertical slice matches the unsmoothed Spectrum at the same time, FFT size and channel. FFT size, channel and frequency scale are shared for the connected source. The Spectrogram uses Stereo Power while the Spectrum is in L/R Overlay. Adjust the intensity floor to reveal quieter detail and drag a time range to zoom.'),
-      audioScope('audio-waveform', 'Audio Waveform', 'audioWaveform', 'See amplitude over time and locate peaks, quiet passages and edits.',
+      audioScope('audio-waveform', 'audioWaveform', 'See amplitude over time and locate peaks, quiet passages and edits.',
         'Choose a combined peak envelope, split stereo, Mid, Side or Peak + RMS. Drag a range to zoom. The legend reports the highest decoded sample in each channel and counts samples above nominal full scale. This can occur in decoded compressed audio.'),
-      audioScope('oscilloscope', 'Oscilloscope', 'oscilloscope', 'Inspect individual samples and cycles on a millisecond time scale.',
+      audioScope('oscilloscope', 'oscilloscope', 'Inspect individual samples and cycles on a millisecond time scale.',
         'Choose a 1–100 ms timebase and an amplitude scale. Rising and falling triggers align the trace to a threshold crossing. Hover to read the sample index and channel values. At close zoom, enable Sample points to mark individual samples.'),
     ],
   },
@@ -257,7 +269,7 @@ export const nodeChapters: DocChapter[] = [
         sections: [
           { title: 'Canvas and panels', paragraphs: [
             'The Layout card on Space fits the saved canvas into its preview, including artwork outside frames. Inside Layout, scroll to zoom under the pointer. Hold Space or turn on Pan canvas to pan by dragging or scrolling. Middle and right button drag also pan. Use Fit all or tap Space twice to fit the artwork.',
-            'Use the buttons above the canvas to show or hide Layers, Properties, Import Manager, Export Manager and Workspace settings. Use the header buttons to dock a panel on either side or place it on the canvas. Drag a floating panel by its header. Floating panels move and scale with the artwork. Scroll inside any panel with the wheel or trackpad.',
+            'Use the buttons above the canvas to show or hide Layers, Properties, Import Manager, Export Manager and Workspace settings. Use the header buttons to dock a panel on either side or place it on the canvas. Drag a floating panel by its header to move it or use an edge or corner to resize it. Hold Shift while dragging a corner to keep its proportions. Floating panels keep their canvas position and size as you pan and zoom. Scroll inside any panel with the wheel or trackpad.',
             'Open the Workspace settings panel to change the canvas, panel, panel border and accent colors. New Layouts use a light gray canvas, pink panels, a green accent and a gray panel border. Rulers, guides and snapping start enabled. The accent marks selections and guides. Drag from the top ruler for a horizontal guide or the left ruler for a vertical guide. Drag a guide to reposition it, or focus it and press Delete to remove it. Snap to objects and guides aligns edges and centers on both axes and shows equal gaps.',
             'Layout automatically saves frames, free canvas layers, guides, panel placement and workspace settings with the project.',
           ] },
@@ -336,8 +348,8 @@ export const nodeChapters: DocChapter[] = [
     summary: 'Store links, capture source versions and citations, review model context, or work with a local repository.',
     articles: [
       node('site', 'Web', 'site', 'Open an HTTPS page in a browser associated with the project node.',
-        ['Open Web, enter an HTTPS address, then use the browser controls. Ctrl+R reloads the page. Ctrl+Shift+R reloads it without the cache. The card shows a preview and URL reflects the browsed page.',
-          'Use Sources to collect links. Use Web’s quote controls and Research to keep excerpts together with their source. The flame control clears the Web browser session.'],
+        ['Open Web, enter an HTTPS address, then use the browser controls. Ctrl+R reloads the page. Ctrl+Shift+R reloads it without the cache. The card shows the same page as the opened node. Video starts paused. If the card offers Play and Pause, those buttons control the same player as the opened node. Audio is muted when only the card is visible. URL reflects the browsed page.',
+          'VLESS proxy applies to this card. When a required route fails, Web blocks access until you reconnect or explicitly disconnect the proxy. The flame control clears the Web browser session. Use Sources to collect links and Research to keep excerpts with their source.'],
         ['node-sources', 'node-research'], 'web site browser https url'),
       node('cinema-viewer', 'Cinema Viewer', 'cinemaViewer', 'Collect timecoded notes and frames while watching a web video.',
         ['Enter an HTTPS address or connect one to URL. Ctrl+R reloads the page. Ctrl+Shift+R reloads it without the cache. Tab opens or closes the journal. Enter sends a timecoded note. Ctrl+Tab captures a PNG and shows a brief notification.',
@@ -346,6 +358,7 @@ export const nodeChapters: DocChapter[] = [
         ['node-site', 'node-saver', 'link-types']),
       node('sources', 'Sources', 'sources', 'Collect unique web links from direct entry and connected nodes.',
         ['Open Sources and add an HTTPS URL, or connect Web’s URL output. Cards show the link title and preview when available. The node preview and Link count give the total.',
+          'Visible thumbnails can reuse a recent capture. Open a saved link to set its own VLESS route. The same route applies to later captures. When a required route fails, reconnect it or choose Disconnect to resume direct access.',
           'Links remains a LinkCollection. Connect it to another Sources or to Note to list the URLs one per line.'],
         ['node-note', 'node-site', 'link-types'], 'bookmarks web preview url batch list'),
       {

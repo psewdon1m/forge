@@ -64,7 +64,7 @@ The preview and the expanded Plain read the same registered image as the Image o
 
 ## Exposure monitors
 
-Connect an image or video to **Media** on False Color, Stop Zone Map or Zebra. Connect **Files** from Editor to measure the edited still or the latest rendered video. Automatic mode uses Forge's available frame samples. On stills, **Native RGB** lets you declare the transfer function, primaries, signal range, bit depth, alpha and signal stage. Video measurements use the decoded display frame.
+Connect an image or video to **Media** on False Color Monitor, Stop Zone Map Monitor or Zebra Monitor. Connect **Files** from Editor to measure the edited still or the latest rendered video. Automatic mode uses Forge's available frame samples. On stills, **Native RGB** lets you declare the transfer function, primaries, signal range, bit depth, alpha and signal stage. Video measurements use the decoded display frame.
 
 | Monitor | Metric | Interpretation |
 | --- | --- | --- |
@@ -73,6 +73,8 @@ Connect an image or video to **Media** on False Color, Stop Zone Map or Zebra. C
 | Zebra | Two independent IRE rules | Each rule can match above a threshold, below a threshold, inside a band or outside a band. The displayed stripes mark matching areas. Coverage is measured over each full mask, including pixels between visible stripes. |
 
 **Analysis area** restricts measurements. Fully transparent pixels are omitted, and **Opaque pixels only** also excludes partially transparent pixels. **Statistics and export** offers a rendered overlay PNG, a statistics JSON file and binary pixel maps. The maps start with `FEM1`, a little-endian 32-bit length and a UTF-8 JSON header, followed by the arrays described by that header. Offsets are relative to the start of the array data. Zebra membership is stored in the per-pixel flags. Monitor settings can also be saved and loaded as a profile for the same monitor type.
+
+**Wavelength Monitor** uses Media on Space and Image in Pipeline. It samples up to 65,536 RGB pixels per frame. The monitor converts sRGB chromaticities to CIE 1931 xy and projects from D65 to the spectral locus in 5 nm bands. Achromatic colors and colors that project onto the purple boundary have separate counts. The graph displays each band's share of the visible samples. Its readings estimate dominant wavelengths from RGB. [CIE 1931 spectral locus, CC BY-SA 4.0](https://doi.org/10.25039/CIE.DS.mifmy4x4)
 
 ## Palette
 

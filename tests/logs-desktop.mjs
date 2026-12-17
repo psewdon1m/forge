@@ -101,10 +101,18 @@ try {
   await page.getByRole('button', { name: 'Open Logs', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Logs', exact: true })).toBeVisible();
   await chromeCommand(page, 'File', 'Settings');
-  await page.getByRole('button', { name: 'Performance', exact: true }).click();
-  await page.getByRole('button', { name: 'View image scope logs', exact: true }).click();
+  const settingsSearch = page.getByRole('searchbox', { name: 'Search settings' });
+  await settingsSearch.fill('Wavelength Monitor');
+  await settingsSearch.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Performance', exact: true })).toBeVisible();
+  const imageScopeLogs = page.getByRole('button', { name: 'View image scope logs', exact: true });
+  await imageScopeLogs.hover();
+  await expect(page.getByRole('tooltip')).toContainText('failed sample reads');
+  await imageScopeLogs.click();
   await expect(page.getByRole('searchbox', { name: 'Search events' })).toHaveValue('component:image scopes');
   await expect(page.getByRole('button', { name: 'Image scopes', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Web', exact: true }).click();
+  await expect(page.getByRole('searchbox', { name: 'Search events' })).toHaveValue('component:web');
   await chromeCommand(page, 'File', 'Settings');
   await page.getByRole('button', { name: 'Performance', exact: true }).click();
   await page.getByRole('button', { name: 'View render logs', exact: true }).click();
@@ -139,7 +147,6 @@ try {
   await expect(search).toHaveValue('');
   await expect(conflict).toBeVisible();
   await chromeCommand(page, 'File', 'Settings');
-  const settingsSearch = page.getByRole('searchbox', { name: 'Search settings' });
   await settingsSearch.fill('View component logs');
   await settingsSearch.press('Enter');
   await expect(page.getByRole('heading', { name: 'Components', exact: true })).toBeVisible();

@@ -3,6 +3,7 @@ import { ArrowRight, BookOpen, FileSearch, Gauge, Grid2X2, HardDrive, Keyboard, 
 import { BackupSettings } from './backup-settings';
 import { componentsLogQuery, editorRenderLogQuery, filesLogQuery, imageScopesLogQuery, layoutLogQuery, LogStorageSettings, metadataLogQuery, privacyLogQuery, updatesLogQuery } from './diagnostics-logs';
 import { HotkeySettings, type useHotkeys } from './hotkeys';
+import { monitorLabels } from './monitor-labels';
 import type { Notify } from './notifications';
 import { PipelineComponentSettings } from './pipeline-component-settings';
 import type { DesktopPreferences, MetadataRuntimeStatus, PipelineComponentId, ProjectLocation } from './project-api';
@@ -16,9 +17,9 @@ const sections = [
     fields: ['At startup', 'Home', 'Last project', 'Windows tray', 'Open Forge', 'Quit Forge'] },
   { id: 'workspace', title: 'Workspace', icon: Grid2X2, description: 'Set up the canvases and choose when imported files update.',
     fields: ['Snap to grid', 'Grid spacing', 'Show minimap', 'Auto-refresh imported files', 'Source changes',
-      'Layout workspace settings', 'Rulers and guides', 'Snap to objects and guides', 'Canvas, panel, accent and panel border colors', 'View import logs', 'View Layout logs'] },
+      'Layout workspace settings', 'Floating panels', 'Resize panel', 'Rulers and guides', 'Snap to objects and guides', 'Canvas, panel, accent and panel border colors', 'View import logs', 'View Layout logs'] },
   { id: 'performance', title: 'Performance', icon: Gauge, description: 'Control graphics acceleration, preview quality and resource indicators.',
-    fields: ['Hardware acceleration', 'Pipeline preview quality', 'Show resource indicators', 'GPU', 'NVENC', 'CUDA', 'CPU', 'FPS', 'Editor render', 'Editor preview effects', 'software fallback', 'View render logs', 'RAW preview', 'View image scope logs', 'False Color', 'Stop Zone Map', 'Zebra', 'Reference Monitor'] },
+    fields: ['Hardware acceleration', 'Pipeline preview quality', 'Show resource indicators', 'GPU', 'NVENC', 'CUDA', 'CPU', 'FPS', 'Editor render', 'Editor preview effects', 'software fallback', 'View render logs', 'RAW preview', 'View image scope logs', 'WebGPU', 'CPU fallback', monitorLabels.falseColor, monitorLabels.stopZone, monitorLabels.zebra, monitorLabels.wavelength, 'Reference Monitor'] },
   { id: 'playback', title: 'Playback', icon: Play, description: 'Choose how Forge plays audio and video files.',
     fields: ['Default volume', 'Loop audio and video'] },
   { id: 'metadata', title: 'File analysis', icon: FileSearch, description: 'Check the extended local runtime for Metadata Inspection and Metadata Cleaner.',
@@ -294,7 +295,7 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
             help="Update Space and Scheme file cards when the source changes, including when Saver replaces it. Directory reads its folder live."
             disabled={disabled} checked={desktop.refreshImportedFiles !== false}
             change={refreshImportedFiles => change({ refreshImportedFiles })} />
-          <p className="settings-behavior">For each Layout, open the Workspace settings panel to set snapping, rulers, guides and canvas, panel, border and accent colors. Forge saves these choices with that Layout in the project.</p>
+          <p className="settings-behavior">Open Workspace settings inside a Layout to set snapping, rulers, guides and colors. The project saves those choices along with the position and size of floating panels.</p>
           <div className="backup-actions">
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(filesLogQuery)}>View import logs</button>
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(layoutLogQuery)}
@@ -304,8 +305,8 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
         {section === 'performance' && <div className="settings-rows">
           <Toggle title="Hardware acceleration" description={gpu.value?.restartRequired
             ? 'New video renders use the saved preference. Restart Forge to finish applying it to the interface and live previews.'
-            : 'Use supported GPU paths for image processing, live Editor effects and video encoding. Forge uses software when acceleration is unavailable.'}
-            help="Live effects and video encoding use separate processing paths. View render logs shows how each video render was encoded and decoded."
+            : 'Use supported GPU paths for image processing, live Editor effects, image monitors and video encoding. Forge uses the CPU when a monitor cannot use the GPU.'}
+            help="View render logs shows Editor video processing. View image scope logs shows exposure backend decisions and Wavelength Monitor WebGPU use on Space."
             disabled={busy || gpu.busy || !gpu.value} checked={gpu.enabled ?? false}
             change={enabled => { void gpu.update(enabled); }} />
           {gpu.error && <p className="settings-feedback" role="alert">{gpu.error}</p>}
@@ -321,9 +322,9 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
               View render logs
             </button>
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(imageScopesLogQuery)}
-              data-help="Find Reference Monitor creation and failures reading image samples for scopes in Space.">View image scope logs</button>
+              data-help="Find monitor creation, failed sample reads and GPU decisions on Space. Choose Pipeline in Logs for Pipeline monitors.">View image scope logs</button>
           </div>
-          <p className="settings-behavior">Open a False Color, Stop Zone Map or Zebra node to change its monitor settings. Forge saves the input settings, exposure profile and selected area with the project.</p>
+          <p className="settings-behavior">Open {monitorLabels.falseColor}, {monitorLabels.stopZone} or {monitorLabels.zebra} to set how they interpret and measure a source. These choices are saved with the project. {monitorLabels.wavelength} uses WebGPU on sufficiently large frames after checking speed and agreement with the CPU.</p>
         </div>}
         {section === 'playback' && <div className="settings-rows">
           <Volume value={desktop.playbackVolume} disabled={disabled}

@@ -25,8 +25,9 @@ export type ExposurePixels = {
   width: number; height: number; data: Uint8ClampedArray | Float32Array; input: ExposureInput;
 };
 
-const weights: Record<ExposureGamut, [number, number, number]> = {
-  '709': [.2126, .7152, .0722], '2020': [.2627, .6780, .0593], p3: [.22897456, .69173852, .07928691],
+export const exposureDisplayWeights = [.2126, .7152, .0722] as const;
+const weights: Record<ExposureGamut, readonly [number, number, number]> = {
+  '709': exposureDisplayWeights, '2020': [.2627, .6780, .0593], p3: [.22897456, .69173852, .07928691],
   acescg: [.27222872, .67408177, .05368952], sgamut3: [.21507582, .8850685, -.10014432],
   sgamut3cine: [.2866948, .84297913, -.12967393], awg3: [.29195378, .82384104, -.11579482],
   awg4: [.25452418, .78147773, -.03600191],
@@ -223,7 +224,7 @@ export function monitorProfile(kind: ExposureKind, input: ExposureInput, s: Expo
     calibrated ? 'camera_calibrated' as const : kind === 'stopZone' ? scene ? 'relative_exposure' as const : 'display_relative' as const : 'signal_only' as const };
 }
 
-type ExposureSummary = {
+export type ExposureSummary = {
   valid: number; omitted: number; min: number | null; max: number | null;
   mean: number | null; p1: number | null; p50: number | null; p99: number | null; black: number;
   zones: number[]; zebras: [number, number]; high: [number, number, number]; low: [number, number, number];
@@ -240,6 +241,26 @@ export type ExposureResult = {
 export const exposureFlags = { valid: 1, zebraA: 2, zebraB: 4, highR: 8, highG: 16, highB: 32,
   lowR: 64, lowG: 128, lowB: 256, noise: 512, nearClip: 1024, underPalette: 2048, overPalette: 4096 } as const;
 
+export function exposureRegion({ width, height }: { width: number; height: number }, box?: Region) {
+  return { left: box ? Math.min(width - 1, Math.floor(box.x * width)) : 0,
+    top: box ? Math.min(height - 1, Math.floor(box.y * height)) : 0,
+    right: box ? Math.min(width, Math.ceil((box.x + box.width) * width)) : width,
+    bottom: box ? Math.min(height, Math.ceil((box.y + box.height) * height)) : height };
+}
+
+export const displayLinearLookup = Float32Array.from({ length: 256 }, (_, i) => decodeExposure(i / 255, 'srgb'));
+
+export function exposurePercentile(bins: ArrayLike<number>, finite: number, minimum: number, maximum: number, fraction: number) {
+  if (maximum === minimum) return minimum;
+  const rank = Math.max(1, Math.ceil(finite * fraction));
+  const step = (maximum - minimum) / bins.length;
+  let found = 0;
+  for (let i = 0; i < bins.length; i++) {
+    if ((found += bins[i]) >= rank) return Math.min(maximum, minimum + (i + .5) * step);
+  }
+  return maximum;
+}
+
 export function measureExposure(kind: ExposureKind, p: ExposurePixels, settings: ExposureSettings): ExposureResult {
   const s = settings;
   const size = p.width * p.height;
@@ -253,11 +274,7 @@ export function measureExposure(kind: ExposureKind, p: ExposurePixels, settings:
   const ids = new Int16Array(size).fill(-1);
   const profile = monitorProfile(kind, p.input, s);
   const headroom = profile.scene && s.clip ? new Float32Array(size).fill(NaN) : undefined;
-  const box = s.region;
-  const left = box ? Math.min(p.width - 1, Math.floor(box.x * p.width)) : 0;
-  const top = box ? Math.min(p.height - 1, Math.floor(box.y * p.height)) : 0;
-  const region = { left, top, right: box ? Math.min(p.width, Math.ceil((box.x + box.width) * p.width)) : p.width,
-    bottom: box ? Math.min(p.height, Math.ceil((box.y + box.height) * p.height)) : p.height };
+  const region = exposureRegion(p, s.region);
   const { black, span } = bounds(p.input === 'native' ? s.range : 'full', s.bits);
   const [rw, gw, bw] = weights[p.input === 'native' ? s.gamut : '709'];
   const [er, eg, eb] = profile.calibrated ? weights['709'] : [rw, gw, bw];
@@ -267,7 +284,8 @@ export function measureExposure(kind: ExposureKind, p: ExposurePixels, settings:
   const summary: ExposureSummary = out;
   let minimum = Infinity, maximum = -Infinity, sum = 0, finite = 0;
   const encoding = profile.encoding;
-  const lut = data8 && p.input !== 'native' ? Float32Array.from({ length: 256 }, (_, i) => decodeExposure(i / 255, encoding)) : undefined;
+  const lut = data8 && p.input !== 'native' ? encoding === 'srgb' ? displayLinearLookup
+    : Float32Array.from({ length: 256 }, (_, i) => decodeExposure(i / 255, encoding)) : undefined;
   const linear = (value: number, source: number) => lut ? lut[source] :
     decodeExposure(encoding === 'slog3' && s.range === 'legal' ? (value * 876 + 64) / 1023 : value, encoding);
   const unpremultiply = p.input === 'native' && s.alpha === 'premultiplied';
@@ -326,14 +344,9 @@ export function measureExposure(kind: ExposureKind, p: ExposurePixels, settings:
     }
     summary.histogram = Array.from(bins);
     summary.histogramRange = [minimum, maximum];
-    function percentile(fraction: number) {
-      if (maximum === minimum) return minimum;
-      let found = 0;
-      const rank = Math.max(1, Math.ceil(finite * fraction));
-      for (let i = 0; i < bins.length; i++) if ((found += bins[i]) >= rank) return Math.min(maximum, minimum + (i + .5) * step);
-      return maximum;
-    }
-    summary.p1 = percentile(.01); summary.p50 = percentile(.5); summary.p99 = percentile(.99);
+    summary.p1 = exposurePercentile(bins, finite, minimum, maximum, .01);
+    summary.p50 = exposurePercentile(bins, finite, minimum, maximum, .5);
+    summary.p99 = exposurePercentile(bins, finite, minimum, maximum, .99);
   }
   return { width: p.width, height: p.height, signal, linearY, stopsFromGrey, ids, flags, summary, profile, headroom };
 }

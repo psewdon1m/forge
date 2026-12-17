@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { AppWindow, ArrowLeftToLine, ArrowRightToLine, PanelLeft, PanelRight, X } from 'lucide-react';
 import type { LayoutPoint } from '../../apps/desktop/layout-artwork.mjs';
 
@@ -14,11 +14,46 @@ export type LayoutPanelId = keyof typeof layoutPanelNames;
 export type LayoutPanelSide = 'left' | 'right';
 type FloatingPanelSize = { width: number; height: number; zoom: number };
 export type FloatingPanelPosition = LayoutPoint & { space?: 'canvas'; size?: FloatingPanelSize };
+type AnchoredPanel = FloatingPanelPosition & { space: 'canvas'; size: FloatingPanelSize };
+type ResizeHandle = { x: -1 | 0 | 1; y: -1 | 0 | 1; label: string; cursor: string };
+type PanelGesture = { pointer: number; start: LayoutPoint; initial: AnchoredPanel; resize?: ResizeHandle };
 type LayoutPanelState = { side: LayoutPanelSide; open: boolean; floating?: FloatingPanelPosition };
 type LayoutPanels = Record<LayoutPanelId, LayoutPanelState>;
 
 export const layoutPanelIds: LayoutPanelId[] = ['layers', 'properties', 'export', 'import', 'workspace'];
 const clampFraction = (value: number) => Math.min(1, Math.max(0, value));
+const resizeHandles: ResizeHandle[] = [
+  { x: -1, y: -1, label: 'top left', cursor: 'nwse-resize' },
+  { x: 0, y: -1, label: 'top', cursor: 'ns-resize' },
+  { x: 1, y: -1, label: 'top right', cursor: 'nesw-resize' },
+  { x: 1, y: 0, label: 'right', cursor: 'ew-resize' },
+  { x: 1, y: 1, label: 'bottom right', cursor: 'nwse-resize' },
+  { x: 0, y: 1, label: 'bottom', cursor: 'ns-resize' },
+  { x: -1, y: 1, label: 'bottom left', cursor: 'nesw-resize' },
+  { x: -1, y: 0, label: 'left', cursor: 'ew-resize' },
+];
+
+function resizePanel(initial: AnchoredPanel, handle: ResizeHandle, delta: LayoutPoint, keepRatio: boolean): AnchoredPanel {
+  const { width, height, zoom } = initial.size;
+  const minWidth = Math.min(width, 192), minHeight = Math.min(height, 124);
+  const maxWidth = Math.max(width, 8192), maxHeight = Math.max(height, 8192);
+  const clamp = (value: number, minimum: number, maximum: number) => Math.max(minimum, Math.min(maximum, value));
+  let nextWidth = clamp(width + delta.x * zoom * handle.x, minWidth, maxWidth);
+  let nextHeight = clamp(height + delta.y * zoom * handle.y, minHeight, maxHeight);
+  if (keepRatio && handle.x && handle.y) {
+    const xScale = nextWidth / width, yScale = nextHeight / height;
+    const scale = clamp(Math.abs(xScale - 1) > Math.abs(yScale - 1) ? xScale : yScale,
+      Math.max(minWidth / width, minHeight / height), Math.min(maxWidth / width, maxHeight / height));
+    nextWidth = width * scale;
+    nextHeight = height * scale;
+  }
+  return {
+    x: initial.x + (handle.x < 0 ? (width - nextWidth) / zoom : 0),
+    y: initial.y + (handle.y < 0 ? (height - nextHeight) / zoom : 0),
+    space: 'canvas',
+    size: { width: nextWidth, height: nextHeight, zoom },
+  };
+}
 
 function isPositiveFinite(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
@@ -61,7 +96,7 @@ export function LayoutDockPanel({ id, name, className, side, open, index, row, f
   onMove: (side: LayoutPanelSide) => void; onClose: () => void; actions?: ReactNode; children: ReactNode;
 }) {
   const panel = useRef<HTMLElement>(null);
-  const drag = useRef<{ pointer: number; offset: LayoutPoint; start: LayoutPoint; size: FloatingPanelSize }>(undefined);
+  const drag = useRef<PanelGesture>(undefined);
   const [draft, setDraft] = useState<FloatingPanelPosition>();
   const position = draft ?? floating;
   const destination = side === 'left' ? 'right' : 'left';
@@ -71,56 +106,81 @@ export function LayoutDockPanel({ id, name, className, side, open, index, row, f
   const floatLabel = floating ? `Dock ${name} to ${side}` : `Place ${name} on canvas`;
   const closeLabel = `Close ${name}`;
 
-  function measureSize(bounds: DOMRect): FloatingPanelSize | undefined {
+  function measureSize(element: HTMLElement): FloatingPanelSize | undefined {
     const zoom = canvasZoom();
-    if (zoom && bounds.width > 0 && bounds.height > 0) return { width: bounds.width, height: bounds.height, zoom };
+    if (zoom && element.offsetWidth > 0 && element.offsetHeight > 0) {
+      const style = getComputedStyle(element);
+      return { width: parseFloat(style.width), height: parseFloat(style.height), zoom };
+    }
   }
 
   const anchorPanel = useEffectEvent(() => {
     if (!floating || drag.current) return;
-    const bounds = panel.current?.getBoundingClientRect();
-    if (!bounds) return;
-    const size = measureSize(bounds);
+    const element = panel.current;
+    if (!element) return;
+    const bounds = element.getBoundingClientRect();
+    const size = measureSize(element);
     const point = floating.space === 'canvas'
       ? { x: floating.x, y: floating.y }
       : canvasPoint({ x: bounds.left, y: bounds.top });
     if (point && size) onPosition({ ...point, space: 'canvas', size });
   });
   useEffect(() => {
-    if (!open || !floating || floating.size) return;
+    const element = panel.current;
+    if (!open || !floating || floating.size || !element) return;
     // Measure the panel after the stage has applied its initial camera.
     const request = requestAnimationFrame(() => anchorPanel());
-    return () => cancelAnimationFrame(request);
+    const observer = new ResizeObserver(() => anchorPanel());
+    observer.observe(element);
+    return () => { cancelAnimationFrame(request); observer.disconnect(); };
   }, [open, floating]);
 
-  function start(event: PointerEvent<HTMLDivElement>) {
-    if (!floating || event.button !== 0 || !event.isPrimary || (event.target as Element).closest('button')) return;
-    const bounds = panel.current?.getBoundingClientRect();
-    if (!bounds) return;
+  function start(event: PointerEvent<HTMLElement>, resize?: ResizeHandle) {
+    if (!floating || event.button !== 0 || !event.isPrimary ||
+      (!resize && (event.target as Element).closest('button'))) return;
+    const element = panel.current;
+    if (!element) return;
+    const bounds = element.getBoundingClientRect();
     const client = { x: event.clientX, y: event.clientY };
-    const pointer = canvasPoint(client);
-    const origin = canvasPoint({ x: bounds.left, y: bounds.top });
-    const size = floating.size ?? measureSize(bounds);
-    if (!pointer || !origin || !size) return;
+    const start = canvasPoint(client);
+    const origin = floating.space === 'canvas' ? floating : canvasPoint({ x: bounds.left, y: bounds.top });
+    const size = floating.size ?? measureSize(element);
+    if (!start || !origin || !size) return;
     event.preventDefault();
-    drag.current = { pointer: event.pointerId, offset: { x: pointer.x - origin.x, y: pointer.y - origin.y }, start: client, size };
+    drag.current = { pointer: event.pointerId, start, initial: { x: origin.x, y: origin.y, space: 'canvas', size }, resize };
     event.currentTarget.setPointerCapture(event.pointerId);
   }
-  function move(event: PointerEvent<HTMLDivElement>, finished: boolean) {
+  function move(event: PointerEvent<HTMLElement>, finished: boolean) {
     const current = drag.current;
     if (current?.pointer !== event.pointerId) return;
     if (finished) cancel(event);
-    if (event.clientX === current.start.x && event.clientY === current.start.y) { setDraft(undefined); return; }
     const point = canvasPoint({ x: event.clientX, y: event.clientY });
     if (!point) return;
-    const next: FloatingPanelPosition = { x: point.x - current.offset.x, y: point.y - current.offset.y, space: 'canvas', size: current.size };
-    if (finished) onPosition(next);
-    else setDraft(next);
+    const delta = { x: point.x - current.start.x, y: point.y - current.start.y };
+    if (!delta.x && !delta.y) { setDraft(undefined); return; }
+    const { initial, resize } = current;
+    const next = resize ? resizePanel(initial, resize, delta, event.shiftKey) :
+      { ...initial, x: initial.x + delta.x, y: initial.y + delta.y };
+    if (finished) {
+      if (next.x !== initial.x || next.y !== initial.y ||
+        next.size.width !== initial.size.width || next.size.height !== initial.size.height) onPosition(next);
+    } else setDraft(next);
   }
-  function cancel(event: PointerEvent<HTMLDivElement>) {
+  function cancel(event: PointerEvent<HTMLElement>) {
     if (drag.current?.pointer !== event.pointerId) return;
     drag.current = undefined;
     setDraft(undefined);
+  }
+  function resizeWithKeys(event: KeyboardEvent<HTMLButtonElement>, handle: ResizeHandle) {
+    if (floating?.space !== 'canvas' || !floating.size || event.ctrlKey || event.altKey || event.metaKey) return;
+    const step = 8 / floating.size.zoom;
+    const x = handle.x ? (event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0) : 0;
+    const y = handle.y ? (event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0) : 0;
+    if (!x && !y) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onPosition(resizePanel({ ...floating, space: 'canvas', size: floating.size }, handle,
+      { x, y }, event.shiftKey));
   }
 
   return <aside ref={panel} id={id} className={`layout-dock-panel ${className}`} data-side={side} data-floating={!!floating} data-anchor={position?.space}
@@ -131,7 +191,7 @@ export function LayoutDockPanel({ id, name, className, side, open, index, row, f
       '--layout-panel-width': position?.size && `${position.size.width}px`,
       '--layout-panel-height': position?.size && `${position.size.height}px`,
       '--layout-panel-reference-zoom': position?.size?.zoom } as CSSProperties}>
-    <div className="layout-panel-heading" onPointerDown={start} onPointerMove={event => move(event, false)}
+    <div className="layout-panel-heading" onPointerDown={event => start(event)} onPointerMove={event => move(event, false)}
       onPointerUp={event => move(event, true)} onPointerCancel={cancel} onLostPointerCapture={cancel}>
       <h2 title={name}>{name}</h2>
       <div className="layout-panel-heading-actions">
@@ -140,7 +200,7 @@ export function LayoutDockPanel({ id, name, className, side, open, index, row, f
           data-help={`Dock this panel on the ${destination} side of Layout.`}
           onClick={() => onMove(destination)}><MoveIcon size={15}/></button>
         <button type="button" className="layout-icon-button" title={floatLabel} aria-label={floatLabel}
-          data-help={floating ? `Return this panel to the ${side} dock.` : 'Pin this panel to the canvas so it moves and scales with the artwork. Drag its header to reposition it.'}
+          data-help={floating ? `Return this panel to the ${side} dock.` : 'Pin this panel to the canvas so it moves and scales with the artwork. Drag its header to move it or an edge or corner to resize it.'}
           onClick={floating ? () => onMove(side) : onFloat}>{floating ? <DockIcon size={15}/> : <AppWindow size={15}/>}</button>
         <button type="button" className="layout-icon-button" title={closeLabel} aria-label={closeLabel}
           data-help="Hide this panel. Use its button above the canvas to reopen it at the saved position."
@@ -148,5 +208,13 @@ export function LayoutDockPanel({ id, name, className, side, open, index, row, f
       </div>
     </div>
     {children}
+    {floating?.space === 'canvas' && floating.size && resizeHandles.map(handle =>
+      <button key={handle.label} type="button" className="layout-panel-resize"
+        tabIndex={front ? 0 : -1} aria-label={`Resize ${name} from ${handle.label}`}
+        data-help="Drag or use the arrow keys to resize the floating panel. Hold Shift on a corner to keep its proportions."
+        data-x={handle.x} data-y={handle.y} style={{ cursor: handle.cursor }}
+        onPointerDown={event => start(event, handle)} onPointerMove={event => move(event, false)}
+        onPointerUp={event => move(event, true)} onPointerCancel={cancel} onLostPointerCapture={cancel}
+        onKeyDown={event => resizeWithKeys(event, handle)} />)}
   </aside>;
 }

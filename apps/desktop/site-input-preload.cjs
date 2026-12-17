@@ -1,4 +1,21 @@
-const { ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron');
+
+function requirePlaybackGesture() {
+  const mediaPlay = HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play = function () {
+    if (!navigator.userActivation.hasBeenActive && !navigator.userActivation.isActive) {
+      return Promise.reject(new DOMException('Start media with a click or key press.', 'NotAllowedError'));
+    }
+    return mediaPlay.call(this);
+  };
+  document.addEventListener('play', event => {
+    if (event.target instanceof HTMLMediaElement && !navigator.userActivation.hasBeenActive) event.target.pause();
+  }, true);
+}
+
+if (!process.argv.includes('--forge-cinema-playback')) {
+  contextBridge.executeInMainWorld({ func: requirePlaybackGesture });
+}
 
 let leftAlt = false;
 function trackAlt(event) {

@@ -257,6 +257,10 @@ pub enum Change {
         id: Uuid,
         config: serde_json::Value,
     },
+    EditTypingTrainer {
+        id: Uuid,
+        document: serde_json::Value,
+    },
     PublishWorkflow {
         id: Uuid,
         output: Vec<GalleryItem>,
@@ -515,7 +519,11 @@ impl Space {
                         scheme::Document::decode(payload)?;
                     } else if crate::reference_monitor::is_monitor(&node.content) {
                         crate::reference_monitor::asset(&node.content)?;
-                    } else if crate::workflow::known(type_id) && *schema_version == 1 {
+                    } else if type_id == crate::typing_trainer::TYPE_ID && *schema_version == 1 {
+                        crate::typing_trainer::Document::decode(payload)?;
+                    } else if (crate::workflow::known(type_id) || type_id == crate::workflow::COLOR)
+                        && *schema_version == 1
+                    {
                         crate::workflow::Document::from_content(&node.content)?;
                     } else if type_id == crate::calendar::TYPE_ID && *schema_version == 1 {
                         crate::calendar::Calendar::decode(payload)?;
@@ -734,6 +742,9 @@ impl Space {
                 None,
                 None,
             )?,
+            Change::EditTypingTrainer { id, document } => {
+                crate::typing_trainer::Document::update(&mut self.node_mut(id)?.content, document)?
+            }
             Change::PublishWorkflow {
                 id,
                 output,
@@ -949,6 +960,7 @@ impl Space {
             Checklist::initialize(&mut node.content, true)?;
             Dataset::copy_worksheet_ids(&mut node.content, &links)?;
             scheme::Document::copy_elements(&mut node.content)?;
+            crate::typing_trainer::Document::clear_copied_result(&mut node.content)?;
             self.nodes.push(node);
         }
         self.groups

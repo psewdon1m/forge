@@ -1,6 +1,5 @@
 import type { AssetRef, DataLink, EditorDocument, EditorFrame, EditorInputPort, PipelineColorChannel, PipelineMediaPort, SchemeConnection, SchemeDocument, SchemeElement, SchemeGraph, SchemeKind } from './project-api';
 import { editorSource, scopeKind } from './data-links';
-import { exposureKind } from './exposure-analysis';
 
 const initialPositions = { import: { x: 144, y: 144 }, export: { x: 632, y: 144 } };
 export const editorEndpointSize = { width: 232, height: 84 };
@@ -56,7 +55,7 @@ export function editorInputPorts(kind?: SchemeKind): readonly EditorInputPort[] 
     case 'autoMask': case 'selectObject': case 'rawDevelop': case 'exrSlicer': return ['image'];
     case 'view': return ['image', 'reference'];
     case 'frequencySpectrum': case 'spectrogram': case 'audioWaveform': case 'oscilloscope': return ['audio'];
-    case 'vectorscope': case 'histogram': case 'rgbParade': case 'waveform': case 'falseColor': case 'stopZone': case 'zebra':
+    case 'vectorscope': case 'histogram': case 'rgbParade': case 'waveform': case 'falseColor': case 'stopZone': case 'zebra': case 'wavelength':
     case 'crop': case 'export': case 'transform': case 'curves': case 'contrast': case 'blur': case 'lens': case 'channels': case 'invert': return ['image'];
     default: return [];
   }
@@ -138,7 +137,7 @@ const IMAGE = 1, MEDIA = 2, CONTROLS = 4;
 export function pipelinePortTypes(kind: SchemeKind | undefined, port?: string | null) {
   if (port === 'controls') return CONTROLS;
   if (port === 'audio') return MEDIA;
-  return kind === 'view' || kind && exposureKind(kind) ? IMAGE | MEDIA : IMAGE;
+  return kind === 'view' || kind && scopeKind(kind) ? IMAGE | MEDIA : IMAGE;
 }
 export function pipelineSourceType(port: SchemeConnection['sourcePort']) {
   return port === 'controls' ? CONTROLS : pipelineMediaPort(port) ? MEDIA : IMAGE;

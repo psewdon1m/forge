@@ -10,6 +10,7 @@ import { modelFormat } from './model-format';
 import type { AssetRef } from './project-api';
 import { VideoPlayer, videoFormat } from './video-player';
 import { vectorFormat } from './vector-preview';
+import { HtmlAssetPreview } from './html-asset-preview';
 
 const ModelViewer = lazy(() => import('./model-viewer'));
 
@@ -24,7 +25,7 @@ export function CanvasFilePreview({ projectId, nodeId, asset, active, player }: 
 
   useEffect(() => {
     const api = window.forge?.project;
-    if (!active || !api || binary || model || preview !== undefined) return;
+    if (!active || !api || binary || model || format === 'html' || preview !== undefined) return;
     const controller = new AbortController();
     const { signal } = controller;
     let timer: number | undefined;
@@ -55,6 +56,8 @@ export function CanvasFilePreview({ projectId, nodeId, asset, active, player }: 
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [active, binary, format, model, nodeId, preview, projectId, versionId]);
 
+  if (format === 'html') return active ? <HtmlAssetPreview key={versionId} projectId={projectId} nodeId={nodeId}
+    versionId={versionId} name={asset.name} /> : null;
   if (model && active) return <Suspense fallback={null}><ModelViewer thumbnail format={format}
     name={asset.name} projectId={projectId} nodeId={nodeId} versionId={versionId} /></Suspense>;
   const playbackId = projectId + ':' + nodeId + ':' + versionId + ':preview';

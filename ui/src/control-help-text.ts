@@ -1,3 +1,5 @@
+import { monitorLabels } from './monitor-labels';
+
 const descriptions = new Map(Object.entries({
   'file': 'Create, open, save or archive a project. This menu also opens Settings, Logs and Documentation.',
   'edit': 'Undo and redo changes, manage the selection, or view project information.',
@@ -7,7 +9,7 @@ const descriptions = new Map(Object.entries({
   'undo (action)': 'Revert the latest undoable project change.',
   'new project': 'Start a draft. Save it to choose a project name and folder.',
   'open project': 'Choose the folder of an existing Forge project.',
-  'open recent': 'Open one of the projects still available at its saved location.',
+  'open recent': 'Open a saved project. An empty draft tab can be reused. A draft with edits stays open.',
   'save project': 'Commit pending edits. If this is a draft, choose its name and folder.',
   'save version': 'Record the current state as a saved project revision.',
   'save project as': 'Choose a name and permanent folder for this draft.',
@@ -181,8 +183,10 @@ const descriptions = new Map(Object.entries({
   'delimiter': 'Choose the character that separates columns in this text file.',
   'https address': 'Enter the HTTPS URL you want to open in Web.',
   'open address': 'Open the entered address.',
-  'vless proxy': 'Open the proxy settings for this Web session.',
-  'vless link': 'Enter the proxy connection URL for this Web session.',
+  'vless proxy': 'Open the proxy settings for this Web card or saved Sources link. If a required route becomes unavailable, Forge blocks the connection.',
+  'vless link': 'Enter a vless:// link for this Web card or the currently open Sources link.',
+  'play web video': 'Start playback in this Web page. The opened node uses the same player. The card is muted.',
+  'pause web video': 'Pause the shared Web page player, including its opened view.',
   'clear site data': 'Clear the browser data stored for this Web card after confirmation.',
   'cleaning mode': 'Choose the verification profile. Safe can retain a private partial ZIP. Uncompromising requires every ZIP member and can remove supported timecode tracks.',
   'review migration': 'See how migrating this legacy Cleaner changes its output formats and verification requirements.',
@@ -352,12 +356,26 @@ const modelHelp = new Map(Object.entries({
 }));
 
 const monitorCreationHelp = new Map(Object.entries({
-  'false color': 'Color-code exposure or signal zones on a connected image or video.',
-  'stop zone map': 'Measure exposure in stops relative to a configurable middle gray.',
-  'zebra': 'Overlay stripes for up to two signal thresholds or ranges.',
+  [monitorLabels.vectorscope]: 'Plot how much color and which hues the connected image or video frame contains.',
+  [monitorLabels.histogram]: 'Count pixels by brightness or RGB code value.',
+  [monitorLabels.rgbParade]: 'Show the red, green and blue signals side by side.',
+  [monitorLabels.waveform]: 'Plot signal level against horizontal position in the frame.',
+  [monitorLabels.wavelength]: 'Estimate dominant wavelengths from display RGB. Neutral and purple pixels are counted separately.',
+  [monitorLabels.falseColor]: 'Color-code exposure or signal zones on a connected image or video.',
+  [monitorLabels.stopZone]: 'Measure exposure in stops relative to a configurable middle gray.',
+  [monitorLabels.zebra]: 'Overlay stripes for up to two signal thresholds or ranges.',
+  [monitorLabels.frequencySpectrum]: 'Plot the strength of audio frequencies at the current analysis time.',
+  [monitorLabels.spectrogram]: 'Show how audio frequencies change over time.',
+  [monitorLabels.audioWaveform]: 'Show the audio level and peaks across the track.',
+  [monitorLabels.oscilloscope]: 'Inspect the shape of the audio signal near the current time.',
+  'color': 'Place a solid sRGB swatch on Space and set it with the color picker or a hex code.',
+  'typing trainer': 'Practice with local suggested text or your own passage and keep the latest result in the project.',
   'auto mask': 'Estimate the foreground with the built-in BiRefNet v2 model.',
   'select object': 'Generate a mask with SAM 3 using a short description or points on the image. Install SAM 3 in Components to use it.',
   'parallax': 'Add depth-based movement using a depth map or the built-in Depth Anything V2 model.',
+}).flatMap<[string, string]>(([label, description]) => {
+  const key = label.toLowerCase();
+  return key.endsWith(' monitor') ? [[key, description], [key.slice(0, -8), description]] : [[key, description]];
 }));
 
 const editorAdjustmentHelp = new Map(Object.entries({
@@ -484,6 +502,8 @@ export function describeControl(control: Element, label: string) {
     if (normalized === 'next page') return 'Show the next page of this file.';
   }
   if (control.closest('.site-panel')) {
+    if (normalized === 'connect' && control.closest('.site-proxy')) return 'Require this VLESS route for the current profile.';
+    if (normalized === 'disconnect' && control.closest('.site-proxy')) return 'Remove the proxy requirement and allow the system connection again.';
     if (normalized === 'reload') return 'Reload the current page with Ctrl+R. Use Ctrl+Shift+R to request the page without using the cache.';
     if (normalized === 'previous page') return 'Go back in the browser history.';
     if (normalized === 'next page') return 'Go forward in the browser history.';

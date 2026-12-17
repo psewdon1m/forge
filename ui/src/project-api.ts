@@ -143,7 +143,7 @@ export type PipelineSourceInfo = {
   raw?: { camera: string; profile: string; whiteBalance: boolean; width: number; height: number };
   exr?: { deepParts: number; passes: { id: string; label: string; channels: string[]; width: number; height: number; color: boolean }[] };
 };
-export type SchemeKind = 'rectangle' | 'ellipse' | 'diamond' | 'text' | 'line' | 'note' | 'checklist' | 'asset' | 'arrow' | 'import' | 'export' | 'view' | 'crop' | 'vectorscope' | 'histogram' | 'rgbParade' | 'waveform' | 'falseColor' | 'stopZone' | 'zebra' | 'frequencySpectrum' | 'spectrogram' | 'audioWaveform' | 'oscilloscope' | 'background' | 'frame' | 'transform' | 'merge' | 'editorText' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'lens' | 'shapeMask' | 'channels' | 'inverseMatrix' | 'invert' | 'tonalAdjustment' | 'chromaticAdjustment' | 'statisticalAdjustment' | 'processingControls' | 'rawDevelop' | 'exrSlicer' | 'autoMask' | 'selectObject' | 'parallax' | 'junction';
+export type SchemeKind = 'rectangle' | 'ellipse' | 'diamond' | 'text' | 'line' | 'note' | 'checklist' | 'asset' | 'arrow' | 'import' | 'export' | 'view' | 'crop' | 'vectorscope' | 'histogram' | 'rgbParade' | 'waveform' | 'wavelength' | 'falseColor' | 'stopZone' | 'zebra' | 'frequencySpectrum' | 'spectrogram' | 'audioWaveform' | 'oscilloscope' | 'background' | 'frame' | 'transform' | 'merge' | 'editorText' | 'corrector' | 'curves' | 'contrast' | 'blur' | 'lens' | 'shapeMask' | 'channels' | 'inverseMatrix' | 'invert' | 'tonalAdjustment' | 'chromaticAdjustment' | 'statisticalAdjustment' | 'processingControls' | 'rawDevelop' | 'exrSlicer' | 'autoMask' | 'selectObject' | 'parallax' | 'junction';
 export type SchemeElement = {
   id: string; kind: SchemeKind; position: ProjectPosition; width: number; height: number; text: string; angle?: number;
   color?: SpaceColor;
@@ -182,7 +182,7 @@ export type VideoFormat = 'webm' | 'mp4' | 'mov' | 'mkv';
 export type ModelFormat = 'obj' | 'fbx' | 'gltf' | 'glb' | 'usd' | 'abc' | 'step';
 export type ModelAsset = { id: string; src: string; base: string; animation?: { start: number; count: number; rate: number } };
 export type AssetFormat = 'png' | 'jpeg' | 'webp' | 'gif' | 'exr' | 'raw' | 'tiff' | 'heic' | 'avif' | 'psd' | 'psb'
-  | 'txt' | 'md' | 'json' | 'svg' | 'svgz' | 'pdf' | 'ai' | 'eps' | 'docx' | 'odt' | 'pptx' | 'csv' | 'tsv' | 'xlsx'
+  | 'txt' | 'md' | 'html' | 'json' | 'svg' | 'svgz' | 'pdf' | 'ai' | 'eps' | 'docx' | 'odt' | 'pptx' | 'csv' | 'tsv' | 'xlsx'
   | 'wav' | 'mp3' | 'flac' | 'aac' | 'm4a' | 'zip' | '7z' | 'rar' | 'exe' | 'dll'
   | 'ttf' | 'otf' | 'ttc' | 'woff' | 'woff2' | 'opaque' | VideoFormat | ModelFormat;
 export type AssetRef = { assetId: string; versionId: string; name: string; format: AssetFormat; bytes: number; sha256: string };
@@ -558,6 +558,7 @@ export type ProjectChange =
   | ({ id: string } & DatasetChange)
   | { kind: 'editDataset'; id: string; edit: DatasetWorkbookEdit }
   | { kind: 'editScheme'; id: string; document: SchemeDocument }
+  | { kind: 'editTypingTrainer'; id: string; document: import('./typing-training').TypingDocument }
   | { kind: 'editWorkflow'; id: string; config: import('./workflow-controls').WorkflowConfig | import('./exposure-analysis').ExposureSettings }
   | { kind: 'editCalendar'; id: string; entries: CalendarEntry[] }
   | { kind: 'editSources'; id: string; links: SourceBookmark[] }
@@ -823,7 +824,8 @@ declare global {
         cinemaEdit(input: { lease: string; action: CinemaAction }): Promise<Reply<{ revision: number; journal: CinemaJournal }>>;
         onCinemaShortcut(listener: (value: { lease: string; action: 'capture' | 'toggle' }) => void): () => void;
         siteCommand(input: { lease: string } & SiteCommand): Promise<Reply<boolean>>;
-        sitePreview(input: { projectId: string; nodeId: string; loaded?: boolean }): Promise<Reply<string | null>>;
+        sitePreview(input: { projectId: string; nodeId: string; loaded?: boolean }): Promise<Reply<{ image: string; playing?: boolean } | null>>;
+        sitePreviewPlayback(input: { projectId: string; nodeId: string; action: 'play' | 'pause' }): Promise<Reply<boolean>>;
         sourcePreview(input: { projectId: string; nodeId: string; url: string }): Promise<Reply<{ image: string; title: string } | null>>;
         onSiteState(listener: (value: { lease: string; state: SiteState }) => void): () => void;
         onSiteEscape(listener: (lease: string) => void): () => void;
@@ -915,8 +917,11 @@ declare global {
         changeDirectory(input: { projectId: string; nodeId: string; baseRevision: number; change: DirectoryChange }): Promise<Reply<boolean>>;
         pipelineScopePixels(input: { projectId: string; targetId: string; scopeId: string; draft?: SchemeDocument; sampleMode?: 'exposure' | 'native' }): Promise<Reply<{ src: string }>>;
         scopePixels(input: AssetSelection & { sampleMode?: 'exposure' | 'native' }): Promise<Reply<{ src: string }>>;
+        reportMonitorBackend(input: { projectId: string; nodeId: string; pipeline: boolean; backend: string }): Promise<Reply<null>>;
         liveEditorScopeOutput(input: AssetSelection): Promise<Reply<AssetRef>>;
         previewAsset(input: AssetSelection & { videoFrame?: boolean }): Promise<Reply<AssetPreview>>;
+        htmlPreview(input: AssetSelection): Promise<Reply<string>>;
+        htmlRelease(src: string): Promise<Reply<boolean>>;
         previewLayoutInput(input: { projectId: string; targetId: string; linkId: string; sourceRevision: string; versionId: string; format: AssetFormat }): Promise<Reply<AssetPreview>>;
         viewerAsset(input: AssetSelection & { audioCompatibility?: boolean; editorPixels?: boolean }): Promise<Reply<{ src: string; media: boolean; bytes: number; pdf?: boolean }>>;
         liveEditorOpen(input: AssetSelection): Promise<Reply<import('./live-editor').EditorState>>;

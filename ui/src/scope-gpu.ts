@@ -3,6 +3,8 @@
 import { accumulateScopes, maxColumns, measurementKinds, pixelRegion, scopeLayout, unpackScopes,
   type MeasureKind, type PixelRegion, type Region, type ScopeAnalysis, type ScopePixels } from './scope-analysis';
 import shader from './scope-gpu.wgsl?raw';
+import { requestScopeDevice, scopeAccelerationVersion, subscribeScopeAcceleration } from './scope-device';
+export { scopeAccelerationVersion, setScopeAcceleration, subscribeScopeAcceleration } from './scope-device';
 
 type Result = { analysis: ScopeAnalysis; backend: 'cpu' | 'gpu' };
 type Request = { kind: MeasureKind; resolve: (value: Result) => void; reject: (reason: unknown) => void };
@@ -69,59 +71,34 @@ class ScopeGpu {
     }
   }
 
-  destroy() { this.device.destroy(); }
+  destroy() {
+    this.input?.destroy();
+    this.counts.destroy();
+    this.readback.destroy();
+    this.params.destroy();
+  }
 }
 
-let enabled = true;
-let generation = 0;
 let initialization: Promise<void> | undefined;
 let gpu: ScopeGpu | undefined;
 let frames = new WeakMap<ScopePixels, Map<string, RegionRequests>>();
-const accelerationListeners = new Set<() => void>();
-
-export function scopeAccelerationVersion() { return generation; }
-
-export function subscribeScopeAcceleration(listener: () => void) {
-  accelerationListeners.add(listener);
-  return () => { accelerationListeners.delete(listener); };
-}
-
-export function setScopeAcceleration(value: boolean) {
-  if (enabled === value) return;
-  enabled = value;
-  generation++;
+subscribeScopeAcceleration(() => {
+  gpu?.destroy();
+  gpu = undefined;
+  initialization = undefined;
   frames = new WeakMap();
-  if (!enabled) {
-    gpu?.destroy();
-    gpu = undefined;
-    initialization = undefined;
-  }
-  for (const listener of accelerationListeners) listener();
-}
+});
 
 export function prepareScopeAcceleration() { void warmup(); }
 
 function warmup() {
-  if (!enabled || !navigator.gpu) return;
-  const requestedGeneration = generation;
+  const requestedGeneration = scopeAccelerationVersion();
   return initialization ??= (async () => {
-    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
-    if (!adapter || adapter.info.isFallbackAdapter) return;
-    const device = await adapter.requestDevice();
-    try {
-      const module = device.createShaderModule({ code: shader });
-      const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'measure' } });
-      if (!enabled || generation !== requestedGeneration) { device.destroy(); return; }
-      const renderer = new ScopeGpu(device, pipeline);
-      gpu = renderer;
-      void device.lost.then(() => { if (gpu === renderer) gpu = undefined; });
-      device.addEventListener('uncapturederror', () => {
-        if (gpu === renderer) gpu = undefined;
-        renderer.destroy();
-      });
-    } catch {
-      device.destroy();
-    }
+    const device = await requestScopeDevice();
+    if (!device) return;
+    const module = device.createShaderModule({ code: shader });
+    const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'measure' } });
+    if (scopeAccelerationVersion() === requestedGeneration) gpu = new ScopeGpu(device, pipeline);
   })().catch(() => {});
 }
 
@@ -165,7 +142,7 @@ function measureCpu(pixels: ScopePixels, kinds: Set<MeasureKind>, region: PixelR
 async function measure(pixels: ScopePixels, region: PixelRegion, batch: Request[]) {
   const kinds = new Set(batch.map(({ kind }) => kind));
   const eligible = pixels.width * pixels.height >= 65_536 && (kinds.size !== 1 || !kinds.has('histogram'));
-  if (eligible && enabled && !gpu) {
+  if (eligible && !gpu) {
     const init = warmup();
     if (init) {
       let timeout;

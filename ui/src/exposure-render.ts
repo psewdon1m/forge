@@ -5,17 +5,21 @@ function rgb(hex: string) {
   return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
 }
 
+export function exposureCanvasSize({ width, height }: { width: number; height: number }, maxEdge: number) {
+  const scale = Math.min(1, maxEdge / Math.max(width, height));
+  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+}
+
 export function renderExposure(canvas: HTMLCanvasElement, source: ImageData, result: ExposureResult,
-  kind: ExposureKind, settings: ExposureSettings, overlay: boolean, phase = 0, maxEdge = 960) {
-  const scale = Math.min(1, maxEdge / Math.max(result.width, result.height));
-  const width = Math.max(1, Math.round(result.width * scale)), height = Math.max(1, Math.round(result.height * scale));
+  kind: ExposureKind, settings: ExposureSettings, overlay: boolean, phase = 0, maxEdge = 960, cssWidth = canvas.clientWidth) {
+  const { width, height } = exposureCanvasSize(result, maxEdge);
   if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const image = ctx.createImageData(width, height);
   const palette = result.profile.zones.map(zone => rgb(zone.color));
   const [zebraA, zebraB] = settings.zebras.map(z => rgb(z.color));
-  const cssScale = (canvas.clientWidth || width) / width;
+  const cssScale = (cssWidth || width) / width;
   const f = exposureFlags;
   const limit = f.highR | f.highG | f.highB;
   for (let y = 0; y < height; y++) {

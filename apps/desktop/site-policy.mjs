@@ -36,7 +36,7 @@ export function siteReference(address, pageTitle) {
   return { url: url.href, title: title || url.hostname };
 }
 
-export function siteViewOptions(profile) {
+export function siteViewOptions(profile, requirePlaybackGesture = true) {
   return {
     webPreferences: {
       session: profile,
@@ -47,6 +47,7 @@ export function siteViewOptions(profile) {
       webviewTag: false,
       disableDialogs: true,
       disableHtmlFullscreenWindowResize: true,
+      ...(requirePlaybackGesture ? { autoplayPolicy: 'document-user-activation-required' } : {}),
     },
   };
 }
@@ -58,7 +59,7 @@ export function denySitePermissions(profile) {
   profile.setDisplayMediaRequestHandler((_request, callback) => callback(null));
 }
 
-export function guardSiteNetwork(profile, route) {
+export function guardSiteNetwork(profile, route, requirePlaybackGesture = true) {
   profile.webRequest.onBeforeRequest((details, respond) => {
     const expected = route();
     if (expected === null) return respond({ cancel: true });
@@ -68,10 +69,19 @@ export function guardSiteNetwork(profile, route) {
     }, () => respond({ cancel: true }));
   });
   profile.webRequest.onHeadersReceived((details, respond) => {
-    if (route() === undefined) return respond({});
-    const headers = Object.fromEntries(Object.entries(details.responseHeaders ?? {})
-      .filter(([key]) => key.toLowerCase() !== 'x-dns-prefetch-control'));
-    respond({ responseHeaders: { ...headers, 'X-DNS-Prefetch-Control': ['off'] } });
+    const proxied = route() !== undefined;
+    const document = requirePlaybackGesture && (details.resourceType === 'mainFrame' || details.resourceType === 'subFrame');
+    if (!proxied && !document) return respond({});
+    const headers = { ...details.responseHeaders };
+    if (proxied) {
+      for (const key of Object.keys(headers)) if (key.toLowerCase() === 'x-dns-prefetch-control') delete headers[key];
+      headers['X-DNS-Prefetch-Control'] = ['off'];
+    }
+    if (document) {
+      const key = Object.keys(headers).find(name => name.toLowerCase() === 'permissions-policy') ?? 'Permissions-Policy';
+      headers[key] = [...(headers[key] ?? []), 'autoplay=()'];
+    }
+    respond({ responseHeaders: headers });
   });
 }
 

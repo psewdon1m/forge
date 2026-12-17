@@ -40,6 +40,7 @@ pub enum ShapeKind {
     Histogram,
     RgbParade,
     Waveform,
+    Wavelength,
     FalseColor,
     StopZone,
     Zebra,
@@ -98,7 +99,11 @@ impl ShapeKind {
         self.is_exposure_scope()
             || matches!(
                 self,
-                Self::Vectorscope | Self::Histogram | Self::RgbParade | Self::Waveform
+                Self::Vectorscope
+                    | Self::Histogram
+                    | Self::RgbParade
+                    | Self::Waveform
+                    | Self::Wavelength
             )
     }
 }
@@ -273,9 +278,7 @@ fn editor_port_types(kind: ShapeKind, input: ImageInput) -> u8 {
     match input {
         ImageInput::Audio => MEDIA_TYPE,
         ImageInput::Controls => CONTROLS_TYPE,
-        ImageInput::Image | ImageInput::Reference
-            if kind == ShapeKind::View || kind.is_exposure_scope() =>
-        {
+        ImageInput::Image | ImageInput::Reference if kind == ShapeKind::View || kind.is_scope() => {
             IMAGE_TYPE | MEDIA_TYPE
         }
         _ => IMAGE_TYPE,

@@ -16,6 +16,7 @@ Space accepts up to 50 local files and 1 GiB of input per file and per batch. Ga
 | Camera RAW | Core checks and renders camera files up to 128 MiB. Common extensions include DNG, CR2, CR3, NEF, ARW, RAF, RW2, ORF and PEF. The camera and compression mode determine decode availability. |
 | HEIC, HEIF, PSD | Core checks the HEIF brands or the Photoshop header and dimensions. FFmpeg renders the HEIF image or the saved PSD composite. |
 | TXT, MD | Nonempty, UTF-8 text with no NUL bytes. |
+| HTML, HTM | Nonempty supported text encoding with no NUL bytes. The HTML viewer accepts up to 2 MiB. |
 | PDF | PDF header and terminal EOF marker. Actual rendering is a separate viewer check. |
 | DOCX | ZIP with bounded entry count and expanded sizes, safe entry paths, and readable XML in the required content-types and Word document parts. The importer validates parts without extracting archive entries. |
 | ODT | OpenDocument text MIME type and a content part in the package. |
@@ -44,6 +45,8 @@ Asset versions referenced in project history are retained when a card is deleted
 Core resolves a file through the current Space using its card ID and version ID, then matches the card reference to the SQLite registry. It opens the managed original without following a terminal symbolic link and checks its entire length and SHA-256 before returning any preview or publishing a copy. A stale card or version returns `ASSET_UNAVAILABLE`. A missing or modified original returns `ASSET_INTEGRITY`. Reading and downloading add no revision.
 
 The File view displays a read-only, literal UTF-8 preview of TXT and MD up to 64 KiB, ending on a character boundary. Raster images use generated PNG previews up to 512 pixels on each edge. Other supported files display integrity status and file details. A linked WAV can play in Research. [Research audio and transcripts](source-provenance.md#local-audio-and-transcripts)
+
+HTML executes on a Space file card and in its File viewer. Self-contained documents can use inline JavaScript, inline styles and embedded media. The sandbox gives the preview an isolated origin and blocks network requests, nested frames, forms and navigation outside the preview. Imported HTML has no access to Forge APIs or adjacent files.
 
 ## Vector artwork
 

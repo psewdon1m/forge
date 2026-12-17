@@ -1,7 +1,8 @@
 import { app, BrowserWindow, Tray, WebContentsView, clipboard, dialog, ipcMain, nativeImage, protocol, session, shell } from 'electron';
-import { X509Certificate, randomUUID } from 'node:crypto';
+import { createHash, X509Certificate, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, watch } from 'node:fs';
 import { ImportedFiles } from './imported-files.mjs';
+import { HtmlPreviews, htmlScheme } from './html-preview.mjs';
 import { link, mkdtemp, readFile, realpath, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
@@ -164,9 +165,10 @@ const desktopUpdates = new DesktopUpdates({
   executable: process.execPath,
   installed: app.getVersion(),
 });
-protocol.registerSchemesAsPrivileged([imageScheme, audioScheme, videoScheme, pixelsScheme, rendererScheme].map(scheme => ({
+const htmlPreviews = new HtmlPreviews();
+protocol.registerSchemesAsPrivileged([imageScheme, audioScheme, videoScheme, pixelsScheme, rendererScheme, htmlScheme].map(scheme => ({
   scheme, privileges: { standard: true, secure: true, stream: true,
-    corsEnabled: scheme !== audioScheme, supportFetchAPI: [videoScheme, pixelsScheme, rendererScheme].includes(scheme) },
+    corsEnabled: scheme !== audioScheme && scheme !== htmlScheme, supportFetchAPI: [videoScheme, pixelsScheme, rendererScheme].includes(scheme) },
 })));
 
 let window;
@@ -3557,6 +3559,28 @@ bridge('preview-asset', async input => {
   return assetPreviewForRenderer(result);
 });
 
+bridge('html-preview', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { projectId, nodeId, versionId } = input;
+  const details = await coreRequestWhenAvailable(input, { kind: 'assetDetails', nodeId, versionId });
+  if (!details.ok) return details;
+  if (details.value.format !== 'html') return projectError('INVALID_INPUT', 'Choose an HTML file.');
+  const result = await coreRequestWhenAvailable(input, { kind: 'previewAsset', nodeId, versionId });
+  if (!result.ok) return result;
+  if (projectId !== openedProjectId) return projectError('PROJECT_CHANGED', 'Open the HTML file again.');
+  if (result.value.kind !== 'text' || result.value.truncated) {
+    return projectError('HTML_PREVIEW_UNAVAILABLE', 'Forge could not read the complete HTML file for preview.');
+  }
+  const src = htmlPreviews.open(projectId, result.value.text);
+  return src ? { ok: true, value: src } : projectError('CORE_BUSY', 'Close an HTML preview to open another.');
+});
+
+bridge('html-release', src => {
+  htmlPreviews.release(src);
+  return { ok: true, value: true };
+}, { needsCore: false, observe: false });
+
 const layoutMaskJobs = new Set();
 bridge('layout-auto-mask', async input => {
   const state = currentAsset(input);
@@ -3806,6 +3830,11 @@ bridge('pipeline-scope-pixels', input => {
   }, draft && (destination => renderPipelinePreview({ ...input, viewId: scopeId, previewEdge: 1536 }, destination, directory, true)));
 });
 
+bridge('monitor-backend', input => {
+  if (input?.projectId && input.projectId === openedProjectId) diagnostics.monitorBackend(input);
+  return { ok: true, value: null };
+}, { needsCore: false, observe: false });
+
 bridge('release-image', async src => {
   await assetOpen.releaseImage(src);
   return { ok: true, value: null };
@@ -4001,12 +4030,23 @@ bridge('replace-asset', async input => {
 const siteIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const cinemaType = 'forge.cinema-viewer';
 const siteNodeType = type => type === 'forge.site' || type === cinemaType;
+const sourcePreviews = new Map();
+const sourceCaptures = new Map();
+
+function sourceProfileKey(projectId, nodeId, address) {
+  return createHash('sha256').update(JSON.stringify([projectId, nodeId, address])).digest('hex');
+}
+
+async function closeSourceBrowser(projectId, plainId, browser) {
+  try { await browser?.close(); }
+  finally { await purgeSiteBrowser(projectId, plainId, true); }
+}
 
 function closeActiveSite() {
   const binding = activeSite;
   activeSite = undefined;
   if (binding?.temporaryId) {
-    if (binding.browser) void purgeSiteBrowser(binding.projectId, binding.temporaryId, true, binding.browser).catch(() => {});
+    if (binding.browser) void closeSourceBrowser(binding.projectId, binding.temporaryId, binding.browser).catch(() => {});
   } else binding?.browser?.detach();
 }
 
@@ -4027,7 +4067,11 @@ async function discardSiteBrowser(projectId, nodeId, content) {
 }
 
 function closeProjectSites() {
+  htmlPreviews.clear();
   closeActiveSite();
+  for (const { browser } of sourceCaptures.values()) void browser.close().catch(() => {});
+  sourceCaptures.clear();
+  sourcePreviews.clear();
   openingSites.clear();
   for (const browser of siteBrowsers.values()) browser.close();
   siteBrowsers.clear();
@@ -4036,7 +4080,7 @@ function closeProjectSites() {
 async function savedSourceAddress(projectId, nodeId, address) {
   if (typeof address !== 'string' || allowedSiteUrl(address) !== address ||
       typeof nodeId !== 'string' || !siteIdPattern.test(nodeId) || openedProjectId !== projectId) return null;
-  const reply = await core.request({ kind: 'view' });
+  const reply = await core.request({ kind: 'view', renderEditorOutputs: false });
   if (!reply.ok || openedProjectId !== projectId || reply.value.space.projectId !== projectId) return null;
   const content = reply.value.space.nodes.find(node => node.id === nodeId)?.content;
   return content?.typeId === 'forge.sources' && content.schemaVersion === 1
@@ -4056,9 +4100,10 @@ async function copyProjectAsset(projectId, format, exportAsset) {
   return assetOpen.copy(format, destination => directory === openedDirectory ? exportAsset(destination) : changed(), workingDirectory);
 }
 
-function temporarySourceBrowser(projectId, plainId, profileDirectory, url) {
+function temporarySourceBrowser(projectId, plainId, profileDirectory, sourceKey, url) {
   return new SiteBrowser(window, {
     projectId, plainId, url, anonymous: true, profileDirectory, xrayExecutable,
+    preferencesDirectory: path.join(app.getPath('userData'), 'Source preferences', sourceKey),
     configureTestCertificate: fixtureMode ? useFixtureCertificate : undefined,
     trackAlt: trackLeftAlt, leftAltDown: () => leftAltPressed,
   });
@@ -4119,9 +4164,15 @@ bridge('site-attach', async input => {
     if (binding.temporaryId) {
       const address = await savedSourceAddress(binding.projectId, binding.nodeId, input.sourceUrl);
       if (!address) return projectError('INVALID_INPUT', 'Choose a saved link from Sources.');
+      binding.sourceKey = sourceProfileKey(binding.projectId, binding.nodeId, address);
+      const capture = sourceCaptures.get(binding.sourceKey);
+      if (capture) {
+        sourceCaptures.delete(binding.sourceKey);
+        await capture.browser.close();
+      }
       const profileDirectory = await projectWorkingDirectory(binding.projectId, app.getPath('userData'));
       if (activeSite === binding && !choosingDirectory) {
-        binding.browser = temporarySourceBrowser(binding.projectId, binding.temporaryId, profileDirectory, address);
+        binding.browser = temporarySourceBrowser(binding.projectId, binding.temporaryId, profileDirectory, binding.sourceKey, address);
       }
     } else {
       let reply = await browserForSite(binding.projectId, binding.nodeId, true);
@@ -4189,43 +4240,85 @@ bridge('site-preview', async input => {
       activeSite?.nodeId === input.nodeId || choosingDirectory) return { ok: true, value: null };
   const reply = await browserForSite(input.projectId, input.nodeId);
   if (!reply.ok) return reply;
-  return { ok: true, value: await reply.value?.preview(input.loaded === true) ?? null };
+  const browser = reply.value;
+  if (!browser) return { ok: true, value: null };
+  const image = await browser.preview(input.loaded === true);
+  if (!image) return { ok: true, value: null };
+  const playing = input.loaded === true || browser.cinema ? undefined : await browser.previewPlayback();
+  return { ok: true, value: { image, playing } };
 }, { observe: false });
+
+bridge('site-preview-playback', async input => {
+  if (!openedProjectId || input?.projectId !== openedProjectId || choosingDirectory || activeSite?.nodeId === input.nodeId ||
+      !['play', 'pause'].includes(input.action)) return { ok: true, value: false };
+  const browser = siteBrowsers.get(input.nodeId);
+  if (!browser || browser.cinema) return { ok: true, value: false };
+  const playing = await browser.previewPlayback(input.action);
+  return { ok: true, value: playing === (input.action === 'play') };
+}, { needsCore: false, observe: false });
 
 bridge('source-preview', async input => {
   if (!openedProjectId || choosingDirectory || window.isMinimized() || !window.isVisible()) return { ok: true, value: null };
   const address = await savedSourceAddress(input?.projectId, input?.nodeId, input?.url);
   if (!address || choosingDirectory) return { ok: true, value: null };
-  const plainId = randomUUID();
+  const sourceKey = sourceProfileKey(input.projectId, input.nodeId, address);
+  const cached = sourcePreviews.get(sourceKey);
+  if (cached && cached.expires > Date.now()) return { ok: true, value: cached.value };
+  const existing = sourceCaptures.get(sourceKey);
+  if (existing) return existing.work;
   const profileDirectory = await projectWorkingDirectory(input.projectId, app.getPath('userData'));
-  if (openedProjectId !== input.projectId || choosingDirectory) return { ok: true, value: null };
-  const browser = temporarySourceBrowser(input.projectId, plainId, profileDirectory);
-  let deadline;
-  try {
-    const value = await Promise.race([
-      browser.snapshot(address),
-      new Promise(resolve => { deadline = setTimeout(() => resolve(null), 8000); }),
-    ]);
-    return { ok: true, value: openedProjectId === input.projectId ? value : null };
-  } finally {
-    clearTimeout(deadline);
-    await purgeSiteBrowser(input.projectId, plainId, true, browser).catch(() => {});
-  }
+  if (openedProjectId !== input.projectId || choosingDirectory || activeSite?.sourceKey === sourceKey) return { ok: true, value: null };
+  if (sourceCaptures.has(sourceKey)) return sourceCaptures.get(sourceKey).work;
+  if (sourceCaptures.size >= 3) return { ok: true, value: null };
+  const plainId = randomUUID();
+  const browser = temporarySourceBrowser(input.projectId, plainId, profileDirectory, sourceKey);
+  const work = (async () => {
+    let deadline;
+    try {
+      const value = await Promise.race([
+        browser.snapshot(address),
+        new Promise(resolve => { deadline = setTimeout(() => resolve(null), 8000); }),
+      ]);
+      if (openedProjectId !== input.projectId || sourceCaptures.get(sourceKey)?.browser !== browser) {
+        return { ok: true, value: null };
+      }
+      if (value) {
+        sourcePreviews.delete(sourceKey);
+        sourcePreviews.set(sourceKey, { value, expires: Date.now() + 120_000 });
+        if (sourcePreviews.size > 64) sourcePreviews.delete(sourcePreviews.keys().next().value);
+      }
+      return { ok: true, value };
+    } finally {
+      clearTimeout(deadline);
+      if (sourceCaptures.get(sourceKey)?.browser === browser) sourceCaptures.delete(sourceKey);
+      void closeSourceBrowser(input.projectId, plainId, browser).catch(() => {});
+    }
+  })();
+  sourceCaptures.set(sourceKey, { browser, work });
+  return work;
 }, { observe: false });
 
-bridge('site-command', async input => {
-  const browser = activeSite?.browser;
-  if (!browser || input?.lease !== activeSite.lease || activeSite.projectId !== openedProjectId || choosingDirectory) {
+bridge('site-command', async (input, timing) => {
+  const binding = activeSite;
+  const browser = binding?.browser;
+  if (!browser || input?.lease !== binding.lease || binding.projectId !== openedProjectId || choosingDirectory) {
     return projectError('SITE_UNAVAILABLE', 'Open the active Web card before browsing.');
   }
   try {
     if (input.action === 'cinema-focus' && browser.cinema) browser.focusCinema(input.journal === true);
     else if (input.action === 'mute') browser.toggleMute();
-    else if (input.action === 'set-proxy') {
-      if (typeof input.link !== 'string') return projectError('INVALID_INPUT', 'Enter a vless:// link.');
-      return { ok: true, value: await browser.setProxy(input.link) };
+    else if (input.action === 'set-proxy' || input.action === 'disable-proxy') {
+      const enabled = input.action === 'set-proxy';
+      if (enabled && typeof input.link !== 'string') return projectError('INVALID_INPUT', 'Enter a vless:// link.');
+      if (binding.sourceKey) sourcePreviews.delete(binding.sourceKey);
+      let applied = false;
+      try {
+        applied = await browser.setProxy(enabled ? input.link : null);
+        return { ok: true, value: applied };
+      } finally {
+        void diagnostics.webProxy(binding, enabled, applied, timing.started);
+      }
     }
-    else if (input.action === 'disable-proxy') return { ok: true, value: await browser.setProxy(null) };
     else if (input.action === 'go') await browser.navigate(input.address);
     else if (['back', 'forward', 'reload', 'hard-reload'].includes(input.action)) browser.history(input.action);
     else if (input.action === 'login') return { ok: true, value: browser.startLogin() };
@@ -4233,7 +4326,10 @@ bridge('site-command', async input => {
     else if (input.action === 'save-download') return { ok: true, value: await browser.saveDownload() };
     else if (input.action === 'cancel-download') browser.cancelDownload();
     else if (input.action === 'dismiss-download') browser.dismissDownload();
-    else if (input.action === 'clear') return { ok: true, value: await browser.clear() };
+    else if (input.action === 'clear') {
+      if (activeSite.sourceKey) sourcePreviews.delete(activeSite.sourceKey);
+      return { ok: true, value: await browser.clear() };
+    }
     else return projectError('INVALID_INPUT', 'Unknown Web command.');
     return { ok: true, value: true };
   } catch (error) {
@@ -4463,6 +4559,9 @@ async function openWindow() {
   window.webContents.on('before-input-event', (_event, input) => trackLeftAlt(input));
   window.on('blur', () => { leftAltPressed = false; });
   window.webContents.on('will-navigate', event => event.preventDefault());
+  window.webContents.on('will-frame-navigate', event => {
+    if (event.frame?.url.startsWith(htmlScheme + ':')) event.preventDefault();
+  });
   window.webContents.on('did-start-navigation', details => {
     if (details.isMainFrame && !details.isSameDocument) restoreGalleryWindow();
   });
@@ -4507,7 +4606,12 @@ app.whenReady().then(async () => {
   }
   const profile = session.defaultSession;
   mountRendererAssets(profile, rendererDirectory);
-  profile.webRequest.onBeforeRequest({ urls: [imageScheme, audioScheme, videoScheme, pixelsScheme].map(scheme => scheme + '://*/*') }, (details, callback) => {
+  profile.webRequest.onBeforeRequest({ urls: [imageScheme, audioScheme, videoScheme, pixelsScheme, htmlScheme].map(scheme => scheme + '://*/*') }, (details, callback) => {
+    if (details.url.startsWith(htmlScheme + ':')) {
+      const renderer = details.frame?.parent ?? details.frame;
+      return callback({ cancel: details.webContentsId !== window?.webContents?.id ||
+        details.resourceType !== 'subFrame' || !primaryFrame(renderer) });
+    }
     const modelResource = details.url.startsWith(videoScheme + '://model/');
     const documentImage = details.resourceType === 'image' && details.url.startsWith(videoScheme + '://document/')
       && assetOpen.mediaCopy(details.url)?.mime.startsWith('image/');
@@ -4517,6 +4621,7 @@ app.whenReady().then(async () => {
     callback({ cancel: details.webContentsId !== window?.webContents?.id || !allowed || !primaryFrame(details.frame) });
   });
   profile.protocol.handle(imageScheme, request => assetOpen.response(request));
+  profile.protocol.handle(htmlScheme, request => htmlPreviews.response(request, openedProjectId));
   profile.protocol.handle(pixelsScheme, request => assetOpen.response(request));
   profile.protocol.handle(audioScheme, request => assetOpen.audioResponse(request));
   profile.protocol.handle(videoScheme, request => new URL(request.url).hostname === 'model'

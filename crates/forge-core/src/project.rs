@@ -2870,6 +2870,7 @@ fn reason(edit: &Change) -> &'static str {
         Change::CompleteCalendarSchedule { .. } => "completeCalendarSchedule",
         Change::EditSources { .. } => "editSources",
         Change::EditWorkflow { .. } => "editWorkflow",
+        Change::EditTypingTrainer { .. } => "editTypingTrainer",
         Change::PublishWorkflow { .. } => "runWorkflow",
         Change::EditSite { .. } => "editSite",
         Change::EditCinema { .. } => "editCinema",

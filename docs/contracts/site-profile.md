@@ -4,7 +4,7 @@ Open **Web**, enter an HTTPS address and press Enter or the magnifier. The addre
 
 The single visible **URL** output is a text value. Navigation saves the public address to the project. Forge keeps the path and ordinary query parameters and removes the fragment and query parameters named for credentials or sessions. Releases with the earlier reference format remain readable, and existing quote links still resolve.
 
-The card shows a preview of the open page. It runs the same page instance while the project is open and silences it when the Plain is closed. The card preview does not accept website input. Session data and proxy settings are stored per card in the local Forge profile. A project backup carries the URL and any older saved reference.
+The card shows the same page instance as the Plain. Starting or pausing a supported video in either view updates that player in both views. Forge requires a user gesture to start playback and silences the page while the Plain is closed. The card offers Play and Pause for detected video elements. Session data and proxy settings are stored per card in the local Forge profile. A project backup carries the URL and any older saved reference.
 
 ## Browser and profiles
 
@@ -20,7 +20,11 @@ Open **VLESS proxy**, paste a `vless://` link and select **Connect**. Forge star
 
 Web uses a fail-closed network policy. During connection changes and failed startup, Forge blocks requests before Chromium sends them and closes existing connections. A proxied Web card accepts only its assigned SOCKS route, including for loopback destinations. An Xray process exit blocks the session and closes its pages. The proxy requirement survives a failed connection and restart. Web uses Chromium's policy that disables non-proxied WebRTC UDP and opts proxied responses out of DNS prefetch. The VLESS gateway itself is contacted from the machine.
 
+Each saved Sources link uses an anonymous browser session. Its local proxy preference is stored separately with operating-system encryption and applies to the viewer and new thumbnail captures. If its required route fails or Xray exits, loading stays blocked until the route is restored or you select **Disconnect**. Visible Sources thumbnails can load concurrently and reuse recent captures during the project session. Forge runs up to three captures at once, gives each up to eight seconds and keeps up to 64 successful captures in memory for two minutes. Changing that link's proxy clears its cached thumbnail.
+
 The Windows x64 package contains the pinned Xray executable, its license and a source link. Xray updates are distributed with signed Forge updates. To refresh the pinned version before the next build, update the version and SHA-256 values in `apps/desktop/xray-release.mjs`, run `node scripts/stage-xray.mjs` and replay the Web desktop checks. Staging verifies the upstream ZIP and extracted files. Launch verifies the executable again.
+
+The **Web** filter in Logs shows the outcome of an explicit proxy connection or disconnection, separately for Web and Sources, and hard reload requests from Web and Cinema Viewer. The records omit URLs and proxy credentials. [Local diagnostics](../runbooks/diagnostics.md#web-and-sources)
 
 ## Sign-in windows and downloads
 

@@ -44,7 +44,7 @@ const backgroundActions = new Map([
   ['scope-pixels', 'image-analysis'],
   ['video-open', 'media-playback'], ['directory-video-open', 'media-playback'], ['viewer-asset', 'media-playback'],
   ['audio-scope', 'audio-analysis'], ['oscilloscope-segment', 'audio-analysis'],
-  ['media-waveform', 'audio-analysis'], ['model-open', 'model-preview'],
+  ['media-waveform', 'audio-analysis'], ['model-open', 'model-preview'], ['html-preview', 'html-preview'],
 ]);
 const audioOperations = new Map([
   ['audio-scope', 'audioOverview'], ['oscilloscope-segment', 'oscilloscopeSamples'], ['media-waveform', 'playbackWaveform'],
@@ -57,6 +57,12 @@ const imageScopeOperations = new Map([
   ['pipeline-scope-pixels', { display: 'pipelineScopePixels', exposure: 'pipelineExposurePixels' }],
 ]);
 const referenceAdds = new Set(['add', 'addConnected']);
+const monitorOperations = new Map([
+  ['gpu', 'exposureWebGpu'], ['small-frame', 'exposureCpuSmall'], ['source-precision', 'exposureCpuPrecision'],
+  ['acceleration-disabled', 'exposureCpuDisabled'], ['webgpu-unavailable', 'exposureCpuUnavailable'],
+  ['webgpu-buffer-limit', 'exposureCpuLimit'], ['webgpu-render-failed', 'exposureCpuFallback'],
+  ['webgpu-statistics-failed', 'exposureStatisticsCpuFallback'], ['wavelength-gpu', 'wavelengthWebGpu'],
+]);
 const exposureSample = mode => mode === 'native' || mode === 'exposure';
 const transientCodes = new Set(['CORE_BUSY', 'PROJECT_BUSY', 'PROJECT_CHANGED', 'SOURCE_CHANGED', 'PREVIEW_SUPERSEDED']);
 
@@ -151,8 +157,10 @@ export class DesktopDiagnostics {
       : location || hardware ? 'settings-save' : command === 'remove-recent' ? 'remove-project' : command;
     const autoRefresh = command === 'settings-save' ? input?.preferences?.desktop?.refreshImportedFiles : undefined;
     const layoutSave = command === 'apply' && input?.change?.kind === 'editWorkflow' && typeof input.change.config?.canvas === 'string';
-    const referenceAdd = command === 'apply' && referenceAdds.has(input?.change?.kind)
-      && input.change.node?.content?.typeId === 'forge.reference-monitor';
+    const addedType = command === 'apply' && referenceAdds.has(input?.change?.kind)
+      ? input.change.node?.content?.typeId : undefined;
+    const addedOperation = addedType === 'forge.reference-monitor' ? 'addReferenceMonitor'
+      : addedType === 'forge.wavelength' ? 'addWavelengthMonitor' : undefined;
     const scopeOperations = imageScopeOperations.get(command);
     const operation = privacyOperation ?? (intelligence ? (input?.fullVideo === true ? 'metadataFullVideo' : 'metadataIntelligence')
       : metadata ? metadataOperations.get(command)
@@ -162,7 +170,7 @@ export class DesktopDiagnostics {
       : command === 'apply' && input?.change?.kind === 'setMetadataData' && typeof input.change.detailed === 'boolean'
         ? (input.change.detailed ? 'metadataPrivateData' : 'metadataPublicData')
       : layoutSave ? 'layoutSave'
-      : referenceAdd ? 'addReferenceMonitor'
+      : addedOperation ? addedOperation
       : command === 'import-assets'
         ? (validId(input?.layoutId) ? (input?.dropToken !== undefined ? 'layoutImportDrop' : 'layoutImportPicker')
           : input?.dropToken !== undefined ? 'importDrop' : input?.clipboardImageToken !== undefined ? 'importClipboard' : 'importPicker')
@@ -189,7 +197,7 @@ export class DesktopDiagnostics {
     }
     const details = detailsFor(layoutMask ? command : action, input, reply, started);
     if (operation) details.operation = operation;
-    if (referenceAdd) details.nodeId = validId(input.change.node.id);
+    if (addedOperation) details.nodeId = validId(input.change.node.id);
     const code = reply.ok ? (details.failed ? (action === 'workflow-run' ? 'WORKFLOW_FAILED' : 'IMPORT_PARTIAL') :
       reply.warning ? 'PROJECT_CATALOG' : null) : reply.error.code;
     const canceled = reply.ok
@@ -282,6 +290,28 @@ export class DesktopDiagnostics {
     return this.#record('workflow-step', 'success', {
       projectId, details: { nodeId: validId(nodeId), operation: cinema ? 'cinemaHardReload' : 'webHardReload' },
     });
+  }
+
+  webProxy({ projectId, nodeId, sourceKey }, enabled, applied, started) {
+    const operation = sourceKey ? (enabled ? 'sourcesProxyConnect' : 'sourcesProxyDisconnect')
+      : enabled ? 'webProxyConnect' : 'webProxyDisconnect';
+    return this.#record('workflow-step', applied ? 'success' : 'warning', {
+      projectId, errorCode: applied ? undefined : 'WEB_PROXY_NOT_APPLIED',
+      details: { nodeId: validId(nodeId), operation, durationMs: count(Math.round(performance.now() - started)) },
+    });
+  }
+
+  monitorBackend({ projectId, nodeId, pipeline, backend }) {
+    const operation = monitorOperations.get(backend);
+    if (!validId(projectId) || !validId(nodeId) || !operation) return;
+    const key = JSON.stringify([projectId, nodeId, operation, pipeline === true]);
+    const now = Date.now();
+    if (now - (this.#recentFailures.get(key) ?? 0) < 30_000) return;
+    this.#recentFailures.delete(key);
+    this.#recentFailures.set(key, now);
+    if (this.#recentFailures.size > 64) this.#recentFailures.delete(this.#recentFailures.keys().next().value);
+    void this.#record(pipeline === true ? 'pipeline-preview' : 'image-analysis',
+      backend.endsWith('-failed') ? 'warning' : 'success', { projectId, details: { nodeId, operation } });
   }
 
   async updaterUnavailable() {

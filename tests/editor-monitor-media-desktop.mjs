@@ -35,7 +35,8 @@ try {
   const canvas = page.getByLabel('Space canvas', { exact: true });
   const card = id => canvas.locator('.react-flow__node[data-id=' + JSON.stringify(id) + ']');
   const menu = page.getByRole('region', { name: 'Data Links', exact: true });
-  const monitors = ['False Color', 'Stop Zone Map', 'Zebra', 'Histogram', 'Vectorscope', 'RGB Parade', 'Waveform'];
+  const monitors = ['False Color', 'Stop Zone Map', 'Zebra', 'Histogram', 'Vectorscope', 'RGB Parade', 'Waveform']
+    .map(name => name + ' Monitor');
   const source = path.join(run, 'Photo.png');
   const png = await page.evaluate(() => {
     const canvas = document.createElement('canvas');
@@ -135,19 +136,19 @@ try {
   await link(clip, 'file', editor, 'files');
   await reloadGraph();
   await fit();
-  await expect(status('Histogram')).toContainText(/swatches-h264\.mp4.*\d+ × \d+/);
-  const [, width, height] = (await status('Histogram').textContent()).match(/(\d+) × (\d+)/);
+  await expect(status('Histogram Monitor')).toContainText(/swatches-h264\.mp4.*\d+ × \d+/);
+  const [, width, height] = (await status('Histogram Monitor').textContent()).match(/(\d+) × (\d+)/);
   await allShow('swatches-h264.mp4', width + ' × ' + height);
   const clipSelection = selection(clip);
   await api('liveEditorUpdate', { ...clipSelection, change: { kind: 'media', recipe: { left: .25, exposure: -.4 } } });
-  await expect(status('Histogram')).toContainText(width + ' × ' + height);
+  await expect(status('Histogram Monitor')).toContainText(width + ' × ' + height);
   const clipOutput = await api('liveEditorUpdate', { ...clipSelection, change: { kind: 'renderVideo' } });
   assert.notEqual(clipOutput.asset.versionId, clipSelection.versionId);
   const cropped = Math.floor(Number(width) * .75);
   await allShow('swatches-h264.mp4', cropped + ' × ' + height);
   assert.equal(await comparisonOutput(), clipOutput.asset.versionId);
 
-  await openSpaceNode(page, card(node('Histogram').id));
+  await openSpaceNode(page, card(node('Histogram Monitor').id));
   const histogram = page.locator('.space-scope-expanded');
   await button(histogram, 'Video controls').click();
   const player = histogram.locator('video');

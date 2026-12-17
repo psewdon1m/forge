@@ -16,6 +16,21 @@ const clearing = new Set();
 const externalError = 'Only HTTPS pages without embedded credentials can open in Web.';
 const siteInputPreload = fileURLToPath(new URL('./site-input-preload.cjs', import.meta.url));
 
+function primaryVideo(action) {
+  const videos = [...document.querySelectorAll('video')].filter(video => video.srcObject || video.currentSrc || video.querySelector('source'));
+  const size = video => {
+    const bounds = video.getBoundingClientRect();
+    return bounds.width * bounds.height;
+  };
+  const playing = video => !video.paused && !video.ended;
+  videos.sort((a, b) => Number(playing(b)) - Number(playing(a)) || size(b) - size(a));
+  const video = videos[0];
+  if (!video) return null;
+  if (action === 'pause') video.pause();
+  if (action === 'play') return video.play().then(() => ({ playing: playing(video), area: size(video) }));
+  return { playing: playing(video), area: size(video) };
+}
+
 function sitePartition(projectId, plainId, anonymous) {
   return (anonymous ? '' : 'persist:') + 'forge-site-' + projectId + '-' + plainId;
 }
@@ -71,6 +86,7 @@ export class SiteBrowser {
   #controls;
   #local;
   #frame;
+  #playback;
   #ready;
   #muted = false;
   #tunnel;
@@ -91,7 +107,7 @@ export class SiteBrowser {
     address: '', title: '', status: 'Enter an HTTPS address to open a page.', level: 'ready',
   };
 
-  constructor(window, { projectId, plainId, anonymous, profileDirectory, xrayExecutable, configureTestCertificate, trackAlt, leftAltDown, onHardReload, url, cinema = false }) {
+  constructor(window, { projectId, plainId, anonymous, profileDirectory, preferencesDirectory, xrayExecutable, configureTestCertificate, trackAlt, leftAltDown, onHardReload, url, cinema = false }) {
     this.#window = window;
     this.#cinema = cinema;
     this.#partition = sitePartition(projectId, plainId, anonymous);
@@ -99,10 +115,10 @@ export class SiteBrowser {
     this.#profile = openSiteSession(this.#partition);
     denySitePermissions(this.#profile);
     configureTestCertificate?.(this.#profile);
-    this.#local = new SiteProfileState(this.#profile);
+    this.#local = new SiteProfileState(this.#profile, preferencesDirectory);
     this.#xrayExecutable = xrayExecutable;
     if (this.#local.proxyRequired) this.#route = null;
-    guardSiteNetwork(this.#profile, () => this.#route);
+    guardSiteNetwork(this.#profile, () => this.#route, !cinema);
     this.#state.address = allowedSiteUrl(url) ?? '';
     this.#muted = this.#local.settings.muted === true;
     this.#trackAlt = trackAlt;
@@ -225,22 +241,47 @@ export class SiteBrowser {
     this.#emit();
   }
 
-  async preview(loaded = false) {
+  async preview(loaded = false, maxWidth = 768) {
     const contents = this.#view?.webContents;
     if (!contents || this.#controls || this.#clearing || !this.#state.address || this.#window.isMinimized() ||
         !this.#window.isVisible() || (loaded && (this.#state.level !== 'ready' || contents.isLoadingMainFrame()))) return null;
-    this.#frame ??= contents.capturePage(undefined, { stayHidden: true }).then(image => {
+    this.#frame ??= contents.capturePage(undefined, { stayHidden: true, stayAwake: true }).then(image => {
       if (this.#closed || this.#view?.webContents !== contents || this.#controls || image.isEmpty()) return null;
       const { width } = image.getSize();
-      const preview = width > 768 ? image.resize({ width: 768, quality: 'good' }) : image;
+      const preview = width > maxWidth ? image.resize({ width: maxWidth, quality: 'good' }) : image;
       return 'data:image/jpeg;base64,' + preview.toJPEG(74).toString('base64');
     }).catch(() => null).finally(() => { this.#frame = undefined; });
     return this.#frame;
   }
 
+  async previewPlayback(action) {
+    const contents = this.#view?.webContents;
+    if (!contents || this.#controls || this.#clearing || contents.isDestroyed()) return undefined;
+    if (!action && this.#playback?.contents === contents && performance.now() - this.#playback.time < 650) {
+      return this.#playback.result;
+    }
+    const inspect = async () => {
+      const frames = contents.mainFrame.framesInSubtree.slice(0, 16);
+      const candidates = (await Promise.all(frames.map(async frame => {
+        const status = await frame.executeJavaScript('(' + primaryVideo + ')()', false).catch(() => null);
+        return status ? { ...status, frame } : null;
+      }))).filter(Boolean);
+      candidates.sort((a, b) => Number(b.playing) - Number(a.playing) || b.area - a.area);
+      const candidate = candidates[0];
+      if (!candidate || this.#view?.webContents !== contents || this.#controls) return undefined;
+      if (!action) return candidate.playing;
+      const next = await candidate.frame.executeJavaScript('(' + primaryVideo + ')(' + JSON.stringify(action) + ')',
+        action === 'play').catch(() => null);
+      return next?.playing;
+    };
+    const result = inspect().catch(() => undefined);
+    this.#playback = { contents, time: performance.now(), result };
+    return result;
+  }
+
   async snapshot(address) {
     await this.#ready;
-    if (this.#closed || !allowedSiteUrl(address)) return null;
+    if (this.#closed || this.#proxy === 'error' || this.#proxy === 'connecting' || !allowedSiteUrl(address)) return null;
     const contents = this.#view?.webContents ?? this.#makeView();
     let committed = false;
     const recordNavigation = (_event, url, status) => {
@@ -252,10 +293,10 @@ export class SiteBrowser {
     try {
       const loading = this.#load(address);
       // Give subresources a chance to finish without waiting for every request.
-      await Promise.race([loading, documentReady.then(() => delay(750))]);
+      await Promise.race([loading, documentReady.then(() => delay(250))]);
       if (!committed) return null;
       for (let attempt = 0; attempt < 4 && !this.#closed; attempt++) {
-        const image = await this.preview();
+        const image = await this.preview(false, 400);
         if (image && !contents.isDestroyed()) {
           const title = siteReference(contents.getURL(), contents.getTitle())?.title ?? '';
           return { image, title };
@@ -375,9 +416,10 @@ export class SiteBrowser {
   }
 
   #makeView() {
-    const options = siteViewOptions(this.#profile);
+    const options = siteViewOptions(this.#profile, !this.#cinema);
     options.webPreferences.preload = siteInputPreload;
     options.webPreferences.backgroundThrottling = false;
+    if (this.#cinema) options.webPreferences.additionalArguments = ['--forge-cinema-playback'];
     const view = new WebContentsView(options);
     this.#view = view;
     const contents = view.webContents;
@@ -509,7 +551,7 @@ export class SiteBrowser {
     const url = this.#candidate;
     this.#candidate = undefined;
     const popup = new BrowserWindow({
-      ...siteViewOptions(this.#profile),
+      ...siteViewOptions(this.#profile, !this.#cinema),
       parent: this.#window, modal: true, autoHideMenuBar: true,
       title: 'Forge Web sign-in', width: 780, height: 670,
       show: this.#window.isVisible(),

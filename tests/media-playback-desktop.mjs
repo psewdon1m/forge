@@ -86,11 +86,11 @@ try {
   await page.locator('.add-project').click();
   await button(page, 'Import files').click();
   await expectNoticeDetail(page, 'Import', 'success', 'Imported 5 of 5 files');
-  await chromeCommand(page, 'New node', 'Oscilloscope');
-  await chromeCommand(page, 'New node', 'Frequency Spectrum');
-  await chromeCommand(page, 'New node', 'Spectrogram');
-  await chromeCommand(page, 'New node', 'Audio Waveform');
-  await chromeCommand(page, 'New node', 'Histogram');
+  await chromeCommand(page, 'New node', 'Oscilloscope Monitor');
+  await chromeCommand(page, 'New node', 'Frequency Spectrum Monitor');
+  await chromeCommand(page, 'New node', 'Spectrogram Monitor');
+  await chromeCommand(page, 'New node', 'Audio Waveform Monitor');
+  await chromeCommand(page, 'New node', 'Histogram Monitor');
   const space = await view();
   const find = name => space.nodes.find(item => item.content.asset?.name === name)?.id;
   const scope = type => space.nodes.find(item => item.content.typeId === 'forge.' + type)?.id;
@@ -269,7 +269,7 @@ try {
   await expect(silentViewer.getByRole('img', { name: 'Audio waveform' })).toHaveCount(0);
   await expect(silentViewer.getByRole('slider', { name: 'Volume' })).toHaveCount(0);
   const silentVideo = silentViewer.locator('video');
-  await expect(silentViewer.locator('.file-viewer-layout')).toBeFocused();
+  await expect(silentViewer).toBeFocused();
   assert(await silentVideo.evaluate(video => video.paused));
   await page.keyboard.press('Space');
   await expect(button(silentViewer, 'Pause video')).toBeVisible();
@@ -307,7 +307,7 @@ try {
   assert((await expandedWaveform.evaluate(element => element.clientHeight)) > previewHeight);
   await button(viewer, 'Play audio').hover();
   await expect(button(viewer, 'Play audio')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-  await expect(viewer.locator('.file-viewer-layout')).toBeFocused();
+  await expect(viewer).toBeFocused();
   await page.keyboard.press('Space');
   await expect(button(viewer, 'Pause audio')).toBeVisible();
   const fullscreen = await viewer.locator('audio').elementHandle();

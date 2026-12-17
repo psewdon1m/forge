@@ -6,7 +6,8 @@ import { SiteCardPreview } from './site-preview';
 export type WebSource = SourceBookmark & { nodeId: string; saved?: boolean };
 
 const SitePlain = lazy(() => import('./site-plain'));
-let pendingPreview: Promise<unknown> = Promise.resolve();
+const previewLanes = Array.from({ length: 3 }, (): Promise<unknown> => Promise.resolve());
+let nextLane = 0;
 
 function SavedPreview({ projectId, item, visible }: { projectId: string; item: WebSource; visible: boolean }) {
   const host = useRef<HTMLDivElement>(null);
@@ -21,7 +22,8 @@ function SavedPreview({ projectId, item, visible }: { projectId: string; item: W
     const requestPreview = () => {
       if (!intersecting || queued || captured || document.visibilityState !== 'visible') return;
       queued = true;
-      const request = pendingPreview.then(async () => {
+      const lane = nextLane++ % previewLanes.length;
+      const request = previewLanes[lane].then(async () => {
         if (!active || !intersecting || document.visibilityState !== 'visible') return;
         const reply = await api.sourcePreview({ projectId, nodeId: item.nodeId, url: item.url });
         if (active && reply.ok && reply.value) {
@@ -30,7 +32,7 @@ function SavedPreview({ projectId, item, visible }: { projectId: string; item: W
           setPreview(reply.value);
         }
       });
-      pendingPreview = request.catch(() => {}).finally(() => { queued = false; });
+      previewLanes[lane] = request.catch(() => {}).finally(() => { queued = false; });
     };
     const observer = new IntersectionObserver(([entry]) => {
       intersecting = entry.isIntersecting;

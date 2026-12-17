@@ -33,7 +33,7 @@ impl Group {
             Raw => 1,
             Webm | Mp4 | Mov | Mkv => 2,
             Wav | Mp3 | Flac | Aac | M4a => 3,
-            Txt | Md | Pdf | Docx | Odt | Pptx => 4,
+            Txt | Md | Html | Pdf | Docx | Odt | Pptx => 4,
             Svg | Svgz | Ai | Eps => 5,
             Csv | Tsv | Xlsx | Json => 6,
             Zip | SevenZip | Rar => 7,

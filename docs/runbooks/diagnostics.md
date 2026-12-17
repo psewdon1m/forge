@@ -18,7 +18,11 @@ Choose **Editor** in Logs to find video renders and failed writes of photo or vi
 
 Choose **Files** in Logs or **View import logs** in Workspace settings. Import events identify the dialog, drag and drop, or clipboard. They include file counts, duration and the resulting revision where available. For dialog imports the duration starts after file selection. Canvas publication and preview loading occur after the measured request. Interactive imports limit the search for unregistered working copies. This keeps a large project tree from delaying the import.
 
-The **Components** filter in Logs includes component installation, cancellation and removal events. Search **component:Web** to see requests for hard reloads from Web and Cinema Viewer.
+**Open HTML preview** records failures preparing the isolated HTML viewer. It includes the file card ID and a controlled error code. The file contents and preview address are excluded.
+
+## Web and Sources
+
+Choose **Web** in Logs for hard reload requests in Web and Cinema Viewer and the result of explicit VLESS connection or disconnection in Web and Sources. A warning with `WEB_PROXY_NOT_APPLIED` means the browser did not complete that action. The event stores its duration and the owning card ID. URLs, credentials, route configuration and individual thumbnail requests are excluded.
 
 ## Layout
 
@@ -28,15 +32,17 @@ Use the event name to distinguish **Export frames**, **Render frames**, an indiv
 
 ## Pipeline and image scopes
 
-Choose **View component logs** in **Settings → Components** to inspect downloads, cancellations and removals for SAM 3, OWL-ViT, Whisper and OpenUSD. This filter also shows preparation of built-in tools from the managed release package when Forge needs to unpack them. Search by component name or choose **View event** on a card after a failure. Choose **Pipeline** in Logs for batch and preview events.
+Choose **View component logs** in **Settings → Components** to inspect downloads, cancellations and removals for SAM 3, OWL-ViT, Whisper and OpenUSD. This filter also shows preparation of built-in tools from the managed release package when Forge needs to unpack them. Search by component name or choose **View event** on a card after a failure. Choose **Pipeline** in Logs for batch runs, preview failures and monitor backend decisions in Pipeline.
 
-## Research transcription
+Choose **Image scopes** in Logs or **View image scope logs** in **Settings → Performance** for Space. This filter shows Reference Monitor and Wavelength Monitor creation, failed sample reads and monitor backend decisions. Exposure events distinguish WebGPU from CPU use when the frame is small, the source needs higher precision, acceleration is off, or the adapter cannot run the calculation. Wavelength records WebGPU when the live analysis selects it. Routine successful sample reads and transient failures are omitted. Repeated backend events and background errors are rate-limited.
+
+Events use controlled operation names and error codes. Model prompts, clicked coordinates, media, local paths and model download URLs are excluded from the audit export.
+
+## Research and Typing Trainer
 
 Choose **Research** in Logs to find audio transcription attempts. Use the result, duration and event reference to follow up. The diagnostic record omits the recording, transcript and provider address. A canceled run has the canceled outcome. Missing local Whisper and a run with no detected speech are warnings.
 
-Choose **Image scopes** in Logs or **View image scope logs** in **Settings → Performance**. This filter shows Reference Monitor creation and failures reading source samples for Space scopes. Native and automatic high-precision exposure reads have a separate event name from standard display reads. Successful reads and transient background failures produce no event. Repeated failures are rate-limited per source or Pipeline scope.
-
-Events use controlled operation names and error codes. Model prompts, clicked coordinates, media, local paths and model download URLs are excluded from the audit export.
+Search for **Save Typing Trainer** for saved practice changes and save failures. The diagnostics omit custom passages, typed material and result values.
 
 ## File analysis
 

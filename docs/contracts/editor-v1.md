@@ -48,9 +48,13 @@ Running Select Object without SAM 3 opens its Settings entry. **Back to Pipeline
 
 The desktop check is `node tests/pipeline-components-desktop.mjs`. An installed-components run uses a prepared profile via `FORGE_QUALIFIED_PIPELINE_COMPONENTS_PROFILE` and a licensed test image via `FORGE_QUALIFIED_PIPELINE_COMPONENTS_PHOTO`.
 
-### Exposure monitors
+### Monitors
 
-False Color, Stop Zone Map and Zebra are independent monitoring nodes in Space and Pipeline. Space accepts a visual file and follows its video playhead. Pipeline accepts image stages and individual images or videos through Import’s Media A or Media B. Monitors leave their input untouched. Settings and selection are serialized with the Space node or Pipeline graph and travel with project backups.
+The Vectorscope, Histogram, RGB Parade, Waveform, Wavelength, False Color, Stop Zone Map and Zebra monitors accept a visual file on Space and follow its video playhead. In Pipeline, their Image input accepts a processing stage or an image or video from Import’s Media A or Media B. The Audio input on Frequency Spectrum, Spectrogram, Audio Waveform and Oscilloscope monitors accepts audio files and video soundtracks through the same media outputs. Monitors leave the signal untouched.
+
+False Color Monitor, Stop Zone Map Monitor and Zebra Monitor show an empty screen when the input is disconnected. Their settings and selection are serialized with the Space node or Pipeline graph and travel with project backups.
+
+With Hardware acceleration enabled, these three monitors use WebGPU for RGB8 overlays and live statistics on eligible frames starting at 65,536 pixels. They share the GPU copy of the same decoded frame. Small images, high-precision inputs, unavailable adapters and rendering failures use the CPU. Pixel readouts and exports use the CPU calculations. Wavelength tests the WebGPU calculation against the CPU on 4K or larger input, and switches only when the calibration finds a speed gain with matching counts.
 
 Automatic uses display RGB for ordinary images and playback. Developed RAW, RGB OpenEXR and scene-linear Pipeline stages preserve extended Float32 samples for measurements. Native RGB reads unprocessed PNG, TIFF or JPEG samples for an explicitly declared transfer, primaries, range and signal stage. Native camera video is outside this reader. LogC3/LogC4 camera profiles classify compatible pre-LUT inputs by EI; their extreme classes are warnings. The camera hardware, the decoded video signal and a display image have different clipping boundaries. See the [ARRI exposure zone specification](https://www.arri.com/resource/blob/390448/871b733469a2f2c2099ca51b1516bcd1/arri-logc-false-color-specification-data.pdf) and the [Sony S-Log3 technical summary](https://pro.sony/s3/cms-static-content/uploadfile/06/1237494271406.pdf).
 

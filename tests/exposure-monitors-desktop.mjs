@@ -10,12 +10,26 @@ const root = path.resolve(import.meta.dirname, '..');
 const parent = path.join(root, '.local', 'qualification');
 await mkdir(parent, { recursive: true });
 const run = await mkdtemp(path.join(parent, 'exposure-monitors-'));
+const profile = path.join(run, 'Profile');
+const gpu = process.argv.includes('--gpu');
+const disabled = process.argv.includes('--cpu');
+const gpuError = process.argv.includes('--gpu-error');
+if (disabled) {
+  await mkdir(profile);
+  await writeFile(path.join(profile, 'hardware-acceleration.json'), '{"enabled":false}');
+}
 const app = await _electron.launch({ executablePath, args: [root], env: {
-  ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile'),
+  ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: profile,
 } });
 
 try {
   const page = await app.firstWindow();
+  if (gpuError) await page.evaluate(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, ...args) {
+      return type === 'webgpu' ? null : getContext.call(this, type, ...args);
+    };
+  });
   page.setDefaultTimeout(22_000);
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setBounds({ width: 1450, height: 1000 }));
   const choose = names => app.evaluate(({ dialog }, filePaths) => {
@@ -53,9 +67,9 @@ try {
   }
   const source = path.join(run, 'Exposure swatches.png');
   const png = await page.evaluate(() => {
-    const image = document.createElement('canvas'); image.width = 96; image.height = 32;
-    const ctx = image.getContext('2d'); ctx.fillStyle = '#808080'; ctx.fillRect(0, 0, 48, 32);
-    ctx.fillStyle = '#ffffff'; ctx.fillRect(48, 0, 48, 32);
+    const image = document.createElement('canvas'); image.width = 480; image.height = 160;
+    const ctx = image.getContext('2d'); ctx.fillStyle = '#808080'; ctx.fillRect(0, 0, 240, 160);
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(240, 0, 240, 160);
     return image.toDataURL().split(',')[1];
   });
   await writeFile(source, Buffer.from(png, 'base64'));
@@ -68,7 +82,7 @@ try {
   await choose([source, video]);
   await buttons(page, 'Import files').click();
   await expect.poll(async () => (await view()).space.nodes.length).toBe(2);
-  for (const monitor of monitors) await chromeCommand(page, 'New node', monitor.title);
+  for (const monitor of monitors) await chromeCommand(page, 'New node', monitor.title + ' Monitor');
   await chromeCommand(page, 'New node', 'Pipeline');
   const { space } = await view();
   const projectId = space.projectId;
@@ -77,6 +91,19 @@ try {
   const zebra = nodeBy(space, 'forge.zebra');
   const pipe = nodeBy(space, 'forge.pipeline');
   assert.ok(photo && clip && zebra && pipe);
+  const spaceArea = page.getByLabel('Space canvas', { exact: true });
+  for (const { title, type } of monitors) {
+    const item = nodeBy(space, type);
+    assert.equal(item.label, title + ' Monitor');
+    const card = nodeOn(spaceArea, item.id);
+    const empty = title + ' monitor (no signal)';
+    await expect(card.getByRole('img', { name: empty })).toBeVisible();
+    await openSpaceNode(page, card);
+    const blank = page.locator('.plain-content > .exposure-expanded').getByRole('img', { name: empty });
+    await expect(blank).toBeVisible();
+    assert.ok((await blank.boundingBox()).height > 100, 'The expanded empty screen uses the workspace');
+    await page.keyboard.press('Escape');
+  }
   const apply = async change => api('apply', { projectId, operationId: randomUUID(), baseRevision: (await view()).revision, change });
   const link = (from, portId, to, input) => apply({ kind: 'connect', id: randomUUID(),
     source: { nodeId: from.id, portId }, target: { nodeId: to.id, portId: input } });
@@ -85,7 +112,6 @@ try {
   await link(clip, 'files', pipe, 'mediaA');
 
   await chromeCommand(page, 'File', 'Revert to Saved Project…');
-  const spaceArea = page.getByLabel('Space canvas', { exact: true });
   await expect(monitor(nodeOn(spaceArea, zebra.id), 'Zebra').getByRole('img', { name: 'Zebra overlay' })).toBeVisible();
   await expectFullLegend(monitor(nodeOn(spaceArea, nodeBy(space, 'forge.false-color').id), 'False Color'), falseColorLabels);
   await expectFullLegend(monitor(nodeOn(spaceArea, nodeBy(space, 'forge.stop-zone').id), 'Stop Zone Map'), stopLabels);
@@ -94,6 +120,8 @@ try {
     const openMonitor = page.locator('.plain-content > .exposure-expanded');
     const picture = openMonitor.getByRole('img', { name: m.title + ' overlay' });
     await expect(picture).toBeVisible();
+    if (gpu || disabled || gpuError) await expect(picture).toHaveAttribute('data-render-backend', gpu ? 'gpu' : 'cpu');
+    if (disabled || gpuError) await expect(picture).toHaveAttribute('data-render-reason', disabled ? 'acceleration-disabled' : 'webgpu-render-failed');
     await expect(openMonitor.getByRole('group', { name: 'Monitor controls' })).toBeVisible();
     await expect(openMonitor.locator('.exposure-sidebar')).toHaveCount(0);
     const fit = await picture.evaluate(canvas => {
@@ -123,6 +151,7 @@ try {
   await expect(detail.locator('.exposure-sidebar')).toHaveCSS('scrollbar-width', 'none');
   await buttons(detail, 'Statistics and export').click();
   await expect(detail.getByRole('complementary', { name: 'Statistics and export' })).toContainText('100.0%');
+  if (gpu || disabled || gpuError) await expect(detail.locator('.exposure-stats')).toHaveAttribute('data-statistics-backend', gpu ? 'gpu' : 'cpu');
   await expect(buttons(detail, 'Monitor settings')).toHaveAttribute('aria-expanded', 'false');
   await page.evaluate(() => {
     const save = URL.createObjectURL;
@@ -131,6 +160,7 @@ try {
     HTMLAnchorElement.prototype.click = function () { if (!this.download.endsWith('.fem')) click.call(this); };
   });
   await buttons(detail, 'Save measurement maps').click();
+  await page.waitForFunction(() => window.lastExposureExport instanceof Blob);
   const data = await page.evaluate(async () => {
     const b = await window.lastExposureExport.arrayBuffer();
     const header = new DataView(b);
@@ -139,7 +169,7 @@ try {
       payloadOffset: 8 + length, manifest: JSON.parse(new TextDecoder().decode(new Uint8Array(b, 8, length))) };
   });
   assert.equal(data.magic, 'FEM1');
-  assert.equal(data.manifest.width, 96);
+  assert.equal(data.manifest.width, 480);
   assert.equal(data.manifest.source.projectId, projectId);
   assert.equal(data.manifest.fields.at(-1).name, 'flags');
   assert.equal(data.size, data.payloadOffset + data.manifest.fields.reduce((n, f) => n + f.bytes, 0));
@@ -161,13 +191,14 @@ try {
   await openSpaceNode(page, nodeOn(spaceArea, pipe.id));
   const canvas = page.getByRole('region', { name: 'Pipeline', exact: true });
   await expect(canvas).toBeVisible();
-  for (const m of monitors) await chromeCommand(page, 'New node', m.title);
+  for (const m of monitors) await chromeCommand(page, 'New node', m.title + ' Monitor');
   const saved = nodeBy((await view()).space, 'forge.pipeline');
   const graph = JSON.parse(saved.content.payload).canvas;
   const port = graph.elements.find(n => n.kind === 'import');
   for (const [index, m] of monitors.entries()) {
     const node = graph.elements.find(n => n.kind === m.kind);
     assert.ok(node, 'Pipeline menu did not save ' + m.kind);
+    await expect(nodeOn(canvas, node.id).getByRole('img', { name: m.title + ' monitor (no signal)' })).toBeVisible();
     node.position = { x: 88 + 610 * index, y: 320 };
     graph.lines.push({ from: port.id, to: node.id, id: randomUUID(), route: 'orthogonal', text: '',
       sourcePort: m.kind === 'zebra' ? 'mediaA' : 'image' });
@@ -179,7 +210,11 @@ try {
   for (const m of monitors) {
     const node = graph.elements.find(n => n.kind === m.kind);
     const scope = monitor(nodeOn(canvas, node.id), m.title);
-    await expect(scope.getByRole('img', { name: m.title + ' overlay' })).toBeVisible();
+    const picture = scope.getByRole('img', { name: m.title + ' overlay' });
+    await expect(picture).toBeVisible();
+    if ((gpu || disabled || gpuError) && m.kind !== 'zebra') {
+      await expect(picture).toHaveAttribute('data-render-backend', gpu ? 'gpu' : 'cpu');
+    }
   }
   const videoNode = monitor(nodeOn(canvas, graph.elements.find(n => n.kind === 'zebra').id), 'Zebra');
   await buttons(videoNode, 'Video controls').click();
@@ -200,8 +235,17 @@ try {
   await colors.getByText('Monitor settings', { exact: true }).click();
   await colors.getByLabel('Input samples').selectOption('native');
   await expect(colors.locator('.exposure-info')).toContainText('Declared native RGB');
+  await expect(colors.getByRole('img', { name: 'False Color overlay' })).toHaveAttribute('data-render-backend', 'cpu');
+  await expect(colors.getByRole('img', { name: 'False Color overlay' })).toHaveAttribute('data-render-reason', 'source-precision');
   const rendererErrors = await canvas.getByRole('status').allTextContents();
   assert.ok(rendererErrors.every(text => !text.includes('failed')));
+  if (process.env.FORGE_EXPECT_MONITOR_LOGS === '1') {
+    const operation = gpu ? 'exposureWebGpu' : disabled ? 'exposureCpuDisabled' : 'exposureCpuFallback';
+    await expect.poll(async () => {
+      const result = await api('logsPage', { before: null, level: gpuError ? 'warning' : 'info', query: '' });
+      return result.rows.some(row => row.details?.operation === operation);
+    }).toBe(true);
+  }
   console.log('All three Pipeline monitors display, native RGB reads the original PNG, and video seeking updates Zebra.');
 } finally {
   await app.close();

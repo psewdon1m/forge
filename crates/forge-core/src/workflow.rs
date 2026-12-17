@@ -50,6 +50,7 @@ pub(crate) const SAVER: &str = "forge.saver";
 pub(crate) const INDICATOR: &str = "forge.indicator";
 pub(crate) const SIGNAL_SCHEDULE: &str = "forge.signal-schedule";
 pub(crate) const SIGNAL_DELAY: &str = "forge.signal-delay";
+pub(crate) const COLOR: &str = "forge.color";
 pub(crate) fn signal(kind: &str) -> bool {
     matches!(
         kind,
@@ -87,7 +88,11 @@ pub(crate) fn exposure_scope(kind: &str) -> bool {
 pub(crate) fn scope(kind: &str) -> bool {
     matches!(
         kind,
-        "forge.vectorscope" | "forge.histogram" | "forge.rgb-parade" | "forge.waveform"
+        "forge.vectorscope"
+            | "forge.histogram"
+            | "forge.rgb-parade"
+            | "forge.waveform"
+            | "forge.wavelength"
     ) || exposure_scope(kind)
 }
 
@@ -257,10 +262,21 @@ impl Document {
                 schema_version: 1,
                 payload,
                 ..
-            } if known(type_id) || exposure_scope(type_id) => {
+            } if known(type_id) || exposure_scope(type_id) || type_id == COLOR => {
                 let document = Self::decode(payload)?;
                 if type_id == SIGNAL_DELAY {
                     document.validate_signal_delay()?;
+                }
+                if type_id == COLOR
+                    && let Some(hex) = document.config.get("hex")
+                    && !hex.as_str().is_some_and(|hex| {
+                        hex.strip_prefix('#').is_some_and(|digits| {
+                            digits.len() == 6
+                                && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+                        })
+                    })
+                {
+                    return Err(Error::Invalid("Choose a six-digit hexadecimal color"));
                 }
                 if type_id == METADATA_CLEANER {
                     document.cleaner_mode()?;

@@ -25,8 +25,8 @@ function fromHsv([h, s, v]: Hsv, a: number): Rgba {
   return [channel(5), channel(3), channel(1), a];
 }
 
-export function EditorColorDialog({ initial, resetColor, onApply, onPreview, onClose }: {
-  initial: Rgba; resetColor: Rgba; onApply: (color: Rgba) => void; onPreview: (color: Rgba) => void; onClose: () => void;
+export function EditorColorDialog({ initial, resetColor, onApply, onPreview, onClose, showAlpha = true }: {
+  initial: Rgba; resetColor: Rgba; onApply: (color: Rgba) => void; onPreview: (color: Rgba) => void; onClose: () => void; showAlpha?: boolean;
 }) {
   const live = useContext(EditorLivePreview);
   const [color, setColor] = useState(initial);
@@ -104,11 +104,11 @@ export function EditorColorDialog({ initial, resetColor, onApply, onPreview, onC
         <label>HEX<input required aria-invalid={!validHex} value={hexText}
           {...resetEditorControl(() => changeRgb([resetColor[0], resetColor[1], resetColor[2], color[3]]))}
           onChange={event => changeHex(event.currentTarget.value)} /></label>
-        <label>Alpha<input type="number" min={0} max={255} value={color[3]}
+        {showAlpha && <label>Alpha<input type="number" min={0} max={255} value={color[3]}
           {...resetEditorControl(() => changeRgb([color[0], color[1], color[2], resetColor[3]]))} onChange={event => {
           const alpha = byte(Number(event.currentTarget.value));
           changeRgb([color[0], color[1], color[2], alpha]);
-        }} /></label>
+        }} /></label>}
       </div>
       <div className="dialog-actions">
         <button type="button" onClick={close}>Cancel</button>

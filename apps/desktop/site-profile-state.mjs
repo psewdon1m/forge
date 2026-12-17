@@ -33,11 +33,11 @@ export class SiteProfileState {
   proxy;
   credentialError = false;
 
-  constructor(profile) {
+  constructor(profile, preferencesDirectory = profile.storagePath) {
     this.#profile = profile;
-    if (!profile.storagePath) { this.settings = {}; return; }
-    this.#preferences = path.join(profile.storagePath, 'ForgeSite.json');
-    this.#cookies = path.join(profile.storagePath, 'ForgeSession.bin');
+    if (!preferencesDirectory) { this.settings = {}; return; }
+    this.#preferences = path.join(preferencesDirectory, 'ForgeSite.json');
+    if (profile.storagePath) this.#cookies = path.join(profile.storagePath, 'ForgeSession.bin');
     try {
       this.settings = JSON.parse(readFileSync(this.#preferences, 'utf8'));
       if (!this.settings || typeof this.settings !== 'object' || Array.isArray(this.settings)) throw new Error();
@@ -152,7 +152,6 @@ export class SiteProfileState {
       next.proxyRequired = true;
     }
     write(this.#preferences, JSON.stringify(next));
-    if (Object.hasOwn(changes, 'proxy')) this.credentialError = false;
     this.settings = next;
     this.proxy = proxy;
     if (Object.hasOwn(changes, 'proxy')) this.credentialError = false;

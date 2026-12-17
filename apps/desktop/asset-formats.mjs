@@ -6,11 +6,11 @@ export const videoFormats = ['webm', 'mp4', 'mov', 'mkv'];
 export const vectorFormats = ['svg', 'svgz', 'pdf', 'ai', 'eps'];
 export const modelFormats = ['obj', 'fbx', 'gltf', 'glb', 'usd', 'abc', 'step'];
 export const supportedAssetFormats = [
-  ...imageFormats, ...videoFormats, ...vectorFormats, ...modelFormats, 'txt', 'md', 'docx', 'odt', 'pptx', 'csv', 'tsv', 'xlsx', 'json',
+  ...imageFormats, ...videoFormats, ...vectorFormats, ...modelFormats, 'txt', 'md', 'html', 'docx', 'odt', 'pptx', 'csv', 'tsv', 'xlsx', 'json',
   'wav', 'mp3', 'flac', 'aac', 'm4a', 'zip', '7z', 'rar', 'exe', 'dll', 'ttf', 'otf', 'ttc', 'woff', 'woff2',
 ];
 const aliases = { png: ['apng'], jpeg: ['jpg'], raw: cameraRawExtensions, tiff: ['tif'], heic: ['heif'], mov: ['prores'], ttc: ['otc'], eps: ['epsf'],
-  usd: ['usda', 'usdc', 'usdz'], step: ['stp'] };
+  html: ['htm'], usd: ['usda', 'usdc', 'usdz'], step: ['stp'] };
 
 export function assetExtensions(format) {
   return [...(aliases[format] ?? []), format];

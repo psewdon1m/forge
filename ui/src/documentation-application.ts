@@ -1,4 +1,5 @@
 import type { DocChapter } from './documentation-types';
+import { monitorLabels } from './monitor-labels';
 
 export const applicationChapters: DocChapter[] = [
   {
@@ -80,20 +81,23 @@ export const applicationChapters: DocChapter[] = [
         id: 'pipeline-monitors', title: 'Monitor a Pipeline stage',
         summary: 'Attach image scopes to processing stages and audio scopes to media inputs.',
         sections: [
-          { title: 'Branch from Image out', terms: [
-            ['Vectorscope', 'Chroma magnitude and hue distribution.'],
-            ['Histogram', 'Distribution of values across luminance or color channels.'],
-            ['RGB Parade', 'Channel levels along the source image’s horizontal axis.'],
-            ['Waveform', 'Luminance levels along the source image’s horizontal axis.'],
-            ['False Color', 'Color signal zones using a fixed scale, a spectrum, a custom palette, or a matching ARRI LogC profile.'],
-            ['Stop Zone Map', 'Show exposure in stops relative to the configured gray reference. The readout identifies scene or display input.'],
-            ['Zebra', 'Show up to two threshold or range masks with independent striping.'],
-          ] },
+          { title: 'Measure an image or video', terms: [
+            [monitorLabels.vectorscope, 'Chroma magnitude and hue distribution.'],
+            [monitorLabels.histogram, 'Distribution of values across luminance or color channels.'],
+            [monitorLabels.rgbParade, 'Channel levels along the source image’s horizontal axis.'],
+            [monitorLabels.waveform, 'Luminance levels along the source image’s horizontal axis.'],
+            [monitorLabels.wavelength, 'Dominant wavelengths estimated from display RGB.'],
+            [monitorLabels.falseColor, 'Color signal zones using a fixed scale, a spectrum, a custom palette, or a matching ARRI LogC profile.'],
+            [monitorLabels.stopZone, 'Show exposure in stops relative to the configured gray reference. The readout identifies scene or display input.'],
+            [monitorLabels.zebra, 'Show up to two threshold or range masks with independent striping.'],
+          ], paragraphs: ['Connect Image out to measure a Pipeline stage. Connect Media A or Media B from Import to inspect a media file directly.'] },
           { title: 'Exposure monitors', paragraphs: [
-            'In Pipeline, connect Image out to measure a stage or use Media A or B to inspect a video frame. On Space, connect a source or Editor’s Files output directly to Media. The monitors see saved photo edits and the latest rendered video. Open Video controls to play or seek to a frame.',
+            'On Space, connect a source or Editor’s Files output directly to Media. The monitors see saved photo edits and the latest rendered video. Open Video controls to play or seek to a frame.',
+            'The preview and the Plain show a blank monitor when there is no input.',
             'Open the monitor to fit the full image in the workspace. It keeps the last image visible while measuring the next frame or applying settings. Use Analysis area to drag a region or move the pointer over the image to read a pixel. Monitor settings are saved with the project.',
             'The node previews show the full legends. Stop Zone Map includes −6 through +6 stops, zero and the steps at ±0.5. False Color shows the active profile’s zones, including High signal and Very high signal in the default profile.',
             'Open Statistics and export to review the full legend or save statistics as JSON, per-pixel maps and flags as FEM1, or the visible overlay as PNG.',
+            'For RGB8 frames of at least 65,536 pixels, False Color, Stop Zone Map and Zebra can draw overlays and calculate live statistics with WebGPU. Source precision, adapter limits and the Hardware acceleration preference determine when the monitor uses the CPU. The exported files use the reference CPU calculations.',
             'Use Native RGB for a known unprocessed PNG, TIFF or JPEG. Select its transfer function, primaries, code range and stage. Camera warnings need matching pre-LUT LogC. Playback uses the decoded display frame. For scene-linear RAW and EXR, use Automatic.',
           ] },
           { title: 'Check a known signal', steps: [
@@ -105,13 +109,13 @@ export const applicationChapters: DocChapter[] = [
             'Connect one instance before an adjustment and another after. The scopes render inside their Pipeline cards. On Space, the corresponding standalone scope has a larger Plain with a pointer readout.',
           ] },
           { title: 'Read audio', terms: [
-            ['Frequency Spectrum', 'Displays levels across frequency at the current playback position.'],
-            ['Spectrogram', 'Maps changing frequency content across time.'],
-            ['Audio Waveform', 'Shows the signal envelope across the file.'],
-            ['Oscilloscope', 'Shows individual audio samples on a millisecond scale.'],
+            [monitorLabels.frequencySpectrum, 'Displays levels across frequency at the current playback position.'],
+            [monitorLabels.spectrogram, 'Maps changing frequency content across time.'],
+            [monitorLabels.audioWaveform, 'Shows the signal envelope across the file.'],
+            [monitorLabels.oscilloscope, 'Shows individual audio samples on a millisecond scale.'],
           ], paragraphs: ['Connect Media A or Media B from Import to Audio. The controls are on the card. When the source plays, the monitor follows its playback position.'] },
         ],
-        related: ['node-reference-monitor', 'node-vectorscope', 'node-histogram', 'node-rgb-parade', 'node-waveform', 'node-false-color', 'node-stop-zone', 'node-zebra', 'diagnostic-logs'],
+        related: ['node-reference-monitor', 'node-vectorscope', 'node-histogram', 'node-rgb-parade', 'node-waveform', 'node-wavelength', 'node-false-color', 'node-stop-zone', 'node-zebra', 'diagnostic-logs'],
       },
     ],
   },
@@ -156,8 +160,9 @@ export const applicationChapters: DocChapter[] = [
           ['View render logs', 'Open Logs filtered to Editor video renders to check the request, processing path, fallback and duration.'],
           ['Pipeline preview quality', 'Fast uses smaller working previews. Balanced is the default. Detail uses larger previews where possible. The graph determines the output resolution and Export controls the file format.'],
           ['Show resource indicators', 'Display CPU, RAM, disk and FPS in Space and Pipeline. The dot reflects the canvas rendering rate. Turning this off removes the overlay and stops its sampling.'],
-          ['View image scope logs', 'Find Reference Monitor creation and failures reading source samples for Space scopes. For a monitor in Pipeline, choose Pipeline in Logs.'],
-          ['Monitor settings', 'Open False Color, Stop Zone Map or Zebra to change its input interpretation, profile or measurement area. Forge saves these choices in the project.'],
+          ['View image scope logs', 'Find Reference and Wavelength Monitor creation, failed sample reads, exposure backend decisions and Wavelength WebGPU use in Space. For monitors in Pipeline, choose Pipeline in Logs.'],
+          ['Monitor analysis', 'Vectorscope, RGB Parade and Waveform can use WebGPU starting at 65,536 pixels per frame. Histogram can share a GPU batch with another monitor. False Color, Stop Zone Map and Zebra can accelerate RGB8 overlays and live statistics. Wavelength uses WebGPU for 4K or larger frames after confirming a speed gain and agreement with the CPU. Audio analysis runs on the CPU.'],
+          ['Monitor settings', 'Open False Color Monitor, Stop Zone Map Monitor or Zebra Monitor to change input interpretation, profile or measurement area. Forge saves these choices in the project.'],
         ] }],
         related: ['pipeline-graph', 'pipeline-monitors', 'node-editor', 'diagnostic-logs'],
       },
@@ -307,7 +312,7 @@ export const applicationChapters: DocChapter[] = [
       {
         id: 'diagnostic-logs', title: 'Read and manage Logs', action: 'logs',
         summary: 'Use File → Logs to find warnings, errors and details about what Forge was doing.',
-        keywords: 'debug error warning info diagnostics logs retention cleanup export audio analysis oscilloscope waveform trigger settings calendar timer repeat saver destination source refresh editor draft save video render nvenc gpu cpu fallback layout import frames job files svg pipeline model install image scopes exposure zebra reference monitor research transcription whisper',
+        keywords: 'debug error warning info diagnostics logs retention cleanup export audio analysis oscilloscope waveform trigger settings calendar timer repeat saver destination source refresh editor draft save video render nvenc gpu cpu fallback layout import frames job files svg pipeline model install image scopes exposure zebra reference monitor wavelength webgpu research transcription whisper html vless proxy sources typing',
         sections: [
           { title: 'Investigate an event', steps: [
             'Open Logs and filter by level or search by text. Debug and Info help reconstruct what happened. Warning and Error draw attention to failures or recoverable problems.',
@@ -324,10 +329,11 @@ export const applicationChapters: DocChapter[] = [
           ] },
           { title: 'Files and local components', terms: [
             ['Files shortcut', 'Find file operations. Import entries distinguish a dialog selection, drag and drop, or clipboard. The import duration starts after the picker closes and excludes the later Pipeline preview refresh.'],
+            ['Open HTML preview', 'Find errors while reading a local HTML file to open its isolated preview. The record omits the HTML contents and preview address.'],
             ['Components shortcut', 'Find installation, cancellation and removal events for SAM 3, OWL-ViT, Whisper and OpenUSD. Prepare built-in components records unpacking of the bundled tools on a managed installation.'],
             ['Research shortcut', 'Find audio transcription attempts, including cancellations, a missing component and provider errors. The event stores the result, duration and context IDs. The WAV, transcript and provider address stay out of Logs.'],
             ['Updates shortcut', 'Find native updater verification and preparation problems. Search by the reference displayed in Settings → Updates.'],
-            ['Web', 'A hard reload records the request from Web or Cinema Viewer. Search component:Web for these events.'],
+            ['Web shortcut', 'Find hard reload requests in Web and Cinema Viewer and the result of changing VLESS for a Web card or a saved Sources link. URLs and proxy credentials stay out of Logs.'],
           ] },
           { title: 'Layout imports and exports', terms: [
             ['Layout shortcut', 'Filter to Layout image imports, Auto Mask, workspace saves and exports. Successful automatic saves are Debug events.'],
@@ -335,14 +341,15 @@ export const applicationChapters: DocChapter[] = [
             ['Project history', 'Actual Layout export runs are also recorded in the project’s .history. Match a history entry’s run UUID to its Logs reference.'],
           ] },
           { title: 'Pipeline models and image scopes', terms: [
-            ['Pipeline shortcut', 'Show batch runs and failures preparing previews or reading scope samples. Run on a Select Object node with SAM 3 missing to open its card in Settings → Components.'],
+            ['Pipeline shortcut', 'Show batch runs, monitor backend decisions and failures preparing previews or reading scope samples. Run on a Select Object node with SAM 3 missing to open its card in Settings → Components.'],
             ['Missing analysis component', 'Metadata Inspection records requests for missing downloads as warnings. Open the affected node to go to the matching component card.'],
-            ['Image scopes shortcut', 'Show Reference Monitor creation and failures reading source samples for standalone Space scopes. Successful preview reads and individual frames do not create events. Forge limits repeated background errors.'],
+            ['Image scopes shortcut', 'Show Reference and Wavelength Monitor creation, failed sample reads and monitor backend decisions for Space. Forge limits repeated diagnostics and omits routine frame reads.'],
           ] },
           { title: 'Audio and settings events', terms: [
             ['Analyze audio overview', 'An issue while preparing Spectrum, Spectrogram or Audio Waveform. A connected file missing an audio track is reported as a warning.'],
             ['Read Oscilloscope samples', 'An issue reading the selected portion of a track. Routine playback and repeated background failures are throttled or omitted.'],
             ['Build playback waveform', 'An issue extracting audio for the player timeline. A silent video can play with just its video timeline.'],
+            ['Save Typing Trainer', 'Show a saved change or a save failure. Exercise text, typed input and results stay in the project.'],
             ['Set or reset the default project folder', 'The result of changing the first-save location. Profile diagnostics omit the folder path.'],
             ['Enable or disable imported file auto-refresh', 'The result of changing the Workspace preference in this profile.'],
           ] },

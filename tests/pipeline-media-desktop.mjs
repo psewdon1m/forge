@@ -75,12 +75,15 @@ try {
   const comparison = stage('view', 1370, 20);
   const audio = ['frequencySpectrum', 'spectrogram', 'audioWaveform', 'oscilloscope'].map((kind, index) =>
     stage(kind, (index % 2) * 551 + 406, Math.floor(index / 2) * 431 + 419, 505, 390));
+  const imageMonitors = ['wavelength', 'histogram', 'vectorscope', 'rgbParade', 'waveform', 'wavelength'].map((kind, index) =>
+    stage(kind, (index % 3) * 551 + 406, Math.floor(index / 3) * 431 + 1281, 505, 390));
   const wired = (from, to, sourcePort = 'image', targetPort) => ({ id: randomUUID(), from, to, sourcePort, targetPort, text: '', route: 'orthogonal' });
   const graph = { ...document,
     elements: [...document.elements.map(item => item.kind === 'export' ? { ...item, position: { x: 405, y: -125 } } : item),
-      crop, viewer, comparison, ...audio],
+      crop, viewer, comparison, ...audio, ...imageMonitors],
     lines: [wired(importId, crop.id), wired(crop.id, exportId), wired(importId, viewer.id), wired(crop.id, viewer.id, 'image', 'reference'),
       wired(importId, comparison.id, 'mediaA'), wired(importId, comparison.id, 'mediaB', 'reference'),
+      ...imageMonitors.map((item, index) => index < 2 ? wired(crop.id, item.id) : wired(importId, item.id, 'mediaB')),
       ...audio.map(item => wired(importId, item.id, 'mediaB', 'audio'))],
   };
   const invalid = await apply({ kind: 'editEditorCanvas', id: pipeline.id, document: { ...graph,
@@ -151,6 +154,18 @@ try {
     await expect(node(scope.id).locator('canvas')).toBeVisible();
     await expect(node(scope.id)).toContainText('Clip B.mp4', { timeout: 35_000 });
   }
+  const [stageWavelength, stageHistogram, ...mediaMonitors] = imageMonitors.map(scope => node(scope.id));
+  await expect(stageWavelength.getByText('Estimated from RGB · 6,000 samples')).toBeVisible();
+  await expect(stageHistogram.locator('.space-scope-status')).toContainText('60 × 100');
+  for (const mediaMonitor of mediaMonitors) {
+    await expect(mediaMonitor.locator('.space-scope-status')).toContainText('Clip B.mp4');
+    await expect(mediaMonitor.locator('canvas')).toBeVisible();
+  }
+  const videoWavelength = mediaMonitors.at(-1);
+  await button(videoWavelength, 'Video controls').click();
+  await expect(videoWavelength.getByRole('slider', { name: 'Seek video' })).toBeEnabled();
+  await videoWavelength.locator('video').evaluate(video => { video.currentTime = 1; });
+  await expect(videoWavelength.locator('.space-scope-status')).toContainText(/0:01\./);
   await button(page, 'Back').click();
   value(await connect('Clip A.mp4', 'mediaA'));
   await chromeCommand(page, 'File', 'Revert to Saved Project…');
@@ -163,7 +178,7 @@ try {
     videos.every(video => video.currentTime > .3) && Math.abs(videos[0].currentTime - videos[1].currentTime) < .2)).toBe(true);
   await button(player, 'Pause comparison').click();
   await expect(imageViewer.getByLabel('Viewer mode')).toHaveValue('sideBySide');
-  console.log('Pipeline Viewer, Crop, routing, and four audio monitors PASS. Evidence: ' + run);
+  console.log('Pipeline Viewer, Crop, image and media monitor routing, and four audio monitors PASS. Evidence: ' + run);
 } catch (error) {
   const page = await app.firstWindow();
   await page.screenshot({ path: path.join(run, 'failure.png') });

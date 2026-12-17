@@ -9,7 +9,7 @@ import {
   type Edge, type EdgeChange, type EdgeProps, type Node, type NodeChange, type NodeProps,
 } from '@xyflow/react';
 import {
-  Archive, ArchiveRestore, PanelsTopLeft, Activity, ChartSpline, Waves, ChartNoAxesColumn, CircleDot, AudioLines, CalendarDays, CalendarClock, Timer, Hourglass, Bookmark, Files, Zap, FileCog, Package, ArrowDownToLine as SaveToDisk, ArrowDownToLine, ArrowLeft, ArrowUpRight, Box, Columns2, Crosshair, FileText, FolderOpen, GitBranch, Globe, Grid2X2, ListChecks, Maximize,
+  Archive, ArchiveRestore, PanelsTopLeft, Activity, ChartSpline, Waves, ChartNoAxesColumn, CircleDot, AudioLines, CalendarDays, CalendarClock, Timer, Hourglass, Bookmark, Files, Zap, FileCog, Package, ArrowDownToLine as SaveToDisk, ArrowDownToLine, ArrowLeft, ArrowUpRight, Box, Columns2, Crosshair, FileText, FolderOpen, GitBranch, Globe, Grid2X2, ListChecks, Maximize, Keyboard,
   AlignJustify, Minus, Network, Palette, Play, Plus, SlidersHorizontal, X, Link2, Scan, Square, Spline, ZoomIn, ZoomOut, FilePlus, Folder, History, Info, Lightbulb, Power, Save, SaveAll, Scissors, Copy, ClipboardPaste, Trash2, Undo2, Redo2, RotateCcw, Eraser, Filter, ListFilter,
   BookOpenText, BrainCircuit, ChartBarStacked, ChartScatter, Clapperboard, FileSearch, Hand, Images, Layers, Monitor, ScanLine, ShieldCheck, SquareActivity, SquareStack, StickyNote, SwatchBook, Table2, Waypoints, Workflow,
 } from 'lucide-react';
@@ -25,8 +25,11 @@ import { CompressorControls, ConverterControls, defaultDocumentaryFolder, Editor
 import { indicatorSize, indicatorType, isSignalKind, legacySignalKind, SignalControls, SignalIndicator, signalInstrumentSize } from './signal-controls';
 import { SpaceScope } from './space-scopes';
 import { ReferenceMonitor } from './reference-monitor';
-import { exposureKind, exposureLabels, exposureSettings, type ExposureSettings } from './exposure-analysis';
-import { audioScopeKind, audioScopeLabels, audioScopeTypes, SpaceAudioScope, type AudioScopeKind } from './space-audio-scopes';
+import { TypingTrainer, TypingTrainerCard } from './typing-trainer';
+import { typingDocument, typingTrainerType, type TypingDocument } from './typing-training';
+import { exposureKind, exposureSettings, type ExposureSettings } from './exposure-analysis';
+import { audioScopeKind, audioScopeTypes, SpaceAudioScope, type AudioScopeKind } from './space-audio-scopes';
+import { monitorCardTitle, monitorLabels } from './monitor-labels';
 import { audioScopeFormat, type AudioScopeSource } from './audio-scope-media';
 import { MediaPlayback, requestPlaybackSource } from './media-playback';
 import { updateScopeVideoSources, type ScopeSource } from './scope-media';
@@ -47,6 +50,7 @@ import { useCardResize } from './card-resize';
 import { ArrowDraft, ArrowPath, EditableArrowPath, arrowGeometry, arrowType, arrowInstruction, completeArrow, finishArrow, readArrow, type ArrowDrawing, type ArrowKind } from './space-arrows';
 import { SchemePreview } from './scheme-canvas';
 import { SiteCardPreview } from './site-preview';
+import { ColorPlain, ColorSwatch, readColor, colorType } from './color-plain';
 import { enclosingGroupFrame, groupMembersIn, offsetGroup, SpaceGroupDraw } from './space-groups';
 import { decodeSpaceClipboard, encodeSpaceClipboard } from './space-clipboard';
 import { FileViewer } from './file-viewer';
@@ -96,9 +100,9 @@ const gitType = 'forge.git';
 const appVersion = window.forge?.build.version;
 const appChannel = window.forge?.build.channel ?? 'Development';
 
-type CardKind = ScopeKind | AudioScopeKind | WorkflowKind | FileFilterKind | 'indicator' | 'calendar' | 'sources' | 'notes' | 'asset' | 'checklist' | 'directory' | 'gallery' | 'dataset' | 'scheme' | 'site' | 'cinemaViewer' | 'research' | 'intelligent' | 'editor' | 'git' | 'referenceMonitor' | 'collection' | 'analysis' | AnalysisKind | 'arrow' | 'group' | 'junction' | 'pool' | 'unresolved';
-type CardData = { exposure?: ExposureSettings; kind: CardKind; title: string; description: string; color?: SpaceColor; routedType?: DataType; poolOutputs?: Port[]; calendar?: CalendarEntry[]; sources?: SourceBookmark[]; workflow?: { config: WorkflowConfig; count: number; outputVersion?: string; layoutImports?: GalleryItem[] }; provisional?: boolean; size?: ProjectNodeSize; previewLines?: string[]; arrow?: ArrowDrawing; checklist?: ChecklistData; directoryScope?: DirectoryScope; dataset?: DatasetWorkbook; datasetSheetSources?: Record<number, string>; scheme?: SchemeDocument; site?: SiteData; cinema?: CinemaJournal; research?: ResearchDocument; results?: ModelResult[]; editor?: EditorDocument; editorInput?: EditorInput; editorOutput?: AssetRef; pipelineInput?: [string, AssetRef]; images?: GalleryItem[]; paletteColors?: PaletteColors; asset?: AssetRef; groupId?: string };
-type AddKind = ScopeKind | AudioScopeKind | WorkflowKind | FileFilterKind | 'indicator' | 'calendar' | 'sources' | 'note' | 'checklist' | 'directory' | 'gallery' | 'dataset' | 'scheme' | 'site' | 'cinemaViewer' | 'research' | 'intelligent' | 'editor' | 'git' | 'referenceMonitor' | 'pool' | AnalysisKind;
+type CardKind = ScopeKind | AudioScopeKind | WorkflowKind | FileFilterKind | 'color' | 'indicator' | 'calendar' | 'sources' | 'notes' | 'asset' | 'checklist' | 'directory' | 'gallery' | 'dataset' | 'scheme' | 'site' | 'cinemaViewer' | 'research' | 'intelligent' | 'editor' | 'git' | 'referenceMonitor' | 'typingTrainer' | 'collection' | 'analysis' | AnalysisKind | 'arrow' | 'group' | 'junction' | 'pool' | 'unresolved';
+type CardData = { exposure?: ExposureSettings; typing?: TypingDocument; kind: CardKind; title: string; description: string; color?: SpaceColor; routedType?: DataType; poolOutputs?: Port[]; calendar?: CalendarEntry[]; sources?: SourceBookmark[]; workflow?: { config: WorkflowConfig; count: number; outputVersion?: string; layoutImports?: GalleryItem[] }; provisional?: boolean; size?: ProjectNodeSize; previewLines?: string[]; arrow?: ArrowDrawing; checklist?: ChecklistData; directoryScope?: DirectoryScope; dataset?: DatasetWorkbook; datasetSheetSources?: Record<number, string>; scheme?: SchemeDocument; site?: SiteData; cinema?: CinemaJournal; research?: ResearchDocument; results?: ModelResult[]; editor?: EditorDocument; editorInput?: EditorInput; editorOutput?: AssetRef; pipelineInput?: [string, AssetRef]; images?: GalleryItem[]; paletteColors?: PaletteColors; asset?: AssetRef; groupId?: string };
+type AddKind = ScopeKind | AudioScopeKind | WorkflowKind | FileFilterKind | 'color' | 'indicator' | 'calendar' | 'sources' | 'note' | 'checklist' | 'directory' | 'gallery' | 'dataset' | 'scheme' | 'site' | 'cinemaViewer' | 'research' | 'intelligent' | 'editor' | 'git' | 'referenceMonitor' | 'typingTrainer' | 'pool' | AnalysisKind;
 type CardNode = Node<CardData & { metadataPrivateData?: boolean }, 'card' | 'groupFrame'>;
 type Destination = 'Welcome' | 'Projects' | 'Space' | 'Settings' | 'Logs' | 'Documentation';
 type SpaceMenu = { mode: 'context' | 'objects'; screen: ProjectPosition }
@@ -116,10 +120,8 @@ const CardResizeContext = React.createContext<{
 } | undefined>(undefined);
 
 const kindLabel: Record<CardKind, string> = {
-  ...exposureLabels,
-  referenceMonitor: 'Reference Monitor',
-  vectorscope: 'Vectorscope', histogram: 'Histogram', rgbParade: 'RGB Parade', waveform: 'Waveform',
-  ...audioScopeLabels,
+  ...monitorLabels,
+  referenceMonitor: 'Reference Monitor', typingTrainer: 'Typing Trainer', color: 'Color',
   layout: 'Layout', documents: 'Documentation', converter: 'Converter', compressor: 'Compressor', saver: 'Saver', metadataCleaner: 'Metadata Cleaner',
   contentRedaction: 'Content Redaction',
   semanticDeidentification: 'Semantic De-identification',
@@ -130,7 +132,7 @@ const kindLabel: Record<CardKind, string> = {
 };
 const kindIcon = {
   vectorscope: CircleDot, histogram: ChartNoAxesColumn, rgbParade: AudioLines, waveform: Activity,
-  falseColor: SwatchBook, stopZone: SquareStack, zebra: AlignJustify, referenceMonitor: Monitor,
+  falseColor: SwatchBook, stopZone: SquareStack, zebra: AlignJustify, referenceMonitor: Monitor, typingTrainer: Keyboard, color: SwatchBook, wavelength: ChartSpline,
   frequencySpectrum: ChartSpline, spectrogram: ChartBarStacked, audioWaveform: Waves, oscilloscope: SquareActivity,
   layout: PanelsTopLeft, documents: Files, converter: FileCog, compressor: Package, saver: SaveToDisk, metadataCleaner: Eraser,
   contentRedaction: ScanLine,
@@ -140,7 +142,7 @@ const kindIcon = {
   calendar: CalendarDays, sources: Bookmark, notes: StickyNote, asset: FileText, checklist: ListChecks, directory: FolderOpen, gallery: Grid2X2, dataset: Table2, scheme: Network, site: Globe, cinemaViewer: Clapperboard, collection: Images,
   research: BookOpenText, intelligent: BrainCircuit, editor: Workflow, git: GitBranch, analysis: ChartScatter, palette: Palette, metadata: FileSearch, comparison: Columns2, arrow: ArrowUpRight, group: Square, junction: Waypoints, pool: Layers, unresolved: Box,
 };
-const plainTypes: Record<Exclude<AddKind, 'note'>, string> = { ...scopeTypes, referenceMonitor: referenceMonitorType, ...audioScopeTypes, ...workflowTypes, ...fileFilterTypes, indicator: indicatorType, calendar: 'forge.calendar', sources: 'forge.sources', checklist: checklistType, directory: directoryType, gallery: galleryType, dataset: datasetType, scheme: schemeType, site: siteType, cinemaViewer: cinemaType, research: researchType, intelligent: intelligentType, editor: editorType, git: gitType, pool: poolType, ...analysisTypes };
+const plainTypes: Record<Exclude<AddKind, 'note'>, string> = { ...scopeTypes, color: colorType, referenceMonitor: referenceMonitorType, typingTrainer: typingTrainerType, ...audioScopeTypes, ...workflowTypes, ...fileFilterTypes, indicator: indicatorType, calendar: 'forge.calendar', sources: 'forge.sources', checklist: checklistType, directory: directoryType, gallery: galleryType, dataset: datasetType, scheme: schemeType, site: siteType, cinemaViewer: cinemaType, research: researchType, intelligent: intelligentType, editor: editorType, git: gitType, pool: poolType, ...analysisTypes };
 const fixture = new URLSearchParams(location.search).get('fixture');
 const fitShortcutLabel = 'Space × 2';
 const largeFixture = fixture === '500';
@@ -313,6 +315,8 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
             {datasetExportStatus.state === 'running' ? 'Preparing CSV…' : datasetExportStatus.detail}
           </output>}
         </>
+        : data.kind === 'color' ? <ColorSwatch value={data.previewLines?.[0]} />
+        : data.kind === 'typingTrainer' ? <TypingTrainerCard result={data.typing?.lastResult} />
         : data.kind === 'referenceMonitor' && sizing?.projectId ? <ReferenceMonitor projectId={sizing.projectId}
           nodeId={id} asset={data.asset} active={preview.near && sizing.visible} />
         : isScope ? <SpaceScope id={id} projectId={sizing?.projectId ?? ''} kind={data.kind as ScopeKind}
@@ -525,6 +529,9 @@ function projectCardContent(node: ProjectNode, groupId?: string): CardNode {
     return { ...base, data: { kind: 'pool', title: node.label, description: '', poolOutputs: [], groupId } };
   }
   if (content.kind === 'portal' && content.schemaVersion === 1) {
+    if (content.typeId === colorType) {
+      return { ...base, data: { title: node.label, kind: 'color', description: '', groupId, previewLines: [readColor(content.payload)] } };
+    }
     const filter = (Object.keys(fileFilterTypes) as FileFilterKind[]).find(kind => fileFilterTypes[kind] === content.typeId);
     if (filter) return { ...base, data: { kind: filter, title: node.label, description: '', groupId } };
   }
@@ -555,6 +562,10 @@ function projectCardContent(node: ProjectNode, groupId?: string): CardNode {
     } };
   }
   if (content.kind === 'portal' && content.schemaVersion === 1) {
+    if (content.typeId === typingTrainerType) {
+      return { ...base, data: { title: node.label, kind: 'typingTrainer', description: '', groupId,
+        typing: typingDocument(content.payload) } };
+    }
     if (content.typeId === referenceMonitorType) {
       const asset = JSON.parse(content.payload) as AssetRef;
       return { ...base, data: { title: node.label, kind: 'referenceMonitor', description: '', groupId,
@@ -566,10 +577,10 @@ function projectCardContent(node: ProjectNode, groupId?: string): CardNode {
       if (exposureKind(scopeKind)) {
         try { exposure = exposureSettings(JSON.parse(content.payload).config); } catch { exposure = exposureSettings(null); }
       }
-      return { ...base, data: { title: node.label, kind: scopeKind, description: '', groupId, exposure } };
+      return { ...base, data: { title: monitorCardTitle(scopeKind, node.label), kind: scopeKind, description: '', groupId, exposure } };
     }
     const audioScope = (Object.keys(audioScopeTypes) as AudioScopeKind[]).find(kind => audioScopeTypes[kind] === content.typeId);
-    if (audioScope) return { ...base, data: { title: node.label, kind: audioScope, description: '', groupId } };
+    if (audioScope) return { ...base, data: { title: monitorCardTitle(audioScope, node.label), kind: audioScope, description: '', groupId } };
     const workflowKind = (Object.keys(workflowTypes) as WorkflowKind[]).find(kind => workflowTypes[kind] === content.typeId);
     if (workflowKind || content.typeId === 'forge.signal') {
       const document = JSON.parse(content.payload) as { config?: WorkflowConfig; output?: GalleryItem[]; layoutImports?: GalleryItem[] };
@@ -1318,6 +1329,8 @@ function Workspace() {
     } else dismissInlineEditor();
     await projectOperation(async () => {
       const scope = { projectId: projectId.current, baseRevision: revision.current };
+      const blankTab = typeof action === 'object' && 'recentId' in action && temporaryProject.current &&
+        revision.current === 0 && !hasUnsavedEdits() ? scope.projectId : undefined;
       const result = action === 'draft' ? await api.createDraft()
         : action === 'create' ? await api.create(requestedTitle.trim())
         : action === 'open' ? await api.open()
@@ -1340,6 +1353,17 @@ function Workspace() {
       setRequestedTitle('');
       adoptProject(result.value, result.warning, action === 'create' || action === 'draft' ? 'New project'
         : action === 'merge' ? 'Merge project' : action === 'restoreArchive' ? 'Restore archive' : 'Open project');
+      if (blankTab && blankTab !== result.value.space.projectId) {
+        const closed = await api.discardDraft(blankTab);
+        if (!closed.ok) return;
+        const target = result.value.space.projectId;
+        setTabs(current => {
+          const destination = current.find(tab => tab.id === target);
+          return tabs.some(tab => tab.id === target) || !destination
+            ? current.filter(tab => tab.id !== blankTab)
+            : current.filter(tab => tab.id !== target).map(tab => tab.id === blankTab ? destination : tab);
+        });
+      }
     });
   }
 
@@ -2686,7 +2710,16 @@ function Workspace() {
 
   function renderPlain(node: CardNode, setPaneDirty: (dirty: boolean) => void, visible: boolean) {
     return (
-      node.data.kind === 'referenceMonitor' ? <ReferenceMonitor projectId={projectId.current} nodeId={node.id}
+      node.data.kind === 'color' ? <ColorPlain value={node.data.previewLines?.[0]} disabled={projectLocked}
+        onSave={value => commit({ kind: 'editWorkflow', id: node.id, config: { hex: value } }, () => {
+          setNodes(cards => cards.map(card => card.id === node.id ? { ...card, data: { ...card.data, previewLines: [value] } } : card));
+        }, undefined, 'Set swatch color')} />
+        : node.data.kind === 'typingTrainer' && node.data.typing ?
+        <TypingTrainer key={node.id} initial={node.data.typing} visible={visible} locked={projectLocked}
+          onSave={document => commit({ kind: 'editTypingTrainer', id: node.id, document }, () => {
+            setNodes(cards => cards.map(card => card.id === node.id ? { ...card, data: { ...card.data, typing: document } } : card));
+          }, undefined, 'Save Typing Trainer', true)} />
+        : node.data.kind === 'referenceMonitor' ? <ReferenceMonitor projectId={projectId.current} nodeId={node.id}
         asset={node.data.asset} active={visible} expanded />
         : Object.hasOwn(scopeTypes, node.data.kind) ? <SpaceScope id={node.id} projectId={projectId.current} kind={node.data.kind as ScopeKind}
         source={scopeSources.get(node.id)} active={visible} expanded exposure={node.data.exposure}

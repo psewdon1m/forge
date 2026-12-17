@@ -43,7 +43,6 @@ import { EditorRgbaChannels } from '../../ui/src/editor-rgba-channels';
 import { comparisonSource, scopeKind, type ScopeKind } from '../../ui/src/data-links';
 import { loadScopePixels, type ScopeBufferSource } from '../../ui/src/scope-media';
 import { SpaceScope } from '../../ui/src/space-scopes';
-import { exposureKind } from '../../ui/src/exposure-analysis';
 import { SpaceAudioScope, audioScopeKind, type AudioScopeKind } from '../../ui/src/space-audio-scopes';
 import { audioScopeFormat } from '../../ui/src/audio-scope-media';
 import { ComponentInspector, componentIds, defaultComponent } from '../../ui/src/pipeline-component-inspector';
@@ -113,12 +112,12 @@ const inspectorNode = (kind: SchemeElement['kind']) => kind === 'background' || 
   kind === 'shapeMask' || kind === 'channels' || kind === 'inverseMatrix' || kind === 'processingControls' || kind === 'rawDevelop' || kind === 'exrSlicer' || kind === 'autoMask' || kind === 'selectObject' || kind === 'parallax' || gradeKind(kind);
 const gradeKind = (kind: SchemeElement['kind']): kind is GradeKind => kind === 'tonalAdjustment' || kind === 'chromaticAdjustment' || kind === 'statisticalAdjustment';
 const imageIcons = { import: ArrowDownToLine, export: ArrowRight, view: ImageIcon, crop: CropIcon,
-  vectorscope: CircleDot, histogram: ChartNoAxesColumn, rgbParade: AudioLines, waveform: Activity, falseColor: Palette, stopZone: Layers2, zebra: AlignJustify, background: PaintBucket, frame: Frame,
+  vectorscope: CircleDot, histogram: ChartNoAxesColumn, rgbParade: AudioLines, waveform: Activity, wavelength: Spline, falseColor: Palette, stopZone: Layers2, zebra: AlignJustify, background: PaintBucket, frame: Frame,
   frequencySpectrum: ChartNoAxesColumn, spectrogram: Grid2X2, audioWaveform: AudioLines, oscilloscope: Activity,
   transform: Move, merge: Layers2, editorText: Type, corrector: SlidersHorizontal, curves: Spline, contrast: Contrast, blur: Droplets, lens: Circle,
   shapeMask: Square, channels: Split, inverseMatrix: Combine, invert: SunMoon, tonalAdjustment: Contrast, chromaticAdjustment: Droplets, statisticalAdjustment: Spline,
   processingControls: SlidersHorizontal, rawDevelop: ImageIcon, autoMask: Scissors, selectObject: Crosshair, parallax: Layers2, exrSlicer: Layers2, junction: Network };
-const pipelineKinds = ['import', 'export', 'view', 'crop', 'vectorscope', 'histogram', 'rgbParade', 'waveform', 'falseColor', 'stopZone', 'zebra',
+const pipelineKinds = ['import', 'export', 'view', 'crop', 'vectorscope', 'histogram', 'rgbParade', 'waveform', 'wavelength', 'falseColor', 'stopZone', 'zebra',
   'frequencySpectrum', 'spectrogram', 'audioWaveform', 'oscilloscope', 'background', 'frame',
   'transform', 'merge', 'editorText', 'tonalAdjustment', 'chromaticAdjustment', 'statisticalAdjustment', 'processingControls',
   'rawDevelop', 'exrSlicer', 'autoMask', 'selectObject', 'parallax', 'curves', 'blur', 'lens', 'invert', 'channels', 'inverseMatrix'] as const;
@@ -334,7 +333,7 @@ function EditorScope({ item, kind, path }: { item: SchemeElement; kind: ScopeKin
   const { projectId, editorId, imageEditor, frame, renderRevisions, committedDocument } = useContext(Editing);
   const editing = useContext(Editing);
   const route = editing.pipelineRoutes.get(id + ':image');
-  const media = exposureKind(kind) && route && pipelineMediaPort(route.sourcePort)
+  const media = route && pipelineMediaPort(route.sourcePort)
     ? imageEditor?.media?.[route.sourcePort] : undefined;
   const source = media && comparisonSource('asset', media.asset.format, 'files') ? {
     projectId, nodeId: media.nodeId, versionId: media.asset.versionId, asset: media.asset, viewer: true,
@@ -364,7 +363,8 @@ function EditorScope({ item, kind, path }: { item: SchemeElement; kind: ScopeKin
   }, [editorId, family, hasImage, id, name, projectId, revision, committedDocument]);
   return <div className="editor-scope-body nodrag nopan nokey nowheel" ref={visibility.observe}>
     <SpaceScope id={id} projectId={projectId} kind={kind} buffer={source ? undefined : buffer} source={source} exposure={item.exposure}
-      onExposureChange={editing.inspectorLocked ? undefined : exposure => editing.setInspector(id, { exposure })} emptyMessage={exposureKind(kind) ? "Connect an image or media" : "Connect an image"} active={visibility.near} expanded />
+      onExposureChange={editing.inspectorLocked ? undefined : exposure => editing.setInspector(id, { exposure })}
+      emptyMessage="Connect an image or media" active={visibility.near} expanded />
   </div>;
 }
 
