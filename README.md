@@ -29,6 +29,8 @@ Use **Add Directory** in Space to browse the project tree. Right-click to create
 
 Use **Add Gallery** to import images and videos or select media already in Space. Video tiles show a poster and open a local player. Connect Gallery's Images port to **Palette** and choose an even color count from 2 to 20. Palette updates automatically and displays the color shares on Space. [Gallery playback](docs/contracts/file-lifecycle.md#gallery-and-file-video) · [Data Links contract](docs/contracts/data-links-v1.md)
 
+Connect a visual source to **False Color**, **Stop Zone Map** or **Zebra** to measure exposure. **Reference Monitor** supplies a 16-bit sRGB test chart for checking the readings. [Exposure monitors](docs/contracts/data-links-v1.md#exposure-monitors)
+
 Connect File, Gallery, Directory, Pool or a compatible Editor output to **Metadata Inspection**. Open the node to inspect technical fields, tags, file structure and reports for the selected version. Connect Metadata to Dataset for tabular results. Use **Metadata Cleaner** with a Signal to create cleaned copies and a per-file report. [Metadata Inspection and Cleaner](docs/contracts/data-links-v1.md#metadata-inspection)
 
 Connect visual sources to **Comparison** to review two photos, two videos, or a photo and a video. An Editor output can supply the edited version alongside the original. [Comparison contract](docs/contracts/data-links-v1.md#comparison)

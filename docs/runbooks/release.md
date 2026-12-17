@@ -140,6 +140,8 @@ Forge 0.0.13 and later publish a versioned Metadata Runtime ZIP, `forge-metadata
 
 Create a GitHub draft from the exact staged signed delivery. Run these commands from the extracted `forge-staged-signed-delivery` directory. The manifest, signature, bootstrap and ZIP come from the same approved build.
 
+Forge 0.0.19 and later also publish the Scheme web bundle, its manifest and its detached signature. Kernel selects Scheme updates by the separate version in `packages/scheme-editor/package.json`. Increment that version when the published Scheme bundle changes.
+
 ```powershell
 $manifest = Get-Content -Raw -LiteralPath forge-release.json | ConvertFrom-Json
 $tag = $manifest.tag
@@ -150,6 +152,9 @@ $assets = @(
   'forge-build-provenance.json', 'forge-package-smoke.json',
   'known-problems-report.json', 'release-notes.md', 'SHA256SUMS'
 )
+if ([version]$version -ge [version]'0.0.19') {
+  $assets += @('forge-scheme-web.json.gz', 'forge-scheme-web.json', 'forge-scheme-web.sig')
+}
 if (Test-Path -LiteralPath 'forge-metadata-runtime.json') {
   $assets += @("forge-$version-metadata-windows-x64.zip", 'forge-metadata-runtime.json', 'forge-metadata-runtime.sig')
 }
