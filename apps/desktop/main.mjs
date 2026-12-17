@@ -2490,20 +2490,20 @@ bridge('cancel-analysis', async input => {
 bridge('palette-status', input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
-  return core.request({ kind: 'paletteStatus', targetId: input.targetId });
+  return coreRequestWhenAvailable(input, { kind: 'paletteStatus', targetId: input.targetId });
 });
 
 bridge('palette-history', input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
-  return core.request({ kind: 'paletteHistory', targetId: input.targetId, before: input.before });
+  return coreRequestWhenAvailable(input, { kind: 'paletteHistory', targetId: input.targetId, before: input.before });
 });
 
 bridge('palette-files', input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
   const { targetId, resultId, offset, limit } = input;
-  return core.request({ kind: 'paletteFiles', targetId, resultId, offset, limit });
+  return coreRequestWhenAvailable(input, { kind: 'paletteFiles', targetId, resultId, offset, limit });
 });
 
 bridge('metadata-status', async input => {

@@ -343,8 +343,17 @@ try {
   position = await savedPosition();
   anchor = await readAnchor();
   await assertPanelScale();
-  const area = await pane().locator('.layout-visible-area').boundingBox();
-  const pan = { x: area.x + area.width * .82, y: area.y + area.height * .24 };
+  const pan = await pane().locator('.layout-visible-area').evaluate(area => {
+    const { left, top, right, bottom } = area.getBoundingClientRect();
+    const artboards = area.parentElement.querySelector('svg[aria-label="Artboards"]');
+    // The floating panel can cover different parts of the viewport at different window sizes.
+    for (let y = Math.ceil(top + 24); y < bottom - 55; y += 24) {
+      for (let x = Math.ceil(left + 24); x < right - 65; x += 24) {
+        if (artboards.contains(document.elementFromPoint(x, y))) return { x, y };
+      }
+    }
+  });
+  assert.ok(pan, 'expected an exposed point on the Layout canvas');
   const viewBeforePan = await world().getAttribute('transform');
   await page.mouse.move(pan.x, pan.y);
   await page.mouse.down({ button: 'right' });

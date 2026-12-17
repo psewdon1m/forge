@@ -361,13 +361,16 @@ try {
   await expect.poll(() => comparisonPlain.locator('.comparison-stage video').evaluateAll(videos =>
     videos.length === 2 && videos.every(video => video.currentTime > .08))).toBe(true);
   await button('Back').click();
+  let paletteResult;
   await expect.poll(async () => {
     const status = await page.evaluate(input => window.forge.project.paletteStatus(input), { projectId, targetId: mixedPalette });
-    return status.ok && status.value.latest?.itemCount;
+    if (!status.ok) return status.error.code;
+    paletteResult = status.value.latest;
+    return paletteResult?.itemCount;
   }, { timeout: 30_000 }).toBe(4);
-  const paletteStatus = await page.evaluate(input => window.forge.project.paletteStatus(input), { projectId, targetId: mixedPalette });
   const colors = await page.evaluate(input => window.forge.project.paletteFiles(input),
-    { projectId, targetId: mixedPalette, resultId: paletteStatus.value.latest.id, offset: 0, limit: 20 });
+    { projectId, targetId: mixedPalette, resultId: paletteResult.id, offset: 0, limit: 20 });
+  assert.equal(colors.ok, true, JSON.stringify(colors));
   assert.deepEqual(colors.value.files.map(file => file.asset.name).sort(), media.value.items.map(file => file.name).sort());
 
   const mixedGallery = await mediaNode('gallery', { items: [] });
