@@ -62,6 +62,18 @@ Reference Monitor is a Space source with an Image output and zero inputs. It pro
 
 The preview and the expanded Plain read the same registered image as the Image output. An unchanged Pipeline branch preserves the original PNG. Pipeline processing and the exposure monitors accept the original 16-bit RGB samples without an intermediate 8-bit conversion. The original is stored with the project and included in its backup. Run tests/reference-monitor-desktop.mjs to exercise the ports and image transfer.
 
+## Exposure monitors
+
+Connect an image or video to **Media** on False Color, Stop Zone Map or Zebra. Connect **Files** from Editor to measure the edited still or the latest rendered video. Automatic mode uses Forge's available frame samples. On stills, **Native RGB** lets you declare the transfer function, primaries, signal range, bit depth, alpha and signal stage. Video measurements use the decoded display frame.
+
+| Monitor | Metric | Interpretation |
+| --- | --- | --- |
+| False Color | Luma on a nominal 0–100 IRE scale | Fixed zones, a continuous spectrum or custom ranges describe signal levels. ARRI profiles require matching native pre-LUT LogC samples and an eligible exposure index. A mismatch falls back to fixed signal zones. |
+| Stop Zone Map | `log2(linear luminance / middle gray)` | The default gray reference is 0.18. Zero stops is the gray reference. The legend includes negative and positive bands through ±6 stops, and statistics count samples outside that range. Display frames yield display-relative stops. Scene-relative readings require a suitable linear or declared pre-LUT source. |
+| Zebra | Two independent IRE rules | Each rule can match above a threshold, below a threshold, inside a band or outside a band. The displayed stripes mark matching areas. Coverage is measured over each full mask, including pixels between visible stripes. |
+
+**Analysis area** restricts measurements. Fully transparent pixels are omitted, and **Opaque pixels only** also excludes partially transparent pixels. **Statistics and export** offers a rendered overlay PNG, a statistics JSON file and binary pixel maps. The maps start with `FEM1`, a little-endian 32-bit length and a UTF-8 JSON header, followed by the arrays described by that header. Offsets are relative to the start of the array data. Zebra membership is stored in the per-pixel flags. Monitor settings can also be saved and loaded as a profile for the same monitor type.
+
 ## Palette
 
 An active ImageCollection input supplies the images. The Palette card saves an even target count from 2 through 20. Forge calculates automatically when the source, link or count changes. Empty collections and collections without visible pixels produce a successful empty result. Sources with fewer distinct colors can yield fewer swatches than the target.

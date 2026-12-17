@@ -34,7 +34,7 @@ function statusText(status: UpdateStatus) {
     case 'incompatible': return 'Incompatible';
     case 'offline': return 'Offline';
     case 'error': return 'Error';
-    case 'unavailable': return 'Updater unavailable';
+    case 'unavailable': return 'Update service unavailable';
   }
 }
 

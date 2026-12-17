@@ -266,7 +266,7 @@ export const applicationChapters: DocChapter[] = [
             'If the job is prepared but waiting, reopen Updates and choose Continue installation with the original ZIP.',
             'After an update, installed downloads are available under Settings → Components when you open the same Forge profile.',
           ] },
-          { title: 'Updater unavailable', paragraphs: [
+          { title: 'Update service unavailable', paragraphs: [
             'If the installed slot could not be verified, reopen the app through Forge Launcher and retry Check for updates. If it still cannot verify, use Open release downloads to choose the Windows installer from the published releases.',
             'View update logs opens updater events. Use the displayed Logs reference to find a particular attempt. The updater selects the highest eligible signed Stable release even when GitHub’s Latest label points to an earlier release.',
           ] },
