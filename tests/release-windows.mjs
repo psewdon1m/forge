@@ -747,10 +747,11 @@ async function exerciseManualRollback({ current, env, originalSettings, backup, 
     const exited = once(originalProcess, 'exit', { signal: AbortSignal.timeout(80_000) });
     await runPicker(backup);
     await exited;
+    // A failed previous slot and the active slot each have their own 60-second startup budget.
     await expect.poll(async () => {
       const job = JSON.parse(await readFile(journalPath, 'utf8'));
       return [job.phase, job.issue];
-    }, { timeout: 90_000 }).toEqual(['healthy', 'manualPreviousHealth']);
+    }, { timeout: 150_000 }).toEqual(['healthy', 'manualPreviousHealth']);
     assert.deepEqual(JSON.parse(await readFile(activePath, 'utf8')), current);
     await expect.poll(() => visibleSlot(current), { timeout: 15_000 }).toBe(true);
   } finally {

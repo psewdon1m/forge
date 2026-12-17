@@ -152,7 +152,18 @@ try {
     assert.equal(imageStreams.length, 1);
 
     const selection = { projectId: graph.space.projectId, targetId: inspector };
-    const { id: resultId } = await value('runMetadata', { ...selection, operationId: randomUUID(), baseRevision: (await value('view')).revision });
+    const operationId = randomUUID();
+    let resultId;
+    await expect.poll(async () => {
+      const input = { ...selection, operationId, baseRevision: (await value('view')).revision };
+      const reply = await page.evaluate(request => window.forge.project.runMetadata(request), input);
+      if (!reply.ok) {
+        assert.equal(reply.error.code, 'PROJECT_BUSY', JSON.stringify(reply.error));
+        return;
+      }
+      resultId = reply.value.id;
+      return resultId;
+    }, { timeout: 20_000 }).toMatch(/^[0-9a-f-]{36}$/);
     const { files } = await value('metadataFiles', { ...selection, resultId, offset: 0, limit: 25 });
     const { asset } = files.find(file => file.asset.name === 'layered.pdf');
     const forensic = await value('metadataForensic', { ...selection, resultId, versionId: asset.versionId });

@@ -5,6 +5,8 @@
 *.tsx text eol=lf
 *.css text eol=lf
 ui/src/scope-gpu.wgsl text eol=crlf
+ui/src/exposure-gpu.wgsl text eol=lf
+ui/src/wavelength-gpu.wgsl text eol=lf
 *.md text eol=lf
 *.png binary
 *.jpg binary
