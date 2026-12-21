@@ -234,6 +234,8 @@ jobs:
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-desktop' }}
         run: node tests/scheme-desktop.mjs
       - name: Check workspace return, recent preview and Schematic PDF
+        timeout-minutes: 6
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
         run: node tests/workspace-back-desktop.mjs
       - name: Verify Pipeline and Scheme canvas interactions
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-desktop' }}

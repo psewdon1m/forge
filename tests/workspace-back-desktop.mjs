@@ -26,6 +26,7 @@ let app = await launch();
 let groupId, schemeId, arrowId;
 try {
   const page = await app.firstWindow();
+  page.setDefaultTimeout(15_000);
   const choose = file => app.evaluate(({ dialog }, selected) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selected] });
   }, file);
@@ -205,6 +206,7 @@ await writeFile(recentIndex, JSON.stringify(legacy));
 app = await launch();
 try {
   const page = await app.firstWindow();
+  page.setDefaultTimeout(15_000);
   const preview = button(page.getByRole('region', { name: 'Recent projects' }), 'Workspace continuity')
     .getByRole('img', { name: 'Project canvas fit all' });
   await expect(preview.locator('[data-group-id="' + groupId + '"]')).toHaveAttribute('width', '1340');

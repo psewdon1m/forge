@@ -202,12 +202,15 @@ async function builtInReady(destination) {
 }
 
 export async function packageBuiltInComponents(bin, cache) {
-  const build = await mkdtemp(path.join(bin, '.offline-components-'));
+  // Windows DLL loading needs a short path while probing the bundled runtime.
+  const build = await mkdtemp(path.join(os.tmpdir(), 'forge-components-'));
   try {
     const staging = await stageBuiltInComponents(path.join(build, 'files'), cache);
     // Keep the expanded outer package compatible with the existing updater's archive limits.
-    await rename(path.join(bin, 'metadata-tools', 'ffprobe.exe'), path.join(staging, 'ffprobe.exe'));
+    const ffprobe = path.join(bin, 'metadata-tools', 'ffprobe.exe');
+    await copyFile(ffprobe, path.join(staging, 'ffprobe.exe'));
     await run(systemTar(), ['-czf', path.join(bin, offlineArchive), '-C', staging, '.'], 180_000);
+    await rm(ffprobe);
   } finally {
     await rm(build, { recursive: true, force: true });
   }

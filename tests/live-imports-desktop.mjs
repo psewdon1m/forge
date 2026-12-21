@@ -165,6 +165,9 @@ try {
   assert.ok(!JSON.stringify(await refreshRows()).includes('example1.png'));
   assert.equal((await revisionAsset(externalId)).sha256, sha(red));
   await button(page, 'Back').click();
+  await expect(page.getByRole('complementary', { name: 'Event details', exact: true })).toHaveCount(0);
+  await chromeCommand(page, 'View', 'Space');
+  await expect(page.getByLabel('Space canvas', { exact: true })).toBeVisible();
 
   await Promise.all([replace(external, green), replace(local, amber)]);
   const beforeText = await stat(text);
