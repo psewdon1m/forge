@@ -250,7 +250,10 @@ impl Action {
                 ("layoutQuickExport", "Quick export Framework frames"),
                 ("layoutExportJob", "Run Framework export job"),
                 ("layoutExportActive", "Run active Framework export jobs"),
-                ("layoutExportSkipped", "Skip Framework export · no active jobs"),
+                (
+                    "layoutExportSkipped",
+                    "Skip Framework export · no active jobs",
+                ),
                 ("layoutAutoMask", "Apply Framework Auto Mask"),
                 ("webHardReload", "Request hard reload in Web"),
                 ("cinemaHardReload", "Request hard reload in Cinema"),
@@ -261,8 +264,14 @@ impl Action {
             ],
             Self::ImportAssets => &[
                 ("layoutImport", "Import Framework images"),
-                ("layoutImportPicker", "Import Framework images through dialog"),
-                ("layoutImportDrop", "Import Framework images by drag and drop"),
+                (
+                    "layoutImportPicker",
+                    "Import Framework images through dialog",
+                ),
+                (
+                    "layoutImportDrop",
+                    "Import Framework images by drag and drop",
+                ),
                 ("importPicker", "Import files through dialog"),
                 ("importDrop", "Import files by drag and drop"),
                 ("importClipboard", "Import clipboard image"),

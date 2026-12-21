@@ -798,7 +798,10 @@ impl Document {
                     _ => false,
                 };
                 if !compatible || line.target_port.is_some() {
-                    return Err(Error::Link("SCHEME_INVALID", "Incompatible Schematic ports"));
+                    return Err(Error::Link(
+                        "SCHEME_INVALID",
+                        "Incompatible Schematic ports",
+                    ));
                 }
             }
             if line.source_port.is_some() {

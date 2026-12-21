@@ -1118,12 +1118,18 @@ impl AssetStore {
         previous: Option<Uuid>,
         write_zip: impl FnOnce(&mut File) -> Result<()>,
     ) -> Result<AssetRef> {
-        self.stage(db, AssetFormat::Zip, name, previous.unwrap_or_else(Uuid::new_v4), |file| {
-            write_zip(file)?;
-            file.seek(SeekFrom::Start(0))?;
-            let mut remaining = MAX_FILE_BYTES;
-            copy_and_hash(file, &mut io::sink(), &mut remaining)
-        })
+        self.stage(
+            db,
+            AssetFormat::Zip,
+            name,
+            previous.unwrap_or_else(Uuid::new_v4),
+            |file| {
+                write_zip(file)?;
+                file.seek(SeekFrom::Start(0))?;
+                let mut remaining = MAX_FILE_BYTES;
+                copy_and_hash(file, &mut io::sink(), &mut remaining)
+            },
+        )
     }
 
     pub(crate) fn prepare_editor_render(

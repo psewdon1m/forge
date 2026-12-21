@@ -295,8 +295,12 @@ enum Command {
         paths: Vec<PathBuf>,
         archive_path: Option<PathBuf>,
     },
-    CinemaPalette { id: Uuid },
-    ExportCinema { id: Uuid },
+    CinemaPalette {
+        id: Uuid,
+    },
+    ExportCinema {
+        id: Uuid,
+    },
     UpdateCinema {
         id: Uuid,
         url: String,
@@ -1308,8 +1312,12 @@ fn execute(
                         observe(CommandProgress::Workflow { bytes, total })
                     })? }),
                 ),
-                Command::CinemaPalette { id } => Ok(serde_json::to_value(project.cinema_palette(id, || Ok(()))?)?),
-                Command::ExportCinema { id } => Ok(json!({ "revision": project.export_cinema(id, || Ok(()))? })),
+                Command::CinemaPalette { id } => Ok(serde_json::to_value(
+                    project.cinema_palette(id, || Ok(()))?,
+                )?),
+                Command::ExportCinema { id } => {
+                    Ok(json!({ "revision": project.export_cinema(id, || Ok(()))? }))
+                }
                 Command::UpdateCinema { id, url, action } => {
                     let (revision, journal) = project.update_cinema(id, url, action)?;
                     Ok(json!({ "revision": revision, "journal": journal }))

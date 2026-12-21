@@ -202,8 +202,13 @@ fn clipboard_references(node: &Node) -> Result<Vec<Uuid>> {
         }
         content if crate::cinema::portal(content) => {
             let journal = crate::cinema::Journal::from_content(content)?;
-            journal.sessions.iter().flat_map(|session| session.assets()).map(|(item, _)| item.version_id)
-                .chain(journal.patch.map(|item| item.version_id)).collect()
+            journal
+                .sessions
+                .iter()
+                .flat_map(|session| session.assets())
+                .map(|(item, _)| item.version_id)
+                .chain(journal.patch.map(|item| item.version_id))
+                .collect()
         }
         _ => Vec::new(),
     })

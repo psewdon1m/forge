@@ -129,8 +129,8 @@ pub(crate) fn portal(content: &Content) -> bool {
 
 impl Journal {
     pub(crate) fn decode(payload: &str) -> Result<Self> {
-        let value: Self = serde_json::from_str(payload)
-            .map_err(|_| Error::Invalid("Invalid Cinema journal"))?;
+        let value: Self =
+            serde_json::from_str(payload).map_err(|_| Error::Invalid("Invalid Cinema journal"))?;
         value.validate()?;
         Ok(value)
     }

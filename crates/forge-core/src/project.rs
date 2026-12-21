@@ -1157,8 +1157,14 @@ impl Project {
             }
             Some(content) if crate::cinema::portal(content) => {
                 let journal = crate::cinema::Journal::from_content(content)?;
-                let item = journal.sessions.iter().flat_map(|session| session.assets()).map(|(item, _)| item)
-                    .chain(journal.patch.iter()).find(|item| item.version_id == version_id).ok_or(Error::AssetUnavailable)?;
+                let item = journal
+                    .sessions
+                    .iter()
+                    .flat_map(|session| session.assets())
+                    .map(|(item, _)| item)
+                    .chain(journal.patch.iter())
+                    .find(|item| item.version_id == version_id)
+                    .ok_or(Error::AssetUnavailable)?;
                 managed_item(&mut self.connection.prepare(ASSET_METADATA_QUERY)?, item)?
             }
             Some(Content::Portal { type_id, .. }) if type_id == data_links::POOL => self

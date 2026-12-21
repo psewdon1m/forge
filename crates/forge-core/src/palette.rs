@@ -168,7 +168,9 @@ impl Histogram {
 
 pub(crate) fn swatch_svg(swatches: &[Swatch]) -> String {
     use std::fmt::Write;
-    let mut svg = String::from(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" role="img" aria-label="Cinema palette"><rect width="960" height="300" fill="#fafaf8"/><g font-family="sans-serif" fill="#111110">"##);
+    let mut svg = String::from(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" role="img" aria-label="Cinema palette"><rect width="960" height="300" fill="#fafaf8"/><g font-family="sans-serif" fill="#111110">"##,
+    );
     if swatches.is_empty() {
         svg.push_str(r#"<text x="24" y="48" font-size="18">No visible screenshot colors</text>"#);
     }
@@ -178,7 +180,10 @@ pub(crate) fn swatch_svg(swatches: &[Swatch]) -> String {
         let width = share * 9.12;
         let x = 24 + index * 154;
         let hex = &swatch.hex;
-        let _ = write!(svg, r#"<rect x="{offset:.3}" y="24" width="{width:.3}" height="56" fill="{hex}"/><rect x="{x}" y="100" width="142" height="142" fill="{hex}"/><text x="{x}" y="265" font-size="16">{hex}</text><text x="{x}" y="285" font-size="15">{share:.2}%</text>"#);
+        let _ = write!(
+            svg,
+            r#"<rect x="{offset:.3}" y="24" width="{width:.3}" height="56" fill="{hex}"/><rect x="{x}" y="100" width="142" height="142" fill="{hex}"/><text x="{x}" y="265" font-size="16">{hex}</text><text x="{x}" y="285" font-size="15">{share:.2}%</text>"#
+        );
         offset += width;
     }
     svg.push_str("</g></svg>");

@@ -192,7 +192,8 @@ pub(crate) fn known(kind: &str) -> bool {
 }
 
 pub(crate) fn accepts_signal(kind: &str) -> bool {
-    matches!(kind, INDICATOR | SIGNAL_DELAY | crate::cinema::TYPE_ID) || (known(kind) && !signal(kind))
+    matches!(kind, INDICATOR | SIGNAL_DELAY | crate::cinema::TYPE_ID)
+        || (known(kind) && !signal(kind))
 }
 
 pub(crate) fn produces_files(kind: &str) -> bool {
