@@ -126,7 +126,7 @@ try {
   await expect(canvasImage).toBeVisible({ timeout: 18_000 });
   await expect(canvasImage).toHaveCSS('object-fit', 'cover');
   await open(first);
-  const siteImage = page.locator('.source-thumbnail .site-card-preview img');
+  const siteImage = page.locator('.source-thumbnail img');
   await expect(siteImage).toBeVisible({ timeout: 18_000 });
   await expect(siteImage).toHaveCSS('object-fit', 'cover');
   await expect.poll(() => siteImage.evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
@@ -134,7 +134,7 @@ try {
   await expect(page.getByLabel('HTTPS address')).toHaveValue(shared);
   await expect(page.getByText('Page loaded.', { exact: true })).toBeVisible();
   await button('Back').click();
-  await open(first);
+  await expect(page.getByRole('region', { name: 'Sources links' })).toBeVisible();
   await expect(page.getByLabel('Link title')).toHaveCount(0);
   await page.getByLabel('Link address').fill(manual + '#overview');
   await button('Add link').click();
