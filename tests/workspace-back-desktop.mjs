@@ -27,6 +27,7 @@ let groupId, schemeId, arrowId;
 try {
   const page = await app.firstWindow();
   page.setDefaultTimeout(15_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
   const choose = file => app.evaluate(({ dialog }, selected) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selected] });
   }, file);
