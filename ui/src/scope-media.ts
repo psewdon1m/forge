@@ -7,7 +7,7 @@ type ScopePixelsReply = ReturnType<NonNullable<Window['forge']>['project']['scop
 
 export async function loadScopePixels(request: ScopePixelsReply): Promise<ScopeFrame> {
   const reply = await request;
-  if (!reply.ok) throw new Error(reply.error.message);
+  if (!reply.ok) throw Object.assign(new Error(reply.error.message), { code: reply.error.code });
   const { src } = reply.value;
   try {
     const response = await fetch(src);
@@ -129,7 +129,19 @@ function publish(entry: Entry, value: ScopeMedia) {
 export function readScopeMedia(key: string, decode: () => Promise<ScopeFrame>) {
   const entry = mediaEntry(key);
   if (entry.value?.frame || entry.pending) return;
-  entry.pending = decode().then(frame => {
+  const transient = new Set(['CORE_BUSY', 'PROJECT_BUSY', 'PREVIEW_SUPERSEDED', 'SOURCE_CHANGED']);
+  async function decodeAvailable() {
+    for (let attempt = 0; ; attempt++) {
+      try { return await decode(); }
+      catch (error) {
+        if (entry.value?.frame) return entry.value.frame;
+        if (attempt >= 4 || !entry.listeners.size || !error || typeof error !== 'object' ||
+            !('code' in error) || typeof error.code !== 'string' || !transient.has(error.code)) throw error;
+        await new Promise(resolve => window.setTimeout(resolve, 150 * 2 ** attempt));
+      }
+    }
+  }
+  entry.pending = decodeAvailable().then(frame => {
     if (!entry.value?.frame) publish(entry, { frame });
   }, error => {
     if (!entry.value?.frame) publish(entry, {

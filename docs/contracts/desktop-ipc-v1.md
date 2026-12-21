@@ -77,9 +77,9 @@ On Windows, left-click or right-click the tray icon to show Forge's menu with it
 | `datasetAttachmentPreview({projectId,cell,versionId})`, `openDatasetAttachment({projectId,cell,versionId,format})` | Verify the active project and cell attachment version before rendering a thumbnail or opening a verified temporary copy. |
 | `datasetClipboardWrite(projectId,text)` | Writes a bounded cell selection to the OS clipboard for the active project. Pasting a selection with attachments revalidates its asset references in that project. |
 | `datasetPage({projectId,nodeId,query})`, `datasetExport({projectId,nodeId,sourceRevision,delimiter})` | Preserve the first-sheet page and delimited export API for existing callers. |
-| `schemeRead({projectId})` | Uses a native picker to validate a bounded Scheme JSON file for the active project and return its draft document and display name. |
-| `schemeGraph({projectId,nodeId,sourceRevision?})` | Reads the active project's saved Scheme elements and connections, with a content revision independent of the current view. A mismatched expected revision returns `SOURCE_CHANGED`. |
-| `schemeExport({projectId,nodeId,baseRevision})` | Uses a native Save dialog and publishes the saved Scheme JSON at the specified project revision. |
+| `schemeRead({projectId})` | Uses a native picker to validate a bounded Schematic JSON file for the active project and return its draft document and display name. |
+| `schemeGraph({projectId,nodeId,sourceRevision?})` | Reads the active project's saved Schematic elements and connections, with a content revision independent of the current view. A mismatched expected revision returns `SOURCE_CHANGED`. |
+| `schemeExport({projectId,nodeId,baseRevision})` | Uses a native Save dialog and publishes the saved Schematic JSON at the specified project revision. |
 | [`siteAttach({projectId,nodeId,lease})` and `siteDetach(lease)`](site-profile.md) | Bind a Web browser to a saved card in the active project. Detach hides the native view, silences the page and cancels pending interactions. |
 | `siteBounds({lease,bounds})` and `onSiteState(listener)` | Pass clipped bounds from the trusted UI and receive state for the same lease. |
 | `onSiteEscape(listener)` | Reports a plain Escape key press from the visible, active Web page with its lease. The trusted UI uses the same Space navigation and draft checks as for Back. |

@@ -689,6 +689,9 @@ impl Project {
         viewport.validate()?;
         let mut space = read_snapshot(&self.connection, self.id, revision)?;
         for node in &mut space.nodes {
+            if node.label == "Cinema Viewer" && crate::cinema::portal(&node.content) {
+                node.label = "Cinema".into();
+            }
             if node.label == "Metadata"
                 && matches!(&node.content, Content::Portal { type_id, .. } if type_id == data_links::METADATA)
             {
@@ -732,7 +735,7 @@ impl Project {
         let (space, _, _) = self.read_head()?;
         if !space.nodes.iter().any(|node| node.id == id && matches!(&node.content,
             Content::Portal { type_id, .. } if type_id == scheme::TYPE_ID || type_id == crate::editor::TYPE_ID)) {
-            return Err(Error::Invalid("Open a Scheme or Pipeline canvas"));
+            return Err(Error::Invalid("Open a Schematic or Pipeline canvas"));
         }
         self.connection.execute(
             "INSERT INTO plain_viewports(node_id,viewport) VALUES (?1,?2)
@@ -1152,6 +1155,12 @@ impl Project {
                     .ok_or(Error::AssetUnavailable)?;
                 managed_item(&mut self.connection.prepare(ASSET_METADATA_QUERY)?, item)?
             }
+            Some(content) if crate::cinema::portal(content) => {
+                let journal = crate::cinema::Journal::from_content(content)?;
+                let item = journal.sessions.iter().flat_map(|session| session.assets()).map(|(item, _)| item)
+                    .chain(journal.patch.iter()).find(|item| item.version_id == version_id).ok_or(Error::AssetUnavailable)?;
+                managed_item(&mut self.connection.prepare(ASSET_METADATA_QUERY)?, item)?
+            }
             Some(Content::Portal { type_id, .. }) if type_id == data_links::POOL => self
                 .pool_collection(&space, node_id)?
                 .version(&self.connection, version_id)?
@@ -1303,13 +1312,33 @@ impl Project {
         node_id: Uuid,
         version_id: Uuid,
         destination: &Path,
+        as_image: bool,
     ) -> Result<()> {
         if self.is_verified_privacy_version(version_id) {
             return Err(privacy::receipts::rejected(
                 "Privacy outputs require Verified Export",
             ));
         }
-        let source = self.viewer_selection(node_id, version_id)?;
+        let mut source = self.viewer_selection(node_id, version_id)?;
+        if as_image {
+            let format = source
+                .format()
+                .filter(|format| crate::data_links::is_image(*format))
+                .ok_or(Error::Invalid("Choose an image to copy"))?;
+            if !destination.is_absolute()
+                || AssetFormat::from_path(destination)? != AssetFormat::Png
+            {
+                return Err(Error::Invalid("Choose an absolute PNG destination"));
+            }
+            let mut bytes = Vec::new();
+            source.verify(
+                self,
+                &mut bytes,
+                crate::assets::image_file_limit(format),
+                || Ok(()),
+            )?;
+            return AssetStore::write_display_bytes(bytes, format, destination, None);
+        }
         self.export_source_for_viewing(source, destination)
     }
 
@@ -1608,7 +1637,7 @@ impl Project {
                         let format = AssetFormat::from_path(&source)?;
                         if layout_target && !(data_links::is_image(format) || format.is_vector()) {
                             return Err(Error::Invalid(
-                                "Choose a raster or vector image for Layout",
+                                "Choose a raster or vector image for Framework",
                             ));
                         }
                         if !layout_target && !data_links::is_gallery_media(format) {
@@ -2242,7 +2271,7 @@ fn load_scheme(space: &Space, node_id: Uuid) -> Result<scheme::Document> {
         .nodes
         .iter()
         .find(|node| node.id == node_id)
-        .ok_or(Error::Invalid("That Scheme is no longer in Space"))?;
+        .ok_or(Error::Invalid("That Schematic is no longer in Space"))?;
     scheme::Document::decode(scheme::Document::payload(&node.content)?)
 }
 
@@ -2302,7 +2331,13 @@ fn validate_asset_refs(db: &Connection, space: &Space) -> Result<()> {
             }
         }
         if crate::cinema::portal(&node.content) {
-            for session in crate::cinema::Journal::from_content(&node.content)?.sessions {
+            let journal = crate::cinema::Journal::from_content(&node.content)?;
+            if let Some(patch) = journal.patch
+                && managed_item(&mut statement, &patch)?.format != AssetFormat::Zip
+            {
+                return Err(Error::Invalid("The Cinema patch must be a ZIP"));
+            }
+            for session in journal.sessions {
                 for (item, name) in session.assets() {
                     let asset = managed_item(&mut statement, item)?;
                     let format = if name == "notes.md" {
@@ -2311,7 +2346,7 @@ fn validate_asset_refs(db: &Connection, space: &Space) -> Result<()> {
                         AssetFormat::Png
                     };
                     if asset.name != name || asset.format != format {
-                        return Err(Error::Invalid("Invalid Cinema Viewer file"));
+                        return Err(Error::Invalid("Invalid Cinema file"));
                     }
                 }
             }
@@ -2323,7 +2358,7 @@ fn validate_asset_refs(db: &Connection, space: &Space) -> Result<()> {
             if !document.layout_imports.is_empty() {
                 if !matches!(&node.content, Content::Portal { type_id, .. } if type_id == crate::workflow::LAYOUT)
                 {
-                    return Err(Error::Invalid("Only Layout can own imported artwork"));
+                    return Err(Error::Invalid("Only Framework can own imported artwork"));
                 }
                 let collection = Gallery {
                     items: document.layout_imports,
@@ -2332,7 +2367,7 @@ fn validate_asset_refs(db: &Connection, space: &Space) -> Result<()> {
                 for item in collection.items {
                     let asset = managed_item(&mut statement, &item)?;
                     if !(data_links::is_image(asset.format) || asset.format.is_vector()) {
-                        return Err(Error::Invalid("Layout references an unsupported image"));
+                        return Err(Error::Invalid("Framework references an unsupported image"));
                     }
                 }
             }
@@ -2666,7 +2701,13 @@ impl<'a> ManagedCollection<'a> {
                     .map_or(Self::Empty, |asset| Self::File(Cow::Owned(asset))))
             }
             content if crate::cinema::portal(content) => {
-                Ok(Self::from_items(crate::cinema::Journal::from_content(content)?.batch()))
+                let journal = crate::cinema::Journal::from_content(content)?;
+                let items = if link.source.port_id == "patch" {
+                    journal.patch.into_iter().collect()
+                } else {
+                    journal.batch()
+                };
+                Ok(Self::from_items(items))
             }
             Content::Portal { type_id, .. } if crate::workflow::produces_files(type_id) => {
                 let document = crate::workflow::Document::from_content(&node.content)?;

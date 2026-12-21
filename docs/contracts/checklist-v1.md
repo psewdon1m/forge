@@ -1,8 +1,8 @@
 # Checklist Plain
 
-In Space, create a **Checklist** and open its Portal. Add tasks under **New task**. Create a group under **New group**, then assign tasks with their group selectors. Removing a group sends its tasks to **Ungrouped**.
+In Space, create and expand a **Checklist**. Type in the task field and press **Enter** to add the task. Long entries wrap while you type. Click existing task text to edit it in place. **Enter** saves the edit and **Escape** cancels it.
 
-Use the arrow buttons or focus a task and press **Alt+↑** or **Alt+↓** to change its position within the group. The moved task retains focus. Check a task to record its completion. The interface shows the completion time in the OS user's locale and displays the project revision that recorded the mark.
+Drag the reorder grip or focus a task and press **Alt+↑** or **Alt+↓** to change its position in the list. The moved task retains focus. Check a task to record its completion. The interface shows the completion time in the OS user's locale and displays the project revision that recorded the mark.
 
 ## Storage and compatibility
 

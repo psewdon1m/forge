@@ -74,6 +74,7 @@ type Props = {
   document: SchemeDocument; projectId: string; canvasId: string; busy: boolean; actions: HTMLElement | null;
   inspectorBusy?: boolean;
   editorId?: string;
+  diagramName?: 'Scheme' | 'Schematic';
   onRunBatch?: () => void;
   onOpenComponent?: (id: PipelineComponentId) => void;
   snap: boolean; toggleSnap?: () => void;
@@ -82,6 +83,7 @@ type Props = {
   onSave: (document: SchemeDocument) => Promise<SchemeDocument | undefined>;
   onImportFiles?: (position: ProjectPosition) => void;
   onSaveCanvas?: () => Promise<string | undefined>;
+  onExportPdf?: (document: SchemeDocument) => Promise<string | undefined>;
   imageEditor?: EditorImages;
   portable?: boolean;
   savePortableViewport?: (viewport: ProjectViewport) => void;
@@ -212,6 +214,7 @@ const Editing = createContext<{
   sourceInfo?: PipelineSourceInfo;
   sourceInfoError?: string;
   editorId?: string;
+  diagramName?: 'Scheme' | 'Schematic';
   onOpenComponent?: (id: PipelineComponentId) => void;
   renderRevisions: ReadonlyMap<string, string>;
   previewRevisions: ReadonlyMap<string, string>;
@@ -384,8 +387,8 @@ function pipelineInputPreview(editing: React.ContextType<typeof Editing>, id: st
       selection: { projectId: editing.projectId, nodeId: imported.nodeId, versionId: imported.asset.versionId } } };
   }
   const previewEdge = Math.max(512, Math.min(2304, pixels));
-  const revision = editing.previewRevisions.get(id);
-  const draft = revision !== editing.renderRevisions.get(id) ? document : undefined;
+  const revision = editing.previewRevisions.get(id + ':' + port);
+  const draft = revision !== editing.renderRevisions.get(id + ':' + port) ? document : undefined;
   return { key: family, kind: 'image', name, preview: {
     key: JSON.stringify([family, revision, previewEdge]), family, name, projectId: editing.projectId,
     targetId, viewId: id, inputPort: port, previewEdge, draftEdge: Math.min(640, previewEdge), draft, initialDraft: document,
@@ -828,7 +831,7 @@ function remove(graph: SchemeGraph, ids: Set<string>, edge?: string): SchemeGrap
 }
 
 function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, snap, toggleSnap, matchHotkey, onMenuOpen, onSave, imageEditor, editorId, onRunBatch,
-  onImportFiles, onSaveCanvas, portable, savePortableViewport, onOpenComponent }: Props) {
+  onImportFiles, onSaveCanvas, onExportPdf, portable, savePortableViewport, onOpenComponent, diagramName = 'Scheme' }: Props) {
   const { gridStep: grid, minimap, resourceIndicators } = useDesktopPreferences();
   const [graph, setGraph] = useState<SchemeGraph>(document);
   const [liveNode, setLiveNode] = useState<SchemeElement>();
@@ -867,7 +870,7 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
   const locked = busy || fileBusy;
   const inspectorLocked = (inspectorBusy ?? busy) || fileBusy;
   const isImageEditor = Boolean(imageEditor);
-  const canvasName = isImageEditor ? 'Pipeline' : 'Scheme';
+  const canvasName = isImageEditor ? 'Pipeline' : diagramName;
   const canvasSources = useMemo(() => isImageEditor ? editorCanvasSources(graph) : undefined, [isImageEditor, graph]);
   const pipelineRoutes = useMemo(() => new Map(isImageEditor
     ? resolvedPipelineLinks(graph).map(line => [line.to + ':' + (line.targetPort ?? 'image'), line]) : []), [graph, isImageEditor]);
@@ -1702,7 +1705,7 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
       const reply = await api.schemeRead({ projectId });
       if (!reply.ok) setNotice(reply.error.message);
       else if (reply.value) { merge(reply.value.document); fitAll(); }
-    } catch { setNotice('Could not import the Scheme file.'); }
+    } catch { setNotice('Could not import the ' + canvasName + ' file.'); }
     finally { setFileBusy(false); }
   }
 
@@ -1923,11 +1926,16 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
   </> : <>
     {!portable && <button type="button" disabled={locked} onClick={() => void importScheme()} title="Import canvas from JSON"><ArrowDownToLine size={15} /> Import canvas</button>}
     {!portable && <button type="button" disabled={locked} onClick={() => void onSaveCanvas?.().then(message => message && setNotice(message))} title="Save canvas as JSON"><Save size={15} /> Save canvas</button>}
+    {onExportPdf && <button type="button" disabled={locked} onClick={() => {
+      const graph = latest.current;
+      void onExportPdf({ ...graph, viewport, elements: graph.elements.map(item => view.get(item.id) ?? item) })
+        .then(message => message && setNotice(message));
+    }}><Save size={15} /> Export PDF</button>}
     <button disabled={locked} onClick={() => add('note', screenCenter())}><Plus size={15} /> Note</button>
     {nodePicker}
     {!portable && <button type="button" disabled={locked} onClick={() => onImportFiles?.(at(screenCenter()))}><ArrowDownToLine size={15} /> Import files</button>}
   </>;
-  return <section className="scheme-panel" aria-label={imageEditor ? 'Pipeline' : 'Scheme editor'}>
+  return <section className="scheme-panel" aria-label={isImageEditor ? canvasName : canvasName + ' editor'}>
     {actions && createPortal(toolbar, actions)}
     <div ref={canvas} className="canvas scheme-canvas" aria-label={canvasName + ' canvas'} tabIndex={0}
       aria-keyshortcuts={portable ? 'Tab' : undefined}

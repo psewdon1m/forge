@@ -78,36 +78,42 @@ export function editorRenderRevisions(document: SchemeGraph, inputVersion?: stri
   for (const { id, kind, component } of document.elements) {
     const monitor = scopeKind(kind);
     if (kind !== 'view' && kind !== 'crop' && kind !== 'corrector' && !component && !monitor) continue;
-    const measured = monitor ? inputs.get(id)?.[0] : undefined;
-    if (monitor && !measured) continue;
-    const pending = [measured?.from ?? id];
-    const reachable = new Set<string>();
-    const edges: string[] = [];
-    let version: string | undefined;
-    let basis: EditorFrame | undefined;
-    while (pending.length) {
-      const current = pending.pop()!;
-      if (reachable.has(current)) continue;
-      reachable.add(current);
-      const node = elements.get(current);
-      if (node?.kind === 'import') version = inputVersion;
-      if (node?.kind === 'background' || node?.kind === 'editorText' || node?.kind === 'shapeMask') {
-        version = inputVersion;
-        basis = inputVersion ? undefined : fallbackFrame;
+    function revisionFor(measured?: SchemeGraph['lines'][number]) {
+      const pending = [measured?.from ?? id];
+      const reachable = new Set<string>();
+      const edges: string[] = [];
+      let version: string | undefined;
+      let basis: EditorFrame | undefined;
+      while (pending.length) {
+        const current = pending.pop()!;
+        if (reachable.has(current)) continue;
+        reachable.add(current);
+        const node = elements.get(current);
+        if (node?.kind === 'import') version = inputVersion;
+        if (node?.kind === 'background' || node?.kind === 'editorText' || node?.kind === 'shapeMask') {
+          version = inputVersion;
+          basis = inputVersion ? undefined : fallbackFrame;
+        }
+        for (const { from, sourcePort, targetPort } of inputs.get(current) ?? []) {
+          pending.push(from);
+          edges.push(JSON.stringify([from, current, sourcePort ?? 'image', targetPort ?? 'image']));
+        }
       }
-      for (const { from, sourcePort, targetPort } of inputs.get(current) ?? []) {
-        pending.push(from);
-        edges.push(JSON.stringify([from, current, sourcePort ?? 'image', targetPort ?? 'image']));
-      }
+      const settings = [...reachable].sort().map(nodeId => {
+        const node = elements.get(nodeId);
+        return node && [node.id, node.kind, node.frame, node.background, node.transform, node.crop, node.merge, node.editorText,
+          node.corrector, node.curves, node.contrast, node.blur, node.lens, node.shapeMask, node.channels, node.chroma, node.premultipliedAlpha,
+          node.inverseMatrix, node.grade, node.controls, node.rawDevelop,
+          node.id === id && node.component?.kind === 'parallax' ? node.component.kind : node.component];
+      });
+      return JSON.stringify([version, basis, settings, edges.sort(), measured?.sourcePort]);
     }
-    const settings = [...reachable].sort().map(nodeId => {
-      const node = elements.get(nodeId);
-      return node && [node.id, node.kind, node.frame, node.background, node.transform, node.crop, node.merge, node.editorText,
-        node.corrector, node.curves, node.contrast, node.blur, node.lens, node.shapeMask, node.channels, node.chroma, node.premultipliedAlpha,
-        node.inverseMatrix, node.grade, node.controls, node.rawDevelop,
-        node.id === id && node.component?.kind === 'parallax' ? node.component.kind : node.component];
-    });
-    revisions.set(id, JSON.stringify([version, basis, settings, edges.sort(), measured?.sourcePort]));
+    const incoming = inputs.get(id) ?? [];
+    if (!monitor || incoming[0]) revisions.set(id, revisionFor(monitor ? incoming[0] : undefined));
+    for (const line of incoming) {
+      const port = line.targetPort ?? 'image';
+      revisions.set(id + ':' + port, revisionFor(line));
+    }
   }
   return revisions;
 }

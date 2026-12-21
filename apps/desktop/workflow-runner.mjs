@@ -27,6 +27,7 @@ const video = ['mp4', 'mov', 'mkv', 'webm'];
 const audio = ['wav', 'flac', 'mp3', 'aac', 'm4a'];
 const text = ['txt', 'md'];
 const documentsType = 'forge.documents';
+const cinemaType = 'forge.cinema-viewer';
 const converterType = 'forge.converter';
 const compressorType = 'forge.compressor';
 const cleanerType = 'forge.metadata-cleaner';
@@ -38,9 +39,13 @@ const signalDelayType = 'forge.signal-delay';
 const editorType = 'forge.simple-editor';
 const compressible = new Set(['jpg', 'jpeg', 'png', 'webp', ...video]);
 const defaultDocumentaryFolder = '.docs/archive';
-const workflowLabel = node => node.content.typeId === documentsType && ['Documents', 'Documentary'].includes(node.label) ? 'Documentation' : node.label;
+const workflowLabel = node => {
+  if (node.content.typeId === documentsType && ['Documents', 'Documentary'].includes(node.label)) return 'Documentation';
+  if (node.content.typeId === 'forge.layout' && node.label === 'Layout') return 'Framework';
+  return node.label;
+};
 const historyEvents = new Map([
-  [documentsType, 'documentary'], [converterType, 'converter'], [compressorType, 'compressor'], ['forge.saver', 'saver'],
+  [cinemaType, 'cinema'], [documentsType, 'documentary'], [converterType, 'converter'], [compressorType, 'compressor'], ['forge.saver', 'saver'],
   [cleanerType, 'metadata-cleaner'], [redactionType, 'content-redaction'], [semanticType, 'semantic-deidentification'], [indicatorType, 'indicator'], [signalDelayType, 'signal-delay'], ['forge.layout', 'layout-export'],
 ]);
 const layoutOperations = {
@@ -100,7 +105,7 @@ const signalModes = new Map([
 ]);
 const legacySignal = 'forge.signal';
 const isSignal = type => type === legacySignal || signalModes.has(type);
-const runnable = new Set([documentsType, converterType, compressorType, cleanerType, redactionType, semanticType, datasetType, 'forge.saver',
+const runnable = new Set([cinemaType, documentsType, converterType, compressorType, cleanerType, redactionType, semanticType, datasetType, 'forge.saver',
   'forge.layout', editorType, signalDelayType, legacySignal, ...signalModes.keys()]);
 const filenameExt = value => path.extname(value).slice(1).toLowerCase();
 const nameOf = value => path.basename(value, path.extname(value));
@@ -556,7 +561,7 @@ export class WorkflowRunner {
       const start = initial.space.nodes.find(node => node.id === nodeId && runnable.has(node.content.typeId));
       if (!start) throw new Error('Choose a workflow object in the open project.');
       if (start.content.typeId === signalDelayType) throw new Error('Connect an incoming signal to Signal Delay.');
-      if (layoutExport && start.content.typeId !== 'forge.layout') throw new Error('Choose a Layout node.');
+      if (layoutExport && start.content.typeId !== 'forge.layout') throw new Error('Choose a Framework node.');
       const links = initial.resolvedLinks ?? initial.space.links ?? [];
       let calendarCompletion;
       if (cause === 'Scheduled date') {
@@ -800,6 +805,10 @@ export class WorkflowRunner {
 
   async #perform(root, initial, node, request, updateProgress, renderContext, cleanerProgress, layoutRun) {
     const type = node.content.typeId;
+    if (type === cinemaType) {
+      await request({ kind: 'exportCinema', id: node.id });
+      return 'Cinema ZIP ready';
+    }
     if (type === datasetType) {
       const count = await request({ kind: 'renderDatasetCsv', nodeId: node.id });
       return count === 1 ? '1 CSV ready' : `${count} CSV files ready`;
@@ -1174,7 +1183,7 @@ export class WorkflowRunner {
         outputs = input;
         for (const scheme of schemes) {
           const source = sources.get(scheme);
-          if (source?.content.typeId !== 'forge.scheme') throw new Error('The linked Scheme is unavailable.');
+          if (source?.content.typeId !== 'forge.scheme') throw new Error('The linked Schematic is unavailable.');
           const name = safePart(source.label.replace(/[<>:"/\\|?*]/g, '_').slice(0, 210) + '.pdf');
           const file = await resultFile(name, outputs.length);
           await printWorkflowPdf(schemePage(JSON.parse(source.content.payload)), file);
@@ -1233,7 +1242,7 @@ export class WorkflowRunner {
           const frames = await renderLayout(config, input, loadImage);
           for (const frame of frames) {
             const file = await resultFile(frame.name, outputs.length);
-            if (Buffer.byteLength(frame.svg) > 16 * 1024 * 1024) throw new Error('One Layout frame exceeds 16 MiB of SVG.');
+            if (Buffer.byteLength(frame.svg) > 16 * 1024 * 1024) throw new Error('One Framework frame exceeds 16 MiB of SVG.');
             await writeFile(file, frame.svg, { flag: 'wx' });
             outputs.push({ file });
           }

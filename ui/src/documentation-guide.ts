@@ -18,9 +18,9 @@ export const guide: DocChapter[] = [
           ] },
           { title: 'Choose the right canvas', terms: [
             ['Space', 'The project canvas. Use it to connect files, collections, analysis and automation.'],
-            ['Scheme', 'A diagram inside a Space node. Use figures, text, files and arrows to describe a plan or relationship.'],
+            ['Schematic', 'A diagram inside a Space node. Use figures, text, files and arrows to describe a plan or relationship.'],
             ['Pipeline', 'An image-processing canvas inside a Space node. Connect processing nodes in the order in which the image should be transformed.'],
-            ['Plain', 'The view inside an object such as Gallery, Scheme, Dataset or Pipeline. Open it from the node’s header.'],
+            ['Plain', 'The view inside an object such as Gallery, Schematic, Dataset or Pipeline. Open it from the node’s header.'],
           ] },
         ],
         related: ['space-navigation', 'typed-connections', 'file-import', 'signal-chain'],
@@ -31,7 +31,8 @@ export const guide: DocChapter[] = [
         sections: [
           { title: 'From draft to project', paragraphs: [
             'New project starts a draft. Use Save Project or Save Project As to select a permanent folder. Forge can offer recovery for drafts with edits after an interrupted session. Closing a draft with unsaved work gives you a choice to save or discard it.',
-            'A saved project opens as a tab. Ctrl-click project cards on Welcome to open several background tabs without leaving the page. Switch between tabs to work on different projects. File → Open Recent can reuse the current empty draft tab. If the draft has edits, the recent project opens in another tab. If you moved a project, choose Open project and browse to its current folder.',
+            'A saved project opens as a tab. Home project cards fit the Space canvas, including groups and arrows. Ctrl-click cards to open several background tabs without leaving Home. Hover over or click File → Open Recent to see the recent projects. A recent project can reuse the current empty draft tab. If the draft has edits, the recent project opens in another tab. If you moved a project, choose Open project and browse to its current folder.',
+            'Back returns to the previous workspace or subsection. From Settings, Documentation or Logs it can return directly to the open node and its current canvas view. Open Edit → Project Settings to rename the active project.',
           ] },
           { title: 'Return from the Windows tray', paragraphs: [
             'Closing the window sends Forge to the tray. Left-click or right-click the tray icon and choose Open Forge to return, or Quit Forge to close the app.',
@@ -63,41 +64,42 @@ export const guide: DocChapter[] = [
     ],
   },
   {
-    id: 'canvases', title: 'Space, Scheme & Pipeline', group: 'Guide',
+    id: 'canvases', title: 'Space, Schematic & Pipeline', group: 'Guide',
     summary: 'Navigate the three canvases, arrange objects, and understand what each kind of connection does.',
     articles: [
       {
         id: 'space-navigation', title: 'Navigate and organize a canvas',
-        summary: 'Space is the main project view. Scheme and Pipeline share the same canvas gestures.',
+        summary: 'Space is the main project view. Schematic and Pipeline share the same canvas gestures.',
         keywords: 'space navigation pan zoom minimap group color arrow shortcuts',
         sections: [
           { title: 'Move around', terms: [
             ['Pan and zoom', 'Hold Space or enable the hand button in the canvas controls. Then drag with the left mouse button or slide two fingers on the touchpad to pan. Press Escape to exit the hand tool. Use the wheel to zoom outside pan mode, or pinch to zoom. Drag the viewport rectangle in the minimap to move a long distance.'],
             ['Fit all and Reset view', 'Fit all frames the content. Press Space twice quickly on the canvas to invoke it. Reset view returns to the canvas origin and 100% zoom.'],
             ['Open a Plain', 'Use the arrow in a node header, double-click the node, or focus it and press Enter. Click the project name in the title-bar path to return to Space. Esc or Alt + mouse wheel also returns where supported.'],
-            ['Canvas footer', 'Space, Scheme and Pipeline show their own object and link counts and zoom controls. Other views use that area for their content.'],
+            ['Canvas footer', 'Space, Schematic and Pipeline show their own object and link counts and zoom controls. Other views use that area for their content.'],
             ['Control hints', 'Rest the pointer on a button, field or port for about a second to see a short explanation. Move the pointer to dismiss it.'],
           ] },
           { title: 'Create and arrange objects', paragraphs: [
-            'Press Tab with the pointer on Space, Scheme or Pipeline to open the node menu. The available nodes are listed alphabetically in two columns. Right-click for editing commands. Drag a node by its header or body to reposition it. Select multiple items before moving, copying or deleting a selection.',
+            'Press Tab with the pointer on Space, Schematic or Pipeline to open the node menu. The available nodes are listed alphabetically in two columns. Right-click for editing commands. Drag a node by its header or body to reposition it. Select multiple items before moving, copying or deleting a selection.',
             'Ctrl-drag a Note to duplicate its current text. Click close to an arrow’s line or head to select it. Drag its endpoint or Bézier markers to reshape it. Connect labeled ports and use View → Data Links to inspect their accepted types.',
             'Use Group selection or draw a group frame. Drag the group frame to move its members together. Grab a member itself to move it individually. You can select, copy or delete members as ordinary objects.',
-            'Use the Color menu on Space or Scheme to mark objects, arrows and groups where supported. A mixed selection can receive one color. Pipeline supports group colors. The minimap reflects assigned colors and Reset color restores the default.',
+            'Use the Color menu on Space or Schematic to mark objects, arrows and groups where supported. A mixed selection can receive one color. Pipeline supports group colors. The minimap reflects assigned colors and Reset color restores the default.',
           ] },
         ],
         related: ['scheme-canvas', 'pipeline-graph', 'settings-workspace'],
       },
       {
-        id: 'scheme-canvas', title: 'Draw a Scheme',
-        summary: 'Build a diagram using figures, notes, checklists, files and arrows. Scheme has its own camera and canvas contents.',
+        id: 'scheme-canvas', title: 'Draw a Schematic',
+        summary: 'Build a diagram using figures, notes, checklists, files and arrows. Schematic has its own camera and canvas contents.',
         sections: [
           { title: 'Figures and arrows', paragraphs: [
             'Add a rectangle, circle, diamond, note or checklist. Use the arrow tools to draw straight or Bézier arrows between items. When drawing an arrow into empty space, choose a figure to create at its endpoint or finish the arrow there. Select an existing arrow and drag its endpoints or Bézier points to edit it. Drop an endpoint on an object to attach it.',
-            'A typed text wire works differently from a drawn arrow. TXT and Markdown files offer a Text output. Drag a compatible text wire onto empty space to see possible targets or add a Junction. Other imported Scheme files can be opened on the canvas.',
+            'A typed text wire works differently from a drawn arrow. TXT and Markdown files offer a Text output. Drag a compatible text wire onto empty space to see possible targets or add a Junction. Other imported Schematic files can be opened on the canvas.',
           ] },
           { title: 'Move a canvas between projects', paragraphs: [
-            'Use Save canvas to write Scheme’s JSON description. Use Import canvas to explicitly load that description into a Scheme. Import files and Explorer drop treat a JSON file as a normal File node.',
-            'Scheme’s Data output exposes diagram data on Space. Connect it to Documentation to render a PDF of that Scheme, or select it as context in Intelligent.',
+            'Use Save canvas to write Schematic’s JSON description. Use Import canvas to explicitly load that description into a Schematic. Import files and Explorer drop treat a JSON file as a normal File node.',
+            'Export PDF fits the entire Schematic onto one page with vector text and geometry and full-resolution raster images. The workspace zoom and selection stay in place.',
+            'Schematic’s Data output exposes diagram data on Space. Connect it to Documentation to render a PDF of that Schematic, or select it as context in Intelligent.',
           ] },
         ],
         related: ['typed-connections', 'file-import', 'node-scheme', 'node-documentary'],
@@ -114,7 +116,7 @@ export const guide: DocChapter[] = [
           ] },
           { title: 'Preview and export', paragraphs: [
             'Branch a wire to inspect different points in the graph. A View or scope can sit before or after an adjustment. Move a wire to a compatible port to change the graph order. Dropping a wire on empty canvas can create a compatible node or Junction.',
-            'View keeps the last rendered image visible while the next preview is being prepared. Pipeline preview quality controls the working preview resolution. The final Export path uses the graph’s image result.',
+            'View keeps the last rendered image visible while the next preview is being prepared. Pipeline can reuse results from unchanged branches and reevaluates affected downstream nodes as their inputs change. Pipeline preview quality controls the working preview resolution. The final Export path uses the graph’s image result.',
           ] },
         ],
         related: ['pipeline-endpoints', 'pipeline-color', 'pipeline-compositing', 'pipeline-monitors', 'pipeline-components', 'settings-performance'],
@@ -127,11 +129,11 @@ export const guide: DocChapter[] = [
     articles: [
       {
         id: 'file-import', title: 'Import, storage and duplicates',
-        summary: 'Import files and Explorer drag-and-drop use the same file types and limits on Space and Scheme.',
+        summary: 'Import files and Explorer drag-and-drop use the same file types and limits on Space and Schematic.',
         keywords: 'file drop drag and drop asset duplicate 10 gib import limits',
         sections: [
           { title: 'Import limits', terms: [
-            ['Space and Scheme', 'Up to 50 local files per operation, up to 10 GiB per file and up to 10 GiB in total. A successfully imported file gets its own node.'],
+            ['Space and Schematic', 'Up to 50 local files per operation, up to 10 GiB per file and up to 10 GiB in total. A successfully imported file gets its own node.'],
             ['Gallery and Dataset attachments', 'Import uses a smaller budget of 128 MiB per file and 512 MiB per operation. The target also checks that the file is suitable for that view.'],
             ['Format checks', 'Forge checks the contents in addition to the extension. A format reader may impose its own limits for dimensions, decode size, page count or supported encoding.'],
           ] },
@@ -139,7 +141,8 @@ export const guide: DocChapter[] = [
             'A file already within the project root can be referenced at its existing path. A supported external file can be copied into project assets. If Forge finds the same registered bytes, a repeat import can add another node that points to the existing version. When searching unregistered working files takes longer than the interactive import budget, Forge stores its own copy and continues. The same version can be used from different levels of the project.',
             'Two files with the same name can contain different data. Forge keeps version references for project history. Deleting a card from the canvas removes the reference from the active view. Historical revisions can still need the file.',
             'Review the import report for individual failures. You can cancel a copy while it is running. Finishing import indicates that Forge is completing the commit. Space shows the new cards before background Pipeline previews finish refreshing.',
-            'To investigate a slow import, open Logs and choose Files. The event distinguishes dialog, drag and drop, and clipboard. Duration for a selected file begins after confirmation in the file picker. For imports into Layout, choose Layout.',
+            'To investigate a rejected or slow import, open Logs and choose Files. The event distinguishes dialog, drag and drop, and clipboard. Duration for a selected file begins after confirmation in the file picker. For imports into Framework, choose Framework.',
+            'Drop local files from Windows Explorer. If another app supplies an attachment without a local path, save it to disk first. Windows may block a drag before Forge receives it when the two apps run at different privilege levels. Launch Forge normally and try again, or use Import files.',
           ] },
         ],
         related: ['live-file-sources', 'file-formats', 'file-viewer', 'backup-restore'],
@@ -149,7 +152,7 @@ export const guide: DocChapter[] = [
         summary: 'Save a replacement at the original path and Forge updates its file cards, previews and live outputs.',
         keywords: 'source path auto refresh watcher png replacement same name external directory',
         sections: [
-          { title: 'Files imported onto Space or Scheme', paragraphs: [
+          { title: 'Files imported onto Space or Schematic', paragraphs: [
             'Forge tracks files chosen through Import files or dropped onto either canvas. Save new contents at the same path in a compatible format. The existing cards update and their connections stay in place, including when multiple cards use the same original.',
             'Settings → Workspace → Auto-refresh imported files controls this behavior for the current profile. It is on by default. Turn it off to pause these updates, then turn it back on to pick up later changes.',
             'Source paths outside the project are remembered in this device’s profile. If an older external import has no recorded source, or the original moved, import it again from the intended path. A brief gap during replacement can resolve when the file returns.',
@@ -195,13 +198,14 @@ export const guide: DocChapter[] = [
       },
       {
         id: 'file-viewer', title: 'Preview and inspect files',
-        summary: 'Open a file from Space, Scheme, Gallery, Documentation or Pool. The viewer fits available media within the window and preserves its aspect ratio.',
+        summary: 'Open a file from Space, Schematic, Gallery, Documentation or Pool. The viewer fits available media within the window and preserves its aspect ratio.',
         sections: [
           { title: 'Images and pages', paragraphs: [
-            'The viewer fits the complete picture and uses its normal background around the media. Bars encoded in a file keep their original appearance. Open a still image, scroll to zoom and press Space twice to reset its view.',
+            'The viewer fits the complete picture and uses its normal background around the media. Bars encoded in a file keep their original appearance. Open a photo or RAW file, scroll to zoom and press Space twice to reset its view.',
+            'Right-click an image card on Space and choose Copy image to paste its pixels into another application. Choose Copy node to paste the Forge node into a canvas.',
             'Use the view buttons for thirds, center axes and diagonals. Each guide works independently. Flip horizontally or vertically to inspect the image or video from a different orientation without editing the file.',
             'Use the page controls to move through a multipage document. Text previews show an excerpt. The full text view uses pages for longer files.',
-            'An imported HTML or HTM document up to 2 MiB can run inline scripts on its Space card and in the File viewer. Use a self-contained document with embedded assets. The isolated viewer blocks network requests and access to other files or to Forge commands.',
+            'An imported HTML or HTM document can run inline scripts on its Space card and in the File viewer. Use a self-contained document with embedded assets. The isolated viewer blocks network requests and access to other files or to Forge commands.',
             'DOCX opens as a read-only document with its page layout, fonts, paragraph formatting, tables and images. Scroll to read the next page. Forge shows a notice when a font needs a substitute.',
             'Hold Ctrl while scrolling to zoom in a DOCX or PDF, both in the file viewer and in Editor.',
             'Scroll vertically or horizontally to explore the entire table. For XLSX, choose a worksheet in the Sheet menu. Double-click a cell to read its full value.',
@@ -252,7 +256,7 @@ export const guide: DocChapter[] = [
             ['TextContent and LinkCollection', 'Text, a number shown as text, a URL, or an ordered set of links. Note can display the links from Sources on separate lines.'],
             ['TableSource and TabularData', 'A source that can become a worksheet or a complete Dataset workbook. CSV, TSV and XLSX can supply table data through File.'],
             ['MetadataCollection and ColorPalette', 'Extracted file fields and calculated color samples. Dataset can expose each as a live worksheet.'],
-            ['GraphData, CalendarRecords and CalendarTasks', 'A Scheme diagram, Calendar entries or tasks exposed to Checklist. Checklist also publishes completion records.'],
+            ['GraphData, CalendarRecords and CalendarTasks', 'A Schematic diagram, Calendar entries or tasks exposed to Checklist. Checklist also publishes completion records.'],
             ['CalendarSchedules', 'Dated marks with local times. Connect Calendar’s Schedules to Signal Schedule and choose one mark.'],
             ['ResearchSources', 'Saved research versions and citations that Intelligent can use as reviewed context.'],
             ['ExportPath and Signal', 'A project-relative folder and a pulse that starts work. Connect both result data and Signal to automate a dependent operation.'],
@@ -276,7 +280,7 @@ export const guide: DocChapter[] = [
         keywords: 'trigger signal documentary saver compressor converter schedule workflow history tutorial editor video render nvenc',
         sections: [
           { title: 'Example · Documentation to Saver', steps: [
-            'Connect a File, Directory’s Files, or Scheme’s Data to Documentation’s Assets.',
+            'Connect a File, Directory’s Files, or Schematic’s Data to Documentation’s Assets.',
             'Connect Signal Button’s Signal to Documentation’s Signal input. Connect Documentation’s Signal output to Saver’s Signal input.',
             'Choose Patch if you want the individual revision files, or Archive if you want one ZIP. Connect that output to Saver’s Files input.',
             'Set Saver’s destination or wire Documentation’s Export path to Saver. Press Pulse and wait for Documentation to finish. Saver then receives the signal and saves its chosen result.',
@@ -307,7 +311,7 @@ export const guide: DocChapter[] = [
         summary: 'Find one text file per supported event in the project’s .history folder. Use Logs for detailed application diagnostics.',
         sections: [
           { title: 'Which events are recorded', paragraphs: [
-            'History includes Documentation, Converter, Compressor, Metadata Cleaner, Layout export and Saver results along with each Indicator activation. Creating or restoring a full project archive and removing a project from Forge also have entries where the project folder is available.',
+            'History includes Documentation, Converter, Compressor, Metadata Cleaner, Framework export and Saver results along with each Indicator activation. Creating or restoring a full project archive and removing a project from Forge also have entries where the project folder is available.',
             'Each line records the event time, cause, action or node, result, run UUID and Forge version. Search Logs by that UUID to trace the same pulse. Indicator entries use the shared arrival timestamp for their branch.',
           ] },
           { title: 'Identify the trigger', terms: [

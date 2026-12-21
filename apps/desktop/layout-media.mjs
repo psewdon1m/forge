@@ -26,7 +26,7 @@ function svgDimensions(bytes) {
 }
 
 export async function layoutImage({ file, format }, scratch, rendererDirectory, fullResolution = false) {
-  if (!layoutMediaFormats.includes(format)) throw new Error('Choose a Layout image or video.');
+  if (!layoutMediaFormats.includes(format)) throw new Error('Choose a Framework image or video.');
   if (format === 'svg' || format === 'svgz') {
     const stored = await readFile(file);
     const bytes = format === 'svgz' ? gunzipSync(stored, { maxOutputLength: 64 * 1024 * 1024 }) : stored;

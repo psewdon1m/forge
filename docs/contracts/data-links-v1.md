@@ -10,7 +10,7 @@ Space stores a link's UUID, source node and port, target node and port, data typ
 | Note | `text` TextContent | `text` TextContent, 8 |
 | Checklist | `text` TextContent, `completions` ChecklistCompletionRecords | |
 | Dataset | `rows` TabularData | `data` TableSource, ColorPalette, ChecklistCompletionRecords or MetadataCollection, 16 |
-| [Scheme](scheme-v1.md) | `graph` GraphData (Data) | |
+| [Schematic](scheme-v1.md) | `graph` GraphData (Data) | |
 | [Web](site-profile.md) | `url` TextContent | |
 | Gallery | `images` ImageCollection, `imageCount` TextContent, `totalSize` TextContent | `files` FileCollection or ImageCollection, 64 |
 | Directory | `fileCount` TextContent, `folderSize` TextContent, `files` FileCollection | |

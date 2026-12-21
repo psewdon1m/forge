@@ -4,7 +4,7 @@ Open **Web**, enter an HTTPS address and press Enter or the magnifier. The addre
 
 The single visible **URL** output is a text value. Navigation saves the public address to the project. Forge keeps the path and ordinary query parameters and removes the fragment and query parameters named for credentials or sessions. Releases with the earlier reference format remain readable, and existing quote links still resolve.
 
-The card shows the same page instance as the Plain. Starting or pausing a supported video in either view updates that player in both views. Forge requires a user gesture to start playback and silences the page while the Plain is closed. The card offers Play and Pause for detected video elements. Session data and proxy settings are stored per card in the local Forge profile. A project backup carries the URL and any older saved reference.
+The card shows the same page instance as the Plain. Use the site's controls inside Web to start or pause a supported video. The card reflects that same page and Forge silences it while the Plain is closed. Playback requires a user gesture. Session data and proxy settings are stored per card in the local Forge profile. A project backup carries the URL and any older saved reference.
 
 ## Browser and profiles
 
@@ -20,11 +20,21 @@ Open **VLESS proxy**, paste a `vless://` link and select **Connect**. Forge star
 
 Web uses a fail-closed network policy. During connection changes and failed startup, Forge blocks requests before Chromium sends them and closes existing connections. A proxied Web card accepts only its assigned SOCKS route, including for loopback destinations. An Xray process exit blocks the session and closes its pages. The proxy requirement survives a failed connection and restart. Web uses Chromium's policy that disables non-proxied WebRTC UDP and opts proxied responses out of DNS prefetch. The VLESS gateway itself is contacted from the machine.
 
-Each saved Sources link uses an anonymous browser session. Its local proxy preference is stored separately with operating-system encryption and applies to the viewer and new thumbnail captures. If its required route fails or Xray exits, loading stays blocked until the route is restored or you select **Disconnect**. Visible Sources thumbnails can load concurrently and reuse recent captures during the project session. Forge runs up to three captures at once, gives each up to eight seconds and keeps up to 64 successful captures in memory for two minutes. Changing that link's proxy clears its cached thumbnail.
+Sources opens links in an anonymous browser session. The **Sources VLESS proxy** control applies to the whole list, including thumbnails and connected Web links. Each site's own VLESS connection is kept as the last hop. Xray dials any inner server through its preceding outbound, so a connected Web with its own proxy uses Forge → Sources proxy → Web proxy → destination. Nested Sources requirements follow the same order. The operating system encrypts each locally saved credential. If any required hop cannot be established, requests through that Sources view stay blocked until the route is restored or the appropriate proxy is explicitly disconnected. [Xray chained proxy configuration](https://xtls.github.io/en/config/transports/sockopt.html#sockoptobject).
+
+Visible cards first try the available provider or page metadata image through the same route as the browser. A page capture is the fallback. Forge runs up to four captures at once and keeps up to 64 successful previews in memory for two minutes. Proxy changes invalidate previews and close in-flight captures.
 
 The Windows x64 package contains the pinned Xray executable, its license and a source link. Xray updates are distributed with signed Forge updates. To refresh the pinned version before the next build, update the version and SHA-256 values in `apps/desktop/xray-release.mjs`, run `node scripts/stage-xray.mjs` and replay the Web desktop checks. Staging verifies the upstream ZIP and extracted files. Launch verifies the executable again.
 
-The **Web** filter in Logs shows the outcome of an explicit proxy connection or disconnection, separately for Web and Sources, and hard reload requests from Web and Cinema Viewer. The records omit URLs and proxy credentials. [Local diagnostics](../runbooks/diagnostics.md#web-and-sources)
+The **Web** filter in Logs shows the outcome of an explicit proxy connection or disconnection, separately for Web and Sources, and hard reload requests from Web and Cinema. The records omit URLs and proxy credentials. [Local diagnostics](../runbooks/diagnostics.md#web-and-sources)
+
+## Cinema
+
+Cinema uses a separate site profile and keeps messages and PNG captures by video URL. Play and Pause select the active visible video, including a video in an embedded frame. The chat takes its own area beside the native view. Expand player hides the chat temporarily. A native HTML fullscreen request can fill the Forge content area. Audio plays while the Cinema view is open and the speaker is unmuted. The card preview is silent. [Electron WebContents events and audio](https://www.electronjs.org/docs/latest/api/web-contents/).
+
+The Chat and Palette tabs share the selected Cinema node. The palette uses the same six-color sRGB analysis as Palette and gives each captured frame equal weight. It reports the measured shares, with fewer distinct colors when an image set has fewer visible colors. Saving or editing a message preserves its creation date.
+
+Signal or **Export ZIP** publishes one ZIP through **Patch** and sends the outgoing Signal on success. It contains **chat.md** with dates in UTC, **palette.svg** with the swatches and shares, and timeline-named PNGs under **frames/**, grouped by video session. The existing **Batch** port still delivers loose files for the active video. Dates missing from older project journals are marked unavailable.
 
 ## Sign-in windows and downloads
 
@@ -38,4 +48,4 @@ Run `node tests/site-desktop.mjs` after building the UI and Core. It exercises t
 
 Run `node tests/site-desktop.mjs --long-profile` to exercise the same controls under a long Windows profile path. The test also verifies that Forge reopens an existing session from the previous directory layout.
 
-Run `node tests/shooting-project-windows.mjs` to generate a project and a verified ZIP under `.local/qualification/shooting-project-*/`. The ZIP opens through **Settings → Storage & backups**. The fixture includes synthetic lighting plates, Checklist, Scheme, Dataset, a Web reference, a call sheet and the versioned Gallery, Palette and Metadata scenario. It checks that cancellation leaves the last successful result available and that restored analyses still reference the exact input versions.
+Run `node tests/shooting-project-windows.mjs` to generate a project and a verified ZIP under `.local/qualification/shooting-project-*/`. The ZIP opens through **Settings → Storage & backups**. The fixture includes synthetic lighting plates, Checklist, Schematic, Dataset, a Web reference, a call sheet and the versioned Gallery, Palette and Metadata scenario. It checks that cancellation leaves the last successful result available and that restored analyses still reference the exact input versions.

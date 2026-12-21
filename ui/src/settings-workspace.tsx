@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, BookOpen, FileSearch, Gauge, Grid2X2, HardDrive, Keyboard, Package, Play, RefreshCw, Rocket, Search, X } from 'lucide-react';
 import { BackupSettings } from './backup-settings';
-import { componentsLogQuery, editorRenderLogQuery, filesLogQuery, imageScopesLogQuery, layoutLogQuery, LogStorageSettings, metadataLogQuery, privacyLogQuery, updatesLogQuery } from './diagnostics-logs';
+import { cinemaLogQuery, componentsLogQuery, editorRenderLogQuery, filesLogQuery, frameworkLogQuery, imageScopesLogQuery, LogStorageSettings, metadataLogQuery, privacyLogQuery, schematicLogQuery, updatesLogQuery } from './diagnostics-logs';
 import { HotkeySettings, type useHotkeys } from './hotkeys';
 import { monitorLabels } from './monitor-labels';
 import type { Notify } from './notifications';
@@ -17,11 +17,11 @@ const sections = [
     fields: ['At startup', 'Home', 'Last project', 'Windows tray', 'Open Forge', 'Quit Forge'] },
   { id: 'workspace', title: 'Workspace', icon: Grid2X2, description: 'Set up the canvases and choose when imported files update.',
     fields: ['Snap to grid', 'Grid spacing', 'Show minimap', 'Auto-refresh imported files', 'Source changes',
-      'Layout workspace settings', 'Floating panels', 'Resize panel', 'Rulers and guides', 'Snap to objects and guides', 'Canvas, panel, accent and panel border colors', 'View import logs', 'View Layout logs'] },
+      'Framework workspace settings', 'Floating panels', 'Resize panel', 'Rulers and guides', 'Snap to objects and guides', 'Canvas, panel, accent and panel border colors', 'View import logs', 'View Framework logs', 'View Schematic logs', 'Export PDF'] },
   { id: 'performance', title: 'Performance', icon: Gauge, description: 'Control graphics acceleration, preview quality and resource indicators.',
-    fields: ['Hardware acceleration', 'Pipeline preview quality', 'Show resource indicators', 'GPU', 'NVENC', 'CUDA', 'CPU', 'FPS', 'Editor render', 'Editor preview effects', 'software fallback', 'View render logs', 'RAW preview', 'View image scope logs', 'WebGPU', 'CPU fallback', monitorLabels.falseColor, monitorLabels.stopZone, monitorLabels.zebra, monitorLabels.wavelength, 'Reference Monitor'] },
+    fields: ['Hardware acceleration', 'Pipeline preview quality', 'Unchanged Pipeline branches', 'Show resource indicators', 'GPU', 'NVENC', 'CUDA', 'CPU', 'FPS', 'Editor render', 'Editor preview effects', 'software fallback', 'View render logs', 'RAW preview', 'View image scope logs', 'WebGPU', 'CPU fallback', monitorLabels.falseColor, monitorLabels.stopZone, monitorLabels.zebra, monitorLabels.wavelength, 'Reference Monitor'] },
   { id: 'playback', title: 'Playback', icon: Play, description: 'Choose how Forge plays audio and video files.',
-    fields: ['Default volume', 'Loop audio and video'] },
+    fields: ['Default volume', 'Loop audio and video', 'Cinema', 'Mute Cinema', 'Expand player', 'View Cinema logs'] },
   { id: 'metadata', title: 'File analysis', icon: FileSearch, description: 'Check the extended local runtime for Metadata Inspection and Metadata Cleaner.',
     fields: ['Metadata runtime', 'Retry installation', 'View Metadata logs', 'ExifTool', 'FFmpeg', 'FFprobe', 'PDF layers', 'Forensic', 'Privacy Risks', 'Content Redaction', 'Semantic De-identification', 'Verified Export', 'View privacy logs', 'C2PA', 'Intelligence', 'YOLOX', 'OCR', '7-Zip'] },
   { id: 'components', title: 'Components', icon: Package, description: 'Manage downloads for image, speech and USD workflows.',
@@ -29,7 +29,7 @@ const sections = [
   { id: 'keyboard', title: 'Keyboard', icon: Keyboard, description: 'Customize keyboard shortcuts and restore their defaults.',
     fields: ['Keyboard shortcuts', 'Reset shortcuts'] },
   { id: 'storage', title: 'Storage & backups', icon: HardDrive, description: 'Choose where projects start, manage backups, and control log storage.',
-    fields: ['Default project folder', 'First save', 'Documents', 'Export project', 'Inspect archive', 'Export settings', 'Inspect settings archive', 'Log storage', 'Retention', 'Saver export path', 'Layout export folders', 'Editor draft', 'Editor adjustments', 'video timeline', 'crop settings'] },
+    fields: ['Default project folder', 'First save', 'Documents', 'Export project', 'Inspect archive', 'Export settings', 'Inspect settings archive', 'Log storage', 'Retention', 'Saver export path', 'Framework export folders', 'Editor draft', 'Editor adjustments', 'video timeline', 'crop settings'] },
   { id: 'updates', title: 'Updates', icon: RefreshCw, description: 'Check your installed version, manage updates and uninstall Forge.',
     fields: ['Installed version', 'Release channel', 'Check for updates', 'Open release downloads', 'View update logs', 'Roll back', 'Uninstall Forge'] },
 ] as const;
@@ -161,7 +161,7 @@ function ProjectLocationSetting({ disabled }: { disabled: boolean }) {
   return <section className="settings-row settings-project-location" aria-label="Default project folder">
     <div className="settings-row-text">
       <span>Default project folder</span>
-      <small>Start here when saving a new project for the first time on this device. Set file export folders on each Saver card. Choose Layout destinations in Export frames or Export Manager.</small>
+      <small>Start here when saving a new project for the first time on this device. Set file export folders on each Saver card. Choose Framework destinations in Export frames or Export Manager.</small>
       {location && <output title={folder}>{folder}</output>}
       {location?.available === false && <small role="status">This folder is unavailable. The save dialog will open in Documents.</small>}
       {error && <small role="alert">{error}</small>}
@@ -282,24 +282,26 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
           <p className="settings-behavior">On Windows, either mouse button opens the Forge tray menu. Choose Open Forge to return to the window.</p>
         </div>}
         {section === 'workspace' && <div className="settings-rows">
-          <Toggle title="Snap to grid" description="Align objects and groups to the grid when moving or resizing them in Space and Scheme."
+          <Toggle title="Snap to grid" description="Align objects and groups to the grid when moving or resizing them in Space and Schematic."
             disabled={disabled} checked={snapToGrid} change={value => { void settings.update({ snapToGrid: value }); }} />
-          <SettingRow title="Grid spacing" description="Set the distance between grid snap points in Space and Scheme.">
+          <SettingRow title="Grid spacing" description="Set the distance between grid snap points in Space and Schematic.">
             <select aria-label="Grid spacing" value={desktop.gridStep} disabled={disabled} onChange={event => change({
               gridStep: Number(event.currentTarget.value),
             })}>{[8, 16, 24, 32, 48, 64].map(step => <option value={step} key={step}>{step} px</option>)}</select>
           </SettingRow>
-          <Toggle title="Show minimap" description="Show the overview in Space, Scheme and Pipeline."
+          <Toggle title="Show minimap" description="Show the overview in Space, Schematic and Pipeline."
             disabled={disabled} checked={desktop.minimap} change={minimap => change({ minimap })} />
           <Toggle title="Auto-refresh imported files" description="Update imported files and downstream results when the source changes on disk."
-            help="Update Space and Scheme file cards when the source changes, including when Saver replaces it. Directory reads its folder live."
+            help="Update Space and Schematic file cards when the source changes, including when Saver replaces it. Directory reads its folder live."
             disabled={disabled} checked={desktop.refreshImportedFiles !== false}
             change={refreshImportedFiles => change({ refreshImportedFiles })} />
-          <p className="settings-behavior">Open Workspace settings inside a Layout to set snapping, rulers, guides and colors. The project saves those choices along with the position and size of floating panels.</p>
+          <p className="settings-behavior">Open Workspace settings inside a Framework node to set snapping, rulers, guides and colors. The project saves those choices along with the position and size of floating panels.</p>
           <div className="backup-actions">
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(filesLogQuery)}>View import logs</button>
-            <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(layoutLogQuery)}
-              data-help="Filter Logs to Layout imports, Auto Mask, workspace saves and exports.">View Layout logs</button>
+            <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(frameworkLogQuery)}
+              data-help="Filter Logs to Framework imports, Auto Mask, workspace saves and exports.">View Framework logs</button>
+            <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(schematicLogQuery)}
+              data-help="Find Schematic PDF and JSON activity and graph changes in Logs.">View Schematic logs</button>
           </div>
         </div>}
         {section === 'performance' && <div className="settings-rows">
@@ -310,7 +312,7 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
             disabled={busy || gpu.busy || !gpu.value} checked={gpu.enabled ?? false}
             change={enabled => { void gpu.update(enabled); }} />
           {gpu.error && <p className="settings-feedback" role="alert">{gpu.error}</p>}
-          <SettingRow title="Pipeline preview quality" description="Set the detail of Pipeline Viewer previews. The Export node controls the file format and keeps the graph’s output resolution.">
+          <SettingRow title="Pipeline preview quality" description="Set the detail of Pipeline Viewer previews. Pipeline can reuse previews for unchanged branches. The Export node uses the graph’s output resolution.">
             <select aria-label="Pipeline preview quality" value={desktop.previewQuality} disabled={disabled} onChange={event => change({
               previewQuality: event.currentTarget.value as DesktopPreferences['previewQuality'],
             })}><option value="fast">Fast</option><option value="balanced">Balanced</option><option value="detail">Detail</option></select>
@@ -332,6 +334,11 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
           <Toggle title="Loop audio and video" description="Replay files from the beginning when they finish."
             disabled={disabled} checked={desktop.loopMedia} change={loopMedia => change({ loopMedia })} />
           <p className="settings-behavior">File playback continues when you open another view in the same project. Reopen the source player to pause it.</p>
+          <p className="settings-behavior">In Cinema, use the speaker button to mute the browser player and Expand player to give it more room.</p>
+          <div className="backup-actions">
+            <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(cinemaLogQuery)}
+              data-help="Find Cinema ZIP exports, hard reloads, and playback or frame capture failures in Logs.">View Cinema logs</button>
+          </div>
         </div>}
         {section === 'metadata' && <>
           <MetadataRuntimeSettings onOpenLogs={() => onOpenLogs(metadataLogQuery)} onOpenComponents={() => select('components')} />

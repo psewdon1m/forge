@@ -258,21 +258,21 @@ try {
   await open(galleryA, 'Selected plates');
   await leaveAndCheckView(() => chromeCommand(page, 'View', 'Space'));
   await open(galleryA, 'Selected plates');
-  await leaveAndCheckView(async () => {
-    await chromeCommand(page, 'File', 'Settings');
-    await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
-    await button(page, 'Back to Space').click();
-  });
+  await chromeCommand(page, 'File', 'Settings');
+  await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+  await button(page.locator('.command-actions'), 'Back').click();
+  await expect(page.locator('.plain-workbench')).toBeVisible();
+  await leaveAndCheckView(() => button(page.getByRole('navigation', { name: 'Workspace path' }), 'Back').click());
   await open(galleryA, 'Selected plates');
   await page.evaluate(() => document.activeElement.blur());
   assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
   await leaveAndCheckView(() => page.keyboard.press('Escape'));
   await expect(page.getByLabel('Space status', { exact: true })).toBeVisible();
 
-  await chromeCommand(page, 'New node', 'Layout');
+  await chromeCommand(page, 'New node', 'Framework');
   const layout = (await view()).space.nodes.find(node => node.content.typeId === 'forge.layout');
   assert.ok(layout);
-  const layoutPane = await open(layout.id, 'Layout');
+  const layoutPane = await open(layout.id, 'Framework');
   await expect.poll(() => fillsContent(layoutPane.locator('.layout-frame-view'))).toBe(true);
   await back().click();
   await chromeCommand(page, 'New node', 'Calendar');

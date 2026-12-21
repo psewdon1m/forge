@@ -2,7 +2,7 @@
 
 Add **Pipeline** from Space and connect a supported image. Import exposes the current source on the inner canvas. Export publishes the branch connected to it on the Image output in Space. Use the separate **Editor** node to adjust a single file and pass the result to another Space node.
 
-A new canvas opens with Import and Export connected and centered. Choose **New node** or press **Tab** to add a node. **Viewer** shows one input in Single mode or compares two inputs on its card. It passes through A, or B if A is unconnected. Resize image cards from their bottom grip. Snap to grid aligns the moving edges when enabled. Notes have no ports. The canvas uses Scheme selection, movement, zoom, clipboard, and project history controls. Import, Export and Frame are singletons, including during paste.
+A new canvas opens with Import and Export connected and centered. Choose **New node** or press **Tab** to add a node. **Viewer** shows one input in Single mode or compares two inputs on its card. It passes through A, or B if A is unconnected. Resize image cards from their bottom grip. Snap to grid aligns the moving edges when enabled. Notes have no ports. The canvas uses Schematic selection, movement, zoom, clipboard, and project history controls. Import, Export and Frame are singletons, including during paste.
 
 **Ctrl + left click** resets an Editor parameter to its default. The same gesture applies to numeric fields, sliders, menus, toggles, color controls, and the Transform center handle in View. Linked dimensions retain their usual aspect-ratio behavior. Resetting a color swatch restores its full color, while resetting a channel changes that channel in the color dialog or inspector.
 

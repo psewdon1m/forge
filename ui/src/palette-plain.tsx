@@ -188,7 +188,7 @@ function ordered(swatches: Swatch[]) {
   return [...swatches].sort((left, right) => right.basisPoints - left.basisPoints);
 }
 
-function PaletteDistribution({ colors, tooltips = false }: { colors: Swatch[]; tooltips?: boolean }) {
+export function PaletteDistribution({ colors, tooltips = false }: { colors: Swatch[]; tooltips?: boolean }) {
   return <div className="palette-distribution" role="img" aria-label={colors.map(swatch => swatch.hex + ' ' + share(swatch)).join(', ')}>
     {colors.map(swatch => <span key={swatch.hex} title={tooltips ? swatch.hex + ' · ' + share(swatch) : undefined}
       style={{ backgroundColor: swatch.hex, flexBasis: share(swatch) }} />)}
@@ -203,7 +203,7 @@ export function PaletteCardPreview({ result }: { result?: Result }) {
   return <PaletteDistribution colors={ordered(swatches)} tooltips />;
 }
 
-function ColorCard({ swatch }: { swatch: Swatch }) {
+export function ColorCard({ swatch }: { swatch: Swatch }) {
   const rgb = [1, 3, 5].map(offset => parseInt(swatch.hex.slice(offset, offset + 2), 16));
   const peak = Math.max(...rgb);
   const cmy = rgb.map(channel => peak ? Math.round((peak - channel) * 100 / peak) : 0);

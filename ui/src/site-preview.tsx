@@ -1,12 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Pause, Play } from 'lucide-react';
 
 export function SiteCardPreview({ projectId, nodeId, address, visible, still = false }: {
   projectId: string; nodeId: string; address?: string; visible: boolean; still?: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const [frame, setFrame] = useState<{ image: string; playing?: boolean }>();
-  const [command, setCommand] = useState(false);
 
   useEffect(() => {
     const api = window.forge?.project;
@@ -54,14 +52,6 @@ export function SiteCardPreview({ projectId, nodeId, address, visible, still = f
 
   return <div ref={host} className="site-card-preview">
     {frame && <img src={frame.image} alt="" draggable={false} />}
-    {!still && frame?.playing !== undefined && <button type="button" className="site-preview-playback nodrag nopan" disabled={command}
-      aria-label={frame.playing ? 'Pause Web video' : 'Play Web video'} onClick={event => {
-        event.stopPropagation();
-        const api = window.forge?.project;
-        if (!api) return;
-        const action = frame.playing ? 'pause' : 'play';
-        setCommand(true);
-        void api.sitePreviewPlayback({ projectId, nodeId, action }).catch(() => {}).finally(() => setCommand(false));
-      }}>{frame.playing ? <Pause size={14} /> : <Play size={14} />}</button>}
+
   </div>;
 }

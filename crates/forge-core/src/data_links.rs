@@ -462,7 +462,8 @@ fn output(content: &Content, port: &str) -> Option<DataType> {
                 Some(DataType::ImageCollection)
             }
             (Some(crate::editor::TYPE_ID), "batch") => Some(DataType::FileCollection),
-            (Some(crate::cinema::TYPE_ID), "batch") => Some(DataType::FileCollection),
+            (Some(crate::cinema::TYPE_ID), "batch" | "patch") => Some(DataType::FileCollection),
+            (Some(crate::cinema::TYPE_ID), "signal") => Some(DataType::Signal),
             (Some(crate::editor::TYPE_ID), crate::editor::OUTPUT_PORT) => {
                 Some(DataType::ImageCollection)
             }
@@ -1282,7 +1283,7 @@ fn check_endpoints(
     if portal_type(provider) == Some(crate::scheme::TYPE_ID) && source_port == "text" {
         return Err(Error::Link(
             "LINK_INCOMPATIBLE",
-            "Use the Scheme Data output",
+            "Use the Schematic Data output",
         ));
     }
     Ok(())

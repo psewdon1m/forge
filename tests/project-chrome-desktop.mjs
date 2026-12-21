@@ -224,8 +224,13 @@ try {
   await page.getByRole('button', { name: 'File', exact: true }).click();
   await expect(page.getByRole('menu', { name: 'File', exact: true })).toBeVisible();
   await capture('file-menu.png');
-  await page.getByRole('menuitem', { name: 'Open Recent' }).press('ArrowRight');
+  await expect(page.getByRole('menuitem', { name: 'Projects', exact: true })).toHaveCount(0);
+  const openRecent = page.getByRole('menuitem', { name: 'Open Recent', exact: true });
+  await openRecent.hover();
   await expect(page.getByRole('menu', { name: 'Open Recent' })).toBeVisible();
+  await expect(page.getByRole('menu', { name: 'File', exact: true })).toBeVisible();
+  await openRecent.press('ArrowRight');
+  await expect(page.getByRole('menu', { name: 'Open Recent' }).getByRole('menuitem').first()).toBeFocused();
   await page.keyboard.press('Escape');
   await page.getByRole('menuitem', { name: 'Close Project', exact: true }).click();
   await expect(active('First project')).toHaveAttribute('aria-current', 'page');

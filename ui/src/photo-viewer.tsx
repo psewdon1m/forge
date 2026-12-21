@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { MediaGuides, MediaViewControls, mediaFlip, type MediaView } from './media-view-tools';
-import { fittedPhotoView, useDoubleSpaceFit, usePhotoZoomWheel, zoomPhotoView } from './document-zoom';
+import { fittedPhotoView, usePhotoZoomWheel, zoomPhotoView } from './document-zoom';
+import { useCanvasSpaceKey } from './canvas-space-key';
 
 export function PhotoViewer({ src, name, onError }: { src: string; name: string; onError?: () => void }) {
   const picture = useRef<HTMLDivElement>(null);
@@ -9,14 +10,16 @@ export function PhotoViewer({ src, name, onError }: { src: string; name: string;
   const [tools, setTools] = useState<MediaView>({});
   const [aspect, setAspect] = useState<number>();
   usePhotoZoomWheel(picture, (factor, x, y) => setView(previous => zoomPhotoView(previous, factor, x, y)));
-  useDoubleSpaceFit(picture, () => setView(fittedPhotoView), true, true);
+  const space = useCanvasSpaceKey(picture, true, () => setView(fittedPhotoView), target =>
+    Boolean(picture.current?.closest('dialog, [role="dialog"]')?.contains(target)));
   const transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
   const flip = mediaFlip(tools);
   return <>
     <MediaViewControls value={tools} onChange={key => setTools(current => ({ ...current, [key]: !current[key] }))} />
-    <div ref={picture} className="file-viewer-picture file-viewer-photo" data-zoomed={view.scale !== 1}
+    <div ref={picture} className="file-viewer-picture file-viewer-photo" tabIndex={0}
+      data-zoomed={view.scale !== 1 || space.panning} onWheelCapture={space.cancelTaps}
       onPointerDown={event => {
-        if (event.button !== 0 || view.scale === 1) return;
+        if (event.button !== 0 || (view.scale === 1 && !space.panning)) return;
         drag.current = { x: event.clientX, y: event.clientY };
         event.currentTarget.setPointerCapture(event.pointerId);
       }}

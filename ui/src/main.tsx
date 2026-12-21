@@ -105,6 +105,8 @@ type CardData = { exposure?: ExposureSettings; typing?: TypingDocument; kind: Ca
 type AddKind = ScopeKind | AudioScopeKind | WorkflowKind | FileFilterKind | 'color' | 'indicator' | 'calendar' | 'sources' | 'note' | 'checklist' | 'directory' | 'gallery' | 'dataset' | 'scheme' | 'site' | 'cinemaViewer' | 'research' | 'intelligent' | 'editor' | 'git' | 'referenceMonitor' | 'typingTrainer' | 'pool' | AnalysisKind;
 type CardNode = Node<CardData & { metadataPrivateData?: boolean }, 'card' | 'groupFrame'>;
 type Destination = 'Welcome' | 'Projects' | 'Space' | 'Settings' | 'Logs' | 'Documentation';
+type WorkspaceLocation = { page: Destination; plain?: string; inline?: string; settings?: SettingsSection;
+  component?: PipelineComponentId; documentation?: string; documentationAnchor?: string; logQuery?: string };
 type SpaceMenu = { mode: 'context' | 'objects'; screen: ProjectPosition }
   | { mode: 'selection'; screen: ProjectPosition; selectionIds: string[] }
   | { mode: 'color'; screen: ProjectPosition; selectionIds: string[] }
@@ -122,12 +124,12 @@ const CardResizeContext = React.createContext<{
 const kindLabel: Record<CardKind, string> = {
   ...monitorLabels,
   referenceMonitor: 'Reference Monitor', typingTrainer: 'Typing Trainer', color: 'Color',
-  layout: 'Layout', documents: 'Documentation', converter: 'Converter', compressor: 'Compressor', saver: 'Saver', metadataCleaner: 'Metadata Cleaner',
+  layout: 'Framework', documents: 'Documentation', converter: 'Converter', compressor: 'Compressor', saver: 'Saver', metadataCleaner: 'Metadata Cleaner',
   contentRedaction: 'Content Redaction',
   semanticDeidentification: 'Semantic De-identification',
   signalButton: 'Signal Button', signalSchedule: 'Signal Schedule', signalTimer: 'Signal Timer', signalDelay: 'Signal Delay', indicator: 'Indicator', simpleEditor: 'Editor',
   fileTypeFilter: 'File Type Filter', fileExtensionFilter: 'File Extension Filter',
-  calendar: 'Calendar', sources: 'Sources', notes: 'Note', asset: 'File', checklist: 'Checklist', directory: 'Directory', gallery: 'Gallery', dataset: 'Dataset', scheme: 'Scheme', site: 'Web', cinemaViewer: 'Cinema Viewer', collection: 'Gallery',
+  calendar: 'Calendar', sources: 'Sources', notes: 'Note', asset: 'File', checklist: 'Checklist', directory: 'Directory', gallery: 'Gallery', dataset: 'Dataset', scheme: 'Schematic', site: 'Web', cinemaViewer: 'Cinema', collection: 'Gallery',
   research: 'Research', intelligent: 'Intelligent', editor: 'Pipeline', git: 'Git', analysis: 'Palette', palette: 'Palette', metadata: 'Metadata Inspection', comparison: 'Comparison', arrow: 'Arrow', group: 'Group', junction: 'Junction', pool: 'Pool', unresolved: 'Unavailable Plain',
 };
 const kindIcon = {
@@ -557,7 +559,7 @@ function projectCardContent(node: ProjectNode, groupId?: string): CardNode {
   if (content.kind === 'portal' && content.typeId === schemeType && content.schemaVersion === 1) {
     const scheme = JSON.parse(content.payload) as SchemeDocument;
     return { ...base, data: {
-      title: node.label, kind: 'scheme', scheme, groupId,
+      title: node.label === 'Scheme' ? kindLabel.scheme : node.label, kind: 'scheme', scheme, groupId,
       description: '',
     } };
   }
@@ -586,7 +588,8 @@ function projectCardContent(node: ProjectNode, groupId?: string): CardNode {
       const document = JSON.parse(content.payload) as { config?: WorkflowConfig; output?: GalleryItem[]; layoutImports?: GalleryItem[] };
       const kind = workflowKind ?? legacySignalKind(document.config ?? {});
       const title = (!workflowKind && node.label === 'Signal') ||
-        (kind === 'documents' && ['Documents', 'Documentary'].includes(node.label)) ? kindLabel[kind] : node.label;
+        (kind === 'documents' && ['Documents', 'Documentary'].includes(node.label)) ||
+        (kind === 'layout' && node.label === 'Layout') ? kindLabel[kind] : node.label;
       return { ...base, data: { title, kind,
         workflow: { config: document.config ?? {}, count: document.output?.length ?? 0,
           outputVersion: document.output?.[0]?.versionId, layoutImports: document.layoutImports }, groupId, description: '' } };
@@ -689,18 +692,21 @@ function Workspace() {
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('workspace');
   const [selectedComponent, setSelectedComponent] = useState<PipelineComponentId>();
 
-  const openComponentSettings = useCallback((id: PipelineComponentId) => {
-    setSelectedComponent(id);
-    setSettingsSection('components');
-    setDestination('Settings');
-  }, []);
+  const [navigationHistory, setNavigationHistory] = useState<WorkspaceLocation[]>([]);
+  function openComponentSettings(id: PipelineComponentId) {
+    navigate('Settings', { settings: 'components', component: id });
+  }
+  const handleOpenComponent = useEffectEvent((event: Event) => openComponentSettings((event as CustomEvent<PipelineComponentId>).detail));
   useEffect(() => {
-    const open = (event: Event) => openComponentSettings((event as CustomEvent<PipelineComponentId>).detail);
+    const open = (event: Event) => handleOpenComponent(event);
     window.addEventListener('forge:open-component', open);
     return () => window.removeEventListener('forge:open-component', open);
-  }, [openComponentSettings]);
+  }, []);
   const [initialLogsQuery, setInitialLogsQuery] = useState('');
   const [documentationPage, setDocumentationPage] = useState('quick-start');
+  const [documentationAnchor, setDocumentationAnchor] = useState<string>();
+  const sourcesBack = useRef<(() => void) | undefined>(undefined);
+  const logsBack = useRef<(() => boolean) | undefined>(undefined);
   const [recentMenu, setRecentMenu] = useState<{ id: string; screen: ProjectPosition }>();
   const recentMenuAnchor = useRef<HTMLButtonElement>(null);
   const closeRecentMenu = useCallback((focus: boolean) => {
@@ -906,7 +912,8 @@ function Workspace() {
     notifyDirectoryRefresh(id);
     if (id === projectId.current) setDirectoryEpoch(epoch => epoch + 1);
   }), []);
-  useEffect(() => window.forge?.updates.onRestarted(() => { setSettingsSection('updates'); setDestination('Settings'); }), []);
+  const openUpdatesAfterRestart = useEffectEvent(() => navigate('Settings', { settings: 'updates' }));
+  useEffect(() => window.forge?.updates.onRestarted(() => openUpdatesAfterRestart()), []);
 
   useEffect(() => {
     closeRecentMenu(false);
@@ -919,7 +926,7 @@ function Workspace() {
   useEffect(() => {
     if (!window.forge) return;
     let valid = true;
-    window.forge.project.recent().then(reply => {
+    window.forge.project.recent(destination === 'Welcome').then(reply => {
       if (!valid) return;
       if (reply.ok) {
         setRecent(reply.value);
@@ -1067,6 +1074,7 @@ function Workspace() {
     setLinkPanel(false);
     resetPlains();
     notify(action, warning ? 'warning' : 'success', warning);
+    if (!sameProject) setNavigationHistory([]);
     setDestination('Space');
     plainReturnFocus.current = undefined;
     restoredViewport.current = view.viewport;
@@ -1146,7 +1154,10 @@ function Workspace() {
     const api = window.forge?.project;
     const target = layoutId ?? schemeId ?? galleryId ?? datasetCell?.nodeId;
     if (!api || !realProject || (!layoutId && pendingWrites > 0) || working || activeImport.current ||
-      (target ? openedNode?.id !== target || openedNode.data.kind !== (layoutId ? 'layout' : schemeId ? 'scheme' : galleryId ? 'gallery' : 'dataset') : opened)) return;
+      (target ? openedNode?.id !== target || openedNode.data.kind !== (layoutId ? 'layout' : schemeId ? 'scheme' : galleryId ? 'gallery' : 'dataset') : opened)) {
+      if (dropToken) notify('Import', 'failed', 'Wait for the current operation and drop the files again on the import target.');
+      return;
+    }
     const importingProject = projectId.current;
     const operation = { projectId: importingProject, operationId: crypto.randomUUID() };
     activeImport.current = operation;
@@ -1219,12 +1230,19 @@ function Workspace() {
   const receiveFileDrop = useEffectEvent(({ clientX, clientY, reply, galleryId, schemeId, layoutId, datasetCell }: FileDrop) => {
     if (destination !== 'Space' || projectDialog || closeIntent) return;
     if (!reply.ok) notify('Import', 'failed', reply.error.message);
-    else if (layoutId && layoutId === openedNode?.id) {
-      void layoutSave.current?.drop(reply.value, { x: clientX, y: clientY });
+    else if (layoutId) {
+      if (layoutId !== openedNode?.id || !layoutSave.current) {
+        notify('Import', 'failed', 'Open Framework again and drop the files on its canvas.');
+        return;
+      }
+      void layoutSave.current.drop(reply.value, { x: clientX, y: clientY });
     } else if (schemeId) {
       const canvas = document.querySelector('.scheme-canvas[data-forge-scheme-drop]');
       const viewport = canvas?.querySelector('.react-flow__viewport');
-      if (!canvas || !viewport) return;
+      if (!canvas || !viewport) {
+        notify('Import', 'failed', 'Open Schematic again and drop the files on its canvas.');
+        return;
+      }
       const bounds = canvas.getBoundingClientRect();
       const transform = new DOMMatrix(getComputedStyle(viewport).transform);
       const point = new DOMPoint(clientX - bounds.left, clientY - bounds.top).matrixTransform(transform.inverse());
@@ -1388,6 +1406,7 @@ function Workspace() {
     plainReturnFocus.current = undefined;
     resetPlains();
     resetInlineEditors();
+    setNavigationHistory([]);
     restoredViewport.current = { x: 0, y: 0, zoom: 1 };
     setZoom(1);
   }
@@ -2277,21 +2296,79 @@ function Workspace() {
     setNodes(sample.map(node => ({ ...node, data: { ...node.data }, position: { ...node.position } })));
     setEdges([{ id: 'sample-link', source: 'gallery', target: 'palette', ...defaultEdgeOptions }]);
     setProjectTitle('Production workspace');
+    setNavigationHistory([]);
     resetPlains();
     setDestination('Space');
   }
 
-  function navigate(page: Destination, logsQuery = '') {
-    if (workingProject.current) return;
-    setSelectedComponent(undefined);
+  function currentLocation(): WorkspaceLocation {
+    switch (destination) {
+      case 'Space': return { page: destination, plain: opened, inline: inlineCardRef.current };
+      case 'Settings': return { page: destination, settings: settingsSection, component: selectedComponent };
+      case 'Documentation': return { page: destination, documentation: documentationPage, documentationAnchor };
+      case 'Logs': return { page: destination, logQuery: initialLogsQuery };
+      default: return { page: destination };
+    }
+  }
+
+  function showLocation(next: WorkspaceLocation) {
     setSpaceMenu(undefined);
+    if (next.page !== 'Space' && destination === 'Space') {
+      if (!opened) restoredViewport.current = getViewport();
+      dismissInlineEditor();
+    }
+    if (next.page === 'Space') {
+      setOpened(next.plain);
+      if (next.inline && nodes.some(node => node.id === next.inline)) activateInlineEditor(next.inline);
+    }
+    if (next.page === 'Settings') {
+      setSettingsSection(next.settings ?? 'workspace');
+      setSelectedComponent(next.component);
+    }
+    if (next.page === 'Documentation') {
+      setDocumentationPage(next.documentation ?? 'quick-start');
+      setDocumentationAnchor(next.documentationAnchor);
+    }
+    if (next.page === 'Logs') setInitialLogsQuery(next.logQuery ?? '');
+    setDestination(next.page);
+  }
+
+  function navigate(page: Destination, details: Omit<WorkspaceLocation, 'page'> = {}) {
+    if (workingProject.current) return;
+    const previous = currentLocation();
+    const next: WorkspaceLocation = page === 'Settings' ? { page, settings: settingsSection, ...details }
+      : page === 'Documentation' ? { page, documentation: documentationPage, ...details }
+      : page === 'Logs' ? { page, logQuery: '', ...details } : { page, ...details };
+    if (previous.page === next.page && previous.plain === next.plain && previous.inline === next.inline && previous.settings === next.settings &&
+      previous.component === next.component && previous.documentation === next.documentation &&
+      previous.documentationAnchor === next.documentationAnchor && previous.logQuery === next.logQuery) return;
     const finish = () => {
-      if (page !== 'Space') dismissInlineEditor();
-      if (destination === 'Space' && page !== 'Space') restoredViewport.current = getViewport();
-      if (page === 'Logs') setInitialLogsQuery(logsQuery);
-      setDestination(page);
+      setNavigationHistory(history => [...history.slice(-99), previous]);
+      showLocation(next);
     };
-    if (leaveCard(false, finish)) finish();
+    if (page !== 'Space' || leaveCard(false, finish)) finish();
+  }
+
+  function goBack() {
+    if (workingProject.current) return;
+    if (destination === 'Logs' && logsBack.current?.()) return;
+    if (destination === 'Space' && inlineCardRef.current) {
+      dismissInlineEditor(true);
+      return;
+    }
+    if (destination === 'Space' && opened) {
+      if (sourcesBack.current) sourcesBack.current();
+      else leaveCard(true);
+      return;
+    }
+    const previous = navigationHistory.at(-1);
+    if (!previous) {
+      if (destination !== 'Space') showLocation({ page: realProject ? 'Space' : 'Welcome' });
+      else leaveCard(true);
+      return;
+    }
+    setNavigationHistory(history => history.slice(0, -1));
+    showLocation(previous);
   }
 
   function leaveCard(queueSave = false, afterLayoutSave?: () => void) {
@@ -2321,13 +2398,13 @@ function Workspace() {
   }
 
   function leaveCardFromWheel() {
-    if (!openedNode || openMenuCount || projectDialog || closeIntent ||
+    if (destination !== 'Space' || !openedNode || openMenuCount || projectDialog || closeIntent ||
       document.querySelector('dialog[open], [role="dialog"][aria-modal="true"], .plain-workbench [popover]:popover-open')) return;
     if (leaveCard(true)) plainWheelUntil.current = performance.now() + plainWheelPause;
   }
 
   function leavePlainOnEscape() {
-    if (!openedNode || openMenuCount || projectDialog || closeIntent ||
+    if (destination !== 'Space' || !openedNode || openMenuCount || projectDialog || closeIntent ||
       document.querySelector('dialog[open], [role="dialog"][aria-modal="true"], .plain-workbench [popover]:popover-open')) return false;
     leaveCard(true);
     return true;
@@ -2397,7 +2474,7 @@ function Workspace() {
         updated.delete(id);
         return updated;
       });
-    }, undefined, autosaveLayout ? 'Save Layout' : undefined, autosaveLayout);
+    }, undefined, autosaveLayout ? 'Save Framework' : undefined, autosaveLayout);
   }
 
   async function runWorkflow(id: string, afterWrites = false, layoutExport?: LayoutExportRequest) {
@@ -2745,7 +2822,7 @@ function Workspace() {
             if (!result?.asset) throw new Error(result?.message ?? 'Auto Mask produced no file.');
             const view = await api.view({ renderEditorOutputs: false });
             if (!view.ok || project !== projectId.current || view.value.space.projectId !== project) {
-              throw new Error('The masked image was saved. Reopen Layout to refresh Imported.');
+              throw new Error('The masked image was saved. Reopen Framework to refresh Imported.');
             }
             if (view.value.revision >= revision.current) {
               revision.current = view.value.revision;
@@ -2767,17 +2844,13 @@ function Workspace() {
         entries={node.data.calendar} busy={pendingWrites > 0} done={calendarTasks.get(node.id)}
         onSave={entries => applySpaceChange({ kind: 'editCalendar', id: node.id, entries }, true)} />
         : node.data.kind === 'sources' ? <SourcesPlain key={node.id} projectId={projectId.current} nodeId={node.id}
-          items={webCollections.get(node.id) ?? []} saved={node.data.sources ?? []} busy={pendingWrites > 0 || working} visible={visible}
-          onSave={links => applySpaceChange({ kind: 'editSources', id: node.id, links }, true)}
-          onOpen={id => {
-            const card = nodes.find(item => item.id === id);
-            const trigger = document.activeElement;
-            if (card && trigger instanceof HTMLElement) openCard(card, trigger);
-          }} />
+          items={webCollections.get(node.id) ?? []} saved={node.data.sources ?? []} busy={pendingWrites > 0 || working} visible={visible} backRef={sourcesBack}
+          onSave={links => applySpaceChange({ kind: 'editSources', id: node.id, links }, true)} />
         : node.data.site || node.data.cinema ? <React.Suspense fallback={<p role="status">Opening browser…</p>}><SitePlain key={node.id} projectId={projectId.current} nodeId={node.id}
             savedUrl={node.data.cinema?.url ?? node.data.site?.url ?? node.data.site?.reference?.url ?? ''} busy={pendingWrites > (activeImport.current ? 1 : 0)}
             visible={visible} onEscape={leavePlainOnEscape} onWheelBack={leaveCardFromWheel}
             cinema={node.data.cinema && { journal: node.data.cinema, revision: revision.current,
+              exporting: workflowStatus.get(node.id)?.state === 'running', exportPatch: () => void runWorkflow(node.id, true),
               linkId: links.find(link => link.target.nodeId === node.id && link.target.portId === 'url')?.id,
               edit: (lease, action) => editCinema(node.id, lease, action) }}
             onSaveUrl={node.data.site && (url => {
@@ -2787,7 +2860,8 @@ function Workspace() {
               });
             })} /></React.Suspense>
         : node.data.scheme || node.data.editor
-        ? <React.Suspense fallback={<p role="status">Loading {node.data.editor ? 'Pipeline' : 'Scheme'}…</p>}><SchemePlain key={node.id} projectId={projectId.current} canvasId={node.id} actions={schemeActions}
+        ? <React.Suspense fallback={<p role="status">Loading {node.data.editor ? 'Pipeline' : kindLabel.scheme}…</p>}><SchemePlain key={node.id} projectId={projectId.current} canvasId={node.id} actions={schemeActions}
+          diagramName="Schematic"
             editorId={node.data.editor ? node.id : undefined}
             onOpenComponent={node.data.editor ? openComponentSettings : undefined}
             onRunBatch={node.data.editor ? () => void runPipelineBatch(node.id) : undefined}
@@ -2797,6 +2871,13 @@ function Workspace() {
               const result = await window.forge?.project.schemeExport({ projectId: projectId.current, nodeId: node.id, baseRevision: revision.current });
               if (result && !result.ok) return result.error.message;
             }}
+            onExportPdf={node.data.scheme ? async document => {
+              const request = { projectId: projectId.current, nodeId: node.id, baseRevision: revision.current };
+              try {
+                const { exportSchemePdf } = await import('./scheme-pdf');
+                return await exportSchemePdf(request, document);
+              } catch { return 'Could not export the Schematic PDF.'; }
+            } : undefined}
             imageEditor={node.data.editor ? editorSources.get(node.id) ?? {} : undefined}
             busy={pendingWrites > 0 || working} inspectorBusy={working} matchHotkey={hotkeys.match} onMenuOpen={menuVisibility}
             snap={snap} toggleSnap={settings.canToggle ? () => { void settings.toggleSnap(); } : undefined}
@@ -2912,6 +2993,18 @@ function Workspace() {
 
   const hasDesktop = Boolean(window.forge);
   const canvasShown = destination === 'Space' && !openedNode;
+  useEffect(() => {
+    const api = window.forge?.project;
+    if (!api || !realProject || !canvasShown || temporaryProject.current || pendingWrites) return;
+    const id = projectId.current;
+    const boxes = nodes.flatMap(node => node.measured?.width && node.measured.height && node.data.kind !== 'group' &&
+      !node.data.provisional && !node.dragging ? [{ id: node.id, ...node.position, ...spaceNodeSize(node) }] : []);
+    if (!boxes.length) return;
+    const timer = window.setTimeout(() => {
+      if (projectId.current === id) void api.recentMeasure({ projectId: id, boxes }).catch(() => {});
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [canvasShown, nodes, pendingWrites, realProject]);
   const projectLocked = working;
   const sourceVersions = useMemo(() => {
     const cards = new Map(nodes.map(node => [node.id, node.data]));
@@ -3074,7 +3167,6 @@ function Workspace() {
         run: () => void chooseProject('restoreArchive') },
     ] },
     { items: [
-      { label: 'Projects', icon: <Folder size={15} />, run: () => navigate('Projects') },
       { label: 'Settings', icon: <SlidersHorizontal size={15} />, run: () => navigate('Settings') },
       { label: 'Logs', icon: <History size={15} />, run: () => navigate('Logs') },
       { label: 'Documentation', icon: <FileText size={15} />, run: () => navigate('Documentation') },
@@ -3097,7 +3189,7 @@ function Workspace() {
       { label: 'Ungroup', disabled: !canEditGraph || !ungroupable, run: changeSelectionGroup },
     ] },
     { heading: 'Configure', items: [
-      { label: 'Project Settings…', shortcut: hotkeys.label('projectSettings'), icon: <SlidersHorizontal size={15} />, disabled: !realProject, run: () => navigate('Projects') },
+      { label: 'Project Settings…', shortcut: hotkeys.label('projectSettings'), icon: <SlidersHorizontal size={15} />, run: () => navigate('Projects') },
       { label: 'Project Info…', icon: <Info size={15} />, disabled: !realProject, run: projectInfo },
     ] },
   ];
@@ -3178,6 +3270,9 @@ function Workspace() {
       void applySpaceChange({ kind: 'setSpaceColors', ids, color }, colorIds);
     }
   }
+  const clipboardAsset = colorTargets.length === 1 ? colorTargets[0].data.asset : undefined;
+  const copyImage = clipboardAsset?.format && imageFormat(clipboardAsset.format) && projectId.current
+    ? { projectId: projectId.current, nodeId: colorTargets[0].id, versionId: clipboardAsset.versionId } : undefined;
   const popupCommands = spaceMenu?.mode === 'color' ? (colorTargets.length ? spaceColors.map(color => ({
     label: color[0].toUpperCase() + color.slice(1),
     icon: <span className="space-color-swatch" data-space-color={color} />,
@@ -3201,7 +3296,12 @@ function Workspace() {
       { label: 'Rename group', icon: <FileText size={15} />, disabled: !canEditGraph, run: () => editGroupName(selectedGroup) },
       { label: 'Ungroup', icon: <Square size={15} />, disabled: !canEditGraph, run: changeSelectionGroup },
     ] : []),
-    { label: 'Copy', icon: <Copy size={15} />, shortcut: hotkeys.label('copy'), disabled: !canEditGraph,
+    ...(copyImage ? [{ label: 'Copy image', icon: <Images size={15} />, run: () => {
+      void window.forge?.project.copyAssetImage(copyImage).then(reply =>
+        notify('Copy image', reply.ok ? 'success' : 'failed', reply.ok ? undefined : reply.error.message))
+        .catch(() => notify('Copy image', 'failed', 'Forge could not copy the image.'));
+    } }] : []),
+    { label: copyImage ? 'Copy node' : 'Copy', icon: <Copy size={15} />, shortcut: hotkeys.label('copy'), disabled: !canEditGraph,
       run: () => void copySelection(spaceMenu.selectionIds) },
     { label: 'Cut', icon: <Scissors size={15} />, shortcut: hotkeys.label('cut'), disabled: !canEditGraph,
       run: () => void cutSelection(spaceMenu.selectionIds) },
@@ -3315,7 +3415,7 @@ function Workspace() {
     }
   }}>
     <ProjectChrome title={projectTitle} plainTitle={destination === 'Space' ? openedNode?.data.title : undefined}
-      onPlainBack={() => leaveCard(true)} version={appVersion || appChannel} sample={!realProject && nodes.length > 0}
+      onPlainBack={goBack} version={appVersion || appChannel} sample={!realProject && nodes.length > 0}
       tabs={tabs} active={projectId.current} locked={projectLocked || !hasDesktop}
       canUndo={canUndo} canRedo={canRedo} onUndo={undo} onRedo={redo}
       shortcuts={{ newProject: hotkeys.label('newProject'), undo: hotkeys.label('undo'), redo: hotkeys.label('redo') }}
@@ -3323,12 +3423,13 @@ function Workspace() {
       onClose={closeTabs} onNew={startProject} onMenuOpen={menuVisibility}
       menus={[{ label: 'File', groups: fileMenu }, { label: 'Edit', groups: editMenu }, { label: 'View', groups: viewMenu }]}
       actions={destination !== 'Space'
-        ? destination !== 'Welcome' && <button onClick={() => navigate(realProject ? 'Space' : 'Welcome')}><ArrowLeft size={15} aria-hidden /> Back to Space</button>
+        ? destination !== 'Welcome' && <button onClick={goBack}><ArrowLeft size={15} aria-hidden /> Back</button>
         : nodeCanvasOpened
         ? <div className="scheme-chrome" ref={setSchemeActions} />
         : openedNode
         ? null
-        : <><button disabled={projectLocked} onClick={() => addObject('note')}><Plus size={15} aria-hidden /> Note</button>
+        : <>{navigationHistory.length > 0 && <button onClick={goBack}><ArrowLeft size={15} aria-hidden /> Back</button>}
+          <button disabled={projectLocked} onClick={() => addObject('note')}><Plus size={15} aria-hidden /> Note</button>
           {realProject && <><button type="button" aria-haspopup="menu" aria-expanded={spaceMenu?.mode === 'objects'} disabled={!canEditGraph} onClick={event => {
               const anchor = event.currentTarget.getBoundingClientRect();
               showSpaceMenu('objects', { x: anchor.left, y: anchor.bottom });
@@ -3408,9 +3509,9 @@ function Workspace() {
           { label: 'Remove from recent projects', icon: <X size={15} />, run: () => void removeRecentProject(recentMenu.id, 'forget') },
           { label: 'Delete permanently', icon: <Trash2 size={15} />, run: () => void removeRecentProject(recentMenu.id, 'delete') },
         ]} onClose={closeRecentMenu} onSelect={command => { closeRecentMenu(true); command.run?.(); }} /></div>}
-    {destination === 'Space' && <>
+    {(destination === 'Space' || opened) && <>
       <ComparisonSources.Provider value={comparisonInputs}>
-      <main className="workspace">
+      <main className="workspace" hidden={destination !== 'Space'}>
         <div ref={canvasElement} className="canvas space-canvas" tabIndex={0} hidden={!!openedNode} aria-label="Space canvas"
           data-space-pan={spacePanning || undefined}
           data-extend-selection={extendSelection || undefined}
@@ -3582,9 +3683,9 @@ function Workspace() {
           openedNode && <PlainPane key={openedNode.id} id={openedNode.id} title={openedNode.data.title}
           site={Boolean(openedNode.data.site || openedNode.data.cinema)} assetVersion={openedNode.data.asset?.versionId}
           mediaDrop={realProject && openedNode.data.kind === 'gallery' && !projectLocked && pendingWrites === 0 && !projectDialog && !closeIntent}
-          onWheelBack={leaveCardFromWheel} wheelEnabled={openMenuCount === 0 && !projectDialog && !closeIntent}
+          onWheelBack={leaveCardFromWheel} wheelEnabled={destination === 'Space' && openMenuCount === 0 && !projectDialog && !closeIntent}
           onDirty={markPlainDirty}>
-          {setPaneDirty => renderPlain(openedNode, setPaneDirty, openMenuCount === 0 && !projectDialog && !closeIntent)}
+          {setPaneDirty => renderPlain(openedNode, setPaneDirty, destination === 'Space' && openMenuCount === 0 && !projectDialog && !closeIntent)}
         </PlainPane>}
       </main>
       </ComparisonSources.Provider>
@@ -3592,24 +3693,20 @@ function Workspace() {
         links={edges.length} zoom={zoom} onZoomOut={() => changeView(zoomOut())} onZoomIn={() => changeView(zoomIn())} />}
     </>}
 
-    {destination === 'Settings' && <SettingsWorkspace section={settingsSection} onSection={setSettingsSection} settings={settings}
+    {destination === 'Settings' && <SettingsWorkspace section={settingsSection} onSection={section => navigate('Settings', { settings: section })} settings={settings}
       selectedComponent={selectedComponent} componentReturn={selectedComponent ? {
         label: openedNode?.data.title ?? 'Space',
-        open: () => { setSelectedComponent(undefined); setDestination('Space'); },
+        open: goBack,
       } : undefined}
       gpu={gpu} hotkeys={hotkeys} busy={pendingWrites > (activeImport.current ? 1 : 0) || working} version={appVersion} channel={appChannel}
       project={realProject ? { projectId: projectId.current, baseRevision: revision.current } : undefined}
-      onOpenLogs={query => navigate('Logs', query)} onOpenGuide={section => {
-        setDocumentationPage('settings-' + section);
-        navigate('Documentation');
-      }} notify={notify} />}
-    {destination === 'Documentation' && <DocumentationWorkspace page={documentationPage} onPage={setDocumentationPage} onAction={action => {
-      if (action === 'logs') navigate('Logs');
-      else {
-        setSettingsSection(action);
-        navigate('Settings');
-      }
-    }} />}
+      onOpenLogs={logQuery => navigate('Logs', { logQuery })}
+      onOpenGuide={section => navigate('Documentation', { documentation: 'settings-' + section })} notify={notify} />}
+    {destination === 'Documentation' && <DocumentationWorkspace page={documentationPage} anchor={documentationAnchor}
+      onPage={(documentation, documentationAnchor) => navigate('Documentation', { documentation, documentationAnchor })} onAction={action => {
+        if (action === 'logs') navigate('Logs');
+        else navigate('Settings', { settings: action });
+      }} />}
     {destination !== 'Space' && destination !== 'Welcome' && destination !== 'Settings' && destination !== 'Documentation' && <main className={'secondary' + (destination === 'Logs' ? ' logs-page' : '')}>
       {destination !== 'Logs' && <div className="eyebrow">Forge</div>}<h1>{destination}</h1>
       {destination === 'Projects' && <section className="panel projects">
@@ -3645,11 +3742,9 @@ function Workspace() {
           <button disabled={working || pendingWrites > 0 || !renameTitle.trim() || renameTitle === projectTitle}>Rename project</button>
         </form>}
       </section>}
-      {destination === 'Logs' && <DiagnosticsLogs initialQuery={initialLogsQuery} health={diagnosticHealth}
-        busy={pendingWrites > (activeImport.current ? 1 : 0) || working} onOpenGuide={() => {
-        setDocumentationPage('diagnostic-logs');
-        navigate('Documentation');
-      }} notify={notify} />}
+      {destination === 'Logs' && <DiagnosticsLogs initialQuery={initialLogsQuery} onQueryChange={setInitialLogsQuery} backRef={logsBack} health={diagnosticHealth}
+        busy={pendingWrites > (activeImport.current ? 1 : 0) || working}
+        onOpenGuide={() => navigate('Documentation', { documentation: 'diagnostic-logs' })} notify={notify} />}
     </main>}
     </div>
   </div></MediaPlayback></DesktopPreferencesContext.Provider>;

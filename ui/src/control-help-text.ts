@@ -9,7 +9,7 @@ const descriptions = new Map(Object.entries({
   'undo (action)': 'Revert the latest undoable project change.',
   'new project': 'Start a draft. Save it to choose a project name and folder.',
   'open project': 'Choose the folder of an existing Forge project.',
-  'open recent': 'Open a saved project. An empty draft tab can be reused. A draft with edits stays open.',
+  'open recent': 'Hover or click to show recent projects. Ctrl-click a project to open it in the background. Opening normally reuses an empty draft tab.',
   'save project': 'Commit pending edits. If this is a draft, choose its name and folder.',
   'save version': 'Record the current state as a saved project revision.',
   'save project as': 'Choose a name and permanent folder for this draft.',
@@ -30,8 +30,8 @@ const descriptions = new Map(Object.entries({
   'logs': 'Inspect local diagnostics and copy references for individual warnings or errors.',
   'logs guide': 'Open the guide to log events, filtering, export and retention.',
   'documentation': 'Open the Forge guide and the reference for nodes, ports and settings.',
-  'back to space': 'Leave this page and return to the project canvas.',
-  'back': 'Return to the previous view.',
+  'back': 'Go back one step to the previous workspace or subsection.',
+  'back to links': 'Return to the list of links in this Sources node.',
   'new node': 'Open the alphabetical list of nodes available on this canvas.',
   'note': 'Place a text note on this canvas.',
   'checklist': 'Place a checklist on this canvas to track tasks.',
@@ -40,8 +40,8 @@ const descriptions = new Map(Object.entries({
   'reference monitor': 'Place a 16-bit sRGB reference chart with RGB and CMY patches, a gray wedge and a ramp. Connect Image to a scope or Pipeline.',
   'import files': 'Add one card per local file. If auto-refresh is enabled, the cards follow changes at their original paths.',
   'import media': 'Add supported images, videos or artwork to this Gallery.',
-  'import canvas': 'Load the Scheme from a Forge canvas JSON file.',
-  'save canvas': 'Export this Scheme and its connections to a JSON file.',
+  'import canvas': 'Load the Schematic from a Forge canvas JSON file.',
+  'save canvas': 'Export this Schematic and its connections to a JSON file.',
   'data links': 'Inspect typed connections or connect an output to an input by name.',
   'snap to grid': 'Align supported moves and resizes to the current grid spacing.',
   'fit all': 'Adjust the view so all content fits in the available area.',
@@ -185,8 +185,11 @@ const descriptions = new Map(Object.entries({
   'open address': 'Open the entered address.',
   'vless proxy': 'Open the proxy settings for this Web card or saved Sources link. If a required route becomes unavailable, Forge blocks the connection.',
   'vless link': 'Enter a vless:// link for this Web card or the currently open Sources link.',
-  'play web video': 'Start playback in this Web page. The opened node uses the same player. The card is muted.',
-  'pause web video': 'Pause the shared Web page player, including its opened view.',
+  'sources vless proxy': 'Require VLESS for all pages and previews opened through Sources. A connected Web keeps its proxy as the next hop.',
+  'sources vless link': 'Enter the first VLESS hop for this Sources node.',
+  'copy image': 'Copy the decoded image to the system clipboard.',
+  'copy node': 'Copy this file node and its graph data for pasting in Forge.',
+  'export pdf': 'Export the whole Schematic in Fit all on one PDF page, with vector geometry and full-resolution raster images.',
   'clear site data': 'Clear the browser data stored for this Web card after confirmation.',
   'cleaning mode': 'Choose the verification profile. Safe can retain a private partial ZIP. Uncompromising requires every ZIP member and can remove supported timecode tracks.',
   'review migration': 'See how migrating this legacy Cleaner changes its output formats and verification requirements.',
@@ -404,12 +407,12 @@ const editorAdjustmentHelp = new Map(Object.entries({
 }));
 
 const layoutHelp = new Map(Object.entries({
-  'workspace settings': 'Set the colors, rulers and snapping for this Layout. Forge saves these settings with the project.',
-  'canvas color': 'Set the background of the Layout workspace. Each exported frame uses its own background.',
-  'reset panel border': 'Restore the automatic border color for the panels in this Layout.',
+  'workspace settings': 'Set the colors, rulers and snapping for this Framework. Forge saves these settings with the project.',
+  'canvas color': 'Set the background of the Framework workspace. Each exported frame uses its own background.',
+  'reset panel border': 'Restore the automatic border color for the panels in this Framework.',
   'match panels to canvas': 'Use the canvas paint on both side panels. Clear this option to choose a separate panel paint.',
   'panel color': 'Set the background of the docked and floating panels.',
-  'panel border color': 'Set the outline color shared by the Layout panels.',
+  'panel border color': 'Set the outline color shared by the Framework panels.',
   'accent color': 'Set the color of selections, guides, snap indicators and active tools.',
   'show rulers and guides': 'Show both rulers and the saved guides. Drag from the top ruler for a horizontal guide, or the left ruler for a vertical guide.',
   'horizontal ruler': 'Drag from this ruler onto the canvas to add a horizontal guide.',
@@ -423,7 +426,7 @@ const layoutHelp = new Map(Object.entries({
   'pen': 'Click to place points. Press Enter to finish or click the first point to close the path. Escape cancels.',
   'pencil': 'Drag to draw a freehand path and release to finish.',
   'primitives': 'Choose a shape and drag on the canvas. Hold Shift when drawing to constrain the proportions or angle.',
-  'linked media': 'Choose a file from the inputs or the Layout library. Click or drag on the canvas to place it.',
+  'linked media': 'Choose a file from the inputs or the Framework library. Click or drag on the canvas to place it.',
   'add adjustment layer': 'Apply effects to the composite of the visible layers below this adjustment in its group or frame.',
   'combine selected layers': 'Choose a Boolean operation for two layers in the same frame or group. The original layers stay editable inside the result.',
   'delete selection': 'Remove the selected frames or layers. Delete and Backspace do the same when you are working on the canvas or Layers list.',
@@ -470,11 +473,12 @@ export function describeControl(control: Element, label: string) {
   if (control.closest('nav[aria-label="Documentation sections"], nav[aria-label="Settings sections"]')) {
     return 'Open this section.';
   }
-  if (control.closest('.window-breadcrumbs')) return 'Click the project name to return from this node to Space.';
+  if (control.closest('.window-breadcrumbs') && normalized === 'back') return descriptions.get('back');
   if (control.closest('.recent-cards, .welcome-drafts') && control.matches('button')) {
     return 'Open this project. Hold Ctrl while clicking to open it in a background tab and stay on Home.';
   }
   if (control.hasAttribute('data-project-tab')) return 'Switch to this project.';
+  if (control.closest('.checklist form') && control instanceof HTMLTextAreaElement) return 'Type a task and press Enter to add it. Long text wraps as you type.';
   if (control.closest('.checklist') && control.classList.contains('checklist-task-label')) {
     return 'Edit the task text. Enter saves it and Escape cancels the edit.';
   }
@@ -507,10 +511,22 @@ export function describeControl(control: Element, label: string) {
     if (normalized === 'reload') return 'Reload the current page with Ctrl+R. Use Ctrl+Shift+R to request the page without using the cache.';
     if (normalized === 'previous page') return 'Go back in the browser history.';
     if (normalized === 'next page') return 'Go forward in the browser history.';
-    if (normalized === 'test' && control.classList.contains('cinema-tool'))
-      return 'Check the playback clock and frame capture methods, then record the result in the journal.';
-    if (normalized === 'journal' && control.classList.contains('cinema-tool'))
-      return 'Open or close the viewing journal (Tab). Capture a frame with Ctrl+Tab.';
+    if (normalized === 'mute cinema' || normalized === 'unmute cinema') return 'Toggle sound for the active Cinema page.';
+    if (control.closest('.cinema-journal')) {
+      if (normalized === 'send message' || normalized === 'cinema message') return 'Press Enter to send a message at the current playback time. Shift+Enter adds a new line.';
+      if (normalized === 'palette') return 'View up to six dominant colors from the captures across all Cinema sessions, with their proportions.';
+      if (normalized === 'video session') return 'Choose which video session to show in the chat.';
+    }
+    if (control.closest('.cinema-toolbar')) {
+      if (normalized === 'play video') return 'Start playback in the active Cinema page. Some websites require their own play button.';
+      if (normalized === 'pause video') return 'Pause playback in the active Cinema page.';
+      if (normalized === 'expand player') return 'Give the Cinema player more space. The Restore player button brings back the normal view.';
+      if (normalized === 'restore player') return 'Return to the normal Cinema view.';
+      if (normalized === 'test') return 'Check the playback clock and frame capture methods, then record the result in the chat.';
+      if (normalized === 'chat') return 'Open or close the chat with Ctrl+Shift+J.';
+      if (normalized === 'capture frame') return 'Capture the frame at the current playback time with Ctrl+Tab.';
+      if (normalized === 'export zip') return 'Publish a ZIP on Patch with the dated chat, captures and up to six palette colors, then send Signal.';
+    }
   }
   if (control.closest('.comparison-sidebar li')) return 'Use this source in the currently selected comparison slot.';
   if (normalized === 'opacity' && control.closest('[aria-label="Comparison mode"]')) return 'Overlay file B and adjust how much it covers file A.';

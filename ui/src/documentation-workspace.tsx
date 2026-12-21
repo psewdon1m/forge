@@ -98,11 +98,12 @@ function NodePorts({ kind }: { kind: string }) {
 
 type Props = {
   page: string;
-  onPage: (page: string) => void;
+  anchor?: string;
+  onPage: (page: string, anchor?: string) => void;
   onAction: (action: NonNullable<DocArticle['action']>) => void;
 };
 
-export function DocumentationWorkspace({ page, onPage, onAction }: Props) {
+export function DocumentationWorkspace({ page, anchor, onPage, onAction }: Props) {
   const [query, setQuery] = useState('');
   const scroll = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -116,12 +117,12 @@ export function DocumentationWorkspace({ page, onPage, onAction }: Props) {
   const results = searchArticles(query);
 
   useLayoutEffect(() => {
-    const anchor = focusNext.current;
+    const focus = focusNext.current;
     focusNext.current = undefined;
     if (scroll.current) scroll.current.scrollTop = 0;
     if (anchor) jump(anchor);
-    else if (anchor === null) heading.current?.focus({ preventScroll: true });
-  }, [page, results !== undefined]);
+    else if (focus === null) heading.current?.focus({ preventScroll: true });
+  }, [page, anchor, results !== undefined]);
 
   function jump(anchor: string) {
     if (!scroll.current) return;
@@ -132,15 +133,15 @@ export function DocumentationWorkspace({ page, onPage, onAction }: Props) {
     target.focus({ preventScroll: true });
   }
 
-  function open(next: string, anchor?: string) {
-    if (next === page && results === undefined) {
-      if (anchor) jump(anchor);
+  function open(next: string, target?: string) {
+    if (next === page && target === anchor && results === undefined) {
+      if (target) jump(target);
       else { scroll.current?.scrollTo({ top: 0 }); heading.current?.focus({ preventScroll: true }); }
       return;
     }
-    focusNext.current = anchor ?? null;
+    focusNext.current = target ?? null;
     setQuery('');
-    onPage(next);
+    onPage(next, target);
   }
 
   function openResult(result: NonNullable<typeof results>[number]) {
@@ -237,7 +238,7 @@ export function DocumentationWorkspace({ page, onPage, onAction }: Props) {
         </article>
         {topics && <aside className="documentation-outline"><nav aria-label="On this page">
           <h3>On this page</h3>
-          {topics.map(topic => <button type="button" onClick={() => jump(topic.id)} key={topic.id}>{topic.title}</button>)}
+          {topics.map(topic => <button type="button" onClick={() => open(page, topic.id)} key={topic.id}>{topic.title}</button>)}
         </nav></aside>}
       </div>}
     </div>

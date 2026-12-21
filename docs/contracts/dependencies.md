@@ -6,7 +6,7 @@ The checked-in npm and Cargo lockfiles constrain development builds. The Windows
 | --- | --- | --- | --- |
 | Electron | 45.4.1 | MIT, with separate Chromium and bundled third-party notices | Windows shell, local renderer and isolated Site process |
 | React / React DOM | 19.3.1 | MIT | Application UI |
-| React Flow | 12.12.1 | MIT | Space and Scheme geometry and interaction |
+| React Flow | 12.12.1 | MIT | Space and Schematic geometry and interaction |
 | Three.js | 0.187.0 | MIT | Read-only 3D viewport, materials, cameras, lighting and animation |
 | pdf-lib | 1.17.1 | MIT | Assemble edited PDF results in Editor |
 | EigenPal DOCX Editor Core / React | 2.42.0 | Apache-2.0 | Local DOCX editing and serialization |

@@ -335,7 +335,7 @@ impl Document {
                 payload,
                 ..
             } if type_id == TYPE_ID => Ok(payload),
-            _ => Err(Error::Invalid("That object is not a supported Scheme")),
+            _ => Err(Error::Invalid("That object is not a supported Schematic")),
         }
     }
 
@@ -343,11 +343,11 @@ impl Document {
         if payload.len() > MAX_PAYLOAD {
             return Err(Error::Link(
                 "SCHEME_LIMIT",
-                "The Scheme exceeds the 512 KiB Plain limit",
+                "The Schematic exceeds the 512 KiB Plain limit",
             ));
         }
         let document: Self = serde_json::from_str(payload)
-            .map_err(|_| Error::Link("SCHEME_INVALID", "Invalid Scheme document"))?;
+            .map_err(|_| Error::Link("SCHEME_INVALID", "Invalid Schematic document"))?;
         document.validate()?;
         Ok(document)
     }
@@ -372,7 +372,7 @@ impl Document {
         {
             return Err(Error::Link(
                 "SCHEME_LIMIT",
-                "A Scheme supports up to 500 elements and 1,000 connections",
+                "A Schematic supports up to 500 elements and 1,000 connections",
             ));
         }
         self.viewport.validate()?;
@@ -381,7 +381,7 @@ impl Document {
         let mut image_ports = HashSet::new();
         for element in &self.elements {
             if (element.kind == ShapeKind::Asset) != element.asset.is_some() {
-                return Err(Error::Invalid("Invalid Scheme file reference"));
+                return Err(Error::Invalid("Invalid Schematic file reference"));
             }
             if let Some(asset) = &element.asset {
                 asset.validate()?;
@@ -798,7 +798,7 @@ impl Document {
                     _ => false,
                 };
                 if !compatible || line.target_port.is_some() {
-                    return Err(Error::Link("SCHEME_INVALID", "Incompatible Scheme ports"));
+                    return Err(Error::Link("SCHEME_INVALID", "Incompatible Schematic ports"));
                 }
             }
             if line.source_port.is_some() {
@@ -934,7 +934,7 @@ impl Document {
         if payload.len() > MAX_PAYLOAD {
             return Err(Error::Link(
                 "SCHEME_LIMIT",
-                "The Scheme exceeds the 512 KiB Plain limit",
+                "The Schematic exceeds the 512 KiB Plain limit",
             ));
         }
         Ok(payload)
@@ -1053,7 +1053,7 @@ pub fn read_input(path: &Path) -> Result<InputFile> {
         .and_then(|part| part.to_str())
         .is_some_and(|part| part.eq_ignore_ascii_case("json"))
     {
-        return Err(Error::Invalid("Choose a Scheme JSON file"));
+        return Err(Error::Invalid("Choose a Schematic JSON file"));
     }
     let name = source_name(path)?;
     let mut bytes = Vec::new();
@@ -1063,7 +1063,7 @@ pub fn read_input(path: &Path) -> Result<InputFile> {
     if bytes.len() > MAX_FILE {
         return Err(Error::Link(
             "SCHEME_LIMIT",
-            "Scheme JSON input is limited to 1 MiB",
+            "Schematic JSON input is limited to 1 MiB",
         ));
     }
     Ok(InputFile {
@@ -1080,7 +1080,7 @@ fn decode_file(bytes: &[u8]) -> Result<Document> {
         schema_version: u32,
     }
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    let invalid = || Error::Link("SCHEME_INVALID", "Invalid Scheme JSON file");
+    let invalid = || Error::Link("SCHEME_INVALID", "Invalid Schematic JSON file");
     let header: Header = serde_json::from_slice(bytes).map_err(|_| invalid())?;
     if header.format != FILE_FORMAT {
         return Err(invalid());
@@ -1088,7 +1088,7 @@ fn decode_file(bytes: &[u8]) -> Result<Document> {
     if header.schema_version != VERSION {
         return Err(Error::Link(
             "SCHEME_VERSION_UNSUPPORTED",
-            "Unsupported Scheme schema version",
+            "Unsupported Schematic schema version",
         ));
     }
     let portable: Portable = serde_json::from_slice(bytes).map_err(|_| invalid())?;

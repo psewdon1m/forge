@@ -57,7 +57,7 @@ export function ProjectChrome({ title, plainTitle, onPlainBack, version, sample,
         <nav className="window-breadcrumbs" aria-label="Workspace path">
           <span aria-hidden="true">/</span>
           {plainTitle ? <>
-            <button className="window-project" type="button" aria-label="Back" title="Back to Space"
+            <button className="window-project" type="button" aria-label="Back" title="Back"
               onClick={onPlainBack}>{title}</button>
             <span aria-hidden="true">/</span>
             <span className="window-plain" aria-current="page" title={plainTitle}>{plainTitle}</span>
@@ -93,26 +93,23 @@ export function ProjectChrome({ title, plainTitle, onPlainBack, version, sample,
 
 export function CommandMenus({ menus, onOpenChange }: { menus: Menu[]; onOpenChange?: (open: boolean) => void }) {
   const [open, setOpen] = useState<string>();
-  const [sub, setSub] = useState<string>();
+  const [branch, setBranch] = useState<{ label: string; left: number; top: number }>();
   const [placement, setPlacement] = useState(0);
   const root = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const submenu = useRef<HTMLDivElement>(null);
   const prefix = useId();
-  const focusRequest = useRef<string | undefined>(undefined);
+  const focusRequest = useRef<{ panel: 'root' | 'sub'; item: 'first' | 'last' } | undefined>(undefined);
   const menu = menus.find(item => item.label === open);
-  const branch = menu?.groups.flatMap(group => group.items).find(item => item.label === sub);
-  const groups: CommandGroup[] | undefined = branch?.children ? [{ items: [{ label: 'Back', icon: <ArrowLeft size={14} />, run: returnToRoot }, ...branch.children] }] : menu?.groups;
-  function trigger(label?: string) {
-    return Array.from(root.current?.querySelectorAll<HTMLButtonElement>('[data-menu-trigger]') ?? [])
-      .find(button => button.dataset.menuTrigger === label);
-  }
-  function returnToRoot() {
-    focusRequest.current = sub;
-    setSub(undefined);
-  }
+  const children = menu?.groups.flatMap(group => group.items).find(item => item.label === branch?.label)?.children;
+  const options = (element: HTMLElement | null) =>
+    Array.from(element?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []);
+  const trigger = (label?: string) => Array.from(root.current?.querySelectorAll<HTMLButtonElement>('[data-menu-trigger]') ?? [])
+    .find(button => button.dataset.menuTrigger === label);
+
   function close(focus: boolean) {
     if (focus) trigger(open)?.focus();
-    setSub(undefined);
+    setBranch(undefined);
     setOpen(undefined);
   }
   function position(label: string) {
@@ -122,13 +119,28 @@ export function CommandMenus({ menus, onOpenChange }: { menus: Menu[]; onOpenCha
   }
   function show(label: string, focus: 'first' | 'last' = 'first') {
     position(label);
-    focusRequest.current = focus;
-    setSub(undefined);
+    focusRequest.current = { panel: 'root', item: focus };
+    setBranch(undefined);
     setOpen(label);
   }
-  function options() {
-    return Array.from(panel.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []);
+  function openBranch(item: Command, button: HTMLButtonElement, focus: boolean) {
+    const rootBox = root.current?.getBoundingClientRect();
+    const panelBox = panel.current?.getBoundingClientRect();
+    if (!rootBox || !panelBox || item.disabled) return;
+    const box = button.getBoundingClientRect();
+    const width = Math.min(300, window.innerWidth - 12);
+    const right = panelBox.right - 1;
+    const left = right + width + 6 <= window.innerWidth ? right : Math.max(6, panelBox.left - width + 1);
+    const height = Math.min(window.innerHeight - 20, (item.children?.length ?? 0) * 27 + 10);
+    setBranch({ label: item.label, left: left - rootBox.left,
+      top: Math.max(6, Math.min(box.top, window.innerHeight - height - 6)) - rootBox.top });
+    if (focus) focusRequest.current = { panel: 'sub', item: 'first' };
   }
+  function returnToRoot() {
+    options(panel.current).find(button => button.dataset.command === branch?.label)?.focus();
+    setBranch(undefined);
+  }
+
   const isOpen = Boolean(open);
   useLayoutEffect(() => {
     if (!isOpen) return;
@@ -140,11 +152,11 @@ export function CommandMenus({ menus, onOpenChange }: { menus: Menu[]; onOpenCha
     const dismiss = (event: PointerEvent) => {
       if (!root.current?.contains(event.target as Node)) {
         setOpen(undefined);
-        setSub(undefined);
+        setBranch(undefined);
       }
     };
-    const blur = () => { setOpen(undefined); setSub(undefined); };
-    const resize = () => position(open);
+    const blur = () => { setOpen(undefined); setBranch(undefined); };
+    const resize = () => { position(open); setBranch(undefined); };
     document.addEventListener('pointerdown', dismiss, true);
     window.addEventListener('blur', blur);
     window.addEventListener('resize', resize);
@@ -155,43 +167,68 @@ export function CommandMenus({ menus, onOpenChange }: { menus: Menu[]; onOpenCha
     };
   }, [open]);
   useEffect(() => {
-    if (!open || !focusRequest.current) return;
     const request = focusRequest.current;
+    if (!open || !request) return;
     focusRequest.current = undefined;
-    const items = options();
-    (request === 'last' ? items.at(-1) : request === 'first' ? items[0] : items.find(item => item.dataset.command === request))?.focus();
-  }, [open, sub]);
+    const items = options(request.panel === 'sub' ? submenu.current : panel.current);
+    (request.item === 'last' ? items.at(-1) : items[0])?.focus();
+  }, [open, branch]);
 
-  function onPanelKey(event: KeyboardEvent<HTMLDivElement>) {
-    const items = options();
+  function onPanelKey(event: KeyboardEvent<HTMLDivElement>, nested: boolean) {
+    const items = options(event.currentTarget);
     const index = items.indexOf(document.activeElement as HTMLButtonElement);
-    const item = groups?.flatMap(group => group.items).find(entry => entry.label === items[index]?.dataset.command);
+    const item = menu?.groups.flatMap(group => group.items).find(entry => entry.label === items[index]?.dataset.command);
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
       event.preventDefault();
       const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
         : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      if (!nested) setBranch(undefined);
       items[next]?.focus();
-    } else if (event.key === 'Escape' || (sub && event.key === 'ArrowLeft')) {
+    } else if (event.key === 'Escape' || (nested && event.key === 'ArrowLeft')) {
       event.preventDefault();
       event.stopPropagation();
-      if (sub) returnToRoot(); else close(true);
-    } else if (item?.children && event.key === 'ArrowRight') {
+      if (nested || branch) returnToRoot(); else close(true);
+    } else if (!nested && item?.children && event.key === 'ArrowRight') {
       event.preventDefault();
-      focusRequest.current = 'first';
-      setSub(item.label);
+      openBranch(item, items[index], true);
     } else if (event.key === 'Tab') {
       close(true);
     }
+  }
+  function renderGroups(groups: CommandGroup[], nested = false) {
+    return groups.map((group, index) => <div className="command-group" role="group" aria-label={group.heading} key={group.heading ?? index}>
+      {group.heading && <div className="command-group-title" aria-hidden="true">{group.heading}</div>}
+      {group.items.map(item => <button type="button" key={item.key ?? item.label} data-command={item.label} data-help={item.help}
+        role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+        aria-checked={item.checked} aria-haspopup={item.children ? 'menu' : undefined}
+        aria-expanded={item.children ? branch?.label === item.label : undefined}
+        aria-controls={item.children && branch?.label === item.label ? prefix + '-submenu' : undefined}
+        tabIndex={-1} disabled={item.disabled} onPointerEnter={event => {
+          if (nested || event.pointerType === 'touch') return;
+          if (item.children && !item.disabled) openBranch(item, event.currentTarget, false);
+          else setBranch(undefined);
+        }} onClick={event => {
+          if (item.children) openBranch(item, event.currentTarget, true);
+          else { close(true); item.run?.(); }
+        }}>
+        {item.icon && <span className="command-icon" aria-hidden="true">{item.icon}</span>}
+        <span className="command-label">{item.label}</span>
+        {item.children ? <ChevronRight size={14} aria-hidden /> : item.checked && item.icon
+          ? <span className="command-check" aria-hidden="true">✓</span>
+          : item.shortcut && <kbd aria-hidden="true">{item.shortcut}</kbd>}
+      </button>)}
+    </div>);
   }
   return <div className="command-menus" ref={root}>
     {menus.map(item => <button key={item.label} type="button" data-menu-trigger={item.label} aria-haspopup="menu"
       aria-controls={open === item.label ? prefix : undefined} aria-expanded={open === item.label}
       onPointerEnter={() => { if (open && open !== item.label) show(item.label); }}
-      onClick={() => { if (open === item.label) options()[0]?.focus(); else show(item.label); }}
+      onClick={() => { if (open === item.label) options(panel.current)[0]?.focus(); else show(item.label); }}
       onKeyDown={event => {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault();
-          if (open === item.label) (event.key === 'ArrowUp' ? options().at(-1) : options()[0])?.focus();
+          const items = options(panel.current);
+          if (open === item.label) (event.key === 'ArrowUp' ? items.at(-1) : items[0])?.focus();
           else show(item.label, event.key === 'ArrowUp' ? 'last' : 'first');
         }
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
@@ -200,27 +237,13 @@ export function CommandMenus({ menus, onOpenChange }: { menus: Menu[]; onOpenCha
           trigger(menus[(index + (event.key === 'ArrowRight' ? 1 : -1) + menus.length) % menus.length]?.label)?.focus();
         }
       }}>{item.label}</button>)}
-    {menu && groups && <div className="command-popup" role="menu" aria-label={sub ?? menu.label} id={prefix}
-      ref={panel} style={{ left: placement }} onKeyDown={onPanelKey}>
-      {groups.map((group, index) => <div className="command-group" role="group" aria-label={group.heading} key={group.heading ?? index}>
-        {group.heading && <div className="command-group-title" aria-hidden="true">{group.heading}</div>}
-        {group.items.map(item => <button type="button" key={item.key ?? item.label} data-command={item.label} data-help={item.help}
-          role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
-          aria-checked={item.checked} aria-haspopup={item.children ? 'menu' : undefined}
-          tabIndex={-1} disabled={item.disabled} onClick={() => {
-            if (item.children) {
-              focusRequest.current = 'first';
-              setSub(item.label);
-            } else if (item.label === 'Back' && sub) returnToRoot();
-            else { close(true); item.run?.(); }
-          }}>
-          {item.icon && <span className="command-icon" aria-hidden="true">{item.icon}</span>}
-          <span className="command-label">{item.label}</span>
-          {item.children ? <ChevronRight size={14} aria-hidden /> : item.checked && item.icon
-            ? <span className="command-check" aria-hidden="true">✓</span>
-            : item.shortcut && <kbd aria-hidden="true">{item.shortcut}</kbd>}
-        </button>)}
-      </div>)}
+    {menu && <div className="command-popup" role="menu" aria-label={menu.label} id={prefix} ref={panel}
+      style={{ left: placement }} onKeyDown={event => onPanelKey(event, false)}>
+      {renderGroups(menu.groups)}
+    </div>}
+    {branch && children && <div className="command-popup command-submenu" role="menu" aria-label={branch.label} id={prefix + '-submenu'}
+      ref={submenu} style={{ left: branch.left, top: branch.top }} onKeyDown={event => onPanelKey(event, true)}>
+      {renderGroups([{ items: children }], true)}
     </div>}
   </div>;
 }

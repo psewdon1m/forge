@@ -1,5 +1,5 @@
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { ArrowDownToLine, BookOpen, ChevronLeft, ChevronRight, Copy, RotateCw, Trash2, X } from 'lucide-react';
 import { formatBytes } from './byte-size';
 import type { Notify } from './notifications';
@@ -7,8 +7,11 @@ import type { LogLevel, LogStorage, LogsCursor, LogsHealth, LogsMaintenance, Log
 import { ProjectDialog } from './project-chrome';
 
 export const metadataLogQuery = 'component:metadata';
-export const layoutLogQuery = 'component:layout';
+export const frameworkLogQuery = 'component:framework';
+export const schematicLogQuery = 'component:schematic';
 export const filesLogQuery = 'component:files';
+const canvasLogQuery = 'component:canvas';
+export const cinemaLogQuery = 'component:cinema';
 export const componentsLogQuery = 'component:components';
 export const updatesLogQuery = 'component:updates';
 export const privacyLogQuery = 'component:privacy';
@@ -18,12 +21,15 @@ const editorLogQuery = 'component:editor';
 const cleanerModes = { balance: 'Balance', full: 'Full', safe: 'Safe', uncompromising: 'Uncompromising' } as const;
 const shortcutFilters = [
   { label: 'Editor', query: editorLogQuery, help: 'Show video renders and problems saving photo or video adjustments.' },
+  { label: 'Canvas', query: canvasLogQuery, help: 'Show recorded canvas changes, including Schematic activity.' },
+  { label: 'Schematic', query: schematicLogQuery, help: 'Show Schematic graph edits and PDF and JSON activity.' },
+  { label: 'Cinema', query: cinemaLogQuery, help: 'Show ZIP exports, hard reloads, and playback or capture failures.' },
   { label: 'Files', query: filesLogQuery, help: 'Show imports through the dialog, drag and drop or clipboard, and failures opening HTML previews.' },
-  { label: 'Layout', query: layoutLogQuery, help: 'Show Layout imports, Auto Mask, workspace saves and frame exports.' },
+  { label: 'Framework', query: frameworkLogQuery, help: 'Show Framework imports, Auto Mask, workspace saves and frame exports.' },
   { label: 'Metadata', query: metadataLogQuery, help: 'Show Metadata Inspection, Cleaner and runtime events.' },
   { label: 'Components', query: componentsLogQuery, help: 'Show downloadable component operations and preparation of the built-in components.' },
   { label: 'Pipeline', query: pipelineLogQuery, help: 'Show batch runs, preview and sample read failures, and monitor backend decisions in Pipeline.' },
-  { label: 'Web', query: 'component:web', help: 'Show VLESS connection changes for Web and Sources and hard reloads in Web and Cinema Viewer.' },
+  { label: 'Web', query: 'component:web', help: 'Show VLESS connection changes for Web and Sources and hard reloads in Web.' },
   { label: 'Research', query: 'component:research', help: 'Show transcription results, cancellations and provider errors.' },
   { label: 'Image scopes', query: imageScopesLogQuery, help: 'Show Reference and Wavelength Monitor creation, failed sample reads, and monitor backend decisions on Space.' },
   { label: 'Updates', query: updatesLogQuery, help: 'Show updater availability, release verification and update preparation events.' },
@@ -69,7 +75,7 @@ function Level({ value }: { value: LogLevel }) {
 function EventDetails({ row, onClose }: { row: LogsRow; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
   const info = row.details;
-  const layoutExport = row.component === 'Layout' && row.action === 'workflow-step' && info?.operation !== 'layoutAutoMask';
+  const layoutExport = row.component === 'Framework' && row.action === 'workflow-step' && info?.operation !== 'layoutAutoMask';
   const svgRender = info?.operation === 'layoutRenderFrames';
   const cleaningMode = info?.cleaningMode ?? (info?.operation === 'metadataCleanerSafe' ? 'safe'
     : info?.operation === 'metadataCleanerUncompromising' ? 'uncompromising' : undefined);
@@ -214,8 +220,9 @@ export function LogStorageSettings({ busy, onOpenLogs }: { busy: boolean; onOpen
   </section>;
 }
 
-export function DiagnosticsLogs({ initialQuery, health, busy, onOpenGuide, notify }: {
-  initialQuery: string; health: LogsHealth; busy: boolean; onOpenGuide: () => void; notify: Notify;
+export function DiagnosticsLogs({ initialQuery, onQueryChange, backRef, health, busy, onOpenGuide, notify }: {
+  initialQuery: string; onQueryChange: (query: string) => void; backRef: RefObject<(() => boolean) | undefined>;
+  health: LogsHealth; busy: boolean; onOpenGuide: () => void; notify: Notify;
 }) {
   const api = window.forge?.project;
   const section = useRef<HTMLElement>(null);
@@ -223,7 +230,7 @@ export function DiagnosticsLogs({ initialQuery, health, busy, onOpenGuide, notif
   const before = cursors.at(-1) ?? null;
   const [revision, refresh] = useState(0);
   const [level, setLevel] = useState<LogLevel | 'all'>('all');
-  const [query, setQuery] = useState(initialQuery);
+  const query = initialQuery;
   const [page, setPage] = useState<LogsPage>();
   const [notice, setNotice] = useState(false);
   const [error, setError] = useState('');
@@ -296,6 +303,16 @@ export function DiagnosticsLogs({ initialQuery, health, busy, onOpenGuide, notif
     refresh(value => value + 1);
   }
 
+  useLayoutEffect(() => {
+    backRef.current = () => {
+      if (selected) setSelected(undefined);
+      else if (cursors.length > 1) navigate(cursors.slice(0, -1));
+      else return false;
+      return true;
+    };
+    return () => { backRef.current = undefined; };
+  }, [backRef, cursors, selected]);
+
   async function archive() {
     if (!api || exporting) return;
     setExporting(true);
@@ -334,11 +351,11 @@ export function DiagnosticsLogs({ initialQuery, health, busy, onOpenGuide, notif
       <label className="logs-search">
         <input type="search" placeholder="Search events" aria-label="Search events" value={query} maxLength={96}
           data-help="Search by component, event name, error code, render backend such as NVENC, or a copied reference."
-          onChange={event => { setQuery(event.currentTarget.value); navigate([null]); }} />
+          onChange={event => { onQueryChange(event.currentTarget.value); navigate([null]); }} />
       </label>
       <div className="logs-actions">
         {shortcutFilters.map(filter => <button type="button" key={filter.query} aria-pressed={currentQuery === filter.query}
-          data-help={filter.help} onClick={() => { setQuery(currentQuery === filter.query ? '' : filter.query); navigate([null]); }}>
+          data-help={filter.help} onClick={() => { onQueryChange(currentQuery === filter.query ? '' : filter.query); navigate([null]); }}>
           {filter.label}
         </button>)}
         <button type="button" onClick={onOpenGuide}><BookOpen size={15} aria-hidden /> Logs guide</button>

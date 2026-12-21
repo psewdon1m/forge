@@ -66,6 +66,7 @@ pub enum Action {
     DatasetExport,
     SchemeRead,
     SchemeExport,
+    SchemeExportPdf,
     SettingsSave,
     SettingsBackupExport,
     SettingsBackupInspect,
@@ -102,7 +103,8 @@ impl Action {
             Self::Start | Self::Exit | Self::AccessDenied | Self::RendererExit | Self::GpuExit => {
                 "Desktop"
             }
-            Self::Apply | Self::SchemeRead | Self::SchemeExport => "Canvas",
+            Self::Apply => "Canvas",
+            Self::SchemeRead | Self::SchemeExport | Self::SchemeExportPdf => "Schematic",
             Self::PipelinePreview | Self::PipelineBatch => "Pipeline",
             Self::PipelineComponentsInstall => "Components",
             Self::WorkflowRun | Self::WorkflowStep => "Workflow",
@@ -187,7 +189,7 @@ impl Action {
                 ("editArrow", "Edit arrow"),
                 ("paste", "Paste selection"),
                 ("editEditorCanvas", "Edit Pipeline graph"),
-                ("editScheme", "Edit Scheme graph"),
+                ("editScheme", "Edit Schematic graph"),
                 ("editDataset", "Edit Dataset"),
                 (
                     "metadataPrivateData",
@@ -201,7 +203,7 @@ impl Action {
                 ("editSite", "Edit Web card"),
                 ("editWorkflow", "Edit workflow settings"),
                 ("editTypingTrainer", "Save Typing Trainer"),
-                ("layoutSave", "Save Layout workspace"),
+                ("layoutSave", "Save Framework workspace"),
                 ("setSpaceColors", "Set object colors"),
                 ("setSpaceColor", "Set object color"),
                 ("renameProject", "Rename project"),
@@ -239,24 +241,28 @@ impl Action {
                 ("editorRenderManual", "Render Editor video · Render button"),
                 ("editorRenderSignal", "Render Editor video · Signal"),
                 ("editorRenderSaver", "Render Editor video · Saver request"),
-                ("forge.layout", "Render layout"),
-                ("layoutRenderFrames", "Publish Layout SVG frames"),
-                ("layoutQuickExport", "Quick export Layout frames"),
-                ("layoutExportJob", "Run Layout export job"),
-                ("layoutExportActive", "Run active Layout export jobs"),
-                ("layoutExportSkipped", "Skip Layout export · no active jobs"),
-                ("layoutAutoMask", "Apply Layout Auto Mask"),
+                ("forge.layout", "Render Framework"),
+                ("forge.cinema-viewer", "Export Cinema ZIP"),
+                ("cinemaPlay", "Play video in Cinema"),
+                ("cinemaPause", "Pause video in Cinema"),
+                ("cinemaCapture", "Capture Cinema frame"),
+                ("layoutRenderFrames", "Publish Framework SVG frames"),
+                ("layoutQuickExport", "Quick export Framework frames"),
+                ("layoutExportJob", "Run Framework export job"),
+                ("layoutExportActive", "Run active Framework export jobs"),
+                ("layoutExportSkipped", "Skip Framework export · no active jobs"),
+                ("layoutAutoMask", "Apply Framework Auto Mask"),
                 ("webHardReload", "Request hard reload in Web"),
-                ("cinemaHardReload", "Request hard reload in Cinema Viewer"),
+                ("cinemaHardReload", "Request hard reload in Cinema"),
                 ("webProxyConnect", "Connect Web VLESS proxy"),
                 ("webProxyDisconnect", "Disconnect Web VLESS proxy"),
                 ("sourcesProxyConnect", "Connect Sources VLESS proxy"),
                 ("sourcesProxyDisconnect", "Disconnect Sources VLESS proxy"),
             ],
             Self::ImportAssets => &[
-                ("layoutImport", "Import Layout images"),
-                ("layoutImportPicker", "Import Layout images through dialog"),
-                ("layoutImportDrop", "Import Layout images by drag and drop"),
+                ("layoutImport", "Import Framework images"),
+                ("layoutImportPicker", "Import Framework images through dialog"),
+                ("layoutImportDrop", "Import Framework images by drag and drop"),
                 ("importPicker", "Import files through dialog"),
                 ("importDrop", "Import files by drag and drop"),
                 ("importClipboard", "Import clipboard image"),
@@ -404,8 +410,9 @@ impl Action {
             Self::BackupRestore => "Restore project backup",
             Self::DatasetRead => "Read a tabular import",
             Self::DatasetExport => "Export Dataset",
-            Self::SchemeRead => "Read Scheme JSON",
-            Self::SchemeExport => "Export Scheme JSON",
+            Self::SchemeRead => "Read Schematic JSON",
+            Self::SchemeExport => "Export Schematic JSON",
+            Self::SchemeExportPdf => "Export Schematic PDF",
             Self::SettingsSave => "Save application preferences",
             Self::SettingsBackupExport => "Export settings backup",
             Self::SettingsBackupInspect => "Inspect settings backup",
@@ -729,6 +736,9 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "ASSET_INTEGRITY",
         "HTML_PREVIEW_UNAVAILABLE",
         "WEB_PROXY_NOT_APPLIED",
+        "CINEMA_PLAYER",
+        "CINEMA_CAPTURE",
+        "CINEMA_CHANGED",
         "PRIVACY_WORK_UNAVAILABLE",
         "ASSET_UNAVAILABLE",
         "ARCHIVE_INVALID",
@@ -849,6 +859,9 @@ fn error_message(code: &str) -> Option<&'static str> {
         "ASSET_INTEGRITY" => "The stored file did not match its integrity check.",
         "HTML_PREVIEW_UNAVAILABLE" => "Forge could not read the complete HTML file for preview.",
         "WEB_PROXY_NOT_APPLIED" => "The browser did not complete the requested proxy change.",
+        "CINEMA_PLAYER" => "Cinema could not control playback on this page.",
+        "CINEMA_CAPTURE" => "A video frame could not be captured.",
+        "CINEMA_CHANGED" => "The video page changed before the action completed.",
         "PRIVACY_WORK_UNAVAILABLE" => "The private workspace is unavailable.",
         "ASSET_UNAVAILABLE" => "The source file or asset version could not be read.",
         "AUDIO_SCOPE_UNAVAILABLE" => {
@@ -960,10 +973,10 @@ fn error_message(code: &str) -> Option<&'static str> {
         }
         "REVISION_CONFLICT" => "The project changed after the operation was prepared.",
         "LAYOUT_EXPORT_FAILED" => {
-            "Layout could not export any files. Check Export Manager for the reason."
+            "Framework could not export any files. Check Export Manager for the reason."
         }
         "LAYOUT_EXPORT_PARTIAL" => {
-            "Layout exported some files. Check Export Manager for the jobs that failed."
+            "Framework exported some files. Check Export Manager for the jobs that failed."
         }
         "SAVER_DESTINATION_UNAVAILABLE" => {
             "Forge could not open or create the destination folder. Check the drive, network share and folder permissions."
@@ -1081,8 +1094,9 @@ impl StoredEvent {
                 _ if operation
                     .is_some_and(|key| key.starts_with("layout") || key == "forge.layout") =>
                 {
-                    "Layout"
+                    "Framework"
                 }
+                Action::Apply if operation == Some("editScheme") => "Schematic",
                 Action::Apply
                     if matches!(
                         operation,
@@ -1095,8 +1109,21 @@ impl StoredEvent {
                     if matches!(
                         operation,
                         Some(
-                            "webHardReload"
+                            "forge.cinema-viewer"
+                                | "cinemaPlay"
+                                | "cinemaPause"
+                                | "cinemaCapture"
                                 | "cinemaHardReload"
+                        )
+                    ) =>
+                {
+                    "Cinema"
+                }
+                Action::WorkflowStep
+                    if matches!(
+                        operation,
+                        Some(
+                            "webHardReload"
                                 | "webProxyConnect"
                                 | "webProxyDisconnect"
                                 | "sourcesProxyConnect"
@@ -1646,7 +1673,12 @@ impl Diagnostics {
 
 fn search_matches(event: &Event<'_>, query: &str) -> bool {
     if let Some(component) = query.strip_prefix("component:") {
-        return event.component.eq_ignore_ascii_case(component.trim());
+        let component = component.trim();
+        return event.component.eq_ignore_ascii_case(component)
+            || matches!(
+                (component, event.component),
+                ("layout", "Framework") | ("scheme", "Schematic") | ("canvas", "Schematic")
+            );
     }
     query.is_empty()
         || [

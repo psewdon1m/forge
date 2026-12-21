@@ -16,13 +16,33 @@ export function WavelengthPlot({ pixels, sourceKey, expanded, projectId, id, pip
   const [cursor, setCursor] = useState<number>();
   const generation = useSyncExternalStore(subscribeScopeAcceleration, scopeAccelerationVersion);
   const [result, setResult] = useState<{ sourceKey?: string; measurement: Measurement }>();
+  const enqueue = useRef<(frame: ImageData) => void>(undefined);
   useEffect(() => {
-    if (!pixels) return;
-    let current = true;
-    void requestWavelengthAnalysis(pixels).then(measurement => {
-      if (current) setResult({ sourceKey, measurement });
-    });
-    return () => { current = false; };
+    let stopped = false;
+    let working = false;
+    let pending: ImageData | undefined;
+    async function measure() {
+      working = true;
+      while (!stopped && pending) {
+        const frame = pending;
+        pending = undefined;
+        try {
+          const measurement = await requestWavelengthAnalysis(frame);
+          if (!stopped) setResult({ sourceKey, measurement });
+        } catch {
+          if (!stopped) setResult(undefined);
+        }
+      }
+      working = false;
+    }
+    enqueue.current = frame => {
+      pending = frame;
+      if (!working) void measure();
+    };
+    return () => { stopped = true; enqueue.current = undefined; };
+  }, [sourceKey, generation]);
+  useEffect(() => {
+    if (pixels) enqueue.current?.(pixels);
   }, [pixels, sourceKey, generation]);
   const measurement = pixels && result?.sourceKey === sourceKey ? result?.measurement : undefined;
   const backend = measurement?.backend;

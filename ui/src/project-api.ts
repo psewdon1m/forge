@@ -582,8 +582,9 @@ export type ProjectChange =
   | { kind: 'restoreRevision'; revision: number };
 type ProjectError = { code: string; message: string; currentRevision?: number; correlationId?: string };
 export type ProjectRevision = { revision: number; actor: string; reason: string; occurredAt: string; digest: string };
+export type RecentCanvasBox = ProjectPosition & ProjectNodeSize & { id: string; color?: SpaceColor };
 export type RecentProject = { id: string; title: string; openedAt: string; createdAt?: string; revisedAt?: string;
-  graph?: { nodes: { id: string; x: number; y: number; width: number; height: number }[]; links: [string, string][] }; };
+  graph?: { nodes: (RecentCanvasBox & { arrow?: { points: ProjectPosition[] } })[]; groups?: RecentCanvasBox[]; links: [string, string][] }; };
 export type Reply<T> = { ok: true; value: T; warning?: string } | { ok: false; error: ProjectError };
 export type FileDrop = { clientX: number; clientY: number; galleryId?: string; schemeId?: string; layoutId?: string; datasetCell?: DatasetCellAddress; reply: Reply<string> };
 export type BackupInfo = {
@@ -646,11 +647,11 @@ export type CalendarEntry = {
 export type SiteData = { reference: SiteReference | null; url?: string; anonymous?: boolean };
 export type CinemaClock = 'htmlVideo' | 'playerApi' | 'accessibleClock';
 export type CinemaCapture = 'videoRegion' | 'videoFrame' | 'pageRegion';
-export type CinemaEntry = { id: string } & (
+export type CinemaEntry = { id: string; occurredAt?: string } & (
   { kind: 'note'; timeMs: number | null; text: string } |
   { kind: 'capture'; timeMs: number | null; name: string; image: GalleryItem } |
   { kind: 'test'; clock: CinemaClock | null; capture: CinemaCapture | null; protected: boolean });
-export type CinemaJournal = { url: string | null; sessions: { url: string; entries: CinemaEntry[]; markdown: GalleryItem }[] };
+export type CinemaJournal = { url: string | null; patch?: GalleryItem; sessions: { url: string; entries: CinemaEntry[]; markdown: GalleryItem }[] };
 export type CinemaAction = { kind: 'open' | 'capture' | 'test' } | { kind: 'note'; text: string } |
   { kind: 'delete'; id: string } | { kind: 'setTime'; id: string; timeMs: number };
 export type SourceBookmark = { url: string; title?: string };
@@ -701,7 +702,7 @@ export type ModelReview = {
 export type ModelResult = { id: string; occurredAt: number; provider: ModelProvider; model: string; digest: string;
   responseSha256: string; text: string; materials: ModelManifestItem[] };
 export type SiteBounds = { x: number; y: number; width: number; height: number };
-export type SiteAction = 'back' | 'forward' | 'reload' | 'hard-reload' | 'mute' | 'disable-proxy' | 'login' | 'discard-login' | 'save-download' | 'cancel-download' | 'dismiss-download' | 'clear';
+export type SiteAction = 'cinema-play' | 'cinema-pause' | 'back' | 'forward' | 'reload' | 'hard-reload' | 'mute' | 'disable-proxy' | 'login' | 'discard-login' | 'save-download' | 'cancel-download' | 'dismiss-download' | 'clear';
 export type SiteCommand = { action: 'go'; address: string } | { action: 'set-proxy'; link: string } |
   { action: 'cinema-focus'; journal: boolean } | { action: SiteAction };
 export type SiteState = {
@@ -735,7 +736,8 @@ declare global {
         openDraft(id: string): Promise<Reply<ProjectView>>;
         discardDraft(id: string): Promise<Reply<null>>;
         open(): Promise<Reply<ProjectView | null>>;
-        recent(): Promise<Reply<RecentProject[]>>;
+        recent(withPreview?: boolean): Promise<Reply<RecentProject[]>>;
+        recentMeasure(input: { projectId: string; boxes: RecentCanvasBox[] }): Promise<Reply<boolean>>;
         openRecent(id: string): Promise<Reply<ProjectView>>;
         openInBackground(input: { id: string; draft: boolean }): Promise<Reply<{ id: string; title: string; folderName: string; temporary: boolean }>>;
         removeRecent(input: { id: string; mode: 'forget' | 'delete' }): Promise<Reply<{ removed: boolean; closed: boolean } | null>>;
@@ -769,6 +771,7 @@ declare global {
         onWorkflow(listener: (event: import('./workflow-controls').WorkflowEvent) => void): () => void;
         apply(request: { projectId: string; operationId: string; baseRevision: number; change: ProjectChange }): Promise<Reply<{ revision: number }>>;
         clipboardRead(projectId: string): Promise<Reply<{ kind: 'text'; text: string } | { kind: 'image'; token: string } | { kind: 'files'; token: string } | null>>;
+        copyAssetImage(input: AssetSelection): Promise<Reply<boolean>>;
         clipboardWrite(projectId: string, text: string): Promise<Reply<null>>;
         datasetClipboardWrite(projectId: string, text: string): Promise<Reply<null>>;
         saveViewport(input: { projectId: string; viewport: ProjectViewport; nodeId?: string }): Promise<Reply<null>>;
@@ -818,15 +821,19 @@ declare global {
         schemeRead(input: { projectId: string }): Promise<Reply<{ name: string; document: SchemeDocument } | null>>;
         schemeGraph(input: { projectId: string; nodeId: string; sourceRevision?: string }): Promise<Reply<SchemeGraph & { sourceRevision: string }>>;
         schemeExport(input: { projectId: string; nodeId: string; baseRevision: number }): Promise<Reply<boolean>>;
-        siteAttach(input: { projectId: string; nodeId: string; lease: string; sourceUrl?: string }): Promise<Reply<boolean>>;
+        schemeExportPdf(input: { projectId: string; nodeId: string; baseRevision: number;
+          width: number; height: number; svg: string }): Promise<Reply<boolean>>;
+        siteAttach(input: { projectId: string; nodeId: string; lease: string; sourceUrl?: string; sourceId?: string }): Promise<Reply<boolean>>;
         siteDetach(lease: string): Promise<Reply<boolean>>;
-        siteBounds(input: { lease: string; bounds: SiteBounds | null; journalInset?: number }): Promise<Reply<boolean>>;
+        siteBounds(input: { lease: string; bounds: SiteBounds | null }): Promise<Reply<boolean>>;
+        cinemaPalette(input: { projectId: string; nodeId: string }): Promise<Reply<Swatch[]>>;
         cinemaEdit(input: { lease: string; action: CinemaAction }): Promise<Reply<{ revision: number; journal: CinemaJournal }>>;
         onCinemaShortcut(listener: (value: { lease: string; action: 'capture' | 'toggle' }) => void): () => void;
         siteCommand(input: { lease: string } & SiteCommand): Promise<Reply<boolean>>;
         sitePreview(input: { projectId: string; nodeId: string; loaded?: boolean }): Promise<Reply<{ image: string; playing?: boolean } | null>>;
-        sitePreviewPlayback(input: { projectId: string; nodeId: string; action: 'play' | 'pause' }): Promise<Reply<boolean>>;
-        sourcePreview(input: { projectId: string; nodeId: string; url: string }): Promise<Reply<{ image: string; title: string } | null>>;
+        sourceGateStatus(input: { projectId: string; nodeId: string }): Promise<Reply<NonNullable<SiteState['proxy']>>>;
+        sourceGateSet(input: { projectId: string; nodeId: string; link: string | null }): Promise<Reply<NonNullable<SiteState['proxy']>>>;
+        sourcePreview(input: { projectId: string; sourceId: string; nodeId: string; url: string }): Promise<Reply<{ image: string; title: string } | null>>;
         onSiteState(listener: (value: { lease: string; state: SiteState }) => void): () => void;
         onSiteEscape(listener: (lease: string) => void): () => void;
         onSiteWheelBack(listener: (lease: string) => void): () => void;

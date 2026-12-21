@@ -40,7 +40,7 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill(title);
   await page.getByRole('button', { name: 'Create project', exact: true }).click();
-  await chromeCommand(page, 'New node', 'Scheme');
+  await chromeCommand(page, 'New node', 'Schematic');
   await chromeCommand(page, 'New node', 'Pipeline');
   const { space } = await view();
   const projectId = space.projectId;
@@ -228,10 +228,10 @@ try {
     .toBe('Text before duplication');
   await spaceCanvas.focus();
 
-  let scheme = await open(schemeId, 'Scheme');
+  let scheme = await open(schemeId, 'Schematic');
   await reset();
-  await expect(status('Scheme')).toContainText('0 objects · 0 links');
-  await checkZoom('Scheme', scheme);
+  await expect(status('Schematic')).toContainText('0 objects · 0 links');
+  await checkZoom('Schematic', scheme);
   await add(scheme, 130, 105, 'New node', 'Checklist');
   await expect.poll(async () => (await doc(schemeId)).elements.length).toBe(1);
   const checklist = (await doc(schemeId)).elements[0];
@@ -250,9 +250,9 @@ try {
   const arrow = diagram.elements.find(item => item.kind === 'arrow');
   assert.equal(arrow.arrow.from, checklist.id);
   assert.equal(arrow.arrow.to, figure.id);
-  await expect(status('Scheme')).toContainText('3 objects · 1 links');
+  await expect(status('Schematic')).toContainText('3 objects · 1 links');
 
-  await right(scheme, 40, 45, 'Group', 'Scheme actions');
+  await right(scheme, 40, 45, 'Group', 'Schematic actions');
   await drag(await at(scheme, 90, 80), await at(scheme, 695, 320));
   await expect.poll(async () => (await doc(schemeId)).groups?.length).toBe(1);
   const group = (await doc(schemeId)).groups[0];
@@ -260,19 +260,19 @@ try {
   const border = card(scheme, group.id).locator('.space-group-top');
   await color(border, 'Teal');
   await expect(card(scheme, group.id).locator('.space-group')).toHaveCSS('border-top-color', 'rgb(25, 105, 108)');
-  await expect(mapNode('Scheme', group.id)).toHaveCSS('stroke', 'rgb(25, 105, 108)');
+  await expect(mapNode('Schematic', group.id)).toHaveCSS('stroke', 'rgb(25, 105, 108)');
   const shape = card(scheme, figure.id).locator('.scheme-shape');
   await color(shape, 'Blue');
   await expect(shape.locator('.scheme-figure')).toHaveCSS('stroke', 'rgb(49, 95, 155)');
-  await expect(mapNode('Scheme', figure.id)).toHaveCSS('stroke', 'rgb(49, 95, 155)');
+  await expect(mapNode('Schematic', figure.id)).toHaveCSS('stroke', 'rgb(49, 95, 155)');
   await shape.click({ button: 'right' });
   await menuItem('Object actions', 'Reset color').click();
-  await expect(mapNode('Scheme', figure.id)).not.toHaveAttribute('data-space-color', 'blue');
+  await expect(mapNode('Schematic', figure.id)).not.toHaveAttribute('data-space-color', 'blue');
   await color(shape, 'Violet');
   const schemeArrow = card(scheme, arrow.id);
   await clickArrow(schemeArrow, { button: 'right' });
   await swatch(await openColors(), 'Amber').click();
-  await checkArrowColor(schemeArrow, mapNode('Scheme', arrow.id), 'rgb(138, 88, 13)');
+  await checkArrowColor(schemeArrow, mapNode('Schematic', arrow.id), 'rgb(138, 88, 13)');
   await shape.click();
   await page.keyboard.down('Shift');
   try { await clickArrow(schemeArrow); } finally { await page.keyboard.up('Shift'); }
@@ -282,8 +282,8 @@ try {
   const schemeColors = await openColors();
   await expect(schemeColors.getByRole('menuitemradio', { checked: true })).toHaveCount(0);
   await swatch(schemeColors, 'Green').click();
-  await checkArrowColor(schemeArrow, mapNode('Scheme', arrow.id), 'rgb(46, 104, 66)');
-  await expect(mapNode('Scheme', figure.id)).toHaveAttribute('data-space-color', 'green');
+  await checkArrowColor(schemeArrow, mapNode('Schematic', arrow.id), 'rgb(46, 104, 66)');
+  await expect(mapNode('Schematic', figure.id)).toHaveAttribute('data-space-color', 'green');
   await border.click({ button: 'right' });
   await menuItem('Object actions', 'Rename group').click();
   await scheme.getByRole('textbox', { name: 'Group name' }).fill('Planning');
@@ -302,7 +302,7 @@ try {
   assert.deepEqual((await doc(schemeId)).groups[0].frame.position, groupAfter);
   await border.click({ button: 'right' });
   await menuItem('Object actions', 'Copy').click();
-  await right(scheme, 720, 430, 'Paste', 'Scheme actions');
+  await right(scheme, 720, 430, 'Paste', 'Schematic actions');
   await expect.poll(async () => (await doc(schemeId)).groups.length).toBe(2);
   const copied = (await doc(schemeId)).groups[1];
   assert.ok(copied.members.every(id => !group.members.includes(id)));
@@ -327,11 +327,11 @@ try {
   await expect(scheme.locator('.note-linked-value')).toHaveText(['- [x] Verify text route', '- [x] Verify text route']);
   const schemeCamera = await pan(scheme, schemeId, await center(card(scheme, figure.id)));
   await back();
-  scheme = await open(schemeId, 'Scheme');
+  scheme = await open(schemeId, 'Schematic');
   await expect.poll(() => scheme.locator('.react-flow__viewport').evaluate(el => new DOMMatrix(getComputedStyle(el).transform).e)).toBeCloseTo(schemeCamera.x);
-  await expect(mapNode('Scheme', group.id)).toHaveAttribute('data-space-color', 'teal');
-  await expect(mapNode('Scheme', figure.id)).toHaveAttribute('data-space-color', 'green');
-  await expect(mapNode('Scheme', arrow.id)).toHaveAttribute('data-space-color', 'green');
+  await expect(mapNode('Schematic', group.id)).toHaveAttribute('data-space-color', 'teal');
+  await expect(mapNode('Schematic', figure.id)).toHaveAttribute('data-space-color', 'green');
+  await expect(mapNode('Schematic', arrow.id)).toHaveAttribute('data-space-color', 'green');
   await expect(scheme.locator('.note-linked-value')).toHaveText(['- [x] Verify text route', '- [x] Verify text route']);
   await back();
 
@@ -408,7 +408,7 @@ try {
   assert.equal((await doc(pipelineId)).lines.filter(link => link.from === junction.id).length, 2);
   await expect(card(restored, stage.id).locator('.space-group-top')).toHaveCount(1);
   await expect(mapNode('Pipeline', stage.id)).toHaveAttribute('data-space-color', 'amber');
-  console.log('Space and Scheme arrow colors, mixed selection, minimap colors, canvas interactions and persistence PASS.');
+  console.log('Space and Schematic arrow colors, mixed selection, minimap colors, canvas interactions and persistence PASS.');
 } catch (error) {
   console.error(error);
   throw error;

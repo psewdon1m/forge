@@ -13,6 +13,8 @@ pub struct Journal {
     pub url: Option<String>,
     #[serde(default)]
     pub sessions: Vec<Session>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<GalleryItem>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -32,17 +34,23 @@ pub struct Session {
 pub enum Entry {
     Note {
         id: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        occurred_at: Option<String>,
         time_ms: Option<u64>,
         text: String,
     },
     Capture {
         id: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        occurred_at: Option<String>,
         time_ms: Option<u64>,
         name: String,
         image: GalleryItem,
     },
     Test {
         id: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        occurred_at: Option<String>,
         clock: Option<Clock>,
         capture: Option<Capture>,
         protected: bool,
@@ -122,7 +130,7 @@ pub(crate) fn portal(content: &Content) -> bool {
 impl Journal {
     pub(crate) fn decode(payload: &str) -> Result<Self> {
         let value: Self = serde_json::from_str(payload)
-            .map_err(|_| Error::Invalid("Invalid Cinema Viewer journal"))?;
+            .map_err(|_| Error::Invalid("Invalid Cinema journal"))?;
         value.validate()?;
         Ok(value)
     }
@@ -130,14 +138,14 @@ impl Journal {
     pub(crate) fn from_content(content: &Content) -> Result<Self> {
         match content {
             Content::Portal { payload, .. } if portal(content) => Self::decode(payload),
-            _ => Err(Error::Invalid("Choose a Cinema Viewer")),
+            _ => Err(Error::Invalid("Choose a Cinema node")),
         }
     }
 
     pub(crate) fn store(self, content: &mut Content) -> Result<()> {
         self.validate()?;
         if !portal(content) {
-            return Err(Error::Invalid("Choose a Cinema Viewer"));
+            return Err(Error::Invalid("Choose a Cinema node"));
         }
         if let Content::Portal { payload, .. } = content {
             *payload = serde_json::to_string(&self)?;
@@ -153,16 +161,19 @@ impl Journal {
                 || session.markdown.is_none()
                 || session.entries.len() >= 5000
             {
-                return Err(Error::Invalid("Invalid Cinema Viewer session"));
+                return Err(Error::Invalid("Invalid Cinema session"));
             }
             let mut ids = HashSet::new();
             let mut names = HashSet::new();
             for entry in &session.entries {
                 if entry.id().is_nil()
                     || !ids.insert(entry.id())
+                    || entry
+                        .occurred_at()
+                        .is_some_and(|date| !crate::checklist::valid_utc(date))
                     || entry.time().is_some_and(|time| time >= MAX_TIME_MS)
                 {
-                    return Err(Error::Invalid("Invalid Cinema Viewer event"));
+                    return Err(Error::Invalid("Invalid Cinema event"));
                 }
                 match entry {
                     Entry::Note { text, .. }
@@ -170,7 +181,7 @@ impl Journal {
                             || text.len() > 16 * 1024
                             || text.contains('\0') =>
                     {
-                        return Err(Error::Invalid("Enter a Cinema Viewer note of up to 16 KiB"));
+                        return Err(Error::Invalid("Enter a Cinema message of up to 16 KiB"));
                     }
                     Entry::Capture { name, .. }
                         if name.len() > 40
@@ -182,7 +193,7 @@ impl Journal {
                             })
                             || !names.insert(name.as_str()) =>
                     {
-                        return Err(Error::Invalid("Invalid Cinema Viewer frame name"));
+                        return Err(Error::Invalid("Invalid Cinema frame name"));
                     }
                     _ => {}
                 }
@@ -193,7 +204,7 @@ impl Journal {
             .as_ref()
             .is_some_and(|url| !urls.contains(url.as_str()))
         {
-            return Err(Error::Invalid("Invalid Cinema Viewer address"));
+            return Err(Error::Invalid("Invalid Cinema address"));
         }
         Ok(())
     }
@@ -211,6 +222,14 @@ impl Entry {
     pub(crate) fn id(&self) -> Uuid {
         match self {
             Self::Note { id, .. } | Self::Capture { id, .. } | Self::Test { id, .. } => *id,
+        }
+    }
+
+    fn occurred_at(&self) -> Option<&str> {
+        match self {
+            Self::Note { occurred_at, .. }
+            | Self::Capture { occurred_at, .. }
+            | Self::Test { occurred_at, .. } => occurred_at.as_deref(),
         }
     }
 
@@ -267,21 +286,28 @@ impl Session {
     }
 
     pub(crate) fn markdown_text(&self) -> String {
-        let mut text = format!(
-            "# Cinema Viewer\n\n<{}>\n",
-            self.url.replace(['<', '>'], "")
-        );
+        let mut text = String::from("# Cinema\n");
+        self.write_chat(&mut text, "");
+        text
+    }
+
+    pub(crate) fn write_chat(&self, text: &mut String, frame_prefix: &str) {
+        let _ = writeln!(text, "\n## <{}>", self.url.replace(['<', '>'], ""));
         for entry in &self.entries {
             let time = entry.time().map_or_else(|| "No timecode".into(), timecode);
+            let date = entry.occurred_at().unwrap_or("Date unavailable");
             match entry {
                 Entry::Note { text: note, .. } => {
-                    let _ = writeln!(text, "\n### {time}\n");
+                    let _ = writeln!(text, "\n### {time} · {date}\n");
                     for line in note.lines() {
                         let _ = writeln!(text, "> {line}");
                     }
                 }
                 Entry::Capture { name, .. } => {
-                    let _ = writeln!(text, "\n### {time}\n\n![{time}]({name})");
+                    let _ = writeln!(
+                        text,
+                        "\n### {time} · {date}\n\n![{time}]({frame_prefix}{name})"
+                    );
                 }
                 Entry::Test {
                     clock,
@@ -296,13 +322,12 @@ impl Session {
                     };
                     let _ = writeln!(
                         text,
-                        "\n### Playback test\n\n- Timecode: {}\n- Capture: {capture}",
+                        "\n### Playback test · {date}\n\n- Timecode: {}\n- Capture: {capture}",
                         clock.map_or("Manual", Clock::label)
                     );
                 }
             }
         }
-        text
     }
 }
 

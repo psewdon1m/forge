@@ -1,41 +1,51 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 function onFileDrop(listener) {
+  const nativeFiles = data => data && (Array.from(data.types).includes('Files') ||
+    data.files.length > 0 || Array.from(data.items).some(item => item.kind === 'file'));
   const dragover = event => {
-    if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
+    if (nativeFiles(event.dataTransfer)) event.preventDefault();
   };
   const drop = async event => {
-    if (!event.dataTransfer?.types.includes('Files')) return;
+    const data = event.dataTransfer;
+    if (!event.isTrusted || !nativeFiles(data)) return;
     event.preventDefault();
-    if (!event.isTrusted || !(event.target instanceof Element)) return;
-    const zone = event.target.closest('[data-forge-file-drop]');
-    if (!zone) return;
-    const targetId = zone.getAttribute('data-forge-file-drop') || undefined;
-    const cell = zone.hasAttribute('data-forge-dataset-sheet') ? {
+    const { clientX, clientY } = event;
+    const targetElement = event.target instanceof Element ? event.target : document.elementFromPoint(clientX, clientY);
+    const zone = targetElement?.closest('[data-forge-file-drop]') ??
+      targetElement?.closest('.workspace')?.querySelector('.space-canvas[data-forge-file-drop]:not([hidden])');
+    const targetId = zone?.getAttribute('data-forge-file-drop') || undefined;
+    const cell = zone?.hasAttribute('data-forge-dataset-sheet') ? {
       nodeId: targetId,
       sheet: Number(zone.getAttribute('data-forge-dataset-sheet')),
       row: Number(zone.getAttribute('data-forge-dataset-row')),
       column: Number(zone.getAttribute('data-forge-dataset-column')),
     } : undefined;
-    const target = zone.hasAttribute('data-forge-layout-drop') ? { layoutId: targetId }
-      : zone.hasAttribute('data-forge-scheme-drop') ? { schemeId: targetId }
+    const target = zone?.hasAttribute('data-forge-layout-drop') ? { layoutId: targetId }
+      : zone?.hasAttribute('data-forge-scheme-drop') ? { schemeId: targetId }
       : cell ? { datasetCell: cell } : { galleryId: targetId };
-    const { clientX, clientY } = event;
-    const files = event.dataTransfer.files;
-    try {
-      if (files.length === 0 || files.length > (cell ? 1 : 50)) throw new Error('Invalid file count');
-      const paths = Array.from(files, file => webUtils.getPathForFile(file));
-      listener({ clientX, clientY, ...target, reply: await ipcRenderer.invoke('forge:project:register-drop', paths) });
-    } catch {
-      listener({ clientX, clientY, ...target, reply: { ok: false, error: { code: 'INVALID_INPUT',
-        message: cell ? 'Drop one local file into a cell.' : 'Drop between 1 and 50 local files.' } } });
+    const files = data.files.length ? Array.from(data.files) :
+      Array.from(data.items).filter(item => item.kind === 'file').map(item => item.getAsFile()).filter(Boolean);
+    const registration = { single: Boolean(cell) };
+    if (!zone) registration.issue = 'outside';
+    else if (!files.length) registration.issue = 'virtual';
+    else if (files.length <= (cell ? 1 : 50)) {
+      registration.paths = files.map(file => {
+        try { return webUtils.getPathForFile(file); }
+        catch { return ''; }
+      });
+      if (registration.paths.some(file => !file)) registration.issue = 'virtual';
     }
+    let reply;
+    try { reply = await ipcRenderer.invoke('forge:project:register-drop', registration); }
+    catch { reply = { ok: false, error: { code: 'IMPORT_UNAVAILABLE', message: 'Forge could not receive the dropped files.' } }; }
+    listener({ clientX, clientY, ...target, reply });
   };
-  globalThis.addEventListener('dragover', dragover);
-  globalThis.addEventListener('drop', drop);
+  globalThis.addEventListener('dragover', dragover, true);
+  globalThis.addEventListener('drop', drop, true);
   return () => {
-    globalThis.removeEventListener('dragover', dragover);
-    globalThis.removeEventListener('drop', drop);
+    globalThis.removeEventListener('dragover', dragover, true);
+    globalThis.removeEventListener('drop', drop, true);
   };
 }
 
@@ -80,7 +90,8 @@ contextBridge.exposeInMainWorld('forge', {
     openDraft: id => ipcRenderer.invoke('forge:project:open-draft', id),
     discardDraft: id => ipcRenderer.invoke('forge:project:discard-draft', id),
     open: () => ipcRenderer.invoke('forge:project:open'),
-    recent: () => ipcRenderer.invoke('forge:project:recent'),
+    recent: withPreview => ipcRenderer.invoke('forge:project:recent', withPreview),
+    recentMeasure: input => ipcRenderer.invoke('forge:project:recent-measure', input),
     openRecent: id => ipcRenderer.invoke('forge:project:open-recent', id),
     openInBackground: input => ipcRenderer.invoke('forge:project:open-in-background', input),
     removeRecent: input => ipcRenderer.invoke('forge:project:remove-recent', input),
@@ -126,6 +137,7 @@ contextBridge.exposeInMainWorld('forge', {
     },
     apply: request => ipcRenderer.invoke('forge:project:apply', request),
     clipboardRead: projectId => ipcRenderer.invoke('forge:project:clipboard-read', { projectId }),
+    copyAssetImage: input => ipcRenderer.invoke('forge:project:copy-asset-image', input),
     clipboardWrite: (projectId, text) => ipcRenderer.invoke('forge:project:clipboard-write', { projectId, text }),
     datasetClipboardWrite: (projectId, text) => ipcRenderer.invoke('forge:project:dataset-clipboard-write', { projectId, text }),
     saveViewport: input => ipcRenderer.invoke('forge:project:viewport', input),
@@ -172,14 +184,17 @@ contextBridge.exposeInMainWorld('forge', {
     schemeRead: input => ipcRenderer.invoke('forge:project:scheme-read', input),
     schemeGraph: input => ipcRenderer.invoke('forge:project:scheme-graph', input),
     schemeExport: input => ipcRenderer.invoke('forge:project:scheme-export', input),
+    schemeExportPdf: input => ipcRenderer.invoke('forge:project:scheme-export-pdf', input),
     sitePreview: input => ipcRenderer.invoke('forge:project:site-preview', input),
-    sitePreviewPlayback: input => ipcRenderer.invoke('forge:project:site-preview-playback', input),
+    sourceGateStatus: input => ipcRenderer.invoke('forge:project:source-gate-status', input),
+    sourceGateSet: input => ipcRenderer.invoke('forge:project:source-gate-set', input),
     sourcePreview: input => ipcRenderer.invoke('forge:project:source-preview', input),
     siteAttach: input => ipcRenderer.invoke('forge:project:site-attach', input),
     siteDetach: lease => ipcRenderer.invoke('forge:project:site-detach', lease),
     siteBounds: input => ipcRenderer.invoke('forge:project:site-bounds', input),
     siteCommand: input => ipcRenderer.invoke('forge:project:site-command', input),
     cinemaEdit: input => ipcRenderer.invoke('forge:project:cinema-edit', input),
+    cinemaPalette: input => ipcRenderer.invoke('forge:project:cinema-palette', input),
     onCinemaShortcut: listener => {
       const handler = (_event, value) => listener(value);
       ipcRenderer.on('forge:cinema:shortcut', handler);

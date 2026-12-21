@@ -172,7 +172,7 @@ export function LayoutPlain({ projectId, nodeId, config, inputs, importRevision,
     setMaskStatus('Applying Auto Mask…');
     const target = focused && !focused.locked && focused.layer.source === input.id ? focused.layer.id : undefined;
     try {
-      if (!await flush()) throw new Error('Could not save Layout before applying Auto Mask.');
+      if (!await flush()) throw new Error('Could not save Framework before applying Auto Mask.');
       const generated = importedLayoutSource(nodeId, await onAutoMask(input.asset.versionId));
       if (target) changeLayers(frame.id, new Map([[target, { source: generated.id }]]));
       else {
@@ -594,7 +594,7 @@ export function LayoutPlain({ projectId, nodeId, config, inputs, importRevision,
     const write = Promise.resolve().then(async () => {
       for (const board of snapshot.frames) validateLayoutFrame(board);
       const success = await snapshot.onSave({ ...snapshot.config, ...snapshot.workspace });
-      if (!success) throw new Error('Could not autosave Layout.');
+      if (!success) throw new Error('Could not autosave Framework.');
       lastSaved.current = snapshot.savedState;
       hasSaved.current = true;
       setSaved(snapshot.savedState);
@@ -602,7 +602,7 @@ export function LayoutPlain({ projectId, nodeId, config, inputs, importRevision,
       latestDraft.current.onDirty(latestDraft.current.savedState !== snapshot.savedState);
       return true;
     }).catch(error => {
-      setFailure({ state: snapshot.savedState, message: error instanceof Error ? error.message : 'Could not autosave Layout.' });
+      setFailure({ state: snapshot.savedState, message: error instanceof Error ? error.message : 'Could not autosave Framework.' });
       return false;
     }).finally(() => {
       pendingSave.current = undefined;
@@ -683,7 +683,7 @@ export function LayoutPlain({ projectId, nodeId, config, inputs, importRevision,
           disabled={!canUngroup} onClick={ungroup}>Ungroup</button>
         <button type="button" title="Delete selection (Delete or Backspace)" aria-label="Delete selection" disabled={!removable} onClick={remove}><Trash2 size={15}/></button>
       </div>
-      <ul ref={treeList} className="layout-frame-list" aria-label="Layout elements" tabIndex={-1}
+      <ul ref={treeList} className="layout-frame-list" aria-label="Framework elements" tabIndex={-1}
         onPointerDown={event => {
           suppressClick.current = false;
           const target = event.target as Element;
@@ -729,7 +729,7 @@ export function LayoutPlain({ projectId, nodeId, config, inputs, importRevision,
       </ul>
     </LayoutDockPanel>;
 
-  return <section className="layout-plain" aria-label="Layout" tabIndex={-1} data-rulers={showRulers} style={{
+  return <section className="layout-plain" aria-label="Framework" tabIndex={-1} data-rulers={showRulers} style={{
       '--layout-left-count': openDocks.left.length, '--layout-right-count': openDocks.right.length,
       '--layout-canvas': paintColor(canvasColor), '--layout-canvas-ink': workspaceInk(paintColor(canvasColor)),
       '--layout-panel': paintColor(panels), '--layout-panel-ink': workspaceInk(paintColor(panels)),
@@ -746,7 +746,7 @@ export function LayoutPlain({ projectId, nodeId, config, inputs, importRevision,
         <div className="layout-topbar-end">
           <div className="layout-publish">
             <LayoutQuickExport projectId={projectId} disabled={disabled} included={included} selected={selectedFrames} run={runExport}/>
-            {saving && <output className="workflow-status" data-state="running">Saving Layout…</output>}
+            {saving && <output className="workflow-status" data-state="running">Saving Framework…</output>}
             {saveError && <output className="workflow-status" data-state="error" role="alert">{saveError}</output>}
             {status && <output className="workflow-status" data-state={status.state}>{status.detail ?? status.state}</output>}
           </div>

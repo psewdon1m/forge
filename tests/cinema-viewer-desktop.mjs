@@ -7,6 +7,7 @@ import { createServer } from 'node:https';
 import path from 'node:path';
 import executablePath from 'electron';
 import { _electron, expect } from '@playwright/test';
+import { strFromU8, unzipSync } from 'fflate';
 import { chromeCommand, openSpaceNode } from './chrome-command.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -22,8 +23,11 @@ execFileSync(openssl, ['req', '-x509', '-newkey', 'rsa:2048', '-noenc', '-days',
   '-keyout', keyFile, '-out', certificateFile], { windowsHide: true, stdio: 'ignore' });
 assert(process.env.FORGE_MEDIA_FFMPEG, 'Set the path to the qualification FFmpeg.');
 execFileSync(process.env.FORGE_MEDIA_FFMPEG,
-  ['-v', 'error', '-f', 'lavfi', '-i', 'color=tomato:size=320x180:rate=12', '-t', '18',
-    '-c:v', 'libx264', '-threads', '1', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', movie],
+  ['-v', 'error', '-f', 'lavfi', '-i', 'color=white:size=320x180:rate=12',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '18',
+    '-vf', ['red', 'lime', 'blue', 'yellow', 'magenta', 'cyan'].map((color, index) =>
+      'drawbox=x=' + (index * 52) + ':y=0:w=52:h=180:c=' + color + ':t=fill').join(','),
+    '-c:v', 'libx264', '-c:a', 'aac', '-threads', '1', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', movie],
   { windowsHide: true });
 const [key, cert, media] = await Promise.all([readFile(keyFile), readFile(certificateFile), readFile(movie)]);
 function sendVideo(request, response) {
@@ -88,12 +92,15 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name', { exact: true }).fill(title);
   await button('Create project').click();
-  await chromeCommand(page, 'New node', 'Cinema Viewer');
+  await chromeCommand(page, 'New node', 'Cinema');
   await chromeCommand(page, 'New node', 'Saver');
+  await chromeCommand(page, 'New node', 'Saver');
+  await chromeCommand(page, 'New node', 'Signal Button');
   const initial = (await view()).space;
   const projectId = initial.projectId;
   const cinema = initial.nodes.find(node => node.content.typeId === 'forge.cinema-viewer');
-  const saver = initial.nodes.find(node => node.content.typeId === 'forge.saver');
+  const [saver, patchSaver] = initial.nodes.filter(node => node.content.typeId === 'forge.saver');
+  const signal = initial.nodes.find(node => node.content.typeId === 'forge.signal-button');
   const note = { id: randomUUID(), label: 'Video link', position: { x: 40, y: 160 }, content: { kind: 'note', text: videoUrl } };
   const apply = async change => value(await api('apply', {
     projectId, operationId: randomUUID(), baseRevision: (await view()).revision, change,
@@ -106,6 +113,12 @@ try {
   await apply({ kind: 'connect', id: batchLink, source: { nodeId: cinema.id, portId: 'batch' },
     target: { nodeId: saver.id, portId: 'files' } });
   await apply({ kind: 'editWorkflow', id: saver.id, config: { folder: 'cinema' } });
+  await apply({ kind: 'editWorkflow', id: patchSaver.id, config: { folder: 'cinema-patch' } });
+  const patchLink = randomUUID();
+  await apply({ kind: 'connect', id: patchLink, source: { nodeId: cinema.id, portId: 'patch' }, target: { nodeId: patchSaver.id, portId: 'files' } });
+  await apply({ kind: 'connect', id: randomUUID(), source: { nodeId: signal.id, portId: 'signal' }, target: { nodeId: cinema.id, portId: 'trigger' } });
+  await apply({ kind: 'connect', id: randomUUID(), source: { nodeId: cinema.id, portId: 'signal' }, target: { nodeId: patchSaver.id, portId: 'trigger' } });
+  assert.equal(value(await api('runWorkflow', { projectId, nodeId: signal.id })).failed, 1);
   const journal = async () => JSON.parse((await view()).space.nodes.find(node => node.id === cinema.id).content.payload);
   const entries = async () => {
     const saved = await journal();
@@ -114,15 +127,15 @@ try {
   const batch = async () => value(await api('linkedAssets', { projectId, targetId: saver.id, linkId: batchLink, offset: 0, limit: 20 })).items;
   const card = page.locator('.react-flow__node[data-id="' + cinema.id + '"]');
   const address = page.getByLabel('HTTPS address');
-  const panel = page.getByRole('complementary', { name: 'Viewing journal' });
-  const composer = page.getByLabel('Journal note');
+  const panel = page.getByRole('complementary', { name: 'Cinema chat' });
+  const composer = page.getByLabel('Cinema message');
   await chromeCommand(page, 'File', 'Revert to Saved Project…');
-  await expect(card.locator('.react-flow__handle.target')).toHaveCount(1);
-  await expect(card.locator('.react-flow__handle.source')).toHaveCount(1);
+  await expect(card.locator('.react-flow__handle.target')).toHaveCount(2);
+  await expect(card.locator('.react-flow__handle.source')).toHaveCount(3);
   await openSpaceNode(page, card);
   await expect(address).toHaveValue(videoUrl);
   const native = (action, input) => app.evaluate(async ({ BrowserWindow }, { action, input }) => {
-    const window = BrowserWindow.getAllWindows().find(candidate => !candidate.getParentWindow());
+    const window = BrowserWindow.getAllWindows().find(candidate => candidate.webContents.getURL().endsWith('/index.html'));
     function guest(parent) {
       for (const child of parent.children) {
         if (!child.getVisible()) continue;
@@ -135,13 +148,43 @@ try {
     if (!contents) return null;
     if (action === 'key') {
       contents.focus();
-      contents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab', modifiers: input ? ['control'] : [] });
-      contents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab', modifiers: input ? ['control'] : [] });
+      const keyCode = input === false ? 'J' : 'Tab';
+      const modifiers = input === true ? ['control'] : input === false ? ['control', 'shift'] : [];
+      contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
+      contents.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
       return true;
     }
-    return contents.executeJavaScript(input);
+    if (action === 'audible') return contents.isCurrentlyAudible();
+    if (action === 'muted') return contents.isAudioMuted();
+    if (action === 'size') return { width: window.getContentBounds().width, innerWidth: await contents.executeJavaScript('innerWidth') };
+    return contents.executeJavaScript(input, action === 'gesture');
   }, { action, input });
-  await expect.poll(() => native('script', 'document.querySelector("video")?.readyState ?? 0')).toBeGreaterThanOrEqual(2);
+  await expect.poll(async () => (await native('script', 'document.querySelector("video")?.readyState ?? 0')) ?? 0, { timeout: 20_000 }).toBeGreaterThanOrEqual(2);
+  await expect(panel).toBeVisible();
+  const dockWidth = await native('script', 'innerWidth');
+  await native('key', 'navigation');
+  await expect(panel).toBeVisible();
+  await button('Expand player').click();
+  await expect(panel).toBeHidden();
+  await expect.poll(() => native('script', 'innerWidth')).toBeGreaterThan(dockWidth);
+  await button('Restore player').click();
+  await expect(panel).toBeVisible();
+  await button('Play video').click();
+  await expect.poll(() => native('script', 'document.querySelector("video").currentTime')).toBeGreaterThan(.2);
+  await expect.poll(() => native('audible')).toBe(true);
+  await button('Mute Cinema').click();
+  await expect.poll(() => native('muted')).toBe(true);
+  await button('Unmute Cinema').click();
+  await expect.poll(() => native('muted')).toBe(false);
+  await button('Pause video').click();
+  await expect.poll(() => native('script', 'document.querySelector("video").paused')).toBe(true);
+  await native('gesture', 'document.querySelector("video").requestFullscreen().catch(error => { window.fullscreenError = error.message; }); true');
+  await expect.poll(() => native('script', 'window.fullscreenError ?? Boolean(document.fullscreenElement)')).toBe(true);
+  await expect.poll(async () => { const bounds = await native('size'); return bounds.innerWidth === bounds.width; }).toBe(true);
+  await native('script', 'document.exitFullscreen().catch(() => {}); true');
+  await expect.poll(() => native('script', 'innerWidth')).toBe(dockWidth);
+  await button('Chat').click();
+  await expect(panel).toBeHidden();
   await native('script', 'document.querySelector("video").currentTime = 7.25');
   await expect.poll(() => native('script', 'document.querySelector("video").currentTime')).toBeCloseTo(7.25);
   await expect(button('Test')).toHaveCSS('border-top-width', '0px');
@@ -158,7 +201,7 @@ try {
   await native('key', false);
   await expect(panel).toBeVisible();
   await expect(composer).toBeFocused();
-  assert.equal(await native('script', 'innerWidth'), width);
+  await expect.poll(() => native('script', 'innerWidth')).toBeLessThan(width);
   await composer.fill('A strong opening shot');
   await composer.press('Enter');
   await expect(panel.getByText('A strong opening shot')).toBeVisible();
@@ -166,7 +209,7 @@ try {
   await panel.getByText('00-00-07-02.png', { exact: true }).click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
   await expect(panel.getByText('00-00-07-02.png')).toHaveCount(0);
-  await composer.press('Tab');
+  await composer.press('Control+Shift+j');
   await expect(panel).toBeHidden();
   const saved = value(await api('runWorkflow', { projectId, nodeId: saver.id }));
   assert.equal(saved.success, 1);
@@ -191,11 +234,13 @@ try {
   await composer.fill('Accessible clock');
   await composer.press('Enter');
   await expect.poll(async () => (await entries()).at(-1)?.timeMs).toBe(852_000);
-  await composer.press('Tab');
+  await composer.press('Control+Shift+j');
   await go('/api');
   await button('Test').click();
   await expect.poll(entries).toMatchObject([{ kind: 'test', clock: 'playerApi', capture: 'pageRegion' }]);
   await go('/untimed');
+  await button('Play video').click();
+  await expect(page.getByText('No controllable video was found.', { exact: false })).toBeVisible();
   await native('key', true);
   await expect.poll(entries).toMatchObject([{ kind: 'capture', timeMs: null, name: 'untimed.png' }]);
   await native('key', false);
@@ -205,7 +250,7 @@ try {
   await panel.getByRole('button', { name: 'Apply' }).click();
   await expect.poll(entries).toMatchObject([{ kind: 'capture', timeMs: 852_000, name: '00-14-12.png' }]);
   await expect.poll(async () => (await batch()).map(asset => asset.name)).toEqual(['notes.md', '00-14-12.png']);
-  await page.getByRole('button', { name: 'Journal', exact: true }).click();
+  await page.getByRole('button', { name: 'Chat', exact: true }).click();
   await go('/protected');
   await expect.poll(() => native('script', 'document.querySelector("video")?.readyState ?? 0')).toBeGreaterThanOrEqual(2);
   await button('Test').click();
@@ -219,6 +264,14 @@ try {
     .map(frame => frame.executeJavaScript('document.querySelector("video").readyState'))))).some(state => state >= 2)).toBe(true);
   await button('Test').click();
   await expect.poll(entries).toMatchObject([{ kind: 'test', clock: 'htmlVideo', capture: 'videoFrame' }]);
+  const iframePlaying = () => app.evaluate(({ webContents }, address) => {
+    const frame = webContents.getAllWebContents().flatMap(contents => contents.mainFrame.frames).find(frame => frame.url === address);
+    return frame?.executeJavaScript('!document.querySelector("video").paused');
+  }, alternate + '/video');
+  await button('Play video').click();
+  await expect.poll(iframePlaying).toBe(true);
+  await button('Pause video').click();
+  await expect.poll(iframePlaying).toBe(false);
   assert.deepEqual((await batch()).map(asset => asset.name), ['notes.md']);
 
   await button('Back').click();
@@ -226,18 +279,54 @@ try {
   await chromeCommand(page, 'File', 'Revert to Saved Project…');
   await openSpaceNode(page, card);
   await expect(address).toHaveValue(origin + '/embed');
-  await button('Journal').click();
+  await expect(panel).toBeVisible();
   await page.getByLabel('Video session').selectOption(videoUrl);
   await expect(panel.getByText('A strong opening shot')).toBeVisible();
   await expect.poll(async () => (await batch()).map(asset => asset.name)).toEqual(['notes.md', '00-00-07.png']);
-  console.log('Cinema Viewer clocks, capture, journal, Batch and Saver PASS:', run);
+  assert.match((await entries()).find(entry => entry.kind === 'note').occurredAt, /^\d{4}-\d{2}-\d{2}T.+Z$/);
+  await button('Palette').click();
+  await expect(panel.getByRole('region', { name: 'Cinema palette' }).locator('li')).toHaveCount(6);
+  const swatches = value(await api('cinemaPalette', { projectId, nodeId: cinema.id }));
+  assert.equal(swatches.reduce((sum, swatch) => sum + swatch.basisPoints, 0), 10_000);
+  const packed = value(await api('runWorkflow', { projectId, nodeId: signal.id }));
+  assert.equal(packed.failed, 0);
+  assert.equal(packed.success, 2);
+  const cinemaLogs = async () => value(await api('logsPage', { before: null, query: 'component:cinema' })).rows;
+  await expect.poll(cinemaLogs).toEqual(expect.arrayContaining([
+    expect.objectContaining({ component: 'Cinema', outcome: 'success', summary: 'Export Cinema ZIP',
+      details: expect.objectContaining({ nodeId: cinema.id }) }),
+    expect.objectContaining({ component: 'Cinema', outcome: 'error', summary: 'Capture Cinema frame',
+      details: expect.objectContaining({ nodeId: cinema.id }), error: expect.objectContaining({ code: 'CINEMA_CAPTURE' }) }),
+    expect.objectContaining({ component: 'Cinema', outcome: 'error', summary: 'Play video in Cinema',
+      details: expect.objectContaining({ nodeId: cinema.id }), error: expect.objectContaining({ code: 'CINEMA_PLAYER' }) }),
+  ]));
+  assert.doesNotMatch(JSON.stringify(await cinemaLogs()), /A strong opening shot|notes\.md|https?:\/\//);
+  const artifact = value(await api('linkedAssets', { projectId, targetId: patchSaver.id, linkId: patchLink, offset: 0, limit: 10 }));
+  assert.deepEqual(artifact.items.map(item => item.name), ['Cinema.zip']);
+  const archive = unzipSync(await readFile(path.join(run, title, 'cinema-patch', 'Cinema.zip')));
+  const shots = Object.keys(archive).filter(name => name.toLowerCase().endsWith('.png'));
+  assert.deepEqual(shots, ['frames/01/00-00-07.png', 'frames/04/00-14-12.png']);
+  const chat = strFromU8(archive['chat.md']);
+  assert.match(chat, /### 00:00:07 · \d{4}-\d{2}-\d{2}T[^\n]+Z\n\n> A strong opening shot/);
+  assert.match(chat, /Accessible clock/);
+  for (const shot of shots) assert.ok(chat.includes('](' + shot + ')'));
+  const paletteSvg = strFromU8(archive['palette.svg']);
+  for (const swatch of swatches) assert.ok(paletteSvg.includes(swatch.hex));
+  console.log('Cinema native and iframe playback, audible audio, fullscreen, dated chat, six swatches and Signal → Patch → Signal PASS:', run);
 } catch (error) {
   const page = await app.firstWindow();
-  await page.screenshot({ path: path.join(run, 'failure.png') }).catch(() => {});
-  console.error('Cinema Viewer qualification:', run);
+  console.error('Cinema qualification:', run);
+  console.error(await page.locator('.site-panel').ariaSnapshot().catch(() => 'No site panel'));
+  console.error(await app.evaluate(({ BrowserWindow, webContents }) => ({
+    windows: BrowserWindow.getAllWindows().map(window => ({ url: window.webContents.getURL(), visible: window.isVisible(),
+      views: window.contentView.children.map(view => ({ visible: view.getVisible(), bounds: view.getBounds(), url: view.webContents?.getURL() })) })),
+    pages: webContents.getAllWebContents().map(contents => contents.getURL()),
+  })).catch(() => undefined));
   throw error;
 } finally {
-  await app.close();
+  const deadline = setTimeout(() => { if (app.process().exitCode === null) app.process().kill(); }, 4500);
+  await app.close().catch(() => {});
+  clearTimeout(deadline);
   fixture.closeAllConnections();
   other.closeAllConnections();
   await Promise.all([new Promise(resolve => fixture.close(resolve)), new Promise(resolve => other.close(resolve))]);

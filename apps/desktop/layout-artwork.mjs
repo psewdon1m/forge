@@ -36,12 +36,12 @@ export function layerTransform(layer) {
 }
 
 function number(value, min, max, label) {
-  if (!Number.isFinite(value) || value < min || value > max) throw new Error(`Invalid Layout ${label}.`);
+  if (!Number.isFinite(value) || value < min || value > max) throw new Error(`Invalid Framework ${label}.`);
   return value;
 }
 
 function color(value) {
-  if (!isLayoutPaint(value)) throw new Error('Choose a valid Layout paint.');
+  if (!isLayoutPaint(value)) throw new Error('Choose a valid Framework paint.');
   return value;
 }
 
@@ -50,7 +50,7 @@ function validateTypography({ typography, textLines }) {
     if (!typography || !validFontFamily(typography.family) || typeof typography.italic !== 'boolean' ||
       !['auto-width', 'auto-height', 'fixed'].includes(typography.sizing) ||
       !['left', 'center', 'right'].includes(typography.horizontal) ||
-      !['top', 'middle', 'bottom'].includes(typography.vertical)) throw new Error('Invalid Layout typography.');
+      !['top', 'middle', 'bottom'].includes(typography.vertical)) throw new Error('Invalid Framework typography.');
     number(typography.weight, 100, 900, 'font weight');
     number(typography.letterSpacing, -50, 200, 'letter spacing');
     if (typography.lineHeight !== null) number(typography.lineHeight, 1, 4096, 'line height');
@@ -58,7 +58,7 @@ function validateTypography({ typography, textLines }) {
   if (textLines !== undefined) {
     if (!textLines || !Array.isArray(textLines.lines) || !textLines.lines.length || textLines.lines.length > layoutTextLimit + 1 ||
       textLines.lines.some(line => typeof line !== 'string') ||
-      textLines.lines.reduce((length, line) => length + line.length, 0) > 4 * layoutTextLimit) throw new Error('Invalid Layout text lines.');
+      textLines.lines.reduce((length, line) => length + line.length, 0) > 4 * layoutTextLimit) throw new Error('Invalid Framework text lines.');
     number(textLines.baseline, -2048, 8192, 'text baseline');
     number(textLines.lineHeight, 1, 4096, 'measured line height');
   }
@@ -68,24 +68,24 @@ export function validateLayoutFrame(frame) {
   number(frame.width, 1, 8192, 'width');
   number(frame.height, 1, 8192, 'height');
   color(frame.fill);
-  if (typeof frame.name !== 'string' || !frame.name.trim() || frame.name.length > 100) throw new Error('Name every Layout frame.');
+  if (typeof frame.name !== 'string' || !frame.name.trim() || frame.name.length > 100) throw new Error('Name every Framework frame.');
   let count = 0;
   function validate(items, depth) {
-    if (!Array.isArray(items) || depth > 10) throw new Error('Invalid Layout layer hierarchy.');
+    if (!Array.isArray(items) || depth > 10) throw new Error('Invalid Framework layer hierarchy.');
     for (const item of items) {
-      if (++count > 100 || !styles.includes(item.kind)) throw new Error('A Layout frame can hold up to 100 layers.');
+      if (++count > 100 || !styles.includes(item.kind)) throw new Error('A Framework frame can hold up to 100 layers.');
       number(item.x, -100000, 100000, 'X position');
       number(item.y, -100000, 100000, 'Y position');
       number(item.width, 1, 8192, 'layer width');
       number(item.height, 1, 8192, 'layer height');
       number(item.opacity ?? 100, 0, 100, 'opacity');
-      if (item.blend && !blendModes.includes(item.blend)) throw new Error('Invalid Layout blend mode.');
+      if (item.blend && !blendModes.includes(item.blend)) throw new Error('Invalid Framework blend mode.');
       if (item.effects !== undefined) validateLayoutEffects(item.effects);
       else if (item.shadow) validateLayoutEffects(layoutEffects(item));
       if (item.kind === 'adjustment') continue;
       if (item.kind === 'boolean') {
         if (!Object.hasOwn(booleanOperations, item.operation) || !Array.isArray(item.children) || item.children.length !== 2 ||
-          item.children.some(child => !child || child.mask || child.kind === 'adjustment')) throw new Error('Invalid Layout Boolean operands.');
+          item.children.some(child => !child || child.mask || child.kind === 'adjustment')) throw new Error('Invalid Framework Boolean operands.');
         validate(item.children, depth + 1);
         continue;
       }
@@ -101,18 +101,18 @@ export function validateLayoutFrame(frame) {
       if (item.kind === 'text') validateTypography(item);
       if (item.kind === 'polygon' || item.kind === 'star') {
         const vertices = item.vertices ?? (item.kind === 'polygon' ? 3 : 5);
-        if (!Number.isInteger(vertices)) throw new Error('Invalid Layout vertex count.');
+        if (!Number.isInteger(vertices)) throw new Error('Invalid Framework vertex count.');
         number(vertices, 3, 32, 'vertex count');
         if (item.kind === 'star') number(item.innerRadius ?? 50, 5, 95, 'star radius');
       }
       if (item.kind === 'path') {
-        if (!Array.isArray(item.points) || item.points.length < 2 || item.points.length > 128) throw new Error('A Layout path needs 2 to 128 points.');
+        if (!Array.isArray(item.points) || item.points.length < 2 || item.points.length > 128) throw new Error('A Framework path needs 2 to 128 points.');
         for (const point of item.points) {
           number(point.x, 0, 1, 'path X');
           number(point.y, 0, 1, 'path Y');
         }
       }
-      if (item.fit && !Object.hasOwn(imageFits, item.fit)) throw new Error('Invalid Layout image fit.');
+      if (item.fit && !Object.hasOwn(imageFits, item.fit)) throw new Error('Invalid Framework image fit.');
       if (item.crop) {
         for (const edge of ['left', 'top', 'right', 'bottom']) number(item.crop[edge], 0, 99, 'crop');
         if (item.crop.left + item.crop.right >= 100 || item.crop.top + item.crop.bottom >= 100) throw new Error('Leave a visible area in each image crop.');

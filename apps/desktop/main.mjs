@@ -34,7 +34,7 @@ import { PrivacyWork } from './privacy-work.mjs';
 import { mountRendererAssets, rendererPage, rendererScheme } from './renderer-assets.mjs';
 import { layoutRasterArguments } from './workflow-layout.mjs';
 import { layoutImage, layoutImageFormats, layoutMediaFormats } from './layout-media.mjs';
-import { rasterizeLayoutArtwork } from './layout-export.mjs';
+import { printVectorCanvas, rasterizeLayoutArtwork } from './layout-export.mjs';
 import { validLayoutExport } from './layout-export-config.mjs';
 import { LiveEditors } from './live-editor.mjs';
 import { writeProjectHistory } from './project-history.mjs';
@@ -52,7 +52,9 @@ import { Transcription, transcribeWithWhisper, transcribeLocalWav } from './tran
 import { componentRequired, pipelineComponents, prepareBuiltInComponents } from './pipeline-components.mjs';
 import { metadataRuntime } from './metadata-runtime.mjs';
 import { allowedSiteUrl, clearSiteSession, denySitePermissions, siteViewOptions } from './site-policy.mjs';
-import { SiteBrowser, purgeSiteBrowser } from './site-browser.mjs';
+import { SiteBrowser, purgeSiteBrowser, readSiteProxy } from './site-browser.mjs';
+import { SiteProfileState } from './site-profile-state.mjs';
+import { startVless, vlessOutbound } from './site-vless.mjs';
 import { sweepSiteDownloads } from './site-downloads.mjs';
 import { DesktopUpdates, installationFromExecutable } from './updates.mjs';
 import { xrayDevelopmentDirectory } from './xray-release.mjs';
@@ -165,7 +167,7 @@ const desktopUpdates = new DesktopUpdates({
   executable: process.execPath,
   installed: app.getVersion(),
 });
-const htmlPreviews = new HtmlPreviews();
+const htmlPreviews = new HtmlPreviews(directory => assetOpen.discard(directory));
 protocol.registerSchemesAsPrivileged([imageScheme, audioScheme, videoScheme, pixelsScheme, rendererScheme, htmlScheme].map(scheme => ({
   scheme, privileges: { standard: true, secure: true, stream: true,
     corsEnabled: scheme !== audioScheme && scheme !== htmlScheme, supportFetchAPI: [videoScheme, pixelsScheme, rendererScheme].includes(scheme) },
@@ -280,7 +282,7 @@ const metadataAutoScan = new MetadataAutoScan({
 });
 let metadataReaderProfiles;
 let choosingDirectory = false;
-let pendingDrop;
+const pendingDrops = new Map();
 let pendingClipboardImage;
 let activeImport;
 let activeAnalysis;
@@ -765,7 +767,7 @@ async function adoptDirectory(result, directory, expectedProjectId) {
   transcription.clear();
   metadataAutoScan.clear();
   metadataIntelligence.clear();
-  pendingDrop = undefined;
+  pendingDrops.clear();
   await assetOpen.clearPreviews();
   const temporary = draftProjects.contains(directory);
   importedFiles.start(space.projectId, directory, temporary);
@@ -845,7 +847,17 @@ bridge('discard-draft', async id => {
   }
 });
 bridge('open', () => pickDirectory('open'));
-bridge('recent', async () => ({ ok: true, value: await recentProjects.list() }), { needsCore: false });
+bridge('recent', async withPreview => ({ ok: true, value: await recentProjects.list(withPreview === true) }), { needsCore: false });
+bridge('recent-measure', async input => {
+  if (openedProjectId !== input?.projectId || !openedDirectory || draftProjects.contains(openedDirectory)) return { ok: true, value: false };
+  const boxes = input.boxes;
+  if (!Array.isArray(boxes) || boxes.length > 25_000 || boxes.some(box => !box || typeof box.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(box.id) ||
+    ![box.x, box.y].every(Number.isFinite) || ![box.width, box.height].every(value => Number.isFinite(value) && value > 0 && value <= 100_000))) {
+    return projectError('INVALID_INPUT', 'Invalid project preview geometry.');
+  }
+  await recentProjects.measure(openedProjectId, openedDirectory, boxes);
+  return { ok: true, value: true };
+}, { needsCore: false, observe: false });
 bridge('open-in-background', async input => {
   const draft = input?.draft === true;
   const entry = draft ? (await recoverableDrafts()).find(item => item.id === input.id)
@@ -1145,8 +1157,8 @@ async function closeProject() {
     transcription.clear();
     metadataAutoScan.clear();
     metadataIntelligence.clear();
-    pendingDrop = undefined;
-    await assetOpen.clearPreviews();
+    pendingDrops.clear();
+    await Promise.all([assetOpen.clearPreviews(), htmlPreviews.clear()]);
   }
   return result;
 }
@@ -1321,7 +1333,7 @@ bridge('apply', async envelope => {
   const { projectId: _projectId, ...request } = envelope;
   if (request.change?.kind === 'setPipelineBatch') return projectError('FORBIDDEN', 'Run Pipeline to publish its results.');
   if (request.change?.kind === 'publishWorkflow') return projectError('FORBIDDEN', 'Run a workflow to publish its result.');
-  if (request.change?.kind === 'editCinema') return projectError('FORBIDDEN', 'Edit the journal from Cinema Viewer.');
+  if (request.change?.kind === 'editCinema') return projectError('FORBIDDEN', 'Edit the chat from Cinema.');
   if (request.change?.kind === 'completeCalendarSchedule') return projectError('FORBIDDEN', 'Run the linked schedule to complete its Calendar mark.');
   if (request.change?.kind === 'editWorkflow' && Object.hasOwn(request.change.config ?? {}, 'folder')) {
     try {
@@ -1413,15 +1425,26 @@ function validImportPaths(paths) {
     typeof file === 'string' && file.length < 32768 && path.isAbsolute(file));
 }
 
-bridge('register-drop', paths => {
-  if (!openedProjectId || choosingDirectory) return projectError('PROJECT_BUSY', 'Open a project before dropping files.');
-  if (!validImportPaths(paths)) return projectError('INVALID_INPUT', 'Drop between 1 and 50 files from the filesystem.');
-  return { ok: true, value: registerFileDrop(openedProjectId, paths) };
+bridge('register-drop', input => {
+  if (!openedProjectId || choosingDirectory || activeImport) {
+    return projectError('PROJECT_BUSY', 'Wait for the current project operation, then drop the files again.');
+  }
+  if (input?.issue === 'outside') return projectError('INVALID_INPUT', 'Drop files on Space or a supported import target.');
+  if (input?.issue === 'virtual') {
+    return projectError('INVALID_INPUT', 'This drag did not provide local file paths. Save the files locally and drop them from File Explorer.');
+  }
+  if (!validImportPaths(input?.paths) || input.single === true && input.paths.length !== 1) {
+    return projectError('INVALID_INPUT', input?.single ? 'Drop one local file into a cell.' : 'Drop between 1 and 50 local files.');
+  }
+  return { ok: true, value: registerFileDrop(openedProjectId, input.paths) };
 }, { needsCore: false });
 
 function registerFileDrop(projectId, paths) {
   const token = randomUUID();
-  pendingDrop = { token, projectId, paths, expiresAt: Date.now() + 30_000 };
+  const now = Date.now();
+  for (const [id, drop] of pendingDrops) if (drop.expiresAt <= now) pendingDrops.delete(id);
+  if (pendingDrops.size >= 16) pendingDrops.delete(pendingDrops.keys().next().value);
+  pendingDrops.set(token, { projectId, paths, expiresAt: now + 30_000 });
   return token;
 }
 
@@ -1637,15 +1660,15 @@ bridge('import-assets', async (input, timing) => {
       await writeFile(clipboardFile, image.bytes, { flag: 'wx' });
       paths = [clipboardFile];
     } else if (input.dropToken !== undefined) {
-      const drop = pendingDrop;
-      if (!drop || drop.token !== input.dropToken || drop.projectId !== openedProjectId || drop.expiresAt < Date.now()) {
+      const drop = pendingDrops.get(input.dropToken);
+      pendingDrops.delete(input.dropToken);
+      if (!drop || drop.projectId !== openedProjectId || drop.expiresAt < Date.now()) {
         return projectError('INVALID_INPUT', 'The drop has expired. Drop the files again.');
       }
-      pendingDrop = undefined;
       paths = drop.paths;
     } else {
       const selected = await dialog.showOpenDialog(window, {
-        title: input.layoutId ? 'Import images into Layout' : input.galleryId ? 'Import media into Gallery' : input.datasetCell ? 'Attach files to cell' : input.schemeId ? 'Import files into Scheme' : 'Import files into Space',
+        title: input.layoutId ? 'Import images into Framework' : input.galleryId ? 'Import media into Gallery' : input.datasetCell ? 'Attach files to cell' : input.schemeId ? 'Import files into Schematic' : 'Import files into Space',
         properties: input.datasetCell ? ['openFile'] : ['openFile', 'multiSelections'],
         filters: [input.layoutId ? { name: 'Raster and vector images', extensions: layoutImageFormats.flatMap(assetExtensions) } : input.galleryId
           ? { name: 'Gallery media', extensions: galleryExtensions }
@@ -2109,7 +2132,7 @@ bridge('workflow-run', input => {
   if (!current.ok) return current;
   if (typeof input.nodeId !== 'string' || !siteIdPattern.test(input.nodeId)) return projectError('INVALID_INPUT', 'Choose a workflow object.');
   if (input.layoutExport !== undefined && !validLayoutExport(input.layoutExport)) {
-    return projectError('INVALID_INPUT', 'Choose valid Layout export settings.');
+    return projectError('INVALID_INPUT', 'Choose valid Framework export settings.');
   }
   for (const preview of redactionPreviews.values()) {
     if (preview.projectId === input.projectId && preview.background) preview.controller.abort();
@@ -2365,8 +2388,8 @@ bridge('scheme-read', async input => {
   choosingDirectory = true;
   try {
     const pick = await dialog.showOpenDialog(window, {
-      title: 'Open Scheme JSON', properties: ['openFile'],
-      filters: [{ name: 'Scheme JSON', extensions: ['json'] }],
+      title: 'Open Schematic JSON', properties: ['openFile'],
+      filters: [{ name: 'Schematic JSON', extensions: ['json'] }],
     });
     return pick.canceled ? { ok: true, value: null }
       : await core.request({ kind: 'schemeRead', path: pick.filePaths[0] });
@@ -2387,19 +2410,115 @@ bridge('scheme-export', async input => {
   if (!current.ok) return current;
   const { nodeId, baseRevision } = input;
   if (!Number.isSafeInteger(baseRevision) || baseRevision < 0) {
-    return projectError('INVALID_INPUT', 'Choose a saved Scheme revision.');
+    return projectError('INVALID_INPUT', 'Choose a saved Schematic revision.');
   }
   choosingDirectory = true;
   try {
     const pick = await dialog.showSaveDialog(window, {
-      title: 'Export Scheme JSON', defaultPath: 'Scheme.forge-scheme.json',
-      filters: [{ name: 'Scheme JSON', extensions: ['json'] }],
+      title: 'Export Schematic JSON', defaultPath: 'Schematic.forge-scheme.json',
+      filters: [{ name: 'Schematic JSON', extensions: ['json'] }],
     });
     if (pick.canceled) return { ok: true, value: false };
     const saved = await core.request({ kind: 'schemeExport', nodeId, baseRevision, destination: pick.filePath });
     return saved.ok ? { ok: true, value: true } : saved;
   } finally {
     choosingDirectory = false;
+  }
+});
+
+const schemePrintCss = `
+  :root { font: 14px 'Segoe UI', sans-serif; color: #111110; }
+  body { background: #fff; }
+  svg { overflow: hidden; }
+  [data-space-color] { color: var(--accent); }
+  [data-space-color=red] { --accent: #a43b34; }
+  [data-space-color=amber] { --accent: #8a580d; }
+  [data-space-color=green] { --accent: #2e6842; }
+  [data-space-color=teal] { --accent: #19696c; }
+  [data-space-color=blue] { --accent: #315f9b; }
+  [data-space-color=violet] { --accent: #784899; }
+  .scheme-figure, .scheme-check-frame { fill: #fff; stroke: currentColor; stroke-width: 1.25px; }
+  .scheme-preview-group[data-space-color] > rect { fill: color-mix(in srgb, currentColor 8%, white); }
+  .scheme-note-rule, .scheme-legacy-line { fill: none; stroke: currentColor; stroke-width: 1.5; }
+  .arrow-line { stroke-width: 1.5; vector-effect: none; }
+  svg text { fill: currentColor; font-size: 12px; }
+  .scheme-preview-text, .scheme-check-preview { box-sizing: border-box; padding: 3px 9px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.35; }
+  .scheme-preview-centered { display: grid; place-items: center; width: 100%; height: 100%; text-align: center; }
+  .scheme-check-preview > div { display: flex; gap: 6px; align-items: baseline; margin-top: 4px; }
+  .scheme-check-preview i { flex: 0 0 10px; height: 10px; border: 1px solid currentColor; }
+  .scheme-check-preview i[data-done=true] { background: currentColor; }
+  .scheme-print-file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 13px 'Segoe UI', sans-serif; }
+`;
+
+let exportingSchemePdf = false;
+bridge('scheme-export-pdf', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { projectId, nodeId, baseRevision, width, height, svg } = input;
+  if (exportingSchemePdf) return projectError('PROJECT_BUSY', 'Wait for the current Schematic PDF export.');
+  if (!Number.isSafeInteger(baseRevision) || baseRevision < 0 ||
+      ![width, height].every(value => Number.isInteger(value) && value > 0 && value <= 12_000) ||
+      typeof svg !== 'string' || svg.length > 4 * 1024 * 1024 || !/^<svg[ >]/.test(svg) || !svg.endsWith('</svg>')) {
+    return projectError('INVALID_INPUT', 'Choose a saved Schematic to export.');
+  }
+  const view = await coreRequestWhenAvailable(input, { kind: 'view', renderEditorOutputs: false });
+  if (!view.ok) return view;
+  const node = view.value.space.nodes.find(candidate => candidate.id === nodeId && candidate.content.typeId === 'forge.scheme');
+  if (!node || view.value.revision !== baseRevision) return projectError('SOURCE_CHANGED', 'The Schematic has changed. Export it again.');
+  if (choosingDirectory || exportingSchemePdf) return projectError('PROJECT_BUSY', 'Wait for the current export or file picker.');
+  const assets = new Map(JSON.parse(node.content.payload).elements.flatMap(item =>
+    item.asset ? [[item.asset.versionId, item.asset]] : []));
+  const placeholders = /href="forge-scheme-image:([0-9a-f-]{36})"/g;
+  const images = new Map();
+  const directory = openedDirectory;
+  let scratch;
+  exportingSchemePdf = true;
+  try {
+    choosingDirectory = true;
+    let pick;
+    try {
+      pick = await dialog.showSaveDialog(window, { title: 'Export Schematic PDF', defaultPath: 'Schematic.pdf',
+        filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+    } finally { choosingDirectory = false; }
+    if (pick.canceled || !pick.filePath) return { ok: true, value: false };
+    if (path.extname(pick.filePath).toLowerCase() !== '.pdf') return projectError('INVALID_INPUT', 'Choose a PDF filename.');
+    let remaining = 128 * 1024 * 1024;
+    for (const [, versionId] of svg.matchAll(placeholders)) {
+      if (images.has(versionId)) continue;
+      const asset = assets.get(versionId);
+      if (!asset) return projectError('SOURCE_CHANGED', 'An image is no longer associated with this Schematic.');
+      if (asset.format === 'svg' || asset.format === 'svgz') {
+        const preview = await coreRequestWhenAvailable(input, { kind: 'previewAsset', nodeId, versionId });
+        if (!preview.ok) return preview;
+        const data = preview.value.kind === 'svg' ? preview.value.base64 : undefined;
+        if (!data) return projectError('INVALID_INPUT', 'Forge could not read a vector file in this Schematic.');
+        remaining -= Math.ceil(data.length * .75);
+        images.set(versionId, 'data:image/svg+xml;base64,' + data);
+      } else if (imageFormats.includes(asset.format)) {
+        const copy = await copyProjectAsset(projectId, 'png', destination =>
+          coreRequestWhenAvailable(input, { kind: 'exportViewerAsset', nodeId, versionId, destination, asImage: true }));
+        if (!copy.ok) return copy;
+        try {
+          remaining -= (await stat(copy.value.file)).size;
+          if (remaining >= 0) images.set(versionId, 'data:image/png;base64,' + (await readFile(copy.value.file)).toString('base64'));
+        } finally { await assetOpen.discard(copy.value.directory); }
+      } else return projectError('INVALID_INPUT', 'The Schematic image format cannot be printed.');
+      if (remaining < 0) return projectError('INVALID_INPUT', 'The Schematic contains too many full-resolution image bytes to print together.');
+    }
+    const artwork = svg.replace(placeholders, (_, id) => 'href="' + images.get(id) + '"');
+    scratch = await mkdtemp(path.join(await projectWorkingDirectory(projectId, tmpdir()), 'forge-scheme-pdf-'));
+    const pdf = await printVectorCanvas({ width, height, svg: artwork, css: schemePrintCss }, scratch);
+    if (projectId !== openedProjectId || directory !== openedDirectory) return projectError('PROJECT_CHANGED', 'Return to the Schematic and export it again.');
+    const latest = await coreRequestWhenAvailable(input, { kind: 'view', renderEditorOutputs: false });
+    if (!latest.ok) return latest;
+    if (latest.value.revision !== baseRevision) return projectError('SOURCE_CHANGED', 'The Schematic has changed. Export it again.');
+    await writeFile(pick.filePath, pdf, { flag: 'wx' });
+    return { ok: true, value: true };
+  } catch (error) {
+    return projectError('PROJECT_IO_ERROR', error.code === 'EEXIST' ? 'Choose a new filename for the Schematic PDF.' : 'Could not save the Schematic PDF.');
+  } finally {
+    exportingSchemePdf = false;
+    if (scratch) await rmdir(scratch).catch(() => {});
   }
 });
 
@@ -3566,18 +3685,21 @@ bridge('html-preview', async input => {
   const details = await coreRequestWhenAvailable(input, { kind: 'assetDetails', nodeId, versionId });
   if (!details.ok) return details;
   if (details.value.format !== 'html') return projectError('INVALID_INPUT', 'Choose an HTML file.');
-  const result = await coreRequestWhenAvailable(input, { kind: 'previewAsset', nodeId, versionId });
-  if (!result.ok) return result;
-  if (projectId !== openedProjectId) return projectError('PROJECT_CHANGED', 'Open the HTML file again.');
-  if (result.value.kind !== 'text' || result.value.truncated) {
-    return projectError('HTML_PREVIEW_UNAVAILABLE', 'Forge could not read the complete HTML file for preview.');
+  const directory = openedDirectory;
+  const copy = await copyProjectAsset(projectId, 'html', destination =>
+    coreRequestWhenAvailable(input, { kind: 'exportViewerAsset', nodeId, versionId, destination }));
+  if (!copy.ok) return copy;
+  if (projectId !== openedProjectId || directory !== openedDirectory) {
+    await assetOpen.discard(copy.value.directory);
+    return projectError('PROJECT_CHANGED', 'Open the HTML file again.');
   }
-  const src = htmlPreviews.open(projectId, result.value.text);
+  const src = htmlPreviews.open(projectId, copy.value, details.value.bytes);
+  if (!src) await assetOpen.discard(copy.value.directory);
   return src ? { ok: true, value: src } : projectError('CORE_BUSY', 'Close an HTML preview to open another.');
 });
 
-bridge('html-release', src => {
-  htmlPreviews.release(src);
+bridge('html-release', async src => {
+  await htmlPreviews.release(src);
   return { ok: true, value: true };
 }, { needsCore: false, observe: false });
 
@@ -3590,7 +3712,7 @@ bridge('layout-auto-mask', async input => {
   if (!initial.ok) return initial;
   const layout = initial.value.space.nodes.find(node => node.id === nodeId && node.content.typeId === 'forge.layout');
   if (!layout || !JSON.parse(layout.content.payload).layoutImports?.some(item => item.versionId === versionId)) {
-    return projectError('INVALID_INPUT', 'Choose an image from this Layout’s imported files.');
+    return projectError('INVALID_INPUT', 'Choose an image from this Framework’s imported files.');
   }
   const details = await coreRequestWhenAvailable(input, { kind: 'assetDetails', nodeId, versionId });
   if (!details.ok) return details;
@@ -3618,7 +3740,7 @@ bridge('layout-auto-mask', async input => {
     }
     await components.cutout(raster, output);
     if (openedProjectId !== projectId || openedDirectory !== directory) {
-      return projectError('PROJECT_CHANGED', 'Open the same Layout to apply Auto Mask.');
+      return projectError('PROJECT_CHANGED', 'Open the same Framework to apply Auto Mask.');
     }
     if (activeImport || choosingDirectory) return projectError('PROJECT_BUSY', 'Finish the current import before applying Auto Mask.');
     operation = { projectId, operationId: randomUUID(), committing: true, cancelRequested: false };
@@ -3642,7 +3764,7 @@ bridge('layout-input-preview', async input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
   const { projectId, targetId, linkId, sourceRevision, versionId, format } = input;
-  if (!layoutMediaFormats.includes(format)) return projectError('INVALID_INPUT', 'Choose an image or video for Layout.');
+  if (!layoutMediaFormats.includes(format)) return projectError('INVALID_INPUT', 'Choose an image or video for Framework.');
   const displayImage = displayImageFormats.includes(format);
   const stagedFormat = displayImage ? 'png' : format;
   const copy = await copyProjectAsset(projectId, stagedFormat, destination =>
@@ -3687,6 +3809,29 @@ const viewerMediaMime = new Map([
   ['wav', 'audio/wav'], ['mp3', 'audio/mpeg'], ['flac', 'audio/flac'],
   ['aac', 'audio/aac'], ['m4a', 'audio/mp4'],
 ]);
+bridge('copy-asset-image', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { nodeId, versionId, projectId } = input;
+  const directory = openedDirectory;
+  const copy = await copyProjectAsset(projectId, 'png', destination =>
+    coreRequestWhenAvailable(input, { kind: 'exportViewerAsset', nodeId, versionId, destination, asImage: true }));
+  if (!copy.ok) return copy;
+  try {
+    const image = nativeImage.createFromPath(copy.value.file);
+    if (image.isEmpty()) return projectError('INVALID_INPUT', 'Forge could not decode the image for the clipboard.');
+    if (projectId !== openedProjectId || directory !== openedDirectory) {
+      return projectError('PROJECT_CHANGED', 'Open the image again before copying.');
+    }
+    clipboard.writeImage(image);
+    return { ok: true, value: true };
+  } catch {
+    return projectError('CLIPBOARD_UNAVAILABLE', 'Forge could not write the image to the system clipboard.');
+  } finally {
+    await assetOpen.discard(copy.value.directory);
+  }
+});
+
 bridge('viewer-asset', async input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
@@ -4032,6 +4177,9 @@ const cinemaType = 'forge.cinema-viewer';
 const siteNodeType = type => type === 'forge.site' || type === cinemaType;
 const sourcePreviews = new Map();
 const sourceCaptures = new Map();
+const sourceGateStatus = new Map();
+const sourceGateWrites = new Map();
+let sourceRouteGeneration = 0;
 
 function sourceProfileKey(projectId, nodeId, address) {
   return createHash('sha256').update(JSON.stringify([projectId, nodeId, address])).digest('hex');
@@ -4066,26 +4214,133 @@ async function discardSiteBrowser(projectId, nodeId, content) {
   await purgeSiteBrowser(projectId, content.plainId, anonymous || draftProjects.contains(authorizedProjects.get(projectId)), browser);
 }
 
-function closeProjectSites() {
-  htmlPreviews.clear();
-  closeActiveSite();
+function invalidateSourceRoutes() {
+  sourceRouteGeneration++;
   for (const { browser } of sourceCaptures.values()) void browser.close().catch(() => {});
   sourceCaptures.clear();
   sourcePreviews.clear();
+}
+
+function closeProjectSites() {
+  void htmlPreviews.clear();
+  closeActiveSite();
+  for (const operation of sourceGateWrites.values()) operation.abort();
+  sourceGateWrites.clear();
+  sourceGateStatus.clear();
+  invalidateSourceRoutes();
   openingSites.clear();
   for (const browser of siteBrowsers.values()) browser.close();
   siteBrowsers.clear();
 }
 
-async function savedSourceAddress(projectId, nodeId, address) {
-  if (typeof address !== 'string' || allowedSiteUrl(address) !== address ||
-      typeof nodeId !== 'string' || !siteIdPattern.test(nodeId) || openedProjectId !== projectId) return null;
-  const reply = await core.request({ kind: 'view', renderEditorOutputs: false });
-  if (!reply.ok || openedProjectId !== projectId || reply.value.space.projectId !== projectId) return null;
-  const content = reply.value.space.nodes.find(node => node.id === nodeId)?.content;
-  return content?.typeId === 'forge.sources' && content.schemaVersion === 1
-    && JSON.parse(content.payload).links?.some(link => link.url === address) ? address : null;
+const sourcesType = 'forge.sources';
+
+async function readSources(projectId, id) {
+  if (!siteIdPattern.test(id ?? '') || projectId !== openedProjectId) return null;
+  const reply = await coreRequestWhenAvailable({ projectId }, { kind: 'view', renderEditorOutputs: false });
+  if (!reply.ok || projectId !== openedProjectId || reply.value.space.projectId !== projectId) return null;
+  const { space, resolvedLinks } = reply.value;
+  const nodes = new Map(space.nodes.map(node => [node.id, node.content]));
+  if (nodes.get(id)?.typeId !== sourcesType) return null;
+  return { nodes, links: resolvedLinks ?? space.links ?? [] };
 }
+
+function sourceGate(projectId, id) {
+  return new SiteProfileState(undefined, path.join(app.getPath('userData'), 'Source preferences',
+    sourceProfileKey(projectId, id, 'gate')));
+}
+
+function sourceGateState(projectId, id) {
+  const local = sourceGate(projectId, id);
+  return sourceGateStatus.get(id) ?? (local.proxyRequired ? local.proxy ? 'on' : 'error' : 'off');
+}
+
+async function sourceEntry(projectId, sourcesId, ownerId, address) {
+  if (typeof address !== 'string' || allowedSiteUrl(address) !== address || !siteIdPattern.test(ownerId ?? '')) return null;
+  const graph = await readSources(projectId, sourcesId);
+  if (!graph) return null;
+  const { nodes, links } = graph;
+  const owner = nodes.get(ownerId);
+  if (owner?.schemaVersion !== 1) return null;
+  const content = JSON.parse(owner.payload);
+  const linked = owner.typeId === 'forge.site';
+  if (linked ? (content.url ?? content.reference?.url) !== address
+    : owner.typeId !== sourcesType || !content.links?.some(link => link.url === address)) return null;
+  const inputs = new Map();
+  for (const link of links) {
+    const provider = nodes.get(link.source.nodeId)?.typeId;
+    if (link.target.portId !== 'links' && (link.target.portId !== 'assets' ||
+       (link.dataType !== 'LinkCollection' && !(provider === 'forge.pool' && link.source.portId === 'out') &&
+         !(provider === 'forge.site' && link.source.portId === 'url')))) continue;
+    if (!inputs.has(link.target.nodeId)) inputs.set(link.target.nodeId, []);
+    inputs.get(link.target.nodeId).push(link.source.nodeId);
+  }
+  const visited = new Set();
+  const pending = [{ id: sourcesId, upstream: [] }];
+  for (let index = 0; index < pending.length; index++) {
+    const { id, upstream } = pending[index];
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const type = nodes.get(id)?.typeId;
+    const local = type === sourcesType ? sourceGate(projectId, id) : undefined;
+    const state = local && sourceGateStatus.get(id);
+    const blocked = state === 'connecting' || state === 'error';
+    const hops = local && (local.proxyRequired || blocked)
+      ? [...upstream, { required: true, link: blocked || sourceGateWrites.has(id) ? undefined : local.proxy }] : upstream;
+    if (id === ownerId) {
+      const connection = linked ? [readSiteProxy(projectId, owner.plainId, content.anonymous === true || draftProjects.contains(openedDirectory))] : [];
+      return { linked, upstream: [...hops, ...connection], sourceKey: sourceProfileKey(projectId, ownerId, address) };
+    }
+    if (type === sourcesType || type === 'forge.pool') {
+      for (const next of inputs.get(id) ?? []) pending.push({ id: next, upstream: hops });
+    }
+  }
+  return null;
+}
+
+bridge('source-gate-status', async input => {
+  const { projectId, nodeId } = input ?? {};
+  if (!await readSources(projectId, nodeId)) return projectError('INVALID_INPUT', 'Choose a Sources node.');
+  return { ok: true, value: sourceGateState(projectId, nodeId) };
+});
+
+bridge('source-gate-set', async (input, timing) => {
+  const { projectId, nodeId, link } = input ?? {};
+  if ((link !== null && typeof link !== 'string') || !await readSources(projectId, nodeId)) {
+    return projectError('INVALID_INPUT', 'Choose a Sources node and enter a vless:// link.');
+  }
+  if (sourceGateWrites.has(nodeId)) return projectError('PROJECT_BUSY', 'The Sources proxy is connecting.');
+  const operation = new AbortController();
+  sourceGateWrites.set(nodeId, operation);
+  const local = sourceGate(projectId, nodeId);
+  let applied = false;
+  try {
+    // Existing direct sockets must stop before the new path can be used.
+    if (activeSite?.sourceRoot) closeActiveSite();
+    invalidateSourceRoutes();
+    if (link === null) {
+      local.save({ proxy: null });
+      sourceGateStatus.set(nodeId, 'off');
+    } else {
+      local.save({ proxy: null, proxyRequired: true });
+      vlessOutbound(link);
+      local.save({ proxy: link });
+      sourceGateStatus.set(nodeId, 'connecting');
+      const tunnel = await startVless(xrayExecutable, link, operation.signal, () => {});
+      tunnel.close();
+      operation.signal.throwIfAborted();
+      sourceGateStatus.set(nodeId, 'on');
+    }
+    applied = true;
+    return { ok: true, value: sourceGateState(projectId, nodeId) };
+  } catch {
+    if (!operation.signal.aborted) sourceGateStatus.set(nodeId, 'error');
+    return projectError('SITE_UNAVAILABLE', 'The Sources proxy could not connect. Access remains restricted until you reconnect or disconnect VLESS.');
+  } finally {
+    if (sourceGateWrites.get(nodeId) === operation) sourceGateWrites.delete(nodeId);
+    void diagnostics.webProxy({ projectId, nodeId, sourceKey: true }, link !== null, applied, timing.started);
+  }
+}, { observe: false });
 
 function projectWorkingDirectory(projectId, fallback) {
   return draftProjects.contains(authorizedProjects.get(projectId)) ? draftProjects.staging(projectId) : fallback;
@@ -4100,9 +4355,9 @@ async function copyProjectAsset(projectId, format, exportAsset) {
   return assetOpen.copy(format, destination => directory === openedDirectory ? exportAsset(destination) : changed(), workingDirectory);
 }
 
-function temporarySourceBrowser(projectId, plainId, profileDirectory, sourceKey, url) {
+function temporarySourceBrowser(projectId, plainId, profileDirectory, sourceKey, url, upstream, onProxyFailure) {
   return new SiteBrowser(window, {
-    projectId, plainId, url, anonymous: true, profileDirectory, xrayExecutable,
+    projectId, plainId, url, anonymous: true, profileDirectory, xrayExecutable, upstream, onProxyFailure,
     preferencesDirectory: path.join(app.getPath('userData'), 'Source preferences', sourceKey),
     configureTestCertificate: fixtureMode ? useFixtureCertificate : undefined,
     trackAlt: trackLeftAlt, leftAltDown: () => leftAltPressed,
@@ -4162,17 +4417,16 @@ bridge('site-attach', async input => {
   activeSite = binding;
   try {
     if (binding.temporaryId) {
-      const address = await savedSourceAddress(binding.projectId, binding.nodeId, input.sourceUrl);
-      if (!address) return projectError('INVALID_INPUT', 'Choose a saved link from Sources.');
-      binding.sourceKey = sourceProfileKey(binding.projectId, binding.nodeId, address);
-      const capture = sourceCaptures.get(binding.sourceKey);
-      if (capture) {
-        sourceCaptures.delete(binding.sourceKey);
-        await capture.browser.close();
-      }
+      const generation = sourceRouteGeneration;
+      binding.sourceRoot = input.sourceId ?? binding.nodeId;
+      const source = await sourceEntry(binding.projectId, binding.sourceRoot, binding.nodeId, input.sourceUrl);
+      if (!source) return projectError('INVALID_INPUT', 'Choose a link from this Sources node.');
+      binding.sourceKey = source.sourceKey;
+      binding.linkedWeb = source.linked;
       const profileDirectory = await projectWorkingDirectory(binding.projectId, app.getPath('userData'));
-      if (activeSite === binding && !choosingDirectory) {
-        binding.browser = temporarySourceBrowser(binding.projectId, binding.temporaryId, profileDirectory, binding.sourceKey, address);
+      if (activeSite === binding && !choosingDirectory && generation === sourceRouteGeneration) {
+        binding.browser = temporarySourceBrowser(binding.projectId, binding.temporaryId, profileDirectory,
+          binding.sourceKey, input.sourceUrl, source.upstream, () => invalidateSourceRoutes());
       }
     } else {
       let reply = await browserForSite(binding.projectId, binding.nodeId, true);
@@ -4199,7 +4453,7 @@ bridge('site-attach', async input => {
         }
       },
     });
-    if (binding.bounds) binding.browser.setBounds(binding.bounds, binding.journalInset);
+    if (binding.bounds) binding.browser.setBounds(binding.bounds);
     return { ok: true, value: true };
   } catch {
     if (activeSite === binding) closeActiveSite();
@@ -4222,15 +4476,12 @@ bridge('site-bounds', input => {
     return projectError('INVALID_INPUT', 'Invalid Web view bounds.');
   }
   const zoom = window.webContents.getZoomFactor();
-  const inset = input.journalInset ?? 0;
-  if (!Number.isInteger(inset) || inset < 0 || inset > 16384) return projectError('INVALID_INPUT', 'Invalid Cinema Viewer journal bounds.');
   const bounds = box && {
     x: Math.round(box.x * zoom), y: Math.round(box.y * zoom),
     width: Math.round(box.width * zoom), height: Math.round(box.height * zoom),
   };
   activeSite.bounds = bounds;
-  activeSite.journalInset = activeSite.browser?.cinema ? Math.round(inset * zoom) : 0;
-  activeSite.browser?.setBounds(bounds, activeSite.journalInset);
+  activeSite.browser?.setBounds(bounds);
   return { ok: true, value: true };
 }, { needsCore: false });
 
@@ -4244,34 +4495,29 @@ bridge('site-preview', async input => {
   if (!browser) return { ok: true, value: null };
   const image = await browser.preview(input.loaded === true);
   if (!image) return { ok: true, value: null };
-  const playing = input.loaded === true || browser.cinema ? undefined : await browser.previewPlayback();
-  return { ok: true, value: { image, playing } };
+  return { ok: true, value: { image } };
 }, { observe: false });
-
-bridge('site-preview-playback', async input => {
-  if (!openedProjectId || input?.projectId !== openedProjectId || choosingDirectory || activeSite?.nodeId === input.nodeId ||
-      !['play', 'pause'].includes(input.action)) return { ok: true, value: false };
-  const browser = siteBrowsers.get(input.nodeId);
-  if (!browser || browser.cinema) return { ok: true, value: false };
-  const playing = await browser.previewPlayback(input.action);
-  return { ok: true, value: playing === (input.action === 'play') };
-}, { needsCore: false, observe: false });
 
 bridge('source-preview', async input => {
   if (!openedProjectId || choosingDirectory || window.isMinimized() || !window.isVisible()) return { ok: true, value: null };
-  const address = await savedSourceAddress(input?.projectId, input?.nodeId, input?.url);
-  if (!address || choosingDirectory) return { ok: true, value: null };
-  const sourceKey = sourceProfileKey(input.projectId, input.nodeId, address);
-  const cached = sourcePreviews.get(sourceKey);
+  const generation = sourceRouteGeneration;
+  const root = input?.sourceId ?? input?.nodeId;
+  const address = input?.url;
+  const source = await sourceEntry(input?.projectId, root, input?.nodeId, address);
+  if (!source || choosingDirectory || generation !== sourceRouteGeneration) return { ok: true, value: null };
+  const { sourceKey, upstream } = source;
+  const previewKey = root + ':' + sourceKey;
+  const cached = sourcePreviews.get(previewKey);
   if (cached && cached.expires > Date.now()) return { ok: true, value: cached.value };
-  const existing = sourceCaptures.get(sourceKey);
+  const existing = sourceCaptures.get(previewKey);
   if (existing) return existing.work;
   const profileDirectory = await projectWorkingDirectory(input.projectId, app.getPath('userData'));
-  if (openedProjectId !== input.projectId || choosingDirectory || activeSite?.sourceKey === sourceKey) return { ok: true, value: null };
-  if (sourceCaptures.has(sourceKey)) return sourceCaptures.get(sourceKey).work;
-  if (sourceCaptures.size >= 3) return { ok: true, value: null };
+  if (openedProjectId !== input.projectId || choosingDirectory || generation !== sourceRouteGeneration ||
+      activeSite?.sourceKey === sourceKey) return { ok: true, value: null };
+  if (sourceCaptures.has(previewKey)) return sourceCaptures.get(previewKey).work;
+  if (sourceCaptures.size >= 4) return { ok: true, value: null };
   const plainId = randomUUID();
-  const browser = temporarySourceBrowser(input.projectId, plainId, profileDirectory, sourceKey);
+  const browser = temporarySourceBrowser(input.projectId, plainId, profileDirectory, sourceKey, undefined, upstream);
   const work = (async () => {
     let deadline;
     try {
@@ -4279,22 +4525,22 @@ bridge('source-preview', async input => {
         browser.snapshot(address),
         new Promise(resolve => { deadline = setTimeout(() => resolve(null), 8000); }),
       ]);
-      if (openedProjectId !== input.projectId || sourceCaptures.get(sourceKey)?.browser !== browser) {
+      if (openedProjectId !== input.projectId || generation !== sourceRouteGeneration || sourceCaptures.get(previewKey)?.browser !== browser) {
         return { ok: true, value: null };
       }
       if (value) {
-        sourcePreviews.delete(sourceKey);
-        sourcePreviews.set(sourceKey, { value, expires: Date.now() + 120_000 });
+        sourcePreviews.delete(previewKey);
+        sourcePreviews.set(previewKey, { value, expires: Date.now() + 120_000 });
         if (sourcePreviews.size > 64) sourcePreviews.delete(sourcePreviews.keys().next().value);
       }
       return { ok: true, value };
     } finally {
       clearTimeout(deadline);
-      if (sourceCaptures.get(sourceKey)?.browser === browser) sourceCaptures.delete(sourceKey);
+      if (sourceCaptures.get(previewKey)?.browser === browser) sourceCaptures.delete(previewKey);
       void closeSourceBrowser(input.projectId, plainId, browser).catch(() => {});
     }
   })();
-  sourceCaptures.set(sourceKey, { browser, work });
+  sourceCaptures.set(previewKey, { browser, work });
   return work;
 }, { observe: false });
 
@@ -4306,11 +4552,19 @@ bridge('site-command', async (input, timing) => {
   }
   try {
     if (input.action === 'cinema-focus' && browser.cinema) browser.focusCinema(input.journal === true);
+    else if ((input.action === 'cinema-play' || input.action === 'cinema-pause') && browser.cinema) {
+      const play = input.action === 'cinema-play';
+      if (!await browser.controlCinema(play ? 'play' : 'pause').catch(() => false)) {
+        void diagnostics.cinemaFailure(binding, play ? 'cinemaPlay' : 'cinemaPause', 'CINEMA_PLAYER', timing.started);
+        return projectError('CINEMA_PLAYER', 'No controllable video was found. Use the controls on the page and try again.');
+      }
+    }
     else if (input.action === 'mute') browser.toggleMute();
     else if (input.action === 'set-proxy' || input.action === 'disable-proxy') {
       const enabled = input.action === 'set-proxy';
       if (enabled && typeof input.link !== 'string') return projectError('INVALID_INPUT', 'Enter a vless:// link.');
-      if (binding.sourceKey) sourcePreviews.delete(binding.sourceKey);
+      if (binding.linkedWeb) return projectError('INVALID_INPUT', 'Change this proxy in the connected Web node.');
+      invalidateSourceRoutes();
       let applied = false;
       try {
         applied = await browser.setProxy(enabled ? input.link : null);
@@ -4327,7 +4581,7 @@ bridge('site-command', async (input, timing) => {
     else if (input.action === 'cancel-download') browser.cancelDownload();
     else if (input.action === 'dismiss-download') browser.dismissDownload();
     else if (input.action === 'clear') {
-      if (activeSite.sourceKey) sourcePreviews.delete(activeSite.sourceKey);
+      if (activeSite.sourceKey) invalidateSourceRoutes();
       return { ok: true, value: await browser.clear() };
     }
     else return projectError('INVALID_INPUT', 'Unknown Web command.');
@@ -4339,12 +4593,17 @@ bridge('site-command', async (input, timing) => {
   }
 }, { needsCore: false });
 
-bridge('cinema-edit', async input => {
+bridge('cinema-palette', input => {
+  const current = currentAsset(input);
+  return current.ok ? coreRequestWhenAvailable(input, { kind: 'cinemaPalette', id: input.nodeId }, { interactive: true }) : current;
+}, { observe: false });
+
+bridge('cinema-edit', async (input, timing) => {
   const binding = activeSite;
   const browser = binding?.browser;
   const address = browser?.cinemaAddress;
   if (!address || input?.lease !== binding.lease || binding.projectId !== openedProjectId || choosingDirectory) {
-    return projectError('CINEMA_UNAVAILABLE', 'Open a video site in Cinema Viewer first.');
+    return projectError('CINEMA_UNAVAILABLE', 'Open a video site in Cinema first.');
   }
   const kind = input.action?.kind;
   let action, text, inspecting;
@@ -4362,7 +4621,7 @@ bridge('cinema-edit', async input => {
       return projectError('INVALID_INPUT', 'Enter a note of up to 16 KiB.');
     }
     inspecting = browser.inspectCinema(kind === 'note' ? 'clock' : kind).catch(() => null);
-  } else return projectError('INVALID_INPUT', 'Unknown Cinema Viewer action.');
+  } else return projectError('INVALID_INPUT', 'Unknown Cinema action.');
 
   const saving = (binding.journalQueue ?? Promise.resolve()).then(async () => {
     let screenshot;
@@ -4392,7 +4651,11 @@ bridge('cinema-edit', async input => {
     }
   });
   binding.journalQueue = saving.catch(() => {});
-  return saving;
+  if (kind !== 'capture') return saving;
+
+  const result = await saving;
+  if (!result.ok) void diagnostics.cinemaFailure(binding, 'cinemaCapture', result.error.code, timing.started);
+  return result;
 }, { observe: false });
 
 function closeSite() {
@@ -4665,7 +4928,7 @@ app.on('before-quit', event => {
   closeProjectSites();
   const draftsSaved = liveEditors.flushDrafts().then(() => core?.close());
   metadataAutoScan.clear();
-  const previewsClosed = draftsSaved.then(() => Promise.allSettled([assetOpen.clearPreviews(), clearAudioScopeCopies(), liveEditors.clear(), metadataIntelligence.clear()]))
+  const previewsClosed = draftsSaved.then(() => Promise.allSettled([assetOpen.clearPreviews(), htmlPreviews.clear(), clearAudioScopeCopies(), liveEditors.clear(), metadataIntelligence.clear()]))
     .then(() => draftProjects.close());
   void Promise.allSettled([previewsClosed, modelPreview.clear(), diagnostics.stop()]).then(() => {
     // A blocked renderer cannot run the normal close handlers.

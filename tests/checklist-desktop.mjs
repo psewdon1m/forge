@@ -67,9 +67,15 @@ try {
   await expect(plain(page).getByLabel('New task')).toHaveValue('Discard this task draft');
   await plain(page).getByLabel('New task').clear();
   const emptyHeight = await card.locator('.card').evaluate(node => node.offsetHeight);
+  const composer = plain(page).getByRole('textbox', { name: 'New task' });
+  const composerHeight = await composer.evaluate(node => node.offsetHeight);
+  await expect(plain(page).getByText('New task', { exact: true })).toHaveCount(0);
   for (const task of ['Set light', wrapped]) {
-    await plain(page).getByLabel('New task').fill(task);
-    await button(plain(page), 'Add task').click();
+    await composer.fill(task);
+    if (task === wrapped) {
+      await expect.poll(() => composer.evaluate(node => node.offsetHeight)).toBeGreaterThan(composerHeight);
+      await composer.press('Enter');
+    } else await button(plain(page), 'Add task').click();
     await expect(plain(page).getByRole('checkbox', { name: task })).toBeVisible();
   }
   const inlineWidth = await card.locator('.card').evaluate(node => node.offsetWidth);

@@ -7,6 +7,7 @@ const interactive = 'input, textarea, select, [contenteditable]:not([contentedit
 export function useCanvasSpaceKey(canvas: RefObject<HTMLDivElement | null>, enabled: boolean, fit: () => void,
   additionalFocusTarget?: (target: Element) => boolean) {
   const [held, setHeld] = useState(false);
+  const pressed = useRef(false);
   const [hand, setHand] = useState(false);
   const start = useRef<number>(undefined);
   const previous = useRef<number>(undefined);
@@ -16,8 +17,9 @@ export function useCanvasSpaceKey(canvas: RefObject<HTMLDivElement | null>, enab
     const root = canvas.current;
     const target = event.target;
     if (!root || !(target instanceof Element)) return false;
-    if (target === root.ownerDocument.body) return root.matches(':hover');
-    return (root.contains(target) || additionalFocusTarget?.(target)) && !target.closest(interactive);
+    if (target.closest(interactive)) return false;
+    if (root.contains(target) || additionalFocusTarget?.(target)) return true;
+    return !target.closest('dialog, [role="dialog"]') && root.matches(':hover');
   }
 
   const eligible = (event: KeyboardEvent) => onCanvas(event) && !event.shiftKey && !event.altKey &&
@@ -32,15 +34,19 @@ export function useCanvasSpaceKey(canvas: RefObject<HTMLDivElement | null>, enab
       cancelTaps();
       return;
     }
-    if (!isSpace(event) || !eligible(event)) { cancelTaps(); return; }
+    if (!isSpace(event)) { cancelTaps(); return; }
+    if (!pressed.current && !eligible(event)) { cancelTaps(); return; }
     event.preventDefault();
     event.stopPropagation();
-    if (!event.repeat) start.current = event.timeStamp;
+    if (pressed.current || event.repeat) return;
+    pressed.current = true;
+    start.current = event.timeStamp;
     setHeld(true);
   });
 
   const keyUp = useEffectEvent((event: KeyboardEvent) => {
-    if (!isSpace(event)) return;
+    if (!isSpace(event) || !pressed.current) return;
+    pressed.current = false;
     setHeld(false);
     const down = start.current;
     start.current = undefined;
@@ -56,19 +62,28 @@ export function useCanvasSpaceKey(canvas: RefObject<HTMLDivElement | null>, enab
   });
 
   useEffect(() => {
-    const cancel = () => { setHeld(false); cancelTaps(); };
+    const cancel = () => { pressed.current = false; setHeld(false); cancelTaps(); };
     if (!enabled) { cancel(); return; }
     const down = (event: KeyboardEvent) => keyDown(event);
     const up = (event: KeyboardEvent) => keyUp(event);
+    const pointerDown = (event: PointerEvent) => {
+      const root = canvas.current;
+      if (root && event.target instanceof Element && !event.target.closest(interactive) && root.contains(event.target)) {
+        root.focus({ preventScroll: true });
+      }
+      cancelTaps();
+    };
+    window.addEventListener('pointerdown', pointerDown, true);
     window.addEventListener('blur', cancel);
     window.addEventListener('keydown', down, true);
     window.addEventListener('keyup', up, true);
     return () => {
+      window.removeEventListener('pointerdown', pointerDown, true);
       window.removeEventListener('blur', cancel);
       window.removeEventListener('keydown', down, true);
       window.removeEventListener('keyup', up, true);
     };
-  }, [enabled, cancelTaps]);
+  }, [canvas, enabled, cancelTaps]);
 
   return {
     panning: enabled && (held || hand),

@@ -82,7 +82,7 @@ try {
   const revisionAsset = async id => (await view()).space.nodes.find(node => node.id === id).content.asset;
   const oldExternal = await revisionAsset(externalId);
   const oldLocal = await revisionAsset(localId);
-  await chromeCommand(page, 'New node', 'Scheme');
+  await chromeCommand(page, 'New node', 'Schematic');
   await chromeCommand(page, 'New node', 'Directory');
   await chromeCommand(page, 'New node', 'Metadata Inspection');
   const current = await view();
@@ -134,7 +134,7 @@ try {
   const autoRefresh = page.getByRole('switch', { name: 'Auto-refresh imported files', exact: true });
   await expect(autoRefresh).toBeChecked();
   await autoRefresh.hover();
-  await expect(page.getByRole('tooltip')).toContainText('Space and Scheme file cards');
+  await expect(page.getByRole('tooltip')).toContainText('Space and Schematic file cards');
   await autoRefresh.uncheck();
   await expect.poll(async () => (await value('readSettings')).preferences.desktop.refreshImportedFiles).toBe(false);
   await button(page, 'Section guide').click();
@@ -164,7 +164,7 @@ try {
   assert.equal((await failures()).length, 1);
   assert.ok(!JSON.stringify(await refreshRows()).includes('example1.png'));
   assert.equal((await revisionAsset(externalId)).sha256, sha(red));
-  await button(page, 'Back to Space').click();
+  await button(page, 'Back').click();
 
   await Promise.all([replace(external, green), replace(local, amber)]);
   const beforeText = await stat(text);

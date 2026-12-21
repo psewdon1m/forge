@@ -41,7 +41,7 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Plain load qualification');
   await page.getByRole('button', { name: 'Create project', exact: true }).click();
-  for (const name of ['Scheme', 'Intelligent', 'Research', 'Dataset']) {
+  for (const name of ['Schematic', 'Intelligent', 'Research', 'Dataset']) {
     await chromeCommand(page, 'New node', name);
     await expect(page.locator('.react-flow__node').filter({ hasText: name }).first()).toBeVisible();
   }
@@ -66,7 +66,7 @@ try {
   }
   await writeFile(path.join(mutableBuild, 'index.html'), '<!doctype html><title>Rebuilt</title>');
   for (const [name, content] of [
-    ['Scheme', 'Scheme canvas'], ['Intelligent', 'Intelligent context'], ['Research', 'Research sources'],
+    ['Schematic', 'Schematic canvas'], ['Intelligent', 'Intelligent context'], ['Research', 'Research sources'],
   ]) {
     const pane = await open(name);
     await expect(pane.getByLabel(content, { exact: true })).toBeVisible();
@@ -129,7 +129,7 @@ try {
     core.close();
   }
   await writeFile(path.join(run, 'observations.json'), JSON.stringify({
-    outcome: 'PASS', immutableDevelopmentRenderer: true, openedAfterSourceBuildReplaced: ['Scheme', 'Intelligent', 'Research'],
+    outcome: 'PASS', immutableDevelopmentRenderer: true, openedAfterSourceBuildReplaced: ['Schematic', 'Intelligent', 'Research'],
     failedLazyImportKeptBackAndProject: true, trayQuitAfterRendererCrash: true,
     trayQuitTimedOutWithoutAcknowledgement: true, cancelKeptForgeOpen: true, savedProjectReopened: true,
   }, null, 2) + '\n');

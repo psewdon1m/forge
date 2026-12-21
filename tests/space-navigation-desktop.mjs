@@ -233,9 +233,12 @@ try {
   await expect(page.getByRole('alert').filter({ hasText: 'Ctrl+N is assigned' })).toBeVisible();
   await recording.press('Control+k');
   await expect(page.getByText('Ctrl+K', { exact: true })).toBeVisible();
-  const back = page.getByRole('button', { name: 'Back to Space', exact: true });
+  const back = page.getByRole('button', { name: 'Back', exact: true });
   await page.locator('.settings-content').evaluate(node => { node.scrollTop = node.scrollHeight; });
   await expect(back).toBeInViewport();
+  await back.click();
+  await expect(page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Workspace', exact: true }))
+    .toHaveAttribute('aria-current', 'page');
   await back.click();
   await expect(page.getByLabel('Zoom level')).toHaveText(originalZoom);
   await chromeCommand(page, 'File', 'Documentation');

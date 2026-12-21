@@ -23,7 +23,7 @@ const biref = (...args) => asset('ZhengPeng7/BiRefNet-V2_lite-DIS5K', '1fc9def70
 const sam = (...args) => asset('wkentaro/sam3-onnx-models-v0.7.0', '4a4f8eebd08633b2921458695d6122502d274420', ...args);
 const catalog = {
   biRefNetV2: {
-    title: 'Foreground separation', detail: 'BiRefNet v2 · Pipeline and Layout', builtIn: true, version: 'lite-dis5k-q8-v1', ram: 12,
+    title: 'Foreground separation', detail: 'BiRefNet v2 · Pipeline and Framework', builtIn: true, version: 'lite-dis5k-q8-v1', ram: 12,
     terms: 'https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md',
     files: [
       biref('onnx/model_quantized.onnx', 41_714_471, '08a79f86414a7807655ac9e36d89db81aedc0f4e947349a5d8171bfb4a513f5f', 'model.onnx'),

@@ -159,13 +159,17 @@ try {
   await expect(stageHistogram.locator('.space-scope-status')).toContainText('60 × 100');
   for (const mediaMonitor of mediaMonitors) {
     await expect(mediaMonitor.locator('.space-scope-status')).toContainText('Clip B.mp4');
-    await expect(mediaMonitor.locator('canvas')).toBeVisible();
+    await expect(mediaMonitor.locator('canvas[data-render-backend], canvas[data-analysis-backend]')).toBeVisible();
   }
   const videoWavelength = mediaMonitors.at(-1);
   await button(videoWavelength, 'Video controls').click();
   await expect(videoWavelength.getByRole('slider', { name: 'Seek video' })).toBeEnabled();
   await videoWavelength.locator('video').evaluate(video => { video.currentTime = 1; });
   await expect(videoWavelength.locator('.space-scope-status')).toContainText(/0:01\./);
+  await videoWavelength.locator('video').evaluate(video => video.play());
+  await expect.poll(() => videoWavelength.locator('video').evaluate(video => video.currentTime)).toBeGreaterThan(1.4);
+  await expect(videoWavelength.locator('canvas')).toHaveAttribute('data-analysis-backend', /^(gpu|cpu)$/);
+  await videoWavelength.locator('video').evaluate(video => video.pause());
   await button(page, 'Back').click();
   value(await connect('Clip A.mp4', 'mediaA'));
   await chromeCommand(page, 'File', 'Revert to Saved Project…');

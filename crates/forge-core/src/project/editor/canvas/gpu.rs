@@ -1,5 +1,6 @@
 use std::{
     cell::{OnceCell, RefCell},
+    collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
     rc::{Rc, Weak},
     sync::{
@@ -11,12 +12,14 @@ use std::{
 };
 
 use image::RgbaImage;
+use uuid::Uuid;
 use wgpu::util::DeviceExt;
 
 use super::{GpuStep, WorkingImage};
 use crate::editor::{Alpha, Range, TransformMapping};
 
 const MAX_STORAGE_BYTES: u64 = 800_000_000;
+const STAGE_CACHE_BYTES: u64 = 120 * 1024 * 1024;
 
 thread_local! {
     static RENDERER: RefCell<OnceCell<Option<Renderer>>> = const { RefCell::new(OnceCell::new()) };
@@ -28,6 +31,8 @@ struct Renderer {
     kernel: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
     last_source: Option<(Weak<WorkingImage>, wgpu::Buffer)>,
+    stage_cache: VecDeque<(Uuid, wgpu::Buffer)>,
+    stage_cache_bytes: u64,
     failed: Arc<AtomicBool>,
     storage_limit: u64,
 }
@@ -88,6 +93,8 @@ impl Renderer {
             kernel,
             layout,
             last_source: None,
+            stage_cache: VecDeque::new(),
+            stage_cache_bytes: 0,
             failed,
             storage_limit,
         })
@@ -123,7 +130,36 @@ impl Renderer {
         })
     }
 
-    fn render(&mut self, source: &Rc<WorkingImage>, steps: &[GpuStep]) -> Option<RgbaImage> {
+    fn cached_stage(&mut self, key: Uuid) -> Option<wgpu::Buffer> {
+        let index = self
+            .stage_cache
+            .iter()
+            .position(|(saved, _)| *saved == key)?;
+        let entry = self.stage_cache.remove(index)?;
+        let buffer = entry.1.clone();
+        self.stage_cache.push_back(entry);
+        Some(buffer)
+    }
+
+    fn remember_stage(&mut self, key: Uuid, buffer: wgpu::Buffer) {
+        while self.stage_cache.len() >= 8
+            || self.stage_cache_bytes + buffer.size() > STAGE_CACHE_BYTES
+        {
+            let Some((_, previous)) = self.stage_cache.pop_front() else {
+                return;
+            };
+            self.stage_cache_bytes -= previous.size();
+        }
+        self.stage_cache_bytes += buffer.size();
+        self.stage_cache.push_back((key, buffer));
+    }
+
+    fn render(
+        &mut self,
+        source: &Rc<WorkingImage>,
+        steps: &[GpuStep],
+        keys: &[Option<Uuid>],
+    ) -> Option<RgbaImage> {
         let (width, height, bytes, mut floats) = match source.as_ref() {
             WorkingImage::Bytes(image) => (
                 image.width(),
@@ -146,7 +182,7 @@ impl Renderer {
         let linear = source.linear();
         let mut stages = Vec::with_capacity(steps.len() + 1);
         let mut byte_semantics = !floats;
-        for step in steps {
+        for (index, step) in steps.iter().enumerate() {
             let mut params = [0u32; 28];
             params[..3].copy_from_slice(&[width, height, u32::from(floats)]);
             match *step {
@@ -224,7 +260,7 @@ impl Renderer {
                 }
             }
             floats = true;
-            stages.push(params);
+            stages.push((params, keys.get(index).copied().flatten()));
         }
         if !floats {
             return None;
@@ -232,9 +268,26 @@ impl Renderer {
         let mut display = [0u32; 28];
         display[..5].copy_from_slice(&[width, height, 1, 2, u32::from(linear) * 16]);
 
-        let input = self.source(source, bytes);
-        let work: Vec<_> = (0..stages.len().min(2))
-            .map(|_| self.buffer(pixels * 16, wgpu::BufferUsages::STORAGE))
+        let cached = stages
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, (_, key))| {
+                key.and_then(|key| self.cached_stage(key))
+                    .map(|buffer| (index + 1, buffer))
+            });
+        let (first, mut previous) = cached.unwrap_or_else(|| (0, self.source(source, bytes)));
+        let stage_bytes = pixels * 16;
+        let retained = (STAGE_CACHE_BYTES / stage_bytes.max(1)).min(8) as usize;
+        let transient = stages
+            .iter()
+            .enumerate()
+            .skip(first)
+            .filter(|(index, (_, key))| key.is_none() || stages.len() - index > retained)
+            .take(2)
+            .count();
+        let work: Vec<_> = (0..transient)
+            .map(|_| self.buffer(stage_bytes, wgpu::BufferUsages::STORAGE))
             .collect();
         let pixels_out = self.buffer(
             rgba_size,
@@ -245,12 +298,24 @@ impl Renderer {
             wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         );
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let mut previous = &input;
-        for (index, params) in stages.iter().chain([&display]).enumerate() {
+        let mut saved = Vec::new();
+        let mut scratch_index = 0;
+        for (index, (params, key)) in stages
+            .iter()
+            .chain([&(display, None)])
+            .enumerate()
+            .skip(first)
+        {
             let destination = if index == stages.len() {
-                &pixels_out
+                pixels_out.clone()
+            } else if let Some(key) = key.filter(|_| stages.len() - index <= retained) {
+                let buffer = self.buffer(stage_bytes, wgpu::BufferUsages::STORAGE);
+                saved.push((key, buffer.clone()));
+                buffer
             } else {
-                &work[index % work.len()]
+                let buffer = work[scratch_index % work.len()].clone();
+                scratch_index += 1;
+                buffer
             };
             let params = self
                 .device
@@ -308,6 +373,9 @@ impl Renderer {
         }
         let bytes = slice.get_mapped_range().to_vec();
         staging.unmap();
+        for (key, buffer) in saved {
+            self.remember_stage(key, buffer);
+        }
         RgbaImage::from_raw(width, height, bytes)
     }
 }
@@ -322,11 +390,17 @@ pub(super) fn discard_source() {
     RENDERER.with_borrow_mut(|cell| {
         if let Some(Some(renderer)) = cell.get_mut() {
             renderer.last_source = None;
+            renderer.stage_cache.clear();
+            renderer.stage_cache_bytes = 0;
         }
     });
 }
 
-pub(super) fn render(source: &Rc<WorkingImage>, steps: &[GpuStep]) -> Option<RgbaImage> {
+pub(super) fn render(
+    source: &Rc<WorkingImage>,
+    steps: &[GpuStep],
+    keys: &[Option<Uuid>],
+) -> Option<RgbaImage> {
     // Initialization and readback overhead dominate tiny images.
     if source.area() < 1_000_000 {
         return None;
@@ -335,7 +409,7 @@ pub(super) fn render(source: &Rc<WorkingImage>, steps: &[GpuStep]) -> Option<Rgb
         cell.get_or_init(|| catch_unwind(Renderer::new).ok().flatten());
         let slot = cell.get_mut()?;
         let renderer = slot.as_mut()?;
-        let output = catch_unwind(AssertUnwindSafe(|| renderer.render(source, steps)));
+        let output = catch_unwind(AssertUnwindSafe(|| renderer.render(source, steps, keys)));
         match output {
             Ok(output) if !renderer.failed.load(Ordering::Relaxed) => output,
             _ => {
@@ -394,15 +468,22 @@ mod tests {
             ColorEncoding::LinearSrgb,
         )
         .display();
+        let source = Rc::new(WorkingImage::Float(picture, ColorEncoding::LinearSrgb));
+        let steps = [
+            GpuStep::Transform(transform),
+            GpuStep::Tonal(settings, controls),
+        ];
+        let first = Uuid::new_v4();
         let actual = renderer
-            .render(
-                &Rc::new(WorkingImage::Float(picture, ColorEncoding::LinearSrgb)),
-                &[
-                    GpuStep::Transform(transform),
-                    GpuStep::Tonal(settings, controls),
-                ],
-            )
+            .render(&source, &steps, &[Some(first), None])
             .expect("The GPU must render the full image");
+        assert_eq!(renderer.stage_cache.len(), 1);
+        assert_eq!(renderer.stage_cache[0].0, first);
+        let reused = renderer
+            .render(&source, &steps, &[Some(first), None])
+            .expect("The GPU must resume from a retained linear stage");
+        assert_eq!(actual, reused);
+        assert_eq!(renderer.stage_cache.len(), 1);
         assert_eq!(expected.dimensions(), actual.dimensions());
         assert!(
             expected

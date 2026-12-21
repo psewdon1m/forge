@@ -53,7 +53,7 @@ function value(reply) {
 
 const enter = (page, name) => name === 'Settings' ? openSettings(page, 'Storage & backups') : name === 'Projects'
   ? chromeCommand(page, 'File', 'Projects')
-  : page.getByRole('button', { name: name === 'Space' ? 'Back to Space' : name, exact: true }).click();
+  : name === 'Space' ? chromeCommand(page, 'View', 'Space') : page.getByRole('button', { name, exact: true }).click();
 const snapButton = page => page.getByRole('button', { name: 'Snap to grid', exact: true });
 const readSettings = async page => value(await page.evaluate(() => window.forge.project.readSettings()));
 const select = (app, file) => app.evaluate((_, file) => { globalThis.archivePick = file; }, file);

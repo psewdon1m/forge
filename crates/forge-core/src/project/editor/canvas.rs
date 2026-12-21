@@ -548,9 +548,14 @@ impl Plan {
                 steps.push(step);
             }
         }
+        let preview_keys = if matches!(target, Target::Export) {
+            Some(preview::stage_keys(&steps, 1., Some(space.project_id))?)
+        } else {
+            None
+        };
         Ok(Some(Self {
             preview_scale: None,
-            preview_keys: None,
+            preview_keys,
             output: indices[output],
             steps,
             input_frame,
@@ -626,6 +631,7 @@ impl Plan {
     fn accelerated_pixels(&self, db: &Connection, root: &Dir) -> Result<RgbaImage> {
         let mut start = self.output;
         let mut steps = Vec::new();
+        let mut keys = Vec::new();
         loop {
             let (source, step) = match self.steps[start] {
                 Step::Transform { source, settings } => (
@@ -642,12 +648,14 @@ impl Plan {
                 _ => break,
             };
             steps.push(step);
+            keys.push(self.preview_keys.as_ref().map(|keys| keys[start]));
             start = source;
         }
         let source = self.working(db, root, start, None)?;
         steps.reverse();
+        keys.reverse();
         if (!steps.is_empty() || matches!(source.as_ref(), WorkingImage::Float(..)))
-            && let Some(output) = gpu::render(&source, &steps)
+            && let Some(output) = gpu::render(&source, &steps, &keys)
         {
             return Ok(output);
         }
@@ -714,7 +722,8 @@ impl Plan {
                         .clone()
                 }
             };
-            let cache_stage = cached.is_none() && !matches!(step, Step::Source(_));
+            let cache_stage = cached.is_none()
+                && (self.preview_scale.is_none() || !matches!(step, Step::Source(_)));
             let image = if let Some(image) = cached {
                 image
             } else if let (Some(scale), Step::Source(source)) = (self.preview_scale, step) {
@@ -1965,7 +1974,7 @@ impl Project {
             edge.clamp(128, preview::DISPLAY_EDGE),
         )?;
         plan.preview_scale = Some(scale);
-        plan.preview_keys = Some(preview::stage_keys(&plan.steps, scale)?);
+        plan.preview_keys = Some(preview::stage_keys(&plan.steps, scale, None)?);
         if matches!(preview, editor::PreviewTarget::Scope(_, _)) {
             let image = plan.working(&db, &root, plan.output, None)?;
             crate::assets::publish_export(destination, |output| {

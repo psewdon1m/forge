@@ -38,7 +38,7 @@ export async function renderLayout(config, input, loadImage, { frameIds, fullRes
     const x = frame.x ?? 0;
     const y = frame.y ?? 0;
     const name = frame.name.trim();
-    if (names.has(name.toLowerCase())) throw new Error('Give every Layout frame a different name.');
+    if (names.has(name.toLowerCase())) throw new Error('Give every Framework frame a different name.');
     names.add(name.toLowerCase());
     const overlay = free.items.filter(item => {
       if (item.hidden) return false;
@@ -51,11 +51,11 @@ export async function renderLayout(config, input, loadImage, { frameIds, fullRes
     }).map(item => ({ ...item, x: item.x - x, y: item.y - y }));
     for (const item of imageLayers([...frame.items, ...overlay])) {
       const asset = assets.get(item.source);
-      if (!asset) throw new Error('Reconnect the source for a Layout image or video layer.');
+      if (!asset) throw new Error('Reconnect the source for a Framework image or video layer.');
       if (!previews.has(item.source)) previews.set(item.source, await loadImage(asset, fullResolution));
       const length = previews.get(item.source).src.length;
       remaining -= length;
-      if (remaining < 0 || length > (fullResolution ? 128 : 8) * 1024 * 1024) throw new Error('Embedded Layout images exceed the rendering limit.');
+      if (remaining < 0 || length > (fullResolution ? 128 : 8) * 1024 * 1024) throw new Error('Embedded Framework images exceed the rendering limit.');
     }
     result.push({ name: name + '.svg', width, height, svg: `<svg xmlns="http://www.w3.org/2000/svg" overflow="hidden" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">` +
       paintLayoutFrame(frame, previews, 'layout') +

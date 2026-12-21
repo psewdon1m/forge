@@ -21,7 +21,7 @@ export function newLayoutEffect(kind) {
       first: { color: '#000000', opacity: 25 }, second: { color: '#ffffff', opacity: 25 } };
     case 'texture': return { kind, sizeX: 4, sizeY: 4, radius: 4, clip: false };
     case 'glass': return { kind, angle: -45, intensity: 80, refraction: 80, depth: 20, dispersion: 50, frost: 4, splay: 0 };
-    default: throw new Error('Unknown Layout effect.');
+    default: throw new Error('Unknown Framework effect.');
   }
 }
 
@@ -33,20 +33,20 @@ export function layoutEffects(layer) {
 }
 
 export function validateLayoutEffects(effects) {
-  if (!Array.isArray(effects) || effects.length > 7) throw new Error('A Layout layer can hold up to seven effects.');
+  if (!Array.isArray(effects) || effects.length > 7) throw new Error('A Framework layer can hold up to seven effects.');
   const seen = new Set();
   function numeric(effect, keys, min, max) {
     for (const key of keys) {
-      if (!Number.isFinite(effect?.[key]) || effect[key] < min || effect[key] > max) throw new Error('Invalid Layout effect ' + key + '.');
+      if (!Number.isFinite(effect?.[key]) || effect[key] < min || effect[key] > max) throw new Error('Invalid Framework effect ' + key + '.');
     }
   }
   function tint(value) {
-    if (!isLayoutPaint(value?.color)) throw new Error('Invalid Layout effect paint.');
+    if (!isLayoutPaint(value?.color)) throw new Error('Invalid Framework effect paint.');
     numeric(value, ['opacity'], 0, 100);
   }
   for (const effect of effects) {
     if (!effect || !Object.hasOwn(effectNames, effect.kind) || seen.has(effect.kind) ||
-      effect.enabled !== undefined && typeof effect.enabled !== 'boolean') throw new Error('Invalid or duplicated Layout effect.');
+      effect.enabled !== undefined && typeof effect.enabled !== 'boolean') throw new Error('Invalid or duplicated Framework effect.');
     seen.add(effect.kind);
     switch (effect.kind) {
       case 'inner-shadow':
@@ -54,16 +54,16 @@ export function validateLayoutEffects(effects) {
         tint(effect);
         numeric(effect, ['x', 'y', 'spread'], -256, 256);
         numeric(effect, ['blur'], 0, 128);
-        if (typeof effect.showBehind !== 'boolean') throw new Error('Invalid Layout shadow setting.');
+        if (typeof effect.showBehind !== 'boolean') throw new Error('Invalid Framework shadow setting.');
         break;
       case 'layer-blur':
       case 'background-blur':
-        if (!['uniform', 'progressive'].includes(effect.mode)) throw new Error('Invalid Layout blur mode.');
+        if (!['uniform', 'progressive'].includes(effect.mode)) throw new Error('Invalid Framework blur mode.');
         numeric(effect, ['blur', 'endBlur'], 0, 128);
         numeric(effect, ['angle'], -360, 360);
         break;
       case 'noise':
-        if (!['mono', 'duo', 'multi'].includes(effect.mode)) throw new Error('Invalid Layout noise mode.');
+        if (!['mono', 'duo', 'multi'].includes(effect.mode)) throw new Error('Invalid Framework noise mode.');
         tint(effect.first);
         tint(effect.second);
         numeric(effect, ['sizeX', 'sizeY'], .25, 128);
@@ -72,7 +72,7 @@ export function validateLayoutEffects(effects) {
       case 'texture':
         numeric(effect, ['sizeX', 'sizeY'], .25, 128);
         numeric(effect, ['radius'], 0, 128);
-        if (typeof effect.clip !== 'boolean') throw new Error('Invalid Layout texture setting.');
+        if (typeof effect.clip !== 'boolean') throw new Error('Invalid Framework texture setting.');
         break;
       case 'glass':
         numeric(effect, ['angle'], -360, 360);

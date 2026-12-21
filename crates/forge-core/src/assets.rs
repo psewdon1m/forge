@@ -38,7 +38,6 @@ pub const MAX_FILES: usize = 50;
 const MAX_PIXELS: u64 = 40_000_000;
 const MAX_IMAGE_ALLOC: u64 = 384 * 1024 * 1024;
 const TEXT_PREVIEW_BYTES: usize = 64 * 1024;
-const HTML_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
 pub const MAX_EDIT_TEXT_BYTES: usize = 256 * 1024;
 const IMAGE_PREVIEW_EDGE: u32 = 512;
 
@@ -421,18 +420,6 @@ impl AssetStore {
             return self.visual_thumbnail(asset, IMAGE_PREVIEW_EDGE);
         }
         match asset.format {
-            AssetFormat::Html => {
-                if asset.bytes > HTML_PREVIEW_BYTES {
-                    return Err(Error::Invalid("HTML preview supports files up to 2 MiB"));
-                }
-                let mut bytes = Vec::with_capacity(asset.bytes as usize);
-                self.copy_verified(asset, &mut bytes)?;
-                let (text, _) = text_input::decode(&bytes, true).ok_or(Error::AssetIntegrity)?;
-                Ok(AssetPreview::Text {
-                    text: text.into_owned(),
-                    truncated: false,
-                })
-            }
             AssetFormat::Txt | AssetFormat::Md | AssetFormat::Csv | AssetFormat::Tsv => {
                 let mut prefix = AssetPrefix(Vec::with_capacity(TEXT_PREVIEW_BYTES));
                 self.copy_verified(asset, &mut prefix)?;
@@ -1121,6 +1108,21 @@ impl AssetStore {
             copy_and_hash_progress(&mut Cursor::new(bytes), output, &mut remaining, |_| {
                 checkpoint()
             })
+        })
+    }
+
+    pub(crate) fn prepare_generated_zip(
+        &self,
+        db: &Connection,
+        name: String,
+        previous: Option<Uuid>,
+        write_zip: impl FnOnce(&mut File) -> Result<()>,
+    ) -> Result<AssetRef> {
+        self.stage(db, AssetFormat::Zip, name, previous.unwrap_or_else(Uuid::new_v4), |file| {
+            write_zip(file)?;
+            file.seek(SeekFrom::Start(0))?;
+            let mut remaining = MAX_FILE_BYTES;
+            copy_and_hash(file, &mut io::sink(), &mut remaining)
         })
     }
 

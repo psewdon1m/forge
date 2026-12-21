@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { formatBytes } from './byte-size';
-import { ArrowLeft, ArrowRight, Flame, Network, Search, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Camera, Download, Flame, Maximize, Minimize, Network, Pause, Play, Search, Volume2, VolumeX } from 'lucide-react';
 import type { CinemaAction, SiteBounds, SiteCommand, SiteState } from './project-api';
 import { ProjectDialog } from './project-chrome';
 import { CinemaJournalPanel, cinemaTimecode, type CinemaControls } from './cinema-journal';
@@ -10,6 +10,8 @@ type Props = {
   nodeId: string;
   savedUrl: string;
   sourceUrl?: string;
+  sourceId?: string;
+  inheritedProxy?: boolean;
   busy: boolean;
   visible: boolean;
   onEscape: () => void;
@@ -29,7 +31,7 @@ function clippedBounds(host: HTMLElement): SiteBounds | null {
   return width > 0 && height > 0 ? { x, y, width, height } : null;
 }
 
-export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, busy, visible, onEscape, onWheelBack, onSaveUrl, cinema }: Props) {
+export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, sourceId, inheritedProxy, busy, visible, onEscape, onWheelBack, onSaveUrl, cinema }: Props) {
   const api = window.forge?.project;
   const [lease] = useState(() => crypto.randomUUID());
   const [connected, setConnected] = useState(false);
@@ -40,13 +42,15 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, busy
   const [proxyLink, setProxyLink] = useState('');
   const [proxyBusy, setProxyBusy] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
-  const [journalOpen, setJournalOpen] = useState(false);
+  const [journalOpen, setJournalOpen] = useState(Boolean(cinema));
+  const [expanded, setExpanded] = useState(false);
+  const chatOpen = journalOpen && !expanded;
   const [testing, setTesting] = useState(false);
   const [notice, setNotice] = useState('');
-  const journalBounds = useRef<HTMLDivElement>(null);
   const note = useRef<HTMLTextAreaElement>(null);
   const cinemaNotice = useRef<number>(undefined);
   const openedAddress = useRef<string>(undefined);
+  const queuedSession = useRef<string>(undefined);
   const incomingAddress = useRef<string | undefined>(undefined);
   const stage = useRef<HTMLDivElement>(null);
   const lastAddress = useRef(savedUrl);
@@ -79,15 +83,16 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, busy
     if (action.kind === 'capture' && result.journal) {
       const latest = result.journal.sessions.find(session => session.url === result.journal?.url)?.entries.at(-1);
       if (latest?.kind === 'capture') showNotice(latest.timeMs === null ? 'Frame captured' : 'Frame captured · ' + cinemaTimecode(latest.timeMs));
-    } else if (action.kind === 'test') showNotice('Test recorded in Journal');
+    } else if (action.kind === 'test') showNotice('Playback test recorded in the chat');
     return Boolean(result.journal);
   }
 
   function toggleJournal() {
     if (!cinema || !api) return;
-    const next = !journalOpen;
+    const next = !chatOpen;
+    setExpanded(false);
     setJournalOpen(next);
-    void api.siteCommand({ lease, action: 'cinema-focus', journal: next }).finally(() => {
+    void api.siteCommand({ lease, action: 'cinema-focus', journal: next }).catch(() => {}).finally(() => {
       if (next) note.current?.focus({ preventScroll: true });
     });
   }
@@ -109,11 +114,13 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, busy
     if (!cinemaEnabled || !api) return;
     const unsubscribe = api.onCinemaShortcut(event => { if (event.lease === lease) shortcut(event.action); });
     const keydown = (event: KeyboardEvent) => {
-      if (!visible || confirmClear || state?.loginOpen || event.key !== 'Tab' ||
-        event.shiftKey || event.altKey || event.metaKey || event.isComposing) return;
+      const capture = event.key === 'Tab' && !event.shiftKey;
+      const chat = event.code === 'KeyJ' && event.shiftKey;
+      if (!visible || confirmClear || state?.loginOpen || !event.ctrlKey || (!capture && !chat) ||
+        event.altKey || event.metaKey || event.isComposing) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (!event.repeat) shortcut(event.ctrlKey ? 'capture' : 'toggle');
+      if (!event.repeat) shortcut(capture ? 'capture' : 'toggle');
     };
     window.addEventListener('keydown', keydown, true);
     return () => { unsubscribe(); window.removeEventListener('keydown', keydown, true); };
@@ -167,7 +174,7 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, busy
     const unsubscribeWheel = api.onSiteWheelBack(eventLease => {
       if (mounted && eventLease === lease) backOnWheel();
     });
-    void api.siteAttach({ projectId, nodeId, lease, sourceUrl }).then(reply => {
+    void api.siteAttach({ projectId, nodeId, lease, sourceUrl, sourceId }).then(reply => {
       if (!mounted) return;
       if (reply.ok) setConnected(true);
       else setError(reply.error.message);
@@ -179,7 +186,7 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, busy
       unsubscribeWheel();
       void api.siteDetach(lease).catch(() => {});
     };
-  }, [api, lease, nodeId, projectId, sourceUrl]);
+  }, [api, lease, nodeId, projectId, sourceUrl, sourceId]);
 
   useLayoutEffect(() => {
     const host = stage.current;
@@ -187,17 +194,15 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, busy
     const publishBounds = () => {
       // The embedded browser is a native view above the Forge renderer.
       const bounds = visible && !confirmClear ? clippedBounds(host) : null;
-      const journalInset = journalOpen ? Math.ceil(journalBounds.current?.getBoundingClientRect().width ?? 0) : 0;
-      const serialized = JSON.stringify([bounds, journalInset]);
+      const serialized = JSON.stringify(bounds);
       if (serialized === lastBounds.current) return;
       lastBounds.current = serialized;
-      void api?.siteBounds({ lease, bounds, journalInset }).catch(() => {});
+      void api?.siteBounds({ lease, bounds }).catch(() => {});
     };
     const resize = new ResizeObserver(publishBounds);
     resize.observe(host);
     const shell = host.closest('.site-shell');
     if (shell) resize.observe(shell);
-    if (journalBounds.current) resize.observe(journalBounds.current);
     window.addEventListener('scroll', publishBounds, true);
     window.addEventListener('resize', publishBounds);
     publishBounds();
@@ -206,7 +211,7 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, busy
       window.removeEventListener('scroll', publishBounds, true);
       window.removeEventListener('resize', publishBounds);
     };
-  }, [api, lease, connected, visible, confirmClear, journalOpen]);
+  }, [api, lease, connected, visible, confirmClear, chatOpen]);
 
   async function run(command: SiteCommand) {
     if (!api || !connected) return;
@@ -219,6 +224,17 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, busy
       setError('The Web browser could not complete the action.');
     }
   }
+
+  function openCinemaSession(address: string) {
+    if (!connected) queuedSession.current = address;
+    else void run({ action: 'go', address });
+  }
+  const resumeSession = useEffectEvent(() => {
+    const address = queuedSession.current;
+    queuedSession.current = undefined;
+    if (address) openCinemaSession(address);
+  });
+  useEffect(() => { if (connected) resumeSession(); }, [connected]);
 
   const locked = !connected || Boolean(state?.clearing || state?.loginOpen) || busy;
   const reload = useEffectEvent((hard: boolean) => { if (!locked && state?.hasPage) void run({ action: hard ? 'hard-reload' : 'reload' }); });
@@ -237,7 +253,8 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, busy
   const networking = proxyBusy || state?.proxy === 'connecting';
   const download = state?.download;
   const displayStatus = error || state?.status || 'Opening browser…';
-  return <div className="site-panel" aria-label={cinema ? 'Cinema Viewer controls' : 'Web controls'}>
+  const audioLabel = (state?.muted ? 'Unmute ' : 'Mute ') + (cinema ? 'Cinema' : 'Web');
+  return <div className="site-panel" aria-label={cinema ? 'Cinema controls' : 'Web controls'}>
     <div className="site-toolbar">
       <button aria-label="Previous page" title="Previous page" disabled={locked || !state?.canBack}
         onClick={() => { void run({ action: 'back' }); }}><ArrowLeft size={15} aria-hidden /></button>
@@ -255,23 +272,33 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, busy
           <Search size={16} aria-hidden />
         </button>
       </form>
-      <button type="button" aria-label={state?.muted ? 'Unmute Web' : 'Mute Web'} title={state?.muted ? 'Unmute Web' : 'Mute Web'}
+      <button type="button" aria-label={audioLabel} title={audioLabel}
         disabled={locked} onClick={() => { void run({ action: 'mute' }); }}>
         {state?.muted ? <VolumeX size={17} aria-hidden /> : <Volume2 size={17} aria-hidden />}
       </button>
-      <button type="button" aria-label="VLESS proxy" title="VLESS proxy" aria-expanded={proxyOpen}
-        data-connected={state?.proxy === 'on' || undefined} disabled={!connected}
+      <button type="button" aria-label="VLESS proxy" title={inheritedProxy ? 'Edit the proxy in the connected Web node' : 'VLESS proxy'} aria-expanded={proxyOpen}
+        data-connected={state?.proxy === 'on' || undefined} disabled={!connected || inheritedProxy}
         onClick={() => setProxyOpen(open => !open)}><Network size={17} aria-hidden /></button>
       <button type="button" aria-label="Clear site data" title="Clear site data" disabled={locked || networking}
         onClick={() => setConfirmClear(true)}><Flame size={17} aria-hidden /></button>
-      {cinema && <>
-        <button type="button" className="cinema-tool" disabled={!cinemaAvailable || testing} onClick={() => {
-          setTesting(true);
-          void editJournal({ kind: 'test' }).finally(() => setTesting(false));
-        }}>{testing ? 'Testing…' : 'Test'}</button>
-        <button type="button" className="cinema-tool" aria-expanded={journalOpen} onClick={toggleJournal}>Journal</button>
-      </>}
     </div>
+    {cinema && <div className="cinema-toolbar" role="group" aria-label="Cinema player">
+      <button type="button" aria-label="Play video" title="Play video" disabled={!cinemaAvailable}
+        onClick={() => { void run({ action: 'cinema-play' }); }}><Play size={15} /></button>
+      <button type="button" aria-label="Pause video" title="Pause video" disabled={!cinemaAvailable}
+        onClick={() => { void run({ action: 'cinema-pause' }); }}><Pause size={15} /></button>
+      <button type="button" aria-label={expanded ? 'Restore player' : 'Expand player'} title={expanded ? 'Restore player' : 'Expand player'}
+        aria-pressed={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? <Minimize size={15} /> : <Maximize size={15} />}</button>
+      <button type="button" aria-label="Capture frame" title="Capture frame (Ctrl+Tab)" disabled={!cinemaAvailable || busy}
+        onClick={() => { void editJournal({ kind: 'capture' }); }}><Camera size={15} /></button>
+      <button type="button" disabled={!cinemaAvailable || testing} onClick={() => {
+        setTesting(true);
+        void editJournal({ kind: 'test' }).finally(() => setTesting(false));
+      }}>{testing ? 'Testing…' : 'Test'}</button>
+      <button type="button" aria-expanded={chatOpen} title="Chat (Ctrl+Shift+J)" onClick={toggleJournal}>Chat</button>
+      <button type="button" className="cinema-export" disabled={cinema.exporting || busy || !cinema.journal.sessions.some(session => session.entries.length)}
+        onClick={cinema.exportPatch}><Download size={15} /> {cinema.exporting ? 'Exporting…' : 'Export ZIP'}</button>
+    </div>}
     {proxyOpen && <form className="site-proxy" aria-label="VLESS connection" onSubmit={event => {
       event.preventDefault();
       if (!proxyLink.trim() || locked || networking) return;
@@ -307,9 +334,9 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, busy
     </div>}
     {cinema ? <div className="cinema-stage">
       <div className="site-stage" aria-label="Website view" role="region" ref={stage} />
-      <div className="cinema-journal-host" ref={journalBounds} hidden={!journalOpen}>
-        <CinemaJournalPanel journal={cinema.journal} url={videoAddress} open={journalOpen} inputRef={note} edit={editJournal}
-          onOpen={address => { void run({ action: 'go', address }); }} />
+      <div className="cinema-journal-host" hidden={!chatOpen}>
+        <CinemaJournalPanel projectId={projectId} nodeId={nodeId} journal={cinema.journal} url={videoAddress} open={chatOpen} inputRef={note} edit={editJournal}
+          onOpen={openCinemaSession} />
       </div>
     </div> : <div className="site-stage" aria-label="Website view" role="region" ref={stage} />}
     {confirmClear && <ProjectDialog title="Clear data for this Web card?"

@@ -37,7 +37,7 @@ export function LayoutCardPreview({ projectId, nodeId, config, importRevision, r
   const { images } = useLayoutArtworkMedia(projectId, nodeId, catalog.filter(source => usedSources.has(source.id)), active, 512);
   const padding = bounds ? Math.max(bounds.width, bounds.height) * .05 : 0;
   return <div className="layout-card-preview" style={{ background: paintBackground(readLayoutPaint(canvasColor, '#ffffff')) }}>
-    <svg role="img" aria-label="Layout canvas preview" preserveAspectRatio="xMidYMid meet"
+    <svg role="img" aria-label="Framework canvas preview" preserveAspectRatio="xMidYMid meet"
       viewBox={bounds ? `${bounds.x - padding} ${bounds.y - padding} ${bounds.width + 2 * padding} ${bounds.height + 2 * padding}` : '0 0 1 1'}>
       {bounds && frames.filter(frame => frame.id !== layoutCanvasId || frame.items.length).map(frame => <g key={frame.id}
         data-frame-id={frame.id} transform={`translate(${frame.x} ${frame.y})`}>

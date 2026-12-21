@@ -86,12 +86,20 @@ function available(host, port, timeout, signal) {
   });
 }
 
-export async function startVless(executable, link, signal, onExit) {
-  const outbound = vlessOutbound(link);
+export function vlessChain(links) {
+  return links.map((link, index) => {
+    const outbound = { ...vlessOutbound(link), tag: 'hop-' + index };
+    if (index) outbound.streamSettings.sockopt = { dialerProxy: 'hop-' + (index - 1) };
+    return outbound;
+  }).reverse();
+}
+
+export async function startVless(executable, link, signal, onExit, upstream = []) {
+  const outbounds = vlessChain(link ? [...upstream, link] : upstream);
   if (!await verifyXrayFile(executable, xrayRelease.executableSha256).catch(() => false)) {
     throw new Error('The built-in Xray executable is missing or failed verification.');
   }
-  const { address, port: serverPort } = outbound.settings.vnext[0];
+  const { address, port: serverPort } = outbounds.at(-1).settings.vnext[0];
   if (!await available(address, serverPort, 3000, signal)) {
     throw new Error('The VLESS server is unreachable.');
   }
@@ -100,7 +108,7 @@ export async function startVless(executable, link, signal, onExit) {
   const config = {
     log: { access: 'none', error: 'none', loglevel: 'none' },
     inbounds: [{ listen: loopback, port, protocol: 'socks', settings: { auth: 'noauth', udp: false } }],
-    outbounds: [outbound],
+    outbounds,
   };
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^xray_/i.test(key)));
   const child = spawn(executable, ['run', '-config=stdin:', '-format=json'], {

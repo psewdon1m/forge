@@ -134,7 +134,7 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
   };
   if (kind === 'documents') return {
     inputs: [
-      { id: 'files', types: [...fileCollections, 'GraphData', 'TextContent'], label: 'Assets', description: 'Files, collections, Scheme Data, or text', required: true },
+      { id: 'files', types: [...fileCollections, 'GraphData', 'TextContent'], label: 'Assets', description: 'Files, collections, Schematic Data, or text', required: true },
       signalInput,
     ],
     outputs: [
@@ -183,8 +183,15 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
       { id: 'linkCount', types: ['TextContent'], label: 'Link count', description: 'Number of unique links in Sources' }] };
   if (kind === 'site') return { inputs: [], outputs: [{ id: 'url', types: ['TextContent'], label: 'URL' }] };
   if (kind === 'cinemaViewer') return {
-    inputs: [{ id: 'url', types: ['TextContent'], label: 'URL', description: 'The HTTPS address of a video page' }],
-    outputs: [{ id: 'batch', types: ['FileCollection'], label: 'Batch', description: 'Markdown journal and PNG frames for the current video' }],
+    inputs: [
+      { id: 'url', types: ['TextContent'], label: 'URL', description: 'The HTTPS address of a video page' },
+      { ...signalInput, description: 'Create a ZIP from all Cinema messages and captures.' },
+    ],
+    outputs: [
+      { id: 'patch', types: ['FileCollection'], label: 'Patch', description: 'The last successful Cinema ZIP export' },
+      signalPort,
+      { id: 'batch', types: ['FileCollection'], label: 'Batch', description: 'Markdown and PNG files for the current video' },
+    ],
   };
   if (kind === 'gallery') return {
     inputs: [{ id: 'files', types: fileCollections, label: 'Files', description: 'Add supported images and videos to Gallery' }],
@@ -208,7 +215,7 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
     { ...signalPort, description: 'Sends a pulse after all CSV files are ready.' },
   ] };
   if (kind === 'scheme') return { inputs: [], outputs: [
-    { id: 'graph', types: ['GraphData'], label: 'Data', description: 'Scheme objects, text, tasks, and connections' },
+    { id: 'graph', types: ['GraphData'], label: 'Data', description: 'Schematic objects, text, tasks, and connections' },
   ] };
   if (kind === 'asset' && format) {
     const types: DataType[] = ['FileCollection'];

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, View, WebContentsView, session } from 'electron';
+import { app, BrowserWindow, WebContentsView, session } from 'electron';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
@@ -8,28 +8,13 @@ import { allowedSiteUrl, clearSiteSession, denySitePermissions, guardSiteNetwork
 import { SiteDownloads } from './site-downloads.mjs';
 import { SiteProfileState } from './site-profile-state.mjs';
 import { startVless, vlessOutbound } from './site-vless.mjs';
-import { probeCinemaPlayer } from './cinema-player.mjs';
+import { controlCinemaPlayer, probeCinemaPlayer } from './cinema-player.mjs';
 
 const blockedProxy = { mode: 'fixed_servers', proxyRules: 'socks5://127.0.0.1:1', proxyBypassRules: '<-loopback>' };
 
 const clearing = new Set();
 const externalError = 'Only HTTPS pages without embedded credentials can open in Web.';
 const siteInputPreload = fileURLToPath(new URL('./site-input-preload.cjs', import.meta.url));
-
-function primaryVideo(action) {
-  const videos = [...document.querySelectorAll('video')].filter(video => video.srcObject || video.currentSrc || video.querySelector('source'));
-  const size = video => {
-    const bounds = video.getBoundingClientRect();
-    return bounds.width * bounds.height;
-  };
-  const playing = video => !video.paused && !video.ended;
-  videos.sort((a, b) => Number(playing(b)) - Number(playing(a)) || size(b) - size(a));
-  const video = videos[0];
-  if (!video) return null;
-  if (action === 'pause') video.pause();
-  if (action === 'play') return video.play().then(() => ({ playing: playing(video), area: size(video) }));
-  return { playing: playing(video), area: size(video) };
-}
 
 function sitePartition(projectId, plainId, anonymous) {
   return (anonymous ? '' : 'persist:') + 'forge-site-' + projectId + '-' + plainId;
@@ -49,6 +34,11 @@ function openSiteSession(partition) {
     renameSync(previous, compact);
   }
   return session.fromPath(compact);
+}
+
+export function readSiteProxy(projectId, plainId, anonymous) {
+  const local = new SiteProfileState(openSiteSession(sitePartition(projectId, plainId, anonymous)));
+  return { required: local.proxyRequired, link: local.proxy };
 }
 
 function navigationFailure(code, description) {
@@ -80,23 +70,23 @@ export class SiteBrowser {
   #partition;
   #profile;
   #view;
-  #viewport;
+  #cinemaFullscreen = false;
   #cinema;
-  #journalInset = 0;
   #controls;
   #local;
   #frame;
-  #playback;
   #ready;
   #muted = false;
   #tunnel;
   #proxyAbort;
   #proxy = 'off';
   #route;
+  #upstream;
   #xrayExecutable;
   #trackAlt;
   #leftAltDown;
   #onHardReload;
+  #onProxyFailure;
   #bounds;
   #popup;
   #candidate;
@@ -107,42 +97,47 @@ export class SiteBrowser {
     address: '', title: '', status: 'Enter an HTTPS address to open a page.', level: 'ready',
   };
 
-  constructor(window, { projectId, plainId, anonymous, profileDirectory, preferencesDirectory, xrayExecutable, configureTestCertificate, trackAlt, leftAltDown, onHardReload, url, cinema = false }) {
+  constructor(window, { projectId, plainId, anonymous, profileDirectory, preferencesDirectory, xrayExecutable, configureTestCertificate, trackAlt, leftAltDown, onHardReload, onProxyFailure, url, cinema = false, upstream = [] }) {
     this.#window = window;
     this.#cinema = cinema;
     this.#partition = sitePartition(projectId, plainId, anonymous);
     if (clearing.has(this.#partition)) throw new Error('Web is clearing');
     this.#profile = openSiteSession(this.#partition);
-    denySitePermissions(this.#profile);
+    denySitePermissions(this.#profile, contents => this.#cinema && !this.#popup && Boolean(this.cinemaAddress)
+      && contents === this.#view?.webContents);
     configureTestCertificate?.(this.#profile);
     this.#local = new SiteProfileState(this.#profile, preferencesDirectory);
     this.#xrayExecutable = xrayExecutable;
-    if (this.#local.proxyRequired) this.#route = null;
+    this.#upstream = upstream.filter(hop => hop.required);
+    if (this.#local.proxyRequired || this.#upstream.length) this.#route = null;
     guardSiteNetwork(this.#profile, () => this.#route, !cinema);
     this.#state.address = allowedSiteUrl(url) ?? '';
     this.#muted = this.#local.settings.muted === true;
     this.#trackAlt = trackAlt;
     this.#leftAltDown = leftAltDown;
     this.#onHardReload = onHardReload;
+    this.#onProxyFailure = onProxyFailure;
     this.#downloads = new SiteDownloads(this.#profile, profileDirectory, () => this.#emit());
     window.on('resize', this.#layout);
     this.#ready = (async () => {
-      if (this.#local.proxyRequired) {
+      if (this.#route === null) {
         await this.#profile.setProxy(blockedProxy);
         await this.#profile.closeAllConnections();
       }
       await this.#local.restore();
       if (this.#closed) { this.#local.stop(); return; }
-      if (this.#local.proxyRequired && !this.#local.proxy) {
+      this.#muted = this.#local.settings.muted === true;
+      this.#syncAudio();
+      if (this.#local.proxyRequired && !this.#local.proxy || this.#upstream.some(hop => !hop.link)) {
         this.#proxy = 'error';
         this.#report('error', 'The saved VLESS link could not be read. Set it again or disconnect.');
-      } else if (this.#local.proxy) {
-        await this.#configureProxy(this.#local.proxy, false);
+      } else if (this.#local.proxy || this.#upstream.length) {
+        await this.#configureProxy(this.#local.proxy ?? null, false);
       } else {
         await this.#profile.setProxy({ mode: 'system' });
       }
     })().catch(() => {
-      if (this.#local.proxyRequired) this.#proxy = 'error';
+      if (this.#route === null) this.#proxy = 'error';
       this.#report('error', 'The Web profile could not be fully restored.');
     });
     if (url) void this.navigate(url);
@@ -178,14 +173,10 @@ export class SiteBrowser {
     this.#syncAudio();
     if (!this.#controls || !box || viewWidth < 1 || viewHeight < 1) {
       this.#view.setVisible(false);
-      this.#viewport?.setVisible(false);
       return;
     }
-    if (this.#viewport) {
-      this.#viewport.setBounds({ x, y, width: Math.max(1, viewWidth - this.#journalInset), height: viewHeight });
-      this.#view.setBounds({ x: 0, y: 0, width: viewWidth, height: viewHeight });
-      this.#viewport.setVisible(true);
-    } else this.#view.setBounds({ x, y, width: viewWidth, height: viewHeight });
+    this.#view.setBounds(this.#cinemaFullscreen ? { x: 0, y: 0, width, height }
+      : { x, y, width: viewWidth, height: viewHeight });
     this.#view.setVisible(true);
   };
 
@@ -204,6 +195,15 @@ export class SiteBrowser {
     return view === this.#view && address === this.cinemaAddress ? result : null;
   }
 
+  async controlCinema(action) {
+    const view = this.#view;
+    if (!this.cinemaAddress || !view || this.#popup) return false;
+    const controlled = await controlCinemaPlayer(view.webContents, action);
+    if (this.#view !== view || !controlled) return false;
+    if (this.#cinemaFullscreen) view.webContents.focus();
+    return true;
+  }
+
   focusCinema(journal) {
     if (!this.#cinema || !this.#view?.getVisible()) return;
     const contents = journal ? this.#window.webContents : this.#view.webContents;
@@ -218,9 +218,10 @@ export class SiteBrowser {
   }
 
   detach() {
+    this.#leaveCinemaFullscreen();
     this.#controls = undefined;
     this.#bounds = undefined;
-    this.#journalInset = 0;
+    this.#cinemaFullscreen = false;
     this.#candidate = undefined;
     this.#closePopup();
     this.#downloads.acceptFrom(undefined);
@@ -254,34 +255,89 @@ export class SiteBrowser {
     return this.#frame;
   }
 
-  async previewPlayback(action) {
-    const contents = this.#view?.webContents;
-    if (!contents || this.#controls || this.#clearing || contents.isDestroyed()) return undefined;
-    if (!action && this.#playback?.contents === contents && performance.now() - this.#playback.time < 650) {
-      return this.#playback.result;
+  async #previewFetch(address, signal) {
+    const expected = this.#route;
+    for (let redirects = 0; redirects <= 3; redirects++) {
+      if (!allowedSiteUrl(address) || expected === null || this.#closed || this.#route !== expected ||
+          (expected !== undefined && await this.#profile.resolveProxy(address) !== expected)) return null;
+      const response = await this.#profile.fetch(address, { credentials: 'omit', redirect: 'manual', signal });
+      if (response.status < 300 || response.status >= 400) return response;
+      await response.body?.cancel();
+      const location = response.headers.get('location');
+      if (!location) return null;
+      address = new URL(location, address).href;
     }
-    const inspect = async () => {
-      const frames = contents.mainFrame.framesInSubtree.slice(0, 16);
-      const candidates = (await Promise.all(frames.map(async frame => {
-        const status = await frame.executeJavaScript('(' + primaryVideo + ')()', false).catch(() => null);
-        return status ? { ...status, frame } : null;
-      }))).filter(Boolean);
-      candidates.sort((a, b) => Number(b.playing) - Number(a.playing) || b.area - a.area);
-      const candidate = candidates[0];
-      if (!candidate || this.#view?.webContents !== contents || this.#controls) return undefined;
-      if (!action) return candidate.playing;
-      const next = await candidate.frame.executeJavaScript('(' + primaryVideo + ')(' + JSON.stringify(action) + ')',
-        action === 'play').catch(() => null);
-      return next?.playing;
-    };
-    const result = inspect().catch(() => undefined);
-    this.#playback = { contents, time: performance.now(), result };
-    return result;
+    return null;
+  }
+
+  async #previewBytes(response, limit, prefix = false) {
+    if (!response?.ok || !response.body) { await response?.body?.cancel(); return null; }
+    const reader = response.body.getReader();
+    const chunks = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return Buffer.concat(chunks, size);
+        if (size + value.byteLength >= limit) {
+          if (!prefix) return null;
+          const piece = value.subarray(0, limit - size);
+          chunks.push(Buffer.from(piece));
+          return Buffer.concat(chunks, limit);
+        }
+        chunks.push(Buffer.from(value));
+        size += value.byteLength;
+      }
+    } finally { await reader.cancel().catch(() => {}); }
+  }
+
+  async #metadataPreview(address) {
+    const url = new URL(address);
+    const signal = AbortSignal.timeout(1600);
+    let picture;
+    let title = '';
+    const youtube = ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be'].includes(url.hostname);
+    const video = youtube && (url.hostname === 'youtu.be' ? url.pathname.slice(1)
+      : url.pathname === '/watch' ? url.searchParams.get('v') : /^\/(?:shorts|live|embed)\/([^/]+)$/.exec(url.pathname)?.[1]);
+    if (video && /^[a-zA-Z0-9_-]{11}$/.test(video)) picture = 'https://i.ytimg.com/vi/' + video + '/mqdefault.jpg';
+    else {
+      const document = await this.#previewFetch(address, signal);
+      if (!document?.headers.get('content-type')?.toLowerCase().includes('text/html')) {
+        await document?.body?.cancel();
+        return null;
+      }
+      const bytes = await this.#previewBytes(document, 96 * 1024, true);
+      if (!bytes) return null;
+      const head = bytes.toString('utf8').split(/<\/head\s*>/i, 1)[0];
+      const entities = text => text.replace(/&(?:amp|quot|apos|lt|gt);/g, code =>
+        ({ '&amp;': '&', '&quot;': '"', '&apos;': "'", '&lt;': '<', '&gt;': '>' })[code]);
+      const fields = new Map();
+      for (const tag of head.matchAll(/<meta\s[^>]{1,4096}>/gi)) {
+        const attrs = new Map([...tag[0].matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))/g)]
+          .map(match => [match[1].toLowerCase(), entities(match[2] ?? match[3] ?? match[4])]));
+        const name = (attrs.get('property') ?? attrs.get('name'))?.toLowerCase();
+        if (name && attrs.get('content') && !fields.has(name)) fields.set(name, attrs.get('content'));
+      }
+      picture = fields.get('og:image:secure_url') ?? fields.get('og:image') ?? fields.get('twitter:image');
+      title = siteReference(address, fields.get('og:title') ?? entities(/<title[^>]*>([^<]{1,400})<\/title>/i.exec(head)?.[1] ?? ''))?.title ?? '';
+      if (picture) picture = new URL(picture, document.url || address).href;
+    }
+    if (!picture) return null;
+    const response = await this.#previewFetch(picture, signal);
+    const type = response?.headers.get('content-type')?.split(';')[0].toLowerCase();
+    if (!type || !['image/jpeg', 'image/png', 'image/webp'].includes(type)) {
+      await response?.body?.cancel();
+      return null;
+    }
+    const image = await this.#previewBytes(response, 3 * 1024 * 1024);
+    return image?.length && !this.#closed ? { image: 'data:' + type + ';base64,' + image.toString('base64'), title } : null;
   }
 
   async snapshot(address) {
     await this.#ready;
     if (this.#closed || this.#proxy === 'error' || this.#proxy === 'connecting' || !allowedSiteUrl(address)) return null;
+    const metadata = await this.#metadataPreview(address).catch(() => null);
+    if (metadata || this.#closed) return metadata;
     const contents = this.#view?.webContents ?? this.#makeView();
     let committed = false;
     const recordNavigation = (_event, url, status) => {
@@ -293,7 +349,7 @@ export class SiteBrowser {
     try {
       const loading = this.#load(address);
       // Give subresources a chance to finish without waiting for every request.
-      await Promise.race([loading, documentReady.then(() => delay(250))]);
+      await Promise.race([loading, documentReady.then(() => delay(80))]);
       if (!committed) return null;
       for (let attempt = 0; attempt < 4 && !this.#closed; attempt++) {
         const image = await this.preview(false, 400);
@@ -317,7 +373,7 @@ export class SiteBrowser {
   }
 
   async #configureProxy(link, save = true) {
-    const enabled = link !== null;
+    const enabled = link !== null || this.#upstream.length > 0;
     this.#route = null;
     this.#proxy = 'connecting';
     this.#candidate = undefined;
@@ -328,7 +384,7 @@ export class SiteBrowser {
     const operation = new AbortController();
     this.#proxyAbort = operation;
     try {
-      if (save && enabled) {
+      if (save && link !== null) {
         try { vlessOutbound(link); }
         catch (error) {
           this.#local.save({ proxy: null, proxyRequired: true });
@@ -342,6 +398,7 @@ export class SiteBrowser {
       this.#tunnel = undefined;
       operation.signal.throwIfAborted();
       if (enabled) {
+        if (this.#upstream.some(hop => !hop.link)) throw new Error('The saved VLESS link could not be read.');
         this.#tunnel = await startVless(this.#xrayExecutable, link, operation.signal, () => {
           this.#route = null;
           operation.abort();
@@ -351,8 +408,9 @@ export class SiteBrowser {
           this.#closePopup();
           this.#removeView();
           this.#proxy = 'error';
+          this.#onProxyFailure?.();
           this.#report('error', 'Xray stopped. Web access is blocked. Reconnect VLESS or disconnect it explicitly.');
-        });
+        }, this.#upstream.map(hop => hop.link));
         const { proxyRules, resolved } = this.#tunnel;
         await this.#profile.setProxy({ ...blockedProxy, proxyRules });
         if (await this.#profile.resolveProxy('https://127.0.0.1/') !== resolved) {
@@ -360,7 +418,7 @@ export class SiteBrowser {
         }
       }
       operation.signal.throwIfAborted();
-      if (save && !enabled) this.#local.save({ proxy: null });
+      if (save && link === null) this.#local.save({ proxy: null });
       this.#route = this.#tunnel?.resolved;
       this.#proxy = enabled ? 'on' : 'off';
       this.#report('ready', enabled ? 'This Web is restricted to its VLESS proxy.' : 'VLESS disconnected.');
@@ -383,9 +441,14 @@ export class SiteBrowser {
     }
   }
 
-  setBounds(bounds, journalInset = 0) {
+  #leaveCinemaFullscreen() {
+    if (!this.#cinemaFullscreen || !this.#view) return;
+    void this.#view.webContents.executeJavaScript('if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});').catch(() => {});
+  }
+
+  setBounds(bounds) {
+    if (!bounds) this.#leaveCinemaFullscreen();
     this.#bounds = bounds;
-    this.#journalInset = journalInset;
     this.#layout();
   }
 
@@ -429,16 +492,17 @@ export class SiteBrowser {
     view.setBounds({ x: 0, y: 0, width: 1024, height: 640 });
     contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
     this.#syncAudio();
-    if (this.#cinema) {
-      this.#viewport = new View();
-      this.#viewport.setVisible(false);
-      this.#viewport.addChildView(view);
-    }
-    this.#window.contentView.addChildView(this.#viewport ?? view);
+    this.#window.contentView.addChildView(view);
     this.#protect(contents, false);
     this.#downloads.acceptFrom(this.#controls ? contents : undefined);
-    contents.on('enter-html-full-screen', () => { htmlFullscreen = true; });
-    contents.on('leave-html-full-screen', () => { htmlFullscreen = false; });
+    contents.on('enter-html-full-screen', () => {
+      htmlFullscreen = true;
+      if (this.#cinema && active()) { this.#cinemaFullscreen = true; this.#layout(); }
+    });
+    contents.on('leave-html-full-screen', () => {
+      htmlFullscreen = false;
+      if (this.#cinema && active()) { this.#cinemaFullscreen = false; this.#layout(); }
+    });
     contents.on('before-input-event', (event, input) => {
       this.#trackAlt(input);
       if (active() && view.getVisible() && !this.#popup && input.type === 'keyDown' && input.control &&
@@ -448,15 +512,21 @@ export class SiteBrowser {
         if (!input.isAutoRepeat) this.history(input.shift ? 'hard-reload' : 'reload');
         return;
       }
+      const cinemaCapture = input.key === 'Tab' && !input.shift;
+      const cinemaChat = input.code === 'KeyJ' && input.shift;
       if (this.#cinema && active() && view.getVisible() && !this.#popup && this.#controls?.onCinemaShortcut &&
-          input.type === 'keyDown' && input.key === 'Tab' && !input.isComposing && !input.shift && !input.alt && !input.meta) {
+          input.type === 'keyDown' && input.control && !input.alt && !input.meta && !input.isComposing && (cinemaCapture || cinemaChat)) {
         event.preventDefault();
-        if (!input.isAutoRepeat) this.#controls.onCinemaShortcut(input.control ? 'capture' : 'toggle');
+        if (!input.isAutoRepeat) this.#controls.onCinemaShortcut(cinemaCapture ? 'capture' : 'toggle');
         return;
       }
-      if (!active() || !view.getVisible() || this.#popup || htmlFullscreen ||
+      if (!active() || !view.getVisible() || this.#popup ||
         input.type !== 'keyDown' || input.key !== 'Escape' || input.isAutoRepeat || input.isComposing ||
         input.control || input.alt || input.shift || input.meta) return;
+      if (htmlFullscreen) {
+        if (this.#cinema) { event.preventDefault(); this.#leaveCinemaFullscreen(); }
+        return;
+      }
       event.preventDefault();
       this.#controls?.onEscape();
     });
@@ -493,8 +563,9 @@ export class SiteBrowser {
     });
     contents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
       if (!active() || !isMainFrame || code === -3) return;
-      this.#report('error', this.#proxy === 'on' && !description.startsWith('ERR_CERT_')
-        ? 'The VLESS route could not load this page. Web access remains restricted to the proxy.'
+      const proxyFailed = this.#proxy === 'on' && !description.startsWith('ERR_CERT_');
+      if (proxyFailed) this.#onProxyFailure?.();
+      this.#report('error', proxyFailed ? 'The VLESS route could not load this page. Web access remains restricted to the proxy.'
         : navigationFailure(code, description));
     });
     contents.on('did-stop-loading', () => {
@@ -633,9 +704,8 @@ export class SiteBrowser {
     if (!view) return;
     this.#view = undefined;
     this.#downloads.acceptFrom(undefined);
-    if (!this.#window.isDestroyed()) this.#window.contentView.removeChildView(this.#viewport ?? view);
-    this.#viewport?.removeChildView(view);
-    this.#viewport = undefined;
+    if (!this.#window.isDestroyed()) this.#window.contentView.removeChildView(view);
+    this.#cinemaFullscreen = false;
     if (!view.webContents.isDestroyed()) view.webContents.close();
   }
 

@@ -233,6 +233,8 @@ jobs:
       - name: Verify Scheme editing, portable JSON and Data Links
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-desktop' }}
         run: node tests/scheme-desktop.mjs
+      - name: Check workspace return, recent preview and Schematic PDF
+        run: node tests/workspace-back-desktop.mjs
       - name: Verify Pipeline and Scheme canvas interactions
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-desktop' }}
         run: node tests/canvas-interactions-desktop.mjs

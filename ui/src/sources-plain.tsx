@@ -1,38 +1,57 @@
-import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, ArrowUpRight, Globe, Plus, Trash2 } from 'lucide-react';
-import type { SourceBookmark } from './project-api';
-import { SiteCardPreview } from './site-preview';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { ArrowLeft, ArrowUpRight, Globe, Network, Plus, Trash2 } from 'lucide-react';
+import type { SiteState, SourceBookmark } from './project-api';
 
 export type WebSource = SourceBookmark & { nodeId: string; saved?: boolean };
 
 const SitePlain = lazy(() => import('./site-plain'));
-const previewLanes = Array.from({ length: 3 }, (): Promise<unknown> => Promise.resolve());
-let nextLane = 0;
+const previews: Array<() => Promise<void>> = [];
+let runningPreviews = 0;
 
-function SavedPreview({ projectId, item, visible }: { projectId: string; item: WebSource; visible: boolean }) {
+function runSourcePreviews() {
+  while (runningPreviews < 4 && previews.length) {
+    runningPreviews++;
+    void previews.shift()!().catch(() => {}).finally(() => {
+      runningPreviews--;
+      runSourcePreviews();
+    });
+  }
+}
+
+function SourcePreview({ projectId, sourceId, item, visible, generation }: {
+  projectId: string; sourceId: string; item: WebSource; visible: boolean; generation: number;
+}) {
   const host = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<{ image: string; title: string }>();
   useEffect(() => {
     const api = window.forge?.project;
+    setPreview(undefined);
     if (!visible || !host.current || !api) return;
     let active = true;
     let intersecting = false;
     let queued = false;
     let captured = false;
+    let attempts = 0;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const requestPreview = () => {
-      if (!intersecting || queued || captured || document.visibilityState !== 'visible') return;
+      if (!active || !intersecting || queued || captured || attempts >= 3 || document.visibilityState !== 'visible') return;
       queued = true;
-      const lane = nextLane++ % previewLanes.length;
-      const request = previewLanes[lane].then(async () => {
-        if (!active || !intersecting || document.visibilityState !== 'visible') return;
-        const reply = await api.sourcePreview({ projectId, nodeId: item.nodeId, url: item.url });
-        if (active && reply.ok && reply.value) {
-          captured = true;
-          observer.disconnect();
-          setPreview(reply.value);
+      previews.push(async () => {
+        try {
+          if (!active || !intersecting || document.visibilityState !== 'visible') return;
+          attempts++;
+          const reply = await api.sourcePreview({ projectId, sourceId, nodeId: item.nodeId, url: item.url });
+          if (active && reply.ok && reply.value) {
+            captured = true;
+            observer.disconnect();
+            setPreview(reply.value);
+          }
+        } finally {
+          queued = false;
+          if (active && intersecting && !captured && attempts < 3) retry = setTimeout(requestPreview, 900 * attempts);
         }
       });
-      previewLanes[lane] = request.catch(() => {}).finally(() => { queued = false; });
+      runSourcePreviews();
     };
     const observer = new IntersectionObserver(([entry]) => {
       intersecting = entry.isIntersecting;
@@ -43,9 +62,10 @@ function SavedPreview({ projectId, item, visible }: { projectId: string; item: W
     return () => {
       active = false;
       observer.disconnect();
+      clearTimeout(retry);
       document.removeEventListener('visibilitychange', requestPreview);
     };
-  }, [projectId, item.nodeId, item.url, visible]);
+  }, [projectId, sourceId, item.nodeId, item.url, visible, generation]);
   return <>
     <div ref={host} className="source-thumbnail" aria-hidden="true">
       {preview ? <img src={preview.image} alt="" draggable={false} /> : <Globe size={28} />}
@@ -54,22 +74,59 @@ function SavedPreview({ projectId, item, visible }: { projectId: string; item: W
   </>;
 }
 
-export function SourcesPlain({ projectId, nodeId, items, saved, visible, busy, onOpen, onSave }: {
+export function SourcesPlain({ projectId, nodeId, items, saved, visible, busy, backRef, onSave }: {
   projectId: string; nodeId: string; items: WebSource[]; saved: SourceBookmark[]; visible: boolean; busy: boolean;
-  onOpen: (nodeId: string) => void; onSave: (links: SourceBookmark[]) => Promise<boolean>;
+  backRef: RefObject<(() => void) | undefined>;
+  onSave: (links: SourceBookmark[]) => Promise<boolean>;
 }) {
   const [url, setUrl] = useState('');
   const [error, setError] = useState('');
   const [openUrl, setOpenUrl] = useState<string>();
+  const [proxyOpen, setProxyOpen] = useState(false);
+  const [proxy, setProxy] = useState<SiteState['proxy']>();
+  const [proxyLink, setProxyLink] = useState('');
+  const [proxyError, setProxyError] = useState('');
+  const [generation, setGeneration] = useState(0);
   const viewer = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const lastOpened = useRef<string>(undefined);
   const restoreFocus = useRef(false);
-  const opened = items.find(item => item.url === openUrl && item.saved);
+  const opened = items.find(item => item.url === openUrl);
+  useEffect(() => {
+    let active = true;
+    const api = window.forge?.project;
+    void api?.sourceGateStatus({ projectId, nodeId }).then(reply => {
+      if (active) setProxy(reply.ok ? reply.value : 'error');
+    }).catch(() => { if (active) setProxy('error'); });
+    return () => { active = false; };
+  }, [projectId, nodeId]);
+
+  async function setGate(link: string | null) {
+    const api = window.forge?.project;
+    if (!api || busy || proxy === 'connecting') return;
+    setProxy('connecting');
+    setProxyError('');
+    setGeneration(current => current + 1);
+    try {
+      const reply = await api.sourceGateSet({ projectId, nodeId, link });
+      setProxy(reply.ok ? reply.value : 'error');
+      if (reply.ok) setProxyLink('');
+      else setProxyError(reply.error.message);
+    } catch {
+      setProxy('error');
+      setProxyError('Could not change the Sources proxy.');
+    }
+    setGeneration(current => current + 1);
+  }
   function close() {
     restoreFocus.current = true;
     setOpenUrl(undefined);
   }
+  useLayoutEffect(() => {
+    if (!opened) return;
+    backRef.current = close;
+    return () => { backRef.current = undefined; };
+  }, [opened, backRef]);
   useEffect(() => {
     const host = viewer.current;
     if (!host) {
@@ -114,7 +171,8 @@ export function SourcesPlain({ projectId, nodeId, items, saved, visible, busy, o
     <button type="button" className="plain-back source-back" onClick={close}><ArrowLeft size={15} /> Back to links</button>
     <Suspense fallback={<p role="status">Opening Web…</p>}>
       <SitePlain key={opened.nodeId + opened.url} projectId={projectId} nodeId={opened.nodeId}
-        savedUrl={opened.url} sourceUrl={opened.url} visible={visible} busy={busy} onEscape={close} onWheelBack={close} />
+        savedUrl={opened.url} sourceUrl={opened.url} sourceId={nodeId} inheritedProxy={!opened.saved}
+        visible={visible} busy={busy} onEscape={close} onWheelBack={close} />
     </Suspense>
   </div>;
 
@@ -123,20 +181,33 @@ export function SourcesPlain({ projectId, nodeId, items, saved, visible, busy, o
       <input aria-label="Link address" placeholder="https://example.com/" value={url} maxLength={4096} required
         autoComplete="off" spellCheck={false} disabled={busy} onChange={event => { setUrl(event.currentTarget.value); setError(''); }} />
       <button disabled={busy || !url.trim()}><Plus size={15} /> Add link</button>
+      <button type="button" className="source-proxy-toggle" aria-label="Sources VLESS proxy" title="Sources VLESS proxy"
+        aria-expanded={proxyOpen} data-connected={proxy === 'on' || undefined}
+        onClick={() => setProxyOpen(open => !open)}><Network size={17} aria-hidden /></button>
     </form>
+    {proxyOpen && <form className="site-proxy" aria-label="Sources VLESS connection" onSubmit={event => {
+      event.preventDefault();
+      if (proxyLink.trim()) void setGate(proxyLink.trim());
+    }}>
+      <input type="password" aria-label="Sources VLESS link" placeholder="vless://…" autoComplete="off"
+        maxLength={8192} value={proxyLink} disabled={busy || proxy === 'connecting'}
+        onChange={event => setProxyLink(event.currentTarget.value)} />
+      <button disabled={busy || proxy === 'connecting' || !proxyLink.trim()}>Connect</button>
+      <button type="button" disabled={busy || !proxy || proxy === 'connecting' || proxy === 'off'}
+        onClick={() => void setGate(null)}>Disconnect</button>
+      {proxy === 'connecting' && <span role="status">Connecting VLESS…</span>}
+      {proxy === 'on' && <span role="status">VLESS required for Sources</span>}
+    </form>}
+    {proxy === 'error' && <p role="alert">{proxyError || 'Sources VLESS is unavailable. Reconnect or disconnect it explicitly.'}</p>}
     {error && <p role="alert">{error}</p>}
     {items.length ? <ul className="source-cards">{items.map(item => <li key={item.url}>
       <button type="button" className="source-card" ref={item.url === lastOpened.current ? trigger : undefined} onClick={() => {
-        if (!item.saved) { onOpen(item.nodeId); return; }
+        if (!proxy || proxy === 'connecting') return;
         lastOpened.current = item.url;
         setOpenUrl(item.url);
       }}>
-        {item.saved ? <SavedPreview projectId={projectId} item={item} visible={visible} /> : <>
-          <div className="source-thumbnail" aria-hidden="true"><Globe size={28} />
-            <SiteCardPreview projectId={projectId} nodeId={item.nodeId} address={item.url} visible={visible} still />
-          </div>
-          <strong>{item.title}</strong>
-        </>}
+        <SourcePreview projectId={projectId} sourceId={nodeId} item={item}
+          visible={visible && !!proxy && proxy !== 'connecting' && proxy !== 'error'} generation={generation} />
         <span title={item.url}>{item.url}</span><ArrowUpRight className="source-open" size={15} aria-hidden="true" />
       </button>
       {item.saved && item.nodeId === nodeId && <button type="button" className="source-remove" disabled={busy}

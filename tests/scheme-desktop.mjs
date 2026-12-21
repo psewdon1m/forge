@@ -47,18 +47,18 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Lighting plan');
   await button(page, 'Create project').click();
-  await chromeCommand(page, 'New node', 'Scheme');
+  await chromeCommand(page, 'New node', 'Schematic');
   ({ space: { projectId, nodes: [{ id: nodeId }] } } = await view(page));
   await enter(page, nodeId);
-  const panel = page.getByRole('region', { name: 'Scheme editor' });
-  const canvas = panel.getByLabel('Scheme canvas', { exact: true });
+  const panel = page.getByRole('region', { name: 'Schematic editor' });
+  const canvas = panel.getByLabel('Schematic canvas', { exact: true });
   const nodes = canvas.locator('.react-flow__node');
   const document = async () => stored((await view(page)).space, nodeId);
   const graph = () => call(page, 'schemeGraph', { projectId, nodeId });
   const bounds = await canvas.boundingBox();
   assert(bounds);
-  await expect(canvas.getByRole('group', { name: 'Scheme minimap' })).toBeVisible();
-  await expect(panel.getByRole('button', { name: 'Save scheme' })).toHaveCount(0);
+  await expect(canvas.getByRole('group', { name: 'Schematic minimap' })).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Save Schematic' })).toHaveCount(0);
   assert(bounds.height > 350);
   await expect(page.locator('.plain-header')).toHaveCount(0);
   const snap = button(panel, 'Snap to grid');
@@ -69,7 +69,7 @@ try {
     const point = at(x, y);
     await page.mouse.click(point.x, point.y, { button });
   }
-  async function menu(x, y, command, name = 'Scheme actions') {
+  async function menu(x, y, command, name = 'Schematic actions') {
     await click(x, y, 'right');
     await page.getByRole('menu', { name, exact: true }).getByRole('menuitem', { name: command, exact: true }).click();
   }
@@ -285,7 +285,7 @@ try {
   await button(page, 'Back').click();
   await expect(panel).toHaveCount(0);
   const card = page.locator('.canvas[aria-label="Space canvas"] .react-flow__node[data-id="' + nodeId + '"]');
-  await expect(card.getByRole('img', { name: 'Scheme preview' })).toBeVisible();
+  await expect(card.getByRole('img', { name: 'Schematic preview' })).toBeVisible();
   await expect(card.locator('.card-output-label')).toHaveText('Data');
   await expect(card.locator('.scheme-preview .arrow-line')).toHaveCount(2);
 

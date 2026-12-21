@@ -52,9 +52,11 @@ export function siteViewOptions(profile, requirePlaybackGesture = true) {
   };
 }
 
-export function denySitePermissions(profile) {
-  profile.setPermissionCheckHandler(() => false);
-  profile.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+export function denySitePermissions(profile, fullscreen) {
+  const allows = (contents, permission, address) => permission === 'fullscreen' &&
+    Boolean(fullscreen?.(contents) && allowedSiteUrl(address || contents.getURL()));
+  profile.setPermissionCheckHandler((contents, permission, origin, details) => allows(contents, permission, details?.requestingUrl || origin));
+  profile.setPermissionRequestHandler((contents, permission, callback, details) => callback(allows(contents, permission, details?.requestingUrl)));
   profile.setDevicePermissionHandler(() => false);
   profile.setDisplayMediaRequestHandler((_request, callback) => callback(null));
 }

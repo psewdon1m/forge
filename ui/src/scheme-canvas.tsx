@@ -128,12 +128,15 @@ export function FigureGeometry({ kind, width, height }: Pick<SchemeElement, 'kin
   }
 }
 
-export function SchemePreview({ document }: { document: SchemeDocument }) {
+export function SchemePreview({ document, print }: { document: SchemeDocument;
+  print?: { width: number; height: number; margin: number; pictures: ReadonlySet<string> };
+}) {
   const bounds = schemeBounds(document);
   if (!bounds) return null;
   const elements = new Map(document.elements.map(item => [item.id, item]));
-  const margin = 12;
-  return <svg className="scheme-preview" role="img" aria-label="Scheme preview"
+  const margin = print?.margin ?? 12;
+  return <svg className="scheme-preview" role="img" aria-label="Schematic preview" xmlns="http://www.w3.org/2000/svg"
+    width={print?.width} height={print?.height}
     viewBox={`${bounds.x - margin} ${bounds.y - margin} ${bounds.width + margin * 2} ${bounds.height + margin * 2}`}>
     {(document.groups ?? []).map(({ id, label, frame, color }) => frame && <g key={id} className="scheme-preview-group" data-space-color={color}
       transform={`translate(${frame.position.x} ${frame.position.y})`}>
@@ -163,7 +166,17 @@ export function SchemePreview({ document }: { document: SchemeDocument }) {
         <text x={item.width / 2} y={item.height / 2} textAnchor="middle" dominantBaseline="central" className="junction-label">TextContent</text>
       </>}
       {(item.kind === 'note' || item.kind === 'text') && <path className="scheme-note-rule" d={`M0 0 V${item.height}`} />}
-      {(item.text || item.kind === 'checklist') && <foreignObject width={item.width} height={item.height}>
+      {print && item.asset && <>
+        <rect className="scheme-check-frame" width={item.width} height={item.height} />
+        <foreignObject x={8} y={4} width={Math.max(1, item.width - 16)} height="24">
+          <div className="scheme-print-file">{item.asset.name}</div>
+        </foreignObject>
+        <line className="scheme-legacy-line" x1={0} x2={item.width} y1={28} y2={28} />
+        {print.pictures.has(item.asset.versionId) && item.height > 42 && <image
+          href={'forge-scheme-image:' + item.asset.versionId} x={8} y={34}
+          width={Math.max(1, item.width - 16)} height={item.height - 42} preserveAspectRatio="xMidYMid meet" />}
+      </>}
+      {(item.kind === 'checklist' || item.text && !(print && item.asset)) && <foreignObject width={item.width} height={item.height}>
         {item.kind === 'checklist' ? <div className="scheme-check-preview">
           <strong>{item.text || 'Checklist'}</strong>
           {item.items?.map(task => <div key={task.id}><i data-done={task.done} />{task.label}</div>)}

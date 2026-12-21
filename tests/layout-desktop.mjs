@@ -116,9 +116,9 @@ try {
     await renderButton.click();
     await button(pane, 'Hide Export Manager').click();
   }
-  const canvas = pane.getByLabel('Layout canvas', { exact: true });
+  const canvas = pane.getByLabel('Framework canvas', { exact: true });
   const world = canvas.locator('.layout-world');
-  const toolbar = pane.getByRole('toolbar', { name: 'Layout tools' });
+  const toolbar = pane.getByRole('toolbar', { name: 'Framework tools' });
   const primitiveTool = button(toolbar, 'Primitives');
   const drawingTool = button(toolbar, 'Drawing');
   const menu = label => toolbar.getByRole('menu', { name: label, exact: true });
@@ -368,7 +368,7 @@ try {
   await expect(pane).toHaveCSS('background-color', 'rgb(38, 57, 76)');
   await hideSettings();
 
-  await button(tree.getByRole('list', { name: 'Layout elements' }), 'Group').dblclick();
+  await button(tree.getByRole('list', { name: 'Framework elements' }), 'Group').dblclick();
   const rename = tree.getByRole('textbox', { name: 'Rename element' });
   await expect(rename).toBeFocused();
   await rename.fill('Masked plate');
@@ -917,7 +917,7 @@ try {
   await button(tree, 'Renamed original').click();
   const frameName = properties.getByRole('textbox', { name: 'Frame name', exact: true });
   await frameName.fill('');
-  await expect(pane.getByRole('alert')).toHaveText('Name every Layout frame.');
+  await expect(pane.getByRole('alert')).toHaveText('Name every Framework frame.');
   await button(page.getByRole('navigation', { name: 'Workspace path' }), 'Back').click();
   await expect(frameName).toBeVisible();
   await frameName.fill('Saved on close');

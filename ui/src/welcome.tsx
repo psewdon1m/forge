@@ -1,21 +1,34 @@
 import { ArrowUpRight, FolderOpen, Plus } from 'lucide-react';
 import type { MouseEvent } from 'react';
+import { getSmoothStepPath, Position } from '@xyflow/react';
+import { arrowPathData } from './space-arrows';
 import type { RecentProject } from './project-api';
 
 function GraphPreview({ graph }: { graph: NonNullable<RecentProject['graph']> }) {
-  if (!graph.nodes.length) return <svg viewBox="0 0 320 160" aria-hidden />;
+  const groups = graph.groups ?? [];
+  const shapes = [...groups, ...graph.nodes];
+  if (!shapes.length) return <svg viewBox="0 0 320 160" aria-hidden />;
   const boxes = new Map(graph.nodes.map(box => [box.id, box]));
-  const x = Math.min(...graph.nodes.map(box => box.x));
-  const y = Math.min(...graph.nodes.map(box => box.y));
-  const width = Math.max(...graph.nodes.map(box => box.x + box.width)) - x;
-  const height = Math.max(...graph.nodes.map(box => box.y + box.height)) - y;
-  const pad = Math.max(width, height) * .08;
+  const x = Math.min(...shapes.map(box => box.x));
+  const y = Math.min(...shapes.map(box => box.y));
+  const width = Math.max(...shapes.map(box => box.x + box.width)) - x;
+  const height = Math.max(...shapes.map(box => box.y + box.height)) - y;
+  const pad = Math.max(width, height, 1) * .06;
   return <svg viewBox={`${x - pad} ${y - pad} ${width + pad * 2} ${height + pad * 2}`} role="img" aria-label="Project canvas fit all">
+    {groups.map(box => <rect key={box.id} className="minimap-node minimap-group" data-space-color={box.color} data-group-id={box.id}
+      vectorEffect="non-scaling-stroke" x={box.x} y={box.y} width={box.width} height={box.height} />)}
     {graph.links.map(([from, to], index) => {
-      const a = boxes.get(from), b = boxes.get(to);
-      return a && b && <line key={index} x1={a.x + a.width} y1={a.y + a.height / 2} x2={b.x} y2={b.y + b.height / 2} />;
+      const source = boxes.get(from), target = boxes.get(to);
+      if (!source || !target) return null;
+      const [path] = getSmoothStepPath({ sourceX: source.x + source.width, sourceY: source.y + source.height / 2,
+        sourcePosition: Position.Right, targetX: target.x, targetY: target.y + target.height / 2, targetPosition: Position.Left, borderRadius: 0 });
+      return <path className="minimap-edge" vectorEffect="non-scaling-stroke" key={index} d={path} fill="none" />;
     })}
-    {graph.nodes.map(box => <rect key={box.id} x={box.x} y={box.y} width={box.width} height={box.height} />)}
+    {graph.nodes.map(box => box.arrow ? <path key={box.id} className="minimap-arrow" data-node-id={box.id}
+      data-space-color={box.color} vectorEffect="non-scaling-stroke"
+      d={arrowPathData(box.arrow.points.map(point => ({ x: box.x + point.x * box.width, y: box.y + point.y * box.height })))} />
+      : <rect key={box.id} className="minimap-node" data-node-id={box.id} data-space-color={box.color}
+        vectorEffect="non-scaling-stroke" x={box.x} y={box.y} width={box.width} height={box.height} />)}
   </svg>;
 }
 

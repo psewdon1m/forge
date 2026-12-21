@@ -16,7 +16,7 @@ Space accepts up to 50 local files and 1 GiB of input per file and per batch. Ga
 | Camera RAW | Core checks and renders camera files up to 128 MiB. Common extensions include DNG, CR2, CR3, NEF, ARW, RAF, RW2, ORF and PEF. The camera and compression mode determine decode availability. |
 | HEIC, HEIF, PSD | Core checks the HEIF brands or the Photoshop header and dimensions. FFmpeg renders the HEIF image or the saved PSD composite. |
 | TXT, MD | Nonempty, UTF-8 text with no NUL bytes. |
-| HTML, HTM | Nonempty supported text encoding with no NUL bytes. The HTML viewer accepts up to 2 MiB. |
+| HTML, HTM | Nonempty supported text encoding with no NUL bytes. The HTML viewer streams the file under the regular import limits. |
 | PDF | PDF header and terminal EOF marker. Actual rendering is a separate viewer check. |
 | DOCX | ZIP with bounded entry count and expanded sizes, safe entry paths, and readable XML in the required content-types and Word document parts. The importer validates parts without extracting archive entries. |
 | ODT | OpenDocument text MIME type and a content part in the package. |

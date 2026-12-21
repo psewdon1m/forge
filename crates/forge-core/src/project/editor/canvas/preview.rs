@@ -76,7 +76,11 @@ pub(super) fn start_project(id: Uuid, directory: &Path) {
     });
 }
 
-pub(super) fn stage_keys(steps: &[Step], scale: f64) -> Result<Vec<Uuid>> {
+pub(super) fn stage_keys(
+    steps: &[Step],
+    scale: f64,
+    full_project: Option<Uuid>,
+) -> Result<Vec<Uuid>> {
     let mut keys = Vec::with_capacity(steps.len());
     let zero = vec![0; steps.len()];
     for step in steps {
@@ -85,7 +89,13 @@ pub(super) fn stage_keys(steps: &[Step], scale: f64) -> Result<Vec<Uuid>> {
         operation.remap(&zero);
         let fonts = matches!(operation, Step::Source(RenderSource::Text { .. }))
             .then(editor::font_revision);
-        keys.push(render_version(&encode(&(operation, inputs, scale, fonts))?));
+        keys.push(render_version(&encode(&(
+            operation,
+            inputs,
+            scale,
+            fonts,
+            full_project,
+        ))?));
     }
     Ok(keys)
 }
@@ -325,11 +335,15 @@ mod tests {
         };
         let original = [image(384), grade(0, 1.4), grade(1, 2.)];
         let other_view = [image(320), image(384), grade(1, 1.4), grade(2, 3.)];
-        let first = stage_keys(&original, 0.5).unwrap();
-        let second = stage_keys(&other_view, 0.5).unwrap();
+        let first = stage_keys(&original, 0.5, None).unwrap();
+        let second = stage_keys(&other_view, 0.5, None).unwrap();
         assert_eq!(&first[..2], &second[1..3]);
         assert_ne!(first[2], second[3]);
-        assert_ne!(first, stage_keys(&original, 1.).unwrap());
+        assert_ne!(first, stage_keys(&original, 1., None).unwrap());
+        assert_ne!(
+            stage_keys(&original, 1., None).unwrap(),
+            stage_keys(&original, 1., Some(Uuid::new_v4())).unwrap()
+        );
     }
 
     #[test]

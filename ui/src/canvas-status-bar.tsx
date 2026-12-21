@@ -11,7 +11,7 @@ export function CanvasZoom({ zoom, onZoomOut, onZoomIn }: {
 }
 
 export function CanvasStatusBar({ canvas, objects, links, zoom, onZoomOut, onZoomIn }: {
-  canvas: 'Space' | 'Scheme' | 'Pipeline'; objects: number; links: number; zoom: number;
+  canvas: 'Space' | 'Scheme' | 'Schematic' | 'Pipeline'; objects: number; links: number; zoom: number;
   onZoomOut: () => void; onZoomIn: () => void;
 }) {
   return <footer className="statusbar" aria-label={canvas + ' status'}>

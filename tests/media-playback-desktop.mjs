@@ -118,7 +118,7 @@ try {
   await page.evaluate(() => { void window.forge.project.changeProjectLocation(false); });
   await expect.poll(() => app.evaluate(() => typeof globalThis.cancelFolderPicker)).toBe('function');
   try {
-    await button(page, 'Back to Space').click();
+    await button(page, 'Back').click();
     await expect(button(mp3Preview, 'Play audio')).toBeDisabled();
     const blocked = await page.evaluate(input => window.forge.project.viewerAsset(input), mp3Selection);
     assert.equal(blocked.error?.code, 'PROJECT_BUSY');

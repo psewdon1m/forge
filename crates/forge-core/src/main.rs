@@ -295,6 +295,8 @@ enum Command {
         paths: Vec<PathBuf>,
         archive_path: Option<PathBuf>,
     },
+    CinemaPalette { id: Uuid },
+    ExportCinema { id: Uuid },
     UpdateCinema {
         id: Uuid,
         url: String,
@@ -347,6 +349,8 @@ enum Command {
         node_id: Uuid,
         version_id: Uuid,
         destination: PathBuf,
+        #[serde(default)]
+        as_image: bool,
     },
     GalleryPage {
         node_id: Uuid,
@@ -1304,6 +1308,8 @@ fn execute(
                         observe(CommandProgress::Workflow { bytes, total })
                     })? }),
                 ),
+                Command::CinemaPalette { id } => Ok(serde_json::to_value(project.cinema_palette(id, || Ok(()))?)?),
+                Command::ExportCinema { id } => Ok(json!({ "revision": project.export_cinema(id, || Ok(()))? })),
                 Command::UpdateCinema { id, url, action } => {
                     let (revision, journal) = project.update_cinema(id, url, action)?;
                     Ok(json!({ "revision": revision, "journal": journal }))
@@ -1364,8 +1370,9 @@ fn execute(
                     node_id,
                     version_id,
                     destination,
+                    as_image,
                 } => {
-                    project.export_viewer_asset(node_id, version_id, &destination)?;
+                    project.export_viewer_asset(node_id, version_id, &destination, as_image)?;
                     Ok(json!(null))
                 }
                 Command::GalleryPage {

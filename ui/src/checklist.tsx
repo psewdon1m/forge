@@ -45,7 +45,7 @@ export function Checklist({ items, busy, ready = false, label = '', onDraftChang
 }) {
   const taskRows = useRef(new Map<string, HTMLLIElement>());
   const restoreFocus = useRef<string | undefined>(undefined);
-  const newTask = useRef<HTMLInputElement>(null);
+  const newTask = useRef<HTMLTextAreaElement>(null);
   const focused = useRef(false);
   const dragged = useRef<string | undefined>(undefined);
   const editingLabel = useRef<string | undefined>(undefined);
@@ -160,7 +160,14 @@ export function Checklist({ items, busy, ready = false, label = '', onDraftChang
       event.preventDefault();
       if (label.trim() && items.length < 100 && !busy) onAdd?.();
     }}>
-      <label>New task<input ref={newTask} value={label} maxLength={240} readOnly={busy} onChange={event => onDraftChange?.(event.currentTarget.value)} /></label>
+      <textarea ref={newTask} className="checklist-task-label checklist-task-edit nodrag nopan nokey"
+        aria-label="New task" rows={1} value={label} maxLength={240} readOnly={busy}
+        onChange={event => onDraftChange?.(event.currentTarget.value.replace(/[\r\n]+/g, ' '))}
+        onKeyDown={event => {
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          event.currentTarget.form?.requestSubmit();
+        }} />
       <button className="primary" disabled={busy || !label.trim() || items.length >= 100}>Add task</button>
     </form>
   </section>;

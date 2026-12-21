@@ -9,7 +9,7 @@ export type LayoutSource = { id: string; asset: Media; label: string; origin: 'l
   via?: { linkId: string; sourceRevision: string } };
 
 export function importedLayoutSource(nodeId: string, asset: AssetRef): LayoutSource {
-  return { id: layoutLocalKey(asset.assetId), nodeId, asset, label: 'Layout', origin: 'imported' };
+  return { id: layoutLocalKey(asset.assetId), nodeId, asset, label: 'Framework', origin: 'imported' };
 }
 
 export function useLayoutImports(projectId: string, nodeId: string, inputs: LayoutInput[], importRevision: string,
@@ -96,7 +96,7 @@ export function LayoutImportPanel({ disabled, catalog, issues, loading, importin
   return <>
     <div className="layout-export-actions">
       <button type="button" disabled={disabled || importing} onClick={onImport}
-        data-help="Add raster or vector images to this Layout’s library and place them as layers. You can also drop files on the canvas."><FolderOpen size={14}/> Import images…</button>
+        data-help="Add raster or vector images to this Framework’s library and place them as layers. You can also drop files on the canvas."><FolderOpen size={14}/> Import images…</button>
     </div>
     <div className="layout-import-catalog" aria-busy={loading || importing}>
       {maskStatus && <p className="layout-mask-status" role="status">{maskStatus}</p>}

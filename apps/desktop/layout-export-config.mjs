@@ -19,7 +19,7 @@ export function readLayoutJobs(value) {
   if (typeof value !== 'string') return [];
   const jobs = JSON.parse(value);
   if (!Array.isArray(jobs) || jobs.length > layoutJobLimit || !jobs.every(validJob) ||
-    new Set(jobs.map(job => job.id)).size !== jobs.length) throw new Error('Invalid Layout export jobs.');
+    new Set(jobs.map(job => job.id)).size !== jobs.length) throw new Error('Invalid Framework export jobs.');
   return jobs;
 }
 
@@ -36,6 +36,6 @@ export function layoutExportPlan(config, request) {
   const jobs = readLayoutJobs(config.layoutJobs);
   if (request?.jobId === undefined) return jobs.filter(job => job.active);
   const job = jobs.find(job => job.id === request.jobId);
-  if (!job) throw new Error('This Layout export job is unavailable.');
+  if (!job) throw new Error('This Framework export job is unavailable.');
   return [job];
 }

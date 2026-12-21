@@ -5,11 +5,11 @@ import { CoreClient } from './core-client.mjs';
 const maxQueued = 64;
 const maintenanceInterval = 6 * 60 * 60 * 1000;
 const actions = new Set([
-  'create', 'open', 'open-recent', 'close', 'archive', 'archive-restore', 'apply', 'import-assets', 'directory-change',
+  'create', 'open', 'open-recent', 'close', 'archive', 'archive-restore', 'apply', 'import-assets', 'register-drop', 'copy-asset-image', 'directory-change',
   'edit-text-asset', 'replace-asset', 'open-edit-copy', 'import-edit-copy', 'discard-edit-copy',
   'open-asset', 'download-asset', 'run-palette', 'run-metadata', 'run-comparison',
   'backup-export', 'backup-inspect', 'backup-restore', 'logs-export', 'remove-project',
-  'dataset-read', 'dataset-export', 'scheme-read', 'scheme-export', 'pipeline-batch', 'pipeline-components-install', 'workflow-run',
+  'dataset-read', 'dataset-export', 'scheme-read', 'scheme-export', 'scheme-export-pdf', 'pipeline-batch', 'pipeline-components-install', 'workflow-run',
   'settings-save', 'settings-backup-export', 'settings-backup-inspect', 'settings-backup-restore', 'workflow-step',
 ]);
 const appActions = new Set([
@@ -21,7 +21,7 @@ const cancelWithNull = new Set([
   'dataset-read', 'scheme-read', 'replace-asset', 'open-edit-copy', 'import-edit-copy', 'logs-export',
   'settings-backup-export', 'settings-backup-inspect', 'settings-backup-restore',
 ]);
-const cancelWithFalse = new Set(['directory-change', 'download-asset', 'discard-edit-copy', 'dataset-export', 'scheme-export']);
+const cancelWithFalse = new Set(['directory-change', 'download-asset', 'discard-edit-copy', 'dataset-export', 'scheme-export', 'scheme-export-pdf']);
 const metadataOperations = new Map([
   ['transcription-start', 'researchTranscription'],
   ['metadata-deep', 'metadataDeep'], ['metadata-forensic', 'metadataForensic'], ['metadata-origin', 'metadataOrigin'],
@@ -161,6 +161,13 @@ export class DesktopDiagnostics {
       ? input.change.node?.content?.typeId : undefined;
     const addedOperation = addedType === 'forge.reference-monitor' ? 'addReferenceMonitor'
       : addedType === 'forge.wavelength' ? 'addWavelengthMonitor' : undefined;
+    if (command === 'register-drop') {
+      if (!reply.ok && validId(previousProjectId)) void this.#record('import-assets', 'warning', {
+        projectId: previousProjectId, errorCode: codeName(reply.error.code),
+        details: { operation: 'importDrop' },
+      });
+      return reply;
+    }
     const scopeOperations = imageScopeOperations.get(command);
     const operation = privacyOperation ?? (intelligence ? (input?.fullVideo === true ? 'metadataFullVideo' : 'metadataIntelligence')
       : metadata ? metadataOperations.get(command)
@@ -289,6 +296,13 @@ export class DesktopDiagnostics {
   webHardReload({ projectId, nodeId, cinema }) {
     return this.#record('workflow-step', 'success', {
       projectId, details: { nodeId: validId(nodeId), operation: cinema ? 'cinemaHardReload' : 'webHardReload' },
+    });
+  }
+
+  cinemaFailure({ projectId, nodeId }, operation, errorCode, started) {
+    return this.#record('workflow-step', 'error', {
+      projectId, errorCode,
+      details: { nodeId: validId(nodeId), operation, durationMs: count(Math.round(performance.now() - started)) },
     });
   }
 

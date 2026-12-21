@@ -19,7 +19,7 @@ Shift-click to select multiple Space objects, then use **Group** to keep their p
 
 Open a card to see its working panel. Press **Esc**, choose **Back**, or hold **left Alt** and scroll down to return to Space. Use **Fit all** to fit the Space canvas.
 
-Use **Add Layout** to compose on a free canvas with frames, layers and linked media. Use **Export frames** to save files to a folder or **Export Manager** to configure reusable jobs and publish results on **Files**. The **Layout** article in **File → Documentation** covers shortcuts, workspace settings, import and export.
+Choose **New node → Framework** to compose on a free canvas with frames, layers and linked media. Use **Export frames** to save files to a folder or **Export Manager** to configure reusable jobs and publish results on **Files**. The **Framework** article in **File → Documentation** covers shortcuts, workspace settings, import and export.
 
 Use **Import files** or drop files onto an open Space to add PNG, JPEG, WebP, WebM, MP4, TXT, Markdown, PDF, DOCX or PCM WAV. Check the per-file report and open a committed card to inspect its type, size and SHA-256. Run `node tests/asset-desktop.mjs` after building the desktop and Core to verify the picker and drop workflow. [File lifecycle](docs/contracts/file-lifecycle.md)
 
@@ -37,7 +37,7 @@ Connect visual sources to **Comparison** to review two photos, two videos, or a 
 
 Connect the **Directory** Files output to Metadata Inspection to inspect files in the selected tree, or route its visual files through Pool to Comparison. [Directory source contract](docs/contracts/data-links-v1.md#directory)
 
-Use **Add Scheme** to draw a diagram, connect shapes and save it with the project. **Export Scheme JSON** and **Open Scheme JSON** exchange the editable diagram using the open v1 format. Connect its text port to Comparison to compare labels. [Scheme contract](docs/contracts/scheme-v1.md)
+Choose **New node → Schematic** to draw a diagram, connect shapes and save it with the project. **Save canvas** and **Import canvas** exchange the editable diagram using the open v1 format. Connect **Data** to Documentation to include a PDF of the diagram or use **Export PDF** to save it directly. [Schematic contract](docs/contracts/scheme-v1.md)
 
 Use **Add Editor** to edit one imported file. For photos and videos, move a slider or type its value. Video renders start from Render, an incoming Signal, or a Saver request. Use **Saver** to write Files to a writable folder inside or outside the project. It creates missing folders and replaces files with matching names.
 

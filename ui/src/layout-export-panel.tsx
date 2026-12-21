@@ -127,7 +127,7 @@ export function LayoutExportManager({ projectId, jobs, frames, disabled, status,
             <button type="button" className="layout-export-job-name" aria-expanded={open}
               onClick={() => setExpanded(open ? undefined : job.id)}>{job.name.trim() || 'Export job'}</button>
             <label><input type="checkbox" checked={job.active} disabled={locked || !complete && !job.active}
-              data-help="Include this job when you choose Run active or the Layout node receives a Signal."
+              data-help="Include this job when you choose Run active or the Framework node receives a Signal."
               onChange={event => update(job.id, { active: event.currentTarget.checked })}/> Active</label>
             <button type="button" className="layout-icon-button" title="Run job" aria-label="Run job"
               data-help="Export this job to its folder and publish its result on Files. The Active checkbox controls batch runs."
@@ -136,7 +136,7 @@ export function LayoutExportManager({ projectId, jobs, frames, disabled, status,
           {open && <fieldset className="layout-export-job-fields" disabled={locked}>
             <label>Job name<input value={job.name} maxLength={100} onChange={event => update(job.id, { name: event.currentTarget.value })}/></label>
             <label>Job type<select value={job.kind} onChange={event => update(job.id, { kind: event.currentTarget.value as LayoutExportJob['kind'] })}>
-              <option value="images">Images</option><option value="presentation">PDF presentation</option><option value="layout-data">Layout data (JSON)</option>
+              <option value="images">Images</option><option value="presentation">PDF presentation</option><option value="layout-data">Frame layout data (JSON)</option>
             </select></label>
             {job.kind === 'images' && <label>Format<select value={job.format} onChange={event => update(job.id, { format: event.currentTarget.value as LayoutImageFormat })}><FormatOptions/></select></label>}
             {job.kind === 'presentation' && <label>PDF filename<input value={job.pdfName} maxLength={100} placeholder="Presentation"

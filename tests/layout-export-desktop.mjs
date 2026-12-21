@@ -89,7 +89,10 @@ try {
   const canvasCard = page.locator(`.react-flow__node[data-id="${layout}"]`);
   const openLayout = async () => { await canvasCard.dblclick(); await expect(pane).toBeVisible(); };
   const pane = page.locator('.layout-plain');
+  await expect(canvasCard.getByText('Framework', { exact: true })).toBeVisible();
+  assert.equal((await api('view')).space.nodes.find(node => node.id === layout).label, 'Layout');
   await openLayout();
+  await expect(pane).toHaveAttribute('aria-label', 'Framework');
   const manager = pane.getByRole('complementary', { name: 'Export Manager', exact: true });
   await expect(manager).toBeHidden();
   const layers = pane.getByRole('complementary', { name: 'Layers' });
@@ -209,14 +212,16 @@ try {
   await searchSettings.fill('Rulers and guides');
   await searchSettings.press('Enter');
   await expect(page.getByRole('heading', { name: 'Workspace', exact: true })).toBeVisible();
-  await button(page, 'View Layout logs').click();
-  await expect(page.getByRole('searchbox', { name: 'Search events' })).toHaveValue('component:layout');
-  const events = () => api('logsPage', { before: null, query: 'component:layout', limit: 200 });
+  await button(page, 'View Framework logs').click();
+  await expect(page.getByRole('searchbox', { name: 'Search events' })).toHaveValue('component:framework');
+  const events = (component = 'framework') => api('logsPage', { before: null, query: 'component:' + component, limit: 200 });
   await expect.poll(async () => (await events()).rows.find(row => row.correlationId === partial.pulse)?.error?.code)
     .toBe('LAYOUT_EXPORT_PARTIAL');
   const { rows } = await events();
   const step = rows.find(row => row.correlationId === partial.pulse);
   assert.equal(step.severity, 'warning');
+  assert.equal(step.component, 'Framework');
+  assert.equal((await events('layout')).rows.find(row => row.correlationId === partial.pulse).id, step.id);
   assert.equal(step.details.completed, 5);
   assert.equal(step.details.failed, 1);
   for (const operation of ['layoutSave', 'layoutQuickExport', 'layoutExportJob', 'layoutExportActive', 'layoutRenderFrames', 'layoutExportSkipped']) {
@@ -230,6 +235,7 @@ try {
   await page.getByRole('searchbox', { name: 'Search documentation' }).fill('Export Manager');
   const topics = page.getByRole('list', { name: 'Matching topics' });
   await topics.getByRole('button', { name: /Compose on a free canvas/ }).click();
+  await expect(page.getByRole('heading', { name: 'Framework', exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Export and Files output', exact: true })).toBeVisible();
   await expect(page.getByText('Quick export leaves the Files port unchanged.', { exact: false })).toBeVisible();
   console.log('Layout exports, Signal, Files, partial and skipped diagnostics, history, settings and documentation PASS:', run);

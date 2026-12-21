@@ -209,7 +209,7 @@ function PlotScope({ id, projectId, kind, source, buffer, active = true, expande
             setFailure(undefined);
           }
         } catch {
-          if (current && expanded) setFailure(frame);
+          if (current) setFailure(frame);
         }
       }
       working = false;
@@ -318,7 +318,7 @@ function PlotScope({ id, projectId, kind, source, buffer, active = true, expande
         aria-label="Scene-linear range">
         Linear peak {frame.sceneRange.peak.toFixed(3)} · Over white {frame.sceneRange.aboveWhite.toLocaleString()} · Below black {frame.sceneRange.belowBlack.toLocaleString()}
       </output>}
-      {expanded && failure && failure === frame && <span role="alert">The source could not be analyzed.</span>}
+      {failure && failure === frame && <span role="alert">The source could not be analyzed.</span>}
       {expanded && !failure && frame && !analysis && <span role="status">Analyzing source…</span>}
       {expanded && (pointer || selectedLevels) &&
         <output className="space-scope-readout" aria-label="Cursor values" aria-live="off">{[pointer, selectedLevels].filter(Boolean).join(' | ')}</output>}

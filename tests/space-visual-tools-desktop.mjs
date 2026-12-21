@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import executablePath from 'electron';
 import { _electron, expect } from '@playwright/test';
-import { chromeCommand, openSpaceNode } from './chrome-command.mjs';
+import { chromeCommand, isolateClipboard, openSpaceNode, operationNotice } from './chrome-command.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const parent = path.join(root, '.local', 'qualification');
@@ -12,6 +12,7 @@ await mkdir(parent, { recursive: true });
 const run = await mkdtemp(path.join(parent, 'space-visual-tools-'));
 const html = path.join(run, 'example.htm');
 await writeFile(html, `<!doctype html><button>Press here</button><output id="state">Starting</output>
+  <!-- ${'x'.repeat(16 * 1024 * 1024)} -->
   <script>
     const state = document.querySelector('#state');
     try { parent.document.body; state.textContent = 'Parent accessible'; }
@@ -28,6 +29,10 @@ const app = await _electron.launch({ executablePath, args: [root], env: {
 
 try {
   const page = await app.firstWindow();
+  await isolateClipboard(app);
+  await app.evaluate(({ clipboard }) => {
+    clipboard.writeImage = image => { globalThis.forgeWrittenClipboard = { size: image.getSize(), bytes: image.toPNG().toString('base64') }; };
+  });
   page.setDefaultTimeout(18_000);
   const png = path.join(run, 'red.png');
   await app.evaluate(({ BrowserWindow, dialog }, { run, html, png }) => {
@@ -81,6 +86,27 @@ try {
   await expect.poll(async () => (await api('logsPage', { before: null, query: 'component:image scopes' })).rows
     .some(row => row.summary === 'Add Wavelength Monitor' && row.details?.nodeId === scope.id)).toBe(true);
   const photo = space.nodes.find(node => node.content.asset?.name === 'red.png');
+  await button('Fit all').click();
+  await card(photo.id).locator('.card-head').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Copy image', exact: true }).click();
+  await expect(operationNotice(page, 'Copy image', 'success')).toBeVisible();
+  const copied = await app.evaluate(() => globalThis.forgeWrittenClipboard);
+  assert.deepEqual(copied.size, { width: 16, height: 16 });
+  assert.equal(copied.bytes, red);
+  await card(photo.id).locator('.card-head').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /Copy node/ }).click();
+  await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toMatch(/^FORGE-SPACE\/1/);
+
+  await openSpaceNode(page, card(photo.id));
+  const picture = page.locator('.file-viewer-photo');
+  await expect(picture.locator('img')).toBeVisible();
+  await picture.hover();
+  await page.mouse.wheel(0, -560);
+  await expect(picture).toHaveAttribute('data-zoomed', 'true');
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Space');
+  await expect(picture).toHaveAttribute('data-zoomed', 'false');
+  await button('Back').click();
   const htmlError = await page.evaluate(selection => window.forge.project.htmlPreview(selection), {
     projectId: space.projectId, nodeId: photo.id, versionId: photo.content.asset.versionId,
   });
@@ -129,7 +155,71 @@ try {
   await expect(page.getByRole('button', { name: 'Close Untitled', exact: true })).toHaveCount(0);
   assert.equal((await view()).space.projectId, space.projectId);
   await expect(card(swatch.id).getByRole('img', { name: 'Color #14D9A7' })).toBeVisible();
-  console.log('Space HTML isolation, interactive HTML, Color, Wavelength Monitor and Open Recent passed.');
+  const dropped = path.join(run, 'dropped.png');
+  const dropPng = await app.evaluate(({ nativeImage }) =>
+    nativeImage.createFromBitmap(Buffer.from([200, 0, 0, 255]), { width: 1, height: 1 }).toPNG().toString('base64'));
+  await writeFile(dropped, Buffer.from(dropPng, 'base64'));
+  const canvas = page.getByLabel('Space canvas', { exact: true });
+  const point = await canvas.evaluate(element => {
+    const bounds = element.getBoundingClientRect();
+    for (const y of [.25, .4, .55, .7]) for (const x of [.15, .3, .45, .6, .75, .85]) {
+      const clientX = Math.round(bounds.x + bounds.width * x);
+      const clientY = Math.round(bounds.y + bounds.height * y);
+      if (document.elementFromPoint(clientX, clientY)?.matches('.react-flow__pane')) return { x: clientX, y: clientY };
+    }
+  });
+  assert.ok(point, 'The test needs a blank Space pane');
+  await page.evaluate(() => {
+    window.forgeTestDrag = [];
+    for (const type of ['dragenter', 'dragover', 'drop']) window.addEventListener(type, e => {
+      window.forgeTestDrag.push([e.type, e.isTrusted, [...e.dataTransfer.types], e.dataTransfer.files.length]);
+    }, true);
+  });
+  const dropFile = point => app.evaluate(async ({ BrowserWindow }, { dropped, x, y }) => {
+    const driver = BrowserWindow.getAllWindows()[0].webContents.debugger;
+    driver.attach('1.3');
+    try {
+      const data = { items: [], files: [dropped], dragOperationsMask: 1 };
+      for (const type of ['dragEnter', 'dragOver', 'drop']) await driver.sendCommand('Input.dispatchDragEvent', { type, x, y, data });
+    } finally { driver.detach(); }
+  }, { dropped, ...point });
+  await dropFile(point);
+  try { await expect.poll(async () => (await view()).space.nodes.some(node => node.content.asset?.name === 'dropped.png')).toBe(true); }
+  catch (error) {
+    console.error('Observed drag:', await page.evaluate(() => window.forgeTestDrag));
+    console.error('Import notice:', await page.locator('.operation-notice[data-action="Import"]').getAttribute('title').catch(() => 'absent'));
+    console.error('Assets:', (await view()).space.nodes.flatMap(node => node.content.asset?.name ?? []));
+    console.error('File log:', (await api('logsPage', { before: null, query: 'component:files' })).rows.slice(0, 4).map(row => [row.summary, row.error?.code, row.details?.operation]));
+    throw error;
+  }
+  const toolbar = await button('File').boundingBox();
+  assert.ok(toolbar);
+  await dropFile({ x: toolbar.x + toolbar.width / 2, y: toolbar.y + toolbar.height / 2 });
+  await expect(operationNotice(page, 'Import', 'failed')).toHaveAttribute('title', /Drop files on Space/);
+  await expect.poll(async () => (await api('logsPage', { before: null, query: 'component:files' })).rows
+    .some(row => row.error?.code === 'INVALID_INPUT' && row.details?.operation === 'importDrop')).toBe(true);
+  const raw = process.env.FORGE_TEST_RAW;
+  if (raw) {
+    await app.evaluate(({ dialog }, rawPath) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [rawPath] });
+    }, raw);
+    await button('Import files').click();
+    const findRaw = async () => (await view()).space.nodes.find(node => node.content.asset?.name === path.basename(raw));
+    await expect.poll(async () => (await findRaw())?.content.asset.format).toBe('raw');
+    await button('Fit all').click();
+    await openSpaceNode(page, card((await findRaw()).id));
+    await expect(picture.locator('img')).toBeVisible();
+    await expect.poll(() => picture.locator('img').evaluate(image => image.naturalWidth)).toBeGreaterThan(200);
+    await picture.hover();
+    await page.mouse.wheel(0, -530);
+    await expect(picture).toHaveAttribute('data-zoomed', 'true');
+    await page.keyboard.press('Space');
+    await page.keyboard.press('Space');
+    await expect(picture).toHaveAttribute('data-zoomed', 'false');
+    await button('Back').click();
+    console.log('Real camera RAW Fit all passed.');
+  }
+  console.log('Space HTML isolation at 16 MiB, valid and rejected file drags, image and node copy, photo Fit all, Color, Wavelength and Open Recent passed.');
 } finally {
   await app.close();
 }

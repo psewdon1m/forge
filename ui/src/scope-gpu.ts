@@ -104,7 +104,21 @@ function warmup() {
 
 let worker: Worker | undefined;
 let sequence = 0;
-const waiting = new Map<number, { resolve: (value: Uint32Array) => void; reject: (reason: unknown) => void }>();
+const waiting = new Map<number, {
+  resolve: (value: Uint32Array) => void;
+  reject: (reason: unknown) => void;
+  timer: ReturnType<typeof setTimeout>;
+}>();
+
+function resetScopeWorker(error: unknown) {
+  worker?.terminate();
+  worker = undefined;
+  for (const job of waiting.values()) {
+    clearTimeout(job.timer);
+    job.reject(error);
+  }
+  waiting.clear();
+}
 
 function measureCpu(pixels: ScopePixels, kinds: Set<MeasureKind>, region: PixelRegion) {
   try {
@@ -113,24 +127,23 @@ function measureCpu(pixels: ScopePixels, kinds: Set<MeasureKind>, region: PixelR
       worker.onmessage = ({ data }) => {
         const job = waiting.get(data.id);
         waiting.delete(data.id);
+        clearTimeout(job?.timer);
         if (data.error) job?.reject(new Error('The scope could not be analyzed.'));
         else job?.resolve(data.counts);
       };
-      worker.onerror = error => {
-        worker?.terminate();
-        worker = undefined;
-        for (const job of waiting.values()) job.reject(error);
-        waiting.clear();
-      };
+      worker.onerror = resetScopeWorker;
+      worker.onmessageerror = resetScopeWorker;
     }
     const activeWorker = worker;
     return new Promise<Uint32Array>((resolve, reject) => {
       const id = ++sequence;
-      waiting.set(id, { resolve, reject });
+      const timer = setTimeout(() => resetScopeWorker(new Error('Scope analysis timed out.')), 8_000);
+      waiting.set(id, { resolve, reject, timer });
       try {
         activeWorker.postMessage({ id, pixels, kinds: [...kinds], region });
       } catch (error) {
         waiting.delete(id);
+        clearTimeout(timer);
         reject(error);
       }
     });
@@ -168,7 +181,12 @@ async function measure(pixels: ScopePixels, region: PixelRegion, batch: Request[
     const results = unpackScopes(await measureCpu(pixels, kinds, region), pixels.width, kinds);
     for (const { kind, resolve } of batch) resolve({ analysis: results.get(kind)!, backend: 'cpu' });
   } catch (error) {
-    for (const { reject } of batch) reject(error);
+    try {
+      const results = unpackScopes(accumulateScopes(pixels, kinds, region), pixels.width, kinds);
+      for (const { kind, resolve } of batch) resolve({ analysis: results.get(kind)!, backend: 'cpu' });
+    } catch {
+      for (const { reject } of batch) reject(error);
+    }
   }
 }
 
@@ -198,5 +216,6 @@ export function requestScopeAnalysis(kind: MeasureKind, pixels: ScopePixels, sel
     }
   });
   cached.results.set(kind, result);
+  void result.catch(() => cached.results.delete(kind));
   return result;
 }

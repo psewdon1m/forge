@@ -22,6 +22,7 @@ export function isolateClipboard(app) {
 }
 
 export async function chromeCommand(page, menu, command) {
+  if (menu === 'File' && command === 'Projects') [menu, command] = ['Edit', 'Project Settings…'];
   const trigger = page.getByRole('button', { name: menu, exact: true });
   if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click();
   await page.getByRole('menu', { name: menu, exact: true }).getByRole('menuitem', { name: command, exact: true }).click();

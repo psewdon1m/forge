@@ -16,17 +16,23 @@ Choose **Editor** in Logs to find video renders and failed writes of photo or vi
 
 ## Files and local components
 
-Choose **Files** in Logs or **View import logs** in Workspace settings. Import events identify the dialog, drag and drop, or clipboard. They include file counts, duration and the resulting revision where available. For dialog imports the duration starts after file selection. Canvas publication and preview loading occur after the measured request. Interactive imports limit the search for unregistered working copies. This keeps a large project tree from delaying the import.
+Choose **Files** in Logs or **View import logs** in Workspace settings. Import events identify the dialog, drag and drop, or clipboard. They include file counts, duration and the resulting revision where available. For dialog imports the duration starts after file selection. Canvas publication and preview loading occur after the measured request. A rejected drop can log a warning before any file is copied. Use the import status on the canvas to see whether the drop lacked local paths, landed outside a supported target or arrived while the project was busy. Interactive imports limit the search for unregistered working copies. This keeps a large project tree from delaying the import.
 
 **Open HTML preview** records failures preparing the isolated HTML viewer. It includes the file card ID and a controlled error code. The file contents and preview address are excluded.
 
 ## Web and Sources
 
-Choose **Web** in Logs for hard reload requests in Web and Cinema Viewer and the result of explicit VLESS connection or disconnection in Web and Sources. A warning with `WEB_PROXY_NOT_APPLIED` means the browser did not complete that action. The event stores its duration and the owning card ID. URLs, credentials, route configuration and individual thumbnail requests are excluded.
+Choose **Web** in Logs for hard reload requests in Web and the result of explicit VLESS connection or disconnection in Web and Sources. A warning with `WEB_PROXY_NOT_APPLIED` means the browser did not complete that action. The event stores its duration and the owning card ID. URLs, credentials, route configuration and individual thumbnail requests are excluded.
 
-## Layout
+## Schematic and Cinema
 
-Choose **Layout** in Logs or **View Layout logs** in **Settings → Workspace**. Layout imports identify the dialog or drag and drop and include the node and file counts. **Apply Layout Auto Mask** records an attempt to create a foreground PNG. Successful workspace autosaves are Debug events. Failed saves retain their error code and reference.
+Choose **Schematic** in Logs or **View Schematic logs** in **Settings → Workspace** to find graph edits and PDF and JSON activity. The PDF export event reports the result and elapsed time. Schematic writes one Fit all page and leaves the current view in place. **Canvas** also includes Schematic activity.
+
+Choose **Cinema** in Logs or **View Cinema logs** in **Settings → Playback** to find ZIP exports, hard reload requests, and failed attempts to play, pause or capture a frame. A ZIP export includes the trigger, its result and a reference for related events from the same Signal. The records omit URLs, chat content and capture data.
+
+## Framework
+
+Choose **Framework** in Logs or **View Framework logs** in **Settings → Workspace**. Framework imports identify the dialog or drag and drop and include the node and file counts. **Apply Framework Auto Mask** records an attempt to create a foreground PNG. Successful workspace autosaves are Debug events. Failed saves retain their error code and reference.
 
 Use the event name to distinguish **Export frames**, **Render frames**, an individual export job and active jobs. Events include the trigger, duration and applicable counts. A partial job batch has a warning, and Export Manager names the failing jobs. The app logs a skipped export when there are no active jobs. Completed or failed export attempts also produce a project `.history` entry. Match its run UUID to the reference in Logs.
 

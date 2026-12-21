@@ -33,11 +33,11 @@ export class SiteProfileState {
   proxy;
   credentialError = false;
 
-  constructor(profile, preferencesDirectory = profile.storagePath) {
+  constructor(profile, preferencesDirectory = profile?.storagePath) {
     this.#profile = profile;
     if (!preferencesDirectory) { this.settings = {}; return; }
     this.#preferences = path.join(preferencesDirectory, 'ForgeSite.json');
-    if (profile.storagePath) this.#cookies = path.join(profile.storagePath, 'ForgeSession.bin');
+    if (profile?.storagePath) this.#cookies = path.join(profile.storagePath, 'ForgeSession.bin');
     try {
       this.settings = JSON.parse(readFileSync(this.#preferences, 'utf8'));
       if (!this.settings || typeof this.settings !== 'object' || Array.isArray(this.settings)) throw new Error();

@@ -504,7 +504,7 @@ export function LayoutStage({ frames, frame, selected, images, tool, blocked, ca
   return <div className="layout-stage" style={{ '--layout-camera-x': `${camera.x}px`, '--layout-camera-y': `${camera.y}px`,
     '--layout-camera-zoom': zoom } as CSSProperties}>
     <div ref={viewArea} className="layout-visible-area" aria-hidden="true" />
-    <div ref={canvas} className="layout-frame-view" aria-label="Layout canvas" tabIndex={0}
+    <div ref={canvas} className="layout-frame-view" aria-label="Framework canvas" tabIndex={0}
       data-tool={spaceKey.panning || draggingCanvas ? 'hand' : tool} data-panning={draggingCanvas}
       onContextMenu={event => event.preventDefault()} onKeyDown={event => {
         if (event.key === 'Escape' && gesture.current?.kind === 'pencil') {
@@ -594,7 +594,7 @@ export function LayoutStage({ frames, frame, selected, images, tool, blocked, ca
       {showRulers && <LayoutRulers camera={camera} guides={guides} blocked={blocked || spaceKey.panning} onChange={onGuides}/>}
       <div className="layout-topbar">{top}</div>
       <div className="layout-bar">
-        <div className="tools layout-tools" aria-label="Layout tools" role="toolbar" onClick={event => {
+        <div className="tools layout-tools" aria-label="Framework tools" role="toolbar" onClick={event => {
           if (event.detail > 0 && event.target instanceof Element && !event.target.closest('select, .layout-tool-menu')) canvas.current?.focus({ preventScroll: true });
         }}>
           <button type="button" aria-label="Pan canvas" title="Pan canvas (Space)" aria-pressed={spaceKey.hand}

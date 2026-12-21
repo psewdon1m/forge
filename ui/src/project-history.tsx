@@ -13,7 +13,7 @@ const reasons: Record<string, string> = {
   editChecklist: 'Edited checklist',
   setDirectoryFolder: 'Changed Directory folder',
   setDirectoryExclusion: 'Changed Directory indexing',
-  editScheme: 'Edited scheme',
+  editScheme: 'Edited Schematic',
   editSite: 'Saved Web reference',
   deleteNode: 'Deleted object',
   deleteSelection: 'Deleted selection',

@@ -138,17 +138,18 @@ export const applicationChapters: DocChapter[] = [
       {
         id: 'settings-workspace', title: 'Workspace preferences', action: 'workspace',
         summary: 'Set up canvas navigation and choose when imported file cards update.',
-        keywords: 'auto refresh source changes external files live import settings Layout rulers guides accent panel border',
+        keywords: 'auto refresh source changes external files live import settings Framework rulers guides accent panel border schematic export pdf canvas logs',
         sections: [{ title: 'Canvas and file options', terms: [
           ['Snap to grid', 'Off allows free placement. On aligns supported moves and sizes to the grid. You can also toggle it from the canvas.'],
-          ['Grid spacing', 'Set the grid in Space and Scheme. Choose 8, 16, 24, 32, 48 or 64 px. The default is 16 px.'],
-          ['Show minimap', 'Show the navigable overview in Space, Scheme and Pipeline. It is on by default.'],
-          ['Auto-refresh imported files', 'On by default. Space and Scheme files follow changes at the original path, including replacements written by Saver, and publish updated versions to connected nodes. Turning this off pauses that refresh. Directory continues to read its selected folder live.'],
-          ['Layout workspace settings', 'Open the Workspace settings panel in Layout to change colors, rulers and snapping for that canvas. Panels dock to the sides or move and scale with the artwork. Forge stores these choices with the project.'],
-          ['View import logs', 'See file import results by dialog, drag and drop or clipboard. Processing time starts after file selection.'],
-          ['View Layout logs', 'See imports, Auto Mask, automatic workspace saves and exports from Layout.'],
+          ['Grid spacing', 'Set the grid in Space and Schematic. Choose 8, 16, 24, 32, 48 or 64 px. The default is 16 px.'],
+          ['Show minimap', 'Show the navigable overview in Space, Schematic and Pipeline. It is on by default.'],
+          ['Auto-refresh imported files', 'On by default. Space and Schematic files follow changes at the original path, including replacements written by Saver, and publish updated versions to connected nodes. Turning this off pauses that refresh. Directory continues to read its selected folder live.'],
+          ['Framework workspace settings', 'Open the Workspace settings panel in Framework to change colors, rulers and snapping for that canvas. Panels dock to the sides or move and scale with the artwork. Forge stores these choices with the project.'],
+          ['View import logs', 'See results by dialog, drag and drop or clipboard, including drops rejected before copying starts. For the dialog, processing time starts after file selection and ends before the preview appears.'],
+          ['View Schematic logs', 'Find Schematic PDF and JSON activity and graph changes.'],
+          ['View Framework logs', 'See imports, Auto Mask, automatic workspace saves and exports from Framework.'],
         ] }],
-        related: ['space-navigation', 'live-file-sources', 'node-layout', 'diagnostic-logs'],
+        related: ['space-navigation', 'scheme-canvas', 'live-file-sources', 'node-layout', 'diagnostic-logs'],
       },
       {
         id: 'settings-performance', title: 'Performance preferences', action: 'performance',
@@ -158,7 +159,7 @@ export const applicationChapters: DocChapter[] = [
           ['Hardware acceleration', 'Use the GPU for supported graphics and media work. Live Editor effects can fall back to software. New video renders use the saved encoding preference immediately. Restart Forge to apply the setting fully to the interface and live previews.'],
           ['Editor video render', 'With acceleration enabled, Forge tries NVIDIA NVENC for supported encodes and CUDA decoding where available. It can use CPU encoding, CPU decoding, or both as required. Video filters may still run on the CPU.'],
           ['View render logs', 'Open Logs filtered to Editor video renders to check the request, processing path, fallback and duration.'],
-          ['Pipeline preview quality', 'Fast uses smaller working previews. Balanced is the default. Detail uses larger previews where possible. The graph determines the output resolution and Export controls the file format.'],
+          ['Pipeline preview quality', 'Fast uses smaller working previews. Balanced is the default. Detail uses larger previews where possible. Pipeline can reuse results for unchanged branches. The graph determines the final resolution and Export controls the file format.'],
           ['Show resource indicators', 'Display CPU, RAM, disk and FPS in Space and Pipeline. The dot reflects the canvas rendering rate. Turning this off removes the overlay and stops its sampling.'],
           ['View image scope logs', 'Find Reference and Wavelength Monitor creation, failed sample reads, exposure backend decisions and Wavelength WebGPU use in Space. For monitors in Pipeline, choose Pipeline in Logs.'],
           ['Monitor analysis', 'Vectorscope, RGB Parade and Waveform can use WebGPU starting at 65,536 pixels per frame. Histogram can share a GPU batch with another monitor. False Color, Stop Zone Map and Zebra can accelerate RGB8 overlays and live statistics. Wavelength uses WebGPU for 4K or larger frames after confirming a speed gain and agreement with the CPU. Audio analysis runs on the CPU.'],
@@ -168,13 +169,16 @@ export const applicationChapters: DocChapter[] = [
       },
       {
         id: 'settings-playback', title: 'Playback preferences', action: 'playback',
-        summary: 'Set the starting volume and loop behavior for file players.',
+        summary: 'Set the starting volume and looping for local file players, or open Cinema diagnostics.',
+        keywords: 'cinema web mute volume playback fullscreen audio video logs',
         sections: [{ title: 'Audio and video options', terms: [
           ['Default volume', 'The default is 100%. It sets the volume of audio previews and the starting volume of expanded audio and video players. Canvas video stays muted.'],
           ['Loop audio and video', 'On by default. Playback repeats after reaching the end once you have started it. Disable it to stop at the end.'],
           ['Move between views', 'An active file player continues in the same project. Stop playback from the original player or close the project.'],
+          ['Cinema and Web', 'Use the speaker button in the node to control browser sound. Cinema’s Expand player enlarges the player inside Forge. Its supported websites can also enter fullscreen when you use the website’s control.'],
+          ['View Cinema logs', 'Find ZIP exports, hard reloads, and problems controlling playback or capturing a frame.'],
         ] }],
-        related: ['file-viewer'],
+        related: ['file-viewer', 'node-cinema-viewer', 'diagnostic-logs'],
       },
       {
         id: 'settings-metadata', title: 'File analysis and the Metadata runtime', action: 'metadata',
@@ -210,7 +214,7 @@ export const applicationChapters: DocChapter[] = [
             ['Object masks from text and points', 'SAM 3 powers Select Object in Pipeline.'],
           ], paragraphs: ['Components run locally. Forge keeps them in the current profile when it updates, so features can reuse them without downloading them again.'] },
           { title: 'Built-in models', terms: [
-            ['Foreground separation', 'BiRefNet v2 powers Auto Mask in Pipeline and on imported images in Layout.'],
+            ['Foreground separation', 'BiRefNet v2 powers Auto Mask in Pipeline and on imported images in Framework.'],
             ['Depth estimation for parallax', 'Depth Anything V2 estimates relative depth in Pipeline. A connected depth map can also supply depth.'],
           ] },
         ],
@@ -239,11 +243,11 @@ export const applicationChapters: DocChapter[] = [
         id: 'settings-storage', title: 'Storage & backups preferences', action: 'storage',
         summary: 'Choose the default project folder, manage archives and control log storage.',
         sections: [{ title: 'Available tools', terms: [
-          ['Default project folder', 'Choose where the first-save dialog starts on this device. Forge falls back to Documents if the chosen folder is unavailable. Reset also returns to Documents. Saver cards and Layout exports have their own destinations.'],
+          ['Default project folder', 'Choose where the first-save dialog starts on this device. Forge falls back to Documents if the chosen folder is unavailable. Reset also returns to Documents. Saver cards and Framework exports have their own destinations.'],
           ['Project archives', 'Export the open project, or inspect a backup and restore it as a copy.'],
           ['Application settings', 'Export or restore the profile’s startup, workspace, preview and playback preferences. The default project folder is stored on this device separately from the settings ZIP. Inspect a ZIP before confirming a restore.'],
           ['Editor adjustments', 'Photo settings and video timelines are saved in the project database. Use File → Archive to include the database in a full project ZIP.'],
-          ['Layout workspace and jobs', 'Canvas artwork, imported project assets, guides, panels and job settings belong to the project. Use a project archive to back them up. To reuse saved jobs after a move or restore, check whether their destination folders are still available.'],
+          ['Framework workspace and jobs', 'Canvas artwork, imported project assets, guides, panels and job settings belong to the project. Use a project archive to back them up. To reuse saved jobs after a move or restore, check whether their destination folders are still available.'],
           ['Older settings backups', 'Restoring a settings ZIP from before the auto-refresh preference was added uses the default, with imported file auto-refresh enabled.'],
           ['Diagnostics', 'Open Logs or manage retention and cleanup. Forge defaults to 30 days and offers 7 or 14 days as shorter retention periods.'],
         ] }],
@@ -312,7 +316,7 @@ export const applicationChapters: DocChapter[] = [
       {
         id: 'diagnostic-logs', title: 'Read and manage Logs', action: 'logs',
         summary: 'Use File → Logs to find warnings, errors and details about what Forge was doing.',
-        keywords: 'debug error warning info diagnostics logs retention cleanup export audio analysis oscilloscope waveform trigger settings calendar timer repeat saver destination source refresh editor draft save video render nvenc gpu cpu fallback layout import frames job files svg pipeline model install image scopes exposure zebra reference monitor wavelength webgpu research transcription whisper html vless proxy sources typing',
+        keywords: 'debug error warning info diagnostics logs retention cleanup export audio analysis oscilloscope waveform trigger settings calendar timer repeat saver destination source refresh editor draft save video render nvenc gpu cpu fallback layout import frames job files svg pipeline model install image scopes exposure zebra reference monitor wavelength webgpu research transcription whisper html vless proxy sources typing cinema chat capture frame schematic framework export pdf',
         sections: [
           { title: 'Investigate an event', steps: [
             'Open Logs and filter by level or search by text. Debug and Info help reconstruct what happened. Warning and Error draw attention to failures or recoverable problems.',
@@ -328,17 +332,21 @@ export const applicationChapters: DocChapter[] = [
             ['Enable or disable hardware acceleration', 'A profile setting change. Use Settings → Performance → View render logs to inspect individual renders.'],
           ] },
           { title: 'Files and local components', terms: [
-            ['Files shortcut', 'Find file operations. Import entries distinguish a dialog selection, drag and drop, or clipboard. The import duration starts after the picker closes and excludes the later Pipeline preview refresh.'],
+            ['Files shortcut', 'Find imports by dialog, drag and drop or clipboard. A rejected file drop can appear before copying starts. For the dialog, import duration starts after selection and excludes card and preview loading.'],
             ['Open HTML preview', 'Find errors while reading a local HTML file to open its isolated preview. The record omits the HTML contents and preview address.'],
             ['Components shortcut', 'Find installation, cancellation and removal events for SAM 3, OWL-ViT, Whisper and OpenUSD. Prepare built-in components records unpacking of the bundled tools on a managed installation.'],
             ['Research shortcut', 'Find audio transcription attempts, including cancellations, a missing component and provider errors. The event stores the result, duration and context IDs. The WAV, transcript and provider address stay out of Logs.'],
             ['Updates shortcut', 'Find native updater verification and preparation problems. Search by the reference displayed in Settings → Updates.'],
-            ['Web shortcut', 'Find hard reload requests in Web and Cinema Viewer and the result of changing VLESS for a Web card or a saved Sources link. URLs and proxy credentials stay out of Logs.'],
+            ['Web shortcut', 'Find hard reload requests in Web and the result of changing VLESS for a Web card, Sources node or saved link. URLs and proxy credentials stay out of Logs.'],
           ] },
-          { title: 'Layout imports and exports', terms: [
-            ['Layout shortcut', 'Filter to Layout image imports, Auto Mask, workspace saves and exports. Successful automatic saves are Debug events.'],
+          { title: 'Schematic and Cinema', terms: [
+            ['Schematic shortcut', 'Find graph edits and PDF and JSON activity, including the result and elapsed time. PDF export uses Fit all regardless of the open viewport.'],
+            ['Cinema shortcut', 'Find ZIP exports started by Export ZIP or Signal, hard reload requests, and failures controlling playback or capturing a frame. Details do not include page addresses, chat text or media.'],
+          ] },
+          { title: 'Framework imports and exports', terms: [
+            ['Framework shortcut', 'Filter to Framework image imports, Auto Mask, workspace saves and exports. Successful automatic saves are Debug events.'],
             ['Export results', 'Quick export, Render frames, individual jobs and active jobs have distinct events. Details include the trigger, duration and file or job counts where available. A batch that writes some files and fails other jobs is a warning. Export Manager shows the failing jobs.'],
-            ['Project history', 'Actual Layout export runs are also recorded in the project’s .history. Match a history entry’s run UUID to its Logs reference.'],
+            ['Project history', 'Actual Framework export runs are also recorded in the project’s .history. Match a history entry’s run UUID to its Logs reference.'],
           ] },
           { title: 'Pipeline models and image scopes', terms: [
             ['Pipeline shortcut', 'Show batch runs, monitor backend decisions and failures preparing previews or reading scope samples. Run on a Select Object node with SAM 3 missing to open its card in Settings → Components.'],

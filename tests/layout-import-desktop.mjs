@@ -136,7 +136,7 @@ try {
   await button(links, 'Close links').click();
 
   const card = () => page.locator(`.react-flow__node[data-id="${layout}"]`);
-  const cardPreview = () => card().getByRole('img', { name: 'Layout canvas preview', exact: true });
+  const cardPreview = () => card().getByRole('img', { name: 'Framework canvas preview', exact: true });
   const openLayout = async () => {
     await button(page, 'Fit all').click();
     await card().locator('.card-head').dblclick();
@@ -425,7 +425,7 @@ try {
   await chromeCommand(page, 'File', 'Revert to Saved Project…');
   await button(page, 'Fit all').click();
   const sceneCard = page.locator(`.react-flow__node[data-id="${scene}"]`);
-  const scenePreview = sceneCard.getByRole('img', { name: 'Layout canvas preview', exact: true });
+  const scenePreview = sceneCard.getByRole('img', { name: 'Framework canvas preview', exact: true });
   await expect(scenePreview.locator('[data-frame-id]')).toHaveCount(3);
   await expect(scenePreview.locator('rect[fill="#b012a3"]').first()).toBeVisible();
   const [x, y, width, height] = (await scenePreview.getAttribute('viewBox')).split(' ').map(Number);
@@ -442,7 +442,7 @@ try {
   const migrated = (await scenePanels()).export.floating;
   assert.equal(migrated.x, 600);
   assert.equal(migrated.y, 120);
-  const importRoutes = async () => (await api('logsPage', { before: null, query: 'component:layout' })).rows
+  const importRoutes = async () => (await api('logsPage', { before: null, query: 'component:framework' })).rows
     .filter(row => row.details?.nodeId === layout)
     .map(row => row.details.operation);
   await expect.poll(importRoutes).toEqual(expect.arrayContaining(['layoutImportPicker', 'layoutImportDrop']));

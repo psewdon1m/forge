@@ -1,5 +1,5 @@
 // Runs inside the isolated Site webContents. Its results are treated as untrusted.
-function inspectPlayer(encode) {
+function inspectPlayer(encode, action) {
   const visible = element => {
     const box = element.getBoundingClientRect();
     const style = getComputedStyle(element);
@@ -20,6 +20,14 @@ function inspectPlayer(encode) {
     return Math.min(box.width, innerWidth) * Math.min(box.height, innerHeight);
   };
   const video = videos.filter(visible).sort((a, b) => Number(a.paused) - Number(b.paused) || size(b) - size(a))[0];
+  const youtube = document.getElementById('movie_player');
+  const player = typeof youtube?.playVideo === 'function' && typeof youtube?.pauseVideo === 'function' ? youtube : null;
+  if (action) {
+    if (player) { player[action === 'play' ? 'playVideo' : 'pauseVideo'](); return true; }
+    if (!video) return false;
+    if (action === 'pause') { video.pause(); return true; }
+    return video.play().then(() => true, () => false);
+  }
   const protectedVideo = Boolean(video?.mediaKeys);
   const ready = Boolean(video && video.readyState >= 2 && video.videoWidth && video.videoHeight);
   function seconds(value) {
@@ -104,7 +112,7 @@ function inspectPlayer(encode) {
         if (right - left >= 8 && bottom - top >= 8) region = { x: left, y: top, width: right - left, height: bottom - top };
       } catch { /* A cross-origin frame can still offer its decoded frame. */ }
     }
-    return { clocks, ready, playing, area, protected: protectedVideo, region };
+    return { clocks, ready, playing, area, hasPlayer: Boolean(video || player), protected: protectedVideo, region };
   }
 }
 
@@ -132,6 +140,20 @@ function visibleRegion(region, bounds, scale) {
   const width = Math.min(bounds.width - x, Math.ceil(region.width * scale));
   const height = Math.min(bounds.height - y, Math.ceil(region.height * scale));
   if (width >= 8 && height >= 8) return { x, y, width, height };
+}
+
+export async function controlCinemaPlayer(contents, action) {
+  const top = contents.mainFrame;
+  const frames = [top, ...top.framesInSubtree.filter(frame => frame !== top)].slice(0, 24);
+  const candidates = (await Promise.all(frames.map(async frame => {
+    const info = await deadline(() => frame.executeJavaScript(sample), 750);
+    return info?.hasPlayer === true ? { frame, info } : null;
+  }))).filter(Boolean);
+  candidates.sort((a, b) => Number(b.info.playing === true) - Number(a.info.playing === true) ||
+    (Number(b.info.area) || 0) - (Number(a.info.area) || 0));
+  const selected = candidates[0];
+  if (!selected || contents.isDestroyed() || top !== contents.mainFrame) return false;
+  return await deadline(() => selected.frame.executeJavaScript('(' + inspectPlayer.toString() + ')(false, ' + JSON.stringify(action) + ')', true), 1600) === true;
 }
 
 export async function probeCinemaPlayer(contents, bounds, mode) {

@@ -158,7 +158,7 @@ try {
   await viewer.evaluate(dialog => dialog.dispatchEvent(new WheelEvent('wheel', { altKey: true, deltaY: 30, bubbles: true, cancelable: true })));
   await expect(viewer).toHaveCount(0);
 
-  await add('Scheme');
+  await add('Schematic');
   const scheme = (await view()).space.nodes.find(node => node.content.typeId === 'forge.scheme');
   const getScheme = async () => JSON.parse((await view()).space.nodes.find(node => node.id === scheme.id).content.payload);
   await enter(scheme.id);
@@ -168,7 +168,7 @@ try {
   let graph = await getScheme();
   assert.equal(graph.elements.find(item => item.asset?.name === 'image.png').asset.versionId, image.content.asset.versionId);
   assert.equal(graph.elements.find(item => item.asset?.name === 'graph.json').kind, 'asset');
-  const canvas = page.getByLabel('Scheme canvas', { exact: true });
+  const canvas = page.getByLabel('Schematic canvas', { exact: true });
   await expect(button('Import files')).toBeEnabled();
   await expect(canvas).toHaveAttribute('data-forge-file-drop', scheme.id);
   await button('Fit all').click();

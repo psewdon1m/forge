@@ -1,6 +1,6 @@
 import { BrowserWindow } from 'electron';
 import { randomUUID } from 'node:crypto';
-import { open, writeFile } from 'node:fs/promises';
+import { open, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import pdfLib from 'pdf-lib';
 import { artworkBounds, defaultTypography, layoutFontFamily } from './layout-artwork.mjs';
@@ -55,7 +55,7 @@ async function withExportPage(frame, scratch, run) {
   const { width, height } = frame;
   const csp = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:";
   const markup = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}">
-    <style>@page{size:${width}px ${height}px;margin:0}html,body{margin:0;padding:0}svg{display:block}</style></head>
+    <style>@page{size:${width}px ${height}px;margin:0}html,body{margin:0;padding:0}svg{display:block}${frame.css ?? ''}</style></head>
     <body>${frame.svg}</body></html>`;
   await writeFile(file, markup, { flag: 'wx' });
   const window = new BrowserWindow({ show: false, webPreferences: {
@@ -71,10 +71,11 @@ async function withExportPage(frame, scratch, run) {
     return await run(contents);
   } finally {
     window.destroy();
+    await unlink(file).catch(() => {});
   }
 }
 
-async function printFrame(frame, scratch) {
+export async function printVectorCanvas(frame, scratch) {
   return withExportPage(frame, scratch, contents =>
     contents.printToPDF({ printBackground: true, preferCSSPageSize: true, pageRanges: '1' }));
 }
@@ -101,7 +102,7 @@ async function rasterFrame(frame, file, scratch, opaque) {
         return window.layoutPng?.size ?? 0;
       } finally { URL.revokeObjectURL(url); }
     })()`);
-    if (!Number.isSafeInteger(count) || count <= 0 || count > 512 * 1024 * 1024) throw new Error('Could not rasterize the Layout frame at full size.');
+    if (!Number.isSafeInteger(count) || count <= 0 || count > 512 * 1024 * 1024) throw new Error('Could not rasterize the Framework frame at full size.');
     const output = await open(file, 'wx');
     try {
       for (let offset = 0; offset < count; offset += 2 * 1024 * 1024) {
@@ -123,7 +124,7 @@ export async function rasterizeLayoutArtwork(image, destination, scratch) {
     await writeFile(destination, Buffer.from(image.src.slice(png.length), 'base64'), { flag: 'wx' });
     return;
   }
-  if (!/^data:image\/svg\+xml;base64,[a-zA-Z0-9+/=]+$/.test(image.src)) throw new Error('Could not rasterize the Layout artwork.');
+  if (!/^data:image\/svg\+xml;base64,[a-zA-Z0-9+/=]+$/.test(image.src)) throw new Error('Could not rasterize the Framework artwork.');
   const scale = Math.min(1, 8192 / Math.max(image.width, image.height));
   const width = Math.max(1, Math.round(image.width * scale));
   const height = Math.max(1, Math.round(image.height * scale));
@@ -163,7 +164,7 @@ export async function writeLayoutJob(job, config, frames, names, input, compatib
   if (job.kind === 'presentation') {
     const pdf = await PDFDocument.create();
     for (const { id } of frames) {
-      const page = await PDFDocument.load(await printFrame(await renderFrame(id), scratch));
+      const page = await PDFDocument.load(await printVectorCanvas(await renderFrame(id), scratch));
       const [copy] = await pdf.copyPages(page, [0]);
       pdf.addPage(copy);
     }
@@ -179,7 +180,7 @@ export async function writeLayoutJob(job, config, frames, names, input, compatib
     const name = names[index];
     const file = await resultFile(name);
     if (job.format === 'svg') await writeFile(file, frame.svg, { flag: 'wx' });
-    else if (job.format === 'pdf') await writeFile(file, await printFrame(frame, scratch), { flag: 'wx' });
+    else if (job.format === 'pdf') await writeFile(file, await printVectorCanvas(frame, scratch), { flag: 'wx' });
     else if (job.format === 'png') await rasterFrame(frame, file, scratch, false);
     else {
       const png = path.join(scratch, 'layout-' + randomUUID() + '.png');

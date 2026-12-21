@@ -1,12 +1,12 @@
-# Scheme Plain v1
+# Schematic Plain v1
 
-Open **Scheme** from Space. Add Notes and Checklists from the toolbar or context menu. Open the canvas context menu to draw a rectangle, ellipse, diamond, straight arrow or Bézier arrow. Hold Shift to constrain a figure to 1:1 while drawing or resizing, or to add cubic segments to a Bézier arrow. Start from an object's context menu or finish over another object to anchor an arrow. Attached ends follow those objects as they move.
+Open **Schematic** from Space. Add Notes and Checklists from the toolbar or context menu. Open the canvas context menu to draw a rectangle, ellipse, diamond, straight arrow or Bézier arrow. Hold Shift to constrain a figure to 1:1 while drawing or resizing, or to add cubic segments to a Bézier arrow. Start from an object's context menu or finish over another object to anchor an arrow. Attached ends follow those objects as they move.
 
-Scheme uses the Space pan, zoom, minimap, snapping and Fit all controls. Press Space twice for Fit all. Scheme edits are saved automatically and participate in the project Undo/Redo history and backups.
+Schematic uses the Space pan, zoom, minimap, snapping and Fit all controls. Press Space twice for Fit all. Schematic edits are saved automatically and participate in the project Undo/Redo history and backups.
 
 ## Portable JSON
 
-**Import files** adds the contents of a portable Scheme JSON to the current canvas as one edit. Imported objects receive new IDs and retain the connections within the imported selection. The Core export API can write a saved Scheme to a new JSON file and preserves an occupied destination.
+**Import canvas** adds the contents of a portable Schematic JSON to the current canvas as one edit. Imported objects receive new IDs and retain their connections. Use **Import files** to put a JSON file on the canvas as a File card. The Core export API can write a saved Schematic to a new JSON file and preserves an occupied destination. Desktop **Export PDF** fits the complete canvas onto one page using vector linework and text. Raster image cards use the full decoded image. The saved camera does not affect the PDF.
 
 Files end in `.json`. The open format is UTF-8 JSON with optional UTF-8 BOM on input. Export produces UTF-8 without BOM. The envelope has exactly three fields. `format` is `forge-scheme`, `schemaVersion` is 1 and `document` has ordered `elements` and `lines` arrays and a `viewport`.
 
@@ -39,7 +39,7 @@ Files end in `.json`. The open format is UTF-8 JSON with optional UTF-8 BOM on i
 
 ## Adapter and Data Links
 
-The Scheme UI reuses the existing pinned `@xyflow/react@12.12.1` dependency for node dragging, selection, edges and viewport. The adapter maps Forge elements and connections to React Flow nodes and edges at render time. Project snapshots store a `forge.scheme` portal with `schemaVersion: 1` and the JSON-encoded `document` as its payload. The format above defines interoperability independently of the React Flow renderer. [React Flow data model](https://reactflow.dev/api-reference/types/react-flow-json-object).
+Existing projects with the original Scheme label open as Schematic. The Schematic UI reuses the existing pinned `@xyflow/react@12.12.1` dependency for node dragging, selection, edges and viewport. The adapter maps Forge elements and connections to React Flow nodes and edges at render time. Project snapshots store a `forge.scheme` portal with `schemaVersion: 1` and the JSON-encoded `document` as its payload. The format above defines interoperability independently of the React Flow renderer. [React Flow data model](https://reactflow.dev/api-reference/types/react-flow-json-object).
 
 - **Data** uses port ID `graph` and provides **GraphData** as ordered `elements` and `lines` with a SHA-256 `sourceRevision`. The graph includes labels, checklist states, geometry and arrow endpoints. Intelligent can use it as structured context. An optional expected revision detects changed contents. Camera movement leaves the graph revision unchanged.
 - Existing links to the legacy `text` port continue to resolve their original text projection.
