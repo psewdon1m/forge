@@ -144,7 +144,8 @@ try {
   await expectUnoutlinedSpectrum(wavelength, { left: 58, right: 18, top: 22, bottom: 43 });
   await wavelength.hover();
   await expect(page.getByLabel('Wavelength cursor')).toContainText('nm');
-  await expect(page.getByText('Estimated from RGB · 256 samples')).toBeVisible();
+  await expect(page.getByText('Preview · 256 / 256 pixels')).toBeVisible();
+  await expect(page.getByText(/sRGB \/ D65 · CIE 1931 2° · 5 nm bands/)).toBeVisible();
   await button('Back').click();
 
   await button('New project').click();

@@ -2,7 +2,8 @@ import type { AssetRef, AssetSelection } from './project-api';
 import { toSrgb, type ExposurePixels, type ExposureRead } from './exposure-analysis';
 
 export type ScopeSource = AssetSelection & { asset: Pick<AssetRef, 'name' | 'format'>; viewer?: boolean };
-export type ScopeBufferSource = { key: string; family: string; name: string; read: () => Promise<ScopeFrame>; readExposure?: (sample: ExposureRead) => Promise<ScopeFrame> };
+export type ScopeBufferSource = { key: string; family: string; name: string; read: () => Promise<ScopeFrame>;
+  readFull?: () => Promise<ScopeFrame>; readExposure?: (sample: ExposureRead) => Promise<ScopeFrame> };
 type ScopePixelsReply = ReturnType<NonNullable<Window['forge']>['project']['scopePixels']>;
 
 export async function loadScopePixels(request: ScopePixelsReply): Promise<ScopeFrame> {

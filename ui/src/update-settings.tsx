@@ -3,7 +3,8 @@ import { formatBytes } from './byte-size';
 import { ArrowDownToLine, Settings2 } from 'lucide-react';
 import type { UpdateJob, UpdateSelection, UpdateStatus } from './project-api';
 
-type Props = { version?: string; channel: string; busy: boolean; hasProject: boolean; onProjectBackup: () => void };
+type Props = { version?: string; channel: string; busy: boolean; hasProject: boolean; onProjectBackup: () => void;
+  onOpenLogs: (reference: string) => void };
 
 const jobLabel: Record<UpdateJob['phase'], string> = {
   preparing: 'Creating update backup…',
@@ -30,10 +31,11 @@ function statusText(status: UpdateStatus) {
   switch (status.state) {
     case 'ready': return 'Ready to check';
     case 'upToDate': return 'Up to date';
+    case 'latestMatchesInstalled': return 'Installed version verified';
     case 'available': return 'Update available';
     case 'incompatible': return 'Incompatible';
     case 'offline': return 'Offline';
-    case 'error': return 'Error';
+    case 'error': return status.retryAfterSeconds === undefined ? 'Error' : 'Update checks temporarily limited';
     case 'unavailable': return 'Update service unavailable';
   }
 }
@@ -68,11 +70,12 @@ function UpdateConfirmation({ title, description, onCancel, children }: {
   </dialog>;
 }
 
-export function UpdateSettings({ version, channel, busy, hasProject, onProjectBackup }: Props) {
+export function UpdateSettings({ version, channel, busy, hasProject, onProjectBackup, onOpenLogs }: Props) {
   const updates = window.forge?.updates;
   const [status, setStatus] = useState<UpdateStatus>();
   const [checking, setChecking] = useState(false);
   const [checkedAt, setCheckedAt] = useState<Date>();
+  const [nextFullCheck, setNextFullCheck] = useState<Date>();
   const [selection, setSelection] = useState<UpdateSelection>();
   const [rollback, setRollback] = useState<UpdateJob>();
   const [job, setJob] = useState<UpdateJob | null>();
@@ -87,18 +90,24 @@ export function UpdateSettings({ version, channel, busy, hasProject, onProjectBa
   const unavailable = { state: 'unavailable' as const, installedVersion: version ?? '',
     message: 'The updater is unavailable. Open Forge through its installed launcher.' };
 
+  function showStatus(next: UpdateStatus) {
+    setStatus(next);
+    const seconds = 'retryAfterSeconds' in next ? next.retryAfterSeconds : undefined;
+    setNextFullCheck(seconds === undefined ? undefined : new Date(Date.now() + seconds * 1000));
+  }
+
   useEffect(() => {
     if (!updates) {
-      setStatus(unavailable);
+      showStatus(unavailable);
       return;
     }
     let mounted = true;
     void updates.status().then(reply => {
       if (!mounted) return;
-      setStatus(reply.ok ? reply.value : unavailable);
+      showStatus(reply.ok ? reply.value : unavailable);
       if (reply.ok) setJob(reply.value.lastJob);
     }).catch(() => {
-      if (mounted) setStatus(unavailable);
+      if (mounted) showStatus(unavailable);
     });
     return () => { mounted = false; };
   }, [updates, version]);
@@ -138,10 +147,10 @@ export function UpdateSettings({ version, channel, busy, hasProject, onProjectBa
     setChecking(true);
     try {
       const reply = await updates.check();
-      setStatus(reply.ok ? reply.value : unavailable);
+      showStatus(reply.ok ? reply.value : unavailable);
       if (reply.ok) setJob(reply.value.lastJob);
     } catch {
-      setStatus(unavailable);
+      showStatus(unavailable);
     } finally {
       setCheckedAt(new Date());
       setChecking(false);
@@ -193,7 +202,11 @@ export function UpdateSettings({ version, channel, busy, hasProject, onProjectBa
   }
 
   const heading = checking ? 'Checking…' : status ? statusText(status) : 'Reading updater status…';
-  const message = checking ? '' : status?.state === 'error' || status?.state === 'unavailable' ? status.message
+  const detail = status?.state === 'error' || status?.state === 'unavailable' || status?.state === 'latestMatchesInstalled'
+    ? status : undefined;
+  const reference = detail?.correlationId;
+  const retryAfter = detail && 'retryAfterSeconds' in detail ? detail.retryAfterSeconds : undefined;
+  const message = checking ? '' : detail ? detail.message
     : status?.state === 'offline' ? 'The release source could not be reached. Check the connection and retry.'
     : status?.state === 'incompatible' ? `Forge ${status.version} requires a different Windows, updater or project schema version.`
     : '';
@@ -208,12 +221,16 @@ export function UpdateSettings({ version, channel, busy, hasProject, onProjectBa
     <div role="status" aria-atomic="true">
       <p className="updates-state">{heading}</p>
       {message && <p>{message}</p>}
-      {!checking && (status?.state === 'error' || status?.state === 'unavailable') && status.correlationId && <p>Logs reference <code>{status.correlationId}</code></p>}
+      {!checking && nextFullCheck && <p>Try a full check after <time dateTime={nextFullCheck.toISOString()}>{nextFullCheck.toLocaleString()}</time>.</p>}
+      {!checking && reference && <p>Logs reference <code>{reference}</code></p>}
     </div>
     <button disabled={checking || following || !status || !updates} onClick={() => void check()}>
       <ArrowDownToLine size={15} aria-hidden="true" /> Check for updates
     </button>
-    {!checking && status?.state === 'unavailable' && updates && <button type="button" onClick={() => {
+    {!checking && reference && <button type="button"
+      data-help="Open Logs filtered to this update check reference."
+      onClick={() => onOpenLogs(reference)}>View check event</button>}
+    {!checking && (status?.state === 'unavailable' || retryAfter !== undefined) && updates && <button type="button" onClick={() => {
       void updates.openDownloads().then(reply => {
         if (!reply.ok) setProblem({ message: reply.error.message });
       }).catch(() => setProblem({ message: 'The Forge downloads page could not be opened.' }));

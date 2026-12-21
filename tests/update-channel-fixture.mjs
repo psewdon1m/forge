@@ -50,9 +50,9 @@ export async function startUpdateChannel({ run, installed, newer, packagePath, s
   let packageTransientResponses;
   let closed = false;
   const requests = [];
-  const indexErrors = new Map([['indexUnauthorized', 401], ['indexMissing', 404], ['indexUnavailable', 503]]);
+  const indexErrors = new Map([['indexUnauthorized', 401], ['indexForbidden', 403], ['indexMissing', 404], ['indexUnavailable', 503]]);
   function activeManifest() {
-    if (mode === 'current') return installed;
+    if (mode === 'current' || mode === 'rateLimitedCurrent') return installed;
     if (mode === 'incompatible') {
       return { ...newer, compatibility: { ...newer.compatibility, projectSchemaMin: 2, projectSchemaMax: 2 } };
     }
@@ -69,6 +69,15 @@ export async function startUpdateChannel({ run, installed, newer, packagePath, s
     const manifest = activeManifest();
     if (address.pathname === indexPath) {
       response.setHeader('Content-Type', 'application/json');
+      if (mode === 'rateLimitedCurrent') {
+        response.writeHead(403, { 'X-RateLimit-Remaining': '0',
+          'X-RateLimit-Reset': String(Math.ceil(Date.now() / 1000) + 4) });
+        return response.end(JSON.stringify({ message: 'API rate limit exceeded' }));
+      }
+      if (mode === 'rateLimitedNewer') {
+        response.writeHead(429, { 'Retry-After': '12' });
+        return response.end();
+      }
       if (indexErrors.has(mode)) {
         response.writeHead(indexErrors.get(mode));
         return response.end(JSON.stringify({ detail: 'synthetic private response body' }));
@@ -80,6 +89,10 @@ export async function startUpdateChannel({ run, installed, newer, packagePath, s
         respondIndex = callback;
       } else callback();
       return;
+    }
+    if (address.pathname === '/psewdon1m/forge/releases/latest') {
+      response.writeHead(302, { Location: '/psewdon1m/forge/releases/tag/' + manifest.tag });
+      return response.end();
     }
     const releasePath = '/psewdon1m/forge/releases/download/' + manifest.tag + '/';
     if (address.pathname === releasePath + manifestFile) {

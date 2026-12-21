@@ -158,6 +158,16 @@ impl Action {
                     "Exposure statistics · Switched to CPU",
                 ),
                 ("wavelengthWebGpu", "Wavelength Monitor · WebGPU"),
+                ("wavelengthExactCpu", "Wavelength Monitor · Exact on CPU"),
+                (
+                    "wavelengthExactFailed",
+                    "Wavelength Monitor · Exact analysis failed",
+                ),
+                (
+                    "exposureMeasurementFailed",
+                    "Exposure monitor · Measurement failed",
+                ),
+                ("exposureExportFailed", "Exposure monitor · Export failed"),
             ];
             if let Some(entry) = monitor_operations
                 .into_iter()
@@ -345,6 +355,10 @@ impl Action {
             Self::PipelinePreview => &[
                 ("pipelineScopePixels", "Read Pipeline scope samples"),
                 ("pipelineExposurePixels", "Read Pipeline exposure samples"),
+                (
+                    "pipelineWavelengthFullFrame",
+                    "Read full Pipeline frame for Wavelength Monitor",
+                ),
             ],
             Self::ImageAnalysis => &[
                 ("imageScopePixels", "Read image scope samples"),
@@ -502,6 +516,30 @@ struct EventDetails {
     render_backend: Option<RenderBackend>,
     #[serde(skip_serializing_if = "Option::is_none")]
     render_fallback: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    monitor_kind: Option<MonitorKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    groups_changed: Option<u32>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum MonitorKind {
+    FalseColor,
+    StopZone,
+    Zebra,
+    Wavelength,
+}
+
+impl MonitorKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::FalseColor => "False Color Monitor",
+            Self::StopZone => "Stop Zone Map Monitor",
+            Self::Zebra => "Zebra Monitor",
+            Self::Wavelength => "Wavelength Monitor",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -594,6 +632,10 @@ struct UpdateFailureContext {
     code: UpdateFailureCode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     http: Option<UpdateHttpFailure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry_after_seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    installed_version_verified: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -604,10 +646,25 @@ enum UpdateFailureStage {
 }
 
 impl UpdateFailureContext {
+    fn rate_limited(&self) -> bool {
+        matches!(self.stage, UpdateFailureStage::Metadata)
+            && self.code == UpdateFailureCode::ChannelIndexHttp
+            && self.http.is_some_and(|http| {
+                http.endpoint == UpdateHttpEndpoint::GitHubApi && matches!(http.status, 403 | 429)
+            })
+            && self.retry_after_seconds.is_some_and(|seconds| seconds > 0)
+            && self.installed_version_verified.is_some()
+    }
+
     fn valid(&self) -> bool {
         use UpdateFailureCode::{ChannelIndexHttp, ChannelMetadataHttp, PackageHttp};
         use UpdateFailureStage::{Download, Metadata};
 
+        if (self.retry_after_seconds.is_some() || self.installed_version_verified.is_some())
+            && !self.rate_limited()
+        {
+            return false;
+        }
         if let Some(http) = self.http
             && (!(100..600).contains(&http.status) || http.status == 200)
         {
@@ -721,11 +778,43 @@ impl Observation {
             if details.operation.as_deref() != Some(crate::workflow::METADATA_CLEANER) {
                 details.cleaning_mode = None;
             }
+            if !matches!(self.action, Action::PipelinePreview | Action::ImageAnalysis)
+                || !details.operation.as_deref().is_some_and(|operation| {
+                    operation.starts_with("exposure") || operation.starts_with("wavelength")
+                })
+            {
+                details.monitor_kind = None;
+            }
+            if !matches!(self.action, Action::Apply)
+                || !matches!(self.outcome, Outcome::Success | Outcome::Warning)
+                || !matches!(
+                    details.operation.as_deref(),
+                    Some(
+                        "moveSelection"
+                            | "resizeNode"
+                            | "resizeGroup"
+                            | "groupSelection"
+                            | "deleteSelection"
+                    )
+                )
+            {
+                details.groups_changed = None;
+            }
+            details.groups_changed = details
+                .groups_changed
+                .filter(|count| (1..=100_000).contains(count));
         }
+        let limited_check = matches!(self.action, Action::UpdateCheck)
+            && matches!(self.outcome, Outcome::Warning)
+            && self
+                .update_failure
+                .as_ref()
+                .is_some_and(UpdateFailureContext::rate_limited);
         if !matches!(self.action, Action::UpdateCheck | Action::UpdateStage)
-            || !matches!(self.outcome, Outcome::Error)
+            || !matches!(self.outcome, Outcome::Error) && !limited_check
             || self.update_failure.as_ref().is_some_and(|failure| {
                 !failure.valid()
+                    || failure.rate_limited() && !limited_check
                     || matches!(self.action, Action::UpdateCheck)
                         && !matches!(failure.stage, UpdateFailureStage::Metadata)
             })
@@ -847,6 +936,12 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "SOURCE_NOT_FOUND",
         "STORAGE_FULL",
         "UPDATE_CHANNEL_FAILED",
+        "UPDATE_CHECK_RATE_LIMITED",
+        "EXPOSURE_GPU_RENDER",
+        "EXPOSURE_GPU_STATISTICS",
+        "EXPOSURE_MEASUREMENT_FAILED",
+        "EXPOSURE_EXPORT_FAILED",
+        "WAVELENGTH_EXACT_FAILED",
         "UPDATE_PREPARATION_FAILED",
         "VIDEO_UNAVAILABLE",
         "VIEWER_UNAVAILABLE",
@@ -1008,6 +1103,18 @@ fn error_message(code: &str) -> Option<&'static str> {
         }
         "WORKFLOW_NO_MATCH" => "No input files match the conversion rules.",
         "RENDERER_EXIT" | "GPU_EXIT" => "An application process stopped unexpectedly.",
+        "UPDATE_CHECK_RATE_LIMITED" => {
+            "GitHub temporarily limited requests for the Stable release listing. Open Updates to see when a full check can run again."
+        }
+        "EXPOSURE_GPU_RENDER" => "The monitor switched to CPU rendering after a WebGPU failure.",
+        "EXPOSURE_GPU_STATISTICS" => {
+            "The monitor switched to CPU statistics after a WebGPU failure."
+        }
+        "EXPOSURE_MEASUREMENT_FAILED" => "Forge could not measure the current exposure frame.",
+        "EXPOSURE_EXPORT_FAILED" => "Forge could not export exposure measurements or the overlay.",
+        "WAVELENGTH_EXACT_FAILED" => {
+            "Forge could not finish Exact wavelength analysis for this frame."
+        }
         "UPDATE_CHANNEL_FAILED" | "UPDATE_PREPARATION_FAILED" => {
             "Forge could not check or prepare the requested update."
         }
@@ -1705,6 +1812,13 @@ fn search_matches(event: &Event<'_>, query: &str) -> bool {
             event
                 .details
                 .and_then(|details| details.render_backend.map(RenderBackend::search_text)),
+            event
+                .details
+                .and_then(|details| details.monitor_kind.map(MonitorKind::label)),
+            event
+                .details
+                .filter(|details| details.groups_changed.is_some())
+                .map(|_| "group membership"),
             event.details.and_then(|details| {
                 details
                     .cleaning_mode
@@ -1903,6 +2017,73 @@ mod tests {
             )
             .unwrap();
         assert_eq!(aged, 0);
+    }
+
+    #[test]
+    fn distinguishes_deferred_update_checks_and_searches_scope_and_group_details() {
+        let profile = Profile::new();
+        let mut store = Diagnostics::open(&profile.0).unwrap();
+        let at = now().unwrap();
+        let mut limited = observation(
+            Action::UpdateCheck,
+            Outcome::Warning,
+            Some("UPDATE_CHECK_RATE_LIMITED"),
+        );
+        limited.update_failure = Some(UpdateFailureContext {
+            stage: UpdateFailureStage::Metadata,
+            code: UpdateFailureCode::ChannelIndexHttp,
+            http: Some(UpdateHttpFailure {
+                status: 403,
+                endpoint: UpdateHttpEndpoint::GitHubApi,
+            }),
+            retry_after_seconds: Some(60),
+            installed_version_verified: Some(true),
+        });
+        store.record_at(limited, at).unwrap();
+
+        let mut scope = observation(
+            Action::PipelinePreview,
+            Outcome::Warning,
+            Some("EXPOSURE_GPU_RENDER"),
+        );
+        scope.details = Some(EventDetails {
+            operation: Some("exposureCpuFallback".into()),
+            monitor_kind: Some(MonitorKind::Zebra),
+            ..Default::default()
+        });
+        store.record_at(scope, at).unwrap();
+        let mut moved = observation(Action::Apply, Outcome::Success, None);
+        moved.details = Some(EventDetails {
+            operation: Some("moveSelection".into()),
+            groups_changed: Some(2),
+            ..Default::default()
+        });
+        store.record_at(moved, at).unwrap();
+
+        let mut find = |query: &str| {
+            let rows = store
+                .page(
+                    None,
+                    Filter {
+                        query: Some(query.into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .rows;
+            assert_eq!(rows.len(), 1, "{query}");
+            rows.into_iter().next().unwrap()
+        };
+        let update = find("UPDATE_CHECK_RATE_LIMITED");
+        assert_eq!(update["severity"], "warning");
+        assert_eq!(update["context"]["retryAfterSeconds"], 60);
+        assert_eq!(update["context"]["installedVersionVerified"], true);
+        let monitor = find("Zebra Monitor");
+        assert_eq!(monitor["component"], "Pipeline");
+        assert_eq!(monitor["details"]["monitorKind"], "zebra");
+        let group = find("group membership");
+        assert_eq!(group["severity"], "debug");
+        assert_eq!(group["details"]["groupsChanged"], 2);
     }
 
     #[test]

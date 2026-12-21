@@ -526,7 +526,8 @@ export type ProjectContent =
 export type SpaceColor = 'red' | 'amber' | 'green' | 'teal' | 'blue' | 'violet';
 export type ProjectNode = { id: string; label: string; position: ProjectPosition; size?: ProjectNodeSize; color?: SpaceColor; content: ProjectContent };
 export type ProjectGroupFrame = { position: ProjectPosition; size: ProjectNodeSize };
-export type ProjectGroup = { id: string; members: string[]; label?: string; frame?: ProjectGroupFrame; color?: SpaceColor };
+export type GroupMembership = { id: string; members: string[] };
+export type ProjectGroup = GroupMembership & { label?: string; frame?: ProjectGroupFrame; color?: SpaceColor };
 export type ProjectView = {
   space: { projectId: string; title: string; nodes: ProjectNode[]; groups?: ProjectGroup[]; links?: DataLink[] };
   revision: number;
@@ -545,8 +546,9 @@ export type ProjectChange =
   | { kind: 'add'; node: ProjectNode }
   | { kind: 'addConnected'; node: ProjectNode; id: string; source: LinkPort; target: LinkPort }
   | { kind: 'move'; id: string; position: ProjectPosition }
-  | { kind: 'moveSelection'; placements: { id: string; position: ProjectPosition }[] }
-  | { kind: 'resizeNode'; id: string; size: ProjectNodeSize }
+  | { kind: 'moveSelection'; placements: { id: string; position: ProjectPosition }[];
+      previousGroupMembership?: GroupMembership[]; groupMembership?: GroupMembership[] }
+  | { kind: 'resizeNode'; id: string; size: ProjectNodeSize; groupMembership?: GroupMembership[] }
   | { kind: 'setSpaceColor'; id: string; color: SpaceColor | null }
   | { kind: 'setSpaceColors'; ids: string[]; color: SpaceColor | null }
   | { kind: 'renameProject'; title: string }
@@ -571,10 +573,10 @@ export type ProjectChange =
   | { kind: 'setMetadataData'; id: string; detailed: boolean }
   | { kind: 'connect'; id: string; source: LinkPort; target: LinkPort }
   | { kind: 'disconnect'; id: string }
-  | { kind: 'deleteSelection'; ids: string[] }
-  | { kind: 'groupSelection'; ids: string[]; id?: string; frame?: ProjectGroupFrame }
+  | { kind: 'deleteSelection'; ids: string[]; groupMembership?: GroupMembership[] }
+  | { kind: 'groupSelection'; ids: string[]; id?: string; frame?: ProjectGroupFrame; groupMembership?: GroupMembership[] }
   | { kind: 'renameGroup'; id: string; label: string | null }
-  | { kind: 'resizeGroup'; id: string; frame: ProjectGroupFrame; members: string[] }
+  | { kind: 'resizeGroup'; id: string; frame: ProjectGroupFrame; members: string[]; groupMembership?: GroupMembership[] }
   | { kind: 'ungroup'; id: string }
   | { kind: 'paste'; nodes: ProjectNode[]; groups: ProjectGroup[]; links?: DataLink[]; clipboardFiles?: ClipboardFile[]; captureEditorPresets?: true }
   | { kind: 'undo' }
@@ -613,7 +615,8 @@ export type UpdateStatus = { installedVersion: string; lastJob?: UpdateJob | nul
   | { state: 'unavailable'; message: string; correlationId?: string }
   | { state: 'incompatible'; version: string }
   | { state: 'available'; candidate: UpdateCandidate }
-  | { state: 'error'; code: string; message: string; correlationId?: string }
+  | { state: 'latestMatchesInstalled'; message: string; retryAfterSeconds: number; correlationId?: string }
+  | { state: 'error'; code: string; message: string; retryAfterSeconds?: number; correlationId?: string }
 );
 export type SettingsBackupInfo = {
   name: string; archiveBytes: number; createdAt: string; sourceVersion: string; schemaVersion: number; snapToGrid: boolean;
@@ -632,8 +635,10 @@ export type LogsRow = {
   details: { operation?: string; durationMs?: number; revision?: number; nodeId?: string; completed?: number; failed?: number;
     cleaningMode?: 'balance' | 'full' | 'safe' | 'uncompromising';
     trigger?: 'manual' | 'signal-button' | 'scheduled-date' | 'scheduled-interval' | 'timer-once' | 'timer-repeat';
-    renderBackend?: 'nvenc-cuda' | 'nvenc' | 'cpu-cuda' | 'cpu'; renderFallback?: boolean } | null;
-  context: { stage: string; code: string; http?: { status: number; endpoint: string } } | null;
+    renderBackend?: 'nvenc-cuda' | 'nvenc' | 'cpu-cuda' | 'cpu'; renderFallback?: boolean;
+    monitorKind?: 'falseColor' | 'stopZone' | 'zebra' | 'wavelength'; groupsChanged?: number } | null;
+  context: { stage: string; code: string; http?: { status: number; endpoint: string };
+    retryAfterSeconds?: number; installedVersionVerified?: boolean } | null;
   error: { code: string; message?: string | null } | null;
 };
 export type LogsHealth = { recordingIssue: boolean; spaceLow: boolean };
@@ -922,9 +927,10 @@ declare global {
         gitDiff(input: GitCard & { path: string; side: GitSide; revision: string }): Promise<Reply<GitPatch>>;
         gitMutate(input: GitCard & { action: GitAction; revision: string }): Promise<Reply<GitSnapshot>>;
         changeDirectory(input: { projectId: string; nodeId: string; baseRevision: number; change: DirectoryChange }): Promise<Reply<boolean>>;
-        pipelineScopePixels(input: { projectId: string; targetId: string; scopeId: string; draft?: SchemeDocument; sampleMode?: 'exposure' | 'native' }): Promise<Reply<{ src: string }>>;
+        pipelineScopePixels(input: { projectId: string; targetId: string; scopeId: string; draft?: SchemeDocument; sampleMode?: 'fullDisplay' | 'exposure' | 'native' }): Promise<Reply<{ src: string }>>;
         scopePixels(input: AssetSelection & { sampleMode?: 'exposure' | 'native' }): Promise<Reply<{ src: string }>>;
-        reportMonitorBackend(input: { projectId: string; nodeId: string; pipeline: boolean; backend: string }): Promise<Reply<null>>;
+        reportMonitorBackend(input: { projectId: string; nodeId: string; pipeline: boolean; backend: string;
+          kind: 'falseColor' | 'stopZone' | 'zebra' | 'wavelength' }): Promise<Reply<null>>;
         liveEditorScopeOutput(input: AssetSelection): Promise<Reply<AssetRef>>;
         previewAsset(input: AssetSelection & { videoFrame?: boolean }): Promise<Reply<AssetPreview>>;
         htmlPreview(input: AssetSelection): Promise<Reply<string>>;

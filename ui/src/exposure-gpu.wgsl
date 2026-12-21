@@ -18,6 +18,9 @@ struct Rules {
   zones: array<Zone, 24>,
   zebras: array<vec4u, 2>,
   channels: vec4u,
+  zebraOptions: vec4u,
+  specialColors: vec4u,
+  signalLimits: vec4u,
 }
 
 struct Measurement {
@@ -33,7 +36,7 @@ struct Measurement {
 @group(0) @binding(3) var<storage, read> linearLookup: array<vec2u>;
 @group(0) @binding(4) var<storage, read_write> totals: array<atomic<u32>>;
 
-const countFields = 44u;
+const countFields = 48u;
 const bins = 256u;
 const lanes = 128u;
 const groupPixels = lanes * 4u;
@@ -72,12 +75,23 @@ fn metric(sample: Measurement) -> f32 {
 }
 
 fn blackStop(sample: Measurement) -> bool {
-  return params.options.x == 1u && all(sample.linear == vec2u(0u));
+  return (sample.flags & 8192u) != 0u;
 }
 
 fn zebra(signal: u32, rule: vec4u) -> bool {
   let insideRange = signal >= rule.y && signal < rule.z;
   return (rule.x == 1u && insideRange) || (rule.x == 2u && !insideRange);
+}
+
+fn zebraPixel(signal: u32, rgb: vec3u, index: u32) -> bool {
+  let rule = rules.zebras[index];
+  if (rule.x == 0u) { return false; }
+  let channel = rules.zebraOptions[index];
+  if (channel == 0u) { return zebra(signal, rule); }
+  let code = rgb * 10000u;
+  if (channel < 4u) { return zebra(code[channel - 1u], rule); }
+  let matches = vec3<bool>(zebra(code.r, rule), zebra(code.g, rule), zebra(code.b, rule));
+  return select(all(matches), any(matches), channel == 4u);
 }
 
 fn measure(at: vec2u, rgba: vec4u) -> Measurement {
@@ -91,16 +105,21 @@ fn measure(at: vec2u, rgba: vec4u) -> Measurement {
     let sum = linearLookup[rgba.r] + linearLookup[256u + rgba.g] + linearLookup[512u + rgba.b];
     result.linear = vec2u(sum.x + (sum.y >> 24u), sum.y & 0xffffffu);
     value = result.linear;
+    if (all(value == vec2u(0u))) { result.flags |= 8192u; }
+    else if (!atLeast(value, rules.zebras[0].xy)) { result.flags |= 2048u; }
+    else if (atLeast(value, rules.zebras[0].zw)) { result.flags |= 4096u; }
   }
-  for (var zone = 0u; zone < params.options.y; zone++) {
-    if (atLeast(value, rules.zones[zone].low) && !atLeast(value, rules.zones[zone].high)) {
-      result.zone = i32(zone);
-      break;
+  if ((result.flags & 14336u) == 0u) {
+    for (var zone = 0u; zone < params.options.y; zone++) {
+      if (atLeast(value, rules.zones[zone].low) && !atLeast(value, rules.zones[zone].high)) {
+        result.zone = i32(zone);
+        break;
+      }
     }
   }
   if (params.options.x == 2u) {
-    if (zebra(result.signal, rules.zebras[0])) { result.flags |= 2u; }
-    if (zebra(result.signal, rules.zebras[1])) { result.flags |= 4u; }
+    if (zebraPixel(result.signal, rgba.rgb, 0u)) { result.flags |= 2u; }
+    if (zebraPixel(result.signal, rgba.rgb, 1u)) { result.flags |= 4u; }
   }
   let high = rgba.rgb >= vec3u(rules.channels.x);
   let low = rgba.rgb < vec3u(rules.channels.y);
@@ -112,7 +131,7 @@ fn indexPosition(index: u32, width: u32) -> vec2u {
   return params.region.xy + vec2u(index % width, index / width);
 }
 
-fn accumulate(sample: Measurement) {
+fn accumulate(sample: Measurement, rgb: vec3u) {
   if (sample.flags == 0u) { return; }
   atomicAdd(&groupCounts[0], 1u);
   if (blackStop(sample)) {
@@ -125,16 +144,18 @@ fn accumulate(sample: Measurement) {
     atomicMax(&groupCounts[16], key);
     atomicAdd(&groupCounts[17], u32(round((value + 32.0) * 1024.0)));
   }
-  if (params.options.x == 1u) {
-    if (!atLeast(sample.linear, rules.zebras[0].xy)) { atomicAdd(&groupCounts[3], 1u); }
-    if (atLeast(sample.linear, rules.zebras[0].zw)) { atomicAdd(&groupCounts[4], 1u); }
-  }
+  if ((sample.flags & 2048u) != 0u) { atomicAdd(&groupCounts[3], 1u); }
+  if ((sample.flags & 4096u) != 0u) { atomicAdd(&groupCounts[4], 1u); }
   if (sample.zone >= 0) { atomicAdd(&groupCounts[20u + u32(sample.zone)], 1u); }
   for (var flag = 1u; flag <= 8u; flag++) {
     if ((sample.flags & (1u << flag)) != 0u) { atomicAdd(&groupCounts[4u + flag], 1u); }
   }
   if ((sample.flags & 56u) != 0u) { atomicAdd(&groupCounts[13], 1u); }
   if ((sample.flags & 56u) == 56u) { atomicAdd(&groupCounts[14], 1u); }
+  if (sample.signal < rules.signalLimits.x) { atomicAdd(&groupCounts[44], 1u); }
+  if (sample.signal >= rules.signalLimits.y) { atomicAdd(&groupCounts[45], 1u); }
+  if (any(rgb == vec3u(0u))) { atomicAdd(&groupCounts[46], 1u); }
+  if (any(rgb == vec3u(255u))) { atomicAdd(&groupCounts[47], 1u); }
 }
 
 @compute @workgroup_size(lanes)
@@ -147,7 +168,8 @@ fn statistics(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id)
   let start = (group.y * groups.x + group.x) * groupPixels + lane;
   for (var index = start; index < min(start + groupPixels, regionSize); index += lanes) {
     let at = indexPosition(index, regionWidth);
-    accumulate(measure(at, sourcePixel(at)));
+    let rgba = sourcePixel(at);
+    accumulate(measure(at, rgba), rgba.rgb);
   }
   workgroupBarrier();
   if (lane >= countFields) { return; }
@@ -193,8 +215,9 @@ fn rgb8(packed: u32) -> vec3f {
   return vec4f(points[vertexIndex], 0.0, 1.0);
 }
 
-fn stripe(position: i32, phase: f32) -> bool {
-  let location = f32(position) * params.style.w + phase;
+fn stripe(orientation: u32, x: i32, y: i32, phase: f32) -> bool {
+  let coordinates = vec4i(x + y, x - y, y, x);
+  let location = f32(coordinates[orientation]) + phase;
   let width = params.style.y;
   return (location - floor(location / width) * width) < width * params.style.z;
 }
@@ -210,13 +233,18 @@ fn stripe(position: i32, phase: f32) -> bool {
       var paint = sample.zone >= 0;
       var tint = vec3f(0.0);
       if (paint) { tint = rgb8(rules.zones[u32(sample.zone)].color); }
-      let x = i32(screen.x);
-      let y = i32(screen.y);
-      if ((sample.flags & 2u) != 0u && stripe(x + y, params.detail.x)) {
+      if ((sample.flags & 14336u) != 0u) {
+        let index = select(select(2u, 1u, (sample.flags & 2048u) != 0u), 0u, blackStop(sample));
+        tint = rgb8(rules.specialColors[index]);
+        paint = true;
+      }
+      let x = i32(at.x);
+      let y = i32(at.y);
+      if ((sample.flags & 2u) != 0u && stripe(rules.zebraOptions.z, x, y, params.detail.x)) {
         tint = rgb8(rules.zebras[0].w);
         paint = true;
       }
-      if ((sample.flags & 4u) != 0u && stripe(x - y, -params.detail.x)) {
+      if ((sample.flags & 4u) != 0u && stripe(rules.zebraOptions.w, x, y, -params.detail.x)) {
         tint = rgb8(rules.zebras[1].w);
         paint = true;
       }

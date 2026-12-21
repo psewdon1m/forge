@@ -1,4 +1,4 @@
-import { displayLinearLookup, exposureDisplayWeights, exposurePercentile, exposureRegion, monitorProfile,
+import { displayLinearLookup, exposureDisplayWeights, exposurePercentile, exposureRegion, monitorProfile, zebraChannels, zebraDirections,
   type ExposureKind, type ExposureSettings, type ExposureSummary } from './exposure-analysis';
 import { exposureCanvasSize } from './exposure-render';
 import { requestScopeDevice, scopeAccelerationVersion, subscribeScopeAcceleration, withGpuDeadline } from './scope-device';
@@ -9,7 +9,8 @@ const word = 2 ** 24;
 const maxFrames = 3;
 const frameBudget = 96 * 1024 ** 2;
 const signalEnd = 2_550_001;
-const countFields = 44;
+const countFields = 48;
+const ruleWords = 168;
 const histogramBins = 256;
 const statsBytes = (countFields + histogramBins) * 4;
 const float = new Float32Array(1);
@@ -69,24 +70,31 @@ function exposureRules(kind: ExposureKind, settings: ExposureSettings) {
   if (!cached) { cached = new Map(); ruleCache.set(settings, cached); }
   const existing = cached.get(kind);
   if (existing) return existing;
-  const result = new Uint32Array(156);
+  const result = new Uint32Array(ruleWords);
   const profile = monitorProfile(kind, 'display', settings);
-  const cutoff = (value: number) => kind === 'stopZone'
-    ? stopCutoff(value, settings.grey) : [signalCutoff(value), 0];
+  const cutoff = (value: number, strict = false) => kind === 'stopZone'
+    ? stopCutoff(value, settings.grey, strict) : [signalCutoff(value, strict), 0];
+  const packedColor = (hex: string) => Number.parseInt(hex.slice(1), 16);
   profile.zones.forEach(({ low, high, color }, index) => {
-    result.set([...cutoff(low ?? -Infinity), ...cutoff(high ?? Infinity), Number.parseInt(color.slice(1), 16)], index * 6);
+    const includeHigh = kind === 'stopZone' && index === profile.zones.length - 1;
+    result.set([...cutoff(low ?? -Infinity), ...cutoff(high ?? Infinity, includeHigh), packedColor(color)], index * 6);
   });
   if (kind === 'stopZone') {
-    result.set([...stopCutoff(-6, settings.grey), ...stopCutoff(6, settings.grey, true)], 144);
+    result.set([...cutoff(settings.stopPalette[0].value), ...cutoff(settings.stopPalette.at(-1)!.value, true)], 144);
+    const { black, below, above } = settings.stopSpecial;
+    result.set([packedColor(black), packedColor(below), packedColor(above)], 160);
   }
   if (kind === 'zebra') settings.zebras.forEach((rule, index) => {
     if (!rule.enabled) return;
     const low = rule.mode === 'below' ? 0 : signalCutoff(rule.low);
     const high = rule.mode === 'above' ? signalEnd : signalCutoff(rule.high, true);
-    result.set([rule.mode === 'outside' ? 2 : 1, low, high, Number.parseInt(rule.color.slice(1), 16)], 144 + index * 4);
+    result.set([rule.mode === 'outside' ? 2 : 1, low, high, packedColor(rule.color)], 144 + index * 4);
+    result[156 + index] = zebraChannels.indexOf(rule.channel);
+    result[158 + index] = zebraDirections.indexOf(rule.orientation);
   });
   result.set([firstMatching(256, code => code / 255 * 100 >= settings.highLimit),
     firstMatching(256, code => code / 255 * 100 > settings.lowLimit), profile.zones.length], 152);
+  result.set([signalCutoff(settings.lowLimit), signalCutoff(settings.highLimit, true)], 164);
   cached.set(kind, result);
   return result;
 }
@@ -104,7 +112,7 @@ export class ExposureGpu {
     private readonly format: GPUTextureFormat) {
     this.lookup = device.createBuffer({ size: linearTable.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     this.params = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    this.rules = device.createBuffer({ size: 624, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    this.rules = device.createBuffer({ size: ruleWords * Uint32Array.BYTES_PER_ELEMENT, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(this.lookup, 0, linearTable);
     void device.lost.then(() => { this.frames.clear(); this.bytes = 0; });
   }
@@ -146,7 +154,7 @@ export class ExposureGpu {
   }
 
   async draw(canvas: HTMLCanvasElement, image: ImageData, kind: ExposureKind, settings: ExposureSettings,
-    overlay: boolean, phase: number, maxEdge: number, cssWidth = canvas.clientWidth) {
+    overlay: boolean, phase: number, maxEdge: number) {
     if (!this.fits(image)) throw new Error('The source exceeds the GPU buffer limit.');
     const context = canvas.getContext('webgpu');
     if (!context) throw new Error('The WebGPU preview canvas is unavailable.');
@@ -161,7 +169,7 @@ export class ExposureGpu {
       (Number(kind === 'falseColor' && settings.background === 'gray') << 3);
     new Uint32Array(params, 0, 12).set([image.width, image.height, target.width, target.height,
       left, top, right, bottom, kinds[kind], settingsBuffer[154], flags, 0]);
-    new Float32Array(params, 48).set([settings.opacity, settings.stripeWidth, settings.duty, (cssWidth || target.width) / target.width, phase, settings.grey]);
+    new Float32Array(params, 48).set([settings.opacity, settings.stripeWidth, settings.duty, 0, phase, settings.grey]);
 
     const { device } = this;
     device.pushErrorScope('out-of-memory');
@@ -241,9 +249,14 @@ export class ExposureGpu {
       const histogram = finite ? Array.from(data.subarray(countFields)) : [];
       const percentile = (fraction: number) => min !== null && max !== null
         ? exposurePercentile(histogram, finite, min, max, fraction) : null;
+      const regionPixels = (right - left) * (bottom - top);
+      const zones = Array.from(data.subarray(20, 20 + rules[154]));
+      const [signalBelow, signalAbove, boundaryLow, boundaryHigh] = data.subarray(44, countFields);
       return { valid, omitted: image.width * image.height - valid, black, underPalette, overPalette, zebras: [zebraA, zebraB],
         high: [highR, highG, highB], low: [lowR, lowG, lowB], anyHigh, allHigh, nearClip: 0, noise: 0,
-        zones: Array.from(data.subarray(20, 20 + rules[154])), min, max,
+        zones, min, max, sourceClipped: 0, undefinedStops: 0, signalBelow, signalAbove, boundaryLow, boundaryHigh,
+        outsideRegion: image.width * image.height - regionPixels, excludedInRegion: regionPixels - valid,
+        unmapped: kind === 'falseColor' ? valid - zones.reduce((sum, count) => sum + count, 0) : 0,
         mean: finite ? (sumHigh * 2 ** 32 + sumLow) / finite / 1024 - 32 : null,
         p1: percentile(.01), p50: percentile(.5), p99: percentile(.99),
         histogram, histogramRange: min !== null && max !== null ? [min, max] : [0, 0] };

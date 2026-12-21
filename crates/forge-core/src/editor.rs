@@ -55,6 +55,7 @@ pub enum PreviewTarget {
 pub enum ScopeSample {
     #[default]
     Display,
+    FullDisplay,
     Exposure,
     Native,
 }

@@ -394,14 +394,13 @@ bridge('metadata-runtime-retry', () => {
   return { ok: true, value: installedMetadata?.status() ?? { state: 'development' } };
 }, { needsCore: false, observe: false });
 bridge('check-updates', async () => {
-  const status = await desktopUpdates.check();
-  if (status.state === 'unavailable') {
-    const correlationId = await diagnostics.updaterUnavailable();
-    return { ok: true, value: { ...status, correlationId } };
-  }
-  if (status.state !== 'error') return { ok: true, value: status };
-  const correlationId = await diagnostics.recordUpdateMetadata('update-check', status);
-  return { ok: true, value: { ...status, correlationId } };
+  const status = await desktopUpdates.check(result => {
+    if (result.state === 'unavailable') return diagnostics.updaterUnavailable();
+    if (result.state === 'error' || result.state === 'latestMatchesInstalled') {
+      return diagnostics.recordUpdateMetadata('update-check', result);
+    }
+  });
+  return { ok: true, value: status };
 }, { needsCore: false });
 
 bridge('uninstall', async () => {
@@ -3961,7 +3960,7 @@ async function openScopePixels(input, command, render) {
   return { ok: true, value: { src } };
 }
 
-const scopeSampleMode = input => ['exposure', 'native'].includes(input?.sampleMode) ? input.sampleMode : 'display';
+const scopeSampleMode = input => ['fullDisplay', 'exposure', 'native'].includes(input?.sampleMode) ? input.sampleMode : 'display';
 
 bridge('scope-pixels', input => openScopePixels(input, {
   kind: 'exportScopePixels', nodeId: input?.nodeId, versionId: input?.versionId, sampleMode: scopeSampleMode(input),

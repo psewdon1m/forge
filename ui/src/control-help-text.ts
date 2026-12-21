@@ -63,8 +63,9 @@ const descriptions = new Map(Object.entries({
   'paste': 'Insert the supported contents of the clipboard.',
   'delete': 'Remove the selected item or items.',
   'group': 'Place the selected objects in a shared frame.',
-  'group selection': 'Place the selected objects in a shared frame.',
+  'group selection': 'Create a group frame around the selection. Objects that fit entirely inside the frame belong to the group.',
   'ungroup': 'Remove the group frame and leave its members on the canvas.',
+  'resize group': 'Change the frame boundary. An object belongs to the frame when its entire bounds fit inside.',
   'rename group': 'Edit the label shown on the group frame.',
   'reset color': 'Restore the default color for the selected item or group.',
   'remove link': 'Disconnect these ports.',
@@ -121,9 +122,9 @@ const descriptions = new Map(Object.entries({
   'export settings': 'Write the supported profile preferences to a settings ZIP.',
   'inspect settings archive': 'Review a settings ZIP before deciding whether to restore it.',
   'restore settings': 'Apply the preferences in the inspected settings ZIP after confirmation.',
-  'check for updates': 'Retry verification of the installed app and check for eligible signed Stable releases.',
+  'check for updates': 'Check for eligible signed Stable releases. During a GitHub request limit, Forge reuses the result until the retry time shown here.',
   'open release downloads': 'Open the published Forge releases in your browser to choose a Windows installer.',
-  'view update logs': 'Find updater availability, signature checks and preparation results. Use a Logs reference to find a specific attempt.',
+  'view update logs': 'Find GitHub request limits, updater availability, signature checks and preparation results. Use View check event to open a particular result.',
   'view component logs': 'Show the results of optional model installation. Open a failed event for its reference.',
   'view import logs': 'Search imports by dialog, drag and drop or clipboard. The event shows counts and processing time after file selection.',
   'accept terms and install': 'Accept this component’s license, download the local model, and verify that it runs on this computer.',
@@ -312,7 +313,7 @@ const exposureHelp = new Map(Object.entries({
   'overlay opacity': 'Set how much of the overlay is visible on top of the source.',
   'opaque pixels only': 'Exclude pixels with any transparency from measurements.',
   'middle gray': 'Set the linear-light reference for zero stops. Use 0.18 for the Reference Monitor gray patch.',
-  'color profile': 'Choose fixed IRE zones, a continuous spectrum, custom zones or a matching ARRI camera profile.',
+  'color profile': 'Choose fixed IRE zones, a spectrum, custom zones, RED KOMODO Video IRE or a matching ARRI camera profile.',
   'exposure index': 'Choose the EI used for the connected ARRI LogC footage.',
   'spectrum start (ire)': 'Set the lowest IRE value mapped into the color spectrum.',
   'spectrum end (ire)': 'Set the highest IRE value mapped into the color spectrum.',
@@ -324,7 +325,14 @@ const exposureHelp = new Map(Object.entries({
   'threshold (ire)': 'Set the IRE value at which this Zebra rule starts marking pixels.',
   'lower bound (ire)': 'Set the lower IRE boundary of this Zebra range.',
   'upper bound (ire)': 'Set the upper IRE boundary of this Zebra range.',
-  'stripe period (px)': 'Set the distance between repeating stripes in preview pixels.',
+  'stripe period (source px)': 'Set the distance between repeating stripes in source pixels. Zoom preserves the period on the image.',
+  'stripe direction': 'Choose the direction of this Zebra layer independently.',
+  'channel': 'Measure luma, one RGB channel, or matching levels in any or all RGB channels.',
+  'apply stop palette': 'Save the anchor colors in stop order. The lowest and highest anchors set the palette limits.',
+  'reset stop palette': 'Restore the default stop anchors and the standard band colors.',
+  'black · ev undefined': 'Set the color for samples with zero linear luminance. They have no finite stop value.',
+  'below palette': 'Set the color for finite stop values below the lowest anchor.',
+  'above palette': 'Set the color for finite stop values above the highest anchor.',
   'stripe duty': 'Set the fraction of each stripe period covered by the stripe color.',
   'animate stripes': 'Move the stripes in the monitor preview. The measured masks use the same threshold values.',
   'low channel limit (ire)': 'Set the boundary used to flag low values independently for red, green and blue.',
@@ -333,7 +341,8 @@ const exposureHelp = new Map(Object.entries({
   'known linear clipping reference': 'Enter a known scene-linear clipping level to calculate headroom in stops.',
   'known linear noise floor': 'Enter a known scene-linear noise floor to flag samples at or below it.',
   'show source': 'Switch between the source image and the measurement overlay.',
-  'analysis area': 'Drag on the image to save the portion of the frame used for measurements.',
+  'analysis area': 'Drag on the image to measure a rectangle, or click to measure a single source pixel.',
+  'clear pinned pixel': 'Clear the pixel shared by exposure monitors showing this source.',
   'full frame': 'Remove the selection and measure the entire frame again.',
   'video controls': 'Show the playback controls below the image. Play or seek to the video frame you want to measure.',
   'save profile': 'Save this monitor’s settings and measurement area as a reusable JSON profile.',
@@ -363,7 +372,7 @@ const monitorCreationHelp = new Map(Object.entries({
   [monitorLabels.histogram]: 'Count pixels by brightness or RGB code value.',
   [monitorLabels.rgbParade]: 'Show the red, green and blue signals side by side.',
   [monitorLabels.waveform]: 'Plot signal level against horizontal position in the frame.',
-  [monitorLabels.wavelength]: 'Estimate dominant wavelengths from display RGB. Neutral and purple pixels are counted separately.',
+  [monitorLabels.wavelength]: 'Estimate dominant wavelengths from display sRGB with CIE 1931 and D65. Choose sampled or full-frame analysis.',
   [monitorLabels.falseColor]: 'Color-code exposure or signal zones on a connected image or video.',
   [monitorLabels.stopZone]: 'Measure exposure in stops relative to a configurable middle gray.',
   [monitorLabels.zebra]: 'Overlay stripes for up to two signal thresholds or ranges.',
@@ -437,9 +446,19 @@ const layoutHelp = new Map(Object.entries({
 
 export function describeControl(control: Element, label: string) {
   const normalized = label.toLowerCase().replace(/…|\.\.\.$/g, '').replace(/ slider$/, '').trim();
+  if (control.closest('.wavelength-scope')) {
+    if (normalized === 'analysis') return 'Preview samples up to 65,536 pixels. Exact analyzes every pixel in the area at full resolution on the CPU.';
+    if (normalized === 'weighting') return 'Choose the share of sampled pixels or their share of total linear luminance in the analysis area.';
+    if (normalized === 'plot settings') return 'Set which samples count as neutral or undefined, and choose visual smoothing for the plot.';
+    if (normalized === 'neutral distance') return 'Treat pixels within this CIE xy distance from D65 as neutral.';
+    if (normalized === 'minimum luminance (%)') return 'Treat pixels below this percentage of display-relative linear luminance as undefined.';
+    if (normalized === 'smooth plot') return 'Smooth the graph visually. Pixel categories, peak and cursor values use the original band data.';
+    if (normalized === 'analysis area') return 'Open the source image. Drag to set the analysis area or click to inspect a source pixel.';
+    if (normalized === 'full frame') return 'Clear the analysis area and measure the whole source frame.';
+  }
   if (control.closest('.exposure-monitor')) {
     if (/^zebra [12] mode$/.test(normalized)) return 'Choose whether to stripe pixels above, below, inside or outside the configured IRE range.';
-    const description = exposureHelp.get(normalized);
+    const description = exposureHelp.get(normalized.replace(/^zebra [12] /, ''));
     if (description) return description;
   }
   if (control.closest('.pipeline-component-inspector')) {

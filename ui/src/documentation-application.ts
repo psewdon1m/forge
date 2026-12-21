@@ -87,18 +87,23 @@ export const applicationChapters: DocChapter[] = [
             [monitorLabels.rgbParade, 'Channel levels along the source image’s horizontal axis.'],
             [monitorLabels.waveform, 'Luminance levels along the source image’s horizontal axis.'],
             [monitorLabels.wavelength, 'Dominant wavelengths estimated from display RGB.'],
-            [monitorLabels.falseColor, 'Color signal zones using a fixed scale, a spectrum, a custom palette, or a matching ARRI LogC profile.'],
-            [monitorLabels.stopZone, 'Show exposure in stops relative to the configured gray reference. The readout identifies scene or display input.'],
-            [monitorLabels.zebra, 'Show up to two threshold or range masks with independent striping.'],
+            [monitorLabels.falseColor, 'Color signal zones using fixed, spectrum, custom, RED KOMODO Video IRE or matching ARRI LogC profiles.'],
+            [monitorLabels.stopZone, 'Measure stops relative to the configured gray reference. Black and samples outside the editable palette have separate colors.'],
+            [monitorLabels.zebra, 'Show two independent threshold or range masks by luma or RGB channel. Configure the stripe direction for each mask.'],
           ], paragraphs: ['Connect Image out to measure a Pipeline stage. Connect Media A or Media B from Import to inspect a media file directly.'] },
           { title: 'Exposure monitors', paragraphs: [
             'On Space, connect a source or Editor’s Files output directly to Media. The monitors see saved photo edits and the latest rendered video. Open Video controls to play or seek to a frame.',
             'The preview and the Plain show a blank monitor when there is no input.',
-            'Open the monitor to fit the full image in the workspace. It keeps the last image visible while measuring the next frame or applying settings. Use Analysis area to drag a region or move the pointer over the image to read a pixel. Monitor settings are saved with the project.',
-            'The node previews show the full legends. Stop Zone Map includes −6 through +6 stops, zero and the steps at ±0.5. False Color shows the active profile’s zones, including High signal and Very high signal in the default profile.',
-            'Open Statistics and export to review the full legend or save statistics as JSON, per-pixel maps and flags as FEM1, or the visible overlay as PNG.',
+            'Open the monitor to fit the full image in the workspace. Drag with Analysis area enabled to select a rectangle, or click to select one source pixel. With Analysis area off, click to pin a pixel across exposure monitors on the same source. Monitor settings are saved with the project.',
+            'Stop Zone Map starts with anchors from −6 through +6 stops. False Color shows the active profile’s zones. Open Statistics and export for numeric boundaries, unmapped coverage and separate signal, code boundary and known source diagnostics.',
+            'Save statistics as JSON, per-pixel maps and flags as FEM1, or the visible overlay as PNG. The statistics and maps include the effective color space and the pixel bounds used for analysis.',
             'For RGB8 frames of at least 65,536 pixels, False Color, Stop Zone Map and Zebra can draw overlays and calculate live statistics with WebGPU. Source precision, adapter limits and the Hardware acceleration preference determine when the monitor uses the CPU. The exported files use the reference CPU calculations.',
             'Use Native RGB for a known unprocessed PNG, TIFF or JPEG. Select its transfer function, primaries, code range and stage. Camera warnings need matching pre-LUT LogC. Playback uses the decoded display frame. For scene-linear RAW and EXR, use Automatic.',
+          ] },
+          { title: 'Wavelength Preview and Exact', paragraphs: [
+            'Preview uses up to 65,536 samples chosen across the image. Exact uses every pixel in the selected area at full resolution, including Pipeline renders, and runs on the CPU. The default sampled Preview can use WebGPU on large frames after Forge compares speed and matching counts with the CPU.',
+            'Open Analysis area to draw a rectangle or inspect a source pixel. Plot settings controls neutral distance, minimum luminance and visual smoothing. Pixel count and Luminance weighted answer different questions, and the plot estimates dominant wavelengths from RGB using sRGB, D65 and the CIE 1931 2° observer.',
+            'Forge keeps Wavelength preferences on this device for each node. Exposure monitor preferences travel with the project.',
           ] },
           { title: 'Check a known signal', steps: [
             'Add Reference Monitor on Space. Connect its Image output to an exposure monitor or to Pipeline’s Image input.',
@@ -145,6 +150,7 @@ export const applicationChapters: DocChapter[] = [
           ['Show minimap', 'Show the navigable overview in Space, Schematic and Pipeline. It is on by default.'],
           ['Auto-refresh imported files', 'On by default. Space and Schematic files follow changes at the original path, including replacements written by Saver, and publish updated versions to connected nodes. Turning this off pauses that refresh. Directory continues to read its selected folder live.'],
           ['Framework workspace settings', 'Open the Workspace settings panel in Framework to change colors, rulers and snapping for that canvas. Panels dock to the sides or move and scale with the artwork. Forge stores these choices with the project.'],
+          ['Framed groups', 'In Space, Schematic and Pipeline, a card belongs to a framed group while its full bounds fit inside. Drawn frames snap outward so the enclosed selection stays inside. View Canvas logs to find recorded membership changes on Space.'],
           ['View import logs', 'See results by dialog, drag and drop or clipboard, including drops rejected before copying starts. For the dialog, processing time starts after file selection and ends before the preview appears.'],
           ['View Schematic logs', 'Find Schematic PDF and JSON activity and graph changes.'],
           ['View Framework logs', 'See imports, Auto Mask, automatic workspace saves and exports from Framework.'],
@@ -156,12 +162,13 @@ export const applicationChapters: DocChapter[] = [
         summary: 'Control GPU acceleration, the detail used in Pipeline previews, and the resource overlay.',
         keywords: 'gpu fps cpu ram hardware preview fast balanced detail editor render nvenc cuda',
         sections: [{ title: 'Graphics and diagnostics', terms: [
-          ['Hardware acceleration', 'Use the GPU for supported graphics and media work. Live Editor effects can fall back to software. New video renders use the saved encoding preference immediately. Restart Forge to apply the setting fully to the interface and live previews.'],
+          ['Hardware acceleration', 'Image scopes and new video renders use the preference immediately. Live Editor effects can fall back to software. Restart Forge to apply the preference fully to the interface and other live previews.'],
           ['Editor video render', 'With acceleration enabled, Forge tries NVIDIA NVENC for supported encodes and CUDA decoding where available. It can use CPU encoding, CPU decoding, or both as required. Video filters may still run on the CPU.'],
           ['View render logs', 'Open Logs filtered to Editor video renders to check the request, processing path, fallback and duration.'],
           ['Pipeline preview quality', 'Fast uses smaller working previews. Balanced is the default. Detail uses larger previews where possible. Pipeline can reuse results for unchanged branches. The graph determines the final resolution and Export controls the file format.'],
           ['Show resource indicators', 'Display CPU, RAM, disk and FPS in Space and Pipeline. The dot reflects the canvas rendering rate. Turning this off removes the overlay and stops its sampling.'],
-          ['View image scope logs', 'Find Reference and Wavelength Monitor creation, failed sample reads, exposure backend decisions and Wavelength WebGPU use in Space. For monitors in Pipeline, choose Pipeline in Logs.'],
+          ['View image scope logs', 'Find failed sample reads, backend decisions and analysis or exposure export failures on Space. Search by the full monitor name.'],
+          ['View Pipeline logs', 'Find Pipeline batch results, failed preview reads and monitor events, including Exact wavelength analysis and failed full-frame reads.'],
           ['Monitor analysis', 'Vectorscope, RGB Parade and Waveform can use WebGPU starting at 65,536 pixels per frame. Histogram can share a GPU batch with another monitor. False Color, Stop Zone Map and Zebra can accelerate RGB8 overlays and live statistics. Wavelength uses WebGPU for 4K or larger frames after confirming a speed gain and agreement with the CPU. Audio analysis runs on the CPU.'],
           ['Monitor settings', 'Open False Color Monitor, Stop Zone Map Monitor or Zebra Monitor to change input interpretation, profile or measurement area. Forge saves these choices in the project.'],
         ] }],
@@ -268,6 +275,7 @@ export const applicationChapters: DocChapter[] = [
       {
         id: 'settings-updates', title: 'Updates and installation', action: 'updates',
         summary: 'Check the installed version, review available releases, and recover from an update.',
+        keywords: 'stable github http 403 429 rate limit retry installed version verified view check event release downloads',
         sections: [
           { title: 'Check and install', steps: [
             'Start Forge through its installed launcher and open Settings → Updates. Check the version and release channel, then choose Check for updates.',
@@ -277,7 +285,11 @@ export const applicationChapters: DocChapter[] = [
           ] },
           { title: 'Update service unavailable', paragraphs: [
             'If the installed slot could not be verified, reopen the app through Forge Launcher and retry Check for updates. If it still cannot verify, use Open release downloads to choose the Windows installer from the published releases.',
-            'View update logs opens updater events. Use the displayed Logs reference to find a particular attempt. The updater selects the highest eligible signed Stable release even when GitHub’s Latest label points to an earlier release.',
+            'View update logs opens updater events. View check event goes directly to the displayed reference. A full check selects the highest eligible signed Stable release even when GitHub’s Latest label points to an earlier release.',
+          ] },
+          { title: 'GitHub temporarily limits update checks', paragraphs: [
+            'If the Stable release listing is rate-limited, Updates shows when a full check can run again. Checking again during that pause reuses the same result and Logs reference in the current Forge session. Open release downloads is available during the pause.',
+            'Installed version verified means the signed public Latest release matches the installed version and package. A full Stable listing check is still pending. Logs records the rate limit as a warning with the HTTP status and host.',
           ] },
           { title: 'Roll back or uninstall', paragraphs: [
             'When Roll back to is available, select it and choose the original update ZIP. Rollback restores the settings captured by that update backup. Export a new settings archive first if you need a copy of your current preferences.',
@@ -316,7 +328,7 @@ export const applicationChapters: DocChapter[] = [
       {
         id: 'diagnostic-logs', title: 'Read and manage Logs', action: 'logs',
         summary: 'Use File → Logs to find warnings, errors and details about what Forge was doing.',
-        keywords: 'debug error warning info diagnostics logs retention cleanup export audio analysis oscilloscope waveform trigger settings calendar timer repeat saver destination source refresh editor draft save video render nvenc gpu cpu fallback layout import frames job files svg pipeline model install image scopes exposure zebra reference monitor wavelength webgpu research transcription whisper html vless proxy sources typing cinema chat capture frame schematic framework export pdf',
+        keywords: 'debug error warning info diagnostics logs retention cleanup export audio analysis oscilloscope waveform trigger settings calendar timer repeat saver destination source refresh editor draft save video render nvenc gpu cpu fallback layout import frames job files svg pipeline model install image scopes exposure false color stop zone zebra reference monitor wavelength exact webgpu group membership rate limit stable github research transcription whisper html vless proxy sources typing cinema chat capture frame schematic framework export pdf',
         sections: [
           { title: 'Investigate an event', steps: [
             'Open Logs and filter by level or search by text. Debug and Info help reconstruct what happened. Warning and Error draw attention to failures or recoverable problems.',
@@ -336,10 +348,11 @@ export const applicationChapters: DocChapter[] = [
             ['Open HTML preview', 'Find errors while reading a local HTML file to open its isolated preview. The record omits the HTML contents and preview address.'],
             ['Components shortcut', 'Find installation, cancellation and removal events for SAM 3, OWL-ViT, Whisper and OpenUSD. Prepare built-in components records unpacking of the bundled tools on a managed installation.'],
             ['Research shortcut', 'Find audio transcription attempts, including cancellations, a missing component and provider errors. The event stores the result, duration and context IDs. The WAV, transcript and provider address stay out of Logs.'],
-            ['Updates shortcut', 'Find native updater verification and preparation problems. Search by the reference displayed in Settings → Updates.'],
+            ['Updates shortcut', 'Find verification and preparation failures and temporary GitHub limits. A rate-limit event shows the earliest full check time and whether the installed release was verified. Open the event from Settings → Updates.'],
             ['Web shortcut', 'Find hard reload requests in Web and the result of changing VLESS for a Web card, Sources node or saved link. URLs and proxy credentials stay out of Logs.'],
           ] },
           { title: 'Schematic and Cinema', terms: [
+            ['Canvas shortcut', 'Find canvas changes including group edits. Search for group membership to see Space operations that updated framed memberships. One operation can update several groups in the same revision.'],
             ['Schematic shortcut', 'Find graph edits and PDF and JSON activity, including the result and elapsed time. PDF export uses Fit all regardless of the open viewport.'],
             ['Cinema shortcut', 'Find ZIP exports started by Export ZIP or Signal, hard reload requests, and failures controlling playback or capturing a frame. Details do not include page addresses, chat text or media.'],
           ] },
@@ -351,7 +364,7 @@ export const applicationChapters: DocChapter[] = [
           { title: 'Pipeline models and image scopes', terms: [
             ['Pipeline shortcut', 'Show batch runs, monitor backend decisions and failures preparing previews or reading scope samples. Run on a Select Object node with SAM 3 missing to open its card in Settings → Components.'],
             ['Missing analysis component', 'Metadata Inspection records requests for missing downloads as warnings. Open the affected node to go to the matching component card.'],
-            ['Image scopes shortcut', 'Show Reference and Wavelength Monitor creation, failed sample reads and monitor backend decisions for Space. Forge limits repeated diagnostics and omits routine frame reads.'],
+            ['Image scopes shortcut', 'Show Reference and Wavelength Monitor creation, failed sample reads and monitor decisions on Space. Exposure events name the monitor and report measurement or export failures. Exact Wavelength analysis records CPU use and a warning if it fails. Routine frame reads are omitted.'],
           ] },
           { title: 'Audio and settings events', terms: [
             ['Analyze audio overview', 'An issue while preparing Spectrum, Spectrogram or Audio Waveform. A connected file missing an audio track is reported as a warning.'],

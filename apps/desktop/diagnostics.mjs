@@ -54,7 +54,7 @@ const componentOperations = new Map([
 ]);
 const imageScopeOperations = new Map([
   ['scope-pixels', { display: 'imageScopePixels', exposure: 'exposurePixels' }],
-  ['pipeline-scope-pixels', { display: 'pipelineScopePixels', exposure: 'pipelineExposurePixels' }],
+  ['pipeline-scope-pixels', { display: 'pipelineScopePixels', exposure: 'pipelineExposurePixels', fullDisplay: 'pipelineWavelengthFullFrame' }],
 ]);
 const referenceAdds = new Set(['add', 'addConnected']);
 const monitorOperations = new Map([
@@ -62,6 +62,14 @@ const monitorOperations = new Map([
   ['acceleration-disabled', 'exposureCpuDisabled'], ['webgpu-unavailable', 'exposureCpuUnavailable'],
   ['webgpu-buffer-limit', 'exposureCpuLimit'], ['webgpu-render-failed', 'exposureCpuFallback'],
   ['webgpu-statistics-failed', 'exposureStatisticsCpuFallback'], ['wavelength-gpu', 'wavelengthWebGpu'],
+  ['wavelength-exact', 'wavelengthExactCpu'], ['wavelength-exact-failed', 'wavelengthExactFailed'],
+  ['exposure-measurement-failed', 'exposureMeasurementFailed'], ['exposure-export-failed', 'exposureExportFailed'],
+]);
+const monitorKinds = new Set(['falseColor', 'stopZone', 'zebra', 'wavelength']);
+const monitorErrors = new Map([
+  ['webgpu-render-failed', 'EXPOSURE_GPU_RENDER'], ['webgpu-statistics-failed', 'EXPOSURE_GPU_STATISTICS'],
+  ['exposure-measurement-failed', 'EXPOSURE_MEASUREMENT_FAILED'], ['exposure-export-failed', 'EXPOSURE_EXPORT_FAILED'],
+  ['wavelength-exact-failed', 'WAVELENGTH_EXACT_FAILED'],
 ]);
 const exposureSample = mode => mode === 'native' || mode === 'exposure';
 const transientCodes = new Set(['CORE_BUSY', 'PROJECT_BUSY', 'PROJECT_CHANGED', 'SOURCE_CHANGED', 'PREVIEW_SUPERSEDED']);
@@ -80,15 +88,19 @@ export const logsUnavailable = { ok: false, error: { code: 'LOGS_UNAVAILABLE', m
 function detailsFor(action, input, reply, started) {
   const result = reply.value;
   const change = action === 'apply' ? input?.change : undefined;
-  const nodeId = change?.target?.nodeId ?? change?.node?.id ?? change?.id ?? input?.targetId ?? input?.nodeId ?? input?.layoutId;
+  const nodeId = change?.target?.nodeId ?? change?.node?.id ?? change?.id ?? input?.scopeId ?? input?.targetId ?? input?.nodeId ?? input?.layoutId;
   const imported = (action === 'import-assets' || action === 'layout-auto-mask') && Array.isArray(result?.items)
     ? result.items.filter(item => item?.asset).length : undefined;
+  const groupsChanged = reply.ok && change
+    ? new Set([change.groupMembership, change.previousGroupMembership].flatMap(groups =>
+      Array.isArray(groups) ? groups.map(group => validId(group?.id)).filter(Boolean) : [])).size : 0;
   return {
     operation: name(change?.kind), nodeId: validId(nodeId),
     revision: count(result?.revision ?? result?.view?.revision ?? input?.baseRevision),
     durationMs: count(Math.round(performance.now() - started)),
     completed: action === 'workflow-run' ? count(result?.success) : imported,
     failed: action === 'workflow-run' ? count(result?.failed) : imported === undefined ? undefined : result.items.length - imported,
+    groupsChanged: groupsChanged || undefined,
   };
 }
 
@@ -183,7 +195,8 @@ export class DesktopDiagnostics {
           : input?.dropToken !== undefined ? 'importDrop' : input?.clipboardImageToken !== undefined ? 'importClipboard' : 'importPicker')
       : componentAction && componentOperations.has(input) ? componentAction + componentOperations.get(input)
       : layoutMask ? 'layoutAutoMask'
-      : scopeOperations ? scopeOperations[exposureSample(input?.sampleMode) ? 'exposure' : 'display']
+      : scopeOperations ? (exposureSample(input?.sampleMode) ? scopeOperations.exposure
+        : input?.sampleMode === 'fullDisplay' ? scopeOperations.fullDisplay ?? scopeOperations.display : scopeOperations.display)
       : audioOperations.get(command));
     if (componentAction && !operation) return reply;
     if (privacyOperation && !reply.ok && transientCodes.has(reply.error.code)) return reply;
@@ -315,7 +328,7 @@ export class DesktopDiagnostics {
     });
   }
 
-  monitorBackend({ projectId, nodeId, pipeline, backend }) {
+  monitorBackend({ projectId, nodeId, pipeline, backend, kind }) {
     const operation = monitorOperations.get(backend);
     if (!validId(projectId) || !validId(nodeId) || !operation) return;
     const key = JSON.stringify([projectId, nodeId, operation, pipeline === true]);
@@ -324,8 +337,10 @@ export class DesktopDiagnostics {
     this.#recentFailures.delete(key);
     this.#recentFailures.set(key, now);
     if (this.#recentFailures.size > 64) this.#recentFailures.delete(this.#recentFailures.keys().next().value);
-    void this.#record(pipeline === true ? 'pipeline-preview' : 'image-analysis',
-      backend.endsWith('-failed') ? 'warning' : 'success', { projectId, details: { nodeId, operation } });
+    const errorCode = monitorErrors.get(backend);
+    void this.#record(pipeline === true ? 'pipeline-preview' : 'image-analysis', errorCode ? 'warning' : 'success', {
+      projectId, errorCode, details: { nodeId, operation, monitorKind: monitorKinds.has(kind) ? kind : undefined },
+    });
   }
 
   async updaterUnavailable() {
@@ -342,10 +357,13 @@ export class DesktopDiagnostics {
     });
   }
 
-  async recordUpdateMetadata(action, { code, http }) {
+  async recordUpdateMetadata(action, { code, http, state, retryAfterSeconds }) {
     const correlationId = randomUUID();
-    await this.#record(action, 'error', {
-      errorCode: 'UPDATE_CHANNEL_FAILED', correlationId, updateFailure: { stage: 'metadata', code, http },
+    const limited = action === 'update-check' && retryAfterSeconds !== undefined;
+    await this.#record(action, limited ? 'warning' : 'error', {
+      errorCode: limited ? 'UPDATE_CHECK_RATE_LIMITED' : 'UPDATE_CHANNEL_FAILED', correlationId,
+      updateFailure: { stage: 'metadata', code, http, retryAfterSeconds: limited ? retryAfterSeconds : undefined,
+        installedVersionVerified: limited ? state === 'latestMatchesInstalled' : undefined },
     });
     return correlationId;
   }

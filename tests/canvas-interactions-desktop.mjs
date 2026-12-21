@@ -91,6 +91,18 @@ try {
     await page.mouse.move(to.x, to.y, { steps: 9 });
     await page.mouse.up();
   }
+  async function moveThroughGroupBoundary(canvas, canvasId, groupId, memberId, handle) {
+    const frame = await card(canvas, groupId).locator('.space-group').boundingBox();
+    assert.ok(frame);
+    const start = await center(handle);
+    const outside = { x: start.x, y: frame.y + frame.height + 42 };
+    const members = async () => (await doc(canvasId)).groups.find(group => group.id === groupId).members;
+    assert.ok((await members()).includes(memberId));
+    await drag(start, outside);
+    await expect.poll(members).not.toContain(memberId);
+    await drag(await center(handle), start);
+    await expect.poll(members).toContain(memberId);
+  }
   const menuItem = (menu, item) => page.getByRole('menu', { name: menu, exact: true }).getByRole('menuitem', { name: item, exact: true });
   const mapNode = (name, id) => page.getByRole('group', { name: name + ' minimap', exact: true }).locator(`[data-node-id="${id}"]`);
   async function openColors() {
@@ -300,6 +312,7 @@ try {
   await drag(fromFigure, { x: fromFigure.x + 35, y: fromFigure.y + 20 });
   await expect.poll(async () => (await doc(schemeId)).elements.find(item => item.id === figure.id).position.x).toBeGreaterThan(moved.position.x);
   assert.deepEqual((await doc(schemeId)).groups[0].frame.position, groupAfter);
+  await moveThroughGroupBoundary(scheme, schemeId, group.id, figure.id, shape);
   await border.click({ button: 'right' });
   await menuItem('Object actions', 'Copy').click();
   await right(scheme, 720, 430, 'Paste', 'Schematic actions');
@@ -393,6 +406,7 @@ try {
   await expect.poll(async () => (await doc(pipelineId)).groups?.length).toBe(1);
   const stage = (await doc(pipelineId)).groups[0];
   assert.ok(stage.members.includes(junction.id) && stage.members.includes(viewer.id));
+  await moveThroughGroupBoundary(pipeline, pipelineId, stage.id, viewer.id, card(pipeline, viewer.id).locator('.card-head'));
   await color(card(pipeline, stage.id).locator('.space-group-top'), 'Amber');
   await expect(card(pipeline, stage.id).locator('.space-group')).toHaveCSS('border-top-color', 'rgb(138, 88, 13)');
   await expect(mapNode('Pipeline', stage.id)).toHaveCSS('stroke', 'rgb(138, 88, 13)');

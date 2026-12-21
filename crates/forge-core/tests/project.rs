@@ -475,6 +475,8 @@ fn invalid_multi_object_move_cannot_persist_a_partial_revision() {
         .unwrap();
     let position = Position { x: 40.0, y: 20.0 };
     let movement = Change::MoveSelection {
+        previous_group_membership: vec![],
+        group_membership: vec![],
         placements: vec![
             Placement {
                 id: node.id,

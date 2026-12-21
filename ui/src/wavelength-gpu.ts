@@ -1,13 +1,15 @@
 import { requestScopeDevice, scopeAccelerationVersion, subscribeScopeAcceleration, withGpuDeadline } from './scope-device';
-import { wavelengthBin, wavelengthBins, wavelengthByDirection, wavelengthDistribution, wavelengthLinear,
-  wavelengthSampleLimit } from './wavelength-analysis';
+import { visitWavelengthSamples, wavelengthBins, wavelengthByDirection, wavelengthClass, wavelengthColor,
+  wavelengthDefaults, wavelengthDistribution, wavelengthLinear, wavelengthSampleLimit,
+  type WavelengthDistribution, type WavelengthOptions } from './wavelength-analysis';
+import { measureExactWavelengths } from './wavelength-work';
 import shader from './wavelength-gpu.wgsl?raw';
 
-type Distribution = ReturnType<typeof wavelengthDistribution>;
+type Distribution = WavelengthDistribution;
 type Measurement = { distribution: Distribution; backend: 'cpu' | 'gpu' };
 const largeFramePixels = 3840 * 2160;
-const corrections = wavelengthBins + 4;
-const correctionLimit = 2048;
+const corrections = wavelengthBins + 5;
+const correctionLimit = 16_384;
 const resultBytes = (corrections + correctionLimit) * 4;
 
 export class WavelengthGpu {
@@ -38,9 +40,10 @@ export class WavelengthGpu {
     try {
       const size = pixels.width * pixels.height;
       const data = new Uint32Array(pixels.data.buffer, pixels.data.byteOffset, size);
-      for (let index = 0; index < this.samples.length; index++) {
-        this.samples[index] = data[Math.floor((index + .5) * size / this.samples.length)];
-      }
+      let sample = 0;
+      const population = visitWavelengthSamples(pixels, 'preview', undefined, index => {
+        this.samples[sample++] = data[index];
+      });
       device.queue.writeBuffer(this.input, 0, this.samples);
       const encoder = device.createCommandEncoder();
       encoder.clearBuffer(this.result);
@@ -56,15 +59,18 @@ export class WavelengthGpu {
       const count = values[corrections - 1];
       if (count > correctionLimit) return undefined;
       const counts = values.slice(0, wavelengthBins);
-      const total = values[wavelengthBins];
-      let neutral = values[wavelengthBins + 1], purple = values[wavelengthBins + 2];
+      let neutral = values[wavelengthBins], purple = values[wavelengthBins + 1];
+      let undefinedCount = values[wavelengthBins + 2];
+      const excluded = values[wavelengthBins + 3];
       for (const color of values.subarray(corrections, corrections + count)) {
-        const bin = wavelengthBin(color & 255, color >>> 8 & 255, color >>> 16 & 255);
-        if (bin === -2) neutral++;
-        else if (bin < 0) purple++;
+        const { bin } = wavelengthColor(color & 255, color >>> 8 & 255, color >>> 16 & 255);
+        if (bin === wavelengthClass.neutral) neutral++;
+        else if (bin === wavelengthClass.purple) purple++;
+        else if (bin === wavelengthClass.undefined) undefinedCount++;
         else counts[bin]++;
       }
-      return { counts, total, neutral, purple };
+      const spectral = counts.reduce((sum, value) => sum + value, 0);
+      return { ...population, counts, spectral, neutral, purple, undefinedCount, excluded, weights: undefined, weightTotal: 0 };
     } finally {
       this.readback.unmap();
       this.busy = false;
@@ -105,6 +111,7 @@ export function prepareWavelengthGpu() {
 
 function sameDistribution(left: Distribution, right: Distribution) {
   return left.total === right.total && left.neutral === right.neutral && left.purple === right.purple &&
+    left.undefinedCount === right.undefinedCount && left.excluded === right.excluded &&
     left.counts.every((value, index) => value === right.counts[index]);
 }
 
@@ -157,7 +164,12 @@ async function analyze(pixels: ImageData): Promise<Measurement> {
   return { distribution: wavelengthDistribution(pixels), backend: 'cpu' };
 }
 
-export function requestWavelengthAnalysis(pixels: ImageData) {
+export async function requestWavelengthAnalysis(pixels: ImageData, options: WavelengthOptions = wavelengthDefaults): Promise<Measurement> {
+  if (options.mode === 'exact') return { distribution: await measureExactWavelengths(pixels, options), backend: 'cpu' };
+  if (options.weighting !== 'pixels' || options.region || options.neutralDistance !== wavelengthDefaults.neutralDistance ||
+      options.minimumLuminance !== wavelengthDefaults.minimumLuminance) {
+    return { distribution: wavelengthDistribution(pixels, options), backend: 'cpu' };
+  }
   const previous = cached.get(pixels);
   if (previous) return previous;
   const request = analyze(pixels);

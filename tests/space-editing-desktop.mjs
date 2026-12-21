@@ -336,10 +336,54 @@ try {
   await chromeCommand(page, 'File', 'Open Recent');
   await page.getByRole('menu', { name: 'Open Recent' }).getByRole('menuitem', { name: 'Paste target', exact: true }).click();
   await expect(canvas.locator('.arrow-card')).toHaveCount(2);
+
+  await project('Framed groups');
+  await button('Reset view').click();
+  if (await snap.getAttribute('aria-pressed') === 'true') await snap.click();
+  await pasteText('Stays in frame', 140, 160);
+  await pasteText('Can leave frame', 430, 164);
+  const first = note('Stays in frame');
+  const second = note('Can leave frame');
+  const firstId = await first.getAttribute('data-id');
+  const secondId = await second.getAttribute('data-id');
+  const left = await first.boundingBox();
+  const right = await second.boundingBox();
+  assert.ok(left && right);
+  await snap.click();
+  await menuAt(55, 80, 'Group');
+  await drag(left.x - 2, left.y - 2, right.x + right.width + 2, Math.max(left.y + left.height, right.y + right.height) + 2);
+  await expect.poll(async () => (await state()).groups?.[0]?.members?.slice().sort()).toEqual([firstId, secondId].sort());
+  await snap.click();
+  const secondText = second.getByText('Can leave frame', { exact: true });
+  const textBounds = await secondText.boundingBox();
+  const x = textBounds.x + textBounds.width / 2;
+  const y = textBounds.y + textBounds.height / 2;
+  await drag(x, y, x, y + 175);
+  const groupState = async () => (await state()).groups?.[0];
+  const objectPosition = async id => (await state()).nodes.find(item => item.id === id)?.position;
+  await expect.poll(async () => (await groupState()).members).toEqual([firstId]);
+  await button('Undo').click();
+  await expect.poll(async () => (await groupState()).members.slice().sort()).toEqual([firstId, secondId].sort());
+  await button('Redo').click();
+  await expect.poll(async () => (await groupState()).members).toEqual([firstId]);
+  const group = await groupState();
+  const escaped = await objectPosition(secondId);
+  const kept = await objectPosition(firstId);
+  const border = canvas.locator(`.react-flow__node[data-id="${group.id}"] .space-group-top`);
+  const edge = await border.boundingBox();
+  await drag(edge.x + edge.width / 2, edge.y + edge.height / 2, edge.x + edge.width / 2 + 62, edge.y + edge.height / 2 + 40);
+  await expect.poll(async () => (await groupState()).frame.position.x).toBeGreaterThan(group.frame.position.x);
+  const delta = (await groupState()).frame.position.x - group.frame.position.x;
+  assert.ok(Math.abs((await objectPosition(firstId)).x - kept.x - delta) < 1);
+  assert.deepEqual(await objectPosition(secondId), escaped);
+  await border.click({ button: 'right' });
+  await page.getByRole('menu', { name: 'Object actions' }).getByRole('menuitem', { name: 'Delete', exact: true }).click();
+  await expect.poll(async () => (await state()).nodes.map(node => node.id)).toEqual([secondId]);
+
   await writeFile(path.join(run, 'observations.json'), JSON.stringify({
     outcome: 'PASS', resizeUndoRedo: true, expandsForText: true, snapAndFreeResize: true, additiveSelection: true, backspace: true,
     directDirtyNoteDelete: true, nodeClipboard: true, textClipboard: true, imageClipboard: true, fileClipboard: true,
-    portableAsset: true, corruptPortableAssetRejected: true, persistedArrows: true, ctrlDragCopies: true,
+    portableAsset: true, corruptPortableAssetRejected: true, persistedArrows: true, ctrlDragCopies: true, framedGroupMembership: true,
   }, null, 2));
   console.log('Space editing PASS:', run);
 } finally {

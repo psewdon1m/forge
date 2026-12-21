@@ -80,7 +80,21 @@ try {
   const localError = value(await page.evaluate(() => window.forge.project.logsPage({ before: null, query: 'REVISION_CONFLICT' }))).rows[0];
   assert.equal(localError.targetId, projectId);
   eventId = localError.id;
-  value(await page.evaluate(input => window.forge.project.apply(input), { ...edit, baseRevision: 0 }));
+  const added = value(await page.evaluate(input => window.forge.project.apply(input), { ...edit, baseRevision: 0 }));
+  const groupId = randomUUID();
+  const grouped = value(await page.evaluate(input => window.forge.project.apply(input), {
+    projectId, operationId: randomUUID(), baseRevision: added.revision,
+    change: { kind: 'groupSelection', id: groupId, ids: [edit.change.node.id],
+      frame: { position: { x: -8, y: -8 }, size: { width: 420, height: 240 } } },
+  }));
+  const moved = value(await page.evaluate(input => window.forge.project.apply(input), {
+    projectId, operationId: randomUUID(), baseRevision: grouped.revision,
+    change: { kind: 'moveSelection', placements: [{ id: edit.change.node.id, position: { x: 600, y: 0 } }],
+      groupMembership: [{ id: groupId, members: [] }] },
+  }));
+  await page.evaluate(({ projectId, nodeId }) => window.forge.project.reportMonitorBackend({
+    projectId, nodeId, pipeline: true, kind: 'zebra', backend: 'webgpu-statistics-failed',
+  }), { projectId, nodeId: edit.change.node.id });
   await chromeCommand(page, 'File', 'Logs');
   await expect(page.getByRole('heading', { name: 'Logs', exact: true })).toBeVisible();
   const conflict = page.getByRole('button', { name: 'Add object REVISION_CONFLICT' });
@@ -113,6 +127,24 @@ try {
   await expect(page.getByRole('button', { name: 'Image scopes', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Web', exact: true }).click();
   await expect(page.getByRole('searchbox', { name: 'Search events' })).toHaveValue('component:web');
+  await chromeCommand(page, 'File', 'Settings');
+  await settingsSearch.fill('group membership');
+  await settingsSearch.press('Enter');
+  await page.getByRole('button', { name: 'View Canvas logs', exact: true }).click();
+  const eventSearch = page.getByRole('searchbox', { name: 'Search events' });
+  await expect(eventSearch).toHaveValue('component:canvas');
+  await eventSearch.fill('group membership');
+  await page.getByRole('button', { name: 'Move selection', exact: true }).click();
+  await expect(details).toContainText('Group memberships updated');
+  await expect(details.getByText('1', { exact: true })).toBeVisible();
+  await chromeCommand(page, 'File', 'Settings');
+  await settingsSearch.fill('View Pipeline logs');
+  await settingsSearch.press('Enter');
+  await page.getByRole('button', { name: 'View Pipeline logs', exact: true }).click();
+  await expect(eventSearch).toHaveValue('component:pipeline');
+  await eventSearch.fill('Zebra Monitor');
+  await page.getByRole('button', { name: /Exposure statistics · Switched to CPU/ }).click();
+  await expect(details.getByText('Zebra Monitor', { exact: true })).toBeVisible();
   await chromeCommand(page, 'File', 'Settings');
   await page.getByRole('button', { name: 'Performance', exact: true }).click();
   await page.getByRole('button', { name: 'View render logs', exact: true }).click();
@@ -203,11 +235,11 @@ try {
   const lock = new DatabaseSync(path.join(profile, 'diagnostics', 'audit.sqlite'));
   try {
     lock.exec('BEGIN IMMEDIATE');
-    const saved = await page.evaluate(id => window.forge.project.apply({
-      projectId: id, operationId: crypto.randomUUID(), baseRevision: 1,
+    const saved = await page.evaluate(({ id, revision }) => window.forge.project.apply({
+      projectId: id, operationId: crypto.randomUUID(), baseRevision: revision,
       change: { kind: 'renameProject', title: 'Committed while diagnostics were locked' },
-    }), projectId);
-    assert.equal(value(saved).revision, 2);
+    }), { id: projectId, revision: moved.revision });
+    assert.equal(value(saved).revision, moved.revision + 1);
     await expect(operationNotice(page, 'Diagnostics', 'warning')).toBeVisible();
   } finally {
     lock.close();

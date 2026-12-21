@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent } from 'react';
-import { exposureDefaults, exposureFlags, exposureLabels, exposureRegion, exposureSettings, isArri, measureExposure, monitorProfile, type ExposureKind,
+import { exposureDefaults, exposureFlags, exposureLabels, exposureRegion, exposureSettings, isArri, measureExposure, monitorProfile,
+  stopSpecialKey, stopSpecialLabels, type ExposureZone, type ExposureKind,
   type ExposurePixels, type ExposureResult, type ExposureSettings, type ExposureSummary } from './exposure-analysis';
-import { ExposureControls } from './exposure-controls';
+import { ExposureControls, exposureCurves, exposureSpaces } from './exposure-controls';
 import { downloadExposure, exposureMapFile, renderExposure } from './exposure-render';
 import { getScopeMedia, loadScopePixels, readScopeMedia, scopeMediaKey, subscribeScopeMedia, trackScopeVideo, videoFrameTime,
   type ScopeBufferSource, type ScopeFrame, type ScopeSource } from './scope-media';
@@ -154,23 +155,78 @@ function useExposureStatistics(renderer: ExposureGpu | undefined, frame: ScopeFr
 }
 
 type Point = { x: number; y: number };
-const n = (value: number | null) => value === -Infinity ? '−∞' : value !== null && Number.isFinite(value) ? value.toFixed(2) : '—';
+type CursorState = { pinned?: Point; hover?: { owner: string; point: Point } };
+const cursors = new Map<string, CursorState>();
+const cursorListeners = new Map<string, Set<() => void>>();
+function subscribeCursor(key: string, listener: () => void) {
+  let listeners = cursorListeners.get(key);
+  if (!listeners) { listeners = new Set(); cursorListeners.set(key, listeners); }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) cursorListeners.delete(key);
+  };
+}
+function publishCursor(key: string, update: (previous: CursorState) => CursorState) {
+  const previous = cursors.get(key);
+  const current = update(previous ?? {});
+  if (previous === current) return;
+  cursors.delete(key);
+  if (current.hover || current.pinned) cursors.set(key, current);
+  if (cursors.size > 64) {
+    for (const old of cursors.keys()) {
+      if (!cursorListeners.has(old)) { cursors.delete(old); break; }
+    }
+  }
+  cursorListeners.get(key)?.forEach(listener => listener());
+}
+const n = (value: number | null | undefined) => value === -Infinity ? '−∞' : value != null && Number.isFinite(value) ? value.toFixed(2) : '—';
 const area = (a: Point, b: Point): Region => ({
   x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(b.x - a.x), height: Math.abs(b.y - a.y),
 });
 const statusLabels = { camera_calibrated: 'Camera profile warning', relative_exposure: 'Scene-relative stops',
   display_relative: 'Display-relative stops', signal_only: 'Signal levels' } as const;
+function zoneInterval(zone: ExposureZone, unit: string, includeHigh: boolean) {
+  const format = (value: number) => Number(value.toFixed(5)).toString();
+  if (zone.low === null && zone.high === null) return 'All ' + unit + ' values';
+  if (zone.low === null) return '< ' + format(zone.high!) + ' ' + unit;
+  if (zone.high === null) return '≥ ' + format(zone.low) + ' ' + unit;
+  return '[' + format(zone.low) + ', ' + format(zone.high) + (includeHigh ? ']' : ')') + ' ' + unit;
+}
 
 export function ExposureMonitor({ id, projectId, kind, source, buffer, active = true, expanded = false,
   exposure, onExposureChange, emptyMessage = 'Connect one image or video' }: {
   id: string; projectId: string; kind: ExposureKind; source?: ScopeSource; buffer?: ScopeBufferSource;
   active?: boolean; expanded?: boolean; emptyMessage?: string;
-  exposure?: ExposureSettings; onExposureChange?: (settings: ExposureSettings) => void;
+  exposure?: ExposureSettings; onExposureChange?: (settings: ExposureSettings) => void | Promise<boolean>;
 }) {
   const name = buffer?.name ?? source?.asset.name;
   const video = source?.asset.format && videoFormat(source.asset.format) ? source.asset.format : undefined;
-  const stored = useMemo(() => exposure ? exposureSettings(exposure) : exposureDefaults, [exposure]);
-  const set = (patch: Partial<ExposureSettings>) => onExposureChange?.(exposureSettings({ ...stored, ...patch }));
+  const savedSettings = useMemo(() => exposure ? exposureSettings(exposure) : exposureDefaults, [exposure]);
+  const pendingSettings = useRef<ExposureSettings>(undefined);
+  const [editingSettings, setEditingSettings] = useState<ExposureSettings>();
+  const stored = editingSettings ?? savedSettings;
+  useEffect(() => {
+    if (editingSettings && exposure === editingSettings && pendingSettings.current === editingSettings) {
+      pendingSettings.current = undefined;
+      setEditingSettings(undefined);
+    }
+  }, [editingSettings, exposure]);
+  function set(update: Partial<ExposureSettings> | ((settings: ExposureSettings) => Partial<ExposureSettings>)) {
+    if (!onExposureChange) return;
+    const previous = pendingSettings.current ?? savedSettings;
+    const next = exposureSettings({ ...previous, ...(typeof update === 'function' ? update(previous) : update) });
+    const saving = onExposureChange(next);
+    if (!saving) return;
+    pendingSettings.current = next;
+    setEditingSettings(next);
+    const finish = () => {
+      if (pendingSettings.current !== next) return;
+      pendingSettings.current = undefined;
+      setEditingSettings(undefined);
+    };
+    void saving.then(saved => { if (!saved) finish(); }, finish);
+  }
   const native = stored.source === 'native' && !video;
   const baseKey = source ? scopeMediaKey(source) : buffer?.key;
   const mediaKey = baseKey && (video ? baseKey : 'exposure:' + (native ? 'native:' : 'auto:') + baseKey);
@@ -180,7 +236,16 @@ export function ExposureMonitor({ id, projectId, kind, source, buffer, active = 
   const media = useSyncExternalStore(subscribe, get);
   const canvas = useRef<HTMLCanvasElement>(null);
   const start = useRef<Point>(undefined);
-  const [cursor, setCursor] = useState<Point>();
+  const panelId = useId();
+  const listenCursor = useCallback((listener: () => void) => baseKey && active
+    ? subscribeCursor(baseKey, listener) : () => {}, [baseKey, active]);
+  const readCursor = useCallback(() => baseKey && active ? cursors.get(baseKey) : undefined, [baseKey, active]);
+  const cursorState = useSyncExternalStore(listenCursor, readCursor);
+  const cursor = cursorState?.pinned ?? cursorState?.hover?.point;
+  const clearHover = useCallback(() => {
+    if (baseKey) publishCursor(baseKey, current => current.hover?.owner === panelId ? { pinned: current.pinned } : current);
+  }, [baseKey, panelId]);
+  useEffect(() => clearHover, [clearHover, active]);
   const [drag, setDrag] = useState<Region>();
   const [select, setSelect] = useState(false);
   const [original, setOriginal] = useState(false);
@@ -188,7 +253,6 @@ export function ExposureMonitor({ id, projectId, kind, source, buffer, active = 
   const [panel, setPanel] = useState<'settings' | 'statistics'>();
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState('');
-  const panelId = useId();
 
   useLayoutEffect(() => video && baseKey && active ? trackScopeVideo(baseKey) : undefined, [video, baseKey, active]);
   useEffect(() => {
@@ -214,11 +278,16 @@ export function ExposureMonitor({ id, projectId, kind, source, buffer, active = 
   const statisticsFallback = statistics && !statistics.summary;
   const pipeline = Boolean(buffer || source?.viewer);
   useEffect(() => {
-    if (statisticsFallback) void window.forge?.project.reportMonitorBackend({ projectId, nodeId: id, pipeline, backend: 'webgpu-statistics-failed' })
+    if (statisticsFallback) void window.forge?.project.reportMonitorBackend({ projectId, nodeId: id, pipeline, kind, backend: 'webgpu-statistics-failed' })
       .catch(() => {});
-  }, [statisticsFallback, projectId, id, pipeline]);
+  }, [statisticsFallback, projectId, id, pipeline, kind]);
   const { measured, lastFrame, failed } = useExposureMeasurement(frame, kind, settings, token, baseKey,
     active && (!renderer && !waiting || Boolean(statisticsFallback)));
+  useEffect(() => {
+    if (active && failed) void window.forge?.project.reportMonitorBackend({
+      projectId, nodeId: id, pipeline, kind, backend: 'exposure-measurement-failed',
+    }).catch(() => {});
+  }, [active, failed, projectId, id, pipeline, kind]);
   const cpuDisplay = measured ?? (expanded ? lastFrame : undefined);
   const gpuFrame = renderer && frame;
   const previewFrame = gpuFrame || cpuDisplay?.frame;
@@ -227,7 +296,7 @@ export function ExposureMonitor({ id, projectId, kind, source, buffer, active = 
   const dimensions = gpuFrame ? gpuFrame.pixels : cpuDisplay?.result;
   const summary = gpuFrame ? statistics?.summary ?? (statisticsFallback ? measured?.result.summary : undefined) : cpuDisplay?.result.summary;
   const statisticsTime = gpuFrame ? statistics?.time ?? (statisticsFallback ? measured?.frame.time : undefined) : cpuDisplay?.frame.time;
-  const rendered = useRef<{ token: string; frame: ScopeFrame; canvas: HTMLCanvasElement; phase: number; maxEdge: number; cssWidth: number }>(undefined);
+  const rendered = useRef<{ token: string; frame: ScopeFrame; canvas: HTMLCanvasElement; phase: number; maxEdge: number }>(undefined);
   const recorded = useRef<string>(undefined);
   const gpuDraw = useRef<Promise<void>>(undefined);
   useLayoutEffect(() => {
@@ -242,23 +311,22 @@ export function ExposureMonitor({ id, projectId, kind, source, buffer, active = 
       const displayEdge = expanded ? Math.ceil(Math.max(node.clientWidth, node.clientHeight) * window.devicePixelRatio) : 0;
       const maxEdge = Math.max(960, displayEdge);
       const phase = stored.animate && !original ? performance.now() / 80 : 0;
-      const cssWidth = node.clientWidth;
       const complete = () => {
         if (stopped) return;
         node.dataset.renderBackend = renderer ? 'gpu' : 'cpu';
-        rendered.current = { token, frame: previewFrame, canvas: node, phase, maxEdge, cssWidth };
+        rendered.current = { token, frame: previewFrame, canvas: node, phase, maxEdge };
         const backend = renderer ? 'gpu' : reason;
         const entry = [projectId, id, backend].join(':');
         if (backend && recorded.current !== entry) {
           recorded.current = entry;
-          void window.forge?.project.reportMonitorBackend({ projectId, nodeId: id, pipeline, backend }).catch(() => {});
+          void window.forge?.project.reportMonitorBackend({ projectId, nodeId: id, pipeline, kind, backend }).catch(() => {});
         }
       };
-      if (renderer) gpuDraw.current = renderer.draw(node, previewFrame.pixels, kind, stored, !original, phase, maxEdge, cssWidth)
+      if (renderer) gpuDraw.current = renderer.draw(node, previewFrame.pixels, kind, stored, !original, phase, maxEdge)
         .then(complete, error => { if (!stopped) failRender.current?.(error); })
         .finally(() => { gpuDraw.current = undefined; });
       else if (measured) {
-        renderExposure(node, measured.frame.pixels, measured.result, kind, stored, !original, phase, maxEdge, cssWidth);
+        renderExposure(node, measured.frame.pixels, measured.result, kind, stored, !original, phase, maxEdge);
         complete();
       }
     };
@@ -279,29 +347,34 @@ export function ExposureMonitor({ id, projectId, kind, source, buffer, active = 
     };
   }, [renderer, previewFrame, measured, kind, stored, original, expanded, active, token, projectId, id, pipeline, reason]);
 
-  const current = dimensions && cursor && (() => {
+  const current = expanded && dimensions && cursor && (() => {
     const x = Math.min(dimensions.width - 1, Math.floor(cursor.x * dimensions.width));
     const y = Math.min(dimensions.height - 1, Math.floor(cursor.y * dimensions.height));
     let result = cpuDisplay?.result;
     let offset = y * dimensions.width + x;
+    const { left, top, right, bottom } = exposureRegion(dimensions, settings.region);
+    if (x < left || x >= right || y < top || y >= bottom) return { x, y, valid: false, outside: true };
     if (gpuFrame) {
-      const { left, top, right, bottom } = exposureRegion(dimensions, settings.region);
-      if (x < left || x >= right || y < top || y >= bottom) return;
       const data = gpuFrame.pixels.data.subarray(offset * 4, offset * 4 + 4);
       result = measureExposure(kind, { width: 1, height: 1, data, input: 'display' }, { ...settings, region: undefined });
       offset = 0;
     }
     if (!result) return;
-    return { x, y, valid: Boolean(result.flags[offset] & exposureFlags.valid), ire: result.signal[offset],
-      stops: result.stopsFromGrey[offset], zone: result.profile.zones[result.ids[offset]]?.label, headroom: result.headroom?.[offset] };
+    const flags = result.flags[offset];
+    const special = stopSpecialKey(flags);
+    const zone = special ? stopSpecialLabels[special] : result.profile.zones[result.ids[offset]]?.label;
+    return { x, y, valid: Boolean(flags & exposureFlags.valid), ire: result.signal[offset],
+      stops: result.stopsFromGrey[offset], zone, headroom: result.headroom?.[offset] };
   })();
-  const picked = drag ?? stored.region;
+  const selected = drag ?? stored.region;
+  const picked = dimensions && selected && exposureRegion(dimensions, selected);
   const time = previewFrame?.time ?? frame?.time;
   const input = gpuFrame ? 'display' : cpuDisplay?.input;
   const status = !name ? emptyMessage : media?.error || (!renderer && failed ? 'Exposure measurement failed.' :
     (gpuFrame || measured) && dimensions ? name + (time === undefined ? '' : ' · ' + videoFrameTime(time)) + ' · ' + dimensions.width + ' × ' + dimensions.height : 'Measuring ' + name + '…');
   const mismatch = profile && kind === 'falseColor' && isArri(stored.falseProfile) && !profile.calibrated;
-  const coverage = (value?: number) => summary?.valid && value !== undefined ? (100 * value / summary.valid).toFixed(1) + '%' : '—';
+  const coverage = (value?: number) => summary?.valid && value !== undefined ? (100 * value / summary.valid).toFixed(4) + '%' : '—';
+  const count = (value?: number) => value === undefined ? '—' : value.toLocaleString() + ' px · ' + coverage(value);
 
   function pointer(event: PointerEvent<HTMLDivElement>) {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -316,20 +389,26 @@ export function ExposureMonitor({ id, projectId, kind, source, buffer, active = 
     if (!node || !previewFrame || exporting) return;
     const saved = rendered.current;
     const snapshot = saved?.token === token && saved.canvas === node ? saved :
-      { frame: previewFrame, phase: 0, maxEdge: Math.max(960, Math.ceil(Math.max(node.clientWidth, node.clientHeight) * window.devicePixelRatio)), cssWidth: node.clientWidth };
+      { frame: previewFrame, phase: 0, maxEdge: Math.max(960, Math.ceil(Math.max(node.clientWidth, node.clientHeight) * window.devicePixelRatio)) };
     setExportError('');
     setExporting(true);
     try {
       const result = measured?.frame === snapshot.frame ? measured.result : await measureForExport(snapshot.frame, kind, settings);
       const trace = {
-        schemaVersion: 1, profileVersion: 'forge-exposure-1', kind, inputSamples: exposurePixels(snapshot.frame).input, method: result.profile.status,
+        schemaVersion: 1, profileVersion: 'forge-exposure-2', kind, inputSamples: exposurePixels(snapshot.frame).input, method: result.profile.status,
         unit: result.profile.unit, source: { name, projectId, monitorId: id, versionId: source?.versionId, pipelineRevision: buffer?.key, frameTime: snapshot.frame.time },
         width: result.width, height: result.height, settings: stored, zoneLegend: result.profile.zones,
+        analysisSpace: result.profile.analysisSpace, analysisRegion: exposureRegion(result, settings.region),
+        rules: { roiEndExclusive: true, zoneLowerInclusive: true, zoneUpperExclusive: true, lastStopUpperInclusive: true,
+          zebraLimitsInclusive: true, zebraOutsideLimitsExclusive: true, zebraPeriodUnit: 'sourcePixels', zebraOverlayOrder: [1, 2],
+          boundaryChannels: 'any RGB channel at normalized code 0 or 1' },
       };
       if (mode === 'image') {
         const output = document.createElement('canvas');
-        renderExposure(output, snapshot.frame.pixels, result, kind, stored, true, snapshot.phase, snapshot.maxEdge, snapshot.cssWidth);
-        output.toBlob(blob => { if (blob) downloadExposure(kind + '-overlay.png', blob); });
+        renderExposure(output, snapshot.frame.pixels, result, kind, stored, true, snapshot.phase, snapshot.maxEdge);
+        const blob = await new Promise<Blob | null>(resolve => output.toBlob(resolve, 'image/png'));
+        if (!blob) throw new Error('Exposure PNG encoding failed.');
+        downloadExposure(kind + '-overlay.png', blob);
       } else if (mode === 'maps') {
         downloadExposure(kind + '-maps.fem', exposureMapFile(result, trace));
       } else {
@@ -337,6 +416,9 @@ export function ExposureMonitor({ id, projectId, kind, source, buffer, active = 
       }
     } catch {
       setExportError('Exposure export failed.');
+      void window.forge?.project.reportMonitorBackend({
+        projectId, nodeId: id, pipeline, kind, backend: 'exposure-export-failed',
+      }).catch(() => {});
     } finally {
       setExporting(false);
     }
@@ -352,32 +434,54 @@ export function ExposureMonitor({ id, projectId, kind, source, buffer, active = 
       }}
       onPointerMove={event => {
         if (!expanded) return;
-        const p = pointer(event); setCursor(p);
+        const p = pointer(event);
+        if (baseKey) publishCursor(baseKey, state => state.pinned ? state : { hover: { owner: panelId, point: p } });
         if (start.current) setDrag(area(start.current, p));
       }}
-      onPointerLeave={() => setCursor(undefined)}
-      onPointerCancel={() => { start.current = undefined; setDrag(undefined); }}
+      onPointerLeave={clearHover}
+      onPointerCancel={() => { start.current = undefined; setDrag(undefined); clearHover(); }}
       onPointerUp={event => {
-        if (!start.current) return;
-        const region = area(start.current, pointer(event));
-        start.current = undefined; setDrag(undefined);
-        if (region.width >= .002 && region.height >= .002) { set({ region }); setSelect(false); }
+        if (!expanded || event.button !== 0) return;
+        const p = pointer(event);
+        if (start.current) {
+          const { left, top, right, bottom } = exposureRegion(dimensions, area(start.current, p));
+          start.current = undefined; setDrag(undefined);
+          set({ region: { x: left / dimensions.width, y: top / dimensions.height,
+            width: (right - left) / dimensions.width, height: (bottom - top) / dimensions.height } });
+          setSelect(false);
+        } else if (!select && baseKey) {
+          publishCursor(baseKey, state => state.pinned ? { hover: { owner: panelId, point: p } } : { pinned: p });
+        }
       }}>
       <canvas key={renderer ? 'gpu' : 'cpu'} ref={canvas} role="img" data-render-reason={reason} aria-label={exposureLabels[kind] + ' overlay'} />
-      {picked && <div className="exposure-roi" style={{ left: picked.x * 100 + '%', top: picked.y * 100 + '%',
-        width: picked.width * 100 + '%', height: picked.height * 100 + '%' }} />}
+      {picked && <div className="exposure-roi" style={{ left: picked.left / dimensions.width * 100 + '%', top: picked.top / dimensions.height * 100 + '%',
+        width: (picked.right - picked.left) / dimensions.width * 100 + '%', height: (picked.bottom - picked.top) / dimensions.height * 100 + '%' }} />}
+      {cursor && <div className="exposure-cursor" data-pinned={Boolean(cursorState?.pinned)} style={{
+        left: (Math.min(dimensions.width - 1, Math.floor(cursor.x * dimensions.width)) + .5) / dimensions.width * 100 + '%',
+        top: (Math.min(dimensions.height - 1, Math.floor(cursor.y * dimensions.height)) + .5) / dimensions.height * 100 + '%',
+      }} />}
     </div> : <div className="exposure-picture exposure-picture-empty" role="img" aria-label={exposureLabels[kind] + ' monitor (no signal)'} />;
   const compactStops = !expanded && kind === 'stopZone';
   const legend = profile && <div className={'exposure-legend' + (compactStops ? ' exposure-legend-stops' : '')}
       role="group" aria-label="Exposure legend">
       {compactStops && <strong>Stops</strong>}
       {kind === 'zebra' ? stored.zebras.map((z, i) => z.enabled && <span key={i}><i style={{ background: z.color }} />
-        Zebra {i + 1}{expanded && ' · ' + coverage(summary?.zebras[i])}</span>)
+        Zebra {i + 1}{expanded && ' · ' + count(summary?.zebras[i])}</span>)
         : profile.zones.map((z, i) => {
-          const range = (z.low ?? '−∞') + ' to ' + (z.high ?? '∞') + ' ' + profile.unit;
+          const range = zoneInterval(z, profile.unit, kind === 'stopZone' && i === profile.zones.length - 1);
           return <span key={i} title={z.label + ' · ' + range}><i style={{ background: z.color }} />
-            {compactStops ? z.label.replace(/ stops$/, '') : z.label}{expanded && ' · ' + coverage(summary?.zones[i])}</span>;
+            {compactStops ? z.label.replace(/ stops$/, '') : z.label}{expanded && ' · ' + range + ' · ' + count(summary?.zones[i])}</span>;
         })}
+      {kind === 'falseColor' && expanded && <span>Unmapped · {count(summary?.unmapped)}</span>}
+      {kind === 'stopZone' && <div className="exposure-special-legend">
+        {([
+          ['black', summary?.black, 'Black'],
+          ['below', summary?.underPalette, 'Below'],
+          ['above', summary?.overPalette, 'Above'],
+        ] as const).map(([key, total, short]) => <span key={key} title={stopSpecialLabels[key]}>
+          <i style={{ background: stored.stopSpecial[key] }} />{expanded ? stopSpecialLabels[key] + ' · ' + count(total) : short}
+        </span>)}
+      </div>}
     </div>;
 
   if (!expanded) return <section className="exposure-monitor exposure-compact" aria-label={exposureLabels[kind]}>
@@ -389,14 +493,19 @@ export function ExposureMonitor({ id, projectId, kind, source, buffer, active = 
   return <section className="exposure-monitor exposure-expanded" aria-label={exposureLabels[kind]}>
     <div className="space-scope-info exposure-info">
       {sourceStatus}
-      {profile && <span>{statusLabels[profile.status]} · {input === 'linear' ? 'Scene-linear source'
-        : input === 'native' ? 'Declared native RGB' : 'Decoded display RGB'}</span>}
+      {profile && <span title={profile.calibrated ? 'Camera profile uses Rec.709 signal weights; linear statistics use declared RGB primaries.' : undefined}>
+        {statusLabels[profile.status]} · {input === 'linear' ? 'Scene-linear source'
+          : input === 'native' ? 'Declared native RGB' : 'Decoded display RGB'} · {exposureSpaces[profile.analysisSpace.signalPrimaries]}
+        {' · ' + exposureCurves[profile.analysisSpace.signalTransfer] + ' · ' + (profile.analysisSpace.range === 'full' ? 'Full range' : 'Legal range')}
+        {input === 'linear' && ' · linear luminance'}{profile.calibrated && ' · linear ' + exposureSpaces[profile.analysisSpace.linearPrimaries]}
+      </span>}
     </div>
     {mismatch && <p className="exposure-warning" role="status">The camera profile needs matching native LogC samples and a pre-LUT source. Showing signal zones.</p>}
     <div className="scope-controls exposure-toolbar" role="group" aria-label="Monitor controls">
       <button type="button" aria-pressed={original} disabled={!dimensions} onClick={() => setOriginal(!original)}>Show source</button>
       <button type="button" aria-pressed={select} disabled={!dimensions} onClick={() => setSelect(!select)}>Analysis area</button>
       {stored.region && <button type="button" onClick={() => { set({ region: undefined }); setSelect(false); }}>Full frame</button>}
+      {cursorState?.pinned && <button type="button" onClick={() => { if (baseKey) publishCursor(baseKey, () => ({})); }}>Clear pinned pixel</button>}
       {source && video && <button type="button" aria-pressed={showVideo} onClick={() => setShowVideo(!showVideo)}>Video controls</button>}
       <button type="button" aria-expanded={panel === 'settings'} aria-controls={panelId}
         onClick={() => setPanel(panel === 'settings' ? undefined : 'settings')}>Monitor settings</button>
@@ -407,19 +516,29 @@ export function ExposureMonitor({ id, projectId, kind, source, buffer, active = 
       <div className="exposure-stage">{picture}</div>
       {panel && (panel === 'settings' || dimensions) && <aside className="exposure-sidebar" id={panelId}
         aria-label={panel === 'settings' ? 'Monitor settings' : 'Statistics and export'}>
-        {panel === 'settings' ? <ExposureControls kind={kind} settings={stored} set={set} video={Boolean(video)}
+        {panel === 'settings' ? <ExposureControls kind={kind} settings={stored} set={set} video={Boolean(video)} scene={Boolean(profile?.scene)}
           onExportSettings={settingsFile} /> : profile && <>
           {legend}
           {summary ? <dl className="exposure-stats" data-statistics-backend={statistics?.summary ? 'gpu' : 'cpu'}>
             {statisticsTime !== undefined && statisticsTime !== time && <><dt>Frame</dt><dd>{videoFrameTime(statisticsTime)}</dd></>}
             <dt>Pixels included / excluded</dt><dd>{summary.valid.toLocaleString()} / {summary.omitted.toLocaleString()}</dd>
-            <dt>Min / mean / max ({profile.unit})</dt><dd>{n(summary.min)} / {n(summary.mean)} / {n(summary.max)}</dd>
+            <dt>Outside area / excluded inside area</dt><dd>{summary.outsideRegion.toLocaleString()} / {summary.excludedInRegion.toLocaleString()}</dd>
+            {stored.region && picked && <><dt>Analysis bounds (px)</dt><dd>{picked.left}, {picked.top} · {picked.right - picked.left} × {picked.bottom - picked.top}</dd></>}
+            <dt>{kind === 'stopZone' ? 'Measured finite' : 'Signal'} min / mean / max ({profile.unit})</dt><dd>{n(summary.min)} / {n(summary.mean)} / {n(summary.max)}</dd>
             <dt>Approx. P1 / P50 / P99</dt><dd>{n(summary.p1)} / {n(summary.p50)} / {n(summary.p99)}</dd>
-            <dt>High R / G / B</dt><dd>{summary.high.map(coverage).join(' / ')}</dd>
-            <dt>Low R / G / B</dt><dd>{summary.low.map(coverage).join(' / ')}</dd>
+            <dt>Signal limits · Y′ outside low / high</dt><dd>{coverage(summary.signalBelow)} / {coverage(summary.signalAbove)}</dd>
+            <dt>RGB at or above high limits</dt><dd>{summary.high.map(coverage).join(' / ')}</dd>
+            <dt>RGB at or below low limits</dt><dd>{summary.low.map(coverage).join(' / ')}</dd>
             <dt>Any / all channels high</dt><dd>{coverage(summary.anyHigh)} / {coverage(summary.allHigh)}</dd>
-            {kind === 'stopZone' && <><dt>Black / below / above palette</dt><dd>{[summary.black, summary.underPalette, summary.overPalette].map(coverage).join(' / ')}</dd></>}
-            {profile.scene && stored.clip && <><dt>Near configured clipping limit</dt><dd>{coverage(summary.nearClip)}</dd></>}
+            <dt>Boundary saturation · any RGB at 0% / 100% code</dt><dd>{coverage(summary.boundaryLow)} / {coverage(summary.boundaryHigh)}</dd>
+            {kind === 'stopZone' && <>
+              <dt>Palette floor / ceiling (stops)</dt><dd>{n(stored.stopPalette[0].value)} / {n(stored.stopPalette.at(-1)!.value)}</dd>
+              {summary.undefinedStops > 0 && <><dt>Other undefined EV</dt><dd>{count(summary.undefinedStops)}</dd></>}
+            </>}
+            {profile.scene && stored.clip && <>
+              <dt>Known source clipping · at or above reference</dt><dd>{count(summary.sourceClipped)}</dd>
+              <dt>Within ⅔ stop of reference or above</dt><dd>{coverage(summary.nearClip)}</dd>
+            </>}
             {stored.noise && profile.scene && <><dt>At configured noise floor</dt><dd>{coverage(summary.noise)}</dd></>}
           </dl> : <p className="exposure-warning" role="status">Measuring statistics…</p>}
           <div className="exposure-actions">
@@ -435,8 +554,12 @@ export function ExposureMonitor({ id, projectId, kind, source, buffer, active = 
       <VideoPlayer {...source} format={video} name={source.asset.name} card active={active} transportOnly />
     </div>}
     <output className="exposure-readout" aria-label="Cursor values" aria-live="off">
-      {current?.valid && <>Pixel {current.x}, {current.y} · {n(current.ire)} IRE · {n(current.stops)} stops
-        {current.zone ? ' · ' + current.zone : ''}{current.headroom !== undefined ? ' · ' + n(current.headroom) + ' stops headroom' : ''}</>}
+      {current && <>Pixel {current.x}, {current.y}{cursorState?.pinned ? ' · Pinned' : ''}
+        {current.valid ? <> · {n(current.ire)} IRE · {current.stops === -Infinity ? stopSpecialLabels.black
+          : Number.isFinite(current.stops) ? n(current.stops) + ' stops' : 'EV undefined'}
+          {current.zone && current.stops !== -Infinity ? ' · ' + current.zone : ''}
+          {current.headroom !== undefined && Number.isFinite(current.headroom) ? ' · ' + n(current.headroom) + ' stops headroom' : ''}</>
+          : current.outside ? ' · Outside analysis area' : ' · Excluded sample'}</>}
     </output>
   </section>;
 }

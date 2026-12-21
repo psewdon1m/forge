@@ -10,6 +10,7 @@ import { getScopeMedia, loadScopePixels, readScopeMedia, scopeMediaKey, subscrib
   videoFrameTime, type ScopeBufferSource, type ScopeFrame, type ScopeSource } from './scope-media';
 import { loadVideoScopeFrame, videoFormat, VideoPlayer } from './video-player';
 import { WavelengthPlot } from './wavelength-monitor';
+import { wavelengthDefaults, type WavelengthOptions } from './wavelength-analysis';
 import { cie1931Attribution } from './cie1931-locus.mjs';
 
 const scopeLabels: Record<PlotScopeKind, string> = {
@@ -24,7 +25,7 @@ async function decodeSource({ asset, ...selection }: ScopeSource): Promise<Scope
   return loadScopePixels(api.scopePixels(selection));
 }
 
-type StoredSettings = ScopeSettings & { regionSource?: string };
+type StoredSettings = ScopeSettings & { regionSource?: string; wavelength?: Omit<WavelengthOptions, 'region'> & { smooth?: boolean } };
 const settingsByNode = new Map<string, StoredSettings>();
 const settingsListeners = new Set<() => void>();
 
@@ -59,10 +60,11 @@ function useScopeSettings(id: string) {
 
 type Point = { x: number; y: number };
 
-function RegionPicker({ pixels, selection, onChange }: {
+function RegionPicker({ pixels, selection, onChange, onPixel }: {
   pixels: ImageData;
   selection?: Region;
   onChange: (region: Region) => void;
+  onPixel?: (point: Point) => void;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const start = useRef<Point>(undefined);
@@ -106,13 +108,15 @@ function RegionPicker({ pixels, selection, onChange }: {
       onPointerMove={event => { if (start.current) setDraft(area(start.current, point(event))); }}
       onPointerUp={event => {
         if (!start.current) return;
-        const region = area(start.current, point(event));
+        const end = point(event);
+        const region = area(start.current, end);
         if (region.width > .002 && region.height > .002) onChange(region);
+        else if (region.width <= .002 && region.height <= .002) onPixel?.(end);
         start.current = undefined;
         setDraft(undefined);
       }}
       onPointerCancel={() => { start.current = undefined; setDraft(undefined); }}>
-      <canvas ref={canvas} aria-label="Drag on the image to select the analysis area" />
+      <canvas ref={canvas} aria-label={onPixel ? 'Drag to select a region or click to inspect a pixel' : 'Drag on the image to select the analysis area'} />
       {shown && <span className="scope-region-selection" aria-hidden="true" style={{
         left: shown.x * 100 + '%', top: shown.y * 100 + '%', width: shown.width * 100 + '%', height: shown.height * 100 + '%',
       }} />}
@@ -123,7 +127,7 @@ function RegionPicker({ pixels, selection, onChange }: {
 type MonitorProps = {
   id: string; projectId: string; source?: ScopeSource; buffer?: ScopeBufferSource;
   active?: boolean; expanded?: boolean; emptyMessage?: string;
-  exposure?: ExposureSettings; onExposureChange?: (settings: ExposureSettings) => void;
+  exposure?: ExposureSettings; onExposureChange?: (settings: ExposureSettings) => void | Promise<boolean>;
 };
 
 export function SpaceScope({ kind, ...props }: MonitorProps & { kind: ScopeKind }) {
@@ -132,8 +136,22 @@ export function SpaceScope({ kind, ...props }: MonitorProps & { kind: ScopeKind 
 }
 
 function WavelengthScope({ source, buffer, active = true, expanded = false, emptyMessage = 'Connect one image or video', projectId, id }: MonitorProps) {
-  const [showVideo, setShowVideo] = useState(false);
-  const key = buffer?.key ?? (source && scopeMediaKey(source));
+  const [panel, setPanel] = useState<'video' | 'settings' | 'region'>();
+  const showVideo = panel === 'video';
+  const showSettings = panel === 'settings';
+  const showRegion = panel === 'region';
+  const [samplePoint, setSamplePoint] = useState<{ family: string; point: Point }>();
+  const [stored, update] = useScopeSettings(projectId + ':' + id);
+  const preferences = stored.wavelength ?? wavelengthDefaults;
+  const mode = expanded ? preferences.mode : 'preview';
+  const sourceKey = source && scopeMediaKey(source);
+  const family = buffer?.family ?? sourceKey;
+  const full = mode === 'exact' && buffer?.readFull;
+  const key = buffer ? (full ? buffer.key + ':full-display' : buffer.key) : sourceKey;
+  const region = stored.regionSource === family ? stored.region : undefined;
+  const { weighting, neutralDistance, minimumLuminance } = preferences;
+  const options = useMemo(() => ({ mode, weighting, neutralDistance, minimumLuminance, region }),
+    [mode, weighting, neutralDistance, minimumLuminance, region]);
   const subscribe = useCallback((listener: () => void) => key && active ? subscribeScopeMedia(key, listener) : () => {}, [key, active]);
   const snapshot = useCallback(() => key && active ? getScopeMedia(key) : undefined, [key, active]);
   const frame = useSyncExternalStore(subscribe, snapshot);
@@ -141,21 +159,50 @@ function WavelengthScope({ source, buffer, active = true, expanded = false, empt
   const name = buffer?.name ?? source?.asset.name;
   useLayoutEffect(() => video && key && active ? trackScopeVideo(key) : undefined, [video, key, active]);
   useEffect(() => {
-    if (key && active && (buffer || source)) readScopeMedia(key, buffer?.read ?? (() => decodeSource(source!)));
-  }, [key, active, source, buffer]);
-  return <section className={'space-scope' + (expanded ? ' space-scope-expanded' : '')} aria-label="Wavelength Monitor">
+    if (key && active && (buffer || source)) readScopeMedia(key, full || buffer?.read || (() => decodeSource(source!)));
+  }, [key, active, source, buffer, full]);
+  const pixels = frame?.frame?.pixels;
+  const settings = (patch: Partial<NonNullable<StoredSettings['wavelength']>>) =>
+    update({ wavelength: { ...preferences, ...patch } });
+  const inspected = family && samplePoint?.family === family ? samplePoint.point : undefined;
+  return <section className={'space-scope wavelength-scope' + (expanded ? ' space-scope-expanded' : '')} aria-label="Wavelength Monitor">
     <div className="space-scope-info">
       <span className="space-scope-status">{!name ? emptyMessage : frame?.error ??
         (frame?.frame ? name + (frame.frame.time === undefined ? '' : ' · ' + videoFrameTime(frame.frame.time)) : 'Reading ' + name + '…')}</span>
-      {expanded && <span title={cie1931Attribution}>Dominant wavelength · 380–780 nm</span>}
+      {expanded && <span title={cie1931Attribution}>Estimated dominant wavelengths · sRGB / D65 · CIE 1931 2° · 5 nm bands</span>}
     </div>
-    {expanded && source && video && <div className="scope-controls">
-      <button aria-expanded={showVideo} onClick={() => setShowVideo(value => !value)}>Video controls</button>
+    {expanded && <div className="scope-controls">
+      <label>Analysis <select aria-label="Analysis" value={mode} onChange={event => settings({ mode: event.currentTarget.value === 'exact' ? 'exact' : 'preview' })}>
+        <option value="preview">Preview</option><option value="exact">Exact</option>
+      </select></label>
+      <label>Weighting <select aria-label="Weighting" value={weighting} onChange={event => settings({ weighting: event.currentTarget.value === 'luminance' ? 'luminance' : 'pixels' })}>
+        <option value="pixels">Pixel count</option><option value="luminance">Luminance weighted</option>
+      </select></label>
+      <button aria-expanded={showSettings} onClick={() => setPanel(showSettings ? undefined : 'settings')}>Plot settings</button>
+      <button aria-expanded={showRegion} disabled={!pixels} onClick={() => setPanel(showRegion ? undefined : 'region')}>Analysis area</button>
+      {region && <button onClick={() => update({ region: undefined, regionSource: undefined })}>Full frame</button>}
+      {source && video && <button aria-expanded={showVideo} onClick={() => setPanel(showVideo ? undefined : 'video')}>Video controls</button>}
     </div>}
+    {expanded && showSettings && <div className="scope-controls">
+      <label title="Maximum CIE xy distance from D65 classified as neutral">
+        Neutral distance <input type="number" min="0" max=".1" step=".001" value={neutralDistance}
+          onChange={event => settings({ neutralDistance: Math.min(.1, Math.max(0, Number(event.currentTarget.value))) })} />
+      </label>
+      <label title="Display-relative linear luminance below this percentage is classified as undefined">
+        Minimum luminance (%) <input type="number" min="0" max="100" step=".1" value={Math.round(minimumLuminance * 10_000) / 100}
+          onChange={event => settings({ minimumLuminance: Math.min(100, Math.max(0, Number(event.currentTarget.value))) / 100 })} />
+      </label>
+      <label><input type="checkbox" checked={stored.wavelength?.smooth ?? false}
+        onChange={event => settings({ smooth: event.currentTarget.checked })} /> Smooth plot</label>
+    </div>}
+    {expanded && showRegion && pixels && family && <RegionPicker key={family} pixels={pixels} selection={region}
+      onChange={selection => update({ region: selection, regionSource: family })}
+      onPixel={point => setSamplePoint({ family, point })} />}
     {expanded && showVideo && source && video && <div className="exposure-video">
       <VideoPlayer key={key} {...source} format={video} name={source.asset.name} card active={active} transportOnly />
     </div>}
-    <WavelengthPlot pixels={frame?.frame?.pixels} sourceKey={key} expanded={expanded}
+    <WavelengthPlot pixels={pixels} sourceKey={key} time={frame?.frame?.time} expanded={expanded} options={options}
+      inspected={showRegion ? inspected : undefined} smooth={stored.wavelength?.smooth ?? false}
       projectId={projectId} id={id} pipeline={Boolean(buffer || source?.viewer)} />
   </section>;
 }

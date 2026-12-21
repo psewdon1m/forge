@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import { uuidPattern } from './update-startup.mjs';
 
 const execute = promisify(execFile);
-const states = new Set(['ready', 'upToDate', 'available', 'incompatible', 'offline', 'error']);
+const states = new Set(['ready', 'upToDate', 'latestMatchesInstalled', 'available', 'incompatible', 'offline', 'error']);
 const stable = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const digest = /^[a-f0-9]{64}$/;
 const maximumResponse = 72 * 1024;
@@ -44,6 +44,9 @@ function validHttpFailure(http, index = false) {
 function validChannelProblem(problem) {
   if (!channelCodes.has(problem?.code) || typeof problem.message !== 'string' ||
       problem.message.length === 0 || problem.message.length > 300) return false;
+  if (problem.retryAfterSeconds !== undefined &&
+      (problem.code !== 'channelIndexHttp' || ![403, 429].includes(problem.http?.status) ||
+        !Number.isInteger(problem.retryAfterSeconds) || problem.retryAfterSeconds < 1 || problem.retryAfterSeconds > 0xffffffff)) return false;
   if (problem.code === 'channelIndexHttp') return validHttpFailure(problem.http, true);
   if (problem.code === 'channelMetadataHttp') return validHttpFailure(problem.http);
   return problem.http === undefined;
@@ -61,6 +64,7 @@ function validJob(value, installedVersion) {
 function validStatus(value, installedVersion) {
   if (value?.installedVersion !== installedVersion || !digest.test(value.installedPackageSha256 ?? '') || !states.has(value.state)) return false;
   if (value.lastJob !== null && !validJob(value.lastJob, installedVersion)) return false;
+  if (value.retryAfterSeconds !== undefined && value.state !== 'error' && value.state !== 'latestMatchesInstalled') return false;
   switch (value.state) {
     case 'available': {
       const candidate = value.candidate;
@@ -70,6 +74,7 @@ function validStatus(value, installedVersion) {
         digest.test(candidate.packageSha256 ?? '') && typeof candidate.canStage === 'boolean';
     }
     case 'incompatible': return stable.test(value.version ?? '');
+    case 'latestMatchesInstalled': return value.retryAfterSeconds !== undefined && validChannelProblem(value);
     case 'error': return validChannelProblem(value);
     default: return true;
   }
@@ -105,6 +110,7 @@ export class DesktopUpdates {
   #launcher;
   #installed;
   #checking;
+  #deferredCheck;
   #candidate;
 
   constructor({ installation, executable, installed }) {
@@ -115,8 +121,10 @@ export class DesktopUpdates {
     }
   }
 
-  status() {
-    return this.#read('update-status');
+  async status() {
+    const status = await this.#read('update-status');
+    const deferred = status.state === 'ready' ? this.#currentDeferral() : undefined;
+    return deferred ? { ...deferred, lastJob: status.lastJob } : status;
   }
 
   async diagnosticContext() {
@@ -129,10 +137,24 @@ export class DesktopUpdates {
     return { installedPackageSha256, job };
   }
 
-  check() {
-    this.#checking ??= this.#read('check-updates').then(status => {
+  #currentDeferral() {
+    if (this.#deferredCheck) {
+      const retryAfterSeconds = Math.ceil((this.#deferredCheck.until - performance.now()) / 1000);
+      if (retryAfterSeconds > 0) return { ...this.#deferredCheck.status, retryAfterSeconds };
+    }
+  }
+
+  check(observe) {
+    const deferred = this.#currentDeferral();
+    if (deferred) return Promise.resolve(deferred);
+    this.#checking ??= this.#read('check-updates').then(async status => {
       this.#candidate = status.state === 'available' ? status.candidate : undefined;
-      return status;
+      const until = performance.now() + (status.retryAfterSeconds ?? 0) * 1000;
+      const correlationId = await observe?.(status);
+      const observed = correlationId ? { ...status, correlationId } : status;
+      this.#deferredCheck = status.retryAfterSeconds === undefined ? undefined
+        : { status: observed, until };
+      return this.#currentDeferral() ?? observed;
     }).finally(() => { this.#checking = undefined; });
     return this.#checking;
   }

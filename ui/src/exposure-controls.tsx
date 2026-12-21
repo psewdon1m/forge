@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { exposureDefaults, exposureIndices, exposureSettings, isArri, type ExposureKind,
-  type ExposureSettings, type ExposureZone, type ZebraRule } from './exposure-analysis';
+import { exposureDefaults, exposureIndices, exposureSettings, isArri, stopSpecialLabels, type ExposureKind,
+  type ExposureSettings, type ExposureZone, type StopAnchor, type ZebraRule } from './exposure-analysis';
 
-type Patch = (value: Partial<ExposureSettings>) => void;
+type Patch = (value: Partial<ExposureSettings> | ((settings: ExposureSettings) => Partial<ExposureSettings>)) => void;
 
 function Numeric({ label, value, min, max, step = 1, optional = false, change }: {
   label: string; value: number | null; min: number; max: number; step?: number; optional?: boolean;
@@ -12,8 +12,10 @@ function Numeric({ label, value, min, max, step = 1, optional = false, change }:
     onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }}
     onBlur={event => {
       const input = event.currentTarget;
-      if (optional && !input.value) change(null);
-      else if (input.value && Number.isFinite(input.valueAsNumber) && input.valueAsNumber >= min && input.valueAsNumber <= max) change(input.valueAsNumber);
+      if (optional && !input.value) { if (value !== null) change(null); }
+      else if (input.value && Number.isFinite(input.valueAsNumber) && input.valueAsNumber >= min && input.valueAsNumber <= max) {
+        if (input.valueAsNumber !== value) change(input.valueAsNumber);
+      }
       else input.value = value === null ? '' : String(value);
     }} /></label>;
 }
@@ -53,33 +55,80 @@ function ZoneEditor({ zones, commit }: { zones: ExposureZone[]; commit: (zones: 
   </fieldset>;
 }
 
-function ZebraFields({ rule, index, change }: { rule: ZebraRule; index: number; change: (rule: ZebraRule) => void }) {
+function ZebraFields({ rule, index, change }: { rule: ZebraRule; index: number; change: (rule: Partial<ZebraRule>) => void }) {
   const id = 'Zebra ' + (index + 1);
   return <fieldset className="exposure-fields">
     <legend>{id}</legend>
     <label className="exposure-check"><input type="checkbox" checked={rule.enabled} onChange={event =>
-      change({ ...rule, enabled: event.currentTarget.checked })} />Enabled</label>
+      change({ enabled: event.currentTarget.checked })} />Enabled</label>
     <label>Mode<select aria-label={id + ' mode'} value={rule.mode} onChange={event =>
-      change({ ...rule, mode: event.currentTarget.value as ZebraRule['mode'],
+      change({ mode: event.currentTarget.value as ZebraRule['mode'],
         low: Math.min(rule.low, rule.high), high: Math.max(rule.low, rule.high) })}>
       <option value="above">Above threshold</option><option value="below">Below threshold</option>
       <option value="range">Inside range</option><option value="outside">Outside range</option>
     </select></label>
+    <label>Channel<select aria-label={id + ' channel'} value={rule.channel} onChange={event =>
+      change({ channel: event.currentTarget.value as ZebraRule['channel'] })}>
+      <option value="luma">Luma (Y′)</option><option value="any">Any RGB channel</option><option value="all">All RGB channels</option>
+      <option value="red">Red</option><option value="green">Green</option><option value="blue">Blue</option>
+    </select></label>
     {rule.mode !== 'below' && <Level label={rule.mode === 'above' ? 'Threshold (IRE)' : 'Lower bound (IRE)'} value={rule.low}
-      set={low => change({ ...rule, low, high: rule.mode === 'above' ? rule.high : Math.max(rule.high, low) })} />}
+      set={low => change(rule.mode === 'above' ? { low } : { low, high: Math.max(rule.high, low) })} />}
     {rule.mode !== 'above' && <Level label={rule.mode === 'below' ? 'Threshold (IRE)' : 'Upper bound (IRE)'} value={rule.high}
-      set={high => change({ ...rule, high, low: rule.mode === 'below' ? rule.low : Math.min(rule.low, high) })} />}
-    <label>Color<input type="color" value={rule.color} onChange={event => change({ ...rule, color: event.currentTarget.value })} /></label>
+      set={high => change(rule.mode === 'below' ? { high } : { high, low: Math.min(rule.low, high) })} />}
+    <label>Color<input type="color" value={rule.color} onChange={event => change({ color: event.currentTarget.value })} /></label>
+    <label>Stripe direction<select aria-label={id + ' stripe direction'} value={rule.orientation} onChange={event =>
+      change({ orientation: event.currentTarget.value as ZebraRule['orientation'] })}>
+      <option value="forward">Diagonal /</option><option value="backward">Diagonal \</option>
+      <option value="horizontal">Horizontal</option><option value="vertical">Vertical</option>
+    </select></label>
   </fieldset>;
 }
 
-const curves = { srgb: 'sRGB', rec709: 'Rec.709 OETF', linear: 'Scene linear', slog3: 'Sony S-Log3',
+function StopPaletteEditor({ palette, commit }: { palette: StopAnchor[]; commit: (palette: StopAnchor[]) => void }) {
+  const [draft, setDraft] = useState(palette);
+  const [error, setError] = useState(false);
+  useEffect(() => { setDraft(palette); setError(false); }, [palette]);
+  function update(index: number, patch: Partial<StopAnchor>) {
+    setDraft(current => current.map((row, i) => i === index ? { ...row, ...patch } : row));
+    setError(false);
+  }
+  function apply() {
+    const ordered = [...draft].sort((a, b) => a.value - b.value);
+    if (ordered.some((row, i) => i > 0 && row.value === ordered[i - 1].value)) setError(true);
+    else commit(ordered);
+  }
+  function add() {
+    const occupied = new Set(draft.map(row => row.value));
+    const value = Array.from({ length: 65 }, (_, index) => index - 32)
+      .sort((a, b) => Math.abs(a) - Math.abs(b)).find(stop => !occupied.has(stop))!;
+    setDraft([...draft, { value, color: '#909095' }]);
+  }
+  return <fieldset className="exposure-zones">
+    <legend>Stop anchors</legend>
+    {draft.map((anchor, i) => <div className="exposure-zone-row exposure-stop-row" key={i}>
+      <Numeric label={'Anchor ' + (i + 1) + ' (stops)'} value={anchor.value} min={-32} max={32} step={.1}
+        change={value => { if (value !== null) update(i, { value }); }} />
+      <label>Color<input type="color" value={anchor.color} onChange={event => update(i, { color: event.currentTarget.value })} /></label>
+      <button type="button" aria-label={'Remove stop anchor ' + (i + 1)} disabled={draft.length <= 2}
+        onClick={() => { setDraft(draft.filter((_, index) => index !== i)); setError(false); }}>Remove</button>
+    </div>)}
+    <div className="exposure-actions">
+      <button type="button" disabled={draft.length >= 24} onClick={add}>Add stop anchor</button>
+      <button type="button" onClick={apply}>Apply stop palette</button>
+      <button type="button" onClick={() => commit(exposureDefaults.stopPalette)}>Reset stop palette</button>
+    </div>
+    {error && <span role="alert">Use a different stop value for each anchor.</span>}
+  </fieldset>;
+}
+
+export const exposureCurves = { srgb: 'sRGB', rec709: 'Rec.709 OETF', linear: 'Scene linear', slog3: 'Sony S-Log3',
   logc3: 'ARRI LogC3 (EI 800 curve)', logc4: 'ARRI LogC4', pq: 'PQ (display)', hlg: 'HLG (relative)' };
-const spaces = { '709': 'Rec.709 / sRGB', '2020': 'Rec.2020', p3: 'P3 D65', acescg: 'ACEScg',
+export const exposureSpaces = { '709': 'Rec.709 / sRGB', '2020': 'Rec.2020', p3: 'P3 D65', acescg: 'ACEScg',
   sgamut3: 'Sony S-Gamut3', sgamut3cine: 'Sony S-Gamut3.Cine', awg3: 'ARRI Wide Gamut 3', awg4: 'ARRI Wide Gamut 4' };
 
-export function ExposureControls({ kind, settings: s, set, video, onExportSettings }: {
-  kind: ExposureKind; settings: ExposureSettings; set: Patch; video: boolean; onExportSettings: () => void;
+export function ExposureControls({ kind, settings: s, set, video, scene, onExportSettings }: {
+  kind: ExposureKind; settings: ExposureSettings; set: Patch; video: boolean; scene: boolean; onExportSettings: () => void;
 }) {
   const picker = useRef<HTMLInputElement>(null);
   const [importError, setImportError] = useState('');
@@ -110,10 +159,10 @@ export function ExposureControls({ kind, settings: s, set, video, onExportSettin
       </select></label>}
       {!video && s.source === 'native' && <>
         <label>Encoding<select value={s.encoding} onChange={event => set({ encoding: event.currentTarget.value as ExposureSettings['encoding'] })}>
-          {Object.entries(curves).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          {Object.entries(exposureCurves).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select></label>
         <label>Primaries<select value={s.gamut} onChange={event => set({ gamut: event.currentTarget.value as ExposureSettings['gamut'] })}>
-          {Object.entries(spaces).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          {Object.entries(exposureSpaces).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select></label>
         <label>Signal range<select value={s.range} onChange={event => set({ range: event.currentTarget.value as ExposureSettings['range'] })}>
           <option value="full">Full</option><option value="legal">Legal / extended</option>
@@ -135,7 +184,8 @@ export function ExposureControls({ kind, settings: s, set, video, onExportSettin
       {kind === 'falseColor' && <>
         <label>Color profile<select value={s.falseProfile} onChange={event => setProfile(event.currentTarget.value as ExposureSettings['falseProfile'])}>
           <option value="fixed">Fixed signal zones</option><option value="spectrum">Spectrum</option>
-          <option value="custom">Custom IRE zones</option><option value="arri3" disabled={video}>ARRI LogC3</option>
+          <option value="custom">Custom IRE zones</option><option value="redVideo">RED KOMODO · Video IRE</option>
+          <option value="arri3" disabled={video}>ARRI LogC3</option>
           <option value="arri35" disabled={video}>ARRI LogC4 · ALEXA 35</option><option value="arri265" disabled={video}>ARRI LogC4 · ALEXA 265</option>
         </select></label>
         {isArri(s.falseProfile) && !video && <label>Exposure index<select value={s.ei} onChange={event => set({ ei: Number(event.currentTarget.value) })}>
@@ -150,24 +200,40 @@ export function ExposureControls({ kind, settings: s, set, video, onExportSettin
         </select></label>
       </>}
       {kind === 'zebra' && <>
-        <Numeric label="Stripe period (px)" value={s.stripeWidth} min={3} max={50} change={stripeWidth => stripeWidth !== null && set({ stripeWidth })} />
+        <Numeric label="Stripe period (source px)" value={s.stripeWidth} min={3} max={50} change={stripeWidth => stripeWidth !== null && set({ stripeWidth })} />
         <Numeric label="Stripe duty" value={s.duty} min={.1} max={.9} step={.05} change={duty => duty !== null && set({ duty })} />
         <label className="exposure-check"><input type="checkbox" checked={s.animate} onChange={event => set({ animate: event.currentTarget.checked })} />Animate stripes</label>
       </>}
     </fieldset>
     {kind === 'falseColor' && s.falseProfile === 'custom' && <ZoneEditor zones={s.zones} commit={zones => set({ zones })} />}
+    {kind === 'stopZone' && <>
+      <fieldset className="exposure-fields">
+        <legend>Outside the stop palette</legend>
+        {(Object.keys(stopSpecialLabels) as Array<keyof ExposureSettings['stopSpecial']>).map(key =>
+          <label key={key}>{stopSpecialLabels[key]}<input type="color" value={s.stopSpecial[key]} onChange={event => {
+            const color = event.currentTarget.value;
+            set(current => ({ stopSpecial: { ...current.stopSpecial, [key]: color } }));
+          }} /></label>)}
+      </fieldset>
+      <StopPaletteEditor palette={s.stopPalette} commit={stopPalette => set({ stopPalette })} />
+    </>}
     {kind === 'zebra' && s.zebras.map((rule, index) => <ZebraFields rule={rule} index={index} key={index} change={next =>
-      set({ zebras: index === 0 ? [next, s.zebras[1]] : [s.zebras[0], next] })} />)}
+      set(({ zebras: [first, second] }) => ({
+        zebras: index === 0 ? [{ ...first, ...next }, second] : [first, { ...second, ...next }],
+      }))} />)}
+    {kind === 'zebra' && <p>Thresholds and inside ranges include their limits. Outside ranges exclude their limits. Zebra 2 draws over Zebra 1 where stripes overlap.</p>}
     <fieldset className="exposure-fields">
       <legend>Signal limits</legend>
       <Level label="Low channel limit (IRE)" value={s.lowLimit} set={lowLimit => set({ lowLimit: Math.min(lowLimit, s.highLimit) })} />
       <Level label="High channel limit (IRE)" value={s.highLimit} set={highLimit => set({ highLimit: Math.max(highLimit, s.lowLimit) })} />
       <label className="exposure-check"><input type="checkbox" checked={s.showLimits} onChange={event => set({ showLimits: event.currentTarget.checked })} />Mark limit warnings</label>
-      {!video && <>
+    </fieldset>
+    {!video && <fieldset className="exposure-fields" disabled={!scene}>
+        <legend>Known source limits</legend>
+        {!scene && <p>Available with scene-linear or declared pre-LUT samples.</p>}
         <Numeric label="Known linear clipping reference" min={.000001} max={10000} step={.001} optional value={s.clip} change={clip => set({ clip })} />
         <Numeric label="Known linear noise floor" min={.000001} max={10000} step={.001} optional value={s.noise} change={noise => set({ noise })} />
-      </>}
-    </fieldset>
+    </fieldset>}
     <div className="exposure-actions">
       <button type="button" onClick={onExportSettings}>Save profile</button>
       <button type="button" onClick={() => picker.current?.click()}>Load profile</button>

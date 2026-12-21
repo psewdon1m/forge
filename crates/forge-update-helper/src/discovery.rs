@@ -21,6 +21,8 @@ use crate::{
 };
 
 const SOURCE: &str = "https://api.github.com/repos/psewdon1m/forge/releases";
+const LATEST: &str = "https://github.com/psewdon1m/forge/releases/latest";
+const RELEASE_TAGS: &str = "https://github.com/psewdon1m/forge/releases/tag";
 const ASSETS: &str = "https://github.com/psewdon1m/forge/releases/download";
 const INDEX_BYTES: usize = 4 * 1024 * 1024;
 const PAGE_SIZE: usize = 100;
@@ -106,6 +108,7 @@ pub(crate) enum Failure {
     Timeout,
     Endpoint,
     IndexHttp(u16),
+    IndexRateLimited { status: u16, retry_after: Duration },
     AssetHttp(AssetHttpFailure, Option<Duration>),
     InvalidIndex,
     MissingRelease,
@@ -130,10 +133,12 @@ impl Failure {
         use UpdateFailureCode as Code;
 
         let http = match &self {
-            Self::IndexHttp(status) => Some(UpdateHttpFailure {
-                status: *status,
-                endpoint: UpdateHttpEndpoint::GitHubApi,
-            }),
+            Self::IndexHttp(status) | Self::IndexRateLimited { status, .. } => {
+                Some(UpdateHttpFailure {
+                    status: *status,
+                    endpoint: UpdateHttpEndpoint::GitHubApi,
+                })
+            }
             Self::AssetHttp(failure, _) => Some(failure.diagnostic()),
             _ => None,
         };
@@ -161,6 +166,10 @@ impl Failure {
             Self::IndexHttp(status) => (
                 Code::ChannelIndexHttp,
                 format!("api.github.com returned HTTP {status} while reading the Stable release listing."),
+            ),
+            Self::IndexRateLimited { .. } => (
+                Code::ChannelIndexHttp,
+                "GitHub is temporarily limiting update checks. Try again after the rate limit resets.".into(),
             ),
             Self::AssetHttp(failure, _) => (
                 Code::ChannelMetadataHttp,
@@ -195,10 +204,20 @@ impl Failure {
                 "The selected release cannot be installed through Settings. Check the release notes.".into(),
             ),
         };
+        let retry_after_seconds = match self {
+            Self::IndexRateLimited { retry_after, .. } => Some(
+                retry_after
+                    .as_secs()
+                    .saturating_add(u64::from(retry_after.subsec_nanos() != 0))
+                    .min(u64::from(u32::MAX)) as u32,
+            ),
+            _ => None,
+        };
         ChannelProblem {
             code,
             message,
             http,
+            retry_after_seconds,
         }
     }
 }
@@ -209,6 +228,8 @@ pub struct ChannelProblem {
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     http: Option<UpdateHttpFailure>,
+    #[serde(rename = "retryAfterSeconds", skip_serializing_if = "Option::is_none")]
+    retry_after_seconds: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -230,6 +251,10 @@ pub struct Status {
 enum Outcome {
     Ready,
     UpToDate,
+    LatestMatchesInstalled {
+        #[serde(flatten)]
+        problem: ChannelProblem,
+    },
     Available {
         candidate: Candidate,
     },
@@ -273,6 +298,7 @@ struct Asset {
 #[derive(Clone, Copy)]
 enum RequestKind {
     Index,
+    Latest,
     Asset,
 }
 
@@ -283,6 +309,8 @@ trait Source {
         limit: usize,
         kind: RequestKind,
     ) -> std::result::Result<Vec<u8>, Failure>;
+
+    fn latest_location(&self) -> std::result::Result<String, Failure>;
 }
 
 pub(crate) struct Https {
@@ -363,6 +391,7 @@ fn allowed(url: &Url, kind: RequestKind, redirected: bool) -> bool {
     }
     match (kind, redirected) {
         (RequestKind::Index, false) => url.host_str() == Some("api.github.com"),
+        (RequestKind::Latest, false) => url.as_str() == LATEST,
         (RequestKind::Asset, false) => matches!(
             url.host_str().and_then(AssetEndpoint::from_host),
             Some(AssetEndpoint::GitHub)
@@ -371,7 +400,7 @@ fn allowed(url: &Url, kind: RequestKind, redirected: bool) -> bool {
             url.host_str().and_then(AssetEndpoint::from_host),
             Some(AssetEndpoint::ReleaseAssets | AssetEndpoint::Objects)
         ),
-        (RequestKind::Index, true) => false,
+        (RequestKind::Index | RequestKind::Latest, true) => false,
     }
 }
 
@@ -442,12 +471,20 @@ impl Https {
                 RequestKind::Index => request
                     .header("Accept", "application/vnd.github+json")
                     .header("X-GitHub-Api-Version", "2026-03-10"),
+                RequestKind::Latest => request.header("Accept", "text/html"),
                 RequestKind::Asset => request.header("Accept", "application/octet-stream"),
             };
-            let response = request
+            let mut response = request
                 .header("Accept-Encoding", "identity")
                 .call()
                 .map_err(transport_error)?;
+            if matches!(kind, RequestKind::Latest) {
+                return if response.status().as_u16() == 302 {
+                    Ok(response)
+                } else {
+                    Err(Failure::Endpoint)
+                };
+            }
             if response.status().is_redirection() {
                 let location = response
                     .headers()
@@ -463,7 +500,7 @@ impl Https {
                     return Err(Failure::Endpoint);
                 }
                 if matches!(kind, RequestKind::Index) {
-                    return Err(Failure::IndexHttp(status));
+                    return Err(index_http_failure(status, &mut response, SystemTime::now()));
                 }
                 if matches!(kind, RequestKind::Asset)
                     && let Some(endpoint) =
@@ -538,6 +575,64 @@ fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
         .map(|time| time.duration_since(now).unwrap_or(Duration::ZERO))
 }
 
+fn index_http_failure(
+    status: u16,
+    response: &mut ureq::http::Response<ureq::Body>,
+    now: SystemTime,
+) -> Failure {
+    if !matches!(status, 403 | 429) {
+        return Failure::IndexHttp(status);
+    }
+    let headers = response.headers();
+    let retry_after = headers
+        .get("retry-after")
+        .and_then(|value| parse_retry_after(value.to_str().ok()?, now));
+    let exhausted = headers
+        .get("x-ratelimit-remaining")
+        .is_some_and(|value| value == "0");
+    let reset = exhausted
+        .then(|| {
+            let epoch = headers
+                .get("x-ratelimit-reset")?
+                .to_str()
+                .ok()?
+                .parse()
+                .ok()?;
+            SystemTime::UNIX_EPOCH
+                .checked_add(Duration::from_secs(epoch))?
+                .duration_since(now)
+                .ok()
+        })
+        .flatten();
+    if status == 403 && !exhausted && retry_after.is_none() {
+        let body = response.body_mut().as_reader().take(4096);
+        let limited = serde_json::from_reader::<_, serde_json::Value>(body)
+            .ok()
+            .is_some_and(|json| {
+                json.get("message")
+                    .and_then(|message| message.as_str())
+                    .is_some_and(|message| {
+                        let message = message.to_ascii_lowercase();
+                        message.contains("secondary rate limit")
+                            || message.contains("api rate limit exceeded")
+                    })
+            });
+        if !limited {
+            return Failure::IndexHttp(status);
+        }
+    }
+    let retry_after = retry_after
+        .into_iter()
+        .chain(reset)
+        .max()
+        .filter(|delay| !delay.is_zero())
+        .unwrap_or(Duration::from_secs(60));
+    Failure::IndexRateLimited {
+        status,
+        retry_after,
+    }
+}
+
 fn retry_delay(attempt: u32, retry_after: Option<Duration>, jitter: u8) -> Duration {
     let base = INITIAL_RETRY_MS << attempt;
     let delay = Duration::from_millis(base + base / 2 * u64::from(jitter) / 255);
@@ -566,6 +661,15 @@ impl Source for Https {
             return Err(Failure::Endpoint);
         }
         Ok(bytes)
+    }
+
+    fn latest_location(&self) -> std::result::Result<String, Failure> {
+        self.response(LATEST, RequestKind::Latest)?
+            .headers()
+            .get("location")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+            .ok_or(Failure::Endpoint)
     }
 }
 
@@ -637,8 +741,8 @@ fn newest(source: &impl Source) -> std::result::Result<Release, Failure> {
 fn fetch_manifest(
     source: &impl Source,
     mut trust: Trust,
+    release: Release,
 ) -> std::result::Result<VerifiedManifest, Failure> {
-    let release = newest(source)?;
     match (release.has(TRANSITION)?, release.has(TRANSITION_SIG)?) {
         (false, false) => {}
         (true, true) => {
@@ -673,7 +777,21 @@ fn resolve(
     installed_sha256: &str,
     build: u32,
 ) -> std::result::Result<Outcome, Failure> {
-    let signed = fetch_manifest(source, trust)?;
+    let release = match newest(source) {
+        Ok(release) => release,
+        Err(failure @ Failure::IndexRateLimited { .. }) => {
+            return if verify_published_latest(source, trust, installed, installed_sha256).is_some()
+            {
+                let mut problem = failure.problem();
+                problem.message = "GitHub is temporarily limiting full Stable checks. The signed GitHub Latest release matches this installation.".into();
+                Ok(Outcome::LatestMatchesInstalled { problem })
+            } else {
+                Err(failure)
+            };
+        }
+        Err(failure) => return Err(failure),
+    };
+    let signed = fetch_manifest(source, trust, release)?;
     let candidate = signed.data();
     match signed
         .compare_installed(installed, installed_sha256)
@@ -702,6 +820,34 @@ fn resolve(
     }
 }
 
+fn verify_published_latest(
+    source: &impl Source,
+    trust: Trust,
+    installed: &str,
+    installed_sha256: &str,
+) -> Option<()> {
+    // Latest can confirm the current package during throttling. Candidate selection
+    // still depends on the full Stable listing and its publication requirements.
+    stable_version(installed).ok()?;
+    let tag = format!("forge-v{installed}");
+    let location = source.latest_location().ok()?;
+    let url = Url::parse(LATEST).ok()?.join(&location).ok()?;
+    if url.as_str() != format!("{RELEASE_TAGS}/{tag}") {
+        return None;
+    }
+    let asset =
+        |name, limit| source.get(&format!("{ASSETS}/{tag}/{name}"), limit, RequestKind::Asset);
+    let signed = trust
+        .release(
+            &asset(MANIFEST, METADATA_LIMIT).ok()?,
+            &asset(SIGNATURE, 64).ok()?,
+        )
+        .ok()?;
+    (signed.data().tag == tag
+        && signed.compare_installed(installed, installed_sha256).ok()? == Ordering::Equal)
+        .then_some(())
+}
+
 pub(crate) fn verified_helper(root: &Path) -> Result<(Active, Trust)> {
     let (installed, slot, trust) = verified_active(root)?;
     if std::fs::canonicalize(std::env::current_exe()?)?
@@ -718,7 +864,8 @@ pub(crate) fn staging_manifest(
     version: &str,
     sha256: &str,
 ) -> std::result::Result<VerifiedManifest, Failure> {
-    let signed = fetch_manifest(&Https::metadata().map_err(|_| Failure::Endpoint)?, trust)?;
+    let source = Https::metadata().map_err(|_| Failure::Endpoint)?;
+    let signed = fetch_manifest(&source, trust, newest(&source)?)?;
     validate_staging_manifest(&signed, installed, version, sha256)?;
     Ok(signed)
 }
@@ -872,6 +1019,8 @@ mod tests {
     struct Fixture {
         bytes: HashMap<String, Vec<u8>>,
         requests: RefCell<Vec<String>>,
+        limited: Option<u16>,
+        latest: Option<String>,
     }
 
     impl Source for Fixture {
@@ -879,14 +1028,25 @@ mod tests {
             &self,
             url: &str,
             limit: usize,
-            _kind: RequestKind,
+            kind: RequestKind,
         ) -> std::result::Result<Vec<u8>, Failure> {
             self.requests.borrow_mut().push(url.into());
+            if let (RequestKind::Index, Some(status)) = (kind, self.limited) {
+                return Err(Failure::IndexRateLimited {
+                    status,
+                    retry_after: Duration::from_secs(60),
+                });
+            }
             let bytes = self.bytes.get(url).ok_or(Failure::Offline)?;
             if bytes.len() > limit {
                 return Err(Failure::Endpoint);
             }
             Ok(bytes.clone())
+        }
+
+        fn latest_location(&self) -> std::result::Result<String, Failure> {
+            self.requests.borrow_mut().push(LATEST.into());
+            self.latest.clone().ok_or(Failure::Endpoint)
         }
     }
 
@@ -1012,6 +1172,55 @@ mod tests {
         source.page(1, &[listed("0.0.1")]);
         source.signed("0.0.1", &published("0.0.1"));
         assert!(matches!(source.check(), Err(Failure::VersionConflict)));
+    }
+
+    #[test]
+    fn throttled_listing_confirms_only_the_signed_installed_latest() {
+        let mut source = Fixture {
+            limited: Some(403),
+            latest: Some(format!("/psewdon1m/forge/releases/tag/forge-v{INSTALLED}")),
+            ..Fixture::default()
+        };
+        source.signed(INSTALLED, &published(INSTALLED));
+        let outcome = serde_json::to_value(source.check().unwrap()).unwrap();
+        assert_eq!(outcome["state"], "latestMatchesInstalled");
+        assert_eq!(outcome["retryAfterSeconds"], 60);
+        assert_eq!(outcome["http"]["status"], 403);
+        assert_eq!(source.requests.borrow().len(), 4);
+
+        let mut changed = published(INSTALLED);
+        changed.artifact.sha256 = "b".repeat(64);
+        source.signed(INSTALLED, &changed);
+        assert!(matches!(
+            source.check(),
+            Err(Failure::IndexRateLimited { .. })
+        ));
+
+        let directive = source.latest.take().unwrap();
+        source.signed(INSTALLED, &published(INSTALLED));
+        source
+            .bytes
+            .get_mut(&asset_url(INSTALLED, SIGNATURE))
+            .unwrap()[0] ^= 1;
+        source.latest = Some(directive);
+        assert!(matches!(
+            source.check(),
+            Err(Failure::IndexRateLimited { .. })
+        ));
+
+        for location in [
+            format!("{RELEASE_TAGS}/forge-v{NEWEST}"),
+            format!("https://example.com/psewdon1m/forge/releases/tag/forge-v{INSTALLED}"),
+            format!("{RELEASE_TAGS}/forge-v{INSTALLED}?access=personal"),
+        ] {
+            source.requests.borrow_mut().clear();
+            source.latest = Some(location);
+            assert!(matches!(
+                source.check(),
+                Err(Failure::IndexRateLimited { .. })
+            ));
+            assert_eq!(source.requests.borrow().len(), 2);
+        }
     }
 
     #[test]

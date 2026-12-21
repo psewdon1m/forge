@@ -927,6 +927,7 @@ try {
       const failureEvents = [];
       for (const [mode, detail] of [
         ['indexUnauthorized', 'api.github.com returned HTTP 401 while reading the Stable release listing.'],
+        ['indexForbidden', 'api.github.com returned HTTP 403 while reading the Stable release listing.'],
         ['indexMissing', 'api.github.com returned HTTP 404 while reading the Stable release listing.'],
         ['indexUnavailable', 'api.github.com returned HTTP 503 while reading the Stable release listing.'],
         ['metadataUnavailable', 'release-assets.githubusercontent.com returned HTTP 503 while reading signed release metadata.'],
@@ -952,10 +953,45 @@ try {
       channel.release();
       assert.ok(channel.requests.every(request => !request.path.endsWith('.zip')));
       discovery.metadataDiagnostics = {
-        indexStatuses: [401, 404, 503], metadataCdnStatus: 503,
+        indexStatuses: [401, 403, 404, 503], metadataCdnStatus: 503,
         timeoutDistinguished: true, invalidIndexDistinguished: true, responseDetailsExcluded: true,
       };
+      channel.select('rateLimitedCurrent');
+      await button.click();
+      await expect(updates.getByText('Installed version verified', { exact: true })).toBeVisible();
+      await expect(updates.getByRole('button', { name: 'Open release downloads', exact: true })).toBeVisible();
+      await expect(updates.getByRole('button', { name: /^Install / })).toHaveCount(0);
+      const rateLimitedRequests = channel.requests.length;
+      const cached = await window.evaluate(() => window.forge.updates.check());
+      assert.equal(cached.value.state, 'latestMatchesInstalled');
+      assert.ok(cached.value.retryAfterSeconds > 0);
+      await expect(updates.getByRole('button', { name: 'View check event', exact: true })).toBeVisible();
+      const limitEvidence = await window.evaluate(async reference => ({
+        status: await window.forge.updates.status(),
+        events: await window.forge.project.logsPage({ before: null, query: reference }),
+      }), cached.value.correlationId);
+      assert.equal(limitEvidence.status.value.correlationId, cached.value.correlationId);
+      assert.equal(limitEvidence.events.value.rows.length, 1);
+      const [rateLimitEvent] = limitEvidence.events.value.rows;
+      assert.equal(rateLimitEvent.severity, 'warning');
+      assert.equal(rateLimitEvent.error.code, 'UPDATE_CHECK_RATE_LIMITED');
+      assert.equal(rateLimitEvent.context.http.status, 403);
+      assert.equal(rateLimitEvent.context.installedVersionVerified, true);
+      assert.ok(rateLimitEvent.context.retryAfterSeconds > 0);
+      assert.equal(channel.requests.length, rateLimitedRequests);
+
+      channel.select('rateLimitedNewer');
+      await expect.poll(async () => (await window.evaluate(() => window.forge.updates.check())).value?.state,
+        { timeout: 12_000 }).toBe('error');
+      const limited = await window.evaluate(() => window.forge.updates.check());
+      assert.equal(limited.value.http.status, 429);
+      assert.ok(limited.value.retryAfterSeconds > 0 && limited.value.retryAfterSeconds <= 12);
+      assert.ok(channel.requests.every(request => !request.path.endsWith('.zip')));
+      assert.equal(channel.requests.at(-1).path, '/psewdon1m/forge/releases/latest');
+      discovery.metadataDiagnostics.rateLimitPreservedInstalledVersion = true;
       channel.select('available');
+      await expect.poll(async () => (await window.evaluate(() => window.forge.updates.check())).value?.state,
+        { timeout: 20_000 }).toBe('available');
       await button.click();
       const prepare = updates.getByRole('button', { name: `Install ${channel.nextVersion}` });
       const confirmation = window.getByRole('dialog', { name: `Install Forge ${channel.nextVersion}?` });

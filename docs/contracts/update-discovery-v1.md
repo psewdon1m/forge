@@ -1,6 +1,6 @@
 # Stable update discovery
 
-**Settings → Updates** shows the installed version and availability of the native helper. It reads the active slot locally when opened. **Check for updates** starts a fresh metadata check. Creating or reopening a project does not initiate an update request. Development and unmanaged binaries report that a managed installation is required. An explicit check that cannot verify the installation returns a Logs reference. Open release downloads opens the public release list in the system browser.
+**Settings → Updates** shows the installed version and availability of the native helper. It reads the active slot locally when opened. **Check for updates** starts a fresh metadata check outside a GitHub rate-limit cooldown. Creating or reopening a project does not initiate an update request. Development and unmanaged binaries report that a managed installation is required. An explicit check that cannot verify the installation returns a Logs reference. **Open release downloads** opens the public release list in the system browser.
 
 The app uses the already installed helper from the active slot. IPC carries a fixed command and returns status, version and safe display text. The renderer cannot direct the helper to a user-supplied feed or provide a manifest, key, URL or installed digest. The helper verifies the current slot through the launcher's trusted manifest and loads any authenticated transition retained with that slot. The check does not download the package.
 
@@ -14,6 +14,8 @@ The app uses the already installed helper from the active slot. IPC carries a fi
 GitHub marks eligible release objects with `immutable: true`. The release operator must enable immutable publication as part of the public channel qualification. The channel can be empty before the first public release. Checks surface that case without offering an update.
 
 Forge retries release-asset GETs on HTTP 502, 503 and 504 for up to three attempts. Each retry starts at the original asset address and verifies any redirect again. Exponential backoff includes jitter and respects both forms of Retry-After within the shared request deadline. The release index uses a single attempt.
+
+When GitHub rate-limits the public index, Forge reports the limit in Settings and records one warning with the HTTP status, host, retry interval and installed-version verification result. Repeated checks and reopening Updates in the same app session reuse that result and Logs reference until GitHub's retry or reset time. Use **View check event** to open the corresponding entry. The helper can confirm **Installed version verified** if the public GitHub Latest redirect points to this installed version and the signed manifest matches the installed package digest. The full Stable listing remains required to offer or prepare an update. **Open release downloads** is available during the cooldown.
 
 ## Qualification
 

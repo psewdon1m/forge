@@ -1,4 +1,4 @@
-import { exposureFlags, type ExposureKind, type ExposureResult, type ExposureSettings } from './exposure-analysis';
+import { exposureFlags, stopSpecialKey, type ExposureKind, type ExposureResult, type ExposureSettings, type ZebraRule } from './exposure-analysis';
 
 function rgb(hex: string) {
   const value = Number.parseInt(hex.slice(1), 16);
@@ -10,8 +10,17 @@ export function exposureCanvasSize({ width, height }: { width: number; height: n
   return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
 }
 
+export function stripeCoordinate(orientation: ZebraRule['orientation'], x: number, y: number) {
+  switch (orientation) {
+    case 'backward': return x - y;
+    case 'horizontal': return y;
+    case 'vertical': return x;
+    default: return x + y;
+  }
+}
+
 export function renderExposure(canvas: HTMLCanvasElement, source: ImageData, result: ExposureResult,
-  kind: ExposureKind, settings: ExposureSettings, overlay: boolean, phase = 0, maxEdge = 960, cssWidth = canvas.clientWidth) {
+  kind: ExposureKind, settings: ExposureSettings, overlay: boolean, phase = 0, maxEdge = 960) {
   const { width, height } = exposureCanvasSize(result, maxEdge);
   if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
   const ctx = canvas.getContext('2d');
@@ -19,28 +28,34 @@ export function renderExposure(canvas: HTMLCanvasElement, source: ImageData, res
   const image = ctx.createImageData(width, height);
   const palette = result.profile.zones.map(zone => rgb(zone.color));
   const [zebraA, zebraB] = settings.zebras.map(z => rgb(z.color));
-  const cssScale = (cssWidth || width) / width;
+  const specials = { black: rgb(settings.stopSpecial.black), below: rgb(settings.stopSpecial.below), above: rgb(settings.stopSpecial.above) };
+  const [first, second] = settings.zebras;
+  const period = settings.stripeWidth;
+  const stripe = (position: number) => ((position % period) + period) % period < period * settings.duty;
   const f = exposureFlags;
   const limit = f.highR | f.highG | f.highB;
   for (let y = 0; y < height; y++) {
-    const sy = Math.floor((y + .5) * source.height / height) * source.width;
+    const sy = Math.floor((y + .5) * source.height / height);
     const my = Math.floor((y + .5) * result.height / height) * result.width;
     for (let x = 0; x < width; x++) {
       const at = my + Math.floor((x + .5) * result.width / width);
-      const from = 4 * (sy + Math.floor((x + .5) * source.width / width)), to = 4 * (y * width + x);
+      const sx = Math.floor((x + .5) * source.width / width);
+      const from = 4 * (sy * source.width + sx), to = 4 * (y * width + x);
       const flags = result.flags[at];
       const zone = result.ids[at];
       let colors: number[] | undefined;
       if (overlay && flags & f.valid) {
         if (zone >= 0) colors = palette[zone];
+        else if (kind === 'stopZone') {
+          const special = stopSpecialKey(flags);
+          if (special) colors = specials[special];
+        }
         if (kind === 'zebra') {
-          const stripeWidth = settings.stripeWidth;
-          const stripe = (xx: number) => ((xx % stripeWidth) + stripeWidth) % stripeWidth < stripeWidth * settings.duty;
-          if (flags & f.zebraA && stripe((x + y) * cssScale + phase)) colors = zebraA;
-          if (flags & f.zebraB && stripe((x - y) * cssScale - phase)) colors = zebraB;
+          if (flags & f.zebraA && stripe(stripeCoordinate(first.orientation, sx, sy) + phase)) colors = zebraA;
+          if (flags & f.zebraB && stripe(stripeCoordinate(second.orientation, sx, sy) - phase)) colors = zebraB;
         }
         if (settings.showLimits && (flags & (limit | f.nearClip | f.noise)) &&
-          ((x + y) % 6 === 0 || (x - y) % 6 === 0)) {
+          ((sx + sy) % 6 === 0 || (sx - sy) % 6 === 0)) {
           colors = flags & (limit | f.nearClip) ? [255, 86, 63] : [103, 110, 255];
         }
       }

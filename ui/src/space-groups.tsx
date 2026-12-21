@@ -3,8 +3,9 @@ import React, { useRef, useState } from 'react';
 import type { Node } from '@xyflow/react';
 import type { ProjectGroup, ProjectGroupFrame, ProjectPosition } from './project-api';
 import { spaceNodeSize } from './space-navigation';
+import type { GroupObject } from './group-membership';
 
-type GroupableNode = Node<{ kind: string; groupId?: string; provisional?: boolean }>;
+type GroupableNode = Node<{ kind: string; provisional?: boolean }>;
 
 function frameBetween(first: ProjectPosition, second: ProjectPosition): ProjectGroupFrame {
   return {
@@ -26,14 +27,9 @@ export function enclosingGroupFrame(nodes: GroupableNode[], grid?: number): Proj
   });
 }
 
-export function groupMembersIn(frame: ProjectGroupFrame, nodes: GroupableNode[], groupId?: string) {
-  const { position: { x, y }, size: { width, height } } = frame;
-  return nodes.filter(node => {
-    if (node.data.kind === 'group' || node.data.provisional || (node.data.groupId && node.data.groupId !== groupId)) return false;
-    const size = spaceNodeSize(node);
-    return node.position.x >= x && node.position.y >= y &&
-      node.position.x + size.width <= x + width && node.position.y + size.height <= y + height;
-  }).map(node => node.id);
+export function groupObjects(nodes: GroupableNode[]): GroupObject[] {
+  return nodes.filter(node => node.data.kind !== 'group' && !node.data.provisional)
+    .map(node => ({ id: node.id, position: node.position, size: spaceNodeSize(node) }));
 }
 
 export function offsetGroup(group: ProjectGroup, offset: ProjectPosition): ProjectGroup {
@@ -42,14 +38,24 @@ export function offsetGroup(group: ProjectGroup, offset: ProjectPosition): Proje
   return { ...group, frame: { ...group.frame, position: { x: x + offset.x, y: y + offset.y } } };
 }
 
-export function SpaceGroupDraw({ screenToPosition, onCreate, onCancel }: {
+export function SpaceGroupDraw({ screenToPosition, positionToScreen, grid, onCreate, onCancel }: {
   screenToPosition: (screen: ProjectPosition) => ProjectPosition;
+  positionToScreen: (point: ProjectPosition) => ProjectPosition;
+  grid?: number;
   onCreate: (frame: ProjectGroupFrame) => void;
   onCancel: () => void;
 }) {
   const drag = useRef<{ start: ProjectPosition; pointer: number }>(undefined);
   const [draft, setDraft] = useState<ProjectGroupFrame>();
   const point = (event: React.PointerEvent) => ({ x: event.clientX, y: event.clientY });
+  function getFrame(start: ProjectPosition, end: ProjectPosition) {
+    const frame = frameBetween(screenToPosition(start), screenToPosition(end));
+    if (!grid) return frame;
+    const { x, y } = frame.position;
+    return frameBetween({ x: Math.floor(x / grid) * grid, y: Math.floor(y / grid) * grid }, {
+      x: Math.ceil((x + frame.size.width) / grid) * grid, y: Math.ceil((y + frame.size.height) / grid) * grid,
+    });
+  }
 
   return <div className="space-group-draw" aria-label="Draw a group" onContextMenu={event => {
     event.preventDefault();
@@ -61,9 +67,12 @@ export function SpaceGroupDraw({ screenToPosition, onCreate, onCancel }: {
     drag.current = { start: point(event), pointer: event.pointerId };
   }} onPointerMove={event => {
     if (drag.current?.pointer !== event.pointerId) return;
-    const box = frameBetween(drag.current.start, point(event));
+    const frame = getFrame(drag.current.start, point(event));
+    const start = positionToScreen(frame.position);
+    const end = positionToScreen({ x: frame.position.x + frame.size.width, y: frame.position.y + frame.size.height });
     const bounds = event.currentTarget.getBoundingClientRect();
-    setDraft({ ...box, position: { x: box.position.x - bounds.left, y: box.position.y - bounds.top } });
+    setDraft({ position: { x: start.x - bounds.left, y: start.y - bounds.top },
+      size: { width: end.x - start.x, height: end.y - start.y } });
   }} onPointerUp={event => {
     if (drag.current?.pointer !== event.pointerId) return;
     const end = point(event);
@@ -71,7 +80,7 @@ export function SpaceGroupDraw({ screenToPosition, onCreate, onCancel }: {
     drag.current = undefined;
     setDraft(undefined);
     if (Math.abs(start.x - end.x) < 5 || Math.abs(start.y - end.y) < 5) return;
-    const frame = frameBetween(screenToPosition(start), screenToPosition(end));
+    const frame = getFrame(start, end);
     if (frame.size.width > 0 && frame.size.height > 0) onCreate(frame);
   }} onLostPointerCapture={() => {
     drag.current = undefined;

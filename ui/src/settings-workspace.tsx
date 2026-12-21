@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, BookOpen, FileSearch, Gauge, Grid2X2, HardDrive, Keyboard, Package, Play, RefreshCw, Rocket, Search, X } from 'lucide-react';
 import { BackupSettings } from './backup-settings';
-import { cinemaLogQuery, componentsLogQuery, editorRenderLogQuery, filesLogQuery, frameworkLogQuery, imageScopesLogQuery, LogStorageSettings, metadataLogQuery, privacyLogQuery, schematicLogQuery, updatesLogQuery } from './diagnostics-logs';
+import { canvasLogQuery, cinemaLogQuery, componentsLogQuery, editorRenderLogQuery, filesLogQuery, frameworkLogQuery, imageScopesLogQuery,
+  LogStorageSettings, metadataLogQuery, pipelineLogQuery, privacyLogQuery, schematicLogQuery, updatesLogQuery } from './diagnostics-logs';
 import { HotkeySettings, type useHotkeys } from './hotkeys';
 import { monitorLabels } from './monitor-labels';
 import type { Notify } from './notifications';
@@ -16,10 +17,10 @@ const sections = [
   { id: 'startup', title: 'Startup', icon: Rocket, description: 'Choose what Forge opens when it starts.',
     fields: ['At startup', 'Home', 'Last project', 'Windows tray', 'Open Forge', 'Quit Forge'] },
   { id: 'workspace', title: 'Workspace', icon: Grid2X2, description: 'Set up the canvases and choose when imported files update.',
-    fields: ['Snap to grid', 'Grid spacing', 'Show minimap', 'Auto-refresh imported files', 'Source changes',
+    fields: ['Snap to grid', 'Grid spacing', 'Framed groups and group membership', 'View Canvas logs', 'Show minimap', 'Auto-refresh imported files', 'Source changes',
       'Framework workspace settings', 'Floating panels', 'Resize panel', 'Rulers and guides', 'Snap to objects and guides', 'Canvas, panel, accent and panel border colors', 'View import logs', 'View Framework logs', 'View Schematic logs', 'Export PDF'] },
   { id: 'performance', title: 'Performance', icon: Gauge, description: 'Control graphics acceleration, preview quality and resource indicators.',
-    fields: ['Hardware acceleration', 'Pipeline preview quality', 'Unchanged Pipeline branches', 'Show resource indicators', 'GPU', 'NVENC', 'CUDA', 'CPU', 'FPS', 'Editor render', 'Editor preview effects', 'software fallback', 'View render logs', 'RAW preview', 'View image scope logs', 'WebGPU', 'CPU fallback', monitorLabels.falseColor, monitorLabels.stopZone, monitorLabels.zebra, monitorLabels.wavelength, 'Reference Monitor'] },
+    fields: ['Hardware acceleration', 'Pipeline preview quality', 'Unchanged Pipeline branches', 'Show resource indicators', 'GPU', 'NVENC', 'CUDA', 'CPU', 'FPS', 'Editor render', 'Editor preview effects', 'software fallback', 'View render logs', 'RAW preview', 'View image scope logs', 'View Pipeline logs', 'WebGPU', 'CPU fallback', 'Exact wavelength analysis', 'Exposure monitor settings', 'False Color IRE zones and RED KOMODO', 'Stop Zone palette', 'Zebra channels and stripe direction', 'Analysis area and pinned pixel', monitorLabels.falseColor, monitorLabels.stopZone, monitorLabels.zebra, monitorLabels.wavelength, 'Reference Monitor'] },
   { id: 'playback', title: 'Playback', icon: Play, description: 'Choose how Forge plays audio and video files.',
     fields: ['Default volume', 'Loop audio and video', 'Cinema', 'Mute Cinema', 'Expand player', 'View Cinema logs'] },
   { id: 'metadata', title: 'File analysis', icon: FileSearch, description: 'Check the extended local runtime for Metadata Inspection and Metadata Cleaner.',
@@ -31,7 +32,8 @@ const sections = [
   { id: 'storage', title: 'Storage & backups', icon: HardDrive, description: 'Choose where projects start, manage backups, and control log storage.',
     fields: ['Default project folder', 'First save', 'Documents', 'Export project', 'Inspect archive', 'Export settings', 'Inspect settings archive', 'Log storage', 'Retention', 'Saver export path', 'Framework export folders', 'Editor draft', 'Editor adjustments', 'video timeline', 'crop settings'] },
   { id: 'updates', title: 'Updates', icon: RefreshCw, description: 'Check your installed version, manage updates and uninstall Forge.',
-    fields: ['Installed version', 'Release channel', 'Check for updates', 'Open release downloads', 'View update logs', 'Roll back', 'Uninstall Forge'] },
+    fields: ['Installed version', 'Release channel', 'Check for updates', 'GitHub rate limit', 'Full Stable check', 'Open release downloads',
+      'View check event', 'View update logs', 'Roll back', 'Uninstall Forge'] },
 ] as const;
 
 export type SettingsSection = typeof sections[number]['id'];
@@ -295,8 +297,11 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
             help="Update Space and Schematic file cards when the source changes, including when Saver replaces it. Directory reads its folder live."
             disabled={disabled} checked={desktop.refreshImportedFiles !== false}
             change={refreshImportedFiles => change({ refreshImportedFiles })} />
+          <p className="settings-behavior">In Space, Schematic and Pipeline, a framed group includes objects whose entire bounds fit inside. Moving or resizing a card across the edge can change its membership.</p>
           <p className="settings-behavior">Open Workspace settings inside a Framework node to set snapping, rulers, guides and colors. The project saves those choices along with the position and size of floating panels.</p>
           <div className="backup-actions">
+            <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(canvasLogQuery)}
+              data-help="Find canvas changes and group membership updates on Space. Search for group membership to see edits that changed it.">View Canvas logs</button>
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(filesLogQuery)}>View import logs</button>
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(frameworkLogQuery)}
               data-help="Filter Logs to Framework imports, Auto Mask, workspace saves and exports.">View Framework logs</button>
@@ -308,7 +313,7 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
           <Toggle title="Hardware acceleration" description={gpu.value?.restartRequired
             ? 'New video renders use the saved preference. Restart Forge to finish applying it to the interface and live previews.'
             : 'Use supported GPU paths for image processing, live Editor effects, image monitors and video encoding. Forge uses the CPU when a monitor cannot use the GPU.'}
-            help="View render logs shows Editor video processing. View image scope logs shows exposure backend decisions and Wavelength Monitor WebGPU use on Space."
+            help="Image scopes use this preference immediately. Exposure measurements with high-precision input and Exact wavelength analysis use the CPU."
             disabled={busy || gpu.busy || !gpu.value} checked={gpu.enabled ?? false}
             change={enabled => { void gpu.update(enabled); }} />
           {gpu.error && <p className="settings-feedback" role="alert">{gpu.error}</p>}
@@ -324,9 +329,12 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
               View render logs
             </button>
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(imageScopesLogQuery)}
-              data-help="Find monitor creation, failed sample reads and GPU decisions on Space. Choose Pipeline in Logs for Pipeline monitors.">View image scope logs</button>
+              data-help="Find failed sample reads, monitor backend decisions and analysis failures on Space.">View image scope logs</button>
+            <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(pipelineLogQuery)}
+              data-help="Find Pipeline batch runs, monitor decisions and failed preview or sample reads.">View Pipeline logs</button>
           </div>
-          <p className="settings-behavior">Open {monitorLabels.falseColor}, {monitorLabels.stopZone} or {monitorLabels.zebra} to set how they interpret and measure a source. These choices are saved with the project. {monitorLabels.wavelength} uses WebGPU on sufficiently large frames after checking speed and agreement with the CPU.</p>
+          <p className="settings-behavior">Open {monitorLabels.falseColor}, {monitorLabels.stopZone} or {monitorLabels.zebra} for color space, IRE zones, stop anchors, stripe direction and analysis area. Forge saves these settings with the project.</p>
+          <p className="settings-behavior">{monitorLabels.wavelength} keeps its preferences on this device. Exact uses the CPU at full resolution. The default sampled Preview can use WebGPU on large frames after checking speed and agreement with the CPU.</p>
         </div>}
         {section === 'playback' && <div className="settings-rows">
           <Volume value={desktop.playbackVolume} disabled={disabled}
@@ -360,7 +368,7 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
           <LogStorageSettings busy={busy} onOpenLogs={() => onOpenLogs()} />
         </>}
         {section === 'updates' && <>
-          <UpdateSettings version={version} channel={channel} busy={busy} hasProject={Boolean(project)} onProjectBackup={() => {
+          <UpdateSettings version={version} channel={channel} busy={busy} hasProject={Boolean(project)} onOpenLogs={onOpenLogs} onProjectBackup={() => {
             focusBackup.current = true;
             select('storage');
           }} />

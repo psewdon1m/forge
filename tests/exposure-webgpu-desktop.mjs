@@ -63,18 +63,25 @@ try {
       const modes = [
         ['falseColor', exposureSettings({ ...exposureDefaults, showLimits: true })],
         ['falseColor', exposureSettings({ ...exposureDefaults, falseProfile: 'spectrum', spectrumLow: 12.5, spectrumHigh: 83.3 })],
+        ['falseColor', exposureSettings({ falseProfile: 'redVideo' })],
         ['falseColor', exposureSettings({ ...exposureDefaults, falseProfile: 'custom', opacity: 1,
           zones: [{ label: 'Custom', low: 50.19607925415039, high: 90, color: '#ff0055' }] })],
         ['stopZone', exposureSettings({ ...exposureDefaults, lowLimit: 10, highLimit: 92.5 })],
         ['stopZone', exposureSettings({ ...exposureDefaults, grey: .0361124612390995, opaqueOnly: true,
           region: { x: 0, y: 0, width: .93, height: .85 } })],
+        ['stopZone', exposureSettings({ opacity: 1, stopPalette: [{ value: -1, color: '#123456' }, { value: 1, color: '#fedcba' }],
+          stopSpecial: { black: '#771100', below: '#07ff88', above: '#aaeebb' } })],
         ['zebra', exposureSettings({ ...exposureDefaults, showLimits: true, zebras: [
           { enabled: true, mode: 'range', low: 50.19607925415039, high: 80, color: '#ff0066' },
           { enabled: true, mode: 'outside', low: 65, high: 77, color: '#0055ff' },
         ] })],
         ['zebra', exposureSettings({ ...exposureDefaults, zebras: [
-          { enabled: true, mode: 'below', low: 0, high: 60, color: '#ff0066' },
-          { enabled: true, mode: 'above', low: 60, high: 100, color: '#0055ff' },
+          { enabled: true, mode: 'below', low: 0, high: 60, color: '#ff0066', channel: 'any', orientation: 'horizontal' },
+          { enabled: true, mode: 'above', low: 60, high: 100, color: '#0055ff', channel: 'all', orientation: 'vertical' },
+        ] }), 256],
+        ['zebra', exposureSettings({ zebras: [
+          { enabled: true, mode: 'above', low: 90, high: 100, color: '#ff0066', channel: 'red' },
+          { enabled: true, mode: 'outside', low: 12, high: 88, color: '#0055ff', channel: 'green' },
         ] })],
       ];
       const image = testImage(512, 256);
@@ -86,20 +93,23 @@ try {
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
       const readback = device.createBuffer({ size: image.width * image.height * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
       const offscreen = document.createElement('canvas');
-      offscreen.getContext = () => ({ configure() {}, getCurrentTexture: () => target });
+      let activeTarget = target;
+      offscreen.getContext = () => ({ configure() {}, getCurrentTexture: () => activeTarget });
       const pixels = image => ({ width: image.width, height: image.height, data: image.data, input: 'display' });
       const checks = [];
-      for (const [kind, settings] of modes) {
+      for (const [kind, settings, maxEdge = 512] of modes) {
         const phase = kind === 'zebra' ? 2.25 : 0;
         const result = measureExposure(kind, pixels(image), settings);
-        renderExposure(cpuCanvas, image, result, kind, settings, true, phase, 512, 512);
-        await gpu.draw(offscreen, image, kind, settings, true, phase, 512, 512);
+        renderExposure(cpuCanvas, image, result, kind, settings, true, phase, maxEdge);
         const width = cpuCanvas.width, height = cpuCanvas.height;
+        activeTarget = width === image.width && height === image.height ? target :
+          device.createTexture({ size: [width, height], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+        await gpu.draw(offscreen, image, kind, settings, true, phase, maxEdge);
         const encoder = device.createCommandEncoder();
-        encoder.copyTextureToBuffer({ texture: target }, { buffer: readback, bytesPerRow: width * 4 }, [width, height]);
+        encoder.copyTextureToBuffer({ texture: activeTarget }, { buffer: readback, bytesPerRow: width * 4 }, [width, height]);
         device.queue.submit([encoder.finish()]);
         await readback.mapAsync(GPUMapMode.READ);
-        const actual = new Uint8Array(readback.getMappedRange());
+        const actual = new Uint8Array(readback.getMappedRange(), 0, width * height * 4);
         const expected = cpuCanvas.getContext('2d').getImageData(0, 0, width, height).data;
         let max = 0, beyond = 0, first = null;
         for (let offset = 0; offset < actual.length; offset += 4) {
@@ -116,8 +126,10 @@ try {
           }
         }
         readback.unmap();
+        if (activeTarget !== target) activeTarget.destroy();
         const stats = await gpu.statistics(image, kind, settings);
-        const counters = ['valid', 'omitted', 'black', 'zones', 'zebras', 'high', 'low', 'anyHigh', 'allHigh', 'underPalette', 'overPalette'];
+        const counters = ['valid', 'omitted', 'black', 'zones', 'zebras', 'high', 'low', 'anyHigh', 'allHigh', 'underPalette', 'overPalette',
+          'outsideRegion', 'excludedInRegion', 'unmapped', 'signalBelow', 'signalAbove', 'boundaryLow', 'boundaryHigh'];
         const mismatches = counters.filter(key => JSON.stringify(stats[key]) !== JSON.stringify(result.summary[key]))
           .map(key => ({ key, cpu: result.summary[key], gpu: stats[key] }));
         const numericMax = Math.max(...['min', 'mean', 'max', 'p1', 'p50', 'p99'].map(key => Math.abs(stats[key] - result.summary[key])));
@@ -164,7 +176,7 @@ try {
       if (!waveGpu) throw new Error('WebGPU wavelength initialization failed.');
       const waveBase = testImage(3840, 2160);
       const wavelength = { cpu: [], gpu: [], matching: true, backends: [] };
-      const binsEqual = (cpu, gpu) => gpu && ['total', 'neutral', 'purple'].every(key => cpu[key] === gpu[key]) &&
+      const binsEqual = (cpu, gpu) => gpu && ['total', 'spectral', 'neutral', 'purple', 'undefinedCount', 'excluded'].every(key => cpu[key] === gpu[key]) &&
         cpu.counts.every((value, index) => value === gpu.counts[index]);
       for (let index = 0; index < 17; index++) {
         const width = waveBase.width;

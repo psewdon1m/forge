@@ -82,7 +82,7 @@ export const guide: DocChapter[] = [
           { title: 'Create and arrange objects', paragraphs: [
             'Press Tab with the pointer on Space, Schematic or Pipeline to open the node menu. The available nodes are listed alphabetically in two columns. Right-click for editing commands. Drag a node by its header or body to reposition it. Select multiple items before moving, copying or deleting a selection.',
             'Ctrl-drag a Note to duplicate its current text. Click close to an arrow’s line or head to select it. Drag its endpoint or Bézier markers to reshape it. Connect labeled ports and use View → Data Links to inspect their accepted types.',
-            'Use Group selection or draw a group frame. Drag the group frame to move its members together. Grab a member itself to move it individually. You can select, copy or delete members as ordinary objects.',
+            'Use Group selection or draw a group frame. Grid snapping expands a drawn frame outward. A framed group includes objects that fit entirely inside it. Moving or resizing a card across the frame changes its membership. Drag the frame to move its current members together. If frames overlap, an object stays with its current group while it still fits. Older groups without saved frames keep their explicit membership.',
             'Use the Color menu on Space or Schematic to mark objects, arrows and groups where supported. A mixed selection can receive one color. Pipeline supports group colors. The minimap reflects assigned colors and Reset color restores the default.',
           ] },
         ],

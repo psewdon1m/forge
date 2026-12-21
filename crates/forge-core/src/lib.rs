@@ -40,8 +40,8 @@ pub use directory::{
     DirectoryChange, DirectoryEntry, DirectoryListing, DirectorySelection, EntryKind,
 };
 pub use model::{
-    Change, Content, Group, GroupFrame, Node, NodeSize, Placement, Position, Space, SpaceColor,
-    Viewport,
+    Change, Content, Group, GroupFrame, GroupMembership, Node, NodeSize, Placement, Position,
+    Space, SpaceColor, Viewport,
 };
 #[doc(hidden)]
 pub use project::run_privacy_pdf_source_worker;

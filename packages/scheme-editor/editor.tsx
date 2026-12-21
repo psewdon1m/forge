@@ -18,7 +18,8 @@ import { pipelineNodeHelp } from '../../ui/src/documentation-application';
 import { ArrowDraft, ArrowPath, EditableArrowPath, arrowInstruction, completeArrow, finishArrow, type ArrowDrawing, type ArrowKind, type ArrowPointEdit } from '../../ui/src/space-arrows';
 import { arrowBox, arrowPoints, center, FigureGeometry, isFigure, noteValues, rotate, schemeBounds, schemeLabels } from '../../ui/src/scheme-canvas';
 import { SpaceCommandMenu, SpaceMinimap, spaceColors } from '../../ui/src/space-navigation';
-import { enclosingGroupFrame, groupMembersIn, offsetGroup, SpaceGroupDraw } from '../../ui/src/space-groups';
+import { enclosingGroupFrame, offsetGroup, SpaceGroupDraw } from '../../ui/src/space-groups';
+import { reconcileGroupMembers } from '../../ui/src/group-membership';
 import { useCanvasSpaceKey } from '../../ui/src/canvas-space-key';
 import { useSpacePreviewVisibility } from '../../ui/src/space-preview-visibility';
 import { CanvasFilePreview } from '../../ui/src/canvas-file-preview';
@@ -145,6 +146,7 @@ function imageMinimum(kind: SchemeElement['kind']) {
   if (kind === 'channels') return { ...editorInspectorMinimum, height: 420 };
   if (kind === 'inverseMatrix') return { ...editorInspectorMinimum, height: 168 };
   if (kind === 'invert') return { width: 176, height: 56 };
+  if (kind === 'wavelength') return { width: 352, height: 420 };
   return scopeKind(kind) || audioScopeKind(kind) ? { width: 352, height: 320 }
     : kind === 'crop' ? { width: 300, height: 236 } : kind === 'view' ? editorViewMinimum : inspectorNode(kind) ? editorInspectorMinimum : editorEndpointSize;
 }
@@ -356,6 +358,11 @@ function EditorScope({ item, kind, path }: { item: SchemeElement; kind: ScopeKin
         const api = window.forge?.project;
         if (!api) throw new Error('Pipeline source unavailable.');
         return loadScopePixels(api.pipelineScopePixels({ projectId, targetId: editorId, scopeId: id, draft: committedDocument }));
+      },
+      readFull: async () => {
+        const api = window.forge?.project;
+        if (!api) throw new Error('Pipeline source unavailable.');
+        return loadScopePixels(api.pipelineScopePixels({ projectId, targetId: editorId, scopeId: id, draft: committedDocument, sampleMode: 'fullDisplay' }));
       },
       readExposure: sample => {
         const api = window.forge?.project;
@@ -865,7 +872,7 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
   const latest = useRef<SchemeGraph>(document);
   const persisted = useRef<SchemeDocument>(document);
   const draftNote = useRef<SchemeElement>(undefined);
-  const { getViewport, screenToFlowPosition, zoomIn, zoomOut } = useReactFlow<ShapeNode>();
+  const { getViewport, screenToFlowPosition, flowToScreenPosition, zoomIn, zoomOut } = useReactFlow<ShapeNode>();
   const copyDrag = useCanvasCopyDrag(screenToFlowPosition, snap ? grid : undefined);
   const locked = busy || fileBusy;
   const inspectorLocked = (inspectorBusy ?? busy) || fileBusy;
@@ -957,6 +964,7 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
   }, []);
 
   function save(next: SchemeGraph, chosen?: string[]) {
+    if (next.groups?.length) next = { ...next, groups: groupsFor(next) };
     const payload = { elements: next.elements, lines: next.lines, groups: next.groups, viewport: persisted.current.viewport };
     if (portable && next.elements.some(item => !['rectangle', 'ellipse', 'diamond', 'line', 'text', 'note', 'arrow', 'checklist'].includes(item.kind))) {
       setNotice('The selection contains materials available only in Forge.');
@@ -1145,8 +1153,25 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     if (box && bounds) changeCamera(getViewportForBounds(bounds, box.width, box.height, .05, 8, .15));
   }
 
+  function groupsFor(graph: SchemeGraph) {
+    if (!graph.groups?.length) return graph.groups;
+    const displayed = new Map(nodes.map(node => [node.id, node]));
+    const elements = new Map(graph.elements.map(element => {
+      const item = nodeFor(element).data.element;
+      const actual = displayed.get(item.id);
+      const natural = noteKind(item) || item.kind === 'checklist' || item.kind === 'junction' || item.asset;
+      const measured = natural && actual?.data.element.width === item.width && actual.data.element.height === item.height
+        ? actual.measured : undefined;
+      return [item.id, { ...item, width: measured?.width ?? item.width, height: measured?.height ?? item.height }] as const;
+    }));
+    return reconcileGroupMembers(graph.groups, [...elements.values()].map(item => {
+      const bounds = item.arrow ? arrowBox(arrowPoints(item, elements)) : item;
+      return { id: item.id, position: bounds.position, size: { width: bounds.width, height: bounds.height } };
+    }));
+  }
+
   function groupableNodes() {
-    const owners = new Map((latest.current.groups ?? []).flatMap(group => group.members.map(id => [id, group.id] as const)));
+    const owners = new Map((groupsFor(latest.current) ?? []).flatMap(group => group.members.map(id => [id, group.id] as const)));
     return nodes.filter(node => !node.data.group).map(node => {
       const item = view.get(node.id) ?? node.data.element;
       const box = item.arrow ? arrowBox(arrowPoints(item, view)) : item;
@@ -1520,10 +1545,11 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     if (kept) changes = changes.filter(change => change.type !== 'select' || change.selected || !kept.has(change.id));
     if (!changes.length) return;
     const graph = latest.current;
+    const groups = changes.some(change => change.type === 'position') ? groupsFor(graph) : undefined;
     const explicit = new Set(changes.flatMap(change => change.type === 'position' ? [change.id] : []));
     for (const change of [...changes]) {
       if (change.type !== 'position' || !change.position) continue;
-      const group = graph.groups?.find(item => item.id === change.id);
+      const group = groups?.find(item => item.id === change.id);
       if (!group?.frame) continue;
       const dx = change.position.x - group.frame.position.x;
       const dy = change.position.y - group.frame.position.y;
@@ -1542,12 +1568,10 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     if (locked || !moves.size) return;
     const graph = latest.current;
     const all = new Map(graph.elements.map(item => [item.id, item]));
-    const grouped = new Set<string>();
-    const groups = graph.groups?.map(group => {
+    const groups = groupsFor(graph)?.map(group => {
       const position = moves.get(group.id);
       if (!group.frame || !position || (position.x === group.frame.position.x && position.y === group.frame.position.y)) return group;
       for (const id of group.members) {
-        grouped.add(id);
         const item = all.get(id);
         if (item && !moves.has(id)) moves.set(id, { x: item.position.x + position.x - group.frame.position.x,
           y: item.position.y + position.y - group.frame.position.y });
@@ -1558,7 +1582,7 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     const elements = graph.elements.map(item => {
       const position = moves.get(item.id);
       if (!position || (position.x === item.position.x && position.y === item.position.y)) return item;
-      return item.arrow && !grouped.has(item.id) ? moveArrow(item, all, position, moving) : { ...item, position };
+      return item.arrow ? moveArrow(item, all, position, moving) : { ...item, position };
     });
     if (elements.some((item, index) => item !== graph.elements[index]) || groups?.some((group, index) => group !== graph.groups?.[index])) {
       save({ ...graph, elements, groups });
@@ -1566,13 +1590,13 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
   }
 
   function expandedSelection(graph: SchemeGraph, selection: ReadonlySet<string>) {
-    return new Set([...selection, ...(graph.groups ?? []).flatMap(group => selection.has(group.id) ? group.members : [])]);
+    return new Set([...selection, ...(groupsFor(graph) ?? []).flatMap(group => selection.has(group.id) ? group.members : [])]);
   }
 
   function copyGraph(graph: SchemeGraph, selection: ReadonlySet<string>) {
     const expanded = expandedSelection(graph, selection);
     const excluded = new Set(graph.elements.filter(item => !expanded.has(item.id)).map(item => item.id));
-    const copy = remove(graph, excluded);
+    const copy = remove({ ...graph, groups: groupsFor(graph) }, excluded);
     return { ...copy, elements: copy.elements.map(item => {
       const draft = noteDraftsRef.current.get(item.id);
       return noteKind(item) && draft !== undefined
@@ -1987,7 +2011,7 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
         } else setMenu({ mode: 'context', screen });
       }}>
       <Editing.Provider value={{ id: editing, text: updateText, resizeCard, grid: snap ? grid : undefined,
-        editingGroup, renameGroup, resizeGroup: (id, frame) => updateGroup(id, { frame, members: groupMembersIn(frame, groupableNodes(), id) }),
+        editingGroup, renameGroup, resizeGroup: (id, frame) => updateGroup(id, { frame }),
         draftNoteId: draftNote.current?.id, linkedValues, begin, editArrow, locked, inspectorLocked, imageEditor, canvasSources, pipelineRoutes, junctionLabels, originalImage, frame, inputFrame,
         selection: ids, projectId, schemeId: canvasId, openAsset: setViewer, setInspector, editorId, onOpenComponent, renderRevisions, previewRevisions, previewDocument, committedDocument: document, sourceInfo,
         sourceInfoError: sourceState?.version === inputVersion ? sourceState?.error : undefined }}>
@@ -2055,8 +2079,9 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
       {resourceIndicators && imageEditor && projectId && <SpaceProjectResources key={projectId} projectId={projectId} />}
       {minimap && <SpaceMinimap nodes={mapNodes} edges={edges} navigate={navigateMap}
         label={canvasName + ' minimap'} />}
-      {drawingGroup && <SpaceGroupDraw screenToPosition={screen => at(screen)}
-        onCreate={frame => createGroup(frame, groupMembersIn(frame, groupableNodes()))} onCancel={() => setDrawingGroup(false)} />}
+      {drawingGroup && <SpaceGroupDraw screenToPosition={screen => at(screen, false)}
+        positionToScreen={flowToScreenPosition} grid={snap ? grid : undefined}
+        onCreate={frame => createGroup(frame, [])} onCancel={() => setDrawingGroup(false)} />}
       {drawing && <div className="arrow-instruction" role="status">
         {'points' in drawing ? arrowInstruction(drawing) : 'Drag to draw ' + schemeLabels[drawing.kind].toLowerCase()}
         <kbd>{'points' in drawing && drawing.kind === 'bezier' ? 'Shift to extend · Esc to cancel' :

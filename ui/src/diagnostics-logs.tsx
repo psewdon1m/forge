@@ -5,23 +5,24 @@ import { formatBytes } from './byte-size';
 import type { Notify } from './notifications';
 import type { LogLevel, LogStorage, LogsCursor, LogsHealth, LogsMaintenance, LogsPage, LogsRow } from './project-api';
 import { ProjectDialog } from './project-chrome';
+import { monitorLabels } from './monitor-labels';
 
 export const metadataLogQuery = 'component:metadata';
 export const frameworkLogQuery = 'component:framework';
 export const schematicLogQuery = 'component:schematic';
 export const filesLogQuery = 'component:files';
-const canvasLogQuery = 'component:canvas';
+export const canvasLogQuery = 'component:canvas';
 export const cinemaLogQuery = 'component:cinema';
 export const componentsLogQuery = 'component:components';
 export const updatesLogQuery = 'component:updates';
 export const privacyLogQuery = 'component:privacy';
-const pipelineLogQuery = 'component:pipeline';
+export const pipelineLogQuery = 'component:pipeline';
 export const imageScopesLogQuery = 'component:image scopes';
 const editorLogQuery = 'component:editor';
 const cleanerModes = { balance: 'Balance', full: 'Full', safe: 'Safe', uncompromising: 'Uncompromising' } as const;
 const shortcutFilters = [
   { label: 'Editor', query: editorLogQuery, help: 'Show video renders and problems saving photo or video adjustments.' },
-  { label: 'Canvas', query: canvasLogQuery, help: 'Show recorded canvas changes, including Schematic activity.' },
+  { label: 'Canvas', query: canvasLogQuery, help: 'Show canvas changes and group membership updates on Space, plus Schematic activity.' },
   { label: 'Schematic', query: schematicLogQuery, help: 'Show Schematic graph edits and PDF and JSON activity.' },
   { label: 'Cinema', query: cinemaLogQuery, help: 'Show ZIP exports, hard reloads, and playback or capture failures.' },
   { label: 'Files', query: filesLogQuery, help: 'Show imports through the dialog, drag and drop or clipboard, and failures opening HTML previews.' },
@@ -31,8 +32,8 @@ const shortcutFilters = [
   { label: 'Pipeline', query: pipelineLogQuery, help: 'Show batch runs, preview and sample read failures, and monitor backend decisions in Pipeline.' },
   { label: 'Web', query: 'component:web', help: 'Show VLESS connection changes for Web and Sources and hard reloads in Web.' },
   { label: 'Research', query: 'component:research', help: 'Show transcription results, cancellations and provider errors.' },
-  { label: 'Image scopes', query: imageScopesLogQuery, help: 'Show Reference and Wavelength Monitor creation, failed sample reads, and monitor backend decisions on Space.' },
-  { label: 'Updates', query: updatesLogQuery, help: 'Show updater availability, release verification and update preparation events.' },
+  { label: 'Image scopes', query: imageScopesLogQuery, help: 'Show failed sample reads, monitor backend decisions and measurement failures on Space.' },
+  { label: 'Updates', query: updatesLogQuery, help: 'Show Stable request limits, release verification and update preparation events.' },
 ] as const;
 
 export const editorRenderLogQuery = 'Render Editor video';
@@ -91,6 +92,8 @@ function EventDetails({ row, onClose }: { row: LogsRow; onClose: () => void }) {
     ['Project UUID', row.targetId],
     ['Node UUID', info?.nodeId],
     ['Revision', info?.revision],
+    ['Monitor', info?.monitorKind && monitorLabels[info.monitorKind]],
+    ['Group memberships updated', info?.groupsChanged],
     ['Cleaning mode', cleaningMode && cleanerModes[cleaningMode]],
     [layoutExport ? svgRender ? 'Files published' : 'Files exported' : 'Completed', info?.completed],
     [layoutExport ? 'Jobs failed' : 'Failed', info?.failed],
@@ -102,6 +105,10 @@ function EventDetails({ row, onClose }: { row: LogsRow; onClose: () => void }) {
     ['Update code', row.context?.code],
     ['HTTP status', row.context?.http?.status],
     ['HTTP host', row.context?.http?.endpoint],
+    ['Full check available after', row.context?.retryAfterSeconds === undefined ? undefined
+      : fullTime.format(row.occurredAt + row.context.retryAfterSeconds * 1000)],
+    ['Installed version verification', row.context?.installedVersionVerified === undefined ? undefined
+      : row.context.installedVersionVerified ? 'Confirmed against the signed public release' : 'Full Stable check deferred'],
     ['Event UUID', row.id],
     ['Reference', row.correlationId],
   ];
@@ -350,7 +357,7 @@ export function DiagnosticsLogs({ initialQuery, onQueryChange, backRef, health, 
       </div>
       <label className="logs-search">
         <input type="search" placeholder="Search events" aria-label="Search events" value={query} maxLength={96}
-          data-help="Search by component, event name, error code, render backend such as NVENC, or a copied reference."
+          data-help="Search by component, monitor name, event, error code, processing backend or copied reference."
           onChange={event => { onQueryChange(event.currentTarget.value); navigate([null]); }} />
       </label>
       <div className="logs-actions">

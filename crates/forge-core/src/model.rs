@@ -160,6 +160,13 @@ pub struct GroupFrame {
     pub size: NodeSize,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupMembership {
+    pub id: Uuid,
+    pub members: Vec<Uuid>,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Space {
@@ -189,10 +196,16 @@ pub enum Change {
     },
     MoveSelection {
         placements: Vec<Placement>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        previous_group_membership: Vec<GroupMembership>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        group_membership: Vec<GroupMembership>,
     },
     ResizeNode {
         id: Uuid,
         size: NodeSize,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        group_membership: Vec<GroupMembership>,
     },
     SetSpaceColor {
         id: Uuid,
@@ -348,6 +361,8 @@ pub enum Change {
     #[serde(alias = "archiveSelection")]
     DeleteSelection {
         ids: Vec<Uuid>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        group_membership: Vec<GroupMembership>,
     },
     GroupSelection {
         ids: Vec<Uuid>,
@@ -355,6 +370,8 @@ pub enum Change {
         id: Option<Uuid>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         frame: Option<GroupFrame>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        group_membership: Vec<GroupMembership>,
     },
     RenameGroup {
         id: Uuid,
@@ -364,6 +381,8 @@ pub enum Change {
         id: Uuid,
         frame: GroupFrame,
         members: Vec<Uuid>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        group_membership: Vec<GroupMembership>,
     },
     Ungroup {
         id: Uuid,
@@ -596,7 +615,11 @@ impl Space {
             Change::Move { id, position } => {
                 self.node_mut(id)?.position = position;
             }
-            Change::MoveSelection { placements } => {
+            Change::MoveSelection {
+                placements,
+                previous_group_membership,
+                group_membership,
+            } => {
                 if placements.is_empty() || placements.len() > self.nodes.len() + self.groups.len()
                 {
                     return Err(Error::Invalid("Invalid object selection"));
@@ -608,6 +631,7 @@ impl Space {
                         return Err(Error::Invalid("Object appears twice in the move"));
                     }
                 }
+                self.update_group_members(previous_group_membership)?;
                 for group in &mut self.groups {
                     let Some(frame_position) = positions.remove(&group.id) else {
                         continue;
@@ -629,10 +653,16 @@ impl Space {
                 if !positions.is_empty() {
                     return Err(Error::Invalid("Selection contains a missing object"));
                 }
+                self.update_group_members(group_membership)?;
             }
-            Change::ResizeNode { id, size } => {
+            Change::ResizeNode {
+                id,
+                size,
+                group_membership,
+            } => {
                 size.validate()?;
                 self.node_mut(id)?.size = Some(size);
+                self.update_group_members(group_membership)?;
             }
             Change::SetSpaceColor { id, color } => self.set_colors(&[id], color)?,
             Change::SetSpaceColors { ids, color } => self.set_colors(&ids, color)?,
@@ -796,11 +826,23 @@ impl Space {
             Change::DeleteNode { id } => {
                 self.delete(vec![id])?;
             }
-            Change::DeleteSelection { ids } => self.delete(ids)?,
-            Change::GroupSelection { ids, id, frame } => {
+            Change::DeleteSelection {
+                ids,
+                group_membership,
+            } => {
+                self.update_group_members(group_membership)?;
+                self.delete(ids)?;
+            }
+            Change::GroupSelection {
+                ids,
+                id,
+                frame,
+                group_membership,
+            } => {
                 if frame.is_none() && ids.len() < 2 {
                     return Err(Error::Invalid("Select at least two objects to group"));
                 }
+                self.update_group_members(group_membership)?;
                 self.groups.push(Group {
                     id: id.unwrap_or_else(Uuid::new_v4),
                     members: ids,
@@ -812,7 +854,13 @@ impl Space {
             Change::RenameGroup { id, label } => {
                 self.group_mut(id)?.label = label;
             }
-            Change::ResizeGroup { id, frame, members } => {
+            Change::ResizeGroup {
+                id,
+                frame,
+                members,
+                group_membership,
+            } => {
+                self.update_group_members(group_membership)?;
                 let group = self.group_mut(id)?;
                 group.frame = Some(frame);
                 group.members = members;
@@ -850,6 +898,17 @@ impl Space {
             }
         }
         self.validate()
+    }
+
+    fn update_group_members(&mut self, updates: Vec<GroupMembership>) -> Result<()> {
+        let mut seen = HashSet::new();
+        for GroupMembership { id, members } in updates {
+            if !seen.insert(id) {
+                return Err(Error::Invalid("Group membership appears twice"));
+            }
+            self.group_mut(id)?.members = members;
+        }
+        Ok(())
     }
 
     pub(crate) fn node_mut(&mut self, id: Uuid) -> Result<&mut Node> {

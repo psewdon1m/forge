@@ -51,7 +51,8 @@ import { ArrowDraft, ArrowPath, EditableArrowPath, arrowGeometry, arrowType, arr
 import { SchemePreview } from './scheme-canvas';
 import { SiteCardPreview } from './site-preview';
 import { ColorPlain, ColorSwatch, readColor, colorType } from './color-plain';
-import { enclosingGroupFrame, groupMembersIn, offsetGroup, SpaceGroupDraw } from './space-groups';
+import { enclosingGroupFrame, groupObjects, offsetGroup, SpaceGroupDraw } from './space-groups';
+import { changedGroupMembers, reconcileGroupMembers } from './group-membership';
 import { decodeSpaceClipboard, encodeSpaceClipboard } from './space-clipboard';
 import { FileViewer } from './file-viewer';
 import { PoolPlain, PoolPreview } from './pool-plain';
@@ -103,7 +104,7 @@ const appChannel = window.forge?.build.channel ?? 'Development';
 type CardKind = ScopeKind | AudioScopeKind | WorkflowKind | FileFilterKind | 'color' | 'indicator' | 'calendar' | 'sources' | 'notes' | 'asset' | 'checklist' | 'directory' | 'gallery' | 'dataset' | 'scheme' | 'site' | 'cinemaViewer' | 'research' | 'intelligent' | 'editor' | 'git' | 'referenceMonitor' | 'typingTrainer' | 'collection' | 'analysis' | AnalysisKind | 'arrow' | 'group' | 'junction' | 'pool' | 'unresolved';
 type CardData = { exposure?: ExposureSettings; typing?: TypingDocument; kind: CardKind; title: string; description: string; color?: SpaceColor; routedType?: DataType; poolOutputs?: Port[]; calendar?: CalendarEntry[]; sources?: SourceBookmark[]; workflow?: { config: WorkflowConfig; count: number; outputVersion?: string; layoutImports?: GalleryItem[] }; provisional?: boolean; size?: ProjectNodeSize; previewLines?: string[]; arrow?: ArrowDrawing; checklist?: ChecklistData; directoryScope?: DirectoryScope; dataset?: DatasetWorkbook; datasetSheetSources?: Record<number, string>; scheme?: SchemeDocument; site?: SiteData; cinema?: CinemaJournal; research?: ResearchDocument; results?: ModelResult[]; editor?: EditorDocument; editorInput?: EditorInput; editorOutput?: AssetRef; pipelineInput?: [string, AssetRef]; images?: GalleryItem[]; paletteColors?: PaletteColors; asset?: AssetRef; groupId?: string };
 type AddKind = ScopeKind | AudioScopeKind | WorkflowKind | FileFilterKind | 'color' | 'indicator' | 'calendar' | 'sources' | 'note' | 'checklist' | 'directory' | 'gallery' | 'dataset' | 'scheme' | 'site' | 'cinemaViewer' | 'research' | 'intelligent' | 'editor' | 'git' | 'referenceMonitor' | 'typingTrainer' | 'pool' | AnalysisKind;
-type CardNode = Node<CardData & { metadataPrivateData?: boolean }, 'card' | 'groupFrame'>;
+type CardNode = Node<CardData & { metadataPrivateData?: boolean; legacyGroup?: boolean }, 'card' | 'groupFrame'>;
 type Destination = 'Welcome' | 'Projects' | 'Space' | 'Settings' | 'Logs' | 'Documentation';
 type WorkspaceLocation = { page: Destination; plain?: string; inline?: string; settings?: SettingsSection;
   component?: PipelineComponentId; documentation?: string; documentationAnchor?: string; logQuery?: string };
@@ -452,7 +453,7 @@ const nodeTypes = { card: Card, groupFrame: GroupCard };
 function groupCard(group: ProjectGroup, frame: ProjectGroupFrame, selected: boolean): CardNode {
   return { id: group.id, type: 'groupFrame', position: frame.position, selected, className: 'space-group-node',
     dragHandle: '.space-group-handle', zIndex: -1, ariaLabel: group.label || 'Untitled group',
-    data: { kind: 'group', title: group.label ?? '', description: '', groupId: group.id, size: frame.size, color: group.color } };
+    data: { kind: 'group', title: group.label ?? '', description: '', groupId: group.id, size: frame.size, color: group.color, legacyGroup: !group.frame } };
 }
 const edgeTypes = { orthogonal: OrthogonalEdge };
 const defaultEdgeOptions = { type: 'orthogonal', markerEnd: { type: MarkerType.ArrowClosed, color: '#292927' } };
@@ -763,7 +764,7 @@ function Workspace() {
   const desktopPreferences = settings.preferences.desktop;
   const spaceGrid = desktopPreferences.gridStep;
   const [zoom, setZoom] = useState(1);
-  const { zoomIn, zoomOut, setViewport, getViewport, setCenter, screenToFlowPosition } = useReactFlow();
+  const { zoomIn, zoomOut, setViewport, getViewport, setCenter, screenToFlowPosition, flowToScreenPosition } = useReactFlow();
   const copyDrag = useCanvasCopyDrag(screenToFlowPosition, snap ? spaceGrid : undefined);
   const revision = useRef(0);
   const projectId = useRef('');
@@ -775,6 +776,7 @@ function Workspace() {
   const preparingProject = useRef(false);
   const lastSaveFailed = useRef(false);
   const dragOrigins = useRef(new Map<string, ProjectPosition>());
+  const dragGroups = useRef<ProjectGroup[]>([]);
   const plainReturnFocus = useRef<{ nodeId: string; trigger?: HTMLElement } | undefined>(undefined);
   const fitRequest = useRef(0);
   const plainWheelUntil = useRef(0);
@@ -1839,8 +1841,31 @@ function Workspace() {
     if (wireLinks.some(link => link.id === id)) applySpaceChange({ kind: 'disconnect', id }, true);
   }
 
-  function nodesInSelection(ids: ReadonlySet<string>) {
-    return nodes.filter(node => ids.has(node.id) || Boolean(node.data.groupId && ids.has(node.data.groupId)));
+  function storedSpaceGroups(positions?: ReadonlyMap<string, ProjectPosition>): ProjectGroup[] {
+    const groups = nodes.filter(node => node.data.kind === 'group').map(node => ({
+      id: node.id, members: [] as string[], frame: node.data.legacyGroup ? undefined
+        : { position: positions?.get(node.id) ?? node.position, size: node.data.size! },
+    }));
+    if (!groups.length) return groups;
+    const byId = new Map(groups.map(group => [group.id, group]));
+    for (const node of nodes) if (node.data.kind !== 'group' && node.data.groupId) {
+      byId.get(node.data.groupId)?.members.push(node.id);
+    }
+    return groups;
+  }
+
+  function spaceGroupObjects(positions?: ReadonlyMap<string, ProjectPosition>, resize?: { id: string; size: ProjectNodeSize }) {
+    const lookup = flowStore.getState().nodeLookup;
+    return groupObjects(nodes.map(node => ({
+      ...node, position: positions?.get(node.id) ?? node.position,
+      measured: node.id === resize?.id ? resize.size : lookup.get(node.id)?.measured ?? node.measured,
+    })));
+  }
+
+  function nodesInSelection(ids: ReadonlySet<string>, groups?: ProjectGroup[]) {
+    const inside = new Set((groups ?? reconcileGroupMembers(storedSpaceGroups(), spaceGroupObjects()))
+      .flatMap(group => ids.has(group.id) ? group.members : []));
+    return nodes.filter(node => ids.has(node.id) || inside.has(node.id));
   }
 
   function deleteSelection(ids = selection.map(node => node.id)) {
@@ -1851,7 +1876,9 @@ function Workspace() {
 
   async function deleteNodes(ids: string[]) {
     const deleting = new Set(ids);
-    for (const node of nodesInSelection(deleting)) deleting.add(node.id);
+    const stored = storedSpaceGroups();
+    const groups = reconcileGroupMembers(stored, spaceGroupObjects());
+    for (const node of nodesInSelection(deleting, groups)) deleting.add(node.id);
     function forget(removed: string[]) {
       const removedIds = new Set(removed);
       for (const id of removed) {
@@ -1869,7 +1896,7 @@ function Workspace() {
     const api = window.forge?.project;
     const selected = new Set(selection.filter(node => !deleting.has(node.id)).map(node => node.id));
     setSpaceMenu(undefined);
-    return commit({ kind: 'deleteSelection', ids: persisted }, async () => {
+    return commit({ kind: 'deleteSelection', ids: persisted, groupMembership: changedGroupMembers(stored, groups) }, async () => {
       forget(persisted);
       if (api && realProject) {
         const reply = await api.view();
@@ -1879,16 +1906,23 @@ function Workspace() {
     });
   }
 
-  function createGroup(frame: ProjectGroupFrame, ids: string[]) {
+  function createGroup(frame: ProjectGroupFrame) {
     const id = crypto.randomUUID();
+    const stored = storedSpaceGroups();
+    const groups = reconcileGroupMembers([...stored, { id, frame, members: [] }], spaceGroupObjects());
     setDrawingGroup(false);
     canvasElement.current?.focus({ preventScroll: true });
-    void applySpaceChange({ kind: 'groupSelection', ids, id, frame }, new Set([id]));
+    void applySpaceChange({ kind: 'groupSelection', id, frame, ids: groups.at(-1)!.members,
+      groupMembership: changedGroupMembers(stored, groups) }, new Set([id]));
   }
 
   function changeSelectionGroup() {
     if (ungroupable) void applySpaceChange({ kind: 'ungroup', id: selectedGroup }, true);
-    else if (groupable) createGroup(enclosingGroupFrame(selection, snap ? spaceGrid : undefined), selection.map(node => node.id));
+    else if (groupable) {
+      const lookup = flowStore.getState().nodeLookup;
+      const selected = selection.map(node => ({ ...node, measured: lookup.get(node.id)?.measured ?? node.measured }));
+      createGroup(enclosingGroupFrame(selected, snap ? spaceGrid : undefined));
+    }
     canvasElement.current?.focus({ preventScroll: true });
   }
 
@@ -1915,7 +1949,7 @@ function Workspace() {
   })), [nodes, fileFilterPorts]);
 
   function selectedGraph(view: ProjectView, ids: ReadonlySet<string>, includeDrafts = false) {
-    const groups = (view.space.groups ?? []).filter(group => ids.has(group.id));
+    const groups = reconcileGroupMembers(view.space.groups ?? [], spaceGroupObjects()).filter(group => ids.has(group.id));
     const included = new Set(ids);
     for (const group of groups) for (const member of group.members) included.add(member);
     const copied = view.space.nodes.filter(node => included.has(node.id)).map(node => {
@@ -2080,10 +2114,13 @@ function Workspace() {
       if (from && to) groupDeltas.set(node.id, { x: to.x - from.x, y: to.y - from.y });
     }
     if (!groupDeltas.size) return;
-    for (const node of nodes) {
-      const offset = node.data.groupId ? groupDeltas.get(node.data.groupId) : undefined;
-      const origin = origins.get(node.id);
-      if (offset && origin) positions.set(node.id, { x: origin.x + offset.x, y: origin.y + offset.y });
+    for (const group of dragGroups.current) {
+      const offset = groupDeltas.get(group.id);
+      if (!offset) continue;
+      for (const id of group.members) {
+        const origin = origins.get(id);
+        if (origin) positions.set(id, { x: origin.x + offset.x, y: origin.y + offset.y });
+      }
     }
   }
 
@@ -2140,6 +2177,8 @@ function Workspace() {
       });
     })) return;
     dragOrigins.current = new Map(nodes.map(node => [node.id, node.position]));
+    const groups = storedSpaceGroups();
+    dragGroups.current = groups.length ? reconcileGroupMembers(groups, spaceGroupObjects(dragOrigins.current)) : groups;
   }
 
   async function duplicateSpace(ids: ReadonlySet<string>, offset: ProjectPosition) {
@@ -2184,14 +2223,27 @@ function Workspace() {
     });
     const positions = new Map(draggingNodes.map(node => [node.id, node.position]));
     expandGroupMove(positions);
+    const stored = storedSpaceGroups(previous);
+    const before = dragGroups.current;
+    const groups = before.length ? reconcileGroupMembers(before.map(group => {
+      const position = positions.get(group.id);
+      return group.frame && position ? { ...group, frame: { ...group.frame, position } } : group;
+    }), spaceGroupObjects(positions)) : before;
     dragOrigins.current = new Map();
-    const updatePositions = (next: Map<string, ProjectPosition>) => setNodes(current => current.map(item => {
+    dragGroups.current = [];
+    const owners = new Map(groups.flatMap(group => group.members.map(id => [id, group.id] as const)));
+    const updatePositions = (next: Map<string, ProjectPosition>, saved = false) => setNodes(current => current.map(item => {
       const position = positions.has(item.id) ? next.get(item.id) : undefined;
-      return position ? { ...item, position, dragging: false } : item;
+      const moved = position ? { ...item, position, dragging: false } : item;
+      const groupId = owners.get(item.id);
+      return saved && item.data.kind !== 'group' && item.data.groupId !== groupId
+        ? { ...moved, data: { ...moved.data, groupId } } : moved;
     }));
     if (!changed) return updatePositions(previous);
     const placements = [...positions].map(([id, position]) => ({ id, position }));
-    commit({ kind: 'moveSelection', placements }, () => updatePositions(positions), () => updatePositions(previous));
+    commit({ kind: 'moveSelection', placements,
+      previousGroupMembership: changedGroupMembers(stored, before), groupMembership: changedGroupMembers(before, groups) },
+      () => updatePositions(positions, true), () => updatePositions(previous));
   }
 
   function flushViewport() {
@@ -2798,13 +2850,12 @@ function Workspace() {
           }, undefined, 'Save Typing Trainer', true)} />
         : node.data.kind === 'referenceMonitor' ? <ReferenceMonitor projectId={projectId.current} nodeId={node.id}
         asset={node.data.asset} active={visible} expanded />
-        : Object.hasOwn(scopeTypes, node.data.kind) ? <SpaceScope id={node.id} projectId={projectId.current} kind={node.data.kind as ScopeKind}
+        : Object.hasOwn(scopeTypes, node.data.kind) ? <SpaceScope key={node.id} id={node.id} projectId={projectId.current} kind={node.data.kind as ScopeKind}
         source={scopeSources.get(node.id)} active={visible} expanded exposure={node.data.exposure}
-        onExposureChange={exposureKind(node.data.kind) && !projectLocked ? config => {
-          void commit({ kind: 'editWorkflow', id: node.id, config }, () => {
+        onExposureChange={exposureKind(node.data.kind) && !projectLocked ? config =>
+          commit({ kind: 'editWorkflow', id: node.id, config }, () => {
             setNodes(cards => cards.map(card => card.id === node.id ? { ...card, data: { ...card.data, exposure: config } } : card));
-          }, undefined, 'Adjust exposure monitor');
-        } : undefined} />
+          }, undefined, 'Adjust exposure monitor') : undefined} />
         : audioScopeKind(node.data.kind) ? <SpaceAudioScope kind={node.data.kind}
           source={audioScopeSources.get(node.id)} active={visible} expanded />
         : node.data.workflow && node.data.kind === 'layout' ? <LayoutPlain key={node.id} projectId={projectId.current} nodeId={node.id}
@@ -3120,15 +3171,27 @@ function Workspace() {
   const noteInputScope = useMemo(() => ({ projectId: projectId.current, revision: revision.current, enabled: canReadNoteValues, liveLinks }),
     [projectId.current, revision.current, canReadNoteValues, liveLinks]);
   const canEditGraph = realProject && canvasShown && !projectLocked && pendingWrites === 0 && !selection.some(node => node.data.provisional);
-  const groupable = selection.length > 1 && selection.every(node => !node.data.groupId);
+  const groupedSelection = selection.length > 1 && new Set(
+    reconcileGroupMembers(storedSpaceGroups(), spaceGroupObjects()).flatMap(group => group.members));
+  const groupable = groupedSelection && selection.every(node => node.data.kind !== 'group' && !groupedSelection.has(node.id));
   const cardSizing = useMemo(() => ({
     projectId: projectId.current,
     disabled: projectLocked || pendingWrites > 0 || savingToClose,
     visible: canvasShown,
     grid: snap ? spaceGrid : undefined,
-    resize: (id: string, size: ProjectNodeSize) => commit({ kind: 'resizeNode', id, size }, () =>
-      setNodes(current => current.map(node => node.id === id ? { ...node, data: { ...node.data, size } } : node))),
-  }), [canvasShown, commit, pendingWrites, projectId.current, projectLocked, savingToClose, setNodes, snap, spaceGrid]);
+    resize: (id: string, size: ProjectNodeSize) => {
+      const stored = storedSpaceGroups();
+      const groups = reconcileGroupMembers(stored, spaceGroupObjects(undefined, { id, size }));
+      const owners = new Map(groups.flatMap(group => group.members.map(member => [member, group.id] as const)));
+      return commit({ kind: 'resizeNode', id, size, groupMembership: changedGroupMembers(stored, groups) }, () =>
+        setNodes(current => current.map(node => {
+          if (node.data.kind === 'group') return node;
+          const groupId = owners.get(node.id);
+          return node.id === id || node.data.groupId !== groupId
+            ? { ...node, data: { ...node.data, groupId, size: node.id === id ? size : node.data.size } } : node;
+        })));
+    },
+  }), [canvasShown, commit, nodes, pendingWrites, projectId.current, projectLocked, savingToClose, setNodes, snap, spaceGrid]);
   const plainCanUseHistory = openedNode?.data.kind === 'gallery' || nodeCanvasOpened ||
     (openedNode?.data.kind === 'dataset' && dirtyPlains.size === 0);
   const canEditHistory = canEditGraph || (realProject && destination === 'Space' && plainCanUseHistory &&
@@ -3538,7 +3601,13 @@ function Workspace() {
           data-forge-file-drop={realProject && !openedNode ? '' : undefined}>
           <CardResizeContext.Provider value={cardSizing}>
           <GroupEditingContext.Provider value={{ editing: editingGroup, finishName: finishGroupName,
-            resize: (id, frame) => applySpaceChange({ kind: 'resizeGroup', id, frame, members: groupMembersIn(frame, nodes, id) }, new Set([id])) }}>
+            resize: (id, frame) => {
+              const stored = storedSpaceGroups();
+              const groups = reconcileGroupMembers(stored.map(group => group.id === id ? { ...group, frame } : group), spaceGroupObjects());
+              const members = groups.find(group => group.id === id)?.members ?? [];
+              return applySpaceChange({ kind: 'resizeGroup', id, frame, members,
+                groupMembership: changedGroupMembers(stored, groups).filter(group => group.id !== id) }, new Set([id]));
+            } }}>
           <PalettePreviewContext.Provider value={palettes}>
           <MetadataPreviewContext.Provider value={metadataResults}>
           <FileFilterPortsContext.Provider value={fileFilterPorts}>
@@ -3655,8 +3724,9 @@ function Workspace() {
           {desktopPreferences.resourceIndicators && realProject && canvasShown && <SpaceProjectResources key={projectId.current} projectId={projectId.current} />}
           {desktopPreferences.minimap && <SpaceMinimap nodes={nodes} edges={visibleEdges} navigate={point => changeView(setCenter(point.x, point.y, { zoom: getViewport().zoom }))} />}
           {drawingGroup && <>
-            <SpaceGroupDraw screenToPosition={point => screenToFlowPosition(point, { snapToGrid: snap })}
-              onCreate={frame => createGroup(frame, groupMembersIn(frame, nodes))} onCancel={() => setDrawingGroup(false)} />
+            <SpaceGroupDraw screenToPosition={point => screenToFlowPosition(point, { snapToGrid: false })}
+              positionToScreen={flowToScreenPosition} grid={snap ? spaceGrid : undefined}
+              onCreate={createGroup} onCancel={() => setDrawingGroup(false)} />
             <div className="arrow-instruction space-group-instruction" role="status">Drag to draw a group <kbd>Esc to cancel</kbd></div>
           </>}
           {arrowDrawing && <div className="arrow-instruction" role="status">

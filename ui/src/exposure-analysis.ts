@@ -9,14 +9,19 @@ export type ExposureGamut = '709' | '2020' | 'p3' | 'acescg' | 'sgamut3' | 'sgam
 export type ExposureInput = 'display' | 'linear' | 'encoded' | 'native';
 export type ExposureRead = 'analysis' | 'native';
 export type ExposureZone = { label: string; low: number | null; high: number | null; color: string };
+export type StopAnchor = { value: number; color: string };
+export const zebraChannels = ['luma', 'red', 'green', 'blue', 'any', 'all'] as const;
+export const zebraDirections = ['forward', 'backward', 'horizontal', 'vertical'] as const;
 export type ZebraRule = {
   enabled: boolean; mode: 'above' | 'below' | 'range' | 'outside'; low: number; high: number; color: string;
+  channel: typeof zebraChannels[number]; orientation: typeof zebraDirections[number];
 };
 export type ExposureSettings = {
   source: 'auto' | 'native'; encoding: ExposureEncoding; gamut: ExposureGamut; stage: 'preLut' | 'postLut';
   alpha: 'straight' | 'premultiplied'; range: 'full' | 'legal'; bits: 8 | 10 | 12 | 16; grey: number; opaqueOnly: boolean;
-  falseProfile: 'fixed' | 'spectrum' | 'custom' | 'arri3' | 'arri35' | 'arri265'; ei: number;
+  falseProfile: 'fixed' | 'spectrum' | 'custom' | 'redVideo' | 'arri3' | 'arri35' | 'arri265'; ei: number;
   zones: ExposureZone[]; spectrumLow: number; spectrumHigh: number;
+  stopPalette: StopAnchor[]; stopSpecial: { black: string; below: string; above: string };
   zebras: [ZebraRule, ZebraRule]; opacity: number; background: 'gray' | 'image'; showLimits: boolean;
   lowLimit: number; highLimit: number; clip: number | null; noise: number | null;
   stripeWidth: number; duty: number; animate: boolean; region?: Region;
@@ -42,22 +47,31 @@ const fixed = [
 ] satisfies [string, number | null, number | null, string][];
 const makeZones = (rows: ReadonlyArray<readonly [string, number | null, number | null, string]>) =>
   rows.map(([label, low, high, color]) => ({ label, low, high, color }));
+// RED KOMODO Video Mode specifies integer IRE bands. A fractional level
+// belongs to the band of its nearest integer, with half-step ties rounded up.
+const redVideoZones = makeZones([
+  ['Purple', 0, 4.5, '#8927c6'], ['Blue', 4.5, 5.5, '#2647ed'], ['Teal', 9.5, 12.5, '#21a9aa'],
+  ['Green', 40.5, 48.5, '#42b454'], ['Pink', 60.5, 70.5, '#f396bd'], ['Straw', 91.5, 93.5, '#f2e3a3'],
+  ['Yellow', 93.5, 95.5, '#ffd925'], ['Orange', 95.5, 98.5, '#f58425'], ['Red', 98.5, 100.5, '#e63134'],
+]);
 const stopCenters = [-6, -5, -4, -3, -2, -1, -.5, 0, .5, 1, 2, 3, 4, 5, 6];
 const stopColors = ['#211727', '#7036ac', '#334ac5', '#279fc0', '#066e5c', '#179b62', '#79cc63',
   '#909095', '#f2e45f', '#f5bf55', '#f09648', '#ec6e38', '#df4747', '#fc9185', '#fff2e3'];
-const stops = stopCenters.map((value, i) => ({
+const stopZones = (anchors: StopAnchor[]) => anchors.map(({ value, color }, i) => ({
   label: (value > 0 ? '+' : '') + value + ' stops',
-  low: i ? (stopCenters[i - 1] + value) / 2 : null,
-  high: i < stopCenters.length - 1 ? (value + stopCenters[i + 1]) / 2 : null,
-  color: stopColors[i],
+  low: i ? (anchors[i - 1].value + value) / 2 : value,
+  high: i < anchors.length - 1 ? (value + anchors[i + 1].value) / 2 : value,
+  color,
 }));
 
 export const exposureDefaults: ExposureSettings = {
   source: 'auto', encoding: 'slog3', gamut: 'sgamut3cine', stage: 'preLut', alpha: 'straight', range: 'full', bits: 10,
   grey: .18, opaqueOnly: false, falseProfile: 'fixed', ei: 800, zones: makeZones(fixed), spectrumLow: 0, spectrumHigh: 100,
+  stopPalette: stopCenters.map((value, i) => ({ value, color: stopColors[i] })),
+  stopSpecial: { black: '#050506', below: '#152451', above: '#ffe3f5' },
   zebras: [
-    { enabled: true, mode: 'above', low: 90, high: 100, color: '#fff3a0' },
-    { enabled: false, mode: 'range', low: 65, high: 75, color: '#60d9ff' },
+    { enabled: true, mode: 'above', low: 90, high: 100, color: '#fff3a0', channel: 'luma', orientation: 'forward' },
+    { enabled: false, mode: 'range', low: 65, high: 75, color: '#60d9ff', channel: 'luma', orientation: 'backward' },
   ],
   opacity: .85, background: 'gray', showLimits: false, lowLimit: 0, highLimit: 100, clip: null, noise: null,
   stripeWidth: 10, duty: .5, animate: false,
@@ -82,22 +96,35 @@ export function exposureSettings(value: unknown): ExposureSettings {
     alpha: choice('alpha', ['straight', 'premultiplied'], d.alpha),
     bits: value.bits === 8 || value.bits === 12 || value.bits === 16 ? value.bits : 10,
     grey: number('grey', .000001, 10000, d.grey), opaqueOnly: value.opaqueOnly === true,
-    falseProfile: choice('falseProfile', ['fixed', 'spectrum', 'custom', 'arri3', 'arri35', 'arri265'], d.falseProfile),
+    falseProfile: choice('falseProfile', ['fixed', 'spectrum', 'custom', 'redVideo', 'arri3', 'arri35', 'arri265'], d.falseProfile),
     ei: number('ei', 160, 6400, d.ei), zones: d.zones,
+    stopPalette: d.stopPalette, stopSpecial: d.stopSpecial,
     spectrumLow: number('spectrumLow', -100, 200, 0), spectrumHigh: number('spectrumHigh', -100, 200, 100),
     zebras: [...d.zebras], opacity: number('opacity', 0, 1, d.opacity), background: choice('background', ['image', 'gray'], d.background),
     showLimits: value.showLimits === true, lowLimit: number('lowLimit', -100, 200, 0), highLimit: number('highLimit', -100, 200, 100),
     clip: between(value.clip, .000001, 10000) ? value.clip : null, noise: between(value.noise, .000001, 10000) ? value.noise : null,
     stripeWidth: number('stripeWidth', 3, 50, d.stripeWidth), duty: number('duty', .1, .9, d.duty), animate: value.animate === true,
     region: record(region) && between(region.x, 0, 1) && between(region.y, 0, 1) &&
-      between(region.width, .001, 1 - region.x + 1e-9) && between(region.height, .001, 1 - region.y + 1e-9)
+      between(region.width, Number.EPSILON, 1 - region.x + 1e-9) && between(region.height, Number.EPSILON, 1 - region.y + 1e-9)
       ? { x: region.x, y: region.y, width: region.width, height: region.height } : undefined,
   };
   if (Array.isArray(value.zebras)) for (const i of [0, 1] as const) {
     const z: unknown = value.zebras[i];
     if (record(z) && (z.mode === 'above' || z.mode === 'below' || z.mode === 'range' || z.mode === 'outside') &&
       between(z.low, -100, 200) && between(z.high, -100, 200) && (z.mode !== 'range' && z.mode !== 'outside' || z.low <= z.high) &&
-      color(z.color)) settings.zebras[i] = { enabled: z.enabled === true, mode: z.mode, low: z.low, high: z.high, color: z.color };
+      color(z.color)) settings.zebras[i] = { enabled: z.enabled === true, mode: z.mode, low: z.low, high: z.high, color: z.color,
+        channel: zebraChannels.find(key => key === z.channel) ?? d.zebras[i].channel,
+        orientation: zebraDirections.find(key => key === z.orientation) ?? d.zebras[i].orientation };
+  }
+  const palette = value.stopPalette;
+  if (Array.isArray(palette) && palette.length >= 2 && palette.length <= 24 &&
+    palette.every((item, i) => record(item) && color(item.color) && between(item.value, -32, 32) &&
+      (!i || palette[i - 1].value < item.value))) {
+    settings.stopPalette = palette.map(({ value, color }) => ({ value, color }));
+  }
+  const special = value.stopSpecial;
+  if (record(special) && color(special.black) && color(special.below) && color(special.above)) {
+    settings.stopSpecial = { black: special.black, below: special.below, above: special.above };
   }
   if (Array.isArray(value.zones) && value.zones.length > 0 && value.zones.length <= 24) {
     const zones: ExposureZone[] = [];
@@ -149,6 +176,17 @@ const bounds = (range: ExposureSettings['range'], bits: ExposureSettings['bits']
 export const zebraMatches = (rule: ZebraRule, value: number) => rule.enabled && Number.isFinite(value) &&
   (rule.mode === 'above' ? value >= rule.low : rule.mode === 'below' ? value <= rule.high
     : rule.mode === 'range' ? value >= rule.low && value <= rule.high : value < rule.low || value > rule.high);
+
+function zebraPixel(rule: ZebraRule, luma: number, red: number, green: number, blue: number) {
+  switch (rule.channel) {
+    case 'red': return zebraMatches(rule, red);
+    case 'green': return zebraMatches(rule, green);
+    case 'blue': return zebraMatches(rule, blue);
+    case 'any': return zebraMatches(rule, red) || zebraMatches(rule, green) || zebraMatches(rule, blue);
+    case 'all': return zebraMatches(rule, red) && zebraMatches(rule, green) && zebraMatches(rule, blue);
+    default: return zebraMatches(rule, luma);
+  }
+}
 
 type ArriRows = Record<number, readonly [number, number, number, number]>;
 // Blue start/end and yellow/red start, measured in native 10-bit codes (ARRI LogC False Color tables 2–15).
@@ -217,10 +255,15 @@ export function monitorProfile(kind: ExposureKind, input: ExposureInput, s: Expo
   const calibrated = kind === 'falseColor' && isArri(s.falseProfile) && native && s.stage === 'preLut' && exposureIndices(s.falseProfile).includes(s.ei) &&
     encoding === (s.falseProfile === 'arri3' ? 'logc3' : 'logc4');
   const scene = input === 'linear' || native && s.stage === 'preLut' && encoding !== 'pq' && encoding !== 'hlg';
-  const zones = kind === 'stopZone' ? stops : kind === 'zebra' ? [] : calibrated ? arriZones(s)
-    : s.falseProfile === 'custom' ? s.zones : s.falseProfile === 'spectrum' ? spectrumZones(s.spectrumLow, s.spectrumHigh) : makeZones(fixed);
+  const zones = kind === 'stopZone' ? stopZones(s.stopPalette) : kind === 'zebra' ? [] : calibrated ? arriZones(s)
+    : s.falseProfile === 'custom' ? s.zones : s.falseProfile === 'redVideo' ? redVideoZones
+      : s.falseProfile === 'spectrum' ? spectrumZones(s.spectrumLow, s.spectrumHigh) : makeZones(fixed);
   const unit = kind === 'stopZone' ? 'stops' : 'IRE';
-  return { zones, encoding, unit, scene, calibrated, status:
+  const primaries: ExposureGamut = native ? s.gamut : '709';
+  const analysisSpace = { signalTransfer: input === 'linear' ? 'srgb' as const : encoding,
+    linearization: encoding, signalPrimaries: calibrated ? '709' as const : primaries, linearPrimaries: primaries,
+    range: native ? s.range : 'full' as const, ...(native ? { bitDepth: s.bits, stage: s.stage, alpha: s.alpha } : {}) };
+  return { zones, encoding, unit, scene, calibrated, analysisSpace, status:
     calibrated ? 'camera_calibrated' as const : kind === 'stopZone' ? scene ? 'relative_exposure' as const : 'display_relative' as const : 'signal_only' as const };
 }
 
@@ -230,6 +273,8 @@ export type ExposureSummary = {
   zones: number[]; zebras: [number, number]; high: [number, number, number]; low: [number, number, number];
   anyHigh: number; allHigh: number; nearClip: number; noise: number;
   histogram: number[]; histogramRange: [number, number]; underPalette: number; overPalette: number;
+  outsideRegion: number; excludedInRegion: number; unmapped: number; undefinedStops: number;
+  signalBelow: number; signalAbove: number; boundaryLow: number; boundaryHigh: number; sourceClipped: number;
 };
 
 export type ExposureResult = {
@@ -239,13 +284,24 @@ export type ExposureResult = {
 };
 
 export const exposureFlags = { valid: 1, zebraA: 2, zebraB: 4, highR: 8, highG: 16, highB: 32,
-  lowR: 64, lowG: 128, lowB: 256, noise: 512, nearClip: 1024, underPalette: 2048, overPalette: 4096 } as const;
+  lowR: 64, lowG: 128, lowB: 256, noise: 512, nearClip: 1024, underPalette: 2048, overPalette: 4096,
+  black: 8192, undefinedStops: 16384, sourceClipped: 32768 } as const;
+
+export const stopSpecialLabels = { black: 'Black · EV undefined', below: 'Below palette', above: 'Above palette' } as const;
+export function stopSpecialKey(flags: number) {
+  if (flags & exposureFlags.black) return 'black';
+  if (flags & exposureFlags.underPalette) return 'below';
+  if (flags & exposureFlags.overPalette) return 'above';
+}
+
+const snapPixelEdge = (value: number) => Math.abs(value - Math.round(value)) < 1e-7 ? Math.round(value) : value;
 
 export function exposureRegion({ width, height }: { width: number; height: number }, box?: Region) {
-  return { left: box ? Math.min(width - 1, Math.floor(box.x * width)) : 0,
-    top: box ? Math.min(height - 1, Math.floor(box.y * height)) : 0,
-    right: box ? Math.min(width, Math.ceil((box.x + box.width) * width)) : width,
-    bottom: box ? Math.min(height, Math.ceil((box.y + box.height) * height)) : height };
+  const left = box ? Math.min(width - 1, Math.floor(snapPixelEdge(box.x * width))) : 0;
+  const top = box ? Math.min(height - 1, Math.floor(snapPixelEdge(box.y * height))) : 0;
+  const right = box ? Math.max(left + 1, Math.min(width, Math.ceil(snapPixelEdge((box.x + box.width) * width)))) : width;
+  const bottom = box ? Math.max(top + 1, Math.min(height, Math.ceil(snapPixelEdge((box.y + box.height) * height)))) : height;
+  return { left, top, right, bottom };
 }
 
 export const displayLinearLookup = Float32Array.from({ length: 256 }, (_, i) => decodeExposure(i / 255, 'srgb'));
@@ -275,12 +331,18 @@ export function measureExposure(kind: ExposureKind, p: ExposurePixels, settings:
   const profile = monitorProfile(kind, p.input, s);
   const headroom = profile.scene && s.clip ? new Float32Array(size).fill(NaN) : undefined;
   const region = exposureRegion(p, s.region);
+  const regionPixels = (region.right - region.left) * (region.bottom - region.top);
+  const lowStop = s.stopPalette[0].value, highStop = s.stopPalette.at(-1)!.value;
   const { black, span } = bounds(p.input === 'native' ? s.range : 'full', s.bits);
+  const blackCode = Math.fround(black), whiteCode = Math.fround(black + span);
+  const level = (value: number, code: number) => code === blackCode ? 0 : code === whiteCode ? 1 : (value - black) / span;
   const [rw, gw, bw] = weights[p.input === 'native' ? s.gamut : '709'];
   const [er, eg, eb] = profile.calibrated ? weights['709'] : [rw, gw, bw];
   const out = { valid: 0, omitted: size, min: null, max: null, mean: null, p1: null, p50: null, p99: null,
     black: 0, zones: Array<number>(profile.zones.length).fill(0), zebras: [0, 0], high: [0, 0, 0], low: [0, 0, 0],
-    anyHigh: 0, allHigh: 0, nearClip: 0, noise: 0, histogram: [], histogramRange: [0, 0], underPalette: 0, overPalette: 0 } satisfies ExposureSummary;
+    anyHigh: 0, allHigh: 0, nearClip: 0, noise: 0, histogram: [], histogramRange: [0, 0], underPalette: 0, overPalette: 0,
+    outsideRegion: size - regionPixels, excludedInRegion: 0, unmapped: 0, undefinedStops: 0,
+    signalBelow: 0, signalAbove: 0, boundaryLow: 0, boundaryHigh: 0, sourceClipped: 0 } satisfies ExposureSummary;
   const summary: ExposureSummary = out;
   let minimum = Infinity, maximum = -Infinity, sum = 0, finite = 0;
   const encoding = profile.encoding;
@@ -293,7 +355,9 @@ export function measureExposure(kind: ExposureKind, p: ExposurePixels, settings:
     const i = y * p.width + x, o = i * 4, a = p.data[o + 3] / divisor;
     if (!Number.isFinite(a) || a <= 0 || s.opaqueOnly && a < 1) continue;
     const factor = divisor * (unpremultiply ? a : 1);
-    const r0 = (p.data[o] / factor - black) / span, g0 = (p.data[o + 1] / factor - black) / span, b0 = (p.data[o + 2] / factor - black) / span;
+    const redCode = p.data[o] / factor, greenCode = p.data[o + 1] / factor, blueCode = p.data[o + 2] / factor;
+    const rCode = Math.fround(redCode), gCode = Math.fround(greenCode), bCode = Math.fround(blueCode);
+    const r0 = level(redCode, rCode), g0 = level(greenCode, gCode), b0 = level(blueCode, bCode);
     const r = p.input === 'linear' ? toSrgb(r0) : r0, g = p.input === 'linear' ? toSrgb(g0) : g0, b = p.input === 'linear' ? toSrgb(b0) : b0;
     if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) continue;
     const ire = Math.fround(100 * (er * r + eg * g + eb * b));
@@ -305,19 +369,28 @@ export function measureExposure(kind: ExposureKind, p: ExposurePixels, settings:
     const stop = yy > 0 ? Math.fround(Math.log2(yy / s.grey)) : yy === 0 ? -Infinity : NaN;
     stopsFromGrey[i] = stop;
     const metric = kind === 'stopZone' ? stop : ire;
-    if (Number.isNaN(metric) || metric === Infinity) continue;
     summary.valid++;
     let flagsAt = f.valid;
-    if (metric === -Infinity) summary.black++;
-    else { minimum = Math.min(minimum, metric); maximum = Math.max(maximum, metric); sum += metric; finite++; }
-    const zone = profile.zones.findIndex(z => metric >= (z.low ?? -Infinity) && metric < (z.high ?? Infinity));
-    if (zone >= 0) { ids[i] = zone; summary.zones[zone]++; }
-    if (kind === 'stopZone' && stop < -6) { flagsAt |= f.underPalette; summary.underPalette++; }
-    if (kind === 'stopZone' && stop > 6) { flagsAt |= f.overPalette; summary.overPalette++; }
-    if (kind === 'zebra') {
-      if (zebraMatches(s.zebras[0], ire)) { flagsAt |= f.zebraA; summary.zebras[0]++; }
-      if (zebraMatches(s.zebras[1], ire)) { flagsAt |= f.zebraB; summary.zebras[1]++; }
+    if (Number.isFinite(metric)) { minimum = Math.min(minimum, metric); maximum = Math.max(maximum, metric); sum += metric; finite++; }
+    if (kind === 'stopZone' && stop === -Infinity) { flagsAt |= f.black; summary.black++; }
+    else if (kind === 'stopZone' && !Number.isFinite(stop)) { flagsAt |= f.undefinedStops; summary.undefinedStops++; }
+    else if (kind === 'stopZone' && stop < lowStop) { flagsAt |= f.underPalette; summary.underPalette++; }
+    else if (kind === 'stopZone' && stop > highStop) { flagsAt |= f.overPalette; summary.overPalette++; }
+    else if (kind !== 'zebra') {
+      const zone = profile.zones.findIndex((z, index) => metric >= (z.low ?? -Infinity) &&
+        (metric < (z.high ?? Infinity) || kind === 'stopZone' && index === profile.zones.length - 1 && metric === z.high));
+      if (zone >= 0) { ids[i] = zone; summary.zones[zone]++; }
+      else if (kind === 'falseColor') summary.unmapped++;
     }
+    if (kind === 'zebra') {
+      const red = Math.fround(r * 100), green = Math.fround(g * 100), blue = Math.fround(b * 100);
+      if (zebraPixel(s.zebras[0], ire, red, green, blue)) { flagsAt |= f.zebraA; summary.zebras[0]++; }
+      if (zebraPixel(s.zebras[1], ire, red, green, blue)) { flagsAt |= f.zebraB; summary.zebras[1]++; }
+    }
+    if (ire < s.lowLimit) summary.signalBelow++;
+    if (ire > s.highLimit) summary.signalAbove++;
+    if (rCode === blackCode || gCode === blackCode || bCode === blackCode) summary.boundaryLow++;
+    if (rCode === whiteCode || gCode === whiteCode || bCode === whiteCode) summary.boundaryHigh++;
     if (r * 100 >= s.highLimit) { flagsAt |= f.highR; summary.high[0]++; }
     if (g * 100 >= s.highLimit) { flagsAt |= f.highG; summary.high[1]++; }
     if (b * 100 >= s.highLimit) { flagsAt |= f.highB; summary.high[2]++; }
@@ -328,13 +401,16 @@ export function measureExposure(kind: ExposureKind, p: ExposurePixels, settings:
     if (highs) summary.anyHigh++;
     if (highs === (f.highR | f.highG | f.highB)) summary.allHigh++;
     if (headroom && s.clip && Math.max(lr, lg, lb) > 0) {
-      headroom[i] = Math.log2(s.clip / Math.max(lr, lg, lb));
+      const peak = Math.max(lr, lg, lb);
+      headroom[i] = Math.log2(s.clip / peak);
+      if (peak >= s.clip) { flagsAt |= f.sourceClipped; summary.sourceClipped++; }
       if (headroom[i] <= 2 / 3) { flagsAt |= f.nearClip; summary.nearClip++; }
     }
     if (profile.scene && s.noise && yy >= 0 && yy <= s.noise) { flagsAt |= f.noise; summary.noise++; }
     flags[i] = flagsAt;
   }
   summary.omitted -= summary.valid;
+  summary.excludedInRegion = regionPixels - summary.valid;
   if (finite > 0) {
     summary.min = minimum; summary.max = maximum; summary.mean = sum / finite;
     const bins = new Uint32Array(256), values = kind === 'stopZone' ? stopsFromGrey : signal;
