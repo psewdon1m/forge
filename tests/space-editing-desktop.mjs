@@ -216,7 +216,7 @@ try {
   await expect(image).toBeVisible();
   await expect.poll(() => image.evaluate(element => element.naturalWidth)).toBe(32);
   await image.click({ button: 'right' });
-  await objectMenu.getByRole('menuitem', { name: 'Copy', exact: true }).click();
+  await objectMenu.getByRole('menuitem', { name: 'Copy node', exact: true }).click();
   await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toMatch(/^FORGE-SPACE\/1\r?\n/);
   const imageCapsule = await app.evaluate(({ clipboard }) => clipboard.readText());
   const imagePayload = JSON.parse(imageCapsule.slice(imageCapsule.indexOf('\n') + 1));
