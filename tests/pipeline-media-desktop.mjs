@@ -155,7 +155,12 @@ try {
     await expect(node(scope.id)).toContainText('Clip B.mp4', { timeout: 35_000 });
   }
   const [stageWavelength, stageHistogram, ...mediaMonitors] = imageMonitors.map(scope => node(scope.id));
-  await expect(stageWavelength.getByText('Estimated from RGB · 6,000 samples')).toBeVisible();
+  const wavelengthStats = stageWavelength.locator('.wavelength-statistics');
+  const [sampleCount, percentFull] = await page.evaluate(() => [
+    new Intl.NumberFormat().format(6_000), new Intl.NumberFormat(undefined, { style: 'percent' }).format(1),
+  ]);
+  await expect(wavelengthStats.getByText(`Preview · ${sampleCount} / ${sampleCount} pixels`, { exact: true })).toBeVisible();
+  await expect(wavelengthStats.getByText(`Peak 610 nm · ${sampleCount} samples · ${percentFull}`, { exact: true })).toBeVisible();
   await expect(stageHistogram.locator('.space-scope-status')).toContainText('60 × 100');
   for (const mediaMonitor of mediaMonitors) {
     await expect(mediaMonitor.locator('.space-scope-status')).toContainText('Clip B.mp4');
