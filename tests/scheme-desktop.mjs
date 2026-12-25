@@ -135,7 +135,8 @@ try {
   await menu(320, 240, 'Circle');
   await drag(at(340, 225), at(425, 267));
   await expect.poll(async () => (await document()).elements[3]?.kind).toBe('ellipse');
-  await menu(510, 250, 'Diamond');
+  // The checklist can extend below y=250 when its completion date wraps.
+  await menu(730, 250, 'Diamond');
   await drag(at(500, 220), at(575, 295));
   await expect.poll(async () => (await document()).elements[4]?.kind).toBe('diamond');
 
