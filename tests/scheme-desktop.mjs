@@ -45,6 +45,7 @@ let app = await launch();
 try {
   const page = await app.firstWindow();
   page.setDefaultTimeout(10_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Lighting plan');
   await button(page, 'Create project').click();
@@ -193,6 +194,7 @@ try {
   assert.ok((await document()).elements.some(item => item.id === connected[0].id));
   assert.equal((await document()).elements.find(item => item.id === connected[5].id).arrow.from, connected[0].id);
 
+  await expect(button(page, 'Note')).toBeEnabled();
   const checklistOutput = checklistCard.locator('.react-flow__handle.source[data-handleid="text"]');
   const noteInput = canvas.locator(`.react-flow__node[data-id="${connected[0].id}"] .react-flow__handle.target[data-handleid="text"]`);
   const source = await checklistOutput.boundingBox();
@@ -385,6 +387,9 @@ try {
   await page.getByRole('menuitem', { name: 'Copy', exact: true }).click();
   await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toMatch(/^FORGE-SPACE\/1/);
   await enter(page, nodeId);
+  await button(panel, 'Reset view').click();
+  // Paste beyond the existing diagram so the new frame cannot enclose an unrelated object.
+  await page.mouse.move(bounds.x + 780, bounds.y + 80);
   await canvas.focus();
   await page.keyboard.press('Control+v');
   const transferred = async () => (await graph()).groups.find(group => group.label === 'Transfer group');
