@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, BookOpen, FileSearch, Gauge, Grid2X2, HardDrive, Keyboard, Package, Play, RefreshCw, Rocket, Search, X } from 'lucide-react';
 import { BackupSettings } from './backup-settings';
-import { canvasLogQuery, cinemaLogQuery, componentsLogQuery, editorRenderLogQuery, filesLogQuery, frameworkLogQuery, imageScopesLogQuery,
-  LogStorageSettings, metadataLogQuery, pipelineLogQuery, privacyLogQuery, schematicLogQuery, updatesLogQuery } from './diagnostics-logs';
+import { canvasLogQuery, cinemaLogQuery, clipboardImageLogQuery, componentsLogQuery, editorRenderLogQuery, filesLogQuery, frameworkLogQuery, imageScopesLogQuery,
+  LogStorageSettings, metadataLogQuery, pipelineLogQuery, practiceLogQuery, privacyLogQuery, schematicLogQuery, updatesLogQuery } from './diagnostics-logs';
 import { HotkeySettings, type useHotkeys } from './hotkeys';
 import { monitorLabels } from './monitor-labels';
 import type { Notify } from './notifications';
@@ -18,13 +18,14 @@ const sections = [
     fields: ['At startup', 'Home', 'Last project', 'Windows tray', 'Open Forge', 'Quit Forge'] },
   { id: 'workspace', title: 'Workspace', icon: Grid2X2, description: 'Set up the canvases and choose when imported files update.',
     fields: ['Snap to grid', 'Grid spacing', 'Framed groups and group membership', 'View Canvas logs', 'Show minimap', 'Auto-refresh imported files', 'Source changes',
-      'Framework workspace settings', 'Floating panels', 'Resize panel', 'Rulers and guides', 'Snap to objects and guides', 'Canvas, panel, accent and panel border colors', 'View import logs', 'View Framework logs', 'View Schematic logs', 'Export PDF'] },
+      'Framework workspace settings', 'Floating panels', 'Resize panel', 'Rulers and guides', 'Snap to objects and guides', 'Canvas, panel, accent and panel border colors', 'View import logs', 'View Framework logs', 'View Schematic logs', 'Export PDF', 'Copy image', 'Clipboard',
+      'Copy and Paste between Space and Schematic', 'Typing Trainer', 'Translation Trainer', 'Practice settings', 'View practice logs'] },
   { id: 'performance', title: 'Performance', icon: Gauge, description: 'Control graphics acceleration, preview quality and resource indicators.',
     fields: ['Hardware acceleration', 'Pipeline preview quality', 'Unchanged Pipeline branches', 'Show resource indicators', 'GPU', 'NVENC', 'CUDA', 'CPU', 'FPS', 'Editor render', 'Editor preview effects', 'software fallback', 'View render logs', 'RAW preview', 'View image scope logs', 'View Pipeline logs', 'WebGPU', 'CPU fallback', 'Exact wavelength analysis', 'Exposure monitor settings', 'False Color IRE zones and RED KOMODO', 'Stop Zone palette', 'Zebra channels and stripe direction', 'Analysis area and pinned pixel', monitorLabels.falseColor, monitorLabels.stopZone, monitorLabels.zebra, monitorLabels.wavelength, 'Reference Monitor'] },
   { id: 'playback', title: 'Playback', icon: Play, description: 'Choose how Forge plays audio and video files.',
-    fields: ['Default volume', 'Loop audio and video', 'Cinema', 'Mute Cinema', 'Expand player', 'View Cinema logs'] },
+    fields: ['Default volume', 'Loop audio and video', 'Cinema', 'Mute Cinema', 'Expand player', 'Full screen', 'Tab chat', 'Ctrl+Tab capture frame', 'Ctrl+Shift+J', 'View Cinema logs'] },
   { id: 'metadata', title: 'File analysis', icon: FileSearch, description: 'Check the extended local runtime for Metadata Inspection and Metadata Cleaner.',
-    fields: ['Metadata runtime', 'Retry installation', 'View Metadata logs', 'ExifTool', 'FFmpeg', 'FFprobe', 'PDF layers', 'Forensic', 'Privacy Risks', 'Content Redaction', 'Semantic De-identification', 'Verified Export', 'View privacy logs', 'C2PA', 'Intelligence', 'YOLOX', 'OCR', '7-Zip'] },
+    fields: ['Metadata runtime', 'Retry installation', 'View Metadata logs', 'ExifTool', 'FFmpeg', 'FFprobe', 'PDF layers', 'Forensic', 'Privacy Risks', 'Content Redaction', 'Verified Export', 'View privacy logs', 'C2PA', 'Intelligence', 'YOLOX', 'OCR', '7-Zip'] },
   { id: 'components', title: 'Components', icon: Package, description: 'Manage downloads for image, speech and USD workflows.',
     fields: ['SAM 3', 'Select Object', 'Object masks from text and points', 'OWL-ViT', 'Find objects by description', 'Whisper', 'Local speech transcription', 'OpenUSD', 'Binary USD', 'Cancel download', 'Clear download', 'Remove component', 'RAM', 'Disk space', 'View component logs'] },
   { id: 'keyboard', title: 'Keyboard', icon: Keyboard, description: 'Customize keyboard shortcuts and restore their defaults.',
@@ -301,13 +302,23 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
           <p className="settings-behavior">Open Workspace settings inside a Framework node to set snapping, rulers, guides and colors. The project saves those choices along with the position and size of floating panels.</p>
           <div className="backup-actions">
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(canvasLogQuery)}
-              data-help="Find canvas changes and group membership updates on Space. Search for group membership to see edits that changed it.">View Canvas logs</button>
+              data-help="Find group membership changes and transfers between Space and Schematic.">View Canvas logs</button>
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(filesLogQuery)}>View import logs</button>
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(frameworkLogQuery)}
               data-help="Filter Logs to Framework imports, Auto Mask, workspace saves and exports.">View Framework logs</button>
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(schematicLogQuery)}
-              data-help="Find Schematic PDF and JSON activity and graph changes in Logs.">View Schematic logs</button>
+              data-help="Find Schematic graph changes, transfers from Space, and PDF and JSON activity.">View Schematic logs</button>
+            <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(clipboardImageLogQuery)}
+              data-help="Open Copy image results, including failures writing to the system clipboard.">View Copy image logs</button>
           </div>
+          <section className="panel" aria-labelledby="settings-practice">
+            <h2 id="settings-practice">Practice nodes</h2>
+            <p>Open Practice settings inside Typing Trainer or Translation Trainer to choose your exercise. The project stores those choices for each node.</p>
+            <div className="backup-actions">
+              <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(practiceLogQuery)}
+                data-help="Find creation and save events for Typing Trainer and Translation Trainer.">View practice logs</button>
+            </div>
+          </section>
         </div>}
         {section === 'performance' && <div className="settings-rows">
           <Toggle title="Hardware acceleration" description={gpu.value?.restartRequired
@@ -342,20 +353,21 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
           <Toggle title="Loop audio and video" description="Replay files from the beginning when they finish."
             disabled={disabled} checked={desktop.loopMedia} change={loopMedia => change({ loopMedia })} />
           <p className="settings-behavior">File playback continues when you open another view in the same project. Reopen the source player to pause it.</p>
-          <p className="settings-behavior">In Cinema, use the speaker button to mute the browser player and Expand player to give it more room.</p>
+          <p className="settings-behavior">In Cinema, use the speaker button to mute the browser player. Expand player fills the display. Press Escape to return.</p>
+          <p className="settings-behavior">With the player focused, Tab toggles Chat, including in full screen. Ctrl+Shift+J also focuses the message field when opening Chat. Ctrl+Tab captures a frame and shows a short confirmation.</p>
           <div className="backup-actions">
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(cinemaLogQuery)}
-              data-help="Find Cinema ZIP exports, hard reloads, and playback or frame capture failures in Logs.">View Cinema logs</button>
+              data-help="Find successful captures, Cinema ZIP exports, hard reloads and playback or frame capture failures.">View Cinema logs</button>
           </div>
         </div>}
         {section === 'metadata' && <>
           <MetadataRuntimeSettings onOpenLogs={() => onOpenLogs(metadataLogQuery)} onOpenComponents={() => select('components')} />
           <section className="panel" aria-labelledby="settings-privacy-workflows">
             <h2 id="settings-privacy-workflows">Privacy workflows</h2>
-            <p>Metadata Cleaner rebuilds supported formats. Content Redaction covers selected visible content. Semantic De-identification creates a new summary from an explicit disclosure policy. Configure each workflow in its node.</p>
+            <p>Metadata Cleaner rebuilds supported formats. Content Redaction covers selected visible content. Configure each workflow in its node.</p>
             <div className="backup-actions">
               <button type="button" onClick={() => onOpenLogs(privacyLogQuery)}
-                data-help="Show Content Redaction and Semantic De-identification events without source text or search terms.">View privacy logs</button>
+                data-help="Show Content Redaction events without source text or search terms.">View privacy logs</button>
             </div>
           </section>
         </>}

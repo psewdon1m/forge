@@ -1,9 +1,8 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import corpus from './typing-corpus.json';
 import { customTextLimit, maxPracticeMinutes, normalizeTypingText, suggestedCategories, suggestionSource, typingCases, typingCategories,
   typingLanguages, typingMetrics, TypingRun, type TypingDocument, type TypingResult } from './typing-training';
-import './typing-trainer.css';
+import { PracticeLayout } from './practice-layout';
 
 const categoryLabels = {
   letters: 'Letters', words: 'Words', phrases: 'Phrases', sentences: 'Sentences with punctuation',
@@ -106,8 +105,6 @@ export function TypingTrainer({ initial, visible, locked, onSave }: {
   initial: TypingDocument; visible: boolean; locked: boolean; onSave: (document: TypingDocument) => Promise<boolean>;
 }) {
   const [settings, setSettings] = useState(initial);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const sidebarId = useId();
   const latest = useRef(initial);
   const [draft, setDraft] = useState(initial.customText);
   const [minutes, setMinutes] = useState(String(initial.durationMinutes ?? 1));
@@ -269,18 +266,7 @@ export function TypingTrainer({ initial, visible, locked, onSave }: {
   const example = phase === 'ready' && settings.lastResult;
   const heading = settings.mode === 'custom' ? 'Custom text' : timed ? 'Timed practice' : 'Endless practice';
 
-  return <section className="typing-trainer" aria-label="Typing exercise" data-settings-open={sidebarOpen}>
-    <button type="button" className="typing-sidebar-toggle" aria-expanded={sidebarOpen} aria-controls={sidebarId}
-      aria-label={sidebarOpen ? 'Hide practice settings' : 'Show practice settings'}
-      data-help="Show or hide the practice settings. The current exercise stays in place."
-      onPointerDown={event => {
-        if (event.button === 0 && document.activeElement === input.current) event.preventDefault();
-      }}
-      onClick={() => setSidebarOpen(open => !open)}>
-      {sidebarOpen ? <PanelLeftClose size={15} aria-hidden /> : <PanelLeftOpen size={15} aria-hidden />}
-      {sidebarOpen ? 'Practice settings' : 'Show settings'}
-    </button>
-    <aside className="typing-sidebar" id={sidebarId} hidden={!sidebarOpen} aria-label="Typing settings">
+  return <PracticeLayout name="Typing exercise" settingsName="Typing settings" input={input} settings={<>
       <fieldset className="typing-options" disabled={optionsLocked}>
         <legend>Text source</legend>
         {(['suggested', 'custom'] as const).map(mode => <label key={mode}>
@@ -335,9 +321,7 @@ export function TypingTrainer({ initial, visible, locked, onSave }: {
         onChange={event => { if (event.currentTarget.checked) enable(); patch({ sound: event.currentTarget.checked }); }} />Key sounds</label>
       {saveFailed && <div className="typing-toolbar"><p role="alert">Typing Trainer could not save to this project.</p>
         <button type="button" onClick={() => persist(latest.current)} disabled={locked}>Retry save</button></div>}
-    </aside>
-
-    <div className="typing-stage">
+    </>}>
       <div className="typing-exercise" onBlur={event => {
         if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) pause();
       }}>
@@ -406,6 +390,5 @@ export function TypingTrainer({ initial, visible, locked, onSave }: {
         </>}
       </div>
       {example && <details className="typing-last"><summary>Last result</summary><Results result={example} latest /></details>}
-    </div>
-  </section>;
+  </PracticeLayout>;
 }

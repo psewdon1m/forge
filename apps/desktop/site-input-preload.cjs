@@ -13,7 +13,21 @@ function requirePlaybackGesture() {
   }, true);
 }
 
-if (!process.argv.includes('--forge-cinema-playback')) {
+if (process.argv.includes('--forge-cinema-playback')) {
+  let videoWithControls;
+  document.addEventListener('fullscreenchange', () => {
+    const fullscreen = document.fullscreenElement;
+    const video = fullscreen instanceof HTMLVideoElement ? fullscreen : fullscreen?.querySelector('video');
+    if (video !== videoWithControls && videoWithControls) {
+      videoWithControls.controls = true;
+      videoWithControls = undefined;
+    }
+    if (video?.controls) {
+      videoWithControls = video;
+      video.controls = false;
+    }
+  });
+} else {
   contextBridge.executeInMainWorld({ func: requirePlaybackGesture });
 }
 

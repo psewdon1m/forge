@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Image, Send } from 'lucide-react';
 import { ColorCard, PaletteDistribution } from './palette-plain';
 import { galleryReads } from './gallery-mosaic';
@@ -75,6 +75,7 @@ export function CinemaJournalPanel({ projectId, nodeId, journal, url, open, inpu
   const entries = journal.sessions.find(session => session.url === url)?.entries ?? [];
   const list = useRef<HTMLOListElement>(null);
   const panel = useRef<HTMLElement>(null);
+  const entryMenu = useRef<HTMLDivElement>(null);
   const [showPalette, setShowPalette] = useState(false);
   const [palette, setPalette] = useState<{ key: string; colors?: Swatch[]; error?: string }>();
   const frameKey = JSON.stringify(journal.sessions.flatMap(session => session.entries.flatMap(entry =>
@@ -113,12 +114,19 @@ export function CinemaJournalPanel({ projectId, nodeId, journal, url, open, inpu
     };
   }, [menu]);
 
+  useLayoutEffect(() => {
+    const element = entryMenu.current;
+    const bounds = panel.current?.getBoundingClientRect();
+    if (!menu || !element || !bounds) return;
+    const { width, height } = element.getBoundingClientRect();
+    element.style.left = Math.max(bounds.left + 4, Math.min(menu.x, bounds.right - width - 4)) + 'px';
+    element.style.top = Math.max(bounds.top + 4, Math.min(menu.y, bounds.bottom - height - 4)) + 'px';
+  }, [menu, target]);
+
   function context(event: MouseEvent, entry: CinemaEntry) {
     event.preventDefault();
     event.stopPropagation();
-    const bounds = panel.current?.getBoundingClientRect();
-    setMenu({ id: entry.id, x: Math.max(bounds?.left ?? 0, Math.min(event.clientX, innerWidth - 155)),
-      y: Math.max(0, Math.min(event.clientY, innerHeight - 100)) });
+    setMenu({ id: entry.id, x: event.clientX, y: event.clientY });
   }
   async function send(event?: FormEvent) {
     event?.preventDefault();
@@ -181,7 +189,7 @@ export function CinemaJournalPanel({ projectId, nodeId, journal, url, open, inpu
       <button type="submit" disabled={sending || !draft.trim()} aria-label="Send message" title="Send message"><Send size={17} /></button>
     </form>
     </>}
-    {menu && target && <div className="cinema-entry-menu" role="menu" aria-label="Journal entry actions" style={{ left: menu.x, top: menu.y }}>
+    {menu && target && <div className="cinema-entry-menu" role="menu" aria-label="Journal entry actions" ref={entryMenu}>
       {target.kind !== 'test' && <button type="button" role="menuitem" onClick={() => {
         setTimeEdit({ id: target.id, value: target.timeMs === null ? '' : cinemaTimecode(target.timeMs) });
         setMenu(undefined);

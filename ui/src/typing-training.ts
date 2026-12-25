@@ -79,7 +79,7 @@ export function suggestedCategories(filters: TrainingFilters) {
   return filters.categories.filter(category => isStandalone(category) || (filters.languages.length > 0 && filters.cases.length > 0));
 }
 
-function shuffledDeck<T>(items: readonly T[], random: () => number) {
+export function shuffledDeck<T>(items: readonly T[], random: () => number) {
   let deck: T[] = [];
   let previous: T | undefined;
   return () => {

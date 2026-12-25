@@ -274,6 +274,10 @@ pub enum Change {
         id: Uuid,
         document: serde_json::Value,
     },
+    EditTranslationTrainer {
+        id: Uuid,
+        document: serde_json::Value,
+    },
     PublishWorkflow {
         id: Uuid,
         output: Vec<GalleryItem>,
@@ -540,6 +544,9 @@ impl Space {
                         crate::reference_monitor::asset(&node.content)?;
                     } else if type_id == crate::typing_trainer::TYPE_ID && *schema_version == 1 {
                         crate::typing_trainer::Document::decode(payload)?;
+                    } else if type_id == crate::translation_trainer::TYPE_ID && *schema_version == 1
+                    {
+                        crate::translation_trainer::Document::decode(payload)?;
                     } else if (crate::workflow::known(type_id) || type_id == crate::workflow::COLOR)
                         && *schema_version == 1
                     {
@@ -774,6 +781,12 @@ impl Space {
             )?,
             Change::EditTypingTrainer { id, document } => {
                 crate::typing_trainer::Document::update(&mut self.node_mut(id)?.content, document)?
+            }
+            Change::EditTranslationTrainer { id, document } => {
+                crate::translation_trainer::Document::update(
+                    &mut self.node_mut(id)?.content,
+                    document,
+                )?
             }
             Change::PublishWorkflow {
                 id,
@@ -1020,6 +1033,7 @@ impl Space {
             Dataset::copy_worksheet_ids(&mut node.content, &links)?;
             scheme::Document::copy_elements(&mut node.content)?;
             crate::typing_trainer::Document::clear_copied_result(&mut node.content)?;
+            crate::translation_trainer::Document::clear_copied_result(&mut node.content)?;
             self.nodes.push(node);
         }
         self.groups

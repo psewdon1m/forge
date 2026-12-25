@@ -145,6 +145,32 @@
 .typing-card p { margin: 0; color: var(--muted); }
 .typing-card .typing-metrics { margin: 0; gap: 8px 13px; }
 .typing-card .typing-metrics dd { font-size: 16px; }
+.translation-direction { inline-size: 100%; margin-inline-start: 0; }
+.translation-progress { margin-inline-start: auto; color: var(--muted); font: 13px/1.4 var(--mono); }
+.translation-prompt {
+  padding: 16px clamp(10px, 2vw, 24px);
+  font: 400 clamp(19px, 3vw, 36px)/1.4 var(--mono);
+  overflow-wrap: anywhere;
+}
+.translation-response { display: grid; gap: 14px; }
+.translation-response textarea {
+  display: block;
+  inline-size: 100%;
+  min-inline-size: 0;
+  padding: 8px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--soft-line);
+  border-radius: 0;
+  background: var(--paper);
+  color: var(--ink);
+  outline: none;
+  resize: vertical;
+  font: 400 15px/1.5 var(--mono);
+}
+.translation-response textarea:focus-visible { border-bottom-color: var(--ink); }
+.translation-feedback p { color: var(--muted); font-size: 13px; }
+.translation-feedback ul { display: grid; gap: 4px; }
+.translation-feedback li { padding: 0; border: 0; font: 400 14px/1.5 var(--mono); }
 @media (max-width: 560px) {
   .typing-trainer[data-settings-open=true] { --typing-sidebar-width: max(136px, 37%); }
   .typing-sidebar { padding: 58px 9px 14px; }

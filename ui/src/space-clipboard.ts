@@ -1,6 +1,7 @@
-import type { ClipboardFile, DataLink, ProjectGroup, ProjectNode } from './project-api';
+import type { ClipboardFile, DataLink, ProjectGroup, ProjectNode, ProjectNodeSize } from './project-api';
 
-export type SpaceClipboard = { nodes: ProjectNode[]; groups: ProjectGroup[]; links: DataLink[]; files?: ClipboardFile[] };
+export type SpaceClipboard = { nodes: ProjectNode[]; groups: ProjectGroup[]; links: DataLink[]; files?: ClipboardFile[];
+  sourceProjectId?: string; measuredSizes?: Record<string, ProjectNodeSize> };
 const header = /^FORGE-SPACE\/1\r?\n/;
 
 export function encodeSpaceClipboard(selection: SpaceClipboard) {
@@ -29,5 +30,6 @@ export function decodeSpaceClipboard(text: string): SpaceClipboard | undefined {
       ].every(Number.isFinite)))) {
     throw new Error('Invalid Forge clipboard content.');
   }
-  return { nodes: decoded.nodes, groups: decoded.groups, links: decoded.links, files: decoded.files };
+  return { nodes: decoded.nodes, groups: decoded.groups, links: decoded.links, files: decoded.files,
+    sourceProjectId: decoded.sourceProjectId, measuredSizes: decoded.measuredSizes };
 }

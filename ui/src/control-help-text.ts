@@ -188,8 +188,8 @@ const descriptions = new Map(Object.entries({
   'vless link': 'Enter a vless:// link for this Web card or the currently open Sources link.',
   'sources vless proxy': 'Require VLESS for all pages and previews opened through Sources. A connected Web keeps its proxy as the next hop.',
   'sources vless link': 'Enter the first VLESS hop for this Sources node.',
-  'copy image': 'Copy the decoded image to the system clipboard.',
-  'copy node': 'Copy this file node and its graph data for pasting in Forge.',
+  'copy image': 'Copy the full-resolution image as PNG to the system clipboard. Forge confirms after the write completes.',
+  'copy node': 'Copy this Forge file card. Paste it in Space or in a Schematic in the same project.',
   'export pdf': 'Export the whole Schematic in Fit all on one PDF page, with vector geometry and full-resolution raster images.',
   'clear site data': 'Clear the browser data stored for this Web card after confirmation.',
   'cleaning mode': 'Choose the verification profile. Safe can retain a private partial ZIP. Uncompromising requires every ZIP member and can remove supported timecode tracks.',
@@ -200,9 +200,6 @@ const descriptions = new Map(Object.entries({
   'save in subfolder': 'Create a subfolder under Export path. Use slashes for nested folders, for example final/v2.',
   'verified export': 'Check the selected formats, source lineage and verification records before saving the complete batch with neutral filenames.',
   'search all pages with full ocr': 'Run local OCR across the visible PDF pages, including text in images. Review the resulting mask suggestions.',
-  'save disclosure policy': 'Save the allowed facts, recipient context and output options used by preview and Signal.',
-  'suggest order': 'Ask the local Ollama model to order the two approved fact values. Review its suggestion before applying it.',
-  'use suggested order': 'Put the suggested fact order into the policy draft. Save the policy to use it in the report.',
   'previous month': 'Show the previous month and its entries.',
   'next month': 'Show the next month and its entries.',
   'capture source': 'Save the selected linked material as a source version for this research.',
@@ -524,6 +521,17 @@ export function describeControl(control: Element, label: string) {
     if (normalized === 'previous page') return 'Show the previous page of this file.';
     if (normalized === 'next page') return 'Show the next page of this file.';
   }
+  if (control.closest('.translation-exercise, [aria-label="Translation settings"]')) {
+    if (normalized === 'expressions') return 'Practice short expressions in context in the selected direction.';
+    if (normalized === 'sentences') return 'Translate complete sentences in the selected direction.';
+    if (normalized === 'your translation') return 'Type your translation. Enter compares it with the references. Shift+Enter adds a line.';
+    if (normalized === 'check translation') return 'Compare your answer with the bundled references. Review other valid wording yourself.';
+    if (normalized === 'skip') return 'Reveal the reference translations and count this exercise as skipped.';
+    if (normalized === 'next') return 'Count this result and show the next exercise.';
+    if (normalized === 'finish') return 'End this practice and save the latest result to the project.';
+  }
+  if (control.closest('[aria-label="Space canvas"], [aria-label="Schematic canvas"]') && normalized === 'paste')
+    return 'Paste text or compatible objects. Space and Schematic can exchange supported objects and groups.';
   if (control.closest('.site-panel')) {
     if (normalized === 'connect' && control.closest('.site-proxy')) return 'Require this VLESS route for the current profile.';
     if (normalized === 'disconnect' && control.closest('.site-proxy')) return 'Remove the proxy requirement and allow the system connection again.';
@@ -535,15 +543,16 @@ export function describeControl(control: Element, label: string) {
       if (normalized === 'send message' || normalized === 'cinema message') return 'Press Enter to send a message at the current playback time. Shift+Enter adds a new line.';
       if (normalized === 'palette') return 'View up to six dominant colors from the captures across all Cinema sessions, with their proportions.';
       if (normalized === 'video session') return 'Choose which video session to show in the chat.';
+      if (normalized === 'set timecode') return 'Change the playback time attached to this chat entry.';
+      if (normalized === 'delete' && control.closest('.cinema-entry-menu')) return 'Remove this entry from the chat and from future Cinema exports.';
     }
     if (control.closest('.cinema-toolbar')) {
       if (normalized === 'play video') return 'Start playback in the active Cinema page. Some websites require their own play button.';
       if (normalized === 'pause video') return 'Pause playback in the active Cinema page.';
-      if (normalized === 'expand player') return 'Give the Cinema player more space. The Restore player button brings back the normal view.';
-      if (normalized === 'restore player') return 'Return to the normal Cinema view.';
+      if (normalized === 'expand player') return 'Fill the display with the Cinema player. Press Tab to toggle Chat or Escape to return.';
       if (normalized === 'test') return 'Check the playback clock and frame capture methods, then record the result in the chat.';
-      if (normalized === 'chat') return 'Open or close the chat with Ctrl+Shift+J.';
-      if (normalized === 'capture frame') return 'Capture the frame at the current playback time with Ctrl+Tab.';
+      if (normalized === 'chat') return 'Press Tab from the player to toggle the chat. Ctrl+Shift+J also focuses the composer when opening it.';
+      if (normalized === 'capture frame') return 'Save a PNG of the current frame with Ctrl+Tab. A brief confirmation appears after saving.';
       if (normalized === 'export zip') return 'Publish a ZIP on Patch with the dated chat, captures and up to six palette colors, then send Signal.';
     }
   }

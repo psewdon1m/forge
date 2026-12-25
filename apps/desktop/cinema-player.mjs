@@ -23,6 +23,24 @@ function inspectPlayer(encode, action) {
   const youtube = document.getElementById('movie_player');
   const player = typeof youtube?.playVideo === 'function' && typeof youtube?.pauseVideo === 'function' ? youtube : null;
   if (action) {
+    if (action === 'fullscreen') {
+      const host = video?.parentElement;
+      if (!host) return false;
+      // Keep the video inside the resizable guest view instead of Chromium's separate video fullscreen widget.
+      const root = host.getRootNode();
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(':fullscreen > video { position: absolute !important; inset: 0 !important; margin: 0 !important; ' +
+        'width: 100% !important; height: 100% !important; max-width: none !important; max-height: none !important; ' +
+        'object-fit: contain !important; transform: none !important; }');
+      root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+      const cleanup = () => {
+        if (document.fullscreenElement === host) return;
+        root.adoptedStyleSheets = root.adoptedStyleSheets.filter(entry => entry !== sheet);
+        document.removeEventListener('fullscreenchange', cleanup);
+      };
+      document.addEventListener('fullscreenchange', cleanup);
+      return host.requestFullscreen().then(() => true, () => { cleanup(); return false; });
+    }
     if (player) { player[action === 'play' ? 'playVideo' : 'pauseVideo'](); return true; }
     if (!video) return false;
     if (action === 'pause') { video.pause(); return true; }
@@ -175,10 +193,23 @@ export async function probeCinemaPlayer(contents, bounds, mode) {
   if (mode === 'clock' || result.protected || top !== contents.mainFrame || contents.isDestroyed()) return result;
 
   async function native(region) {
-    const image = await deadline(() => contents.capturePage(region, { stayHidden: true, stayAwake: true }), 1600);
+    // A capture rectangle can become Chromium's preferred viewport size on the next fullscreen request.
+    const image = await deadline(() => contents.capturePage(undefined, { stayHidden: true, stayAwake: true }), 1600);
     if (!image || image.isEmpty()) return null;
     if (mode === 'test') return true;
-    const png = image.toPNG();
+    let cropped = image;
+    if (region) {
+      const { width, height } = image.getSize();
+      const scaleX = width / bounds.width;
+      const scaleY = height / bounds.height;
+      const x = Math.floor(region.x * scaleX);
+      const y = Math.floor(region.y * scaleY);
+      const right = Math.min(width, Math.ceil((region.x + region.width) * scaleX));
+      const bottom = Math.min(height, Math.ceil((region.y + region.height) * scaleY));
+      cropped = image.crop({ x, y, width: right - x, height: bottom - y });
+    }
+    if (cropped.isEmpty()) return null;
+    const png = cropped.toPNG();
     return png.length <= maxPngBytes ? png : null;
   }
   const region = visibleRegion(active?.info.region, bounds, contents.getZoomFactor());

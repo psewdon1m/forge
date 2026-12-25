@@ -19,7 +19,7 @@ pub struct ChecklistItem {
     pub completion: Option<ChecklistCompletion>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChecklistGroup {
     pub id: Uuid,

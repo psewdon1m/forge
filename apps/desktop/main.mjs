@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Tray, WebContentsView, clipboard, dialog, ipcMain, nativeImage, protocol, session, shell } from 'electron';
+import { app, BrowserWindow, ClipboardItem, Tray, WebContentsView, clipboard, dialog, ipcMain, nativeImage, protocol, session, shell } from 'electron';
 import { createHash, X509Certificate, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, watch } from 'node:fs';
 import { ImportedFiles } from './imported-files.mjs';
@@ -223,7 +223,7 @@ const workflow = new WorkflowRunner(async (command, options) => {
   }, rendererDirectory, () => hardwareAcceleration, event => diagnostics.workflowStep(event),
   (projectId, nodeId, context) => liveEditors.ready(projectId, nodeId, context),
   (projectId, nodeId, expectedVersion, context) => liveEditors.render(projectId, nodeId, expectedVersion, context),
-  privacyWork, privacyQueue, scanSemanticSources);
+  privacyWork, privacyQueue);
 const editorRenderRequests = new Map();
 let directoryWatcher;
 let directoryWatchTimer;
@@ -1360,12 +1360,15 @@ bridge('apply', async envelope => {
   const directory = openedDirectory;
   const kind = request.change?.kind;
   if (kind === 'paste') {
-    const { captureEditorPresets, ...change } = request.change;
+    const { captureEditorPresets, pastedFromSchematic, ...change } = request.change;
     // A drag copy snapshots the live Editor now. Clipboard paste already carries
     // the settings captured when the selection was copied.
     if (captureEditorPresets === true && Array.isArray(change.nodes)) {
       change.nodes = withEditorCopyPresets(envelope.projectId, change.nodes);
     }
+    request.change = change;
+  } else if (kind === 'editScheme') {
+    const { pastedFromSpace, ...change } = request.change;
     request.change = change;
   }
   const deleted = ['deleteSelection', 'archiveSelection'].includes(kind) ? request.change.ids ?? [] :
@@ -3817,12 +3820,11 @@ bridge('copy-asset-image', async input => {
     coreRequestWhenAvailable(input, { kind: 'exportViewerAsset', nodeId, versionId, destination, asImage: true }));
   if (!copy.ok) return copy;
   try {
-    const image = nativeImage.createFromPath(copy.value.file);
-    if (image.isEmpty()) return projectError('INVALID_INPUT', 'Forge could not decode the image for the clipboard.');
+    const png = await readFile(copy.value.file);
     if (projectId !== openedProjectId || directory !== openedDirectory) {
       return projectError('PROJECT_CHANGED', 'Open the image again before copying.');
     }
-    clipboard.writeImage(image);
+    await clipboard.write([new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })]);
     return { ok: true, value: true };
   } catch {
     return projectError('CLIPBOARD_UNAVAILABLE', 'Forge could not write the image to the system clipboard.');
@@ -4452,7 +4454,7 @@ bridge('site-attach', async input => {
         }
       },
     });
-    if (binding.bounds) binding.browser.setBounds(binding.bounds);
+    if (binding.bounds) binding.browser.setBounds(binding.bounds, binding.cinemaChat);
     return { ok: true, value: true };
   } catch {
     if (activeSite === binding) closeActiveSite();
@@ -4480,9 +4482,26 @@ bridge('site-bounds', input => {
     width: Math.round(box.width * zoom), height: Math.round(box.height * zoom),
   };
   activeSite.bounds = bounds;
-  activeSite.browser?.setBounds(bounds);
+  activeSite.cinemaChat = input.cinemaChat === true;
+  activeSite.browser?.setBounds(bounds, activeSite.cinemaChat);
   return { ok: true, value: true };
 }, { needsCore: false });
+
+bridge('site-foreground', async input => {
+  const binding = activeSite;
+  if (!binding?.browser || input?.lease !== binding.lease) return { ok: true, value: false };
+  const rectangles = input.rectangles;
+  if (!Array.isArray(rectangles) || rectangles.length > 8 || rectangles.some(box => !box ||
+      ![box.x, box.y, box.width, box.height].every(value => Number.isSafeInteger(value) && value >= 0 && value <= 16384))) {
+    return projectError('INVALID_INPUT', 'Invalid Web foreground bounds.');
+  }
+  const zoom = window.webContents.getZoomFactor();
+  await binding.browser.setForeground(rectangles.map(box => ({
+    x: Math.round(box.x * zoom), y: Math.round(box.y * zoom),
+    width: Math.round(box.width * zoom), height: Math.round(box.height * zoom),
+  })));
+  return { ok: true, value: true };
+}, { needsCore: false, observe: false });
 
 bridge('site-preview', async input => {
   if (!openedProjectId || input?.projectId !== openedProjectId ||
@@ -4551,10 +4570,13 @@ bridge('site-command', async (input, timing) => {
   }
   try {
     if (input.action === 'cinema-focus' && browser.cinema) browser.focusCinema(input.journal === true);
+    else if (input.action === 'cinema-expand' && browser.cinema) return { ok: true, value: await browser.expandCinema() };
+    else if (input.action === 'cinema-restore' && browser.cinema) browser.leaveCinemaFullscreen();
+    else if (input.action === 'cinema-notice' && browser.cinema) browser.showCinemaNotice(input.png);
     else if ((input.action === 'cinema-play' || input.action === 'cinema-pause') && browser.cinema) {
       const play = input.action === 'cinema-play';
       if (!await browser.controlCinema(play ? 'play' : 'pause').catch(() => false)) {
-        void diagnostics.cinemaFailure(binding, play ? 'cinemaPlay' : 'cinemaPause', 'CINEMA_PLAYER', timing.started);
+        void diagnostics.cinemaAction(binding, play ? 'cinemaPlay' : 'cinemaPause', timing.started, 'CINEMA_PLAYER');
         return projectError('CINEMA_PLAYER', 'No controllable video was found. Use the controls on the page and try again.');
       }
     }
@@ -4653,7 +4675,7 @@ bridge('cinema-edit', async (input, timing) => {
   if (kind !== 'capture') return saving;
 
   const result = await saving;
-  if (!result.ok) void diagnostics.cinemaFailure(binding, 'cinemaCapture', result.error.code, timing.started);
+  void diagnostics.cinemaAction(binding, 'cinemaCapture', timing.started, result.ok ? undefined : result.error.code);
   return result;
 }, { observe: false });
 

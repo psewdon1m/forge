@@ -4,6 +4,8 @@ import { Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, SelectionMo
   useReactFlow, useStore, useUpdateNodeInternals, type Connection, type Edge, type Node, type NodeChange, type NodeProps } from '@xyflow/react';
 import { Activity, AlignJustify, AudioLines, ChartNoAxesColumn, ArrowDownToLine, ArrowRight, ArrowUpRight, Circle, CircleDot, ClipboardPaste, Combine, Contrast, Copy, Crop as CropIcon, Crosshair, Diamond, Droplets, FileText, Frame, Grid2X2, Hand, Image as ImageIcon, Save,
   Layers2, ListChecks, Maximize, Move, Network, PaintBucket, Palette, Plus, RotateCcw, RotateCw, Scissors, SlidersHorizontal, Spline, Split, Square, SunMoon, Trash2, Type } from 'lucide-react';
+import { schematicClipboardPrefix as prefix, spaceToSchematic } from '../../ui/src/canvas-clipboard';
+import { decodeSpaceClipboard } from '../../ui/src/space-clipboard';
 import { CanvasStatusBar } from '../../ui/src/canvas-status-bar';
 import { CanvasTextCard, InlineEditingContext, SpacePort } from '../../ui/src/canvas-text-card';
 import { CanvasCopyPreview, useCanvasCopyDrag } from '../../ui/src/canvas-copy-drag';
@@ -81,7 +83,7 @@ type Props = {
   snap: boolean; toggleSnap?: () => void;
   matchHotkey: (event: KeyboardEvent) => string | undefined;
   onMenuOpen: (open: boolean) => void;
-  onSave: (document: SchemeDocument) => Promise<SchemeDocument | undefined>;
+  onSave: (document: SchemeDocument, pastedFromSpace?: true) => Promise<SchemeDocument | undefined>;
   onImportFiles?: (position: ProjectPosition) => void;
   onSaveCanvas?: () => Promise<string | undefined>;
   onExportPdf?: (document: SchemeDocument) => Promise<string | undefined>;
@@ -91,7 +93,6 @@ type Props = {
 };
 
 const origin = { x: 0, y: 0, zoom: 1 };
-const prefix = 'FORGE-SCHEME/1\n';
 const editorPrefix = 'FORGE-EDITOR/1\n';
 const fullChannels: EditorRgbaMask = [true, true, true, true];
 const imagePort = { id: 'image', types: ['ImageCollection' as const], label: 'Image' };
@@ -261,11 +262,11 @@ function SchemeTextCard({ id, data: { element }, selected, width, height, positi
   const editing = useContext(Editing);
   const { getZoom } = useReactFlow();
   const note = noteKind(element);
-  const title = note ? 'Untitled note' : element.text || 'Checklist';
+  const title = element.label ?? (note ? 'Untitled note' : element.text || 'Checklist');
   const resize = useCardResize(note ? 152 : 224, getZoom, size => editing.resizeCard(id, size),
     note, editing.grid, positionAbsoluteX, positionAbsoluteY);
   const size = resize.preview ?? { width: element.width === 232 ? undefined : element.width, height: element.height };
-  return <CanvasTextCard id={id} title={title} text={element.text} checklist={note ? undefined : { items: element.items ?? [] }}
+  return <CanvasTextCard id={id} title={title} text={element.text} checklist={note ? undefined : { items: element.items ?? [], groups: element.checklistGroups }}
     selected={selected ?? false} ready={!!(width && height)} cardRef={resize.card}
     textOutputOnly hidePorts={Boolean(editing.imageEditor)} spaceColor={element.color}
     size={{ width: size.width, minHeight: note ? undefined : size.height }}
@@ -727,14 +728,14 @@ function GroupOutline({ group, selected, x, y }: { group: ProjectGroup; selected
   </article>;
 }
 
-function SchemeAssetCard({ asset, selected, width, height, color }: {
-  asset: AssetRef; selected?: boolean; width: number; height: number; color?: SpaceColor;
+function SchemeAssetCard({ asset, label, selected, width, height, color }: {
+  asset: AssetRef; label?: string; selected?: boolean; width: number; height: number; color?: SpaceColor;
 }) {
   const { projectId, schemeId, openAsset, locked } = useContext(Editing);
   const visibility = useSpacePreviewVisibility(Boolean(schemeId));
   return <div ref={visibility.observe} className={'card scheme-file-card' + (selected ? ' selected' : '')}
     style={{ width, minHeight: height }} data-space-color={color}>
-    <div className="card-head"><FileText size={14} /><span className="card-title">{asset.name}</span>
+    <div className="card-head"><FileText size={14} /><span className="card-title">{label ?? asset.name}</span>
       <button type="button" aria-label={'Open ' + asset.name} className="scheme-file-open nodrag" onClick={() => openAsset?.(asset)}><ArrowUpRight size={14} /></button>
     </div>
     <div className="card-body">
@@ -757,7 +758,7 @@ function Shape(props: NodeProps<ShapeNode>) {
   const editing = useContext(Editing);
   const ready = Boolean(width && height);
   if (data.group) return <GroupOutline group={data.group} selected={selected} x={props.positionAbsoluteX} y={props.positionAbsoluteY} />;
-  if (item.asset) return <SchemeAssetCard asset={item.asset} selected={selected} width={item.width} height={item.height} color={item.color} />;
+  if (item.asset) return <SchemeAssetCard asset={item.asset} label={item.label} selected={selected} width={item.width} height={item.height} color={item.color} />;
   if (item.kind === 'junction') {
     const label = editing.imageEditor ? editing.junctionLabels.get(item.id) ?? 'Unconnected' : 'TextContent';
     const port = { id: 'junction', types: editing.imageEditor ? imagePort.types : ['TextContent' as const] };
@@ -963,7 +964,7 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     };
   }, []);
 
-  function save(next: SchemeGraph, chosen?: string[]) {
+  function save(next: SchemeGraph, chosen?: string[], pastedFromSpace?: true) {
     if (next.groups?.length) next = { ...next, groups: groupsFor(next) };
     const payload = { elements: next.elements, lines: next.lines, groups: next.groups, viewport: persisted.current.viewport };
     if (portable && next.elements.some(item => !['rectangle', 'ellipse', 'diamond', 'line', 'text', 'note', 'arrow', 'checklist'].includes(item.kind))) {
@@ -978,7 +979,7 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     setNotice('');
     show(next, chosen);
     pending.current++;
-    return onSave(payload).then(saved => {
+    return onSave(payload, pastedFromSpace).then(saved => {
       pending.current--;
       if (saved) {
         persisted.current = saved;
@@ -1623,7 +1624,7 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     const graph = latest.current;
     const copied = copyGraph(graph, selection);
     try {
-      const reply = await api.clipboardWrite(projectId, (imageEditor ? editorPrefix : prefix) + JSON.stringify(copied));
+      const reply = await api.clipboardWrite(projectId, (imageEditor ? editorPrefix : prefix) + JSON.stringify({ ...copied, sourceProjectId: projectId }));
       if (!reply.ok) setNotice(reply.error.message);
       else if (cut) erase(selection);
     } catch { setNotice('Could not copy the selection.'); }
@@ -1635,7 +1636,7 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     merge(copyGraph(graph, ids), offset);
   }
 
-  function merge(incoming: SchemeGraph, delta: ProjectPosition = origin) {
+  function merge(incoming: SchemeGraph, delta: ProjectPosition = origin, pastedFromSpace?: true) {
     const graph = latest.current;
     if (imageEditor) {
       const occupied = new Set(graph.elements.filter(item => singletonImageNode(item.kind)).map(item => item.kind));
@@ -1655,11 +1656,15 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
       return;
     }
     const ids = new Map(incoming.elements.map(item => [item.id, crypto.randomUUID()]));
-    const elements = incoming.elements.map(item => ({ ...item, id: ids.get(item.id)!,
-      position: { x: item.position.x + delta.x, y: item.position.y + delta.y },
-      items: item.items?.map(task => ({ ...task, id: crypto.randomUUID() })),
-      arrow: item.arrow && { ...item.arrow, from: ids.get(item.arrow.from ?? ''), to: ids.get(item.arrow.to ?? '') },
-    }));
+    const elements = incoming.elements.map(item => {
+      const checklistGroups = new Map(item.checklistGroups?.map(group => [group.id, crypto.randomUUID()]));
+      return { ...item, id: ids.get(item.id)!,
+        position: { x: item.position.x + delta.x, y: item.position.y + delta.y },
+        items: item.items?.map(task => ({ ...task, id: crypto.randomUUID(), groupId: checklistGroups.get(task.groupId ?? '') })),
+        checklistGroups: item.checklistGroups?.map(group => ({ ...group, id: checklistGroups.get(group.id)! })),
+        arrow: item.arrow && { ...item.arrow, from: ids.get(item.arrow.from ?? ''), to: ids.get(item.arrow.to ?? '') },
+      };
+    });
     const lines = incoming.lines.flatMap(link => {
       const from = ids.get(link.from);
       const to = ids.get(link.to);
@@ -1668,8 +1673,8 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     const groups = (incoming.groups ?? []).map(group => ({ ...offsetGroup(group, delta), id: crypto.randomUUID(),
       members: group.members.flatMap(id => ids.get(id) ?? []) }));
     const grouped = new Set(groups.flatMap(group => group.members));
-    save({ elements: [...graph.elements, ...elements], lines: [...graph.lines, ...lines], groups: [...(graph.groups ?? []), ...groups] },
-      [...groups.map(group => group.id), ...elements.filter(item => !grouped.has(item.id)).map(item => item.id)]);
+    return save({ elements: [...graph.elements, ...elements], lines: [...graph.lines, ...lines], groups: [...(graph.groups ?? []), ...groups] },
+      [...groups.map(group => group.id), ...elements.filter(item => !grouped.has(item.id)).map(item => item.id)], pastedFromSpace);
   }
 
   async function paste(screen: ProjectPosition) {
@@ -1683,6 +1688,21 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
       const { text } = reply.value;
       if (!text.trim()) return;
       const position = at(screen);
+      const pasteGraph = (graph: SchemeGraph, pastedFromSpace?: true) => {
+        const origins = [...graph.elements.map(item => item.position), ...(graph.groups ?? []).map(group => group.frame!.position)];
+        if (origins.length) return merge(graph, { x: position.x - Math.min(...origins.map(item => item.x)),
+          y: position.y - Math.min(...origins.map(item => item.y)) }, pastedFromSpace);
+      };
+      const space = !imageEditor && decodeSpaceClipboard(text);
+      if (space) {
+        const { graph, skipped } = spaceToSchematic(space, projectId);
+        if (!graph.elements.length && !graph.groups.length) {
+          setNotice('This selection has no objects that Schematic supports.');
+        } else if (await pasteGraph(graph, true) && skipped) {
+          setNotice(skipped === 1 ? 'One unsupported object or connection was skipped.' : skipped + ' unsupported objects or connections were skipped.');
+        }
+        return;
+      }
       const header = /^\s*(?:```[^\r\n]*\r?\n)?\s*FORGE-(SCHEME|EDITOR)\/1\r?\n/.exec(text);
       if (header) {
         const payload = text.slice(header[0].length).trimEnd().replace(/(?:\r?\n)```$/, '');
@@ -1708,9 +1728,7 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
           setNotice('The clipboard does not contain a valid ' + canvasName + ' selection.');
           return;
         }
-        const origins = [...input.elements.map(item => item.position), ...(input.groups ?? []).map(group => group.frame!.position)];
-        if (origins.length) merge(input, { x: position.x - Math.min(...origins.map(item => item.x)),
-          y: position.y - Math.min(...origins.map(item => item.y)) });
+        pasteGraph(input);
       } else {
         const value = clean(text);
         if (!value.trim()) return;

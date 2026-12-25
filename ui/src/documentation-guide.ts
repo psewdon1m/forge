@@ -96,6 +96,10 @@ export const guide: DocChapter[] = [
             'Add a rectangle, circle, diamond, note or checklist. Use the arrow tools to draw straight or Bézier arrows between items. When drawing an arrow into empty space, choose a figure to create at its endpoint or finish the arrow there. Select an existing arrow and drag its endpoints or Bézier points to edit it. Drop an endpoint on an object to attach it.',
             'A typed text wire works differently from a drawn arrow. TXT and Markdown files offer a Text output. Drag a compatible text wire onto empty space to see possible targets or add a Junction. Other imported Schematic files can be opened on the canvas.',
           ] },
+          { title: 'Copy between Space and Schematic', paragraphs: [
+            'Select an object or a group frame and press Ctrl+C, open the other canvas and press Ctrl+V. Notes, checklists, free arrows, text junctions and compatible text connections keep their relative positions and supported properties. A selected group keeps its frame, label and color.',
+            'File cards transfer within the current project. Forge skips objects and connections without a matching representation, including Schematic-only figures and arrows attached to their endpoints. A notice reports items that were skipped.',
+          ] },
           { title: 'Move a canvas between projects', paragraphs: [
             'Use Save canvas to write Schematic’s JSON description. Use Import canvas to explicitly load that description into a Schematic. Import files and Explorer drop treat a JSON file as a normal File node.',
             'Export PDF fits the entire Schematic onto one page with vector text and geometry and full-resolution raster images. The workspace zoom and selection stay in place.',
@@ -202,7 +206,7 @@ export const guide: DocChapter[] = [
         sections: [
           { title: 'Images and pages', paragraphs: [
             'The viewer fits the complete picture and uses its normal background around the media. Bars encoded in a file keep their original appearance. Open a photo or RAW file, scroll to zoom and press Space twice to reset its view.',
-            'Right-click an image card on Space and choose Copy image to paste its pixels into another application. Choose Copy node to paste the Forge node into a canvas.',
+            'Right-click an image card on Space and choose Copy image to paste a full-resolution PNG into another application. Forge confirms when the clipboard write finishes. Choose Copy node to paste the Forge card on Space or into a Schematic in the same project.',
             'Use the view buttons for thirds, center axes and diagonals. Each guide works independently. Flip horizontally or vertically to inspect the image or video from a different orientation without editing the file.',
             'Use the page controls to move through a multipage document. Text previews show an excerpt. The full text view uses pages for longer files.',
             'An imported HTML or HTM document can run inline scripts on its Space card and in the File viewer. Use a self-contained document with embedded assets. The isolated viewer blocks network requests and access to other files or to Forge commands.',

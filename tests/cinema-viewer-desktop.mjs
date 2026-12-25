@@ -134,7 +134,7 @@ try {
   await expect(card.locator('.react-flow__handle.source')).toHaveCount(3);
   await openSpaceNode(page, card);
   await expect(address).toHaveValue(videoUrl);
-  const native = (action, input) => app.evaluate(async ({ BrowserWindow }, { action, input }) => {
+  const native = (action, input) => app.evaluate(async ({ BrowserWindow, ImageView, screen }, { action, input }) => {
     const window = BrowserWindow.getAllWindows().find(candidate => candidate.webContents.getURL().endsWith('/index.html'));
     function guest(parent) {
       for (const child of parent.children) {
@@ -148,7 +148,7 @@ try {
     if (!contents) return null;
     if (action === 'key') {
       contents.focus();
-      const keyCode = input === false ? 'J' : 'Tab';
+      const keyCode = input === false ? 'J' : input === 'escape' ? 'Escape' : 'Tab';
       const modifiers = input === true ? ['control'] : input === false ? ['control', 'shift'] : [];
       contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
       contents.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
@@ -156,18 +156,46 @@ try {
     }
     if (action === 'audible') return contents.isCurrentlyAudible();
     if (action === 'muted') return contents.isAudioMuted();
-    if (action === 'size') return { width: window.getContentBounds().width, innerWidth: await contents.executeJavaScript('innerWidth') };
+    if (action === 'size') {
+      const view = window.contentView.children.find(child => child.webContents === contents);
+      const windowBounds = window.getBounds();
+      const display = screen.getDisplayMatching(windowBounds);
+      return { fullscreen: window.isFullScreen(), windowBounds, display: display.bounds,
+        width: window.getContentBounds().width, guestWidth: view.getBounds().width,
+        viewportWidth: await contents.executeJavaScript('innerWidth'),
+        notice: window.contentView.children.some(view => view instanceof ImageView && view.getVisible()) };
+    }
     return contents.executeJavaScript(input, action === 'gesture');
   }, { action, input });
   await expect.poll(async () => (await native('script', 'document.querySelector("video")?.readyState ?? 0')) ?? 0, { timeout: 20_000 }).toBeGreaterThanOrEqual(2);
   await expect(panel).toBeVisible();
   const dockWidth = await native('script', 'innerWidth');
   await native('key', 'navigation');
-  await expect(panel).toBeVisible();
-  await button('Expand player').click();
   await expect(panel).toBeHidden();
   await expect.poll(() => native('script', 'innerWidth')).toBeGreaterThan(dockWidth);
-  await button('Restore player').click();
+  await native('key', 'navigation');
+  await expect(panel).toBeVisible();
+  await expect.poll(() => native('script', 'innerWidth')).toBe(dockWidth);
+  const fullscreen = async () => {
+    const size = await native('size');
+    return size && { active: size.fullscreen, coversDisplay: JSON.stringify(size.windowBounds) === JSON.stringify(size.display),
+      fillsWindow: Math.abs(size.guestWidth - size.width) <= 1 };
+  };
+  const immersive = { active: true, coversDisplay: true, fillsWindow: true };
+  await button('Expand player').click();
+  await expect(panel).toBeHidden();
+  await expect(button('Expand player')).toBeHidden();
+  await expect.poll(fullscreen).toEqual(immersive);
+  await expect.poll(() => native('script', 'document.fullscreenElement?.tagName')).toBe('MAIN');
+  await native('key', 'navigation');
+  await expect(panel).toBeVisible();
+  await expect.poll(fullscreen).toEqual({ ...immersive, fillsWindow: false });
+  await native('key', 'navigation');
+  await expect(panel).toBeHidden();
+  await expect.poll(fullscreen).toEqual(immersive);
+  await native('key', 'escape');
+  await expect.poll(async () => (await native('size'))?.fullscreen).toBe(false);
+  await expect(button('Expand player')).toBeVisible();
   await expect(panel).toBeVisible();
   await button('Play video').click();
   await expect.poll(() => native('script', 'document.querySelector("video").currentTime')).toBeGreaterThan(.2);
@@ -180,8 +208,16 @@ try {
   await expect.poll(() => native('script', 'document.querySelector("video").paused')).toBe(true);
   await native('gesture', 'document.querySelector("video").requestFullscreen().catch(error => { window.fullscreenError = error.message; }); true');
   await expect.poll(() => native('script', 'window.fullscreenError ?? Boolean(document.fullscreenElement)')).toBe(true);
-  await expect.poll(async () => { const bounds = await native('size'); return bounds.innerWidth === bounds.width; }).toBe(true);
+  await expect.poll(fullscreen).toEqual(immersive);
+  await expect.poll(() => native('script', 'document.querySelector("video").controls')).toBe(false);
+  await native('key', 'navigation');
+  await expect(panel).toBeVisible();
+  await expect.poll(fullscreen).toEqual({ ...immersive, fillsWindow: false });
+  await native('key', 'navigation');
+  await expect(panel).toBeHidden();
   await native('script', 'document.exitFullscreen().catch(() => {}); true');
+  await expect.poll(async () => (await native('size'))?.fullscreen).toBe(false);
+  await expect.poll(() => native('script', 'document.querySelector("video").controls')).toBe(true);
   await expect.poll(() => native('script', 'innerWidth')).toBe(dockWidth);
   await button('Chat').click();
   await expect(panel).toBeHidden();
@@ -192,22 +228,40 @@ try {
   await expect.poll(entries).toMatchObject([{ kind: 'test', clock: 'htmlVideo', capture: 'videoRegion' }]);
   assert.deepEqual((await batch()).map(asset => asset.name), ['notes.md']);
   await expect(panel).toBeHidden();
+  await button('Expand player').click();
+  await expect.poll(fullscreen).toEqual(immersive);
+  await expect.poll(async () => (await native('size'))?.viewportWidth).toBeGreaterThan(dockWidth);
   await native('key', true);
+  await expect.poll(async () => (await native('size'))?.notice).toBe(true);
   await expect.poll(entries).toMatchObject([{ kind: 'test' }, { kind: 'capture', name: '00-00-07.png', timeMs: 7250 }]);
+  await expect.poll(async () => (await native('size'))?.notice).toBe(false);
+  await native('key', 'escape');
   await expect(panel).toBeHidden();
+  await expect(button('Expand player')).toBeVisible();
   await native('key', true);
+  await expect(page.getByRole('status').filter({ hasText: 'Frame captured' })).toBeVisible();
   await expect.poll(async () => (await entries()).at(-1)?.name).toBe('00-00-07-02.png');
   const width = await native('script', 'innerWidth');
   await native('key', false);
   await expect(panel).toBeVisible();
   await expect(composer).toBeFocused();
+  await expect(composer).toHaveCSS('border-top-width', '0px');
+  await expect(composer).toHaveCSS('outline-style', 'none');
+  const send = panel.getByRole('button', { name: 'Send message' });
+  assert.equal(Math.round((await composer.boundingBox()).height), Math.round((await send.boundingBox()).height));
   await expect.poll(() => native('script', 'innerWidth')).toBeLessThan(width);
   await composer.fill('A strong opening shot');
   await composer.press('Enter');
   await expect(panel.getByText('A strong opening shot')).toBeVisible();
   assert.equal((await entries()).at(-1).timeMs, 7250);
   await panel.getByText('00-00-07-02.png', { exact: true }).click({ button: 'right' });
-  await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+  const entryMenu = page.getByRole('menu', { name: 'Journal entry actions' });
+  const deleteEntry = entryMenu.getByRole('menuitem', { name: 'Delete', exact: true });
+  await expect(deleteEntry).toHaveCSS('justify-content', 'flex-start');
+  const panelBounds = await panel.boundingBox();
+  const menuBounds = await entryMenu.boundingBox();
+  assert.ok(menuBounds.x >= panelBounds.x && menuBounds.x + menuBounds.width <= panelBounds.x + panelBounds.width);
+  await deleteEntry.click();
   await expect(panel.getByText('00-00-07-02.png')).toHaveCount(0);
   await composer.press('Control+Shift+j');
   await expect(panel).toBeHidden();
@@ -294,6 +348,8 @@ try {
   const cinemaLogs = async () => value(await api('logsPage', { before: null, query: 'component:cinema' })).rows;
   await expect.poll(cinemaLogs).toEqual(expect.arrayContaining([
     expect.objectContaining({ component: 'Cinema', outcome: 'success', summary: 'Export Cinema ZIP',
+      details: expect.objectContaining({ nodeId: cinema.id }) }),
+    expect.objectContaining({ component: 'Cinema', outcome: 'success', summary: 'Capture Cinema frame',
       details: expect.objectContaining({ nodeId: cinema.id }) }),
     expect.objectContaining({ component: 'Cinema', outcome: 'error', summary: 'Capture Cinema frame',
       details: expect.objectContaining({ nodeId: cinema.id }), error: expect.objectContaining({ code: 'CINEMA_CAPTURE' }) }),

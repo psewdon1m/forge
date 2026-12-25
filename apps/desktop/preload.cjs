@@ -192,6 +192,7 @@ contextBridge.exposeInMainWorld('forge', {
     siteAttach: input => ipcRenderer.invoke('forge:project:site-attach', input),
     siteDetach: lease => ipcRenderer.invoke('forge:project:site-detach', lease),
     siteBounds: input => ipcRenderer.invoke('forge:project:site-bounds', input),
+    siteForeground: input => ipcRenderer.invoke('forge:project:site-foreground', input),
     siteCommand: input => ipcRenderer.invoke('forge:project:site-command', input),
     cinemaEdit: input => ipcRenderer.invoke('forge:project:cinema-edit', input),
     cinemaPalette: input => ipcRenderer.invoke('forge:project:cinema-palette', input),

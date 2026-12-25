@@ -16,7 +16,6 @@ import { BatchBudget, documentLimits, verifiedRasterOutputLimits } from './priva
 import { officeInput, officeRuntimeDigest } from './privacy-office.mjs';
 import { literalDocumentInput, maxLiteralBytes } from './privacy-literal.mjs';
 import { staticSvgFormats } from './privacy-svg.mjs';
-import { prepareSemanticReport } from './privacy-semantic.mjs';
 import { writeExternalArchive } from './workflow-archive.mjs';
 import { writeProjectHistory } from './project-history.mjs';
 
@@ -390,7 +389,6 @@ export class WorkflowRunner {
   #renderEditor;
   #privacyWork;
   #privacyQueue;
-  #scanSemanticSources;
   #schedule = new Map();
   #timer;
   #project;
@@ -399,7 +397,7 @@ export class WorkflowRunner {
   #editorWork = limitWork(4);
 
   constructor(request, resolve, report, rendererDirectory, acceleration = () => true, diagnose = () => {},
-    awaitEditor = async () => {}, renderEditor = async () => {}, privacyWork, privacyQueue, scanSemanticSources) {
+    awaitEditor = async () => {}, renderEditor = async () => {}, privacyWork, privacyQueue) {
     this.#request = request;
     this.#resolve = resolve;
     this.#report = report;
@@ -410,7 +408,6 @@ export class WorkflowRunner {
     this.#renderEditor = renderEditor;
     this.#privacyWork = privacyWork;
     this.#privacyQueue = privacyQueue;
-    this.#scanSemanticSources = scanSemanticSources;
   }
 
   async #acquirePrivacyWork(projectId, background) {
@@ -855,38 +852,7 @@ export class WorkflowRunner {
         }
       }
     }
-    if (type === semanticType) {
-      const projectId = initial.space.projectId;
-      const targetId = node.id;
-      const fromSignal = renderContext?.signalAt !== undefined;
-      if (fromSignal && this.#scanSemanticSources) {
-        const issues = requireValue(await this.#scanSemanticSources({ projectId, targetId }, { background: renderContext.background }));
-        if (issues.size) {
-          const code = issues.values().next().value;
-          const reason = {
-            SEMANTIC_SCAN_TIMEOUT: 'The visible-source scan timed out.',
-            SEMANTIC_SCAN_PIXEL_LIMIT: 'The visible-source scan reached its pixel budget.',
-            SEMANTIC_SCAN_TEXT_LIMIT: 'The visible-source scan reached its text budget.',
-            SEMANTIC_OCR_UNAVAILABLE: 'The local OCR runtime is unavailable.',
-          }[code] ?? 'The source scan could not be completed.';
-          throw workflowError(code, reason + ' Open Semantic De-identification for details.');
-        }
-      }
-      const unlock = await this.#acquirePrivacyWork(projectId, renderContext?.background);
-      let work;
-      try {
-        const release = await request({ kind: 'semanticReleaseWork', targetId, fromSignal });
-        work = await this.#privacyWork.create();
-        const destination = path.join(work.directory, 'summary.pdf');
-        const { render } = await prepareSemanticReport(this.#rendererDirectory, work.directory, release, destination);
-        await request({ kind: 'runSemanticRelease', targetId, operationId: randomUUID(), prepared: { destination, render },
-          ...(fromSignal && { signalSnapshot: release.snapshot }) });
-        return fromSignal ? 'One public summary verified on incoming Signal' : 'One verified public summary';
-      } finally {
-        unlock?.();
-        await work?.close();
-      }
-    }
+    if (type === semanticType) throw workflowError('WORKFLOW_RETIRED', 'This workflow node is no longer available.');
     if (type === redactionType) {
       const started = performance.now();
       const runId = randomUUID();

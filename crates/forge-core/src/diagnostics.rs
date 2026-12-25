@@ -55,6 +55,7 @@ pub enum Action {
     ImportEditCopy,
     DiscardEditCopy,
     OpenAsset,
+    CopyAssetImage,
     DownloadAsset,
     RunPalette,
     RunMetadata,
@@ -119,6 +120,7 @@ impl Action {
             | Self::ImportEditCopy
             | Self::DiscardEditCopy
             | Self::OpenAsset
+            | Self::CopyAssetImage
             | Self::DownloadAsset
             | Self::ImportAssets
             | Self::RefreshImportedFiles
@@ -213,6 +215,11 @@ impl Action {
                 ("editSite", "Edit Web card"),
                 ("editWorkflow", "Edit workflow settings"),
                 ("editTypingTrainer", "Save Typing Trainer"),
+                ("editTranslationTrainer", "Save Translation Trainer"),
+                ("addTypingTrainer", "Add Typing Trainer"),
+                ("addTranslationTrainer", "Add Translation Trainer"),
+                ("pasteFromSpace", "Paste from Space into Schematic"),
+                ("pasteFromSchematic", "Paste from Schematic into Space"),
                 ("layoutSave", "Save Framework workspace"),
                 ("setSpaceColors", "Set object colors"),
                 ("setSpaceColor", "Set object color"),
@@ -231,6 +238,7 @@ impl Action {
                 ("forge.documents", "Create Documentation revision"),
                 ("forge.dataset", "Export Dataset worksheets from Signal"),
                 ("forge.content-redaction", "Render Content Redaction batch"),
+                ("retiredWorkflow", "Stop a retired workflow"),
                 (
                     "forge.semantic-deidentification",
                     "Render Semantic De-identification summary",
@@ -416,6 +424,7 @@ impl Action {
             Self::ArchiveRestore => "Restore project archive",
             Self::Apply => "Save Space change",
             Self::ImportAssets => "Import files",
+            Self::CopyAssetImage => "Copy image to clipboard",
             Self::RefreshImportedFiles => "Refresh imported files",
             Self::DirectoryChange => "Change working tree",
             Self::EditTextAsset => "Save file as a new version",
@@ -837,6 +846,7 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "CINEMA_PLAYER",
         "CINEMA_CAPTURE",
         "CINEMA_CHANGED",
+        "CLIPBOARD_UNAVAILABLE",
         "PRIVACY_WORK_UNAVAILABLE",
         "ASSET_UNAVAILABLE",
         "ARCHIVE_INVALID",
@@ -946,6 +956,7 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "VIDEO_UNAVAILABLE",
         "VIEWER_UNAVAILABLE",
         "WORKFLOW_FAILED",
+        "WORKFLOW_RETIRED",
         "IMPORTED_REFRESH_REJECTED",
         "CALENDAR_COMPLETION_FAILED",
         "WORKFLOW_INPUT_MISSING",
@@ -966,6 +977,7 @@ fn error_message(code: &str) -> Option<&'static str> {
         "CINEMA_PLAYER" => "Cinema could not control playback on this page.",
         "CINEMA_CAPTURE" => "A video frame could not be captured.",
         "CINEMA_CHANGED" => "The video page changed before the action completed.",
+        "CLIPBOARD_UNAVAILABLE" => "Forge could not write the image to the system clipboard.",
         "PRIVACY_WORK_UNAVAILABLE" => "The private workspace is unavailable.",
         "ASSET_UNAVAILABLE" => "The source file or asset version could not be read.",
         "AUDIO_SCOPE_UNAVAILABLE" => {
@@ -1098,6 +1110,7 @@ fn error_message(code: &str) -> Option<&'static str> {
         "WORKFLOW_FAILED" => {
             "The workflow action failed. Check the node status and its input connections."
         }
+        "WORKFLOW_RETIRED" => "This saved node is retired. Remove it or update the workflow.",
         "WORKFLOW_INPUT_MISSING" => {
             "The workflow node has no usable input. Connect the required files or assets."
         }
@@ -1212,7 +1225,22 @@ impl StoredEvent {
                 {
                     "Framework"
                 }
-                Action::Apply if operation == Some("editScheme") => "Schematic",
+                Action::Apply if matches!(operation, Some("editScheme" | "pasteFromSpace")) => {
+                    "Schematic"
+                }
+                Action::Apply
+                    if matches!(
+                        operation,
+                        Some(
+                            "addTypingTrainer"
+                                | "addTranslationTrainer"
+                                | "editTypingTrainer"
+                                | "editTranslationTrainer"
+                        )
+                    ) =>
+                {
+                    "Practice"
+                }
                 Action::Apply
                     if matches!(
                         operation,
@@ -1301,7 +1329,11 @@ impl StoredEvent {
                 Action::WorkflowStep
                     if matches!(
                         operation,
-                        Some("forge.content-redaction" | "forge.semantic-deidentification")
+                        Some(
+                            "forge.content-redaction"
+                                | "forge.semantic-deidentification"
+                                | "retiredWorkflow"
+                        )
                     ) =>
                 {
                     "Privacy"

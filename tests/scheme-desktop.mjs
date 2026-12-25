@@ -22,6 +22,7 @@ async function launch() {
   const app = await _electron.launch({ executablePath: electron, args: [root],
     env: { ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: profile } });
   await isolateClipboard(app);
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(window => !window.getParentWindow()).showInactive());
   await choose(app, run);
   return app;
 }
@@ -339,6 +340,104 @@ try {
     prompt: 'Describe the relationships', selections: [{ linkId, nodeId, pick: { kind: 'scheme' } }] });
   assert.equal(review.materials[0].manifest.kind, 'schemeGraph');
   assert.deepEqual(JSON.parse(review.materials[0].text), savedGraph);
+
+  const portal = (typeId, data) => ({
+    kind: 'portal', typeId, schemaVersion: 1, plainId: randomUUID(), payload: JSON.stringify(data),
+  });
+  const checklistGroup = randomUUID();
+  const fixtures = [
+    { label: 'Transfer notes', color: 'blue', position: { x: 1280, y: 920 }, size: { width: 240, height: 100 },
+      content: { kind: 'note', text: 'Первая строка\nSecond line' } },
+    { label: 'Linked note', color: 'amber', position: { x: 1580, y: 940 }, size: { width: 240, height: 100 },
+      content: { kind: 'note', text: 'Receiver' } },
+    { label: 'Shot list', position: { x: 1280, y: 1080 }, size: { width: 240, height: 180 },
+      content: portal('forge.checklist', { groups: [{ id: checklistGroup, label: 'Lighting' }],
+        items: [{ id: randomUUID(), label: 'Set key light', done: true, groupId: checklistGroup }] }) },
+    { label: 'Transfer arrow', color: 'red', position: { x: 1580, y: 1100 }, size: { width: 160.5, height: 75.75 },
+      content: portal('forge.space.arrow', { kind: 'straight', points: [{ x: .1, y: .2 }, { x: .95, y: .85 }] }) },
+  ].map(node => ({ ...node, id: randomUUID() }));
+  const retired = { id: randomUUID(), label: 'Semantic De-identification', position: { x: 1280, y: 1320 },
+    content: portal('forge.semantic-deidentification', { config: {}, output: [] }) };
+  for (const node of [...fixtures, retired]) await apply({ kind: 'add', node });
+  const filePath = path.join(run, 'transfer-reference.txt');
+  await writeFile(filePath, 'A reference file for the two canvases.');
+  await choose(app, filePath);
+  const imported = await call(page, 'importAssets', { projectId, operationId: randomUUID(),
+    baseRevision: (await view(page)).revision, position: { x: 1580, y: 1200 } });
+  const reference = imported.items[0];
+  assert(reference.asset && reference.nodeId, JSON.stringify(reference));
+  await apply({ kind: 'connect', id: randomUUID(), source: { nodeId: fixtures[0].id, portId: 'text' },
+    target: { nodeId: fixtures[1].id, portId: 'text' } });
+  const transferId = randomUUID();
+  const frame = { position: { x: 1240, y: 880 }, size: { width: 650, height: 590 } };
+  await apply({ kind: 'groupSelection', id: transferId, ids: [...fixtures.map(node => node.id), reference.nodeId, retired.id], frame });
+  await apply({ kind: 'renameGroup', id: transferId, label: 'Transfer group' });
+  await apply({ kind: 'setSpaceColors', ids: [transferId], color: 'teal' });
+  await chromeCommand(page, 'File', 'Revert to Saved Project…');
+  const spaceNode = id => space.locator('.react-flow__node[data-id="' + id + '"]');
+  await expect(spaceNode(retired.id).getByText('Retired node')).toBeVisible();
+  await button(page, 'New node').click();
+  await expect(page.getByRole('menuitem', { name: 'Semantic De-identification' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await button(space, 'Fit all').click();
+  await spaceNode(transferId).getByText('Transfer group', { exact: true }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Copy', exact: true }).click();
+  await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toMatch(/^FORGE-SPACE\/1/);
+  await enter(page, nodeId);
+  await canvas.focus();
+  await page.keyboard.press('Control+v');
+  const transferred = async () => (await graph()).groups.find(group => group.label === 'Transfer group');
+  await expect.poll(async () => (await transferred())?.members.length).toBe(5);
+  await expect(canvas.getByRole('alert')).toHaveText('One unsupported object or connection was skipped.');
+  const schematic = await graph();
+  const group = await transferred();
+  assert.equal(group.color, 'teal');
+  assert.deepEqual(group.frame.size, frame.size);
+  const members = group.members.map(id => schematic.elements.find(element => element.id === id));
+  const noteCopy = members.find(element => element.label === fixtures[0].label);
+  const linkedCopy = members.find(element => element.label === fixtures[1].label);
+  const checklistCopy = members.find(element => element.kind === 'checklist');
+  assert.equal(noteCopy.text, fixtures[0].content.text);
+  assert.equal(noteCopy.color, 'blue');
+  assert.equal(linkedCopy.position.x - noteCopy.position.x, 300);
+  assert.equal(checklistCopy.items[0].groupId, checklistCopy.checklistGroups[0].id);
+  assert.notEqual(checklistCopy.checklistGroups[0].id, checklistGroup);
+  assert.equal(checklistCopy.items[0].done, true);
+  assert(schematic.lines.some(line => line.from === noteCopy.id && line.to === linkedCopy.id && line.sourcePort === 'text'));
+  assert.equal(members.find(element => element.kind === 'asset').asset.versionId, reference.asset.versionId);
+  const arrowCopy = members.find(element => element.kind === 'arrow');
+  assert(Math.abs(arrowCopy.arrow.points[1].x * arrowCopy.width - 160.5 * .95) < .0001);
+
+  await button(panel, 'Fit all').click();
+  await canvas.getByText('Transfer group', { exact: true }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Copy', exact: true }).click();
+  await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toMatch(/^FORGE-SCHEME\/1/);
+  await button(page, 'Back').click();
+  await button(space, 'Reset view').click();
+  const returnBounds = await space.boundingBox();
+  assert(returnBounds);
+  await page.mouse.move(returnBounds.x + 950, returnBounds.y + 180);
+  await space.focus();
+  await page.keyboard.press('Control+v');
+  await expect.poll(async () => (await view(page)).space.groups.filter(group => group.label === 'Transfer group').length).toBe(2);
+  const result = (await view(page)).space;
+  const returned = result.groups.find(group => group.id !== transferId && group.label === 'Transfer group');
+  const returnedNodes = returned.members.map(id => result.nodes.find(node => node.id === id));
+  const noteBack = returnedNodes.find(node => node.label === fixtures[0].label);
+  const linkedBack = returnedNodes.find(node => node.label === fixtures[1].label);
+  assert.equal(noteBack.content.text, fixtures[0].content.text);
+  assert.equal(noteBack.color, 'blue');
+  assert.equal(returnedNodes.find(node => node.content.kind === 'asset').content.asset.versionId, reference.asset.versionId);
+  assert.equal(linkedBack.position.x - noteBack.position.x, 300);
+  assert(result.links.some(link => link.source.nodeId === noteBack.id && link.target.nodeId === linkedBack.id));
+  const transferLogs = async () => (await call(page, 'logsPage', { before: null, query: 'component:canvas' })).rows;
+  await expect.poll(transferLogs).toEqual(expect.arrayContaining([
+    expect.objectContaining({ summary: 'Paste from Space into Schematic', component: 'Schematic', outcome: 'success',
+      details: expect.objectContaining({ nodeId }) }),
+    expect.objectContaining({ summary: 'Paste from Schematic into Space', component: 'Canvas', outcome: 'success' }),
+  ]));
+  assert.doesNotMatch(JSON.stringify(await transferLogs()), /Первая строка|transfer-reference\.txt/);
+  savedGraph = await graph();
 } finally {
   await app.close();
 }

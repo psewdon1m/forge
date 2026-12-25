@@ -5,6 +5,7 @@ import path from 'node:path';
 import executablePath from 'electron';
 import { _electron, expect } from '@playwright/test';
 import { chromeCommand } from './chrome-command.mjs';
+import { translationExercises } from '../ui/src/translation-training.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
 const parent = path.join(root, '.local', 'qualification');
@@ -21,7 +22,9 @@ try {
   page.on('pageerror', error => console.error(error));
   page.setDefaultTimeout(18_000);
   await app.evaluate(({ BrowserWindow, dialog }, directory) => {
-    BrowserWindow.getAllWindows()[0].setBounds({ width: 1400, height: 950 });
+    const window = BrowserWindow.getAllWindows()[0];
+    window.setBounds({ width: 1400, height: 950 });
+    window.showInactive();
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] });
   }, run);
   const api = async (method, input) => {
@@ -163,7 +166,82 @@ try {
   assert.equal(remaining.length, 1);
   assert.equal(remaining[0].id, copy.id);
   assert.equal(data(remaining[0]).lastResult, undefined);
-  console.log('Typing Trainer passed. Evidence:', run);
+  await chromeCommand(page, 'File', 'Revert to Saved Project…');
+  await chromeCommand(page, 'New node', 'Translation Trainer');
+  const translationNodes = async () => (await view()).space.nodes.filter(n => n.content.typeId === 'forge.translation-trainer');
+  const [translationNode] = await translationNodes();
+  await page.getByRole('button', { name: 'Fit all', exact: true }).first().click();
+  await card(translationNode.id).dblclick();
+
+  const translation = page.getByRole('region', { name: 'Translation exercise', exact: true });
+  const direction = translation.getByLabel('Translation direction');
+  const answer = translation.getByRole('textbox', { name: 'Your translation' });
+  const prompt = translation.locator('.translation-prompt p');
+  const translationClick = name => translation.getByRole('button', { name, exact: true }).click();
+  const answerFrom = async (direction, category) => {
+    const text = await prompt.innerText();
+    const exercise = translationExercises({ direction, category }).find(item => item.source === text);
+    assert(exercise);
+    await answer.fill(exercise.answers.at(-1).toUpperCase());
+    await answer.press('Enter');
+    await expect(translation.getByRole('region', { name: 'Translation feedback' })).toContainText('Matches a reference');
+  };
+  await expect(direction).toHaveValue('ruEn');
+  await expect(translation.getByRole('radio', { name: 'Expressions' })).toBeChecked();
+  await expect(translation.getByRole('radio', { name: 'Words', exact: true })).toHaveCount(0);
+  await translationClick('Start practice');
+  await expect(prompt).toHaveAttribute('lang', 'ru');
+  await expect(answer).toBeFocused();
+  const beforeToggle = await prompt.innerText();
+  await translationClick('Hide practice settings');
+  await expect(prompt).toHaveText(beforeToggle);
+  await answerFrom('ruEn', 'expressions');
+  await translationClick('Next');
+  await expect(prompt).not.toHaveText(beforeToggle);
+  await translationClick('Skip');
+  await expect(translation.getByRole('region', { name: 'Translation feedback' })).toContainText('Skipped');
+  await translationClick('Next');
+  await answer.fill('This wording is deliberately outside the reference set.');
+  await translationClick('Check translation');
+  await expect(translation.getByRole('region', { name: 'Translation feedback' })).toContainText('Compare your translation');
+  await translationClick('Accept my translation');
+  await translationClick('Finish');
+  await expect.poll(async () => data((await translationNodes())[0]).lastResult).toEqual({
+    direction: 'ruEn', category: 'expressions', total: 3, matched: 1, selfAccepted: 1, skipped: 1,
+  });
+
+  await translationClick('Show practice settings');
+  await direction.selectOption('enRu');
+  await translation.getByRole('radio', { name: 'Sentences' }).check();
+  await translationClick('Start practice');
+  await expect(prompt).toHaveAttribute('lang', 'en');
+  await expect(answer).toHaveAttribute('lang', 'ru');
+  await answerFrom('enRu', 'sentences');
+  await translationClick('Finish');
+  const expected = { direction: 'enRu', category: 'sentences', total: 1, matched: 1, selfAccepted: 0, skipped: 0 };
+  await expect.poll(async () => data((await translationNodes())[0]).lastResult).toEqual(expected);
+  await chromeCommand(page, 'File', 'Revert to Saved Project…');
+  await page.getByRole('button', { name: 'Fit all', exact: true }).first().click();
+  await card(translationNode.id).dblclick();
+  await expect(direction).toHaveValue('enRu');
+  await expect(translation.getByRole('radio', { name: 'Sentences' })).toBeChecked();
+  await translation.getByText('Last result', { exact: true }).first().click();
+  await expect(translation.getByRole('region', { name: 'Last result' })).toContainText('English → Russian');
+  const [translationOriginal] = await translationNodes();
+  await apply({ kind: 'paste', nodes: [translationOriginal], groups: [], links: [] });
+  const translationCopies = await translationNodes();
+  assert.deepEqual(data(translationCopies[0]).lastResult, expected);
+  assert.deepEqual(data(translationCopies[1]), { direction: 'enRu', category: 'sentences' });
+  assert(!translationOriginal.content.payload.includes('deliberately'));
+  const practiceLogs = async () => (await api('logsPage', { before: null, query: 'component:practice' })).rows;
+  await expect.poll(practiceLogs).toEqual(expect.arrayContaining([
+    expect.objectContaining({ summary: 'Add Translation Trainer', outcome: 'success' }),
+    expect.objectContaining({ summary: 'Save Translation Trainer', outcome: 'success',
+      details: expect.objectContaining({ nodeId: translationNode.id }) }),
+    expect.objectContaining({ summary: 'Save Typing Trainer', outcome: 'success' }),
+  ]));
+  assert.doesNotMatch(JSON.stringify(await practiceLogs()), /deliberately|ab в9|selfAccepted/);
+  console.log('Typing Trainer and Translation Trainer passed. Evidence:', run);
 } catch (error) {
   const page = await app.firstWindow();
   console.error((await page.locator('body').innerText()).slice(0, 3000));

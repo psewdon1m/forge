@@ -13,6 +13,8 @@ export const schematicLogQuery = 'component:schematic';
 export const filesLogQuery = 'component:files';
 export const canvasLogQuery = 'component:canvas';
 export const cinemaLogQuery = 'component:cinema';
+export const practiceLogQuery = 'component:practice';
+export const clipboardImageLogQuery = 'Copy image to clipboard';
 export const componentsLogQuery = 'component:components';
 export const updatesLogQuery = 'component:updates';
 export const privacyLogQuery = 'component:privacy';
@@ -22,16 +24,17 @@ const editorLogQuery = 'component:editor';
 const cleanerModes = { balance: 'Balance', full: 'Full', safe: 'Safe', uncompromising: 'Uncompromising' } as const;
 const shortcutFilters = [
   { label: 'Editor', query: editorLogQuery, help: 'Show video renders and problems saving photo or video adjustments.' },
-  { label: 'Canvas', query: canvasLogQuery, help: 'Show canvas changes and group membership updates on Space, plus Schematic activity.' },
-  { label: 'Schematic', query: schematicLogQuery, help: 'Show Schematic graph edits and PDF and JSON activity.' },
-  { label: 'Cinema', query: cinemaLogQuery, help: 'Show ZIP exports, hard reloads, and playback or capture failures.' },
-  { label: 'Files', query: filesLogQuery, help: 'Show imports through the dialog, drag and drop or clipboard, and failures opening HTML previews.' },
+  { label: 'Canvas', query: canvasLogQuery, help: 'Show canvas changes, group membership updates and transfers between Space and Schematic.' },
+  { label: 'Schematic', query: schematicLogQuery, help: 'Show Schematic graph edits, transfers from Space and PDF and JSON activity.' },
+  { label: 'Cinema', query: cinemaLogQuery, help: 'Show captures, ZIP exports, hard reloads, and playback or frame capture failures.' },
+  { label: 'Files', query: filesLogQuery, help: 'Show imports, Copy image results, and failures opening HTML previews.' },
   { label: 'Framework', query: frameworkLogQuery, help: 'Show Framework imports, Auto Mask, workspace saves and frame exports.' },
   { label: 'Metadata', query: metadataLogQuery, help: 'Show Metadata Inspection, Cleaner and runtime events.' },
   { label: 'Components', query: componentsLogQuery, help: 'Show downloadable component operations and preparation of the built-in components.' },
   { label: 'Pipeline', query: pipelineLogQuery, help: 'Show batch runs, preview and sample read failures, and monitor backend decisions in Pipeline.' },
   { label: 'Web', query: 'component:web', help: 'Show VLESS connection changes for Web and Sources and hard reloads in Web.' },
   { label: 'Research', query: 'component:research', help: 'Show transcription results, cancellations and provider errors.' },
+  { label: 'Practice', query: practiceLogQuery, help: 'Show creation and saves for Typing Trainer and Translation Trainer. Exercise text and answers stay out of Logs.' },
   { label: 'Image scopes', query: imageScopesLogQuery, help: 'Show failed sample reads, monitor backend decisions and measurement failures on Space.' },
   { label: 'Updates', query: updatesLogQuery, help: 'Show Stable request limits, release verification and update preparation events.' },
 ] as const;

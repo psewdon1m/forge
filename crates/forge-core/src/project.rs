@@ -2918,6 +2918,7 @@ fn reason(edit: &Change) -> &'static str {
         Change::EditSources { .. } => "editSources",
         Change::EditWorkflow { .. } => "editWorkflow",
         Change::EditTypingTrainer { .. } => "editTypingTrainer",
+        Change::EditTranslationTrainer { .. } => "editTranslationTrainer",
         Change::PublishWorkflow { .. } => "runWorkflow",
         Change::EditSite { .. } => "editSite",
         Change::EditCinema { .. } => "editCinema",

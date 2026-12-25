@@ -18,6 +18,8 @@ Choose **Editor** in Logs to find video renders and failed writes of photo or vi
 
 Choose **Files** in Logs or **View import logs** in Workspace settings. Import events identify the dialog, drag and drop, or clipboard. They include file counts, duration and the resulting revision where available. For dialog imports the duration starts after file selection. Canvas publication and preview loading occur after the measured request. A rejected drop can log a warning before any file is copied. Use the import status on the canvas to see whether the drop lacked local paths, landed outside a supported target or arrived while the project was busy. Interactive imports limit the search for unregistered working copies. This keeps a large project tree from delaying the import.
 
+**Copy image to clipboard** records whether Forge wrote the selected Space image as PNG to the system clipboard. Use **Settings → Workspace → View Copy image logs** to open the results. The event omits file names and all image data.
+
 **Open HTML preview** records failures preparing the isolated HTML viewer. It includes the file card ID and a controlled error code. The file contents and preview address are excluded.
 
 ## Web and Sources
@@ -26,11 +28,11 @@ Choose **Web** in Logs for hard reload requests in Web and the result of explici
 
 ## Schematic and Cinema
 
-Choose **Schematic** in Logs or **View Schematic logs** in **Settings → Workspace** to find graph edits and PDF and JSON activity. The PDF export event reports the result and elapsed time. Schematic writes one Fit all page and leaves the current view in place. **Canvas** also includes Schematic activity.
+Choose **Schematic** in Logs or **View Schematic logs** in **Settings → Workspace** to find graph edits and PDF and JSON activity. The PDF export event reports the result and elapsed time. Schematic writes one Fit all page and leaves the current view in place. **Canvas** also includes Schematic activity. Transfers appear as **Paste from Space into Schematic** and **Paste from Schematic into Space**. Logs omits the contents of the clipboard.
 
 Use **View Canvas logs** in **Settings → Workspace** for canvas diagnostics. Search for **group membership** to find Space moves, resizes, grouping and deletion requests that updated framed memberships. The event contains the number of groups updated and the project revision. Routine successful moves and resizes are Debug events. Schematic and Pipeline save their membership changes as part of their graph edits.
 
-Choose **Cinema** in Logs or **View Cinema logs** in **Settings → Playback** to find ZIP exports, hard reload requests, and failed attempts to play, pause or capture a frame. A ZIP export includes the trigger, its result and a reference for related events from the same Signal. The records omit URLs, chat content and capture data.
+Choose **Cinema** in Logs or **View Cinema logs** in **Settings → Playback** to find ZIP exports, hard reload requests, capture results and failed attempts to play or pause. A ZIP export includes the trigger, its result and a reference for related events from the same Signal. The records omit URLs, chat content and capture data.
 
 ## Framework
 
@@ -46,15 +48,15 @@ Choose **Image scopes** in Logs or **View image scope logs** in **Settings → P
 
 Events use controlled operation names and error codes. Model prompts, clicked coordinates, media, local paths and model download URLs are excluded from the audit export.
 
-## Research and Typing Trainer
+## Research and practice nodes
 
 Choose **Research** in Logs to find audio transcription attempts. Use the result, duration and event reference to follow up. The diagnostic record omits the recording, transcript and provider address. A canceled run has the canceled outcome. Missing local Whisper and a run with no detected speech are warnings.
 
-Search for **Save Typing Trainer** for saved practice changes and save failures. The diagnostics omit custom passages, typed material and result values.
+Choose **Practice** in Logs or **View practice logs** in **Settings → Workspace** to find creation and save events for Typing Trainer and Translation Trainer. The diagnostics omit passages, answers and result values.
 
 ## File analysis
 
-Use **Metadata** in Logs or **View Metadata logs** in **Settings → File analysis** to filter those events. Metadata Inspection records the result and duration of extended scans and exports. Search **component:Privacy** for redaction mask searches, disclosure review and approval, and verified render results. Search **component:Dataset** for worksheet export from Signal. Progress polls and preview reads are omitted. Metadata Cleaner records Safe or Uncompromising along with the completed and failed file counts. Historical and compatibility runs can show Balance or Full. A partial batch is logged as a warning. Open the linked Dataset for per-file details, including PDFs withheld because page rendering failed, and the field groups removed from successful files.
+Use **Metadata** in Logs or **View Metadata logs** in **Settings → File analysis** to filter those events. Metadata Inspection records the result and duration of extended scans and exports. Search **component:Privacy** for redaction mask searches and verified render results. A saved retired workflow that received a Signal can produce **Stop a retired workflow**. Search **component:Dataset** for worksheet export from Signal. Progress polls and preview reads are omitted. Metadata Cleaner records Safe or Uncompromising along with the completed and failed file counts. Historical and compatibility runs can show Balance or Full. A partial batch is logged as a warning. Open the linked Dataset for per-file details, including PDFs withheld because page rendering failed, and the field groups removed from successful files.
 
 **Prepare signed Metadata runtime** records the result of an installation attempt and identifies descriptor, download or installer failures. Settings shows the current state and lets the user retry. The event payload omits metadata values, source or destination paths, recognition prompts and reports.
 

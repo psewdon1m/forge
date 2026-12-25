@@ -1,5 +1,7 @@
 # Semantic De-identification assertion profile
 
+This reference describes historical reports and saved project data for the retired node.
+
 `semantic-assertion-ru-en-v1` extracts document processing status and receipt confirmation from complete supported Russian or English clauses. Structured JSON continues to use the typed fields `processingStatus` and `receiptConfirmed`. Text in DOCX and trusted visible-page OCR uses the same clause profile as text files.
 
 The profile recognizes direct status clauses and active or passive receipt clauses. It binds an explicit negation to the predicate. A stale English progress statement does not provide a current status. Conditional clauses, questions, instructions, indirect speech and incompatible clause shapes provide no evidence for a permitted fact. Quoted and fenced text stays outside assertion extraction. Supported example, instruction, template and draft section headings suspend assertions until an explicit observed-facts or final-status heading. Unrecognizable source conventions can require manual preparation or review.

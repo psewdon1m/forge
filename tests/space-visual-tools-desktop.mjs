@@ -30,8 +30,15 @@ const app = await _electron.launch({ executablePath, args: [root], env: {
 try {
   const page = await app.firstWindow();
   await isolateClipboard(app);
-  await app.evaluate(({ clipboard }) => {
-    clipboard.writeImage = image => { globalThis.forgeWrittenClipboard = { size: image.getSize(), bytes: image.toPNG().toString('base64') }; };
+  await app.evaluate(({ clipboard, nativeImage }) => {
+    clipboard.write = async items => {
+      const blob = await items[0]?.getType('image/png');
+      if (blob) {
+        const bytes = Buffer.from(await blob.arrayBuffer());
+        const image = nativeImage.createFromBuffer(bytes);
+        globalThis.forgeWrittenClipboard = { size: image.getSize(), pixels: image.toBitmap().toString('base64') };
+      }
+    };
   });
   page.setDefaultTimeout(18_000);
   const png = path.join(run, 'red.png');
@@ -92,7 +99,23 @@ try {
   await expect(operationNotice(page, 'Copy image', 'success')).toBeVisible();
   const copied = await app.evaluate(() => globalThis.forgeWrittenClipboard);
   assert.deepEqual(copied.size, { width: 16, height: 16 });
-  assert.equal(copied.bytes, red);
+  const originalPixels = await app.evaluate(({ nativeImage }, base64) =>
+    nativeImage.createFromBuffer(Buffer.from(base64, 'base64')).toBitmap().toString('base64'), red);
+  assert.equal(copied.pixels, originalPixels);
+  const copyLogs = async () => (await api('logsPage', { before: null, query: 'Copy image to clipboard' })).rows;
+  await expect.poll(copyLogs).toEqual(expect.arrayContaining([expect.objectContaining({
+    component: 'Files', outcome: 'success', summary: 'Copy image to clipboard',
+    details: expect.objectContaining({ nodeId: photo.id }),
+  })]));
+  await app.evaluate(({ clipboard }) => { clipboard.write = async () => { throw new Error('Fixture clipboard locked'); }; });
+  await card(photo.id).locator('.card-head').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Copy image', exact: true }).click();
+  await expect(operationNotice(page, 'Copy image', 'failed')).toBeVisible();
+  await expect.poll(copyLogs).toEqual(expect.arrayContaining([expect.objectContaining({
+    component: 'Files', outcome: 'error', details: expect.objectContaining({ nodeId: photo.id }),
+    error: expect.objectContaining({ code: 'CLIPBOARD_UNAVAILABLE' }),
+  })]));
+  assert.doesNotMatch(JSON.stringify(await copyLogs()), /red\.png|Fixture clipboard locked/);
   await card(photo.id).locator('.card-head').click({ button: 'right' });
   await page.getByRole('menuitem', { name: /Copy node/ }).click();
   await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toMatch(/^FORGE-SPACE\/1/);

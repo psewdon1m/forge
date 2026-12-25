@@ -148,7 +148,9 @@ export type SchemeElement = {
   id: string; kind: SchemeKind; position: ProjectPosition; width: number; height: number; text: string; angle?: number;
   color?: SpaceColor;
   asset?: AssetRef;
+  label?: string;
   items?: ChecklistItem[];
+  checklistGroups?: ChecklistGroup[];
   background?: EditorBackground;
   frame?: EditorFrame;
   transform?: EditorTransform;
@@ -559,8 +561,9 @@ export type ProjectChange =
   | ({ kind: 'editChecklist'; id: string } & ChecklistData)
   | ({ id: string } & DatasetChange)
   | { kind: 'editDataset'; id: string; edit: DatasetWorkbookEdit }
-  | { kind: 'editScheme'; id: string; document: SchemeDocument }
+  | { kind: 'editScheme'; id: string; document: SchemeDocument; pastedFromSpace?: true }
   | { kind: 'editTypingTrainer'; id: string; document: import('./typing-training').TypingDocument }
+  | { kind: 'editTranslationTrainer'; id: string; document: import('./translation-training').TranslationDocument }
   | { kind: 'editWorkflow'; id: string; config: import('./workflow-controls').WorkflowConfig | import('./exposure-analysis').ExposureSettings }
   | { kind: 'editCalendar'; id: string; entries: CalendarEntry[] }
   | { kind: 'editSources'; id: string; links: SourceBookmark[] }
@@ -578,7 +581,7 @@ export type ProjectChange =
   | { kind: 'renameGroup'; id: string; label: string | null }
   | { kind: 'resizeGroup'; id: string; frame: ProjectGroupFrame; members: string[]; groupMembership?: GroupMembership[] }
   | { kind: 'ungroup'; id: string }
-  | { kind: 'paste'; nodes: ProjectNode[]; groups: ProjectGroup[]; links?: DataLink[]; clipboardFiles?: ClipboardFile[]; captureEditorPresets?: true }
+  | { kind: 'paste'; nodes: ProjectNode[]; groups: ProjectGroup[]; links?: DataLink[]; clipboardFiles?: ClipboardFile[]; captureEditorPresets?: true; pastedFromSchematic?: true }
   | { kind: 'undo' }
   | { kind: 'redo' }
   | { kind: 'restoreRevision'; revision: number };
@@ -709,10 +712,11 @@ export type ModelResult = { id: string; occurredAt: number; provider: ModelProvi
 export type SiteBounds = { x: number; y: number; width: number; height: number };
 export type SiteAction = 'cinema-play' | 'cinema-pause' | 'back' | 'forward' | 'reload' | 'hard-reload' | 'mute' | 'disable-proxy' | 'login' | 'discard-login' | 'save-download' | 'cancel-download' | 'dismiss-download' | 'clear';
 export type SiteCommand = { action: 'go'; address: string } | { action: 'set-proxy'; link: string } |
-  { action: 'cinema-focus'; journal: boolean } | { action: SiteAction };
+  { action: 'cinema-focus'; journal: boolean } | { action: 'cinema-notice'; png: string } |
+  { action: 'cinema-expand' | 'cinema-restore' } | { action: SiteAction };
 export type SiteState = {
   address: string; publicUrl: string | null; muted: boolean; proxy: 'off' | 'connecting' | 'on' | 'error'; title: string; status: string; level: 'ready' | 'error' | 'loading';
-  canBack: boolean; canForward: boolean; hasPage: boolean; loginOrigin: string | null; loginOpen: boolean; clearing: boolean;
+  canBack: boolean; canForward: boolean; hasPage: boolean; cinemaFullscreen: boolean; loginOrigin: string | null; loginOpen: boolean; clearing: boolean;
   download: { phase: 'approval' | 'choosing' | 'saving' | 'saved' | 'error' | 'canceled'; message: string; name: string | null; bytes: number | null } | null;
 };
 export type LogsPage = LogsHealth & { rows: LogsRow[]; older: LogsCursor | null; storage: LogStorage };
@@ -830,10 +834,11 @@ declare global {
           width: number; height: number; svg: string }): Promise<Reply<boolean>>;
         siteAttach(input: { projectId: string; nodeId: string; lease: string; sourceUrl?: string; sourceId?: string }): Promise<Reply<boolean>>;
         siteDetach(lease: string): Promise<Reply<boolean>>;
-        siteBounds(input: { lease: string; bounds: SiteBounds | null }): Promise<Reply<boolean>>;
+        siteBounds(input: { lease: string; bounds: SiteBounds | null; cinemaChat?: boolean }): Promise<Reply<boolean>>;
+        siteForeground(input: { lease: string; rectangles: SiteBounds[] }): Promise<Reply<boolean>>;
         cinemaPalette(input: { projectId: string; nodeId: string }): Promise<Reply<Swatch[]>>;
         cinemaEdit(input: { lease: string; action: CinemaAction }): Promise<Reply<{ revision: number; journal: CinemaJournal }>>;
-        onCinemaShortcut(listener: (value: { lease: string; action: 'capture' | 'toggle' }) => void): () => void;
+        onCinemaShortcut(listener: (value: { lease: string; action: 'capture' | 'toggle' | 'compose' }) => void): () => void;
         siteCommand(input: { lease: string } & SiteCommand): Promise<Reply<boolean>>;
         sitePreview(input: { projectId: string; nodeId: string; loaded?: boolean }): Promise<Reply<{ image: string; playing?: boolean } | null>>;
         sourceGateStatus(input: { projectId: string; nodeId: string }): Promise<Reply<NonNullable<SiteState['proxy']>>>;

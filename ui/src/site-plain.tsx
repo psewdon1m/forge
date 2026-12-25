@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { formatBytes } from './byte-size';
-import { ArrowLeft, ArrowRight, Camera, Download, Flame, Maximize, Minimize, Network, Pause, Play, Search, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Camera, Download, Flame, Maximize, Network, Pause, Play, Search, Volume2, VolumeX } from 'lucide-react';
 import type { CinemaAction, SiteBounds, SiteCommand, SiteState } from './project-api';
 import { ProjectDialog } from './project-chrome';
 import { CinemaJournalPanel, cinemaTimecode, type CinemaControls } from './cinema-journal';
@@ -20,15 +20,33 @@ type Props = {
   cinema?: CinemaControls;
 };
 
-function clippedBounds(host: HTMLElement): SiteBounds | null {
+function clippedBounds(host: HTMLElement, fullscreen: boolean): SiteBounds | null {
   const stage = host.getBoundingClientRect();
-  const container = host.closest('.site-shell')?.getBoundingClientRect();
+  const container = host.closest(fullscreen ? '.cinema-stage' : '.site-shell')?.getBoundingClientRect();
   if (!container) return null;
   const x = Math.ceil(Math.max(0, container.left, stage.left));
   const y = Math.ceil(Math.max(0, container.top, stage.top));
   const width = Math.floor(Math.min(window.innerWidth, container.right, stage.right)) - x;
   const height = Math.floor(Math.min(window.innerHeight, container.bottom, stage.bottom)) - y;
   return width > 0 && height > 0 ? { x, y, width, height } : null;
+}
+
+function fullscreenNotice(message: string) {
+  // Native site views sit above the renderer, so paint the same notice into a small native overlay.
+  const canvas = document.createElement('canvas');
+  const context = canvas.getContext('2d');
+  if (!context) return;
+  const font = '12px "IBM Plex Mono", monospace';
+  context.font = font;
+  canvas.width = Math.min(480, Math.ceil(context.measureText(message).width) + 24);
+  canvas.height = 28;
+  context.fillStyle = '#151514';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = '#fff';
+  context.font = font;
+  context.textBaseline = 'middle';
+  context.fillText(message, 12, 14, canvas.width - 24);
+  return canvas.toDataURL('image/png');
 }
 
 export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, sourceId, inheritedProxy, busy, visible, onEscape, onWheelBack, onSaveUrl, cinema }: Props) {
@@ -43,10 +61,11 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, sour
   const [proxyBusy, setProxyBusy] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [journalOpen, setJournalOpen] = useState(Boolean(cinema));
-  const [expanded, setExpanded] = useState(false);
-  const chatOpen = journalOpen && !expanded;
+  const [fullscreenChatOpen, setFullscreenChatOpen] = useState(false);
+  const fullscreen = state?.cinemaFullscreen === true;
+  const chatOpen = fullscreen ? fullscreenChatOpen : journalOpen;
   const [testing, setTesting] = useState(false);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<{ message: string }>();
   const note = useRef<HTMLTextAreaElement>(null);
   const cinemaNotice = useRef<number>(undefined);
   const openedAddress = useRef<string>(undefined);
@@ -64,10 +83,15 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, sour
   const cinemaAvailable = Boolean(connected && state?.publicUrl && state.level === 'ready' && state.hasPage);
   const showNotice = (message: string) => {
     window.clearTimeout(cinemaNotice.current);
-    setNotice(message);
-    cinemaNotice.current = window.setTimeout(() => setNotice(''), 1900);
+    setNotice({ message });
+    cinemaNotice.current = window.setTimeout(() => setNotice(undefined), 1900);
   };
   useEffect(() => () => window.clearTimeout(cinemaNotice.current), []);
+  useEffect(() => {
+    if (!fullscreen || !notice) return;
+    const png = fullscreenNotice(notice.message);
+    if (png) void api?.siteCommand({ lease, action: 'cinema-notice', png }).catch(() => {});
+  }, [api, fullscreen, lease, notice]);
 
   async function editJournal(action: CinemaAction) {
     if (!cinema) return false;
@@ -87,20 +111,22 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, sour
     return Boolean(result.journal);
   }
 
-  function toggleJournal() {
+  function toggleJournal(focusComposer: boolean) {
     if (!cinema || !api) return;
     const next = !chatOpen;
-    setExpanded(false);
-    setJournalOpen(next);
-    void api.siteCommand({ lease, action: 'cinema-focus', journal: next }).catch(() => {}).finally(() => {
-      if (next) note.current?.focus({ preventScroll: true });
-    });
+    if (fullscreen) setFullscreenChatOpen(next);
+    else setJournalOpen(next);
+    if (focusComposer) {
+      void api.siteCommand({ lease, action: 'cinema-focus', journal: next }).catch(() => {}).finally(() => {
+        if (next) note.current?.focus({ preventScroll: true });
+      });
+    }
   }
 
-  const shortcut = useEffectEvent((action: 'capture' | 'toggle') => {
+  const shortcut = useEffectEvent((action: 'capture' | 'toggle' | 'compose') => {
     if (!visible || confirmClear || state?.loginOpen) return;
-    if (action === 'toggle') toggleJournal();
-    else void editJournal({ kind: 'capture' });
+    if (action === 'capture') void editJournal({ kind: 'capture' });
+    else toggleJournal(action === 'compose');
   });
   const rememberCinema = useEffectEvent((address: string) => {
     if (!cinema || openedAddress.current === address) return;
@@ -114,17 +140,26 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, sour
     if (!cinemaEnabled || !api) return;
     const unsubscribe = api.onCinemaShortcut(event => { if (event.lease === lease) shortcut(event.action); });
     const keydown = (event: KeyboardEvent) => {
-      const capture = event.key === 'Tab' && !event.shiftKey;
-      const chat = event.code === 'KeyJ' && event.shiftKey;
-      if (!visible || confirmClear || state?.loginOpen || !event.ctrlKey || (!capture && !chat) ||
-        event.altKey || event.metaKey || event.isComposing) return;
+      if (!visible || confirmClear || state?.loginOpen || event.altKey || event.metaKey || event.isComposing) return;
+      if (fullscreen && event.key === 'Escape' && !event.ctrlKey && !event.shiftKey &&
+          !document.querySelector('.cinema-journal-host:not([hidden]) .cinema-entry-menu')) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!event.repeat) void api.siteCommand({ lease, action: 'cinema-restore' }).catch(() => {});
+        return;
+      }
+      const tab = event.key === 'Tab' && !event.shiftKey;
+      const compose = event.ctrlKey && event.code === 'KeyJ' && event.shiftKey;
+      const editing = event.target instanceof Element &&
+        event.target.closest('input, textarea, select, [contenteditable="true"], [role="menu"]');
+      if (!compose && (!tab || (!event.ctrlKey && editing))) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (!event.repeat) shortcut(capture ? 'capture' : 'toggle');
+      if (!event.repeat) shortcut(compose ? 'compose' : event.ctrlKey ? 'capture' : 'toggle');
     };
     window.addEventListener('keydown', keydown, true);
     return () => { unsubscribe(); window.removeEventListener('keydown', keydown, true); };
-  }, [api, lease, cinemaEnabled, visible, confirmClear, state?.loginOpen]);
+  }, [api, lease, cinemaEnabled, visible, confirmClear, state?.loginOpen, fullscreen]);
 
   useEffect(() => {
     if (cinemaEnabled && visible && cinemaAvailable && state?.publicUrl) rememberCinema(state.publicUrl);
@@ -156,6 +191,7 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, sour
     const unsubscribe = api.onSiteState(event => {
       if (!mounted || event.lease !== lease) return;
       setState(event.state);
+      if (!event.state.cinemaFullscreen) setFullscreenChatOpen(false);
       const next = event.state.address;
       if (next && next !== lastAddress.current) {
         lastAddress.current = next;
@@ -193,11 +229,12 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, sour
     if (!api || !host || !connected) return;
     const publishBounds = () => {
       // The embedded browser is a native view above the Forge renderer.
-      const bounds = visible && !confirmClear ? clippedBounds(host) : null;
-      const serialized = JSON.stringify(bounds);
+      const bounds = visible && !confirmClear ? clippedBounds(host, fullscreen) : null;
+      const cinemaChat = fullscreen && chatOpen;
+      const serialized = JSON.stringify({ bounds, cinemaChat });
       if (serialized === lastBounds.current) return;
       lastBounds.current = serialized;
-      void api?.siteBounds({ lease, bounds }).catch(() => {});
+      void api.siteBounds({ lease, bounds, cinemaChat }).catch(() => {});
     };
     const resize = new ResizeObserver(publishBounds);
     resize.observe(host);
@@ -211,7 +248,43 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, sour
       window.removeEventListener('scroll', publishBounds, true);
       window.removeEventListener('resize', publishBounds);
     };
-  }, [api, lease, connected, visible, confirmClear, chatOpen]);
+  }, [api, lease, connected, visible, confirmClear, chatOpen, fullscreen]);
+
+  useEffect(() => {
+    if (!api || !connected || !visible || fullscreen || confirmClear) return;
+    const help = document.querySelector('.control-help');
+    const notices = document.querySelector('.operation-notices');
+    let pending = 0;
+    const schedule = () => {
+      window.cancelAnimationFrame(pending);
+      pending = window.requestAnimationFrame(() => {
+        const overlays = Array.from(document.querySelectorAll('.control-help:popover-open, .operation-notice'));
+        const rectangles = overlays.flatMap(element => {
+          const box = element.getBoundingClientRect();
+          const x = Math.max(0, Math.floor(box.left));
+          const y = Math.max(0, Math.floor(box.top));
+          const width = Math.min(innerWidth, Math.ceil(box.right)) - x;
+          const height = Math.min(innerHeight, Math.ceil(box.bottom)) - y;
+          return width > 0 && height > 0 ? [{ x, y, width, height }] : [];
+        });
+        void api.siteForeground({ lease, rectangles }).catch(() => {});
+      });
+    };
+    const changes = new MutationObserver(schedule);
+    for (const element of [help, notices]) {
+      if (element) changes.observe(element, { attributes: true, childList: true, subtree: true, characterData: true });
+    }
+    help?.addEventListener('toggle', schedule);
+    window.addEventListener('resize', schedule);
+    schedule();
+    return () => {
+      changes.disconnect();
+      help?.removeEventListener('toggle', schedule);
+      window.removeEventListener('resize', schedule);
+      window.cancelAnimationFrame(pending);
+      void api.siteForeground({ lease, rectangles: [] }).catch(() => {});
+    };
+  }, [api, connected, visible, fullscreen, confirmClear, lease]);
 
   async function run(command: SiteCommand) {
     if (!api || !connected) return;
@@ -254,7 +327,7 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, sour
   const download = state?.download;
   const displayStatus = error || state?.status || 'Opening browser…';
   const audioLabel = (state?.muted ? 'Unmute ' : 'Mute ') + (cinema ? 'Cinema' : 'Web');
-  return <div className="site-panel" aria-label={cinema ? 'Cinema controls' : 'Web controls'}>
+  return <div className="site-panel" data-cinema-fullscreen={fullscreen || undefined} aria-label={cinema ? 'Cinema controls' : 'Web controls'}>
     <div className="site-toolbar">
       <button aria-label="Previous page" title="Previous page" disabled={locked || !state?.canBack}
         onClick={() => { void run({ action: 'back' }); }}><ArrowLeft size={15} aria-hidden /></button>
@@ -287,15 +360,15 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, sour
         onClick={() => { void run({ action: 'cinema-play' }); }}><Play size={15} /></button>
       <button type="button" aria-label="Pause video" title="Pause video" disabled={!cinemaAvailable}
         onClick={() => { void run({ action: 'cinema-pause' }); }}><Pause size={15} /></button>
-      <button type="button" aria-label={expanded ? 'Restore player' : 'Expand player'} title={expanded ? 'Restore player' : 'Expand player'}
-        aria-pressed={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? <Minimize size={15} /> : <Maximize size={15} />}</button>
+      <button type="button" aria-label="Expand player" title="Expand player (Esc to return)" disabled={!cinemaAvailable}
+        onClick={() => { void run({ action: 'cinema-expand' }); }}><Maximize size={15} /></button>
       <button type="button" aria-label="Capture frame" title="Capture frame (Ctrl+Tab)" disabled={!cinemaAvailable || busy}
         onClick={() => { void editJournal({ kind: 'capture' }); }}><Camera size={15} /></button>
       <button type="button" disabled={!cinemaAvailable || testing} onClick={() => {
         setTesting(true);
         void editJournal({ kind: 'test' }).finally(() => setTesting(false));
       }}>{testing ? 'Testing…' : 'Test'}</button>
-      <button type="button" aria-expanded={chatOpen} title="Chat (Ctrl+Shift+J)" onClick={toggleJournal}>Chat</button>
+      <button type="button" aria-expanded={chatOpen} title="Chat (Tab)" onClick={() => toggleJournal(true)}>Chat</button>
       <button type="button" className="cinema-export" disabled={cinema.exporting || busy || !cinema.journal.sessions.some(session => session.entries.length)}
         onClick={cinema.exportPatch}><Download size={15} /> {cinema.exporting ? 'Exporting…' : 'Export ZIP'}</button>
     </div>}
@@ -315,7 +388,7 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, sour
     </form>}
     <div className="site-status-line">
       <p className="site-status" role={error || state?.level === 'error' ? 'alert' : 'status'}>{displayStatus}</p>
-      {notice && <div className="cinema-notice" role="status">{notice}</div>}
+      {notice && <div className="cinema-notice" role="status">{notice.message}</div>}
     </div>
     {state?.loginOrigin && <div className="site-decision">
       <p>Open a sign-in window for <strong>{state.loginOrigin}</strong>?</p>

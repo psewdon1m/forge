@@ -1,4 +1,4 @@
-import { app, BrowserWindow, WebContentsView, session } from 'electron';
+import { app, BrowserWindow, ImageView, nativeImage, WebContentsView, session } from 'electron';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
@@ -71,6 +71,11 @@ export class SiteBrowser {
   #profile;
   #view;
   #cinemaFullscreen = false;
+  #ownsCinemaFullscreen = false;
+  #notice;
+  #noticeTimer;
+  #foreground = [];
+  #foregroundGeneration = 0;
   #cinema;
   #controls;
   #local;
@@ -88,6 +93,7 @@ export class SiteBrowser {
   #onHardReload;
   #onProxyFailure;
   #bounds;
+  #cinemaChat = false;
   #popup;
   #candidate;
   #downloads;
@@ -155,6 +161,7 @@ export class SiteBrowser {
       canBack: history?.canGoBack() ?? false,
       canForward: history?.canGoForward() ?? false,
       hasPage: Boolean(this.#view),
+      cinemaFullscreen: this.#cinemaFullscreen,
       loginOrigin: this.#candidate ? new URL(this.#candidate).origin : null,
       loginOpen: Boolean(this.#popup),
       clearing: this.#clearing,
@@ -166,18 +173,24 @@ export class SiteBrowser {
     if (!this.#view) return;
     const { width, height } = this.#window.getContentBounds();
     const box = this.#bounds;
-    const x = box && Math.max(0, box.x);
-    const y = box && Math.max(0, box.y);
-    const viewWidth = box && Math.min(width - x, box.x + box.width - x);
-    const viewHeight = box && Math.min(height - y, box.y + box.height - y);
+    const x = box && (this.#cinemaFullscreen ? 0 : Math.max(0, box.x));
+    const y = box && (this.#cinemaFullscreen ? 0 : Math.max(0, box.y));
+    const viewWidth = box && (this.#cinemaFullscreen && !this.#cinemaChat ? width : Math.min(width - x, box.width));
+    const viewHeight = box && (this.#cinemaFullscreen ? height : Math.min(height - y, box.height));
     this.#syncAudio();
     if (!this.#controls || !box || viewWidth < 1 || viewHeight < 1) {
       this.#view.setVisible(false);
+      this.#clearForeground();
+      this.#hideCinemaNotice();
       return;
     }
-    this.#view.setBounds(this.#cinemaFullscreen ? { x: 0, y: 0, width, height }
-      : { x, y, width: viewWidth, height: viewHeight });
+    this.#view.setBounds({ x, y, width: viewWidth, height: viewHeight });
     this.#view.setVisible(true);
+    if (this.#notice) {
+      const { width, height } = this.#notice.getBounds();
+      this.#notice.setBounds({ x: x + Math.max(0, viewWidth - width - 12),
+        y: y + Math.max(0, viewHeight - height - 12), width, height });
+    }
   };
 
   get cinema() { return this.#cinema; }
@@ -204,6 +217,82 @@ export class SiteBrowser {
     return true;
   }
 
+  async expandCinema() {
+    const view = this.#view;
+    const controls = this.#controls;
+    if (!this.cinemaAddress || !view || !controls || this.#popup) return false;
+    await controlCinemaPlayer(view.webContents, 'fullscreen').catch(() => false);
+    if (view !== this.#view || controls !== this.#controls || !this.cinemaAddress) return false;
+    this.#setCinemaFullscreen(true);
+    view.webContents.focus();
+    return true;
+  }
+
+  showCinemaNotice(png) {
+    if (!this.#cinemaFullscreen || !this.cinemaAddress || typeof png !== 'string' || png.length > 65_536 ||
+        !png.startsWith('data:image/png;base64,')) return;
+    const image = nativeImage.createFromDataURL(png);
+    const { width, height } = image.getSize();
+    if (!width || width > 480 || height !== 28) return;
+    this.#hideCinemaNotice();
+    const notice = new ImageView();
+    this.#notice = notice;
+    notice.setImage(image);
+    notice.setBounds({ x: 0, y: 0, width, height });
+    this.#window.contentView.addChildView(notice);
+    this.#layout();
+    this.#noticeTimer = setTimeout(() => this.#hideCinemaNotice(), 1900);
+  }
+
+  #hideCinemaNotice() {
+    clearTimeout(this.#noticeTimer);
+    if (this.#notice && !this.#window.isDestroyed()) this.#window.contentView.removeChildView(this.#notice);
+    this.#notice = undefined;
+  }
+
+  async setForeground(rectangles) {
+    this.#clearForeground();
+    if (!this.#controls || this.#cinemaFullscreen || !this.#view?.getVisible() || !rectangles.length) return;
+    const view = this.#view;
+    const region = view.getBounds();
+    const clip = rectangles.flatMap(box => {
+      const x = Math.max(box.x, region.x);
+      const y = Math.max(box.y, region.y);
+      const right = Math.min(box.x + box.width, region.x + region.width);
+      const bottom = Math.min(box.y + box.height, region.y + region.height);
+      return right > x && bottom > y ? [{ x, y, width: right - x, height: bottom - y }] : [];
+    });
+    if (!clip.length) return;
+    const generation = this.#foregroundGeneration;
+    const frame = await this.#window.webContents.capturePage(undefined, { stayHidden: true }).catch(() => null);
+    if (!frame || frame.isEmpty() || generation !== this.#foregroundGeneration || view !== this.#view ||
+        this.#window.isDestroyed() || !view.getVisible()) return;
+    const size = frame.getSize();
+    const bounds = this.#window.getContentBounds();
+    const scaleX = size.width / bounds.width;
+    const scaleY = size.height / bounds.height;
+    for (const box of clip) {
+      const x = Math.floor(box.x * scaleX);
+      const y = Math.floor(box.y * scaleY);
+      const width = Math.min(size.width, Math.ceil((box.x + box.width) * scaleX)) - x;
+      const height = Math.min(size.height, Math.ceil((box.y + box.height) * scaleY)) - y;
+      if (width < 1 || height < 1) continue;
+      const layer = new ImageView();
+      layer.setImage(frame.crop({ x, y, width, height }).resize({ width: box.width, height: box.height }));
+      layer.setBounds(box);
+      this.#window.contentView.addChildView(layer);
+      this.#foreground.push(layer);
+    }
+  }
+
+  #clearForeground() {
+    this.#foregroundGeneration++;
+    if (!this.#window.isDestroyed()) {
+      for (const view of this.#foreground) this.#window.contentView.removeChildView(view);
+    }
+    this.#foreground = [];
+  }
+
   focusCinema(journal) {
     if (!this.#cinema || !this.#view?.getVisible()) return;
     const contents = journal ? this.#window.webContents : this.#view.webContents;
@@ -211,6 +300,7 @@ export class SiteBrowser {
   }
 
   attach(controls) {
+    if (this.#cinema && !this.#controls) this.#window.on('leave-full-screen', this.#windowLeftFullscreen);
     this.#controls = controls;
     this.#downloads.acceptFrom(this.#view?.webContents);
     this.#layout();
@@ -218,10 +308,11 @@ export class SiteBrowser {
   }
 
   detach() {
-    this.#leaveCinemaFullscreen();
+    if (this.#cinema) this.#window.off('leave-full-screen', this.#windowLeftFullscreen);
     this.#controls = undefined;
+    this.leaveCinemaFullscreen();
     this.#bounds = undefined;
-    this.#cinemaFullscreen = false;
+    this.#cinemaChat = false;
     this.#candidate = undefined;
     this.#closePopup();
     this.#downloads.acceptFrom(undefined);
@@ -441,14 +532,42 @@ export class SiteBrowser {
     }
   }
 
-  #leaveCinemaFullscreen() {
-    if (!this.#cinemaFullscreen || !this.#view) return;
-    void this.#view.webContents.executeJavaScript('if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});').catch(() => {});
+  #setCinemaFullscreen(active) {
+    if (this.#cinemaFullscreen === active) return;
+    this.#cinemaFullscreen = active;
+    this.#clearForeground();
+    if (active && !this.#window.isFullScreen()) {
+      this.#ownsCinemaFullscreen = true;
+      this.#window.setFullScreen(true);
+    } else if (!active) {
+      this.#hideCinemaNotice();
+      if (this.#ownsCinemaFullscreen) {
+        this.#ownsCinemaFullscreen = false;
+        if (!this.#window.isDestroyed()) this.#window.setFullScreen(false);
+      }
+    }
+    this.#layout();
+    this.#emit();
   }
 
-  setBounds(bounds) {
-    if (!bounds) this.#leaveCinemaFullscreen();
+  #windowLeftFullscreen = () => {
+    this.#ownsCinemaFullscreen = false;
+    this.leaveCinemaFullscreen();
+  };
+
+  leaveCinemaFullscreen() {
+    if (!this.#cinemaFullscreen) return;
+    this.#setCinemaFullscreen(false);
+    const contents = this.#view?.webContents;
+    if (contents && !contents.isDestroyed()) {
+      void contents.executeJavaScript('if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});').catch(() => {});
+    }
+  }
+
+  setBounds(bounds, cinemaChat = false) {
+    if (!bounds) this.leaveCinemaFullscreen();
     this.#bounds = bounds;
+    this.#cinemaChat = cinemaChat;
     this.#layout();
   }
 
@@ -497,11 +616,11 @@ export class SiteBrowser {
     this.#downloads.acceptFrom(this.#controls ? contents : undefined);
     contents.on('enter-html-full-screen', () => {
       htmlFullscreen = true;
-      if (this.#cinema && active()) { this.#cinemaFullscreen = true; this.#layout(); }
+      if (this.#cinema && active() && this.#controls && this.cinemaAddress) this.#setCinemaFullscreen(true);
     });
     contents.on('leave-html-full-screen', () => {
       htmlFullscreen = false;
-      if (this.#cinema && active()) { this.#cinemaFullscreen = false; this.#layout(); }
+      if (this.#cinema && active()) this.#setCinemaFullscreen(false);
     });
     contents.on('before-input-event', (event, input) => {
       this.#trackAlt(input);
@@ -512,27 +631,31 @@ export class SiteBrowser {
         if (!input.isAutoRepeat) this.history(input.shift ? 'hard-reload' : 'reload');
         return;
       }
-      const cinemaCapture = input.key === 'Tab' && !input.shift;
-      const cinemaChat = input.code === 'KeyJ' && input.shift;
+      const cinemaTab = input.key === 'Tab' && !input.shift;
+      const cinemaCompose = input.control && input.code === 'KeyJ' && input.shift;
       if (this.#cinema && active() && view.getVisible() && !this.#popup && this.#controls?.onCinemaShortcut &&
-          input.type === 'keyDown' && input.control && !input.alt && !input.meta && !input.isComposing && (cinemaCapture || cinemaChat)) {
+          input.type === 'keyDown' && !input.alt && !input.meta && !input.isComposing && (cinemaTab || cinemaCompose)) {
         event.preventDefault();
-        if (!input.isAutoRepeat) this.#controls.onCinemaShortcut(cinemaCapture ? 'capture' : 'toggle');
+        if (!input.isAutoRepeat) {
+          this.#controls.onCinemaShortcut(cinemaCompose ? 'compose' : input.control ? 'capture' : 'toggle');
+        }
         return;
       }
       if (!active() || !view.getVisible() || this.#popup ||
         input.type !== 'keyDown' || input.key !== 'Escape' || input.isAutoRepeat || input.isComposing ||
         input.control || input.alt || input.shift || input.meta) return;
-      if (htmlFullscreen) {
-        if (this.#cinema) { event.preventDefault(); this.#leaveCinemaFullscreen(); }
+      if (this.#cinemaFullscreen) {
+        event.preventDefault();
+        this.leaveCinemaFullscreen();
         return;
       }
+      if (htmlFullscreen) return;
       event.preventDefault();
       this.#controls?.onEscape();
     });
     let lastBackWheel = -Infinity;
     contents.ipc.on('forge:site:wheel-input', (event, observedLeftAlt) => {
-      if (!active() || !view.getVisible() || this.#popup || htmlFullscreen || event.senderFrame !== contents.mainFrame ||
+      if (!active() || !view.getVisible() || this.#popup || htmlFullscreen || this.#cinemaFullscreen || event.senderFrame !== contents.mainFrame ||
         (observedLeftAlt !== true && !this.#leftAltDown())) return;
       const now = performance.now();
       if (now - lastBackWheel >= 160) this.#controls?.onWheelBack();
@@ -540,6 +663,7 @@ export class SiteBrowser {
     });
     contents.on('did-start-navigation', event => {
       if (!active() || !event.isMainFrame || event.isSameDocument) return;
+      this.leaveCinemaFullscreen();
       this.#candidate = undefined;
       this.#report('loading', 'Loading page…');
     });
@@ -702,10 +826,11 @@ export class SiteBrowser {
   #removeView() {
     const view = this.#view;
     if (!view) return;
+    this.leaveCinemaFullscreen();
+    this.#clearForeground();
     this.#view = undefined;
     this.#downloads.acceptFrom(undefined);
     if (!this.#window.isDestroyed()) this.#window.contentView.removeChildView(view);
-    this.#cinemaFullscreen = false;
     if (!view.webContents.isDestroyed()) view.webContents.close();
   }
 
@@ -731,6 +856,7 @@ export class SiteBrowser {
     const saved = purge ? this.#ready.then(() => this.#local.purge())
       : this.#local.flush().catch(() => {}).finally(() => this.#local.stop());
     this.#window.off('resize', this.#layout);
+    if (this.#cinema) this.#window.off('leave-full-screen', this.#windowLeftFullscreen);
     this.#downloads.close();
     this.#closePopup();
     this.#removeView();

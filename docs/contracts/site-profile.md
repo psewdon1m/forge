@@ -26,11 +26,13 @@ Visible cards first try the available provider or page metadata image through th
 
 The Windows x64 package contains the pinned Xray executable, its license and a source link. Xray updates are distributed with signed Forge updates. To refresh the pinned version before the next build, update the version and SHA-256 values in `apps/desktop/xray-release.mjs`, run `node scripts/stage-xray.mjs` and replay the Web desktop checks. Staging verifies the upstream ZIP and extracted files. Launch verifies the executable again.
 
-The **Web** filter in Logs shows the outcome of an explicit proxy connection or disconnection, separately for Web and Sources, and hard reload requests from Web and Cinema. The records omit URLs and proxy credentials. [Local diagnostics](../runbooks/diagnostics.md#web-and-sources)
+The **Web** filter in Logs shows the outcome of an explicit proxy connection or disconnection, separately for Web and Sources, and hard reload requests from Web. Cinema has its own filter. The records omit URLs and proxy credentials. [Local diagnostics](../runbooks/diagnostics.md#web-and-sources)
+
+Forge keeps its tooltips and notifications visible above the native page. The foreground view draws the overlapping portions from Forge’s interface.
 
 ## Cinema
 
-Cinema uses a separate site profile and keeps messages and PNG captures by video URL. Play and Pause select the active visible video, including a video in an embedded frame. The chat takes its own area beside the native view. Expand player hides the chat temporarily. A native HTML fullscreen request can fill the Forge content area. Audio plays while the Cinema view is open and the speaker is unmuted. The card preview is silent. [Electron WebContents events and audio](https://www.electronjs.org/docs/latest/api/web-contents/).
+Cinema uses a separate site profile and keeps messages and PNG captures by video URL. Play and Pause select the active visible video, including a video in an embedded frame. The chat takes its own area beside the native view. Expand player and a native HTML fullscreen request fill the display and hide window controls and the taskbar. Tab toggles the chat from the focused player, including in fullscreen. Ctrl+Shift+J toggles the chat and focuses the composer when opening it. Escape returns to the normal workspace. Ctrl+Tab captures a frame and shows a brief confirmation. Audio plays while the Cinema view is open and the speaker is unmuted. The card preview is silent. [Electron WebContents events and audio](https://www.electronjs.org/docs/latest/api/web-contents/).
 
 The Chat and Palette tabs share the selected Cinema node. The palette uses the same six-color sRGB analysis as Palette and gives each captured frame equal weight. It reports the measured shares, with fewer distinct colors when an image set has fewer visible colors. Saving or editing a message preserves its creation date.
 

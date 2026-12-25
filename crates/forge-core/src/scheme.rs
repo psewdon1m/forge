@@ -134,6 +134,8 @@ pub struct Task {
     pub done: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion: Option<ChecklistCompletion>,
+    #[serde(default, rename = "groupId", skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -153,6 +155,14 @@ pub struct Element {
     pub angle: Option<u16>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<Task>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(
+        default,
+        rename = "checklistGroups",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub checklist_groups: Vec<crate::ChecklistGroup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arrow: Option<Arrow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -519,6 +529,19 @@ impl Document {
             } else {
                 2048
             };
+            if let Some(label) = &element.label {
+                crate::model::validate_label(label)?;
+            }
+            let mut checklist_groups = HashSet::new();
+            for group in &element.checklist_groups {
+                crate::model::validate_label(&group.label)?;
+                if group.id.is_nil() || !ids.insert(group.id) {
+                    return Err(Error::Invalid(
+                        "Duplicate or empty checklist group identity",
+                    ));
+                }
+                checklist_groups.insert(group.id);
+            }
             if element.id.is_nil()
                 || !ids.insert(element.id)
                 || !(16..=max_size).contains(&element.width)
@@ -539,12 +562,17 @@ impl Document {
                         )
                 })
                 || (element.kind == ShapeKind::Arrow) != element.arrow.is_some()
-                || (!element.items.is_empty() && element.kind != ShapeKind::Checklist)
+                || ((!element.items.is_empty() || !checklist_groups.is_empty())
+                    && element.kind != ShapeKind::Checklist)
+                || checklist_groups.len() > 20
                 || element.items.len() > 100
                 || element.items.iter().any(|task| {
                     task.id.is_nil()
                         || !ids.insert(task.id)
                         || !plain_text(&task.label, 4096)
+                        || task
+                            .group_id
+                            .is_some_and(|id| !checklist_groups.contains(&id))
                         || task.completion.as_ref().is_some_and(|stamp| {
                             !task.done
                                 || stamp.revision <= 0
@@ -991,9 +1019,19 @@ impl Document {
                 })
                 .collect();
             for element in &mut copy.elements {
+                let groups: HashMap<_, _> = element
+                    .checklist_groups
+                    .iter_mut()
+                    .map(|group| {
+                        let old = group.id;
+                        group.id = Uuid::new_v4();
+                        (old, group.id)
+                    })
+                    .collect();
                 for task in &mut element.items {
                     task.id = Uuid::new_v4();
                     task.completion = None;
+                    task.group_id = task.group_id.map(|id| groups[&id]);
                 }
                 if let Some(arrow) = &mut element.arrow {
                     arrow.from = arrow.from.map(|id| ids[&id]);
@@ -1125,6 +1163,8 @@ mod tests {
                 color: None,
                 angle: None,
                 items: Vec::new(),
+                label: None,
+                checklist_groups: Vec::new(),
                 arrow: None,
                 background: None,
                 frame: None,

@@ -501,6 +501,39 @@ async function runQualification() {
   await expect.poll(siteData).toEqual({ reference: null, url: origin + '/reference' });
   assert.doesNotMatch(JSON.stringify(await siteData()), /token|private|lighting_session/);
   await expect(page.getByText('Page loaded.', { exact: true })).toBeVisible();
+  const foreground = () => app.evaluate(({ BrowserWindow, ImageView }) => {
+    const views = BrowserWindow.getAllWindows().find(window => !window.getParentWindow()).contentView.children;
+    const guestIndex = views.findIndex(view => view.webContents?.getURL().includes('/reference?'));
+    return views.slice(guestIndex + 1).filter(view => view instanceof ImageView).map(view => view.getBounds());
+  });
+  await app.evaluate(({ ImageView }) => {
+    const setImage = ImageView.prototype.setImage;
+    ImageView.prototype.setImage = function(image) {
+      const bytes = image.toBitmap();
+      globalThis.forgeForegroundColorSeen ||= bytes.includes(Buffer.from([51, 34, 17, 255]));
+      return setImage.call(this, image);
+    };
+  });
+  const tooltipColor = await page.addStyleTag({ content: '.control-help, .operation-notice { background: #112233 !important; }' });
+  const proxyButton = button(page, 'VLESS proxy');
+  await proxyButton.hover();
+  await expect(page.getByRole('tooltip')).toBeVisible({ timeout: 5000 });
+  await expect.poll(async () => (await foreground()).length).toBe(1);
+  await expect.poll(() => app.evaluate(() => globalThis.forgeForegroundColorSeen)).toBe(true);
+  await page.getByText('Page loaded.', { exact: true }).hover();
+  await expect.poll(async () => (await foreground()).length).toBe(0);
+  await page.evaluate(() => {
+    const notice = document.createElement('div');
+    notice.className = 'operation-notice';
+    notice.id = 'foreground-test-notice';
+    notice.textContent = 'Visible above the native Web pane';
+    Object.assign(notice.style, { position: 'fixed', top: '200px', right: '35px', zIndex: '50' });
+    document.querySelector('.operation-notices').append(notice);
+  });
+  await expect.poll(async () => (await foreground()).length).toBe(1);
+  await page.evaluate(() => document.getElementById('foreground-test-notice').remove());
+  await expect.poll(async () => (await foreground()).length).toBe(0);
+  await tooltipColor.evaluate(element => element.remove());
   const firstStore = await siteStorage(app);
   await button(page, 'Mute Web').click();
   await expect(button(page, 'Unmute Web')).toBeVisible();

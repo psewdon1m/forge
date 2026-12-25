@@ -1370,7 +1370,7 @@ try {
       'metadata-cleaner-desktop', 'privacy-saver-windows', 'privacy-cleaner-word-preview-windows',
       'privacy-redaction-qr-windows', 'privacy-redaction-drafts-windows', 'privacy-redaction-suggestions-windows',
       'privacy-redaction-windows', 'privacy-tiff-windows', 'privacy-photoshop-windows', 'privacy-avif-grid-windows',
-      'privacy-heif-hlg-large-windows', 'privacy-jpeg-gain-windows', 'privacy-semantic-windows', 'privacy-semantic-model-desktop',
+      'privacy-heif-hlg-large-windows', 'privacy-jpeg-gain-windows',
       'privacy-cleaner-obj-windows', 'privacy-cleaner-fbx-windows', 'privacy-cleaner-usd-windows']) {
       try {
         execFileSync(process.execPath, ['tests/' + test + '.mjs'], {

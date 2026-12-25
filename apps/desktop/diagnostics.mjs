@@ -172,7 +172,13 @@ export class DesktopDiagnostics {
     const addedType = command === 'apply' && referenceAdds.has(input?.change?.kind)
       ? input.change.node?.content?.typeId : undefined;
     const addedOperation = addedType === 'forge.reference-monitor' ? 'addReferenceMonitor'
-      : addedType === 'forge.wavelength' ? 'addWavelengthMonitor' : undefined;
+      : addedType === 'forge.wavelength' ? 'addWavelengthMonitor'
+      : addedType === 'forge.typing-trainer' ? 'addTypingTrainer'
+      : addedType === 'forge.translation-trainer' ? 'addTranslationTrainer' : undefined;
+    const transferOperation = command === 'apply' && input?.change?.kind === 'paste' && input.change.pastedFromSchematic === true
+      ? 'pasteFromSchematic'
+      : command === 'apply' && input?.change?.kind === 'editScheme' && input.change.pastedFromSpace === true
+        ? 'pasteFromSpace' : undefined;
     if (command === 'register-drop') {
       if (!reply.ok && validId(previousProjectId)) void this.#record('import-assets', 'warning', {
         projectId: previousProjectId, errorCode: codeName(reply.error.code),
@@ -181,7 +187,7 @@ export class DesktopDiagnostics {
       return reply;
     }
     const scopeOperations = imageScopeOperations.get(command);
-    const operation = privacyOperation ?? (intelligence ? (input?.fullVideo === true ? 'metadataFullVideo' : 'metadataIntelligence')
+    const operation = transferOperation ?? addedOperation ?? privacyOperation ?? (intelligence ? (input?.fullVideo === true ? 'metadataFullVideo' : 'metadataIntelligence')
       : metadata ? metadataOperations.get(command)
       : location ? (input === true ? 'resetProjectFolder' : 'chooseProjectFolder')
       : hardware && typeof input === 'boolean' ? (input ? 'enableHardwareAcceleration' : 'disableHardwareAcceleration')
@@ -189,7 +195,6 @@ export class DesktopDiagnostics {
       : command === 'apply' && input?.change?.kind === 'setMetadataData' && typeof input.change.detailed === 'boolean'
         ? (input.change.detailed ? 'metadataPrivateData' : 'metadataPublicData')
       : layoutSave ? 'layoutSave'
-      : addedOperation ? addedOperation
       : command === 'import-assets'
         ? (validId(input?.layoutId) ? (input?.dropToken !== undefined ? 'layoutImportDrop' : 'layoutImportPicker')
           : input?.dropToken !== undefined ? 'importDrop' : input?.clipboardImageToken !== undefined ? 'importClipboard' : 'importPicker')
@@ -257,7 +262,8 @@ export class DesktopDiagnostics {
     const partial = (errorCode === 'CLEAN_PARTIAL' && cleaning?.cleaned > 0) || errorCode === 'LAYOUT_EXPORT_PARTIAL';
     const outcome = partial ? 'warning' : errorCode ? 'error' : 'success';
     const mode = cleaning?.mode;
-    const operation = mode === 'safe' ? 'metadataCleanerSafe' : mode === 'uncompromising' ? 'metadataCleanerUncompromising' : layoutRun?.operation ?? type;
+    const operation = errorCode === 'WORKFLOW_RETIRED' ? 'retiredWorkflow'
+      : mode === 'safe' ? 'metadataCleanerSafe' : mode === 'uncompromising' ? 'metadataCleanerUncompromising' : layoutRun?.operation ?? type;
     return this.#record('workflow-step', outcome, {
       projectId, correlationId: pulse, errorCode,
       details: { nodeId: validId(nodeId), operation: name(operation), trigger, revision: count(revision),
@@ -312,8 +318,8 @@ export class DesktopDiagnostics {
     });
   }
 
-  cinemaFailure({ projectId, nodeId }, operation, errorCode, started) {
-    return this.#record('workflow-step', 'error', {
+  cinemaAction({ projectId, nodeId }, operation, started, errorCode) {
+    return this.#record('workflow-step', errorCode ? 'error' : 'success', {
       projectId, errorCode,
       details: { nodeId: validId(nodeId), operation, durationMs: count(Math.round(performance.now() - started)) },
     });
