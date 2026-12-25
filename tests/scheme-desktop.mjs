@@ -197,15 +197,12 @@ try {
   await expect(button(page, 'Note')).toBeEnabled();
   const checklistOutput = checklistCard.locator('.react-flow__handle.source[data-handleid="text"]');
   const noteInput = canvas.locator(`.react-flow__node[data-id="${connected[0].id}"] .react-flow__handle.target[data-handleid="text"]`);
-  const source = await checklistOutput.boundingBox();
-  const target = await noteInput.boundingBox();
-  assert(source && target);
-  await drag({ x: source.x + source.width / 2, y: source.y + source.height / 2 },
-    { x: target.x + target.width / 2, y: target.y + target.height / 2 });
+  await expect(checklistOutput).toHaveClass(/\bconnectable\b/);
+  await expect(noteInput).toHaveClass(/\bconnectable\b/);
+  await checklistOutput.dragTo(noteInput, { steps: 12 });
+  await expect.poll(async () => (await graph()).lines.filter(line => line.sourcePort === 'text').length).toBe(1);
   await expect(canvas.locator('.note-linked-value')).toHaveText('- [x] Charge lights');
   await expect(noteInput).toHaveAttribute('data-connected', 'true');
-
-  await expect.poll(async () => (await graph()).lines.filter(line => line.sourcePort === 'text').length).toBe(1);
 
   for (const kind of ['checklist', 'rectangle', 'ellipse', 'diamond', 'straight', 'bezier']) {
     const before = (await document()).elements;
