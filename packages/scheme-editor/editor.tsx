@@ -928,7 +928,13 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     setNodes(previous => {
       const selection = new Set(chosen ?? previous.filter(node => node.selected).map(node => node.id));
       const elements = draftNote.current ? [...next.elements, draftNote.current] : next.elements;
-      return canvasNodes({ ...next, elements }, selection);
+      // Keep live measurements for existing cards. An unchanged DOM box may not trigger
+      // ResizeObserver again after a graph update, leaving the card and ports hidden.
+      const measured = new Map(previous.map(node => [node.id, node.measured]));
+      return canvasNodes({ ...next, elements }, selection).map(node => {
+        const size = measured.get(node.id);
+        return size && !node.data.element.arrow ? { ...node, measured: size } : node;
+      });
     });
   }
   useEffect(() => {
