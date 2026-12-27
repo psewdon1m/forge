@@ -1,8 +1,9 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { formatBytes } from './byte-size';
 import { ArrowLeft, ArrowRight, Camera, Download, Flame, Maximize, Network, Pause, Play, Search, Volume2, VolumeX } from 'lucide-react';
-import type { CinemaAction, SiteBounds, SiteCommand, SiteState } from './project-api';
+import type { CinemaAction, LinkOrigin, SiteBounds, SiteCommand, SiteState } from './project-api';
 import { ProjectDialog } from './project-chrome';
+import { LinkDecision } from './link-inspection';
 import { CinemaJournalPanel, cinemaTimecode, type CinemaControls } from './cinema-journal';
 
 type Props = {
@@ -11,6 +12,8 @@ type Props = {
   savedUrl: string;
   sourceUrl?: string;
   sourceId?: string;
+  sourceDraft?: string;
+  onInspect?: (address: string, origin?: LinkOrigin) => void;
   inheritedProxy?: boolean;
   busy: boolean;
   visible: boolean;
@@ -49,7 +52,7 @@ function fullscreenNotice(message: string) {
   return canvas.toDataURL('image/png');
 }
 
-export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, sourceId, inheritedProxy, busy, visible, onEscape, onWheelBack, onSaveUrl, cinema }: Props) {
+export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, sourceId, sourceDraft, onInspect, inheritedProxy, busy, visible, onEscape, onWheelBack, onSaveUrl, cinema }: Props) {
   const api = window.forge?.project;
   const [lease] = useState(() => crypto.randomUUID());
   const [connected, setConnected] = useState(false);
@@ -172,14 +175,12 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, sour
     void api.linkedText({ projectId, targetId: nodeId, linkId: cinema.linkId }).then(reply => {
       if (!current) return;
       if (!reply.ok) { setError(reply.error.message); return; }
-      const link = reply.value.text.trim();
+      const link = reply.value.text;
       try {
-        const url = new URL(link);
-        if (url.protocol !== 'https:' || url.username || url.password) throw new Error();
-        if (incomingAddress.current === url.href) return;
-        incomingAddress.current = url.href;
+        if (incomingAddress.current === link) return;
+        incomingAddress.current = link;
         setError('');
-        if (lastAddress.current !== url.href) void api.siteCommand({ lease, action: 'go', address: url.href });
+        if (lastAddress.current !== link) void api.siteCommand({ lease, action: 'go', address: link });
       } catch { setError('The URL input needs one HTTPS address.'); }
     }).catch(() => { if (current) setError('The linked address could not be read.'); });
     return () => { current = false; };
@@ -210,7 +211,7 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, sour
     const unsubscribeWheel = api.onSiteWheelBack(eventLease => {
       if (mounted && eventLease === lease) backOnWheel();
     });
-    void api.siteAttach({ projectId, nodeId, lease, sourceUrl, sourceId }).then(reply => {
+    void api.siteAttach({ projectId, nodeId, lease, sourceUrl, sourceId, sourceDraft }).then(reply => {
       if (!mounted) return;
       if (reply.ok) setConnected(true);
       else setError(reply.error.message);
@@ -222,14 +223,14 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, sour
       unsubscribeWheel();
       void api.siteDetach(lease).catch(() => {});
     };
-  }, [api, lease, nodeId, projectId, sourceUrl, sourceId]);
+  }, [api, lease, nodeId, projectId, sourceUrl, sourceId, sourceDraft]);
 
   useLayoutEffect(() => {
     const host = stage.current;
     if (!api || !host || !connected) return;
     const publishBounds = () => {
       // The embedded browser is a native view above the Forge renderer.
-      const bounds = visible && !confirmClear ? clippedBounds(host, fullscreen) : null;
+      const bounds = visible && !confirmClear && !state?.confirmation ? clippedBounds(host, fullscreen) : null;
       const cinemaChat = fullscreen && chatOpen;
       const serialized = JSON.stringify({ bounds, cinemaChat });
       if (serialized === lastBounds.current) return;
@@ -248,7 +249,7 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, sour
       window.removeEventListener('scroll', publishBounds, true);
       window.removeEventListener('resize', publishBounds);
     };
-  }, [api, lease, connected, visible, confirmClear, chatOpen, fullscreen]);
+  }, [api, lease, connected, visible, confirmClear, chatOpen, fullscreen, state?.confirmation]);
 
   useEffect(() => {
     if (!api || !connected || !visible || fullscreen || confirmClear) return;
@@ -339,8 +340,18 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, sour
         void run({ action: 'go', address });
       }}>
         <input type="text" aria-label="HTTPS address" placeholder="https://example.com/" spellCheck={false}
-          autoComplete="off" value={address} disabled={locked}
-          maxLength={4096} onChange={event => setAddress(event.currentTarget.value)} />
+          autoComplete="off" value={address} disabled={locked} data-level={state?.inspection?.level}
+          onPaste={event => {
+            const value = event.clipboardData.getData('text');
+            if (!value || locked || networking) return;
+            event.preventDefault();
+            setAddress(value);
+            void run({ action: 'go', address: value });
+          }}
+          maxLength={4096} onChange={event => {
+            setAddress(event.currentTarget.value);
+            if (state?.confirmation) void run({ action: 'link-decision', id: state.confirmation, open: false });
+          }} />
         <button className="primary" aria-label="Open address" title="Open address" disabled={locked || networking || !address.trim()}>
           <Search size={16} aria-hidden />
         </button>
@@ -390,6 +401,10 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, sour
       <p className="site-status" role={error || state?.level === 'error' ? 'alert' : 'status'}>{displayStatus}</p>
       {notice && <div className="cinema-notice" role="status">{notice.message}</div>}
     </div>
+    {state?.confirmation && state.inspection && <LinkDecision report={state.inspection}
+      onOpen={() => void run({ action: 'link-decision', id: state.confirmation!, open: true })}
+      onCancel={() => void run({ action: 'link-decision', id: state.confirmation!, open: false })}
+      onInspect={onInspect && (() => onInspect(state.pendingAddress ?? address, { nodeId, sourceId, sourceUrl: sourceDraft ? undefined : sourceUrl }))} />}
     {state?.loginOrigin && <div className="site-decision">
       <p>Open a sign-in window for <strong>{state.loginOrigin}</strong>?</p>
       <button disabled={locked} onClick={() => { void run({ action: 'login' }); }}>Open sign-in window</button>

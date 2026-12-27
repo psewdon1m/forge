@@ -143,7 +143,7 @@ export const applicationChapters: DocChapter[] = [
       {
         id: 'settings-workspace', title: 'Workspace preferences', action: 'workspace',
         summary: 'Set up canvas navigation and choose when imported file cards update.',
-        keywords: 'auto refresh source changes external files live import settings Framework rulers guides accent panel border schematic export pdf canvas logs clipboard copy image translation typing practice',
+        keywords: 'auto refresh source changes external files live import settings blocked hosts link inspection Indicator signal Framework rulers guides accent panel border schematic export pdf canvas logs clipboard copy image translation typing practice',
         sections: [{ title: 'Canvas and file options', terms: [
           ['Snap to grid', 'Off allows free placement. On aligns supported moves and sizes to the grid. You can also toggle it from the canvas.'],
           ['Grid spacing', 'Set the grid in Space and Schematic. Choose 8, 16, 24, 32, 48 or 64 px. The default is 16 px.'],
@@ -151,13 +151,16 @@ export const applicationChapters: DocChapter[] = [
           ['Auto-refresh imported files', 'On by default. Space and Schematic files follow changes at the original path, including replacements written by Saver, and publish updated versions to connected nodes. Turning this off pauses that refresh. Directory continues to read its selected folder live.'],
           ['Framework workspace settings', 'Open the Workspace settings panel in Framework to change colors, rulers and snapping for that canvas. Panels dock to the sides or move and scale with the artwork. Forge stores these choices with the project.'],
           ['Framed groups', 'In Space, Schematic and Pipeline, a card belongs to a framed group while its full bounds fit inside. Drawn frames snap outward so the enclosed selection stays inside. View Canvas logs to find recorded membership changes on Space.'],
+          ['Link Inspection', 'Under Settings → Workspace → Link Inspection, enter one exact domain per line and choose Save blocked hosts. List subdomains separately. The list applies to this profile across all projects. Web, Sources and Cinema check addresses before loading them.'],
+          ['View Indicator logs', 'Find a flash by its node ID or follow the same signal through the workflow using its reference.'],
+          ['Templates', 'Use File → Templates to manage your personal Space and Pipeline libraries. View template logs shows when a group was saved, inserted or deleted.'],
           ['View import logs', 'See results by dialog, drag and drop or clipboard, including drops rejected before copying starts. For the dialog, processing time starts after file selection and ends before the preview appears.'],
           ['View Schematic logs', 'Find Schematic graph edits, transfers from Space, and PDF and JSON activity.'],
           ['View Copy image logs', 'Check whether Forge wrote the selected image to the system clipboard.'],
           ['Practice nodes', 'Set typing and translation options inside each trainer’s Practice settings. Find trainer creation and saves with View practice logs.'],
           ['View Framework logs', 'See imports, Auto Mask, automatic workspace saves and exports from Framework.'],
         ] }],
-        related: ['space-navigation', 'scheme-canvas', 'live-file-sources', 'node-layout', 'node-translation-trainer', 'diagnostic-logs'],
+        related: ['group-templates', 'space-navigation', 'scheme-canvas', 'live-file-sources', 'node-layout', 'node-translation-trainer', 'diagnostic-logs'],
       },
       {
         id: 'settings-performance', title: 'Performance preferences', action: 'performance',
@@ -186,6 +189,7 @@ export const applicationChapters: DocChapter[] = [
           ['Move between views', 'An active file player continues in the same project. Stop playback from the original player or close the project.'],
           ['Cinema and Web', 'Use the speaker button in the node to control browser sound. Expand player in Cinema or use the website’s fullscreen control to fill the display. Press Escape to return.'],
           ['Cinema shortcuts', 'With the player focused, Tab toggles Chat in either view. Ctrl+Shift+J focuses the message field when opening Chat. Ctrl+Tab saves the current frame as PNG and shows a brief confirmation.'],
+          ['Cinema outputs', 'Batch supplies the current video’s Markdown and PNG files. Signal or Export ZIP creates one Archive with the chat, captures and palette across videos.'],
           ['View Cinema logs', 'Find frame capture results, ZIP exports, hard reloads and playback failures.'],
         ] }],
         related: ['file-viewer', 'node-cinema-viewer', 'diagnostic-logs'],
@@ -193,12 +197,15 @@ export const applicationChapters: DocChapter[] = [
       {
         id: 'settings-metadata', title: 'File analysis and the Metadata runtime', action: 'metadata',
         summary: 'Check whether the signed local analysis tools are ready and recover from an interrupted installation.',
-        keywords: 'metadata runtime c2pa ocr yolox 7zip install retry file analysis',
+        keywords: 'metadata runtime Include private details in Data Dataset c2pa ocr yolox 7zip install retry file analysis',
         sections: [
           { title: 'Tools supplied by Forge', paragraphs: [
             'The standard installation includes ExifTool, FFmpeg and FFprobe for file properties and media streams. The extended runtime adds C2PA verification, YOLOX object detection, OCR and 7-Zip. Search by description, speech transcription and USD processing have separate downloads in Settings → Components.',
             'Use Settings → File analysis to check the signed runtime status. The full Windows installer includes the runtime. An update can prepare it after Forge opens.',
             'Forge renders PDF pages for layer comparison and cleaning. The extended component supplies OCR to help identify text in the compared regions.',
+          ] },
+          { title: 'Choose what Dataset receives', paragraphs: [
+            'Open Metadata Inspection and find Data → Dataset beside the file preview. By default, linked sheets receive a public summary. Select Include private details in Data to include filenames, tags and extracted evidence in those sheets and their exports.',
           ] },
           { title: 'Recover an interrupted installation', steps: [
             'If installation fails, choose View Metadata logs and open Prepare signed Metadata runtime. The event distinguishes a descriptor, download or installation failure.',
@@ -222,7 +229,7 @@ export const applicationChapters: DocChapter[] = [
             ['Local speech transcription', 'Whisper transcribes speech in Metadata Inspection and recordings in Research.'],
             ['Binary USD support', 'OpenUSD enables Metadata Cleaner to clean binary layers and verify supported USD scenes.'],
             ['Object masks from text and points', 'SAM 3 powers Select Object in Pipeline.'],
-          ], paragraphs: ['Components run locally. Forge keeps them in the current profile when it updates, so features can reuse them without downloading them again.'] },
+          ], paragraphs: ['Templates reuse installed components. If a required component is missing, follow the link shown after inserting the group.', 'Components run locally. Forge keeps them in the current profile when it updates, so features can reuse them without downloading them again.'] },
           { title: 'Built-in models', terms: [
             ['Foreground separation', 'BiRefNet v2 powers Auto Mask in Pipeline and on imported images in Framework.'],
             ['Depth estimation for parallax', 'Depth Anything V2 estimates relative depth in Pipeline. A connected depth map can also supply depth.'],
@@ -321,7 +328,8 @@ export const applicationChapters: DocChapter[] = [
           ] },
           { title: 'Match the backup to the job', terms: [
             ['Project archive', 'Restores the project, files and history represented by that archive.'],
-            ['Documentation Archive', 'A ZIP of one node’s revision output. Use it to deliver that revision.'],
+            ['Documentation Archive', 'Use File → Restore Documentation Revision on a ZIP containing .forge. Forge creates a separate project. It checks original paths and .docs for matching files. For an unfamiliar project, you can skip checking saved paths.'],
+            ['Missing files', 'Red cards identify unresolved assets. Right-click one and select Locate missing files or Locate missing folder. Forge verifies file size and SHA-256. Reconnect all files before creating a full archive.'],
             ['Settings backup', 'Restores the supported profile preferences through Inspect settings archive.'],
             ['Update backup', 'The ZIP selected during installation. Use the original ZIP when the updater asks for it.'],
           ] },
@@ -331,7 +339,7 @@ export const applicationChapters: DocChapter[] = [
       {
         id: 'diagnostic-logs', title: 'Read and manage Logs', action: 'logs',
         summary: 'Use File → Logs to find warnings, errors and details about what Forge was doing.',
-        keywords: 'debug error warning info diagnostics logs retention cleanup export audio analysis oscilloscope waveform trigger settings calendar timer repeat saver destination source refresh editor draft save video render nvenc gpu cpu fallback layout import frames job files svg pipeline model install image scopes exposure false color stop zone zebra reference monitor wavelength exact webgpu group membership rate limit stable github research transcription whisper html vless proxy sources typing cinema chat capture frame schematic framework export pdf',
+        keywords: 'debug error warning info diagnostics logs retention cleanup export audio analysis oscilloscope waveform trigger settings calendar timer repeat saver destination source refresh editor draft save video render nvenc gpu cpu fallback layout import frames job files svg pipeline model install image scopes exposure false color stop zone zebra reference monitor wavelength exact webgpu group membership templates save insert delete rate limit stable github research transcription whisper html vless proxy sources typing cinema chat capture frame schematic framework export pdf',
         sections: [
           { title: 'Investigate an event', steps: [
             'Open Logs and filter by level or search by text. Debug and Info help reconstruct what happened. Warning and Error draw attention to failures or recoverable problems.',
@@ -353,9 +361,12 @@ export const applicationChapters: DocChapter[] = [
             ['Components shortcut', 'Find installation, cancellation and removal events for SAM 3, OWL-ViT, Whisper and OpenUSD. Prepare built-in components records unpacking of the bundled tools on a managed installation.'],
             ['Research shortcut', 'Find audio transcription attempts, including cancellations, a missing component and provider errors. The event stores the result, duration and context IDs. The WAV, transcript and provider address stay out of Logs.'],
             ['Updates shortcut', 'Find verification and preparation failures and temporary GitHub limits. A rate-limit event shows the earliest full check time and whether the installed release was verified. Open the event from Settings → Updates.'],
+            ['Link Inspection shortcut', 'Review local checks, navigation decisions, blocked host list changes, page inspections and report updates. Events omit addresses, host lists, page text and screenshots.'],
             ['Web shortcut', 'Find hard reload requests in Web and the result of changing VLESS for a Web card, Sources node or saved link. URLs and proxy credentials stay out of Logs.'],
           ] },
           { title: 'Schematic and Cinema', terms: [
+            ['Documentation shortcut', 'Find the saved combination of .docs, .forge and .history, revision exports, restores and reconnections. A warning gives the number of missing files. Logs omit saved paths and file contents.'],
+            ['Templates shortcut', 'Find saves, insertions and deletions in both libraries. Log entries omit template names, file names and node contents.'],
             ['Canvas shortcut', 'Find canvas changes including group edits and transfers between Space and Schematic. Search for group membership to see operations that updated framed memberships. One operation can update several groups in the same revision.'],
             ['Schematic shortcut', 'Find graph edits and PDF and JSON activity, including the result and elapsed time. PDF export uses Fit all regardless of the open viewport.'],
             ['Cinema shortcut', 'Find capture results, ZIP exports started by Export ZIP or Signal, hard reload requests, and playback failures. Details omit page addresses, chat text and media.'],
@@ -379,6 +390,7 @@ export const applicationChapters: DocChapter[] = [
             ['Enable or disable imported file auto-refresh', 'The result of changing the Workspace preference in this profile.'],
           ] },
           { title: 'Source changes and workflow runs', terms: [
+            ['Indicator shortcut', 'Each activation records the receiving node and the signal reference. Use that reference to inspect related workflow steps.'],
             ['Refresh imported files', 'Forge groups the changed sources it processes in one check. Details show counts, the project revision and duration. A rejected replacement is a warning. Unchanged sources and routine checks create no entry.'],
             ['Complete Calendar schedule mark', 'The result of recording completion in Calendar after a scheduled workflow. Search by the reference to find related workflow events. If a workflow task fails, inspect its error and check the Calendar mark.'],
             ['Send Signal Timer pulse', 'Each emitted timer pulse has an event. Trigger shows One-shot timer or Repeating timer. Search by the reference to see the downstream steps from that pulse.'],

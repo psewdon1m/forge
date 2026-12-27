@@ -111,15 +111,17 @@ export function SpaceMinimap({ nodes, edges, navigate, label = 'Space minimap' }
 
 const commandNames = new Intl.Collator('en', { sensitivity: 'base', numeric: true });
 
-export function SpaceCommandMenu({ title, screen, commands, search = false, twoColumns = false, hideScrollbar = false, onClose, onSelect }: {
-  title: string; screen: ProjectPosition; commands: Command[]; search?: boolean; twoColumns?: boolean;
+export function SpaceCommandMenu({ title, screen, commands, templates = [], search = false, twoColumns = false, hideScrollbar = false, onClose, onSelect }: {
+  title: string; screen: ProjectPosition; commands: Command[]; templates?: Command[]; search?: boolean; twoColumns?: boolean;
   hideScrollbar?: boolean;
   onClose: (focus: boolean) => void; onSelect: (command: Command) => void;
 }) {
   const popup = useRef<HTMLDivElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
-  const matches = commands.filter(command => !search || command.label.toLowerCase().includes(query.trim().toLowerCase()));
+  const filter = (command: Command) => !search || command.label.toLowerCase().includes(query.trim().toLowerCase());
+  const matchingTemplates = templates.filter(filter);
+  const matches = commands.filter(filter);
   if (twoColumns) matches.sort((left, right) => commandNames.compare(left.label, right.label));
   const rows = twoColumns ? Math.ceil(matches.length / 2) : 0;
 
@@ -173,9 +175,11 @@ export function SpaceCommandMenu({ title, screen, commands, search = false, twoC
         return;
       }
       if (twoColumns && event.target !== input && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-        const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'));
+        const parent = (event.target as Element).closest('.command-group, .template-commands');
+        const items = Array.from(parent?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]') ?? []);
         const index = items.indexOf(document.activeElement as HTMLButtonElement);
-        const neighbor = items[index + (event.key === 'ArrowRight' ? rows : -rows)];
+        const step = parent?.classList.contains('template-commands') ? 1 : rows;
+        const neighbor = items[index + (event.key === 'ArrowRight' ? step : -step)];
         if (index >= 0 && neighbor && !neighbor.disabled) {
           event.preventDefault();
           event.stopPropagation();
@@ -204,11 +208,18 @@ export function SpaceCommandMenu({ title, screen, commands, search = false, twoC
       onKeyDown={event => {
         if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
         event.preventDefault();
-        const first = matches.find(command => !command.disabled);
+        const first = [...matchingTemplates, ...matches].find(command => !command.disabled);
         if (first) onSelect(first);
       }} />}
+    {matchingTemplates.length > 0 && <div className="template-commands" role="group" aria-label="Templates">
+      <div className="command-group-title">Templates</div>
+      {matchingTemplates.map(item => <button type="button" role="menuitem" key={item.key}
+        aria-label={item.label} data-help={item.help} onClick={() => onSelect(item)}>
+        {item.icon}<span>{item.label}</span>
+      </button>)}
+    </div>}
     <div className="command-group" style={rows > 0 ? { gridTemplateRows: 'repeat(' + rows + ', auto)' } : undefined}>
-      {matches.length === 0 && <p role="status" className="space-command-empty">{query.trim() ? 'No matching objects' : 'No compatible objects'}</p>}
+      {matches.length === 0 && matchingTemplates.length === 0 && <p role="status" className="space-command-empty">{query.trim() ? 'No matching objects' : 'No compatible objects'}</p>}
       {matches.map(command => <button key={command.label} type="button" data-help={command.help}
         role={command.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={command.checked} disabled={command.disabled}
         onClick={() => onSelect(command)}>

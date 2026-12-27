@@ -1,7 +1,7 @@
 import { monitorLabels } from './monitor-labels';
 
 const descriptions = new Map(Object.entries({
-  'file': 'Create, open, save or archive a project. This menu also opens Settings, Logs and Documentation.',
+  'file': 'Create, open, save or archive a project. This menu also opens Settings, Logs, Documentation and Templates.',
   'edit': 'Undo and redo changes, manage the selection, or view project information.',
   'view': 'Change the canvas view, open Data Links or control the application window.',
   'undo': 'Revert the latest undoable project change.',
@@ -16,6 +16,9 @@ const descriptions = new Map(Object.entries({
   'revert to saved project': 'Restore the project to its last saved state.',
   'merge project': 'Bring another Forge project into the current project.',
   'archive': 'Create a full project ZIP in the project’s .archive folder.',
+  'restore documentation revision': 'Open a revision containing .forge as a new project. Forge checks saved file locations and matches contents by SHA-256.',
+  'locate missing files': 'Select one or more files. Forge reconnects matching contents even if the filenames changed.',
+  'locate missing folder': 'Search this folder and its subfolders for files matching the saved checksums.',
   'restore archive': 'Choose a project ZIP and a destination. Forge restores and opens the copy.',
   'remove from recent projects': 'Remove this project from the recent list. You can reopen its folder later.',
   'delete project': 'Remove this project from the list and delete its folder after confirmation.',
@@ -32,7 +35,11 @@ const descriptions = new Map(Object.entries({
   'documentation': 'Open the Forge guide and the reference for nodes, ports and settings.',
   'back': 'Go back one step to the previous workspace or subsection.',
   'back to links': 'Return to the list of links in this Sources node.',
-  'new node': 'Open the alphabetical list of nodes available on this canvas.',
+  'new node': 'Open the alphabetical list of nodes available on this canvas. In Space and Pipeline, saved templates appear above the nodes.',
+  'templates': 'Manage your personal Space and Pipeline libraries. Open the matching canvas and press Tab to insert a template.',
+  'save as template': 'Save this group, its settings, internal connections and files in your personal library.',
+  'template name': 'Choose a name to find this group in the Tab menu and File → Templates.',
+  'view template logs': 'Find saves, insertions and deletions for both template libraries.',
   'note': 'Place a text note on this canvas.',
   'checklist': 'Place a checklist on this canvas to track tasks.',
   'search objects': 'Filter the available objects by name.',
@@ -183,7 +190,7 @@ const descriptions = new Map(Object.entries({
   'save table name': 'Save the new workbook name.',
   'delimiter': 'Choose the character that separates columns in this text file.',
   'https address': 'Enter the HTTPS URL you want to open in Web.',
-  'open address': 'Open the entered address.',
+  'open address': 'Check the address locally before opening it. Yellow requires confirmation. Red blocks navigation.',
   'vless proxy': 'Open the proxy settings for this Web card or saved Sources link. If a required route becomes unavailable, Forge blocks the connection.',
   'vless link': 'Enter a vless:// link for this Web card or the currently open Sources link.',
   'sources vless proxy': 'Require VLESS for all pages and previews opened through Sources. A connected Web keeps its proxy as the next hop.',
@@ -191,6 +198,14 @@ const descriptions = new Map(Object.entries({
   'copy image': 'Copy the full-resolution image as PNG to the system clipboard. Forge confirms after the write completes.',
   'copy node': 'Copy this Forge file card. Paste it in Space or in a Schematic in the same project.',
   'export pdf': 'Export the whole Schematic in Fit all on one PDF page, with vector geometry and full-resolution raster images.',
+  'save blocked hosts': 'Save the exact blocked domains in this profile. The list applies to Web, Sources, Cinema and Link Inspection.',
+  'check address': 'Inspect the address locally without contacting the destination.',
+  'expected host': 'Compare the exact domain with the host parsed from the link.',
+  'inspect page': 'Review the destination before visiting it in a separate browser session.',
+  'start inspection': 'Visit the selected pages with fresh browser data and the configured proxy route.',
+  'open once': 'Approve this exact address for one navigation. Redirects are checked separately.',
+  'open in link inspection': 'Review this address without loading the website.',
+  'view link inspection logs': 'Show link checks, navigation decisions, blocked host settings and page inspections.',
   'clear site data': 'Clear the browser data stored for this Web card after confirmation.',
   'cleaning mode': 'Choose the verification profile. Safe can retain a private partial ZIP. Uncompromising requires every ZIP member and can remove supported timecode tracks.',
   'review migration': 'See how migrating this legacy Cleaner changes its output formats and verification requirements.',
@@ -490,6 +505,8 @@ export function describeControl(control: Element, label: string) {
     return 'Open this section.';
   }
   if (control.closest('.window-breadcrumbs') && normalized === 'back') return descriptions.get('back');
+  if (control.closest('.template-tabs')) return 'Show templates saved from this canvas.';
+  if (control.closest('.template-models')) return 'Open the component in Settings to check its installation.';
   if (control.closest('.recent-cards, .welcome-drafts') && control.matches('button')) {
     return 'Open this project. Hold Ctrl while clicking to open it in a background tab and stay on Home.';
   }
@@ -553,7 +570,7 @@ export function describeControl(control: Element, label: string) {
       if (normalized === 'test') return 'Check the playback clock and frame capture methods, then record the result in the chat.';
       if (normalized === 'chat') return 'Press Tab from the player to toggle the chat. Ctrl+Shift+J also focuses the composer when opening it.';
       if (normalized === 'capture frame') return 'Save a PNG of the current frame with Ctrl+Tab. A brief confirmation appears after saving.';
-      if (normalized === 'export zip') return 'Publish a ZIP on Patch with the dated chat, captures and up to six palette colors, then send Signal.';
+      if (normalized === 'export zip') return 'Send the dated chat, captures and palette as one ZIP through Archive, then send Signal.';
     }
   }
   if (control.closest('.comparison-sidebar li')) return 'Use this source in the currently selected comparison slot.';

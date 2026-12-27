@@ -191,6 +191,7 @@ export type AssetRef = { assetId: string; versionId: string; name: string; forma
 export type ClipboardFile = { asset: AssetRef; base64: string };
 export type GalleryItem = Pick<AssetRef, 'assetId' | 'versionId'>;
 export type AssetPage = { sourceRevision: string; total: number; nextOffset: number | null; items: AssetRef[]; imageDimensions?: Record<string, [number, number]> };
+export type DocumentationSummary = Record<'.docs' | '.forge' | '.history', { files: number; bytes: number }>;
 export type DocumentaryPage = AssetPage & { archiveName: string | null; savedAt: string | null };
 export type DirectoryFile = Omit<AssetRef, 'format' | 'sha256'> & {
   relativePath: string[]; fingerprint: string; format: AssetFormat | null; sha256: string | null;
@@ -540,6 +541,7 @@ export type ProjectView = {
   editorOutputs?: Record<string, AssetRef>;
   pipelineInputs?: Record<string, [string, AssetRef]>;
   resolvedLinks?: DataLink[];
+  missingAssets?: { versionId: string; name: string; nodes: string[] }[];
   signalSchedules?: Record<string, number>;
   folderName?: string;
   temporary?: boolean;
@@ -567,10 +569,12 @@ export type ProjectChange =
   | { kind: 'editWorkflow'; id: string; config: import('./workflow-controls').WorkflowConfig | import('./exposure-analysis').ExposureSettings }
   | { kind: 'editCalendar'; id: string; entries: CalendarEntry[] }
   | { kind: 'editSources'; id: string; links: SourceBookmark[] }
+  | { kind: 'editLinkInspection'; id: string; report: LinkInspectionReport }
   | { kind: 'editSite'; id: string; site: SiteData }
   | { kind: 'editResearch'; id: string; action: ResearchAction }
   | { kind: 'editEditor'; id: string; graph: EditorGraph; selection?: EditorSelection }
-  | { kind: 'editEditorCanvas'; id: string; document: SchemeDocument }
+  | { kind: 'editEditorCanvas'; id: string; document: SchemeDocument; templateId?: string }
+  | { kind: 'insertTemplate'; templateId: string; position: ProjectPosition }
   | { kind: 'editGallery'; id: string; items: GalleryItem[] }
   | { kind: 'setPaletteColors'; id: string; colors: PaletteColors }
   | { kind: 'setMetadataData'; id: string; detailed: boolean }
@@ -590,6 +594,15 @@ export type ProjectRevision = { revision: number; actor: string; reason: string;
 export type RecentCanvasBox = ProjectPosition & ProjectNodeSize & { id: string; color?: SpaceColor };
 export type RecentProject = { id: string; title: string; openedAt: string; createdAt?: string; revisedAt?: string;
   graph?: { nodes: (RecentCanvasBox & { arrow?: { points: ProjectPosition[] } })[]; groups?: RecentCanvasBox[]; links: [string, string][] }; };
+export type TemplateCanvas = 'space' | 'pipeline';
+export type GroupTemplate = {
+  id: string; canvas: TemplateCanvas; name: string; preview: NonNullable<RecentProject['graph']>;
+  files: number; components: PipelineComponentId[]; inputs: string[];
+};
+export type TemplateSnapshot = { projectId: string; baseRevision: number; inputs: string[] } & (
+  | { canvas: 'space'; graph: { nodes: ProjectNode[]; groups: ProjectGroup[]; links: DataLink[] }; sizes: Record<string, ProjectNodeSize> }
+  | { canvas: 'pipeline'; graph: SchemeGraph; nodeId: string }
+);
 export type Reply<T> = { ok: true; value: T; warning?: string } | { ok: false; error: ProjectError };
 export type FileDrop = { clientX: number; clientY: number; galleryId?: string; schemeId?: string; layoutId?: string; datasetCell?: DatasetCellAddress; reply: Reply<string> };
 export type BackupInfo = {
@@ -709,12 +722,27 @@ export type ModelReview = {
 };
 export type ModelResult = { id: string; occurredAt: number; provider: ModelProvider; model: string; digest: string;
   responseSha256: string; text: string; materials: ModelManifestItem[] };
+export type LinkLevel = 'green' | 'yellow' | 'red';
+export type LinkReportRow = {
+  host: string; level: LinkLevel; coverage: 'Local' | 'Page' | 'Incomplete'; checked: number; findings: string[];
+};
+export type LinkInspectionReport = { sourceRevision: string; rows: LinkReportRow[] };
+export type LinkReport = Omit<LinkReportRow, 'findings'> & {
+  approval?: string; unicode: string; address: string; scheme: string; port: string; targets: string[]; sensitive: boolean;
+  findings: { level: LinkLevel; category: string; confidence: string; message: string }[];
+  redirects?: { host: string; blocked: boolean }[]; network?: { host: string; type: string; blocked: boolean }[];
+  page?: { forms: number; fields: number; scripts: number; frames: number; links: number; passwords: number; codes: number; actionHosts: string[] };
+  httpStatus?: number; mime?: string; finalHost?: string; image?: string;
+};
+export type LinkOrigin = { nodeId: string; sourceId?: string; sourceUrl?: string };
+export type LinkInspectionInput = { urls: string[]; sourceRevision: string; revision: number; rows: LinkReport[]; report: LinkReportRow[] };
 export type SiteBounds = { x: number; y: number; width: number; height: number };
 export type SiteAction = 'cinema-play' | 'cinema-pause' | 'back' | 'forward' | 'reload' | 'hard-reload' | 'mute' | 'disable-proxy' | 'login' | 'discard-login' | 'save-download' | 'cancel-download' | 'dismiss-download' | 'clear';
-export type SiteCommand = { action: 'go'; address: string } | { action: 'set-proxy'; link: string } |
+export type SiteCommand = { action: 'link-decision'; id: string; open: boolean } | { action: 'go'; address: string } | { action: 'set-proxy'; link: string } |
   { action: 'cinema-focus'; journal: boolean } | { action: 'cinema-notice'; png: string } |
   { action: 'cinema-expand' | 'cinema-restore' } | { action: SiteAction };
 export type SiteState = {
+  inspection?: LinkReport; confirmation?: string; pendingAddress?: string;
   address: string; publicUrl: string | null; muted: boolean; proxy: 'off' | 'connecting' | 'on' | 'error'; title: string; status: string; level: 'ready' | 'error' | 'loading';
   canBack: boolean; canForward: boolean; hasPage: boolean; cinemaFullscreen: boolean; loginOrigin: string | null; loginOpen: boolean; clearing: boolean;
   download: { phase: 'approval' | 'choosing' | 'saving' | 'saved' | 'error' | 'canceled'; message: string; name: string | null; bytes: number | null } | null;
@@ -758,6 +786,9 @@ declare global {
         view(options?: { renderEditorOutputs?: boolean }): Promise<Reply<ProjectView>>;
         archive(input: { projectId: string; baseRevision: number }): Promise<Reply<string>>;
         restoreArchive(): Promise<Reply<ProjectView | null>>;
+        restoreDocumentation(): Promise<Reply<ProjectView | null>>;
+        documentationSummary(input: AnalysisTarget): Promise<Reply<DocumentationSummary>>;
+        relinkDocumentation(projectId: string, folder?: boolean): Promise<Reply<{ count: number; view: ProjectView } | null>>;
         exportBackup(input: { projectId: string; baseRevision: number }): Promise<Reply<BackupInfo | null>>;
         inspectBackup(): Promise<Reply<{ token: string; info: BackupInfo } | null>>;
         restoreBackup(token: string): Promise<Reply<{ folder: string; projectId: string } | null>>;
@@ -779,6 +810,10 @@ declare global {
         runWorkflow(input: { projectId: string; nodeId: string; layoutExport?: LayoutExportRequest }): Promise<Reply<{ view: ProjectView; pulse: string; success: number; failed: number }>>;
         onWorkflow(listener: (event: import('./workflow-controls').WorkflowEvent) => void): () => void;
         apply(request: { projectId: string; operationId: string; baseRevision: number; change: ProjectChange }): Promise<Reply<{ revision: number }>>;
+        listTemplates(): Promise<Reply<GroupTemplate[]>>;
+        saveTemplate(input: TemplateSnapshot & { name: string }): Promise<Reply<GroupTemplate>>;
+        loadTemplate(input: Pick<GroupTemplate, 'id' | 'canvas'>): Promise<Reply<{ graph?: SchemeGraph; inputs: string[]; missing: PipelineComponentId[] }>>;
+        removeTemplate(input: Pick<GroupTemplate, 'id' | 'canvas'>): Promise<Reply<null>>;
         clipboardRead(projectId: string): Promise<Reply<{ kind: 'text'; text: string } | { kind: 'image'; token: string } | { kind: 'files'; token: string } | null>>;
         copyAssetImage(input: AssetSelection): Promise<Reply<boolean>>;
         clipboardWrite(projectId: string, text: string): Promise<Reply<null>>;
@@ -832,7 +867,7 @@ declare global {
         schemeExport(input: { projectId: string; nodeId: string; baseRevision: number }): Promise<Reply<boolean>>;
         schemeExportPdf(input: { projectId: string; nodeId: string; baseRevision: number;
           width: number; height: number; svg: string }): Promise<Reply<boolean>>;
-        siteAttach(input: { projectId: string; nodeId: string; lease: string; sourceUrl?: string; sourceId?: string }): Promise<Reply<boolean>>;
+        siteAttach(input: { projectId: string; nodeId: string; lease: string; sourceUrl?: string; sourceId?: string; sourceDraft?: string }): Promise<Reply<boolean>>;
         siteDetach(lease: string): Promise<Reply<boolean>>;
         siteBounds(input: { lease: string; bounds: SiteBounds | null; cinemaChat?: boolean }): Promise<Reply<boolean>>;
         siteForeground(input: { lease: string; rectangles: SiteBounds[] }): Promise<Reply<boolean>>;
@@ -840,6 +875,13 @@ declare global {
         cinemaEdit(input: { lease: string; action: CinemaAction }): Promise<Reply<{ revision: number; journal: CinemaJournal }>>;
         onCinemaShortcut(listener: (value: { lease: string; action: 'capture' | 'toggle' | 'compose' }) => void): () => void;
         siteCommand(input: { lease: string } & SiteCommand): Promise<Reply<boolean>>;
+        blockedHosts(): Promise<Reply<string>>;
+        saveBlockedHosts(text: string): Promise<Reply<string>>;
+        checkLink(input: { projectId: string; address: string; sourceId?: string }): Promise<Reply<LinkReport>>;
+        linkInspection(input: AnalysisTarget & { address?: string; expected?: string }): Promise<Reply<LinkInspectionInput>>;
+        inspectPage(input: AnalysisTarget & { origin?: LinkOrigin; address: string; index: number; sourceRevision: string; runId: string }): Promise<Reply<{ row: LinkReport; report: LinkReportRow }>>;
+        cancelInspection(runId: string): Promise<Reply<boolean>>;
+        onInspectionProgress(listener: (event: { runId: string; phase: string; fraction: number }) => void): () => void;
         sitePreview(input: { projectId: string; nodeId: string; loaded?: boolean }): Promise<Reply<{ image: string; playing?: boolean } | null>>;
         sourceGateStatus(input: { projectId: string; nodeId: string }): Promise<Reply<NonNullable<SiteState['proxy']>>>;
         sourceGateSet(input: { projectId: string; nodeId: string; link: string | null }): Promise<Reply<NonNullable<SiteState['proxy']>>>;

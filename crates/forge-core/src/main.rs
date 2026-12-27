@@ -165,6 +165,30 @@ enum Command {
         destination: PathBuf,
         base_revision: i64,
     },
+    DocumentationSnapshot {
+        directory: PathBuf,
+        base_revision: i64,
+        origins: BTreeMap<Uuid, PathBuf>,
+    },
+    LinkInspectionInputs {
+        id: Uuid,
+    },
+    InspectDocumentation {
+        path: PathBuf,
+    },
+    RestoreDocumentation {
+        path: PathBuf,
+        destination: PathBuf,
+        source_id: Uuid,
+        trusted_root: Option<PathBuf>,
+        #[serde(default)]
+        allow_saved_paths: bool,
+        origins: BTreeMap<Uuid, PathBuf>,
+    },
+    RelinkDocumentation {
+        paths: Vec<PathBuf>,
+        folder: Option<PathBuf>,
+    },
     ArchiveProject {
         base_revision: i64,
     },
@@ -226,6 +250,9 @@ enum Command {
     },
     Apply {
         request: EditRequest,
+    },
+    TemplateAssets {
+        nodes: Vec<forge_core::Node>,
     },
     ClipboardAssets {
         ids: Vec<Uuid>,
@@ -307,10 +334,14 @@ enum Command {
         action: forge_core::cinema::Action,
     },
     ExportClipboardAsset {
+        #[serde(default)]
+        template: bool,
         version_id: Uuid,
         destination: PathBuf,
     },
     PasteClipboard {
+        #[serde(default)]
+        template: bool,
         request: EditRequest,
         attachments: Vec<ClipboardAttachment>,
     },
@@ -1095,6 +1126,27 @@ fn execute(
             *state = None;
             Ok(Value::Null)
         }
+        Command::InspectDocumentation { path } => Ok(json!(Project::inspect_documentation(&path)?)),
+        Command::RestoreDocumentation {
+            path,
+            destination,
+            source_id,
+            trusted_root,
+            allow_saved_paths,
+            origins,
+        } => {
+            let project = Project::restore_documentation(
+                &path,
+                &destination,
+                source_id,
+                trusted_root,
+                allow_saved_paths,
+                origins,
+            )?;
+            let view = serde_json::to_value(project.view_with_editor_outputs(false)?)?;
+            *state = Some(project);
+            Ok(view)
+        }
         Command::RestoreArchive { path, destination } => {
             let project = Project::restore_archive(&path, &destination)?;
             let view = serde_json::to_value(project.view()?)?;
@@ -1135,6 +1187,19 @@ fn execute(
                 } => Ok(serde_json::to_value(
                     project.create_backup(&destination, base_revision)?,
                 )?),
+                Command::DocumentationSnapshot {
+                    directory,
+                    base_revision,
+                    origins,
+                } => {
+                    project.documentation_snapshot(&directory, base_revision, origins)?;
+                    Ok(Value::Null)
+                }
+                Command::LinkInspectionInputs { id } => project.link_inspection_inputs(id),
+                Command::RelinkDocumentation { paths, folder } => {
+                    let count = project.relink_documentation(&paths, folder)?;
+                    Ok(json!({ "count": count, "view": project.view_with_editor_outputs(false)? }))
+                }
                 Command::ArchiveProject { base_revision } => {
                     Ok(Value::String(project.archive_project(base_revision)?))
                 }
@@ -1214,6 +1279,9 @@ fn execute(
                 Command::Apply { request } => Ok(
                     json!({ "revision": project.apply_with_pdf_extractor(request, pdf_worker::extract)? }),
                 ),
+                Command::TemplateAssets { nodes } => {
+                    Ok(serde_json::to_value(project.template_assets(&nodes)?)?)
+                }
                 Command::ClipboardAssets { ids } => {
                     Ok(serde_json::to_value(project.clipboard_assets(&ids)?)?)
                 }
@@ -1323,16 +1391,20 @@ fn execute(
                     Ok(json!({ "revision": revision, "journal": journal }))
                 }
                 Command::ExportClipboardAsset {
+                    template,
                     version_id,
                     destination,
                 } => {
-                    project.export_clipboard_asset(version_id, &destination)?;
+                    project.export_clipboard_asset(version_id, &destination, template)?;
                     Ok(Value::Null)
                 }
                 Command::PasteClipboard {
+                    template,
                     request,
                     attachments,
-                } => Ok(json!({ "revision": project.paste_clipboard(request, attachments)? })),
+                } => Ok(
+                    json!({ "revision": project.paste_clipboard(request, attachments, template)? }),
+                ),
                 Command::ImportAssets {
                     request,
                     gallery_id,
@@ -2217,6 +2289,8 @@ fn execute(
                 | Command::CreateIn { .. }
                 | Command::PublishDraft { .. }
                 | Command::Close
+                | Command::InspectDocumentation { .. }
+                | Command::RestoreDocumentation { .. }
                 | Command::RestoreArchive { .. }
                 | Command::InspectBackup { .. }
                 | Command::RestoreBackup { .. }

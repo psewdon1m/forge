@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { AudioLines, FileText, Film, Image as ImageIcon } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { AudioLines, Database, FileText, Film, Image as ImageIcon } from 'lucide-react';
 import { imageFormat } from './data-links';
 import { vectorFormat } from './vector-preview';
 import { fileThumbnail, type FileThumbnail } from './file-thumbnail';
@@ -226,8 +226,8 @@ const metadataGroupPass: Partial<Record<string, MetadataAutoPass>> = {
   Origin: 'origin', Forensic: 'forensic', Intelligence: 'intelligence',
 };
 
-function FileFields({ file, selection, canReveal, collection, group, setGroup }: {
-  file: MetadataFile; selection: ResultSelection; canReveal: boolean; collection?: MetadataCollection;
+function FileFields({ file, selection, canReveal, collection, group, setGroup, dataControl }: {
+  file: MetadataFile; selection: ResultSelection; canReveal: boolean; collection?: MetadataCollection; dataControl: ReactNode;
   group: string; setGroup: (name: string) => void;
 }) {
   const fields = generalFields(file);
@@ -264,6 +264,7 @@ function FileFields({ file, selection, canReveal, collection, group, setGroup }:
       {embedded && canReveal && <EmbeddedImage key={key} {...selection} versionId={file.asset.versionId}
         label={embedded === 'Audio cover' ? 'Embedded cover' : embedded === 'PreviewImage' && file.inspection?.mime === 'image/x-fuji-raf'
           ? 'Embedded JPEG' : 'Embedded image'} />}
+      {dataControl}
     </div>
     <div className="metadata-tabs" role="group" aria-label="Metadata groups">
       {groups.map(name => <button key={name} type="button" aria-pressed={name === active} data-help={metadataGroupHelp[name]} onClick={() => {
@@ -462,8 +463,8 @@ export function useLiveMetadata(projectId: string, inputs: MetadataInput[], revi
 
 type LoadedRows = { resultId: string; files: MetadataFile[]; nextOffset: number | null; error?: string };
 
-function MetadataFiles({ projectId, targetId, result, canReveal, status, group, setGroup }: AnalysisTarget & {
-  result: MetadataSummary; canReveal: boolean; status?: string;
+function MetadataFiles({ projectId, targetId, result, canReveal, status, group, setGroup, dataControl }: AnalysisTarget & {
+  result: MetadataSummary; canReveal: boolean; status?: string; dataControl: ReactNode;
   group: string; setGroup: (name: string) => void;
 }) {
   const [selection, setSelection] = useState<{ assetId: string; index: number }>();
@@ -540,7 +541,8 @@ function MetadataFiles({ projectId, targetId, result, canReveal, status, group, 
       {status && <p className="metadata-message" role="status">{status}</p>}
       {!!result.unavailableCount && <p className="metadata-message">{result.unavailableCount} entries unavailable in the source.</p>}
       {file && <FileFields file={file} collection={result.collection} selection={{ projectId, targetId, resultId }}
-        canReveal={canReveal} group={group} setGroup={setGroup} />}
+        canReveal={canReveal} group={group} setGroup={setGroup} dataControl={dataControl} />}
+      {!file && dataControl}
       {!file && (current?.error ? <p role="alert">{current.error}</p>
         : <p role="status">{current ? 'The source contains no files.' : 'Loading file information…'}</p>)}
     </div>
@@ -562,22 +564,26 @@ export function MetadataPlain({ projectId, targetId, result, privateData, dataBu
   onPrivateData: (enabled: boolean) => Promise<boolean>;
 }) {
   const [group, setGroup] = useState('General');
+  const dataControl = <section className="metadata-data-settings" data-private={privateData} aria-label="Data output">
+    <h3><Database size={14} aria-hidden /> Data → Dataset</h3>
+    <label>
+      <input type="checkbox" checked={privateData} disabled={dataBusy} aria-describedby="metadata-data-note"
+        data-help="Send filenames, tags and extracted evidence to connected Dataset sheets and their exports. Turn this off to use the public Inspection results sheet again."
+        onChange={event => void onPrivateData(event.currentTarget.checked)} />
+      <span>Include private details in Data</span>
+    </label>
+    <span id="metadata-data-note">{privateData
+      ? 'Linked sheets and their exports can include file names, extracted text and evidence.'
+      : 'Linked sheets receive a public inspection summary.'}</span>
+  </section>;
   return <section className="metadata-panel" aria-label="Metadata analysis" aria-busy={result?.pending || undefined}>
-    <div className="metadata-data-settings">
-      <label>
-        <input type="checkbox" checked={privateData} disabled={dataBusy} aria-describedby="metadata-data-note"
-          data-help="Send filenames, tags and extracted evidence to connected Dataset sheets and their exports. Turn this off to use the public Inspection results sheet again."
-          onChange={event => void onPrivateData(event.currentTarget.checked)} />
-        <span>Include private details in Data</span>
-      </label>
-      <span id="metadata-data-note">{privateData
-        ? 'Linked sheets and their exports can include file names, extracted text and evidence.'
-        : 'Linked sheets receive a public inspection summary.'}</span>
-    </div>
-    {result?.summary ? <MetadataFiles projectId={projectId} targetId={targetId} result={result.summary}
+    {result?.summary ? <MetadataFiles projectId={projectId} targetId={targetId} result={result.summary} dataControl={dataControl}
       group={group} setGroup={setGroup} canReveal={!result.pending && !result.error} status={result.pending ? 'Updating metadata…' : result.error} />
-      : <p className="metadata-message" role={result?.error ? 'alert' : 'status'}>
-        {result?.error ?? result?.empty ?? (result?.pending ? 'Reading metadata…' : 'Connect a file, Gallery or Directory in Space.')}
-      </p>}
+      : <div className="metadata-inspector">
+        <p className="metadata-message" role={result?.error ? 'alert' : 'status'}>
+          {result?.error ?? result?.empty ?? (result?.pending ? 'Reading metadata…' : 'Connect a file, Gallery or Directory in Space.')}
+        </p>
+        {dataControl}
+      </div>}
   </section>;
 }

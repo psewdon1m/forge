@@ -5,7 +5,7 @@ import { fileThumbnail, type FileThumbnail } from './file-thumbnail';
 import { formatBytes } from './byte-size';
 import { galleryReads } from './gallery-mosaic';
 import { FileViewer } from './file-viewer';
-import type { AnalysisTarget, AssetFormat, DocumentaryPage, SourceFile } from './project-api';
+import type { AnalysisTarget, AssetFormat, DocumentationSummary, DocumentaryPage, SourceFile } from './project-api';
 import { imageFormat } from './data-links';
 import { vectorFormat } from './vector-preview';
 import { videoFormat } from './video-player';
@@ -99,7 +99,16 @@ export function DocumentaryPlain({ projectId, targetId, outputVersion, settings,
   outputVersion?: string; settings: WorkflowConfig; status?: WorkflowStatus; disabled: boolean;
   onSave: (settings: WorkflowConfig) => Promise<boolean>; onDirty: (dirty: boolean) => void;
 }) {
+  const [summary, setSummary] = useState<DocumentationSummary>();
   const [reload, setReload] = useState(0);
+  useEffect(() => {
+    let current = true;
+    setSummary(undefined);
+    void window.forge?.project.documentationSummary({ projectId, targetId }).then(reply => {
+      if (current && reply.ok) setSummary(reply.value);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [projectId, targetId, outputVersion, settings.folder, reload]);
   const [revision, setRevision] = useState<Omit<DocumentaryPage, 'nextOffset'>>();
   const [error, setError] = useState('');
 
@@ -135,14 +144,14 @@ export function DocumentaryPlain({ projectId, targetId, outputVersion, settings,
   }, [reload, projectId, targetId, outputVersion]);
 
   return <section className="documentary-plain" aria-label="Documentation revision files">
-    <WorkflowControls kind="documents" settings={{ ...settings, folder: settings.folder || defaultDocumentaryFolder }}
+    <WorkflowControls kind="documents" summary={summary} settings={{ ...settings, folder: settings.folder || defaultDocumentaryFolder }}
       disabled={disabled} onSave={onSave} onDirty={onDirty} />
     {status && <RevisionStatus status={status} />}
     {error ? <div className="documentary-error">
       <span role="alert">{error}</span>
       <button type="button" onClick={() => setReload(value => value + 1)}>Reload revision</button>
     </div> : !revision ? <p role="status">Loading revision…</p> : <>
-      {revision.total > 0 ? <header className="documentary-revision">
+      {revision.total > 0 || revision.archiveName ? <header className="documentary-revision">
         <span>Latest revision</span>
         {revision.archiveName ? <strong>{revision.archiveName}</strong> : revision.savedAt &&
           <time dateTime={revision.savedAt}>{new Date(revision.savedAt).toLocaleString()}</time>}

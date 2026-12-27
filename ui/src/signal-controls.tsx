@@ -41,10 +41,13 @@ export function SignalIndicator({ title, color, selected, status, input }: {
 }) {
   return <article className="card signal-indicator" aria-label={title} data-kind="indicator"
     data-space-color={color} data-selected={selected} style={indicatorSize}>
-    <div className="signal-indicator-lens" aria-hidden="true">
-      {status?.pulse && status.signalAt !== undefined && <IndicatorFlash key={status.pulse} signalAt={status.signalAt} />}
-    </div>
     <span className="signal-indicator-input">Signal</span>
+    <div className="signal-indicator-bulb" aria-hidden="true">
+      <div className="signal-indicator-lens">
+        {status?.pulse && status.signalAt !== undefined && <IndicatorFlash key={status.pulse} signalAt={status.signalAt} />}
+      </div>
+      <div className="signal-indicator-base" />
+    </div>
     {input}
   </article>;
 }

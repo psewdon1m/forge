@@ -97,7 +97,16 @@ try {
   await expect(indicator).toHaveCSS('border-top-width', '0px');
   const indicatorLens = indicator.locator('.signal-indicator-lens');
   await expect(indicatorLens).toHaveCSS('box-shadow', 'none');
-  await expect(indicatorLens).toHaveCSS('border-top-width', '1px');
+  await expect(indicatorLens).toHaveCSS('clip-path', /^path\(/);
+  const placement = await indicator.evaluate(element => {
+    const rect = selector => element.querySelector(selector).getBoundingClientRect();
+    const label = rect('.signal-indicator-input');
+    const bulb = rect('.signal-indicator-bulb');
+    const port = rect('.space-port.target');
+    return label.right < bulb.left && label.left >= port.right &&
+      Math.abs(label.top + label.height / 2 - port.top - port.height / 2) < 1;
+  });
+  assert(placement, 'Signal must fit between the input and bulb without overlap.');
   await expect(indicatorLens).toHaveCSS('background-image', 'none');
   await expect(indicator.locator('.card-head, .card-title, .card-resize, .space-port.source')).toHaveCount(0);
   const signalInput = indicator.locator('.space-port.target');
@@ -134,7 +143,7 @@ try {
   await page.getByRole('menuitem', { name: 'Color', exact: true }).click();
   await page.getByRole('menuitemradio', { name: 'Blue', exact: true }).click();
   await expect(indicator).toHaveAttribute('data-space-color', 'blue');
-  await expect(indicatorLens).toHaveCSS('border-top-color', 'rgb(49, 95, 155)');
+  await expect(indicatorLens).toHaveCSS('background-color', 'rgb(49, 95, 155)');
   await send.click();
   await expect.poll(flashes).toEqual([['rgb(255, 255, 255)', '1', '0.45s'], ['rgb(49, 95, 155)', '1', '0.45s']]);
   await expect(flash).toHaveCount(0);
@@ -526,6 +535,8 @@ try {
   assert(delayed[0].targets.some(target => target.nodeId === indicatorId));
   await expect.poll(async () => (await value('logsPage', { before: null, query: 'Delay incoming pulse' })).rows
     .find(row => row.details?.operation === 'forge.signal-delay')?.correlationId).toBe(initialPulse.pulse);
+  await expect.poll(async () => (await value('logsPage', { before: null, query: 'component:indicator' })).rows
+    .some(row => row.details?.nodeId === indicatorId && row.correlationId === initialPulse.pulse)).toBe(true);
   console.log('Signal controls, Signal Delay, import during a pending pulse, one-shot and repeating timers, synchronized fan-out, Indicator flashes and Calendar behavior PASS. Evidence: ' + run);
 } finally {
   await app.close();

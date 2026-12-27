@@ -4,7 +4,7 @@ import { getSmoothStepPath, Position } from '@xyflow/react';
 import { arrowPathData } from './space-arrows';
 import type { RecentProject } from './project-api';
 
-function GraphPreview({ graph }: { graph: NonNullable<RecentProject['graph']> }) {
+export function GraphPreview({ graph, label = 'Project canvas fit all' }: { graph: NonNullable<RecentProject['graph']>; label?: string }) {
   const groups = graph.groups ?? [];
   const shapes = [...groups, ...graph.nodes];
   if (!shapes.length) return <svg viewBox="0 0 320 160" aria-hidden />;
@@ -14,7 +14,7 @@ function GraphPreview({ graph }: { graph: NonNullable<RecentProject['graph']> })
   const width = Math.max(...shapes.map(box => box.x + box.width)) - x;
   const height = Math.max(...shapes.map(box => box.y + box.height)) - y;
   const pad = Math.max(width, height, 1) * .06;
-  return <svg viewBox={`${x - pad} ${y - pad} ${width + pad * 2} ${height + pad * 2}`} role="img" aria-label="Project canvas fit all">
+  return <svg viewBox={`${x - pad} ${y - pad} ${width + pad * 2} ${height + pad * 2}`} role="img" aria-label={label}>
     {groups.map(box => <rect key={box.id} className="minimap-node minimap-group" data-space-color={box.color} data-group-id={box.id}
       vectorEffect="non-scaling-stroke" x={box.x} y={box.y} width={box.width} height={box.height} />)}
     {graph.links.map(([from, to], index) => {

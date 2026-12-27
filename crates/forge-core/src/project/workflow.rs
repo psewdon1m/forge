@@ -28,6 +28,12 @@ pub fn workflow_zip(
         let mut buffer = [0; 64 * 1024];
         progress(0, total)?;
         for ((name, source), size) in paths.iter().zip(sizes) {
+            if name.ends_with('/') && source.is_dir() {
+                zip.add_directory(name, options).map_err(zip_error)?;
+                completed += size;
+                progress(completed, total)?;
+                continue;
+            }
             zip.start_file(name, options).map_err(zip_error)?;
             let mut input = File::open(source)?;
             let mut written = 0;
@@ -221,7 +227,7 @@ impl Project {
         };
         if !crate::workflow::produces_files(type_id)
             || crate::workflow::privacy_producer(type_id)
-            || paths.is_empty()
+            || (paths.is_empty() && type_id != crate::workflow::DOCUMENTS)
             || paths.len() > 5000
         {
             return Err(Error::Invalid("Invalid workflow output"));

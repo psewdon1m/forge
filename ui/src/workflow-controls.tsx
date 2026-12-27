@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Play, Save } from 'lucide-react';
-import type { AssetRef, MetadataCleanerStatus, ProjectView } from './project-api';
+import type { AssetRef, DocumentationSummary, MetadataCleanerStatus, ProjectView } from './project-api';
 import { formatBytes } from './byte-size';
 import { openComponent } from './component-navigation';
 import { ProjectDialog } from './project-chrome';
@@ -69,10 +69,10 @@ function parseExportPath(value: string) {
   return folder === 'root' ? './root' : folder || 'root';
 }
 
-export function WorkflowControls({ kind, settings, status, disabled, onSave, onRun, onDirty, projectId, linkedExportPath }: {
+export function WorkflowControls({ kind, settings, status, disabled, onSave, onRun, onDirty, projectId, linkedExportPath, summary }: {
   kind: WorkflowKind; settings: WorkflowConfig; status?: WorkflowStatus; disabled: boolean;
   onSave: (settings: WorkflowConfig) => Promise<boolean>; onRun?: () => void; onDirty?: (dirty: boolean) => void;
-  projectId?: string; linkedExportPath?: LinkedExportPath;
+  projectId?: string; linkedExportPath?: LinkedExportPath; summary?: DocumentationSummary;
 }) {
   const key = JSON.stringify(settings);
   const [draft, setDraft] = useState(settings);
@@ -144,7 +144,24 @@ export function WorkflowControls({ kind, settings, status, disabled, onSave, onR
       saveDraft();
     } : undefined}>
     <fieldset disabled={busy}>
-      {kind === 'documents' && field('folder', 'Export path', defaultDocumentaryFolder)}
+      {kind === 'documents' && <>
+        <div className="documentation-sources" role="group" aria-label="Sources">
+          <strong data-help="Choose which folders to include in Archive. Only .docs supplies individual files on Batch.">Sources</strong>
+          {([['.docs', 1, 'Files connected to Assets, including text and Schematic PDFs.'],
+            ['.forge', 2, 'Recoverable canvas and file references. Original assets stay outside the snapshot.'],
+            ['.history', 4, 'Project history files present when the run starts.']] as const).map(([name, bit, help]) => {
+              const mask = Number(config.revisionSources ?? 1);
+              const estimate = summary?.[name];
+              return <label key={name} data-help={help}>
+                <input type="checkbox" checked={Boolean(mask & bit)} onChange={() => setDraft({ ...draft, revisionSources: mask ^ bit })} />
+                {name}
+                {estimate && <small data-help="Estimated file count and size before ZIP compression.">{estimate.files} {estimate.files === 1 ? 'file' : 'files'} · ≈{formatBytes(estimate.bytes)}</small>}
+              </label>;
+            })}
+        </div>
+        {config.revisionSources === 0 && <p role="alert">Select at least one source.</p>}
+        {field('folder', 'Export path', defaultDocumentaryFolder)}
+      </>}
       {kind === 'saver' && <>
         <div className="workflow-export-path">
           <label>Export path
@@ -190,7 +207,7 @@ export function WorkflowControls({ kind, settings, status, disabled, onSave, onR
             </select></label>}
       </>}
       {kind !== 'saver' && <div className="workflow-buttons">
-        <button type="submit" aria-label="Save workflow settings" disabled={!changed}><Save size={13} /> Save</button>
+        <button type="submit" aria-label="Save workflow settings" disabled={!changed || kind === 'documents' && config.revisionSources === 0}><Save size={13} /> Save</button>
         {onRun && <button type="button" onClick={onRun} disabled={changed}><Play size={13} /> Run</button>}
       </div>}
     </fieldset>

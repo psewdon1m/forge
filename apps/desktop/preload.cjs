@@ -103,6 +103,9 @@ contextBridge.exposeInMainWorld('forge', {
     view: options => ipcRenderer.invoke('forge:project:view', options),
     archive: input => ipcRenderer.invoke('forge:project:archive', input),
     restoreArchive: () => ipcRenderer.invoke('forge:project:archive-restore'),
+    restoreDocumentation: () => ipcRenderer.invoke('forge:project:documentation-restore'),
+    relinkDocumentation: (projectId, folder) => ipcRenderer.invoke('forge:project:documentation-relink', { projectId, folder }),
+    documentationSummary: input => ipcRenderer.invoke('forge:project:documentation-summary', input),
     exportBackup: input => ipcRenderer.invoke('forge:project:backup-export', input),
     inspectBackup: () => ipcRenderer.invoke('forge:project:backup-inspect'),
     restoreBackup: token => ipcRenderer.invoke('forge:project:backup-restore', token),
@@ -136,6 +139,10 @@ contextBridge.exposeInMainWorld('forge', {
       return () => ipcRenderer.removeListener('forge:project:workflow-event', handler);
     },
     apply: request => ipcRenderer.invoke('forge:project:apply', request),
+    listTemplates: () => ipcRenderer.invoke('forge:project:templates-list'),
+    saveTemplate: input => ipcRenderer.invoke('forge:project:template-save', input),
+    loadTemplate: input => ipcRenderer.invoke('forge:project:template-load', input),
+    removeTemplate: input => ipcRenderer.invoke('forge:project:template-remove', input),
     clipboardRead: projectId => ipcRenderer.invoke('forge:project:clipboard-read', { projectId }),
     copyAssetImage: input => ipcRenderer.invoke('forge:project:copy-asset-image', input),
     clipboardWrite: (projectId, text) => ipcRenderer.invoke('forge:project:clipboard-write', { projectId, text }),
@@ -185,6 +192,17 @@ contextBridge.exposeInMainWorld('forge', {
     schemeGraph: input => ipcRenderer.invoke('forge:project:scheme-graph', input),
     schemeExport: input => ipcRenderer.invoke('forge:project:scheme-export', input),
     schemeExportPdf: input => ipcRenderer.invoke('forge:project:scheme-export-pdf', input),
+    blockedHosts: () => ipcRenderer.invoke('forge:project:blocked-hosts'),
+    saveBlockedHosts: text => ipcRenderer.invoke('forge:project:save-blocked-hosts', text),
+    checkLink: input => ipcRenderer.invoke('forge:project:check-link', input),
+    linkInspection: input => ipcRenderer.invoke('forge:project:link-inspection', input),
+    inspectPage: input => ipcRenderer.invoke('forge:project:link-inspection-run', input),
+    cancelInspection: runId => ipcRenderer.invoke('forge:project:link-inspection-cancel', { runId }),
+    onInspectionProgress: listener => {
+      const handler = (_, data) => listener(data);
+      ipcRenderer.on('forge:link:progress', handler);
+      return () => ipcRenderer.removeListener('forge:link:progress', handler);
+    },
     sitePreview: input => ipcRenderer.invoke('forge:project:site-preview', input),
     sourceGateStatus: input => ipcRenderer.invoke('forge:project:source-gate-status', input),
     sourceGateSet: input => ipcRenderer.invoke('forge:project:source-gate-set', input),

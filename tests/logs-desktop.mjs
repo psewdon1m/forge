@@ -120,6 +120,7 @@ try {
   await settingsSearch.press('Enter');
   await expect(page.getByRole('heading', { name: 'Performance', exact: true })).toBeVisible();
   const imageScopeLogs = page.getByRole('button', { name: 'View image scope logs', exact: true });
+  await page.getByRole('heading', { name: 'Performance', exact: true }).hover();
   await imageScopeLogs.hover();
   await expect(page.getByRole('tooltip')).toContainText('failed sample reads');
   await imageScopeLogs.click();
@@ -132,6 +133,7 @@ try {
   await settingsSearch.press('Enter');
   await expect(page.getByRole('heading', { name: 'Practice nodes', exact: true })).toBeVisible();
   const practiceLogs = page.getByRole('button', { name: 'View practice logs', exact: true });
+  await page.getByRole('heading', { name: 'Workspace', exact: true }).hover();
   await practiceLogs.hover();
   await expect(page.getByRole('tooltip')).toContainText('creation and save events');
   await practiceLogs.click();
@@ -142,6 +144,14 @@ try {
   await settingsSearch.press('Enter');
   await page.getByRole('button', { name: 'View Copy image logs', exact: true }).click();
   await expect(page.getByRole('searchbox', { name: 'Search events' })).toHaveValue('Copy image to clipboard');
+  await chromeCommand(page, 'File', 'Settings');
+  await settingsSearch.fill('Include private details in Data');
+  await settingsSearch.press('Enter');
+  await expect(page.getByText(/In Metadata Inspection, open Data/)).toBeVisible();
+  await settingsSearch.fill('View Indicator logs');
+  await settingsSearch.press('Enter');
+  await page.getByRole('button', { name: 'View Indicator logs', exact: true }).click();
+  await expect(page.getByRole('searchbox', { name: 'Search events' })).toHaveValue('component:indicator');
   await chromeCommand(page, 'File', 'Settings');
   await settingsSearch.fill('group membership');
   await settingsSearch.press('Enter');

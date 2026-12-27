@@ -68,6 +68,8 @@ import { junctionType, poolType, referenceMonitorType, linkCompatibility, scopeK
 import { editorImages, legacyEditorCanvas, newEditorCanvas } from './editor-graph';
 import { defaultPaletteColors, PaletteCardPreview, PalettePlain, readPaletteColors, useLivePalettes } from './palette-plain';
 import { MetadataCardPreview, MetadataPlain, readMetadataPrivateData, useLiveMetadata } from './metadata-plain';
+import { LinkCard, LinkInspectionPlain } from './link-inspection';
+import type { LinkInspectionInput, LinkInspectionReport, LinkOrigin } from './project-api';
 import { RedactionPlain } from './redaction-plain';
 import { ComparisonCardPreview, ComparisonPlain, ComparisonSources } from './comparison-plain';
 import { CanvasFilePreview } from './canvas-file-preview';
@@ -81,6 +83,7 @@ import { useSpacePreviewVisibility } from './space-preview-visibility';
 import { SpaceProjectResources } from './project-resources';
 import { SettingsWorkspace, type SettingsSection } from './settings-workspace';
 import { DocumentationWorkspace } from './documentation-workspace';
+import { TemplateDialog, TemplatesWorkspace, useTemplates } from './templates';
 import { ControlHelp } from './control-help';
 import { nodeSummaries } from './documentation-nodes';
 import { ProjectChrome, ProjectDialog, type Command, type CommandGroup, type ProjectTab } from './project-chrome';
@@ -104,10 +107,10 @@ const appVersion = window.forge?.build.version;
 const appChannel = window.forge?.build.channel ?? 'Development';
 
 type CardKind = ScopeKind | AudioScopeKind | WorkflowKind | FileFilterKind | 'color' | 'indicator' | 'calendar' | 'sources' | 'notes' | 'asset' | 'checklist' | 'directory' | 'gallery' | 'dataset' | 'scheme' | 'site' | 'cinemaViewer' | 'research' | 'intelligent' | 'editor' | 'git' | 'referenceMonitor' | 'typingTrainer' | 'translationTrainer' | 'collection' | 'analysis' | AnalysisKind | 'arrow' | 'group' | 'junction' | 'pool' | 'unresolved';
-type CardData = { exposure?: ExposureSettings; typing?: TypingDocument; translation?: TranslationDocument; kind: CardKind; title: string; description: string; color?: SpaceColor; routedType?: DataType; poolOutputs?: Port[]; calendar?: CalendarEntry[]; sources?: SourceBookmark[]; workflow?: { config: WorkflowConfig; count: number; outputVersion?: string; layoutImports?: GalleryItem[] }; provisional?: boolean; size?: ProjectNodeSize; previewLines?: string[]; arrow?: ArrowDrawing; checklist?: ChecklistData; directoryScope?: DirectoryScope; dataset?: DatasetWorkbook; datasetSheetSources?: Record<number, string>; scheme?: SchemeDocument; site?: SiteData; cinema?: CinemaJournal; research?: ResearchDocument; results?: ModelResult[]; editor?: EditorDocument; editorInput?: EditorInput; editorOutput?: AssetRef; pipelineInput?: [string, AssetRef]; images?: GalleryItem[]; paletteColors?: PaletteColors; asset?: AssetRef; groupId?: string };
+type CardData = { linkReport?: LinkInspectionReport; missingAssets?: string[]; exposure?: ExposureSettings; typing?: TypingDocument; translation?: TranslationDocument; kind: CardKind; title: string; description: string; color?: SpaceColor; routedType?: DataType; poolOutputs?: Port[]; calendar?: CalendarEntry[]; sources?: SourceBookmark[]; workflow?: { config: WorkflowConfig; count: number; outputVersion?: string; layoutImports?: GalleryItem[] }; provisional?: boolean; size?: ProjectNodeSize; previewLines?: string[]; arrow?: ArrowDrawing; checklist?: ChecklistData; directoryScope?: DirectoryScope; dataset?: DatasetWorkbook; datasetSheetSources?: Record<number, string>; scheme?: SchemeDocument; site?: SiteData; cinema?: CinemaJournal; research?: ResearchDocument; results?: ModelResult[]; editor?: EditorDocument; editorInput?: EditorInput; editorOutput?: AssetRef; pipelineInput?: [string, AssetRef]; images?: GalleryItem[]; paletteColors?: PaletteColors; asset?: AssetRef; groupId?: string };
 type AddKind = ScopeKind | AudioScopeKind | WorkflowKind | FileFilterKind | 'color' | 'indicator' | 'calendar' | 'sources' | 'note' | 'checklist' | 'directory' | 'gallery' | 'dataset' | 'scheme' | 'site' | 'cinemaViewer' | 'research' | 'intelligent' | 'editor' | 'git' | 'referenceMonitor' | 'typingTrainer' | 'translationTrainer' | 'pool' | AnalysisKind;
 type CardNode = Node<CardData & { metadataPrivateData?: boolean; legacyGroup?: boolean }, 'card' | 'groupFrame'>;
-type Destination = 'Welcome' | 'Projects' | 'Space' | 'Settings' | 'Logs' | 'Documentation';
+type Destination = 'Welcome' | 'Projects' | 'Space' | 'Settings' | 'Logs' | 'Documentation' | 'Templates';
 type WorkspaceLocation = { page: Destination; plain?: string; inline?: string; settings?: SettingsSection;
   component?: PipelineComponentId; documentation?: string; documentationAnchor?: string; logQuery?: string };
 type SpaceMenu = { mode: 'context' | 'objects'; screen: ProjectPosition }
@@ -133,7 +136,7 @@ const kindLabel: Record<CardKind, string> = {
   signalButton: 'Signal Button', signalSchedule: 'Signal Schedule', signalTimer: 'Signal Timer', signalDelay: 'Signal Delay', indicator: 'Indicator', simpleEditor: 'Editor',
   fileTypeFilter: 'File Type Filter', fileExtensionFilter: 'File Extension Filter',
   calendar: 'Calendar', sources: 'Sources', notes: 'Note', asset: 'File', checklist: 'Checklist', directory: 'Directory', gallery: 'Gallery', dataset: 'Dataset', scheme: 'Schematic', site: 'Web', cinemaViewer: 'Cinema', collection: 'Gallery',
-  research: 'Research', intelligent: 'Intelligent', editor: 'Pipeline', git: 'Git', analysis: 'Palette', palette: 'Palette', metadata: 'Metadata Inspection', comparison: 'Comparison', arrow: 'Arrow', group: 'Group', junction: 'Junction', pool: 'Pool', unresolved: 'Unavailable Plain',
+  research: 'Research', intelligent: 'Intelligent', editor: 'Pipeline', git: 'Git', analysis: 'Palette', palette: 'Palette', metadata: 'Metadata Inspection', linkInspection: 'Link Inspection', comparison: 'Comparison', arrow: 'Arrow', group: 'Group', junction: 'Junction', pool: 'Pool', unresolved: 'Unavailable Plain',
 };
 const kindIcon = {
   vectorscope: CircleDot, histogram: ChartNoAxesColumn, rgbParade: AudioLines, waveform: Activity,
@@ -145,7 +148,7 @@ const kindIcon = {
   signalButton: Zap, signalSchedule: CalendarClock, signalTimer: Timer, signalDelay: Hourglass, indicator: Lightbulb, simpleEditor: SlidersHorizontal,
   fileTypeFilter: Filter, fileExtensionFilter: ListFilter,
   calendar: CalendarDays, sources: Bookmark, notes: StickyNote, asset: FileText, checklist: ListChecks, directory: FolderOpen, gallery: Grid2X2, dataset: Table2, scheme: Network, site: Globe, cinemaViewer: Clapperboard, collection: Images,
-  research: BookOpenText, intelligent: BrainCircuit, editor: Workflow, git: GitBranch, analysis: ChartScatter, palette: Palette, metadata: FileSearch, comparison: Columns2, arrow: ArrowUpRight, group: Square, junction: Waypoints, pool: Layers, unresolved: Box,
+  research: BookOpenText, intelligent: BrainCircuit, editor: Workflow, git: GitBranch, analysis: ChartScatter, palette: Palette, metadata: FileSearch, linkInspection: Globe, comparison: Columns2, arrow: ArrowUpRight, group: Square, junction: Waypoints, pool: Layers, unresolved: Box,
 };
 const plainTypes: Record<Exclude<AddKind, 'note'>, string> = { ...scopeTypes, color: colorType, referenceMonitor: referenceMonitorType, typingTrainer: typingTrainerType, translationTrainer: translationTrainerType, ...audioScopeTypes, ...workflowTypes, ...fileFilterTypes, indicator: indicatorType, calendar: 'forge.calendar', sources: 'forge.sources', checklist: checklistType, directory: directoryType, gallery: galleryType, dataset: datasetType, scheme: schemeType, site: siteType, cinemaViewer: cinemaType, research: researchType, intelligent: intelligentType, editor: editorType, git: gitType, pool: poolType, ...analysisTypes };
 const fixture = new URLSearchParams(location.search).get('fixture');
@@ -293,6 +296,7 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
     + (data.kind === 'layout' ? ' layout-card' : '')
     + (filter ? ' file-filter-card' : '')
     + (showOutputRows ? ' card-with-output-list' : '') + (selected ? ' selected' : '')}
+    data-missing-assets={data.missingAssets?.length || undefined}
     data-space-color={data.color} style={dimensions && { width: dimensions.width, minHeight: dimensions.height }}
     aria-label={filter || hasGalleryMedia || data.kind === 'metadataCleaner' || data.kind === 'metadata' || data.kind === 'contentRedaction' || data.kind === 'semanticDeidentification' ? data.title : undefined}>
     <div className="card-head">
@@ -301,7 +305,10 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
       {!filter && !workflowCardOnly(data.kind) && <ArrowUpRight size={15} aria-hidden />}
     </div>
     <div className="card-body" ref={preview.observe}>
-      {filter ? !showOutputRows && <div className="card-preview">{filterState?.error ?? 'No matching files'}</div>
+      {data.missingAssets?.length ? <div className="missing-asset" role="status">
+        <span>{data.missingAssets.length === 1 ? 'Missing file' : 'Missing files'}</span>
+        <span>{data.missingAssets.join(' · ')}</span>
+      </div> : filter ? !showOutputRows && <div className="card-preview">{filterState?.error ?? 'No matching files'}</div>
         : data.kind === 'directory' && sizing?.projectId ? <DirectoryCardPreview projectId={sizing.projectId} nodeId={id}
           scope={data.directoryScope ?? rootDirectoryScope} active={preview.near && sizing.visible && !sizing.disabled} />
         : data.kind === 'pool' && sizing?.projectId ? <PoolPreview projectId={sizing.projectId} nodeId={id} revision={workflow?.revision ?? 0}
@@ -309,6 +316,7 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
         : data.images && sizing?.projectId ? <GalleryCardPreview projectId={sizing.projectId} nodeId={id} items={data.images}
           active={preview.near && sizing.visible && !sizing.disabled} />
         : data.kind === 'palette' ? <PaletteCardPreview result={palette} />
+        : data.kind === 'linkInspection' ? <LinkCard report={data.linkReport} />
         : data.kind === 'metadata' && sizing?.projectId ? <MetadataCardPreview projectId={sizing.projectId} targetId={id}
           result={metadata} active={preview.near && sizing.visible && !sizing.disabled} />
         : data.kind === 'comparison' && sizing?.projectId ? <ComparisonCardPreview projectId={sizing.projectId} targetId={id}
@@ -650,8 +658,9 @@ function projectCardContent(node: ProjectNode, groupId?: string): CardNode {
     }
     const analysis = (Object.keys(analysisTypes) as AnalysisKind[]).find(kind => analysisTypes[kind] === content.typeId);
     if (analysis) return { ...base, data: { title: analysis === 'metadata' && node.label === 'Metadata' ? kindLabel.metadata : node.label,
-      kind: analysis, description: { palette: 'Dominant colors', metadata: 'File properties', comparison: 'Compare two items' }[analysis],
+      kind: analysis, description: { palette: 'Dominant colors', metadata: 'File properties', linkInspection: 'Link report', comparison: 'Compare two items' }[analysis],
       paletteColors: analysis === 'palette' ? readPaletteColors(content.payload) : undefined,
+      linkReport: analysis === 'linkInspection' ? JSON.parse(content.payload) : undefined,
       metadataPrivateData: analysis === 'metadata' && readMetadataPrivateData(content.payload), groupId } };
   }
   return {
@@ -725,6 +734,7 @@ function Workspace() {
   const [recentMessage, setRecentMessage] = useState('');
   const [projectMessage, setProjectMessage] = useState('');
   const { notices, notify, remove: removeNotice } = useOperationNotices();
+  const templates = useTemplates(notify);
   const [pendingWrites, setPendingWrites] = useState(0);
   const [historyActions, setHistoryActions] = useState({ canUndo: false, canRedo: false });
   const [arrowDrawing, setArrowDrawing] = useState<ArrowDrawing & { pointer?: ProjectPosition }>();
@@ -973,7 +983,7 @@ function Workspace() {
     const operationId = crypto.randomUUID();
     const savingProjectId = projectId.current;
     const action = label ?? (change.kind === 'add' ? (change.node.content.kind === 'note' ? 'Add note' : 'Add object')
-      : ({ undo: 'Undo', redo: 'Redo', paste: 'Paste', move: 'Move', moveSelection: 'Move', resizeNode: 'Resize', groupSelection: 'Group', renameGroup: 'Rename group', resizeGroup: 'Resize group',
+      : ({ undo: 'Undo', redo: 'Redo', paste: 'Paste', insertTemplate: 'Insert template', move: 'Move', moveSelection: 'Move', resizeNode: 'Resize', groupSelection: 'Group', renameGroup: 'Rename group', resizeGroup: 'Resize group',
         ungroup: 'Ungroup', deleteSelection: 'Delete', renameProject: 'Rename project',
         addConnected: 'Add linked object', editCalendar: 'Edit Calendar', editSources: 'Edit Sources', connect: 'Create link', disconnect: 'Remove link', restoreRevision: 'Restore revision',
         setDirectoryFolder: 'Select Directory folder', setDirectoryExclusion: 'Change Directory indexing',
@@ -1005,7 +1015,13 @@ function Workspace() {
     return saving;
   }, [notify, realProject]);
 
-  function addObject(kind: AddKind, screen?: ProjectPosition, { site, connection, openAfterCreate }: {
+  const linkDrafts = useRef(new Map<string, { address: string; origin?: LinkOrigin }>());
+  function inspectAddress(address: string, origin?: LinkOrigin) {
+    addObject('linkInspection', undefined, { openAfterCreate: true, inspectAddress: { address, origin } });
+  }
+
+  function addObject(kind: AddKind, screen?: ProjectPosition, { site, connection, openAfterCreate, inspectAddress }: {
+    inspectAddress?: { address: string; origin?: LinkOrigin };
     site?: SiteData;
     connection?: { port: LinkPort; direction: 'source' | 'target'; otherPort: string };
     openAfterCreate?: boolean;
@@ -1061,6 +1077,7 @@ function Workspace() {
       void commit({ kind: 'add', node }, () => {
         const card = projectCard(node);
         addToSpace(card);
+        if (inspectAddress) linkDrafts.current.set(node.id, inspectAddress);
         if (openAfterCreate) openCard(card);
       });
     }
@@ -1084,7 +1101,10 @@ function Workspace() {
     setLinkPanel(false);
     resetPlains();
     notify(action, warning ? 'warning' : 'success', warning);
-    if (!sameProject) setNavigationHistory([]);
+    if (!sameProject) {
+      setNavigationHistory([]);
+      linkDrafts.current.clear();
+    }
     setDestination('Space');
     plainReturnFocus.current = undefined;
     restoredViewport.current = view.viewport;
@@ -1108,8 +1128,13 @@ function Workspace() {
         ? current.map(tab => tab.id === item.id ? item : tab)
         : [...current, item];
     });
+    const missing = new Map<string, string[]>();
+    for (const item of view.missingAssets ?? []) for (const id of item.nodes) {
+      missing.set(id, [...(missing.get(id) ?? []), item.name]);
+    }
     const restored = view.space.nodes.map(node => {
       const card = projectCard(node, membership.get(node.id));
+      card.data.missingAssets = missing.get(node.id);
       card.data.datasetSheetSources = view.datasetSheetSources?.[node.id];
       card.data.editorOutput = view.editorOutputs?.[node.id];
       card.data.pipelineInput = view.pipelineInputs?.[node.id];
@@ -1336,7 +1361,7 @@ function Workspace() {
     }).catch(() => setProjectMessage('Forge could not open the project in a background tab.'));
   }
 
-  async function chooseProject(action: 'draft' | 'create' | 'open' | 'merge' | 'restoreArchive' | { recentId: string } | { tabId: string } | { draftId: string }) {
+  async function chooseProject(action: 'draft' | 'create' | 'open' | 'merge' | 'restoreArchive' | 'restoreDocumentation' | { recentId: string } | { tabId: string } | { draftId: string }) {
     const api = window.forge?.project;
     if (!api || workingProject.current || preparingProject.current || activeImport.current) return;
     if (hasUnsavedEdits()) {
@@ -1363,11 +1388,13 @@ function Workspace() {
         : action === 'create' ? await api.create(requestedTitle.trim())
         : action === 'open' ? await api.open()
         : action === 'restoreArchive' ? await api.restoreArchive()
+        : action === 'restoreDocumentation' ? await api.restoreDocumentation()
         : action === 'merge' ? await api.merge(scope)
         : 'tabId' in action ? await api.activate(action.tabId)
         : 'draftId' in action ? await api.openDraft(action.draftId) : await api.openRecent(action.recentId);
       if (!result.ok) {
-        if (action === 'restoreArchive') notify('Restore archive', 'failed', result.error.message);
+        if (action === 'restoreDocumentation') notify('Restore Documentation revision', 'failed', result.error.message);
+        else if (action === 'restoreArchive') notify('Restore archive', 'failed', result.error.message);
         else setProjectMessage(result.error.message);
         if (typeof action === 'object' && 'recentId' in action &&
           ['PROJECT_NOT_RECENT', 'PROJECT_UNAVAILABLE'].includes(result.error.code)) {
@@ -1380,7 +1407,11 @@ function Workspace() {
       setProjectDialog(undefined);
       setRequestedTitle('');
       adoptProject(result.value, result.warning, action === 'create' || action === 'draft' ? 'New project'
-        : action === 'merge' ? 'Merge project' : action === 'restoreArchive' ? 'Restore archive' : 'Open project');
+        : action === 'merge' ? 'Merge project' : action === 'restoreArchive' ? 'Restore archive'
+        : action === 'restoreDocumentation' ? 'Restore Documentation revision' : 'Open project');
+      if (action === 'restoreDocumentation' && result.value.missingAssets?.length) {
+        notify('Restore Documentation revision', 'warning', result.value.missingAssets.length + ' missing files. Right-click a marked node to locate them.');
+      }
       if (blankTab && blankTab !== result.value.space.projectId) {
         const closed = await api.discardDraft(blankTab);
         if (!closed.ok) return;
@@ -1793,7 +1824,24 @@ function Workspace() {
     });
   }
 
+  async function locateMissingFiles(folder = false) {
+    const project = projectId.current;
+    const api = window.forge?.project;
+    if (!api || !project || workingProject.current || pendingWrites) return;
+    await projectOperation(async () => {
+      const reply = await api.relinkDocumentation(project, folder);
+      if (!reply.ok) { notify('Locate missing files', 'failed', reply.error.message); return; }
+      if (!reply.value || project !== projectId.current) return;
+      syncSpace(reply.value.view);
+      notify('Locate missing files', 'success', reply.value.count + ' files reconnected.');
+    });
+  }
+
   function openCard(node: CardNode, trigger?: HTMLElement) {
+    if (node.data.missingAssets?.length && node.data.kind === 'asset') {
+      void locateMissingFiles();
+      return;
+    }
     if (node.data.kind === 'group') {
       if (canEditGraph) editGroupName(node.id);
       return;
@@ -1973,6 +2021,32 @@ function Workspace() {
     return { nodes: copied, groups, links };
   }
 
+  async function saveSpaceTemplate(groupId: string) {
+    const project = projectId.current;
+    const api = window.forge?.project;
+    if (!api || !project || pendingWrites || workingProject.current) return;
+    const reply = await api.view({ renderEditorOutputs: false }).catch(() => undefined);
+    if (!reply?.ok || project !== projectId.current || reply.value.space.projectId !== project ||
+      reply.value.revision !== revision.current) {
+      notify('Save as template', 'failed', 'The project changed. Select the group again.');
+      return;
+    }
+    const graph = selectedGraph(reply.value, new Set([groupId]), true);
+    if (!graph.groups.length || !graph.nodes.length) {
+      notify('Save as template', 'failed', 'Select a group with at least one object.');
+      return;
+    }
+    const members = new Map(graph.nodes.map(node => [node.id, node.label]));
+    const inputs = (reply.value.space.links ?? []).flatMap(({ source, target }) => {
+      if (members.has(source.nodeId) === members.has(target.nodeId)) return [];
+      const incoming = members.has(target.nodeId);
+      const port = incoming ? target : source;
+      return [members.get(port.nodeId) + ' · ' + port.portId + (incoming ? ' (input)' : ' (output)')];
+    });
+    const sizes = Object.fromEntries(nodes.filter(node => members.has(node.id)).map(node => [node.id, spaceNodeSize(node)]));
+    templates.save({ canvas: 'space', projectId: project, baseRevision: reply.value.revision, graph, sizes, inputs });
+  }
+
   async function copySelection(selectionIds = selection.map(node => node.id)) {
     const api = window.forge?.project;
     if (!api || !selectionIds.length || pendingWrites > 0 || working) return;
@@ -2014,15 +2088,22 @@ function Workspace() {
 
   function publicAddress(value: string) {
     if (!/^https:\/\/\S+$/i.test(value) || value.length > 4096) return undefined;
-    try {
-      const url = new URL(value);
-      if (url.username || url.password) return undefined;
-      url.hash = '';
-      for (const key of [...url.searchParams.keys()]) {
-        if (key.toLowerCase().split(/[^a-z0-9]/).some(part => /^(access|auth|authorization|bearer|code|credential|credentials|key|nonce|passwd|password|secret|session|sid|sig|signature|state|ticket|token)$/.test(part))) url.searchParams.delete(key);
-      }
-      return url.href.length <= 4096 ? url.href : undefined;
-    } catch { return undefined; }
+    try { return new URL(value).href; } catch { return undefined; }
+  }
+
+  async function openAddress(raw: string, position: ProjectPosition, quick: boolean) {
+    const project = projectId.current;
+    const reply = await window.forge?.project.checkLink({ projectId: project, address: raw });
+    if (!reply?.ok || projectId.current !== project) return;
+    if (reply.value.level !== 'green') {
+      inspectAddress(raw);
+      return;
+    }
+    const url = new URL(reply.value.address);
+    url.hash = '';
+    addObject('site', position, {
+      site: { reference: null, url: url.href, ...(quick && { anonymous: true }) }, openAfterCreate: quick,
+    });
   }
 
   function openWebSearch() {
@@ -2057,9 +2138,8 @@ function Workspace() {
       const skipped = transferred ? transferred.skipped : 0;
       if (!clipboard) {
         if (!text.trim()) return;
-        const url = publicAddress(text.trim());
-        if (url) {
-          addObject('site', target, { site: { reference: null, url } });
+        if (/^https?:\/\//i.test(text.trim())) {
+          await openAddress(text, target, false);
           return;
         }
         if (new TextEncoder().encode(text).byteLength > 256 * 1024) {
@@ -2797,10 +2877,10 @@ function Workspace() {
     }
     const result = new Map<string, WebSource[]>();
     for (const node of nodes) {
-      if (node.data.kind !== 'sources') continue;
+      if (node.data.kind !== 'sources' && node.data.kind !== 'linkInspection') continue;
       const visited = new Set<string>();
       const urls = new Map<string, WebSource>();
-      const queue = [node.id];
+      const queue = node.data.kind === 'linkInspection' ? [...(incoming.get(node.id) ?? [])] : [node.id];
       for (let index = 0; index < queue.length; index++) {
         const id = queue[index];
         if (visited.has(id)) continue;
@@ -2820,6 +2900,39 @@ function Workspace() {
     }
     return result;
   }, [nodes, links]);
+
+  const [inspections, setInspections] = useState(new Map<string, LinkInspectionInput>());
+  const inspectionKey = JSON.stringify(nodes.filter(node => node.data.kind === 'linkInspection').map(node =>
+    [node.id, webCollections.get(node.id)?.map(item => item.url)]));
+  const updateInspection = useEffectEvent(async (id: string, report: LinkInspectionReport) => {
+    const card = nodes.find(node => node.id === id);
+    if (!card || card.data.kind !== 'linkInspection') return;
+    await commit({ kind: 'editLinkInspection', id, report }, () => {
+      setNodes(cards => cards.map(node => node.id === id ? { ...node, data: { ...node.data, linkReport: report } } : node));
+    }, undefined, 'Update link report', true);
+  });
+  useEffect(() => {
+    const api = window.forge?.project;
+    const project = projectId.current;
+    if (!api || !project || !realProject) return;
+    let active = true;
+    const targets = JSON.parse(inspectionKey) as [string, string[]][];
+    setInspections(new Map());
+    void (async () => {
+      for (const [targetId] of targets) {
+        const reply = await api.linkInspection({ projectId: project, targetId });
+        if (!active || projectId.current !== project) return;
+        if (!reply.ok) continue;
+        const input = reply.value;
+        setInspections(previous => new Map(previous).set(targetId, input));
+        const saved = nodes.find(node => node.id === targetId)?.data.linkReport;
+        if (input.sourceRevision !== saved?.sourceRevision && (input.urls.length || saved?.sourceRevision)) {
+          await updateInspection(targetId, { sourceRevision: input.sourceRevision, rows: input.report });
+        }
+      }
+    })().catch(() => {});
+    return () => { active = false; };
+  }, [inspectionKey, realProject, projectId.current]);
 
   const calendarTasks = useMemo(() => {
     const byCalendar = new Map<string, Set<string>>();
@@ -2923,10 +3036,10 @@ function Workspace() {
         onSave={entries => applySpaceChange({ kind: 'editCalendar', id: node.id, entries }, true)} />
         : node.data.kind === 'sources' ? <SourcesPlain key={node.id} projectId={projectId.current} nodeId={node.id}
           items={webCollections.get(node.id) ?? []} saved={node.data.sources ?? []} busy={pendingWrites > 0 || working} visible={visible} backRef={sourcesBack}
-          onSave={links => applySpaceChange({ kind: 'editSources', id: node.id, links }, true)} />
+          onInspect={inspectAddress} onSave={links => applySpaceChange({ kind: 'editSources', id: node.id, links }, true)} />
         : node.data.site || node.data.cinema ? <React.Suspense fallback={<p role="status">Opening browser…</p>}><SitePlain key={node.id} projectId={projectId.current} nodeId={node.id}
             savedUrl={node.data.cinema?.url ?? node.data.site?.url ?? node.data.site?.reference?.url ?? ''} busy={pendingWrites > (activeImport.current ? 1 : 0)}
-            visible={visible} onEscape={leavePlainOnEscape} onWheelBack={leaveCardFromWheel}
+            visible={visible} onEscape={leavePlainOnEscape} onWheelBack={leaveCardFromWheel} onInspect={inspectAddress}
             cinema={node.data.cinema && { journal: node.data.cinema, revision: revision.current,
               exporting: workflowStatus.get(node.id)?.state === 'running', exportPatch: () => void runWorkflow(node.id, true),
               linkId: links.find(link => link.target.nodeId === node.id && link.target.portId === 'url')?.id,
@@ -2941,6 +3054,11 @@ function Workspace() {
         ? <React.Suspense fallback={<p role="status">Loading {node.data.editor ? 'Pipeline' : kindLabel.scheme}…</p>}><SchemePlain key={node.id} projectId={projectId.current} canvasId={node.id} actions={schemeActions}
           diagramName="Schematic"
             editorId={node.data.editor ? node.id : undefined}
+            templates={node.data.editor ? {
+              save: (graph, inputs) => templates.save({ canvas: 'pipeline', projectId: projectId.current,
+                baseRevision: revision.current, nodeId: node.id, graph, inputs }),
+              commands: insert => templates.commands('pipeline', insert),
+            } : undefined}
             onOpenComponent={node.data.editor ? openComponentSettings : undefined}
             onRunBatch={node.data.editor ? () => void runPipelineBatch(node.id) : undefined}
             document={node.data.scheme ?? node.data.editor?.canvas ?? legacyEditorCanvas}
@@ -2959,9 +3077,9 @@ function Workspace() {
             imageEditor={node.data.editor ? editorSources.get(node.id) ?? {} : undefined}
             busy={pendingWrites > 0 || working} inspectorBusy={working} matchHotkey={hotkeys.match} onMenuOpen={menuVisibility}
             snap={snap} toggleSnap={settings.canToggle ? () => { void settings.toggleSnap(); } : undefined}
-            onSave={async (document, pastedFromSpace) => {
+            onSave={async (document, pastedFromSpace, templateId) => {
               let saved: SchemeDocument | undefined;
-              const change: ProjectChange = node.data.editor ? { kind: 'editEditorCanvas', id: node.id, document }
+              const change: ProjectChange = node.data.editor ? { kind: 'editEditorCanvas', id: node.id, document, templateId }
                 : { kind: 'editScheme', id: node.id, document, pastedFromSpace };
               await commit(change, async () => {
                 const reply = await window.forge?.project.view({ renderEditorOutputs: false });
@@ -3044,6 +3162,10 @@ function Workspace() {
               ? <PalettePlain key={node.id} preference={node.data.paletteColors} result={palettes.get(node.id)}
                 busy={pendingWrites > 0 || working}
                 onColors={colors => applySpaceChange({ kind: 'setPaletteColors', id: node.id, colors }, true)} />
+              : node.data.kind === 'linkInspection'
+                ? <LinkInspectionPlain key={node.id} projectId={projectId.current} targetId={node.id}
+                  result={inspections.get(node.id)} initial={linkDrafts.current.get(node.id)?.address} origin={linkDrafts.current.get(node.id)?.origin} busy={pendingWrites > 0 || working}
+                  onSave={report => applySpaceChange({ kind: 'editLinkInspection', id: node.id, report }, true)} />
               : node.data.kind === 'metadata'
                 ? <MetadataPlain key={node.id} projectId={projectId.current} targetId={node.id} result={metadataResults.get(node.id)}
                   privateData={node.data.metadataPrivateData === true} dataBusy={pendingWrites > 0 || working}
@@ -3079,7 +3201,7 @@ function Workspace() {
     }, 180);
     return () => window.clearTimeout(timer);
   }, [canvasShown, nodes, pendingWrites, realProject]);
-  const projectLocked = working;
+  const projectLocked = working || templates.busy;
   const sourceVersions = useMemo(() => {
     const cards = new Map(nodes.map(node => [node.id, node.data]));
     const poolInputs = new Map<string, DataLink[]>();
@@ -3097,6 +3219,7 @@ function Workspace() {
         workflowStatus.get(id)?.state === 'running' ? undefined : workflowStatus.get(id)?.pulse, redactionChanges.get(id),
       ]) : undefined) ??
       (source?.kind === 'metadataCleaner' && workflowStatus.get(id)?.state !== 'running' ? workflowStatus.get(id)?.pulse : undefined) ??
+      (source?.linkReport ? JSON.stringify(source.linkReport) : undefined) ??
       source?.workflow?.outputVersion ??
       fileFilterPorts[id]?.revision ??
       (source?.directoryScope ? JSON.stringify([source.directoryScope, directoryEpoch]) : '');
@@ -3251,11 +3374,14 @@ function Workspace() {
       { label: 'Archive', icon: <Archive size={15} />, disabled: !realProject || projectLocked, run: () => void archiveProject() },
       { label: 'Restore Archive…', icon: <ArchiveRestore size={15} />, disabled: !hasDesktop || projectLocked || workflowBusy,
         run: () => void chooseProject('restoreArchive') },
+      { label: 'Restore Documentation Revision…', icon: <ArchiveRestore size={15} />, disabled: !hasDesktop || projectLocked || workflowBusy,
+        run: () => void chooseProject('restoreDocumentation') },
     ] },
     { items: [
       { label: 'Settings', icon: <SlidersHorizontal size={15} />, run: () => navigate('Settings') },
       { label: 'Logs', icon: <History size={15} />, run: () => navigate('Logs') },
       { label: 'Documentation', icon: <FileText size={15} />, run: () => navigate('Documentation') },
+      { label: 'Templates', icon: <Layers size={15} />, disabled: !hasDesktop, run: () => navigate('Templates') },
     ] },
     ...(!realProject && !nodes.length ? [{ items: [{ label: 'Load sample', run: showSample }] }] : []),
     { items: [{ label: 'Quit', icon: <Power size={15} />, disabled: !hasDesktop || projectLocked, run: () => windowCommand('quit') }] },
@@ -3357,6 +3483,7 @@ function Workspace() {
       void applySpaceChange({ kind: 'setSpaceColors', ids, color }, colorIds);
     }
   }
+  const groupTarget = colorTargets.length === 1 && colorTargets[0].data.kind === 'group' ? colorTargets[0] : undefined;
   const clipboardAsset = colorTargets.length === 1 ? colorTargets[0].data.asset : undefined;
   const copyImage = clipboardAsset?.format && imageFormat(clipboardAsset.format) && projectId.current
     ? { projectId: projectId.current, nodeId: colorTargets[0].id, versionId: clipboardAsset.versionId } : undefined;
@@ -3379,11 +3506,18 @@ function Workspace() {
     ...(selection.length === 1 && selected?.data.kind === 'documents' ? [{ label: 'Create revision', icon: <Play size={15} />,
       disabled: !canEditGraph || workflowBusy, run: () => void runWorkflow(selected.id) }] : []),
     ...(groupable ? [{ label: 'Group selection', icon: <Square size={15} />, disabled: !canEditGraph, run: changeSelectionGroup }] : []),
+    ...(groupTarget ? [{ label: 'Save as template', icon: <Layers size={15} />, disabled: !canEditGraph,
+      run: () => void saveSpaceTemplate(groupTarget.id) }] : []),
     ...(ungroupable ? [
       { label: 'Rename group', icon: <FileText size={15} />, disabled: !canEditGraph, run: () => editGroupName(selectedGroup) },
       { label: 'Ungroup', icon: <Square size={15} />, disabled: !canEditGraph, run: changeSelectionGroup },
     ] : []),
-    ...(copyImage ? [{ label: 'Copy image', icon: <Images size={15} />, run: () => {
+    ...(colorTargets.some(node => node.data.missingAssets?.length) ? [{
+      label: 'Locate missing files…', icon: <FolderOpen size={15} />, disabled: !canEditGraph, run: () => void locateMissingFiles(),
+    }, {
+      label: 'Locate missing folder…', icon: <FolderOpen size={15} />, disabled: !canEditGraph, run: () => void locateMissingFiles(true),
+    }] : []),
+    ...(copyImage && !colorTargets[0].data.missingAssets?.length ? [{ label: 'Copy image', icon: <Images size={15} />, run: () => {
       void window.forge?.project.copyAssetImage(copyImage).then(reply =>
         notify('Copy image', reply.ok ? 'success' : 'failed', reply.ok ? undefined : reply.error.message))
         .catch(() => notify('Copy image', 'failed', 'Forge could not copy the image.'));
@@ -3521,15 +3655,16 @@ function Workspace() {
               const anchor = event.currentTarget.getBoundingClientRect();
               showSpaceMenu('objects', { x: anchor.left, y: anchor.bottom });
             }}>New node</button>
+            {nodes.some(node => node.data.missingAssets?.length) && <button disabled={!canEditGraph} onClick={() => void locateMissingFiles()}>
+              <FolderOpen size={15} /> Locate missing files…
+            </button>}
             <button disabled={projectLocked || pendingWrites > 0} onClick={() => importFiles({ x: 260, y: 230 })}>
               <ArrowDownToLine size={15} aria-hidden /> Import files
             </button></>}</>} />
     {webSearchLocation && <WebSearch publicAddress={publicAddress} onClose={() => setWebSearchLocation(undefined)}
       onChoose={url => {
         setWebSearchLocation(undefined);
-        if (canEditGraph) addObject('site', webSearchLocation, {
-          site: { reference: null, url, anonymous: true }, openAfterCreate: true,
-        });
+        if (canEditGraph) void openAddress(url, webSearchLocation, true);
       }} />}
     {closeIntent && projectDialog !== 'save-draft' && <ProjectDialog title="Unsaved changes" onClose={() => { if (!savingToClose) { setCloseIntent(undefined); setProjectMessage(''); } }}>
       <p>{otherDraftToClose(closeIntent) ? 'Review each unsaved project before closing, or discard all unsaved projects.'
@@ -3758,7 +3893,12 @@ function Workspace() {
             <kbd>{arrowDrawing.kind === 'bezier' ? 'Shift to extend · Esc to cancel' : 'Esc to cancel'}</kbd>
           </div>}
           {spaceMenu && <SpaceCommandMenu title={spaceMenu.mode === 'color' ? 'Object color' : spaceMenu.mode === 'link' ? 'Link actions' : spaceMenu.mode === 'selection' ? 'Object actions' : spaceMenu.mode === 'context' ? 'Space actions' : spaceMenu.mode === 'compatible' ? 'Compatible nodes' : 'New node'}
-            screen={spaceMenu.screen} commands={popupCommands} search={spaceMenu.mode === 'objects' || spaceMenu.mode === 'compatible'}
+            screen={spaceMenu.screen} commands={popupCommands}
+            templates={spaceMenu.mode === 'objects' && canEditGraph ? templates.commands('space', async id => {
+              const position = screenToFlowPosition(spaceMenu.screen, { snapToGrid: snap });
+              return applySpaceChange({ kind: 'insertTemplate', templateId: id, position });
+            }) : undefined}
+            search={spaceMenu.mode === 'objects' || spaceMenu.mode === 'compatible'}
             twoColumns={spaceMenu.mode === 'objects' || spaceMenu.mode === 'compatible'} onClose={closeSpaceMenu}
             onSelect={command => { closeSpaceMenu(true); command.run?.(); }} />}
           <div className="tools" aria-label="Canvas controls"
@@ -3796,12 +3936,15 @@ function Workspace() {
       project={realProject ? { projectId: projectId.current, baseRevision: revision.current } : undefined}
       onOpenLogs={logQuery => navigate('Logs', { logQuery })}
       onOpenGuide={section => navigate('Documentation', { documentation: 'settings-' + section })} notify={notify} />}
+    <TemplateDialog library={templates} onComponent={openComponentSettings} />
+    {destination === 'Templates' && <TemplatesWorkspace library={templates}
+      initial={openedNode?.data.editor ? 'pipeline' : 'space'} onComponent={openComponentSettings} />}
     {destination === 'Documentation' && <DocumentationWorkspace page={documentationPage} anchor={documentationAnchor}
       onPage={(documentation, documentationAnchor) => navigate('Documentation', { documentation, documentationAnchor })} onAction={action => {
         if (action === 'logs') navigate('Logs');
         else navigate('Settings', { settings: action });
       }} />}
-    {destination !== 'Space' && destination !== 'Welcome' && destination !== 'Settings' && destination !== 'Documentation' && <main className={'secondary' + (destination === 'Logs' ? ' logs-page' : '')}>
+    {destination !== 'Space' && destination !== 'Welcome' && destination !== 'Settings' && destination !== 'Documentation' && destination !== 'Templates' && <main className={'secondary' + (destination === 'Logs' ? ' logs-page' : '')}>
       {destination !== 'Logs' && <div className="eyebrow">Forge</div>}<h1>{destination}</h1>
       {destination === 'Projects' && <section className="panel projects">
         <form onSubmit={event => { event.preventDefault(); void chooseProject('create'); }}>

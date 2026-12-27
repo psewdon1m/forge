@@ -61,14 +61,20 @@ export function denySitePermissions(profile, fullscreen) {
   profile.setDisplayMediaRequestHandler((_request, callback) => callback(null));
 }
 
-export function guardSiteNetwork(profile, route, requirePlaybackGesture = true) {
+export function guardSiteNetwork(profile, route, requirePlaybackGesture = true, permits = () => true) {
   profile.webRequest.onBeforeRequest((details, respond) => {
     const expected = route();
     if (expected === null) return respond({ cancel: true });
-    if (expected === undefined) return respond({ cancel: false });
-    void profile.resolveProxy(details.url).then(resolved => {
-      respond({ cancel: route() !== expected || resolved !== expected });
-    }, () => respond({ cancel: true }));
+    const finish = allowed => {
+      if (!allowed || route() !== expected) return respond({ cancel: true });
+      if (expected === undefined) return respond({ cancel: false });
+      void profile.resolveProxy(details.url).then(resolved => {
+        respond({ cancel: route() !== expected || resolved !== expected });
+      }, () => respond({ cancel: true }));
+    };
+    const allowed = permits(details);
+    if (typeof allowed === 'boolean') finish(allowed);
+    else void allowed.then(finish, () => respond({ cancel: true }));
   });
   profile.webRequest.onHeadersReceived((details, respond) => {
     const proxied = route() !== undefined;

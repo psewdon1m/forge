@@ -110,11 +110,34 @@ export class ImportedFiles {
       changed = noteObservation(session, item.asset, file, before?.state, before?.observedAt) || changed;
       if (!item.nodeId) continue;
       session.sources.set(assetKey({ nodeId: item.nodeId, schemeId }), {
-        assetId: item.asset.assetId, file: relative ?? file, relative: Boolean(relative),
+        assetId: item.asset.assetId, versionId: item.asset.versionId, file: relative ?? file, relative: Boolean(relative),
       });
       changed = true;
     }
     if (changed) await this.#save(session);
+  }
+
+  async snapshotOrigins(projectId, root) {
+    const session = this.#session;
+    let observations, bindings;
+    if (session?.projectId === projectId) {
+      await session.ready;
+      observations = session.observations.values();
+      bindings = session.sources.values();
+      root = session.root;
+    } else {
+      const data = await readFile(path.join(this.#root, projectId + '.json'), 'utf8')
+        .then(JSON.parse).catch(() => ({}));
+      observations = Object.values(data.observations ?? {});
+      bindings = Object.values(data.bindings ?? {});
+    }
+    const origins = {};
+    for (const { versionId, file, relative } of [...observations, ...bindings]) {
+      if (!versionId || !file) continue;
+      const location = relative && root ? path.resolve(root, file) : file;
+      if (path.isAbsolute(location)) origins[versionId] = location;
+    }
+    return origins;
   }
 
   async evidence(projectId, asset) {
@@ -228,8 +251,9 @@ export class ImportedFiles {
         changedNodes.add(card.schemeId ?? card.nodeId);
         card.sha256 = sha256;
         const binding = session.sources.get(assetKey(card));
-        if (binding?.assetId === card.assetId && binding.assetId !== assetId) {
+        if (binding?.assetId === card.assetId && (binding.assetId !== assetId || binding.versionId !== reply.value.versionId)) {
           binding.assetId = assetId;
+          binding.versionId = reply.value.versionId;
           bindingsChanged = true;
         }
       }

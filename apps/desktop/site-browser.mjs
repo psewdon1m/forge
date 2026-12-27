@@ -1,5 +1,7 @@
 import { app, BrowserWindow, ImageView, nativeImage, WebContentsView, session } from 'electron';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { domainToUnicode } from 'node:url';
+import { inspectLink } from './link-policy.mjs';
 import { existsSync, mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -86,6 +88,11 @@ export class SiteBrowser {
   #proxyAbort;
   #proxy = 'off';
   #route;
+  #pending;
+  #approved;
+  #inspection;
+  #fixture;
+  #onInspection;
   #upstream;
   #xrayExecutable;
   #trackAlt;
@@ -103,7 +110,7 @@ export class SiteBrowser {
     address: '', title: '', status: 'Enter an HTTPS address to open a page.', level: 'ready',
   };
 
-  constructor(window, { projectId, plainId, anonymous, profileDirectory, preferencesDirectory, xrayExecutable, configureTestCertificate, trackAlt, leftAltDown, onHardReload, onProxyFailure, url, cinema = false, upstream = [] }) {
+  constructor(window, { projectId, plainId, anonymous, profileDirectory, preferencesDirectory, xrayExecutable, configureTestCertificate, trackAlt, leftAltDown, onHardReload, onProxyFailure, onInspection, url, cinema = false, upstream = [] }) {
     this.#window = window;
     this.#cinema = cinema;
     this.#partition = sitePartition(projectId, plainId, anonymous);
@@ -116,8 +123,13 @@ export class SiteBrowser {
     this.#xrayExecutable = xrayExecutable;
     this.#upstream = upstream.filter(hop => hop.required);
     if (this.#local.proxyRequired || this.#upstream.length) this.#route = null;
-    guardSiteNetwork(this.#profile, () => this.#route, !cinema);
-    this.#state.address = allowedSiteUrl(url) ?? '';
+    this.#fixture = Boolean(configureTestCertificate);
+    this.#onInspection = onInspection;
+    guardSiteNetwork(this.#profile, () => this.#route, !cinema, details => {
+      if (details.resourceType === 'mainFrame') return this.#check(details.url);
+      if (details.url.startsWith('data:') || details.url.startsWith('blob:https:')) return true;
+      return this.#inspect(details.url.replace(/^wss:/, 'https:')).level !== 'red';
+    });
     this.#muted = this.#local.settings.muted === true;
     this.#trackAlt = trackAlt;
     this.#leftAltDown = leftAltDown;
@@ -146,7 +158,11 @@ export class SiteBrowser {
       if (this.#route === null) this.#proxy = 'error';
       this.#report('error', 'The Web profile could not be fully restored.');
     });
-    if (url) void this.navigate(url);
+    if (url) {
+      const report = this.#inspect(url);
+      if (report.level === 'green') this.#state.address = report.address;
+      void this.navigate(url);
+    }
   }
 
   #emit() {
@@ -155,7 +171,11 @@ export class SiteBrowser {
     const history = contents?.navigationHistory;
     this.#controls.update({
       ...this.#state,
-      publicUrl: publicSiteUrl(this.#state.address),
+      publicUrl: this.#pending || this.#inspection?.privatePath ? null : publicSiteUrl(this.#inspection?.sensitive
+        ? this.#state.address.split(/[?#]/)[0] : this.#state.address),
+      inspection: this.#inspection,
+      confirmation: this.#pending?.id,
+      pendingAddress: this.#pending?.address,
       muted: this.#muted,
       proxy: this.#proxy,
       canBack: history?.canGoBack() ?? false,
@@ -310,6 +330,7 @@ export class SiteBrowser {
   detach() {
     if (this.#cinema) this.#window.off('leave-full-screen', this.#windowLeftFullscreen);
     this.#controls = undefined;
+    this.#approved = undefined;
     this.leaveCinemaFullscreen();
     this.#bounds = undefined;
     this.#cinemaChat = false;
@@ -349,7 +370,7 @@ export class SiteBrowser {
   async #previewFetch(address, signal) {
     const expected = this.#route;
     for (let redirects = 0; redirects <= 3; redirects++) {
-      if (!allowedSiteUrl(address) || expected === null || this.#closed || this.#route !== expected ||
+      if (this.#inspect(address).level !== 'green' || expected === null || this.#closed || this.#route !== expected ||
           (expected !== undefined && await this.#profile.resolveProxy(address) !== expected)) return null;
       const response = await this.#profile.fetch(address, { credentials: 'omit', redirect: 'manual', signal });
       if (response.status < 300 || response.status >= 400) return response;
@@ -424,9 +445,53 @@ export class SiteBrowser {
     return image?.length && !this.#closed ? { image: 'data:' + type + ';base64,' + image.toString('base64'), title } : null;
   }
 
+  refreshPolicy() {
+    this.#approved = undefined;
+    const address = this.#pending?.address ?? this.#state.address;
+    this.#pending = undefined;
+    if (address && !this.#check(address)) {
+      this.#closePopup();
+      this.#removeView();
+    }
+  }
+
+  #inspect(address) {
+    return inspectLink(address, { fixture: this.#fixture, unicode: domainToUnicode });
+  }
+
+  #check(address) {
+    const report = this.#inspect(address);
+    if (report.level === 'green' || (report.level === 'yellow' && report.address === this.#approved)) return true;
+    if (this.#pending?.address === address) return false;
+    this.#approved = undefined;
+    this.#inspection = report;
+    this.#pending = { id: randomUUID(), address };
+    this.#onInspection?.(report.level);
+    this.leaveCinemaFullscreen();
+    this.#report(report.level === 'red' ? 'error' : 'ready', report.level === 'red'
+      ? report.scheme !== 'https:' ? externalError : 'Navigation blocked.' : 'Confirm before opening.');
+    return false;
+  }
+
+  decide(id, open) {
+    const pending = this.#pending;
+    if (!pending || pending.id !== id || !this.#controls || this.#route === null || this.#closed) return false;
+    if (open && this.#inspection?.level !== 'yellow') return false;
+    if (open && this.#proxy === 'connecting') return false;
+    this.#pending = undefined;
+    if (!open) {
+      this.#inspection = undefined;
+      this.#report('ready', 'Navigation canceled.');
+      return true;
+    }
+    this.#approved = this.#inspection.address;
+    void this.#load(pending.address);
+    return true;
+  }
+
   async snapshot(address) {
     await this.#ready;
-    if (this.#closed || this.#proxy === 'error' || this.#proxy === 'connecting' || !allowedSiteUrl(address)) return null;
+    if (this.#closed || this.#proxy === 'error' || this.#proxy === 'connecting' || this.#inspect(address).level !== 'green') return null;
     const metadata = await this.#metadataPreview(address).catch(() => null);
     if (metadata || this.#closed) return metadata;
     const contents = this.#view?.webContents ?? this.#makeView();
@@ -467,6 +532,11 @@ export class SiteBrowser {
     const enabled = link !== null || this.#upstream.length > 0;
     this.#route = null;
     this.#proxy = 'connecting';
+    this.#approved = undefined;
+    if (save) {
+      this.#pending = undefined;
+      this.#inspection = undefined;
+    }
     this.#candidate = undefined;
     this.#closePopup();
     this.#removeView();
@@ -578,14 +648,15 @@ export class SiteBrowser {
 
   #protect(contents, popup) {
     const check = event => {
-      if (allowedSiteUrl(event.url) || (!event.isMainFrame && event.url === 'about:blank')) return;
+      if (!event.isMainFrame && event.url === 'about:blank') return;
+      if (event.isMainFrame ? this.#check(event.url) : this.#inspect(event.url).level !== 'red') return;
       event.preventDefault();
-      if (event.isMainFrame) this.#report('error', externalError);
+      if (event.isMainFrame && !this.#pending) this.#report('error', externalError);
     };
     contents.on('will-frame-navigate', check);
     contents.on('will-redirect', check);
     contents.setWindowOpenHandler(({ url }) => {
-      const candidate = allowedSiteUrl(url);
+      const candidate = this.#check(url) && allowedSiteUrl(url);
       if (candidate && this.#controls && !popup && !this.#popup) {
         this.#candidate = candidate;
         this.#report('ready', 'A sign-in or new page request is available.');
@@ -668,7 +739,9 @@ export class SiteBrowser {
       this.#report('loading', 'Loading page…');
     });
     contents.on('did-navigate', (_event, address, code) => {
-      if (!active() || !allowedSiteUrl(address)) return;
+      if (!active() || !allowedSiteUrl(address) || this.#pending) return;
+      this.#inspection = this.#inspect(address);
+      this.#approved = undefined;
       this.#state.address = address;
       this.#state.title = '';
       if (code === 401 || code === 403) this.#report('error', 'The site requires sign-in or denied access.');
@@ -686,7 +759,7 @@ export class SiteBrowser {
       this.#emit();
     });
     contents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
-      if (!active() || !isMainFrame || code === -3) return;
+      if (!active() || !isMainFrame || code === -3 || this.#pending) return;
       const proxyFailed = this.#proxy === 'on' && !description.startsWith('ERR_CERT_');
       if (proxyFailed) this.#onProxyFailure?.();
       this.#report('error', proxyFailed ? 'The VLESS route could not load this page. Web access remains restricted to the proxy.'
@@ -706,13 +779,24 @@ export class SiteBrowser {
     return contents;
   }
 
-  async navigate(address) {
+  async navigate(address, sourceApproved = false) {
+    if (sourceApproved) await this.#ready;
+    if (this.#closed || this.#clearing) return;
+    if (this.#proxy === 'error' || this.#proxy === 'connecting' && !sourceApproved) return;
+    this.#approved = sourceApproved ? address : undefined;
+    this.#pending = undefined;
+    const request = this.#inspection = this.#inspect(address);
+    if (!this.#check(address)) return;
+    this.#onInspection?.(request.level);
     await this.#ready;
+    if (this.#inspection !== request) return;
     if (this.#closed || this.#clearing || this.#proxy === 'error' || this.#proxy === 'connecting') return;
     void this.#load(address);
   }
 
   #load(address) {
+    if (this.#route === null || !this.#check(address)) return;
+    this.#inspection = this.#inspect(address);
     const url = allowedSiteUrl(address);
     if (!url) {
       this.#report('error', externalError);
@@ -732,6 +816,9 @@ export class SiteBrowser {
     if (this.#closed || this.#clearing || !this.#view) return;
     const contents = this.#view.webContents;
     const history = contents.navigationHistory;
+    const index = history.getActiveIndex() + (action === 'back' ? -1 : action === 'forward' ? 1 : 0);
+    const address = history.getEntryAtIndex(index)?.url;
+    if (address && !this.#check(address)) return;
     if (action === 'back' && history.canGoBack()) history.goBack();
     if (action === 'forward' && history.canGoForward()) history.goForward();
     if (action === 'reload') contents.reload();

@@ -8,6 +8,8 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, result::ZipResult, write::Si
 use super::*;
 
 mod archive;
+mod documentation;
+pub use documentation::MissingAsset;
 mod draft;
 mod files;
 mod records;
@@ -185,6 +187,7 @@ impl<'a> ProjectSnapshot<'a> {
             revision,
             viewport,
         };
+        project_ref.require_complete_archive()?;
         records::health(&read, project.project_id, &project)?;
         let assets = records::assets(&read)?;
         let locations = crate::assets::AssetLocations::load(&read)?;
@@ -482,6 +485,7 @@ fn materialize_project<R: Read + Seek>(
     Ok(ProjectView {
         editor_outputs: BTreeMap::new(),
         pipeline_inputs: BTreeMap::new(),
+        missing_assets: Vec::new(),
         dataset_sheet_sources,
         resolved_links,
         space,

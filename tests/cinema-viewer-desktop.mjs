@@ -132,6 +132,8 @@ try {
   await chromeCommand(page, 'File', 'Revert to Saved Project…');
   await expect(card.locator('.react-flow__handle.target')).toHaveCount(2);
   await expect(card.locator('.react-flow__handle.source')).toHaveCount(3);
+  await expect(card.getByText('Archive', { exact: true })).toBeVisible();
+  await expect(card.getByText('Batch', { exact: true })).toBeVisible();
   await openSpaceNode(page, card);
   await expect(address).toHaveValue(videoUrl);
   const native = (action, input) => app.evaluate(async ({ BrowserWindow, ImageView, screen }, { action, input }) => {
@@ -368,7 +370,7 @@ try {
   for (const shot of shots) assert.ok(chat.includes('](' + shot + ')'));
   const paletteSvg = strFromU8(archive['palette.svg']);
   for (const swatch of swatches) assert.ok(paletteSvg.includes(swatch.hex));
-  console.log('Cinema native and iframe playback, audible audio, fullscreen, dated chat, six swatches and Signal → Patch → Signal PASS:', run);
+  console.log('Cinema native and iframe playback, audible audio, fullscreen, dated chat, six swatches and Signal → Archive → Signal PASS:', run);
 } catch (error) {
   const page = await app.firstWindow();
   console.error('Cinema qualification:', run);

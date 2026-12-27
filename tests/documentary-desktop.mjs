@@ -311,7 +311,7 @@ try {
   await button('Back').click();
   await expect(documentaryCard.getByRole('progressbar', { name: 'Revision progress' })).toHaveAttribute('value', '100');
   await expect(documentaryCard.getByText('Archive', { exact: true })).toBeVisible();
-  await expect(documentaryCard.getByText('Patch', { exact: true })).toBeVisible();
+  await expect(documentaryCard.getByText('Batch', { exact: true })).toBeVisible();
   await button('Fit all').click();
   const prefix = page.locator('.react-flow__node[data-id="' + saver + '"]').getByRole('textbox', { name: 'Prefix', exact: true });
   await prefix.click();

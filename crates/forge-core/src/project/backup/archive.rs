@@ -18,6 +18,7 @@ impl Project {
         if revision != base_revision {
             return Err(Error::StaleRevision { current: revision });
         }
+        self.require_complete_archive()?;
         let stamp: String = self.connection.query_row(
             "SELECT strftime('%d-%m-%Y_%H-%M', 'now', 'localtime')",
             [],

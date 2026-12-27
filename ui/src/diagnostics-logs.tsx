@@ -8,10 +8,14 @@ import { ProjectDialog } from './project-chrome';
 import { monitorLabels } from './monitor-labels';
 
 export const metadataLogQuery = 'component:metadata';
+export const linkInspectionLogQuery = 'component:link inspection';
 export const frameworkLogQuery = 'component:framework';
 export const schematicLogQuery = 'component:schematic';
 export const filesLogQuery = 'component:files';
+export const indicatorLogQuery = 'component:indicator';
 export const canvasLogQuery = 'component:canvas';
+export const templatesLogQuery = 'component:templates';
+export const documentationLogQuery = 'component:documentation';
 export const cinemaLogQuery = 'component:cinema';
 export const practiceLogQuery = 'component:practice';
 export const clipboardImageLogQuery = 'Copy image to clipboard';
@@ -24,11 +28,15 @@ const editorLogQuery = 'component:editor';
 const cleanerModes = { balance: 'Balance', full: 'Full', safe: 'Safe', uncompromising: 'Uncompromising' } as const;
 const shortcutFilters = [
   { label: 'Editor', query: editorLogQuery, help: 'Show video renders and problems saving photo or video adjustments.' },
+  { label: 'Documentation', query: documentationLogQuery, help: 'Show selected revision sources, exports, restores and missing file recovery.' },
+  { label: 'Templates', query: templatesLogQuery, help: 'Show saves, insertions and deletions for Space and Pipeline templates.' },
+  { label: 'Indicator', query: indicatorLogQuery, help: 'Find incoming signals that lit an Indicator. Search by reference to trace the same pulse.' },
   { label: 'Canvas', query: canvasLogQuery, help: 'Show canvas changes, group membership updates and transfers between Space and Schematic.' },
   { label: 'Schematic', query: schematicLogQuery, help: 'Show Schematic graph edits, transfers from Space and PDF and JSON activity.' },
   { label: 'Cinema', query: cinemaLogQuery, help: 'Show captures, ZIP exports, hard reloads, and playback or frame capture failures.' },
   { label: 'Files', query: filesLogQuery, help: 'Show imports, Copy image results, and failures opening HTML previews.' },
   { label: 'Framework', query: frameworkLogQuery, help: 'Show Framework imports, Auto Mask, workspace saves and frame exports.' },
+  { label: 'Link Inspection', query: linkInspectionLogQuery, help: 'Review address checks, navigation decisions, blocked host settings and page inspections.' },
   { label: 'Metadata', query: metadataLogQuery, help: 'Show Metadata Inspection, Cleaner and runtime events.' },
   { label: 'Components', query: componentsLogQuery, help: 'Show downloadable component operations and preparation of the built-in components.' },
   { label: 'Pipeline', query: pipelineLogQuery, help: 'Show batch runs, preview and sample read failures, and monitor backend decisions in Pipeline.' },
@@ -98,8 +106,8 @@ function EventDetails({ row, onClose }: { row: LogsRow; onClose: () => void }) {
     ['Monitor', info?.monitorKind && monitorLabels[info.monitorKind]],
     ['Group memberships updated', info?.groupsChanged],
     ['Cleaning mode', cleaningMode && cleanerModes[cleaningMode]],
-    [layoutExport ? svgRender ? 'Files published' : 'Files exported' : 'Completed', info?.completed],
-    [layoutExport ? 'Jobs failed' : 'Failed', info?.failed],
+    [row.component === 'Documentation' ? 'Files reconnected' : layoutExport ? svgRender ? 'Files published' : 'Files exported' : 'Completed', info?.completed],
+    [row.component === 'Documentation' ? 'Missing files' : layoutExport ? 'Jobs failed' : 'Failed', info?.failed],
     ['App version', row.appVersion],
     ['Actor', row.actor],
     ['Transport', row.transport],

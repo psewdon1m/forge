@@ -18,6 +18,7 @@ import { literalDocumentInput, maxLiteralBytes } from './privacy-literal.mjs';
 import { staticSvgFormats } from './privacy-svg.mjs';
 import { writeExternalArchive } from './workflow-archive.mjs';
 import { writeProjectHistory } from './project-history.mjs';
+import { historyFiles, includedDocument, revisionSources, snapshotSources } from './documentation-revision.mjs';
 
 const files = new Set(['FileCollection', 'ImageCollection']);
 const itemLimit = 5000;
@@ -349,6 +350,71 @@ function settings(node) {
   return JSON.parse(node.content.payload).config ?? {};
 }
 
+function documentationInputs(incoming, sources, graphLinks) {
+  const textLinks = incoming.filter(link => link.target.portId === 'files' &&
+    link.dataType === 'TextContent' && link.source.portId !== 'url');
+  const schemes = new Set();
+  const graphInputs = incoming.filter(link => link.dataType === 'GraphData' && ['files', 'scheme'].includes(link.target.portId))
+    .map(link => link.source.nodeId);
+  const visitedPools = new Set();
+  for (let index = 0; index < graphInputs.length; index++) {
+    const id = graphInputs[index];
+    if (sources.get(id)?.content.typeId !== 'forge.pool') schemes.add(id);
+    else if (!visitedPools.has(id)) {
+      visitedPools.add(id);
+      for (const link of graphLinks) if (link.dataType === 'GraphData' && link.target.nodeId === id && link.target.portId === 'assets') {
+        graphInputs.push(link.source.nodeId);
+      }
+    }
+  }
+  return { textLinks, schemes };
+}
+
+function documentationFile(file, destination) {
+  if (revisionSuffix.test(file.relativePath?.at(-1) ?? file.name)) return false;
+  return !file.relativePath || (file.format && includedDocument(file, destination));
+}
+
+export async function documentationSummary(root, targetId, read) {
+  const request = async command => requireValue(await read(command));
+  const view = await request({ kind: 'view', renderEditorOutputs: false });
+  const nodes = new Map(view.space.nodes.map(node => [node.id, node]));
+  const target = nodes.get(targetId);
+  if (target?.content.typeId !== documentsType) throw new Error('Choose a Documentation node.');
+  const links = view.resolvedLinks ?? view.space.links;
+  const incoming = links.filter(link => link.target.nodeId === targetId);
+  const destination = relativeFolder(settings(target).folder, defaultDocumentaryFolder);
+  const { textLinks, schemes } = documentationInputs(incoming, nodes, links);
+  const docs = { files: textLinks.length + schemes.size, bytes: 0 };
+  const unique = new Set();
+  for (const link of incoming) {
+    if (link.target.portId !== 'files' || !files.has(link.dataType)) continue;
+    let offset = 0, sourceRevision;
+    do {
+      const page = await request({ kind: 'linkedAssets', targetId, linkId: link.id, offset, sourceRevision, limit: 100 });
+      sourceRevision = page.sourceRevision;
+      for (const file of page.items) {
+        if (!documentationFile(file, destination) || unique.has(file.versionId)) continue;
+        unique.add(file.versionId);
+        docs.files++;
+        docs.bytes += file.bytes;
+      }
+      offset = page.nextOffset;
+    } while (offset !== null && docs.files <= itemLimit);
+  }
+  for (const link of textLinks) {
+    const data = await request({ kind: 'linkedText', targetId, linkId: link.id });
+    docs.bytes += Buffer.byteLength(data.text);
+  }
+  for (const id of schemes) docs.bytes += Buffer.byteLength(nodes.get(id)?.content.payload ?? '');
+  const history = await historyFiles(root);
+  return {
+    '.docs': docs,
+    '.forge': { files: 4, bytes: 65536 + Buffer.byteLength(JSON.stringify(view.space)) },
+    '.history': { files: history.length, bytes: history.reduce((size, item) => size + item.before.size, 0) },
+  };
+}
+
 function calendarMarks(node) {
   if (node?.content.typeId !== 'forge.calendar') return [];
   return JSON.parse(node.content.payload).entries.filter(entry => entry.scheduleTime);
@@ -544,6 +610,7 @@ export class WorkflowRunner {
     const importReady = Promise.withResolvers();
     this.#activeRun = { projectId, cancel, importReady };
     const pulse = randomUUID();
+    const startedAt = Date.now();
     const useCore = limitWork(4);
     const request = (command, options) => useCore(async () => {
       if (cancel.signal.aborted || this.#resolve(projectId) !== root) throw new Error('The project changed during the workflow.');
@@ -607,12 +674,14 @@ export class WorkflowRunner {
         const signalAt = arrivals.get(id);
         if (node?.content.typeId === indicatorType) {
           const started = performance.now();
+          let errorCode;
           try {
             await recordIndicators(() => this.#history(root, reason, node, 'Success', pulse, signalAt));
           } catch {
-            this.#diagnose({ projectId, nodeId: id, type: indicatorType, pulse, trigger,
-              duration: performance.now() - started, errorCode: 'PROJECT_HISTORY_WRITE_FAILED' });
+            errorCode = 'PROJECT_HISTORY_WRITE_FAILED';
           }
+          this.#diagnose({ projectId, nodeId: id, type: indicatorType, pulse, trigger,
+            duration: performance.now() - started, errorCode });
           return true;
         }
         if (!node || !runnable.has(node.content.typeId)) return false;
@@ -657,7 +726,7 @@ export class WorkflowRunner {
           } });
         const editor = node.content.typeId === editorType;
         const startEditor = editor && id === start.id;
-        const renderContext = { pulse, trigger, signalAt, requestedBy: startEditor ? 'manual' : 'signal', background: cause !== 'Manual' };
+        const renderContext = { pulse, trigger, signalAt, startedAt, requestedBy: startEditor ? 'manual' : 'signal', background: cause !== 'Manual' };
         if (!editor) report('running');
         let releasePrivacyWork;
         try {
@@ -821,7 +890,10 @@ export class WorkflowRunner {
       layoutRun.operation = 'layoutExportSkipped';
       return { skipped: true, message: 'No active export jobs.' };
     }
-    const needsFiles = !layoutJobs || layoutJobs.some(job => job.kind !== 'layout-data');
+    const documentary = type === documentsType;
+    const selectedSources = documentary ? revisionSources(config) : undefined;
+    const includeDocs = selectedSources?.docs === true;
+    const needsFiles = documentary ? includeDocs : !layoutJobs || layoutJobs.some(job => job.kind !== 'layout-data');
     const layoutSources = new Set();
     if (layout && needsFiles) {
       const frames = JSON.parse(String(config.canvas ?? '[]'));
@@ -911,7 +983,6 @@ export class WorkflowRunner {
     }
     const rules = type === converterType ? conversionRules(config.rules) : undefined;
     if (rules && !sourceLinks.length) throw workflowError('WORKFLOW_INPUT_MISSING', 'Connect a file or Directory first.');
-    const documentary = type === documentsType;
     let saverDestination;
     if (type === 'forge.saver') {
       const pathLink = incoming.find(link => link.target.portId === 'exportPath' && link.dataType === 'ExportPath');
@@ -941,6 +1012,8 @@ export class WorkflowRunner {
     const scratch = privacyWork?.directory ?? await mkdtemp(path.join(scratchBase, 'run-'));
     try {
       const input = [];
+      const snapshot = documentary ? await snapshotSources(root, scratch, selectedSources, request, initial.revision, renderContext.startedAt) : [];
+      const destination = documentary ? relativeFolder(config.folder, defaultDocumentaryFolder) : [];
       const stagedFiles = [];
       const unique = new Set();
       for (const link of sourceLinks) {
@@ -964,8 +1037,7 @@ export class WorkflowRunner {
               const extension = filenameExt(file.name);
               if (!rules.has(extension) || rules.get(extension) === extension) continue;
             }
-            if (type === documentsType && file.relativePath && (!file.format ||
-              revisionSuffix.test(file.relativePath.at(-1)))) continue;
+            if (documentary && !documentationFile(file, destination)) continue;
             staged.push(file);
           }
           if (type === documentsType && staged.length + stagedFiles.length > itemLimit) throw new Error('The source exceeds 5000 files.');
@@ -1068,24 +1140,10 @@ export class WorkflowRunner {
         return await request({ kind: 'runMetadataCleaner', targetId: node.id, operationId: randomUUID(), preparedRasters, preparedArchives },
           { ...cleanerProgress, needsLegacyMetadataRuntime: !verified });
       }
-      const textLinks = documentary ? incoming.filter(link => link.target.portId === 'files' &&
-        link.dataType === 'TextContent' && link.source.portId !== 'url') : [];
-      const schemes = new Set();
-      const graphInputs = documentary ? incoming.filter(link => link.dataType === 'GraphData' && ['files', 'scheme'].includes(link.target.portId))
-        .map(link => link.source.nodeId) : [];
-      const visitedPools = new Set();
-      const graphLinks = initial.resolvedLinks ?? initial.space.links;
-      for (let index = 0; index < graphInputs.length; index++) {
-        const id = graphInputs[index];
-        if (sources.get(id)?.content.typeId !== 'forge.pool') schemes.add(id);
-        else if (!visitedPools.has(id)) {
-          visitedPools.add(id);
-          for (const link of graphLinks) if (link.dataType === 'GraphData' && link.target.nodeId === id && link.target.portId === 'assets') {
-            graphInputs.push(link.source.nodeId);
-          }
-        }
-      }
-      const resourceCount = stagedFiles.length + textLinks.length + schemes.size;
+      const { textLinks, schemes } = includeDocs
+        ? documentationInputs(incoming, sources, initial.resolvedLinks ?? initial.space.links)
+        : { textLinks: [], schemes: new Set() };
+      const resourceCount = stagedFiles.length + textLinks.length + schemes.size + snapshot.length;
       if (documentary && resourceCount > itemLimit) throw new Error('The revision exceeds 5000 files.');
       const archivingFrom = .25, savingFrom = .85, committingAt = .99;
       const knownWorkStarted = performance.now();
@@ -1105,6 +1163,7 @@ export class WorkflowRunner {
         if (revisionProgress) revisionProgress('preparing', archivingFrom * count / resourceCount);
         if (compressionProgress) compressionProgress('preparing', 0.15 * count / resourceCount);
       };
+      if (snapshot.length) prepared(snapshot.length);
       for (const { link, sourceRevision, versionId, name, relativePath, layoutSource, format } of stagedFiles) {
         const displayImage = layout && displayImageFormats.includes(format);
         const destination = path.join(await folderIn(scratch, ['input', String(input.length)]), displayImage ? 'display.png' : name);
@@ -1112,7 +1171,7 @@ export class WorkflowRunner {
           ...(displayImage && { displayImage: true }) });
         input.push({ file: destination, sourceId: layoutSource ?? link.source.nodeId, name, relativePath,
           format: displayImage ? 'png' : format ?? filenameExt(name) });
-        prepared(input.length);
+        prepared(input.length + snapshot.length);
       }
       if (layout && needsFiles) {
         for (const item of JSON.parse(node.content.payload).layoutImports ?? []) {
@@ -1134,7 +1193,7 @@ export class WorkflowRunner {
           const file = path.join(await folderIn(scratch, ['text', String(input.length)]), name);
           await writeFile(file, data.text, { flag: 'wx' });
           input.push({ file, name, relativePath: [name] });
-          prepared(input.length);
+          prepared(input.length + snapshot.length);
         }
       }
       if (!input.length && !rules && !documentary && !layout) {
@@ -1154,13 +1213,19 @@ export class WorkflowRunner {
           const file = await resultFile(name, outputs.length);
           await printWorkflowPdf(schemePage(JSON.parse(source.content.payload)), file);
           outputs.push({ file, name, relativePath: [name] });
-          prepared(outputs.length);
+          prepared(outputs.length + snapshot.length);
         }
-        if (!outputs.length) throw workflowError('WORKFLOW_INPUT_MISSING', 'Connect at least one resource to Assets.');
+        if (includeDocs && !outputs.length) {
+          if (!snapshot.length) throw workflowError('WORKFLOW_INPUT_MISSING', 'Connect at least one resource to Assets.');
+          snapshot.push(['.docs/', scratch]);
+        }
+        const docs = archivePaths(outputs.map(item => ({ ...item, relativePath:
+          item.relativePath.length > 1 && item.relativePath[0].toLowerCase() === '.docs' ? item.relativePath.slice(1) : item.relativePath })));
+        const paths = [...docs.map(([name, file]) => ['.docs/' + name, file]), ...snapshot];
         const name = revisionFilename(initial.space.title);
         archivePath = await resultFile(name, outputs.length);
         revisionProgress('archiving', archivingFrom);
-        await request({ kind: 'workflowZip', paths: archivePaths(outputs), destination: archivePath, level: 6 }, {
+        await request({ kind: 'workflowZip', paths, destination: archivePath, level: 6 }, {
           onProgress: ({ bytes, total }) => revisionProgress('archiving', archivingFrom + (savingFrom - archivingFrom) * bytes / total),
         });
         revisionProgress('saving', savingFrom);

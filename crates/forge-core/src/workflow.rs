@@ -238,7 +238,10 @@ impl Document {
         }
         if let Some(name) = &document.archive_name {
             crate::model::validate_label(name)?;
-            if !name.ends_with(".zip") || name.contains(['/', '\\']) || document.output.is_empty() {
+            if !name.ends_with(".zip")
+                || name.contains(['/', '\\'])
+                || (document.output.is_empty() && document.archive.is_none())
+            {
                 return Err(Error::Invalid("Invalid Documentary revision name"));
             }
         }
@@ -265,6 +268,12 @@ impl Document {
                 ..
             } if known(type_id) || exposure_scope(type_id) || type_id == COLOR => {
                 let document = Self::decode(payload)?;
+                if type_id == DOCUMENTS
+                    && let Some(value) = document.config.get("revisionSources")
+                    && !value.as_u64().is_some_and(|mask| (1..=7).contains(&mask))
+                {
+                    return Err(Error::Invalid("Select at least one Documentation source"));
+                }
                 if type_id == SIGNAL_DELAY {
                     document.validate_signal_delay()?;
                 }

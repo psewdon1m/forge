@@ -190,6 +190,22 @@ impl Project {
                     }
                     DataType::MetadataCollection => {
                         let (name, rows, public) = match &source.content {
+                            Content::Portal {
+                                type_id, payload, ..
+                            } if type_id == crate::web_sources::INSPECTION => {
+                                // This report intentionally includes a validated host, unlike the
+                                // anonymous file reports which suppress all domains and IPs.
+                                let rows = crate::web_sources::Inspection::table(
+                                    space, source.id, payload,
+                                )?;
+                                public_report::check_fields(
+                                    rows.iter()
+                                        .flat_map(|row| [&row[0], &row[2], &row[3], &row[4]])
+                                        .map(String::as_str),
+                                )?;
+                                workbook.append_link_inspection(rows);
+                                continue;
+                            }
                             Content::Portal { type_id, .. }
                                 if type_id == crate::workflow::METADATA_CLEANER =>
                             {

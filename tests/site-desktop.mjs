@@ -150,6 +150,15 @@ const server = createServer({ key, cert }, (request, response) => {
     response.setHeader('Content-Type', 'image/png');
     return response.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jTioAAAAASUVORK5CYII=', 'base64'));
   }
+  if (route === '/inspection') {
+    response.setHeader('Content-Type', 'text/html');
+    return response.end('<title>PayPal</title><form action="https://example.org/sign-in"><input type="password"></form>' +
+      '<p>Run this command to verify</p><img src="/pixel?token=synthetic-private-value"><a download href="/download">Download</a>');
+  }
+  if (route === '/inspection-redirect' || route === '/inspection-warning') {
+    response.writeHead(302, { Location: route === '/inspection-redirect' ? '/inspection' : '/needs-review?token=secret' });
+    return response.end();
+  }
   if (route === '/redirect') {
     response.writeHead(302, { Location: 'http://127.0.0.1:' + server.address().port + '/unsafe' });
     return response.end();
@@ -399,12 +408,121 @@ let firstId;
 let firstPlainId;
 let secondId;
 let projectId;
+async function checkLinkInspection(page) {
+  const projectId = (await view(page)).space.projectId;
+  const hosts = value(await invoke(page, 'saveBlockedHosts', 'example.org'));
+  assert.equal(hosts, 'example.org');
+  assert.equal(value(await invoke(page, 'checkLink', { projectId, address: 'https://example.org/' })).level, 'red');
+  assert.equal(value(await invoke(page, 'saveBlockedHosts', '')), '');
+  const card = id => page.locator('.react-flow__node[data-id="' + id + '"]');
+  const create = async name => {
+    await chromeCommand(page, 'New node', name);
+    return (await view(page)).space.nodes.at(-1).id;
+  };
+  const open = async id => {
+    await button(page, 'Fit all').click();
+    await card(id).press('Enter');
+  };
+  const back = () => button(page, 'Back').click();
+  const before = () => [...routes.entries()];
+  for (const name of ['Web', 'Cinema']) {
+    const id = await create(name);
+    await open(id);
+    const baseline = before();
+    await go(page, origin + '/needs-review?token=secret');
+    await expect(button(page, 'Open once')).toBeVisible();
+    await page.waitForTimeout(300);
+    assert.deepEqual(before(), baseline);
+    await go(page, origin + '/needs-review?token=another');
+    await expect(button(page, 'Open once')).toBeVisible();
+    await button(page, 'Cancel').click();
+    await go(page, origin.replace('https:', 'http:') + '/unsafe');
+    await expect(page.getByText(/Only absolute HTTPS addresses/)).toBeVisible();
+    assert.deepEqual(before(), baseline);
+    await go(page, origin + '/inspection-warning');
+    await expect(button(page, 'Open once')).toBeVisible();
+    assert.equal(routes.get('/needs-review'), undefined);
+    await button(page, 'Cancel').click();
+    await back();
+  }
+  console.log('Verified browser preflight and redirects');
+  const sources = await create('Sources');
+  await open(sources);
+  const address = page.getByLabel('Link address', { exact: true });
+  const baseline = before();
+  await address.fill(origin + '/needs-review?token=secret');
+  await button(page, 'Add link').click();
+  await expect(button(page, 'Open once')).toBeVisible();
+  assert.deepEqual(before(), baseline);
+  await button(page, 'Cancel').click();
+  for (const path of ['/inspection-redirect', '/inspection-warning']) {
+    await address.fill(origin + path);
+    await button(page, 'Add link').click();
+    await expect(page.locator('.source-card').filter({ hasText: path })).toBeVisible();
+  }
+  await back();
+  console.log('Verified Sources preflight');
+  const inspection = await create('Link Inspection');
+  const dataset = await create('Dataset');
+  const connect = async (source, port, target, input) => value(await invoke(page, 'apply', {
+    projectId, operationId: randomUUID(), baseRevision: (await view(page)).revision, change: { kind: 'connect',
+      id: randomUUID(), source: { nodeId: source, portId: port }, target: { nodeId: target, portId: input } },
+  }));
+  await connect(sources, 'links', inspection, 'links');
+  await connect(inspection, 'report', dataset, 'data');
+  await chromeCommand(page, 'File', 'Revert to Saved Project…');
+  await open(inspection);
+  await expect(page.getByRole('navigation', { name: 'Links' })).toBeVisible();
+  console.log('Reading links');
+  assert.equal(routes.get('/needs-review'), undefined);
+  const count = routes.get('/inspection-redirect');
+  await button(page, 'Inspect selected (2)').click();
+  assert.equal(routes.get('/inspection-redirect'), count);
+  await button(page, 'Start inspection').click();
+  await expect(page.getByRole('progressbar', { name: 'Inspection progress' })).toBeVisible();
+  await expect(page.getByRole('progressbar', { name: 'Inspection progress' })).toHaveCount(0, { timeout: 30000 });
+  await button(page, 'Findings').click();
+  await expect(page.getByText(/password form targets/)).toBeVisible();
+  await expect(page.getByText(/run a command/)).toBeVisible();
+  await button(page, 'Redirects').click();
+  await expect(page.locator('.link-events')).toContainText('Redirect');
+  assert.equal(routes.get('/pixel'), undefined);
+  assert.equal(routes.get('/needs-review'), undefined);
+  const report = async () => JSON.parse((await view(page)).space.nodes.find(node => node.id === inspection).content.payload);
+  await expect.poll(async () => (await report()).rows?.[0]?.level).toBe('red');
+  const output = await report();
+  assert.equal(output.rows.length, 2);
+  assert.equal(output.rows[1].coverage, 'Incomplete');
+  assert.doesNotMatch(JSON.stringify(output), /token|secret|\/inspection|synthetic-private-value|data:image/);
+  const book = value(await invoke(page, 'datasetWorkbook', { projectId, nodeId: dataset })).workbook;
+  const sheet = book.sheets.find(sheet => sheet.name === 'Link Inspection');
+  assert.equal(sheet.rows.length, 2);
+  assert.doesNotMatch(JSON.stringify(sheet), /token|secret|\/inspection|synthetic-private-value|data:image/);
+  const events = value(await invoke(page, 'logsPage', { before: null, query: 'component:link inspection' })).rows;
+  assert(events.some(row => row.summary === 'Inspect page in an isolated session'));
+  assert(events.some(row => row.summary === 'Save blocked hosts'));
+  assert(events.some(row => row.summary === 'Cancel navigation' && row.outcome === 'canceled'));
+  assert.doesNotMatch(JSON.stringify(events), /example\.org|secret|synthetic-private-value/);
+  const protectedLink = await invoke(page, 'sourceGateSet', { projectId, nodeId: sources, link: 'vless://invalid' });
+  assert(protectedLink.value === 'error' || !protectedLink.ok);
+  const hits = routes.get('/inspection-redirect');
+  const failed = value(await invoke(page, 'inspectPage', { projectId, targetId: inspection, index: 0,
+    address: origin + '/inspection-redirect', sourceRevision: output.sourceRevision, runId: randomUUID() }));
+  assert.equal(failed.row.coverage, 'Incomplete');
+  assert.equal(routes.get('/inspection-redirect'), hits);
+  console.log('PASS: Web, Cinema and Sources preflight, redirect blocking, isolated page inspection, Dataset, logs and proxy failure.');
+}
+
 async function runQualification() {
   app = await launch();
   let page = await app.firstWindow();
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Studio lighting reference');
   await button(page, 'Create project').click();
+  if (process.argv.includes('--link-inspection-only')) {
+    await checkLinkInspection(page);
+    return;
+  }
   if (process.argv.includes('--sources-only')) {
     await checkSourceProxy(app, page, (await view(page)).space.projectId);
     await checkSourceGate(app, page);
@@ -458,6 +576,9 @@ async function runQualification() {
   await clickLink(app, '/redirect');
   await expect(page.getByRole('alert').filter({ hasText: 'Only HTTPS pages' })).toBeVisible();
 
+  await button(page, 'Cancel').click();
+  await go(page, origin + '/?source=fixture#dev-only');
+  await expect.poll(() => account(app)).toBe('Guest');
   await clickLink(app, '/sign-in');
   await expect(page.getByText('Open a sign-in window for')).toContainText(origin);
   await button(page, 'Open sign-in window').click();
@@ -494,7 +615,11 @@ async function runQualification() {
   await button(page, 'Dismiss download status').click();
   await expect(page.getByRole('alert').filter({ hasText: 'A file already exists' })).toHaveCount(0);
 
+  const beforeConsent = routes.get('/reference');
   await go(page, origin + '/reference?token=synthetic-do-not-store#private');
+  await expect(button(page, 'Open once')).toBeVisible();
+  assert.equal(routes.get('/reference'), beforeConsent);
+  await button(page, 'Open once').click();
   await expect(address).toHaveValue(origin + '/reference?token=synthetic-do-not-store#private');
   await expect(button(page, 'Capture current page')).toHaveCount(0);
   const siteData = async () => JSON.parse((await view(page)).space.nodes.find(node => node.id === firstId).content.payload);

@@ -233,6 +233,9 @@ jobs:
       - name: Verify Scheme editing, portable JSON and Data Links
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-desktop' }}
         run: node tests/scheme-desktop.mjs
+      - name: Verify group templates across projects and application restarts
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-desktop' }}
+        run: node tests/templates-desktop.mjs
       - name: Check workspace return, recent preview and Schematic PDF
         timeout-minutes: 6
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
@@ -243,6 +246,9 @@ jobs:
       - name: Verify Site navigation, profile separation, downloads and saved references
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
         run: node tests/site-desktop.mjs
+      - name: Verify link preflight, isolated inspection, reports and blocked proxy routes
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
+        run: node tests/site-desktop.mjs --link-inspection-only
       - name: Verify Site session persistence in a long Windows profile path
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
         run: node tests/site-desktop.mjs --long-profile
@@ -270,6 +276,9 @@ jobs:
       - name: Verify Documentary revisions, progress, and Saver
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
         run: node tests/documentary-desktop.mjs
+      - name: Verify Documentation sources, canvas restore and asset recovery
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
+        run: node tests/documentation-revision-desktop.mjs
       - name: Verify Layout canvas, artwork and workspace persistence
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
         run: node tests/layout-desktop.mjs

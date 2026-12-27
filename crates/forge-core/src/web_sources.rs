@@ -11,6 +11,138 @@ use crate::{
 };
 
 pub(crate) const TYPE_ID: &str = "forge.sources";
+pub(crate) const INSPECTION: &str = "forge.link-inspection";
+
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Inspection {
+    #[serde(default)]
+    pub source_revision: String,
+    #[serde(default)]
+    pub rows: Vec<InspectionRow>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct InspectionRow {
+    host: String,
+    level: String,
+    coverage: String,
+    checked: u64,
+    findings: Vec<String>,
+}
+
+impl Inspection {
+    pub(crate) fn decode(payload: &str) -> Result<Self> {
+        let report: Self = serde_json::from_str(payload)?;
+        if report.rows.len() > 1000
+            || (!report.source_revision.is_empty()
+                && (report.source_revision.len() != 64
+                    || !report
+                        .source_revision
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit())))
+        {
+            return Err(Error::Invalid("Invalid link report"));
+        }
+        for row in &report.rows {
+            if row.host.len() > 255
+                || (!row.host.is_empty() && url::Host::parse(&row.host).is_err())
+                || row.host.starts_with(['-', '.'])
+                || !row
+                    .host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-_[]:".contains(&b))
+                || !matches!(row.level.as_str(), "green" | "yellow" | "red")
+                || !matches!(row.coverage.as_str(), "Local" | "Page" | "Incomplete")
+                || row.findings.len() > 32
+                || row.findings.iter().any(|item| {
+                    item.len() > 120
+                        || !item
+                            .split_once(" - ")
+                            .is_some_and(|(category, confidence)| {
+                                matches!(
+                                    category,
+                                    "Address"
+                                        | "Impersonation"
+                                        | "Network"
+                                        | "Reputation"
+                                        | "Redirect"
+                                        | "Disclosure"
+                                        | "Phishing"
+                                        | "Deception"
+                                        | "Downloads"
+                                ) && matches!(confidence, "low" | "medium" | "high")
+                            })
+                })
+            {
+                return Err(Error::Invalid("Invalid link report fields"));
+            }
+        }
+        Ok(report)
+    }
+
+    pub(crate) fn store(self, space: &mut Space, id: Uuid) -> Result<()> {
+        let (urls, revision) = inspection_inputs(space, id)?;
+        if revision != self.source_revision || (!urls.is_empty() && self.rows.len() != urls.len()) {
+            return Err(Error::Link(
+                "SOURCE_CHANGED",
+                "Links changed during inspection",
+            ));
+        }
+        let payload = serde_json::to_string(&self)?;
+        Self::decode(&payload)?;
+        let node = space
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == id)
+            .ok_or(Error::Invalid("Missing inspection"))?;
+        let Content::Portal {
+            payload: target, ..
+        } = &mut node.content
+        else {
+            return Err(Error::Invalid("Choose Link Inspection"));
+        };
+        *target = payload;
+        Ok(())
+    }
+
+    pub(crate) fn table(space: &Space, id: Uuid, payload: &str) -> Result<Vec<[String; 5]>> {
+        let report = Self::decode(payload)?;
+        if inspection_inputs(space, id)?.1 != report.source_revision {
+            return Err(Error::Link(
+                "SOURCE_CHANGED",
+                "Refresh Link Inspection before reading its report",
+            ));
+        }
+        Ok(report
+            .rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, row)| {
+                [
+                    (index + 1).to_string(),
+                    row.host,
+                    row.level,
+                    row.findings.join(", "),
+                    format!("{} · {}", row.coverage, row.checked),
+                ]
+            })
+            .collect())
+    }
+}
+
+pub(crate) fn inspection_inputs(space: &Space, id: Uuid) -> Result<(Vec<String>, String)> {
+    if !space.nodes.iter().any(|node| node.id == id && matches!(&node.content, Content::Portal { type_id, schema_version: 1, .. } if type_id == INSPECTION)) {
+        return Err(Error::Invalid("Choose Link Inspection"));
+    }
+    let urls = urls(space, id)?;
+    if urls.len() > 1000 {
+        return Err(Error::Limit);
+    }
+    let revision = crate::intelligent::sha(&serde_json::to_string(&urls)?);
+    Ok((urls, revision))
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -125,7 +257,7 @@ pub(crate) fn urls(space: &Space, id: Uuid) -> Result<Vec<String>> {
                     add(url);
                 }
             }
-            TYPE_ID | POOL => {
+            TYPE_ID | POOL | INSPECTION => {
                 if type_id == TYPE_ID {
                     for link in Sources::decode(payload)?.links {
                         add(link.url);

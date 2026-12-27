@@ -5,7 +5,7 @@ import { CoreClient } from './core-client.mjs';
 const maxQueued = 64;
 const maintenanceInterval = 6 * 60 * 60 * 1000;
 const actions = new Set([
-  'create', 'open', 'open-recent', 'close', 'archive', 'archive-restore', 'apply', 'import-assets', 'register-drop', 'copy-asset-image', 'directory-change',
+  'create', 'open', 'open-recent', 'close', 'archive', 'archive-restore', 'documentation-restore', 'documentation-relink', 'apply', 'templates', 'import-assets', 'register-drop', 'copy-asset-image', 'directory-change',
   'edit-text-asset', 'replace-asset', 'open-edit-copy', 'import-edit-copy', 'discard-edit-copy',
   'open-asset', 'download-asset', 'run-palette', 'run-metadata', 'run-comparison',
   'backup-export', 'backup-inspect', 'backup-restore', 'logs-export', 'remove-project',
@@ -17,7 +17,7 @@ const appActions = new Set([
   'settings-backup-export', 'settings-backup-inspect', 'settings-backup-restore',
 ]);
 const cancelWithNull = new Set([
-  'create', 'open', 'archive', 'archive-restore', 'backup-export', 'backup-inspect', 'backup-restore',
+  'create', 'open', 'archive', 'archive-restore', 'documentation-restore', 'documentation-relink', 'backup-export', 'backup-inspect', 'backup-restore',
   'dataset-read', 'scheme-read', 'replace-asset', 'open-edit-copy', 'import-edit-copy', 'logs-export',
   'settings-backup-export', 'settings-backup-inspect', 'settings-backup-restore',
 ]);
@@ -98,8 +98,9 @@ function detailsFor(action, input, reply, started) {
     operation: name(change?.kind), nodeId: validId(nodeId),
     revision: count(result?.revision ?? result?.view?.revision ?? input?.baseRevision),
     durationMs: count(Math.round(performance.now() - started)),
-    completed: action === 'workflow-run' ? count(result?.success) : imported,
-    failed: action === 'workflow-run' ? count(result?.failed) : imported === undefined ? undefined : result.items.length - imported,
+    completed: action === 'workflow-run' ? count(result?.success) : action === 'documentation-relink' ? count(result?.count) : imported,
+    failed: action === 'documentation-restore' ? count(result?.missingAssets?.length ?? 0)
+      : action === 'workflow-run' ? count(result?.failed) : imported === undefined ? undefined : result.items.length - imported,
     groupsChanged: groupsChanged || undefined,
   };
 }
@@ -164,9 +165,15 @@ export class DesktopDiagnostics {
     const componentAction = command === 'pipeline-components-install' ? 'install'
       : command === 'pipeline-components-remove' ? 'remove' : command === 'pipeline-components-cancel' ? 'cancel' : undefined;
     const layoutMask = command === 'layout-auto-mask';
-    let action = componentAction ? 'pipeline-components-install'
+    const templateAction = command === 'template-save' ? 'save' : command === 'template-remove' ? 'delete' : undefined;
+    const templateCanvas = input?.canvas === 'space' ? 'Space' : input?.canvas === 'pipeline' ? 'Pipeline' : undefined;
+    const templateOperation = templateAction && templateCanvas ? templateAction + templateCanvas + 'Template'
+      : command === 'apply' && input?.change?.kind === 'insertTemplate' ? 'insertSpaceTemplate'
+      : command === 'apply' && input?.change?.kind === 'editEditorCanvas' && input.change.templateId ? 'insertPipelineTemplate'
+      : undefined;
+    let action = templateAction ? 'templates' : componentAction ? 'pipeline-components-install'
       : metadata || privacyOperation ? 'run-metadata' : layoutMask ? 'workflow-step'
-      : location || hardware ? 'settings-save' : command === 'remove-recent' ? 'remove-project' : command;
+      : location || hardware || command === 'save-blocked-hosts' ? 'settings-save' : command === 'remove-recent' ? 'remove-project' : command;
     const autoRefresh = command === 'settings-save' ? input?.preferences?.desktop?.refreshImportedFiles : undefined;
     const layoutSave = command === 'apply' && input?.change?.kind === 'editWorkflow' && typeof input.change.config?.canvas === 'string';
     const addedType = command === 'apply' && referenceAdds.has(input?.change?.kind)
@@ -187,8 +194,11 @@ export class DesktopDiagnostics {
       return reply;
     }
     const scopeOperations = imageScopeOperations.get(command);
-    const operation = transferOperation ?? addedOperation ?? privacyOperation ?? (intelligence ? (input?.fullVideo === true ? 'metadataFullVideo' : 'metadataIntelligence')
+    const operation = templateOperation ?? transferOperation ?? addedOperation ?? privacyOperation ?? (intelligence ? (input?.fullVideo === true ? 'metadataFullVideo' : 'metadataIntelligence')
       : metadata ? metadataOperations.get(command)
+      : command === 'save-blocked-hosts' ? 'saveBlockedHosts'
+      : command === 'apply' && input?.change?.kind === 'editWorkflow' && [1, 2, 3, 4, 5, 6, 7].includes(input.change.config?.revisionSources)
+        ? 'documentationSources' + input.change.config.revisionSources
       : location ? (input === true ? 'resetProjectFolder' : 'chooseProjectFolder')
       : hardware && typeof input === 'boolean' ? (input ? 'enableHardwareAcceleration' : 'disableHardwareAcceleration')
       : typeof autoRefresh === 'boolean' ? (autoRefresh ? 'enableImportedFileRefresh' : 'disableImportedFileRefresh')
@@ -223,7 +233,7 @@ export class DesktopDiagnostics {
     const details = detailsFor(layoutMask ? command : action, input, reply, started);
     if (operation) details.operation = operation;
     if (addedOperation) details.nodeId = validId(input.change.node.id);
-    const code = reply.ok ? (details.failed ? (action === 'workflow-run' ? 'WORKFLOW_FAILED' : 'IMPORT_PARTIAL') :
+    const code = reply.ok ? (details.failed ? (action === 'workflow-run' ? 'WORKFLOW_FAILED' : action === 'documentation-restore' ? 'DOCUMENTATION_ASSETS_MISSING' : 'IMPORT_PARTIAL') :
       reply.warning ? 'PROJECT_CATALOG' : null) : reply.error.code;
     const canceled = reply.ok
       ? (reply.value === null && (location || cancelWithNull.has(action))) || (reply.value === false && (metadata || cancelWithFalse.has(action)))
@@ -231,7 +241,7 @@ export class DesktopDiagnostics {
     const outcome = canceled ? 'canceled' : code === 'FORBIDDEN' ? 'denied' :
       prerequisiteWarnings.has(code) || (metadata && code === 'SOURCE_CHANGED')
         ? 'warning' : reply.ok ? (code ? 'warning' : 'success') : 'error';
-    const projectId = appActions.has(action) ? null :
+    const projectId = appActions.has(action) || command === 'template-remove' ? null :
       reply.value?.space?.projectId ?? reply.value?.projectId ?? input?.projectId ?? previousProjectId;
     const correlationId = validId(reply.value?.pulse) ?? validId(input?.operationId) ?? randomUUID();
     void this.#record(action, outcome, { projectId, errorCode: code, correlationId, details });
@@ -322,6 +332,20 @@ export class DesktopDiagnostics {
     return this.#record('workflow-step', errorCode ? 'error' : 'success', {
       projectId, errorCode,
       details: { nodeId: validId(nodeId), operation, durationMs: count(Math.round(performance.now() - started)) },
+    });
+  }
+
+  linkInspection(projectId, nodeId, level, deep = false, started = performance.now()) {
+    const operation = deep ? 'inspectLinkPage' : 'checkLink';
+    return this.#record('workflow-step', level === 'green' ? 'success' : 'warning', {
+      projectId, errorCode: level === 'red' ? 'LINK_BLOCKED' : level === 'yellow' ? 'LINK_WARNING' : undefined,
+      details: { nodeId: validId(nodeId), operation, durationMs: count(Math.round(performance.now() - started)) },
+    });
+  }
+
+  linkDecision(projectId, nodeId, operation) {
+    return this.#record('workflow-step', operation === 'approveLink' ? 'success' : 'canceled', {
+      projectId, details: { nodeId: validId(nodeId), operation },
     });
   }
 

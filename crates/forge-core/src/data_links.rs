@@ -159,7 +159,9 @@ fn pool_output_type(
         return poolable(kind).then_some(kind);
     }
     match (portal_type(target), port) {
-        (Some(crate::web_sources::TYPE_ID), "links") => return Some(DataType::LinkCollection),
+        (Some(crate::web_sources::TYPE_ID | crate::web_sources::INSPECTION), "links") => {
+            return Some(DataType::LinkCollection);
+        }
         (Some(kind), "files") if crate::file_filter::Filter::from_type(kind).is_some() => {
             return Some(DataType::FileCollection);
         }
@@ -468,6 +470,7 @@ fn output(content: &Content, port: &str) -> Option<DataType> {
                 Some(DataType::ImageCollection)
             }
             (Some(PALETTE), "palette") => Some(DataType::ColorPalette),
+            (Some(crate::web_sources::INSPECTION), "report") => Some(DataType::MetadataCollection),
             (Some(METADATA), "metadata") => Some(DataType::MetadataCollection),
             (Some(kind), "data") if crate::workflow::privacy_producer(kind) => {
                 Some(DataType::MetadataCollection)
@@ -603,7 +606,7 @@ fn input(content: &Content, port: &str, data_type: DataType) -> Option<usize> {
             Some(1)
         }
         (
-            Some(crate::web_sources::TYPE_ID),
+            Some(crate::web_sources::TYPE_ID | crate::web_sources::INSPECTION),
             "links",
             DataType::TextContent | DataType::LinkCollection,
         ) => Some(64),
@@ -733,6 +736,7 @@ fn opaque(content: &Content) -> bool {
                     | crate::intelligent::TYPE_ID
                     | crate::editor::TYPE_ID
                     | crate::calendar::TYPE_ID
+                    | crate::web_sources::INSPECTION
                     | crate::web_sources::TYPE_ID
                     | crate::workflow::INDICATOR
                     | crate::reference_monitor::TYPE_ID
@@ -1192,12 +1196,15 @@ fn check_endpoints(
             "Pipeline accepts JPG, PNG, RAW or OpenEXR",
         ));
     }
-    if portal_type(recipient) == Some(crate::web_sources::TYPE_ID)
-        && (source_port == "linkCount"
-            || !matches!(
-                portal_type(provider),
-                Some(crate::site::TYPE_ID | crate::web_sources::TYPE_ID | POOL)
-            ))
+    if matches!(
+        portal_type(recipient),
+        Some(crate::web_sources::TYPE_ID | crate::web_sources::INSPECTION)
+    ) && (source_port == "linkCount"
+        || (portal_type(provider) == Some(crate::site::TYPE_ID) && source_port != "url")
+        || !matches!(
+            portal_type(provider),
+            Some(crate::site::TYPE_ID | crate::web_sources::TYPE_ID | POOL)
+        ))
     {
         return Err(Error::Link(
             "LINK_INCOMPATIBLE",

@@ -12,6 +12,7 @@ import { isFileFilterKind } from './file-filters';
 export const analysisTypes = {
   palette: 'forge.palette',
   metadata: 'forge.metadata',
+  linkInspection: 'forge.link-inspection',
   comparison: 'forge.comparison',
 } as const;
 export type AnalysisKind = keyof typeof analysisTypes;
@@ -134,12 +135,12 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
   };
   if (kind === 'documents') return {
     inputs: [
-      { id: 'files', types: [...fileCollections, 'GraphData', 'TextContent'], label: 'Assets', description: 'Files, collections, Schematic Data, or text', required: true },
+      { id: 'files', types: [...fileCollections, 'GraphData', 'TextContent'], label: 'Assets', description: 'Files, collections, Schematic Data or text for .docs. Optional for .forge and .history.' },
       signalInput,
     ],
     outputs: [
-      { id: 'files', types: ['FileCollection'], label: 'Patch', description: 'Individual files in the latest successful revision' },
-      { id: 'archive', types: ['FileCollection'], label: 'Archive', description: 'ZIP of the latest successful revision' },
+      { id: 'files', types: ['FileCollection'], label: 'Batch', description: 'Individual .docs files from the latest successful revision' },
+      { id: 'archive', types: ['FileCollection'], label: 'Archive', description: 'One ZIP with the selected .docs, .forge and .history sources' },
       signalPort, exportPathPort,
     ],
   };
@@ -188,7 +189,7 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
       { ...signalInput, description: 'Create a ZIP from all Cinema messages and captures.' },
     ],
     outputs: [
-      { id: 'patch', types: ['FileCollection'], label: 'Patch', description: 'The last successful Cinema ZIP export' },
+      { id: 'patch', types: ['FileCollection'], label: 'Archive', description: 'The last successful Cinema ZIP export across all videos' },
       signalPort,
       { id: 'batch', types: ['FileCollection'], label: 'Batch', description: 'Markdown and PNG files for the current video' },
     ],
@@ -232,6 +233,10 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
     { id: 'text', types: ['TextContent'] }, { id: 'completions', types: ['ChecklistCompletionRecords'], label: 'Data' },
   ] };
   if (kind === 'palette') return { inputs: [{ id: 'images', types: fileCollections, label: 'Media', description: 'Image, selected video frame, or Gallery', required: true }], outputs: [{ id: 'palette', types: ['ColorPalette'] }] };
+  if (kind === 'linkInspection') return {
+    inputs: [{ id: 'links', types: ['TextContent', 'LinkCollection'], label: 'Links', description: 'Check a Web URL or a collection from Sources or Pool.' }],
+    outputs: [{ id: 'report', types: ['MetadataCollection'], label: 'Report', description: 'Send a sanitized report to Dataset, one row per link.' }],
+  };
   if (kind === 'metadata') return { inputs: [{ id: 'files', types: fileCollections, required: true,
     description: 'Read a File or a collection from Gallery, Directory, Pool or a compatible Editor output' }], outputs: [
     { id: 'metadata', types: ['MetadataCollection'], description: 'Publish selected file properties and analysis coverage to Dataset' },
@@ -269,6 +274,7 @@ function acceptsSource(source: PortObject, output: string, target: PortObject) {
   if (source.kind === 'pool' && output === 'out') return true;
   if (audioScopeKind(target.kind)) return audioScopeSource(source.kind, source.format, output);
   if (scopeKind(target.kind)) return scopeSource(source.kind, source.format, output);
+  if (target.kind === 'linkInspection') return (source.kind === 'site' && output === 'url') || (source.kind === 'sources' && output === 'links');
   if (target.kind === 'sources') return output !== 'linkCount' &&
     (source.kind === 'site' || source.kind === 'sources' || source.kind === 'pool');
   if (target.kind === 'palette') return paletteSource(source.kind, source.format, output);

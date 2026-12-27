@@ -296,6 +296,10 @@ pub enum Change {
         date: String,
         time: String,
     },
+    EditLinkInspection {
+        id: Uuid,
+        report: crate::web_sources::Inspection,
+    },
     EditSources {
         id: Uuid,
         links: Vec<crate::web_sources::Bookmark>,
@@ -553,6 +557,8 @@ impl Space {
                         crate::workflow::Document::from_content(&node.content)?;
                     } else if type_id == crate::calendar::TYPE_ID && *schema_version == 1 {
                         crate::calendar::Calendar::decode(payload)?;
+                    } else if type_id == crate::web_sources::INSPECTION && *schema_version == 1 {
+                        crate::web_sources::Inspection::decode(payload)?;
                     } else if type_id == crate::web_sources::TYPE_ID && *schema_version == 1 {
                         crate::web_sources::Sources::decode(payload)?;
                     } else if type_id == site::TYPE_ID && *schema_version == 1 {
@@ -820,6 +826,7 @@ impl Space {
                     stamp,
                 )?;
             }
+            Change::EditLinkInspection { id, report } => report.store(self, id)?,
             Change::EditSources { id, links } => {
                 crate::web_sources::Sources::edit(&mut self.node_mut(id)?.content, links)?
             }

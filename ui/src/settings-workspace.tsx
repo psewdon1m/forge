@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, BookOpen, FileSearch, Gauge, Grid2X2, HardDrive, Keyboard, Package, Play, RefreshCw, Rocket, Search, X } from 'lucide-react';
 import { BackupSettings } from './backup-settings';
-import { canvasLogQuery, cinemaLogQuery, clipboardImageLogQuery, componentsLogQuery, editorRenderLogQuery, filesLogQuery, frameworkLogQuery, imageScopesLogQuery,
-  LogStorageSettings, metadataLogQuery, pipelineLogQuery, practiceLogQuery, privacyLogQuery, schematicLogQuery, updatesLogQuery } from './diagnostics-logs';
+import { canvasLogQuery, indicatorLogQuery, cinemaLogQuery, clipboardImageLogQuery, componentsLogQuery, editorRenderLogQuery, filesLogQuery, frameworkLogQuery, imageScopesLogQuery,
+  LogStorageSettings, documentationLogQuery, linkInspectionLogQuery, metadataLogQuery, pipelineLogQuery, practiceLogQuery, privacyLogQuery, schematicLogQuery, templatesLogQuery, updatesLogQuery } from './diagnostics-logs';
 import { HotkeySettings, type useHotkeys } from './hotkeys';
 import { monitorLabels } from './monitor-labels';
 import type { Notify } from './notifications';
@@ -13,11 +13,45 @@ import { UpdateSettings } from './update-settings';
 import type { useHardwareAcceleration, useSettings } from './use-settings';
 import './settings-workspace.css';
 
+function BlockedHosts() {
+  const api = window.forge?.project;
+  const [saved, setSaved] = useState<string>();
+  const [text, setText] = useState('');
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let current = true;
+    void api?.blockedHosts().then(reply => {
+      if (current && reply.ok) { setSaved(reply.value); setText(reply.value); }
+    });
+    return () => { current = false; };
+  }, [api]);
+  async function save() {
+    if (!api) return;
+    setBusy(true);
+    try {
+      const reply = await api.saveBlockedHosts(text);
+      if (!reply.ok) { setMessage(reply.error.message); return; }
+      setSaved(reply.value);
+      setText(reply.value);
+      setMessage('Host list saved.');
+    } finally { setBusy(false); }
+  }
+  return <div className="blocked-hosts">
+    <label>Blocked hosts<textarea rows={3} value={text} disabled={busy || saved === undefined} maxLength={32768}
+      data-help="Enter one exact domain per line. Forge blocks these hosts for all projects in this profile."
+      onChange={event => { setText(event.target.value); setMessage(''); }} /></label>
+    <small>One exact domain per line. List subdomains separately.</small>
+    <button type="button" onClick={() => void save()} disabled={busy || saved === undefined || text === saved}>Save blocked hosts</button>
+    {message && <span role="status">{message}</span>}
+  </div>;
+}
+
 const sections = [
   { id: 'startup', title: 'Startup', icon: Rocket, description: 'Choose what Forge opens when it starts.',
     fields: ['At startup', 'Home', 'Last project', 'Windows tray', 'Open Forge', 'Quit Forge'] },
   { id: 'workspace', title: 'Workspace', icon: Grid2X2, description: 'Set up the canvases and choose when imported files update.',
-    fields: ['Snap to grid', 'Grid spacing', 'Framed groups and group membership', 'View Canvas logs', 'Show minimap', 'Auto-refresh imported files', 'Source changes',
+    fields: ['Snap to grid', 'Grid spacing', 'Framed groups and group membership', 'Templates', 'Save as template', 'Template libraries', 'View template logs', 'View Canvas logs', 'Indicator', 'View Indicator logs', 'Link Inspection', 'Link checks', 'Save blocked hosts', 'Blocked hosts', 'View link inspection logs', 'Show minimap', 'Auto-refresh imported files', 'Source changes',
       'Framework workspace settings', 'Floating panels', 'Resize panel', 'Rulers and guides', 'Snap to objects and guides', 'Canvas, panel, accent and panel border colors', 'View import logs', 'View Framework logs', 'View Schematic logs', 'Export PDF', 'Copy image', 'Clipboard',
       'Copy and Paste between Space and Schematic', 'Typing Trainer', 'Translation Trainer', 'Practice settings', 'View practice logs'] },
   { id: 'performance', title: 'Performance', icon: Gauge, description: 'Control graphics acceleration, preview quality and resource indicators.',
@@ -25,13 +59,13 @@ const sections = [
   { id: 'playback', title: 'Playback', icon: Play, description: 'Choose how Forge plays audio and video files.',
     fields: ['Default volume', 'Loop audio and video', 'Cinema', 'Mute Cinema', 'Expand player', 'Full screen', 'Tab chat', 'Ctrl+Tab capture frame', 'Ctrl+Shift+J', 'View Cinema logs'] },
   { id: 'metadata', title: 'File analysis', icon: FileSearch, description: 'Check the extended local runtime for Metadata Inspection and Metadata Cleaner.',
-    fields: ['Metadata runtime', 'Retry installation', 'View Metadata logs', 'ExifTool', 'FFmpeg', 'FFprobe', 'PDF layers', 'Forensic', 'Privacy Risks', 'Content Redaction', 'Verified Export', 'View privacy logs', 'C2PA', 'Intelligence', 'YOLOX', 'OCR', '7-Zip'] },
+    fields: ['Metadata runtime', 'Include private details in Data', 'Data output', 'Dataset', 'Retry installation', 'View Metadata logs', 'ExifTool', 'FFmpeg', 'FFprobe', 'PDF layers', 'Forensic', 'Privacy Risks', 'Content Redaction', 'Verified Export', 'View privacy logs', 'C2PA', 'Intelligence', 'YOLOX', 'OCR', '7-Zip'] },
   { id: 'components', title: 'Components', icon: Package, description: 'Manage downloads for image, speech and USD workflows.',
     fields: ['SAM 3', 'Select Object', 'Object masks from text and points', 'OWL-ViT', 'Find objects by description', 'Whisper', 'Local speech transcription', 'OpenUSD', 'Binary USD', 'Cancel download', 'Clear download', 'Remove component', 'RAM', 'Disk space', 'View component logs'] },
   { id: 'keyboard', title: 'Keyboard', icon: Keyboard, description: 'Customize keyboard shortcuts and restore their defaults.',
     fields: ['Keyboard shortcuts', 'Reset shortcuts'] },
   { id: 'storage', title: 'Storage & backups', icon: HardDrive, description: 'Choose where projects start, manage backups, and control log storage.',
-    fields: ['Default project folder', 'First save', 'Documents', 'Export project', 'Inspect archive', 'Export settings', 'Inspect settings archive', 'Log storage', 'Retention', 'Saver export path', 'Framework export folders', 'Editor draft', 'Editor adjustments', 'video timeline', 'crop settings'] },
+    fields: ['Default project folder', 'First save', 'Documents', 'Export project', 'Inspect archive', 'Documentation revisions', 'Restore Documentation Revision', 'Locate missing files', 'Locate missing folder', 'Documentation sources', 'Batch', 'Archive', 'View Documentation logs', 'Export settings', 'Inspect settings archive', 'Log storage', 'Retention', 'Saver export path', 'Framework export folders', 'Editor draft', 'Editor adjustments', 'video timeline', 'crop settings'] },
   { id: 'updates', title: 'Updates', icon: RefreshCw, description: 'Check your installed version, manage updates and uninstall Forge.',
     fields: ['Installed version', 'Release channel', 'Check for updates', 'GitHub rate limit', 'Full Stable check', 'Open release downloads',
       'View check event', 'View update logs', 'Roll back', 'Uninstall Forge'] },
@@ -248,7 +282,11 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
         <input type="text" role="searchbox" aria-label="Search settings" placeholder="Search settings" value={query}
           onChange={event => setQuery(event.currentTarget.value)} onKeyDown={event => {
             if (event.key === 'Escape' && query) { event.stopPropagation(); setQuery(''); }
-            if (event.key === 'Enter' && matched && matched.length === 1) select(matched[0].item.id, true);
+            if (event.key === 'Enter' && matched) {
+              const exact = matched.filter(({ fields }) => fields.some(field => field.toLowerCase() === words.join(' ')));
+              const results = exact.length ? exact : matched;
+              if (results.length === 1) select(results[0].item.id, true);
+            }
           }} />
         {query && <button type="button" onClick={() => setQuery('')} aria-label="Clear search"><X size={14} /></button>}
       </div>
@@ -299,10 +337,15 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
             disabled={disabled} checked={desktop.refreshImportedFiles !== false}
             change={refreshImportedFiles => change({ refreshImportedFiles })} />
           <p className="settings-behavior">In Space, Schematic and Pipeline, a framed group includes objects whose entire bounds fit inside. Moving or resizing a card across the edge can change its membership.</p>
+          <p className="settings-behavior">Save a group from Space or Pipeline with Save as template. File → Templates manages both libraries for this profile. Press Tab on the matching canvas to insert a copy.</p>
           <p className="settings-behavior">Open Workspace settings inside a Framework node to set snapping, rulers, guides and colors. The project saves those choices along with the position and size of floating panels.</p>
           <div className="backup-actions">
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(canvasLogQuery)}
               data-help="Find group membership changes and transfers between Space and Schematic.">View Canvas logs</button>
+            <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(indicatorLogQuery)}
+              data-help="Trace each signal received by an Indicator.">View Indicator logs</button>
+            <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(templatesLogQuery)}
+              data-help="Find template saves, insertions and deletions in both libraries.">View template logs</button>
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(filesLogQuery)}>View import logs</button>
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(frameworkLogQuery)}
               data-help="Filter Logs to Framework imports, Auto Mask, workspace saves and exports.">View Framework logs</button>
@@ -311,6 +354,13 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(clipboardImageLogQuery)}
               data-help="Open Copy image results, including failures writing to the system clipboard.">View Copy image logs</button>
           </div>
+          <section className="panel" aria-labelledby="settings-link-inspection">
+            <h2 id="settings-link-inspection">Link Inspection</h2>
+            <p>Web, Sources and Cinema check addresses locally before loading them. Yellow addresses require confirmation. Red addresses are blocked. Inspect page uses a separate browser session and follows the configured proxy route for connected links.</p>
+            <BlockedHosts />
+            <button disabled={!window.forge?.project} onClick={() => onOpenLogs(linkInspectionLogQuery)}
+              data-help="Show address checks, navigation decisions, blocked host settings and page inspection results.">View link inspection logs</button>
+          </section>
           <section className="panel" aria-labelledby="settings-practice">
             <h2 id="settings-practice">Practice nodes</h2>
             <p>Open Practice settings inside Typing Trainer or Translation Trainer to choose your exercise. The project stores those choices for each node.</p>
@@ -364,6 +414,7 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
           <MetadataRuntimeSettings onOpenLogs={() => onOpenLogs(metadataLogQuery)} onOpenComponents={() => select('components')} />
           <section className="panel" aria-labelledby="settings-privacy-workflows">
             <h2 id="settings-privacy-workflows">Privacy workflows</h2>
+            <p>In Metadata Inspection, open Data → Dataset to choose what linked sheets receive. Include private details in Data adds filenames, tags and extracted evidence to sheets and their exports. Leave it off for a public summary.</p>
             <p>Metadata Cleaner rebuilds supported formats. Content Redaction covers selected visible content. Configure each workflow in its node.</p>
             <div className="backup-actions">
               <button type="button" onClick={() => onOpenLogs(privacyLogQuery)}
@@ -377,6 +428,13 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
         {section === 'storage' && <>
           <ProjectLocationSetting disabled={busy} />
           <BackupSettings project={project} disabled={busy || settings.busy} onSettingsRestored={settings.adopt} notify={notify} />
+          <h3>Documentation revisions</h3>
+          <p className="settings-behavior">Choose Sources inside each Documentation node. Batch supplies individual .docs files. Archive supplies the selected sources in one ZIP. Enable .forge to restore a canvas with File → Restore Documentation Revision. Forge checks the original locations and reconnects matching files. Right-click a marked node to locate missing files or a folder.</p>
+          <p className="settings-behavior">Use File → Archive for a full project ZIP with the assets included.</p>
+          <div className="backup-actions">
+            <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(documentationLogQuery)}
+              data-help="Show Documentation revision exports, restores and file recovery.">View Documentation logs</button>
+          </div>
           <LogStorageSettings busy={busy} onOpenLogs={() => onOpenLogs()} />
         </>}
         {section === 'updates' && <>

@@ -45,7 +45,10 @@ pub enum Action {
     Close,
     Archive,
     ArchiveRestore,
+    DocumentationRestore,
+    DocumentationRelink,
     Apply,
+    Templates,
     ImportAssets,
     RefreshImportedFiles,
     DirectoryChange,
@@ -105,6 +108,8 @@ impl Action {
                 "Desktop"
             }
             Self::Apply => "Canvas",
+            Self::Templates => "Templates",
+            Self::DocumentationRestore | Self::DocumentationRelink => "Documentation",
             Self::SchemeRead | Self::SchemeExport | Self::SchemeExportPdf => "Schematic",
             Self::PipelinePreview | Self::PipelineBatch => "Pipeline",
             Self::PipelineComponentsInstall => "Components",
@@ -179,7 +184,15 @@ impl Action {
             }
         }
         let known: &[(&str, &str)] = match self {
+            Self::Templates => &[
+                ("saveSpaceTemplate", "Save Space template"),
+                ("savePipelineTemplate", "Save Pipeline template"),
+                ("deleteSpaceTemplate", "Delete Space template"),
+                ("deletePipelineTemplate", "Delete Pipeline template"),
+            ],
             Self::Apply => &[
+                ("insertSpaceTemplate", "Insert Space template"),
+                ("insertPipelineTemplate", "Insert Pipeline template"),
                 ("add", "Add object"),
                 ("addConnected", "Add linked object"),
                 ("addReferenceMonitor", "Add Reference Monitor"),
@@ -212,8 +225,28 @@ impl Action {
                 ("editCalendar", "Edit Calendar"),
                 ("editGallery", "Edit Gallery"),
                 ("editSources", "Edit Sources"),
+                ("editLinkInspection", "Update link report"),
                 ("editSite", "Edit Web card"),
                 ("editWorkflow", "Edit workflow settings"),
+                ("documentationSources1", "Save revision sources: .docs"),
+                ("documentationSources2", "Save revision sources: .forge"),
+                (
+                    "documentationSources3",
+                    "Save revision sources: .docs, .forge",
+                ),
+                ("documentationSources4", "Save revision sources: .history"),
+                (
+                    "documentationSources5",
+                    "Save revision sources: .docs, .history",
+                ),
+                (
+                    "documentationSources6",
+                    "Save revision sources: .forge, .history",
+                ),
+                (
+                    "documentationSources7",
+                    "Save revision sources: .docs, .forge, .history",
+                ),
                 ("editTypingTrainer", "Save Typing Trainer"),
                 ("editTranslationTrainer", "Save Translation Trainer"),
                 ("addTypingTrainer", "Add Typing Trainer"),
@@ -273,6 +306,11 @@ impl Action {
                     "Skip Framework export · no active jobs",
                 ),
                 ("layoutAutoMask", "Apply Framework Auto Mask"),
+                ("checkLink", "Check link before navigation"),
+                ("approveLink", "Approve navigation once"),
+                ("dismissLink", "Cancel navigation"),
+                ("cancelLinkInspection", "Cancel page inspection"),
+                ("inspectLinkPage", "Inspect page in an isolated session"),
                 ("webHardReload", "Request hard reload in Web"),
                 ("cinemaHardReload", "Request hard reload in Cinema"),
                 ("webProxyConnect", "Connect Web VLESS proxy"),
@@ -378,6 +416,7 @@ impl Action {
                 ("playbackWaveform", "Build playback waveform"),
             ],
             Self::SettingsSave => &[
+                ("saveBlockedHosts", "Save blocked hosts"),
                 ("installLocalComponent", "Install local component"),
                 ("installBiRefNet", "Install BiRefNet v2"),
                 ("installSam", "Install SAM 3"),
@@ -422,7 +461,10 @@ impl Action {
             Self::Close => "Close project",
             Self::Archive => "Archive project",
             Self::ArchiveRestore => "Restore project archive",
+            Self::DocumentationRestore => "Restore Documentation revision",
+            Self::DocumentationRelink => "Reconnect Documentation assets",
             Self::Apply => "Save Space change",
+            Self::Templates => "Manage templates",
             Self::ImportAssets => "Import files",
             Self::CopyAssetImage => "Copy image to clipboard",
             Self::RefreshImportedFiles => "Refresh imported files",
@@ -849,6 +891,9 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "CLIPBOARD_UNAVAILABLE",
         "PRIVACY_WORK_UNAVAILABLE",
         "ASSET_UNAVAILABLE",
+        "LINK_WARNING",
+        "LINK_BLOCKED",
+        "DOCUMENTATION_ASSETS_MISSING",
         "ARCHIVE_INVALID",
         "AUDIO_SCOPE_UNAVAILABLE",
         "AUDIO_TRACK_MISSING",
@@ -980,6 +1025,9 @@ fn error_message(code: &str) -> Option<&'static str> {
         "CLIPBOARD_UNAVAILABLE" => "Forge could not write the image to the system clipboard.",
         "PRIVACY_WORK_UNAVAILABLE" => "The private workspace is unavailable.",
         "ASSET_UNAVAILABLE" => "The source file or asset version could not be read.",
+        "LINK_WARNING" => "The link requires review or the inspection was incomplete.",
+        "LINK_BLOCKED" => "The link or page was blocked by the inspection policy.",
+        "DOCUMENTATION_ASSETS_MISSING" => "Locate missing files to reconnect the remaining assets.",
         "AUDIO_SCOPE_UNAVAILABLE" => {
             "Forge could not decode or analyze the audio. Check the file and local media tools."
         }
@@ -1225,6 +1273,14 @@ impl StoredEvent {
                 {
                     "Framework"
                 }
+                Action::Apply
+                    if matches!(
+                        operation,
+                        Some("insertSpaceTemplate" | "insertPipelineTemplate")
+                    ) =>
+                {
+                    "Templates"
+                }
                 Action::Apply if matches!(operation, Some("editScheme" | "pasteFromSpace")) => {
                     "Schematic"
                 }
@@ -1277,6 +1333,7 @@ impl StoredEvent {
                 {
                     "Web"
                 }
+                Action::SettingsSave if operation == Some("saveBlockedHosts") => "Link Inspection",
                 Action::SettingsSave
                     if matches!(
                         operation,
@@ -1325,6 +1382,28 @@ impl StoredEvent {
                 {
                     "Metadata"
                 }
+                Action::WorkflowStep
+                    if matches!(
+                        operation,
+                        Some(
+                            "checkLink"
+                                | "inspectLinkPage"
+                                | "approveLink"
+                                | "dismissLink"
+                                | "cancelLinkInspection"
+                        )
+                    ) =>
+                {
+                    "Link Inspection"
+                }
+                Action::Apply if operation == Some("editLinkInspection") => "Link Inspection",
+                Action::Apply
+                    if operation.is_some_and(|value| value.starts_with("documentationSources")) =>
+                {
+                    "Documentation"
+                }
+                Action::WorkflowStep if operation == Some("forge.documents") => "Documentation",
+                Action::WorkflowStep if operation == Some("forge.indicator") => "Indicator",
                 Action::WorkflowStep if operation == Some("forge.dataset") => "Dataset",
                 Action::WorkflowStep
                     if matches!(

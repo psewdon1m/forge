@@ -1,5 +1,15 @@
 # Web Plain v1
 
+## Link Inspection
+
+Web, Sources and Cinema check the original address before a navigation or automatic thumbnail request. The local policy uses the WHATWG URL parser, recognizes private destinations, embedded credentials, ambiguous encoding, potentially sensitive identifiers and redirect parameters. Green means no warning from that check. Yellow requires one approval for the exact address. Red blocks navigation. Redirects and popups are checked again. A change of proxy invalidates pending approvals. The request guard checks the link and the required proxy route in the same listener.
+
+Link Inspection reads Web URL and Sources LinkCollection inputs, including links from Pool. It also accepts a temporary address in its own viewer. Inspect page requires a separate confirmation and uses a fresh sandboxed session, with the configured proxy chain when present. The inspection blocks downloads, permission requests and methods other than GET and HEAD. It records observed redirects, request hosts, form destinations and indicators of deception. It has a 12-second deadline and an 80-request limit per address. A blocked request or failure is reported as incomplete. Settings → Workspace → Link Inspection accepts a local blocklist with one exact domain per line. The list belongs to the current profile. The local check does not query a public reputation service.
+
+Report publishes a Dataset sheet with one row per link. The stored report includes the host, status, finding categories, confidence, coverage and UTC time. The input digest guards against stale results. The interactive details and page image stay in memory. Diagnostic events contain outcomes and timing without URL values.
+
+## Browsing
+
 Open **Web**, enter an HTTPS address and press Enter or the magnifier. The address bar follows navigation. **Previous page**, **Next page** and **Reload** control the page. The speaker button mutes the page and its sign-in window. The flame button asks for confirmation before clearing the card's browser session.
 
 The single visible **URL** output is a text value. Navigation saves the public address to the project. Forge keeps the path and ordinary query parameters and removes the fragment and query parameters named for credentials or sessions. Releases with the earlier reference format remain readable, and existing quote links still resolve.
@@ -36,7 +46,7 @@ Cinema uses a separate site profile and keeps messages and PNG captures by video
 
 The Chat and Palette tabs share the selected Cinema node. The palette uses the same six-color sRGB analysis as Palette and gives each captured frame equal weight. It reports the measured shares, with fewer distinct colors when an image set has fewer visible colors. Saving or editing a message preserves its creation date.
 
-Signal or **Export ZIP** publishes one ZIP through **Patch** and sends the outgoing Signal on success. It contains **chat.md** with dates in UTC, **palette.svg** with the swatches and shares, and timeline-named PNGs under **frames/**, grouped by video session. The existing **Batch** port still delivers loose files for the active video. Dates missing from older project journals are marked unavailable.
+Signal or **Export ZIP** publishes one ZIP through **Archive** and sends the outgoing Signal on success. It contains **chat.md** with dates in UTC, **palette.svg** with the swatches and shares, and timeline-named PNGs under **frames/**, grouped by video session. The **Batch** port delivers loose files for the active video. Dates missing from older project journals are marked unavailable.
 
 ## Sign-in windows and downloads
 

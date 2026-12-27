@@ -81,7 +81,7 @@ export function PipelineComponentSettings({ selected, back, onOpenLogs }: {
       <button type="button" onClick={() => onOpenLogs(componentsLogQuery)}
         data-help="Find download, cancellation, removal and built-in preparation events in Logs.">View component logs</button>
     </div>
-    <p>Downloaded components stay installed when Forge updates the same profile.</p>
+    <p>Downloaded components stay installed when Forge updates the same profile. Templates reuse these installations. After inserting a group, you can install any missing components here.</p>
     {!entries.length && !statusError && <p role="status">Checking this computer…</p>}
     {entries.filter(entry => !entry.builtIn).map(entry => {
       const confirm = confirmation?.id === entry.id ? confirmation.action : undefined;

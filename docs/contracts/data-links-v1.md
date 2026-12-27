@@ -12,6 +12,11 @@ Space stores a link's UUID, source node and port, target node and port, data typ
 | Dataset | `rows` TabularData | `data` TableSource, ColorPalette, ChecklistCompletionRecords or MetadataCollection, 16 |
 | [Schematic](scheme-v1.md) | `graph` GraphData (Data) | |
 | [Web](site-profile.md) | `url` TextContent | |
+| Sources | `links` LinkCollection, `linkCount` TextContent | `links` TextContent or LinkCollection, 64 |
+| Link Inspection | `report` MetadataCollection (Report) | `links` TextContent or LinkCollection, 64 |
+| Cinema | `batch` FileCollection (Batch), `patch` FileCollection (Archive), `signal` Signal | `url` TextContent, 1, `trigger` Signal, 1 |
+| Documentation | `files` FileCollection (Batch), `archive` FileCollection (Archive), `exportPath` ExportPath, `signal` Signal | `files` FileCollection, ImageCollection, GraphData or TextContent (Assets), 64, `trigger` Signal, 1 |
+| Indicator | | `trigger` Signal, 1 |
 | Gallery | `images` ImageCollection, `imageCount` TextContent, `totalSize` TextContent | `files` FileCollection or ImageCollection, 64 |
 | Directory | `fileCount` TextContent, `folderSize` TextContent, `files` FileCollection | |
 | Palette | `palette` ColorPalette | `images` ImageCollection, 1 |
@@ -25,6 +30,12 @@ Space stores a link's UUID, source node and port, target node and port, data typ
 Drag an output handle to an input handle in Space or use the **Links** form with the keyboard. A new connection to a single-input port replaces its previous link in one revision. Undo restores the previous link and its ID. Deleting a referenced object removes its links from the active graph. Copy and Paste preserve internal links among copied nodes with new IDs. Historical snapshots retain the removed links.
 
 Incoming branches at a shared port join at right angles. Click a connection while holding Ctrl or right-click it and choose **Remove link** to disconnect it. Undo and Redo restore or repeat the change.
+
+## Link reports and revision outputs
+
+Link Inspection checks addresses locally. Page inspection requires confirmation and uses an isolated session. Report supplies Dataset with one sanitized row per link. Original URLs, private values, page text and captures stay out of the report. Metadata Inspection has a separate Data → Dataset option for including private file details in linked sheets and exports.
+
+Documentation publishes individual .docs files on Batch and one ZIP with the selected .docs, .forge and .history sources on Archive. A .forge snapshot contains canvas data and asset references. Cinema publishes the current video’s Markdown and PNG files on Batch. Its Archive port retains the stored identifier `patch` and supplies the most recent ZIP across all videos. Connect the corresponding Signal output to Saver to save a completed archive.
 
 ## Source reads
 

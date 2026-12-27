@@ -11,6 +11,7 @@ import { CanvasTextCard, InlineEditingContext, SpacePort } from '../../ui/src/ca
 import { CanvasCopyPreview, useCanvasCopyDrag } from '../../ui/src/canvas-copy-drag';
 import { resizeDimension, useCardResize } from '../../ui/src/card-resize';
 import type { Command } from '../../ui/src/project-chrome';
+import type { PipelineTemplates } from '../../ui/src/templates';
 import { defaultGradeSettings, defaultProcessingControls, defaultRawDevelop, GradeInspector, ProcessingInspector, RawInspector, type GradeKind } from '../../ui/src/pipeline-inspectors';
 import type { PipelineComponentId, PipelineComponentSettings, PipelineInverseMatrix, PipelineSourceInfo, AssetRef, AssetSelection, ChecklistItem, EditorCrop, EditorFrame, EditorInputPort, EditorMaskKind, EditorRgbaMask, EditorText,
   ProjectGroup, ProjectGroupFrame, ProjectNodeSize, ProjectPosition, ProjectViewport, SchemeConnection, SchemeDocument, SchemeElement, SchemeGraph, SpaceColor } from '../../ui/src/project-api';
@@ -76,6 +77,7 @@ type Gesture = { pointer: number; start: ProjectPosition } & (
 type Props = {
   document: SchemeDocument; projectId: string; canvasId: string; busy: boolean; actions: HTMLElement | null;
   inspectorBusy?: boolean;
+  templates?: PipelineTemplates;
   editorId?: string;
   diagramName?: 'Scheme' | 'Schematic';
   onRunBatch?: () => void;
@@ -83,7 +85,7 @@ type Props = {
   snap: boolean; toggleSnap?: () => void;
   matchHotkey: (event: KeyboardEvent) => string | undefined;
   onMenuOpen: (open: boolean) => void;
-  onSave: (document: SchemeDocument, pastedFromSpace?: true) => Promise<SchemeDocument | undefined>;
+  onSave: (document: SchemeDocument, pastedFromSpace?: true, templateId?: string) => Promise<SchemeDocument | undefined>;
   onImportFiles?: (position: ProjectPosition) => void;
   onSaveCanvas?: () => Promise<string | undefined>;
   onExportPdf?: (document: SchemeDocument) => Promise<string | undefined>;
@@ -839,7 +841,7 @@ function remove(graph: SchemeGraph, ids: Set<string>, edge?: string): SchemeGrap
 }
 
 function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, snap, toggleSnap, matchHotkey, onMenuOpen, onSave, imageEditor, editorId, onRunBatch,
-  onImportFiles, onSaveCanvas, onExportPdf, portable, savePortableViewport, onOpenComponent, diagramName = 'Scheme' }: Props) {
+  onImportFiles, onSaveCanvas, onExportPdf, portable, savePortableViewport, onOpenComponent, templates, diagramName = 'Scheme' }: Props) {
   const { gridStep: grid, minimap, resourceIndicators } = useDesktopPreferences();
   const [graph, setGraph] = useState<SchemeGraph>(document);
   const [liveNode, setLiveNode] = useState<SchemeElement>();
@@ -964,7 +966,7 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     };
   }, []);
 
-  function save(next: SchemeGraph, chosen?: string[], pastedFromSpace?: true) {
+  function save(next: SchemeGraph, chosen?: string[], pastedFromSpace?: true, templateId?: string) {
     if (next.groups?.length) next = { ...next, groups: groupsFor(next) };
     const payload = { elements: next.elements, lines: next.lines, groups: next.groups, viewport: persisted.current.viewport };
     if (portable && next.elements.some(item => !['rectangle', 'ellipse', 'diamond', 'line', 'text', 'note', 'arrow', 'checklist'].includes(item.kind))) {
@@ -979,7 +981,7 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     setNotice('');
     show(next, chosen);
     pending.current++;
-    return onSave(payload, pastedFromSpace).then(saved => {
+    return onSave(payload, pastedFromSpace, templateId).then(saved => {
       pending.current--;
       if (saved) {
         persisted.current = saved;
@@ -1636,9 +1638,42 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     merge(copyGraph(graph, ids), offset);
   }
 
-  function merge(incoming: SchemeGraph, delta: ProjectPosition = origin, pastedFromSpace?: true) {
-    const graph = latest.current;
+  function savePipelineTemplate(group: ProjectGroup) {
+    const current = latest.current;
+    const snapshot = copyGraph(current, new Set([group.id]));
+    const members = new Map(snapshot.elements.map(item => [item.id, nodeLabel(item)]));
+    if (!members.size) {
+      setNotice('Select a group with at least one node.');
+      return;
+    }
+    const inputs = current.lines.flatMap(line => {
+      if (members.has(line.from) === members.has(line.to)) return [];
+      return members.has(line.to) ? [members.get(line.to) + ' · ' + editorPortLabels[line.targetPort ?? 'image'] + ' (input)']
+        : [members.get(line.from) + ' · Output'];
+    });
+    if (snapshot.elements.some(item => item.kind === 'import')) inputs.push('Import · Connect media in Space');
+    templates?.save(snapshot, inputs);
+  }
+
+  async function insertPipelineTemplate(id: string, incoming?: SchemeGraph) {
+    if (!incoming || locked || pending.current) return false;
+    const frame = incoming.groups?.[0]?.frame;
+    const position = screenToFlowPosition(screen, { snapToGrid: snap });
+    const x = frame?.position.x ?? Math.min(...incoming.elements.map(item => item.position.x));
+    const y = frame?.position.y ?? Math.min(...incoming.elements.map(item => item.position.y));
+    return !!(await merge(incoming, { x: position.x - x, y: position.y - y }, undefined, id));
+  }
+
+  function merge(incoming: SchemeGraph, delta: ProjectPosition = origin, pastedFromSpace?: true, templateId?: string) {
+    let graph = latest.current;
     if (imageEditor) {
+      // A new Pipeline starts with a pass-through pair. Let a complete template supply its own endpoints.
+      if (templateId && hasInitialEditorView({ ...graph, viewport: origin }) && !graph.groups?.length &&
+        graph.lines.length === 1 && graph.elements.every(item => !item.delivery && !item.color && !item.label &&
+          item.width === editorEndpointSize.width && item.height === (item.kind === 'import' ? editorImportSize.height : editorEndpointSize.height))) {
+        const defaults = new Set(graph.elements.filter(item => incoming.elements.some(node => node.kind === item.kind)).map(item => item.id));
+        if (defaults.size) graph = remove(graph, defaults);
+      }
       const occupied = new Set(graph.elements.filter(item => singletonImageNode(item.kind)).map(item => item.kind));
       const elements = incoming.elements.filter(item => {
         if (!singletonImageNode(item.kind)) return item.kind === 'note' || imageNode(item.kind);
@@ -1646,6 +1681,10 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
         occupied.add(item.kind);
         return true;
       });
+      if (templateId && elements.length !== incoming.elements.length) {
+        setNotice('This Pipeline already has an Import, Export or Frame required by the template. Remove the conflicting node before inserting.');
+        return;
+      }
       const kept = new Set(elements.map(item => item.id));
       incoming = { ...incoming, elements, lines: incoming.lines.filter(line => kept.has(line.from) && kept.has(line.to)) };
     }
@@ -1674,7 +1713,7 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
       members: group.members.flatMap(id => ids.get(id) ?? []) }));
     const grouped = new Set(groups.flatMap(group => group.members));
     return save({ elements: [...graph.elements, ...elements], lines: [...graph.lines, ...lines], groups: [...(graph.groups ?? []), ...groups] },
-      [...groups.map(group => group.id), ...elements.filter(item => !grouped.has(item.id)).map(item => item.id)], pastedFromSpace);
+      [...groups.map(group => group.id), ...elements.filter(item => !grouped.has(item.id)).map(item => item.id)], pastedFromSpace, templateId);
   }
 
   async function paste(screen: ProjectPosition) {
@@ -1933,6 +1972,8 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     ...(canGroup ? [{ label: 'Group selection', icon: <Square size={15} />, disabled: locked,
       run: () => createGroup(enclosingGroupFrame(memberNodes, snap ? grid : undefined), memberNodes.map(node => node.id)) }] : []),
     ...(selectedGroup ? [
+      ...(imageEditor && templates ? [{ label: 'Save as template', icon: <Layers2 size={15} />, disabled: locked,
+        run: () => savePipelineTemplate(selectedGroup) }] : []),
       { label: 'Rename group', icon: <FileText size={15} />, disabled: locked, run: () => setEditingGroup(selectedGroup.id) },
       { label: 'Ungroup', icon: <Square size={15} />, disabled: locked, run: () => {
         const current = latest.current;
@@ -2110,7 +2151,9 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
       {menu && <SpaceCommandMenu title={menu.mode === 'objects' ? (portable ? 'Add object' : 'New node') : menu.mode === 'selection' ? 'Object actions' :
         menu.mode === 'color' ? 'Object color' : menu.mode === 'link' ? 'Link actions' :
           menu.mode === 'compatible' ? 'Compatible nodes' : menu.mode === 'arrowTarget' ? 'Arrow target' : canvasName + ' actions'}
-        screen={screen} commands={commands} search={menu.mode === 'objects' || menu.mode === 'compatible'}
+        screen={screen} commands={commands}
+        templates={imageEditor && menu.mode === 'objects' && !locked ? templates?.commands(insertPipelineTemplate) : undefined}
+        search={menu.mode === 'objects' || menu.mode === 'compatible'}
         twoColumns={menu.mode === 'objects' || menu.mode === 'compatible' || menu.mode === 'arrowTarget' ||
           (!imageEditor && menu.mode === 'context')}
         hideScrollbar={isImageEditor}

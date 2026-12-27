@@ -26,8 +26,23 @@ impl Project {
     pub fn clipboard_assets(&self, ids: &[Uuid]) -> Result<Vec<AssetRef>> {
         let (space, _, _) = self.read_head()?;
         let ids: BTreeSet<_> = ids.iter().copied().collect();
+        self.selection_assets(
+            space.nodes.iter().filter(|node| ids.contains(&node.id)),
+            false,
+        )
+    }
+
+    pub fn template_assets(&self, nodes: &[Node]) -> Result<Vec<AssetRef>> {
+        self.selection_assets(nodes.iter(), true)
+    }
+
+    fn selection_assets<'a>(
+        &self,
+        nodes: impl Iterator<Item = &'a Node>,
+        template: bool,
+    ) -> Result<Vec<AssetRef>> {
         let mut references = BTreeSet::new();
-        for node in space.nodes.iter().filter(|node| ids.contains(&node.id)) {
+        for node in nodes {
             references.extend(clipboard_references(node)?);
         }
         let mut lookup = self.connection.prepare(ASSET_METADATA_QUERY)?;
@@ -36,22 +51,27 @@ impl Project {
         for id in references {
             let stored: String = lookup.query_row([id.to_string()], |row| row.get(0))?;
             let asset: AssetRef = serde_json::from_str(&stored)?;
-            if asset.bytes <= remaining && assets.len() < MAX_CLIPBOARD_FILES {
-                remaining -= asset.bytes;
+            if template || (asset.bytes <= remaining && assets.len() < MAX_CLIPBOARD_FILES) {
+                remaining = remaining.saturating_sub(asset.bytes);
                 assets.push(asset);
             }
         }
         Ok(assets)
     }
 
-    pub fn export_clipboard_asset(&self, id: Uuid, destination: &Path) -> Result<()> {
+    pub fn export_clipboard_asset(
+        &self,
+        id: Uuid,
+        destination: &Path,
+        template: bool,
+    ) -> Result<()> {
         let stored: Option<String> = self
             .connection
             .query_row(ASSET_METADATA_QUERY, [id.to_string()], |row| row.get(0))
             .optional()?;
         let asset: AssetRef =
             serde_json::from_str(stored.as_deref().ok_or(Error::AssetUnavailable)?)?;
-        if asset.bytes > MAX_CLIPBOARD_BYTES {
+        if !template && asset.bytes > MAX_CLIPBOARD_BYTES {
             return Err(Error::Limit);
         }
         AssetStore::open(&self.root, &self.connection, false)?.export(&asset, destination)
@@ -61,6 +81,7 @@ impl Project {
         &mut self,
         request: EditRequest,
         attachments: Vec<ClipboardAttachment>,
+        template: bool,
     ) -> Result<i64> {
         let Change::Paste { nodes, .. } = &request.change else {
             return Err(Error::Invalid("Clipboard files require a paste operation"));
@@ -69,17 +90,22 @@ impl Project {
         for node in nodes {
             references.extend(clipboard_references(node)?);
         }
-        if attachments.len() > MAX_CLIPBOARD_FILES {
+        if !template && attachments.len() > MAX_CLIPBOARD_FILES {
             return Err(Error::Limit);
         }
         let mut remaining = MAX_CLIPBOARD_BYTES;
         for attachment in &attachments {
-            remaining = remaining
-                .checked_sub(attachment.asset.bytes)
-                .ok_or(Error::Limit)?;
+            if !template {
+                remaining = remaining
+                    .checked_sub(attachment.asset.bytes)
+                    .ok_or(Error::Limit)?;
+            }
             if !references.remove(&attachment.asset.version_id) {
                 return Err(Error::Invalid("Clipboard file has no matching object"));
             }
+        }
+        if template && !references.is_empty() {
+            return Err(Error::AssetUnavailable);
         }
         let store = AssetStore::open(&self.root, &self.connection, true)?;
         store.recover(&self.connection)?;
@@ -123,9 +149,15 @@ impl Project {
     }
 }
 
-fn clipboard_references(node: &Node) -> Result<Vec<Uuid>> {
+pub(super) fn clipboard_references(node: &Node) -> Result<Vec<Uuid>> {
     Ok(match &node.content {
         Content::Asset { asset } => vec![asset.version_id],
+        content if crate::reference_monitor::is_monitor(content) => {
+            crate::reference_monitor::asset(content)?
+                .into_iter()
+                .map(|asset| asset.version_id)
+                .collect()
+        }
         Content::Portal {
             type_id,
             schema_version: 1,

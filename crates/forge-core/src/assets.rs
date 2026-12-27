@@ -1435,6 +1435,39 @@ impl AssetStore {
         self.stage_version(db, format, name, asset_id, Uuid::new_v4(), write)
     }
 
+    // A restored skeleton already owns the version record. Only publish verified bytes.
+    pub(crate) fn restore_missing_version(
+        &self,
+        input: &mut impl Read,
+        asset: &AssetRef,
+    ) -> Result<()> {
+        asset.validate()?;
+        let staged = stage_name(asset.version_id);
+        let blob = blob_name(asset.version_id, asset.format.suffix());
+        let mut options = OpenOptions::new();
+        options
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .follow(FollowSymlinks::No);
+        let mut output = self.staging.open_with(&staged, &options)?;
+        let result = (|| {
+            let mut remaining = asset.bytes;
+            let (size, hash) = copy_and_hash(input, &mut output, &mut remaining)?;
+            if size != asset.bytes || hash != asset.sha256 {
+                return Err(Error::AssetIntegrity);
+            }
+            output.rewind()?;
+            validate_content(&mut output, asset.format)?;
+            output.sync_all()?;
+            drop(output);
+            self.staging.hard_link(&staged, &self.blobs, &blob)?;
+            Ok(())
+        })();
+        unlink_if_present(&self.staging, &staged)?;
+        result
+    }
+
     pub(crate) fn prepare_clipboard_version(
         &self,
         db: &Connection,

@@ -5,6 +5,28 @@ use crate::{Error, Result, checklist::Checklist, palette::Swatch};
 use uuid::Uuid;
 
 impl Workbook {
+    pub(crate) fn append_link_inspection(&mut self, records: Vec<[String; 5]>) {
+        let rows = records
+            .into_iter()
+            .enumerate()
+            .map(|(index, cells)| Row {
+                id: Uuid::from_u128(index as u128 + 1),
+                cells: cells.into(),
+            })
+            .collect();
+        self.append_rows(
+            "Link Inspection",
+            [
+                ("Link #", ColumnKind::Number),
+                ("Host", ColumnKind::String),
+                ("Level", ColumnKind::String),
+                ("Findings", ColumnKind::String),
+                ("Coverage · UTC ms", ColumnKind::String),
+            ],
+            rows,
+        );
+    }
+
     pub(crate) fn append_metadata(
         &mut self,
         name: &str,

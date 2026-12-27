@@ -154,6 +154,8 @@ pub struct ProjectView {
     pub pipeline_inputs: BTreeMap<Uuid, (Uuid, AssetRef)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_links: Option<Vec<DataLink>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing_assets: Vec<backup::MissingAsset>,
 }
 
 #[derive(Debug, Serialize)]
@@ -662,6 +664,7 @@ impl Project {
                 Some((node.id, asset))
             }).collect(),
             pipeline_inputs,
+            missing_assets: self.missing_assets(&space)?,
             dataset_sheet_sources: dataset_sources::file_sheet_sources(
                 &self.connection,
                 &data,
@@ -699,6 +702,14 @@ impl Project {
             }
         }
         Ok((space, revision, viewport))
+    }
+
+    pub fn link_inspection_inputs(&self, id: Uuid) -> Result<serde_json::Value> {
+        let (space, revision, _) = self.read_data_head()?;
+        let (urls, source_revision) = crate::web_sources::inspection_inputs(&space, id)?;
+        Ok(
+            serde_json::json!({ "urls": urls, "sourceRevision": source_revision, "revision": revision }),
+        )
     }
 
     fn read_data_head(&self) -> Result<(Space, i64, Viewport)> {
@@ -2915,6 +2926,7 @@ fn reason(edit: &Change) -> &'static str {
         Change::EditScheme { .. } => "editScheme",
         Change::EditCalendar { .. } => "editCalendar",
         Change::CompleteCalendarSchedule { .. } => "completeCalendarSchedule",
+        Change::EditLinkInspection { .. } => "editLinkInspection",
         Change::EditSources { .. } => "editSources",
         Change::EditWorkflow { .. } => "editWorkflow",
         Change::EditTypingTrainer { .. } => "editTypingTrainer",

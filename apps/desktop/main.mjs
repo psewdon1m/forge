@@ -21,7 +21,7 @@ import { compatibleAudio, mediaWaveform } from './media-waveform.mjs';
 import { bundledExifTool } from './bundled-metadata.mjs';
 import { DocumentEdits, chooseDocumentEditor, documentEditorFormat } from './document-edits.mjs';
 import { GitBindings } from './git-bindings.mjs';
-import { conversionTargets, relativeFolder, saverExportFolder, WorkflowRunner } from './workflow-runner.mjs';
+import { conversionTargets, documentationSummary, relativeFolder, saverExportFolder, WorkflowRunner } from './workflow-runner.mjs';
 import { clearWorkflowLiteralPreview, renderRedactionDraftPages, renderRedactionThumbnails, reviewRedactionDocumentPage, reviewSemanticVisual, scanSemanticVisual, searchRedactionDocument, withRedactionDocumentSource } from './workflow-pdf.mjs';
 import { findRedactionMasks } from './redaction-suggestions.mjs';
 import { visibleOcrSession } from './workflow-ocr.mjs';
@@ -50,8 +50,11 @@ import { writePublicTimeline } from './metadata-public-timeline.mjs';
 import { comparePdfParsers, inspectPdfLayers, reviewPdfLayerPage, validLayerPage } from './metadata-pdf-layers.mjs';
 import { Transcription, transcribeWithWhisper, transcribeLocalWav } from './transcription.mjs';
 import { componentRequired, pipelineComponents, prepareBuiltInComponents } from './pipeline-components.mjs';
+import { templateLibrary } from './templates.mjs';
 import { metadataRuntime } from './metadata-runtime.mjs';
 import { allowedSiteUrl, clearSiteSession, denySitePermissions, siteViewOptions } from './site-policy.mjs';
+import { inspectPage, localReport, publicReport } from './link-inspection.mjs';
+import { parseBlockedHosts, profileBlockedHosts } from './link-policy.mjs';
 import { SiteBrowser, purgeSiteBrowser, readSiteProxy } from './site-browser.mjs';
 import { SiteProfileState } from './site-profile-state.mjs';
 import { startVless, vlessOutbound } from './site-vless.mjs';
@@ -203,6 +206,9 @@ const liveEditors = new LiveEditors(coreRequestWhenAvailable, copyProjectAsset, 
 }, event => { void diagnostics.editorRender(event); });
 const workflow = new WorkflowRunner(async (command, options) => {
   const projectId = openedProjectId;
+  if (command.kind === 'documentationSnapshot') {
+    command.origins = await importedFiles.snapshotOrigins(projectId, openedDirectory);
+  }
   if (options?.needsLegacyMetadataRuntime) await installedMetadata?.ensure().catch(() => {});
   const deadline = performance.now() + 5_000;
   for (;;) {
@@ -1197,20 +1203,38 @@ bridge('archive', async input => {
     workflow.resume();
   }
 });
-bridge('archive-restore', async () => {
+async function restoreProjectArchive(documentation) {
   if (choosingDirectory || activeImport || activeAnalysis || !workflow.pause()) {
     return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
   }
   choosingDirectory = true;
   try {
     const selected = await dialog.showOpenDialog(window, {
-      title: 'Open a Forge project archive', properties: ['openFile'],
-      defaultPath: openedDirectory && path.join(openedDirectory, '.archive'),
-      filters: [{ name: 'Forge project archive', extensions: ['zip'] }],
+      title: documentation ? 'Open a Documentation revision' : 'Open a Forge project archive', properties: ['openFile'],
+      defaultPath: openedDirectory && path.join(openedDirectory, documentation ? '.docs/archive' : '.archive'),
+      filters: [{ name: documentation ? 'Documentation revision' : 'Forge project archive', extensions: ['zip'] }],
     });
     if (selected.canceled) return { ok: true, value: null };
     const archive = selected.filePaths[0];
     const archiveParent = path.dirname(archive);
+    let source;
+    if (documentation) {
+      const inspected = await core.request({ kind: 'inspectDocumentation', path: archive });
+      if (!inspected.ok) return inspected;
+      const sourceId = inspected.value;
+      const trustedRoot = authorizedProjects.get(sourceId) ?? (await recentProjects.entry(sourceId))?.directory;
+      const origins = await importedFiles.snapshotOrigins(sourceId, trustedRoot);
+      let allowSavedPaths = false;
+      if (!trustedRoot && !Object.keys(origins).length) {
+        const choice = await dialog.showMessageBox(window, {
+          type: 'question', title: 'Restore Documentation revision', message: 'Check the original file locations saved in this revision?',
+          detail: 'Use saved paths only for a project you recognize. Forge checks file contents before reconnecting them.',
+          buttons: ['Check saved paths', 'Skip'], defaultId: 1, cancelId: 1,
+        });
+        allowSavedPaths = choice.response === 0;
+      }
+      source = { sourceId, trustedRoot, origins, allowSavedPaths };
+    }
     const choice = await dialog.showOpenDialog(window, {
       title: 'Choose a parent folder for the restored project', properties: ['openDirectory'],
       defaultPath: path.basename(archiveParent).toLowerCase() === '.archive' ? path.dirname(path.dirname(archiveParent)) : archiveParent,
@@ -1220,10 +1244,39 @@ bridge('archive-restore', async () => {
       .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 160).replace(/[\uD800-\uDBFF]$/u, '').trim();
     const folder = (stem || 'Forge') + ' restored ' + randomUUID().slice(0, 8);
     const directory = path.join(choice.filePaths[0], folder);
-    const result = await core.request({ kind: 'restoreArchive', path: archive, destination: directory });
+    const result = await core.request({ kind: documentation ? 'restoreDocumentation' : 'restoreArchive',
+      path: archive, destination: directory, ...source });
     if (!result.ok) return result;
     const restored = await adoptDirectory(result, directory);
-    return await projectHistoryReply(restored, directory, 'restore-project-archive', 'Restore project archive');
+    return await projectHistoryReply(restored, directory,
+      documentation ? 'restore-documentation' : 'restore-project-archive',
+      documentation ? 'Restore Documentation revision' : 'Restore project archive');
+  } finally {
+    choosingDirectory = false;
+    workflow.resume();
+  }
+}
+bridge('archive-restore', () => restoreProjectArchive(false));
+bridge('documentation-restore', () => restoreProjectArchive(true));
+bridge('documentation-relink', async input => {
+  if (choosingDirectory || activeImport || activeAnalysis || !workflow.pause()) {
+    return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
+  }
+  choosingDirectory = true;
+  try {
+    if (!openedProjectId || input?.projectId !== openedProjectId) return projectError('PROJECT_CHANGED', 'Open the project again.');
+    const selected = await dialog.showOpenDialog(window, {
+      title: input.folder ? 'Choose a folder to search for missing assets' : 'Locate missing assets',
+      properties: input.folder ? ['openDirectory'] : ['openFile', 'multiSelections'],
+    });
+    if (selected.canceled) return { ok: true, value: null };
+    const result = await core.request({ kind: 'relinkDocumentation',
+      paths: input.folder ? [] : selected.filePaths, folder: input.folder ? selected.filePaths[0] : undefined });
+    if (!result.ok) return result;
+    const { count, view } = result.value;
+    if (!count) return projectError('ASSET_UNAVAILABLE', 'No selected file matches the saved checksums.');
+    workflow.observe(openedProjectId, view.space, view.resolvedLinks);
+    return result;
   } finally {
     choosingDirectory = false;
     workflow.resume();
@@ -1324,6 +1377,19 @@ bridge('logs-export', async () => {
     choosingDirectory = false;
   }
 }, { needsCore: false });
+const templates = templateLibrary(app.getPath('userData'), coreRequestWhenAvailable, withEditorCopyPresets, components.status);
+let templateQueue = Promise.resolve();
+function templateOperation(operation) {
+  const result = templateQueue.then(operation).catch(() =>
+    projectError('INVALID_INPUT', 'The template or its files could not be read or saved.'));
+  templateQueue = result.then(() => {});
+  return result;
+}
+bridge('templates-list', () => templateOperation(templates.list), { needsCore: false, observe: false });
+bridge('template-save', input => templateOperation(() => templates.save(input)));
+bridge('template-load', input => templateOperation(() => templates.load(input)), { needsCore: false, observe: false });
+bridge('template-remove', input => templateOperation(() => templates.remove(input)), { needsCore: false });
+
 bridge('apply', async envelope => {
   if (choosingDirectory) return projectError('PROJECT_BUSY', 'Wait for project selection to finish before saving.');
   if (!openedProjectId || envelope?.projectId !== openedProjectId) {
@@ -1367,6 +1433,9 @@ bridge('apply', async envelope => {
       change.nodes = withEditorCopyPresets(envelope.projectId, change.nodes);
     }
     request.change = change;
+  } else if (kind === 'editEditorCanvas') {
+    const { templateId, ...change } = request.change;
+    request.change = change;
   } else if (kind === 'editScheme') {
     const { pastedFromSpace, ...change } = request.change;
     request.change = change;
@@ -1379,8 +1448,10 @@ bridge('apply', async envelope => {
   const before = deleted.length || restored ? await readView() : undefined;
   if (before && !before.ok) return before;
   if (openedProjectId !== envelope.projectId) return projectError('PROJECT_CHANGED', 'The active project changed.');
-  const result = request.change?.kind === 'paste' && request.change.clipboardFiles !== undefined
-    ? await pasteClipboardFiles(request)
+  const result = kind === 'insertTemplate'
+    ? await templateOperation(() => templates.insert(envelope, request))
+    : request.change?.kind === 'paste' && request.change.clipboardFiles !== undefined
+      ? await pasteClipboardFiles(request)
     : await coreRequestWhenAvailable(envelope, { kind: 'apply', request }, interactive);
   if (result.ok) {
     const change = request.change;
@@ -2155,6 +2226,14 @@ bridge('converter-formats', async input => {
   if (!current.ok) return current;
   const result = await coreRequestWhenAvailable(input, { kind: 'converterInputFormats', targetId: input.targetId });
   return result.ok ? { ok: true, value: result.value.map(source => ({ source, targets: conversionTargets(source) })) } : result;
+}, { observe: false });
+
+bridge('documentation-summary', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const value = await documentationSummary(openedDirectory, input.targetId,
+    command => coreRequestWhenAvailable(input, command, { interactive: true }));
+  return { ok: true, value };
 }, { observe: false });
 
 bridge('documentary-files', input => {
@@ -4181,6 +4260,150 @@ const sourceCaptures = new Map();
 const sourceGateStatus = new Map();
 const sourceGateWrites = new Map();
 let sourceRouteGeneration = 0;
+const inspectingLinks = new Map();
+const sourceApprovals = new Map();
+const blockedHostsPath = path.join(app.getPath('userData'), 'blocked-hosts.txt');
+function setBlockedHosts(hosts) {
+  profileBlockedHosts.clear();
+  for (const host of hosts) profileBlockedHosts.add(host);
+}
+if (existsSync(blockedHostsPath)) setBlockedHosts(parseBlockedHosts(readFileSync(blockedHostsPath, 'utf8')));
+
+bridge('blocked-hosts', () => ({ ok: true, value: [...profileBlockedHosts].join('\n') }), { needsCore: false, observe: false });
+bridge('save-blocked-hosts', async text => {
+  let hosts;
+  try { hosts = parseBlockedHosts(text); }
+  catch { return projectError('INVALID_INPUT', 'Enter one valid domain per line, up to 32 KiB.'); }
+  const staged = blockedHostsPath + '-' + randomUUID() + '.tmp';
+  try {
+    await writeFile(staged, [...hosts].join('\n'), { flag: 'wx', mode: 0o600 });
+    await rename(staged, blockedHostsPath);
+    setBlockedHosts(hosts);
+    invalidateSourceRoutes();
+    for (const browser of siteBrowsers.values()) browser.refreshPolicy();
+    return { ok: true, value: [...hosts].join('\n') };
+  } catch {
+    await unlink(staged).catch(() => {});
+    return projectError('INVALID_INPUT', 'Could not save the local host list.');
+  }
+}, { needsCore: false });
+const linkInspectionType = 'forge.link-inspection';
+const linkOptions = { fixture: fixtureMode && Boolean(process.env.FORGE_FIXTURE_CERTIFICATE_FINGERPRINT) };
+
+bridge('check-link', input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const value = localReport(input.address, linkOptions);
+  if (input.sourceId && siteIdPattern.test(input.sourceId)) {
+    sourceApprovals.delete(input.sourceId);
+    if (value.level === 'yellow') {
+      value.approval = randomUUID();
+      sourceApprovals.set(input.sourceId, { id: value.approval, address: value.address, expires: Date.now() + 60000 });
+    }
+    void diagnostics.linkInspection(input.projectId, input.sourceId, value.level);
+  }
+  return { ok: true, value };
+}, { observe: false });
+
+bridge('link-inspection', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { projectId, targetId, address, expected } = input;
+  const result = await coreRequestWhenAvailable(input, { kind: 'linkInspectionInputs', id: targetId });
+  if (!result.ok) return result;
+  const { urls, sourceRevision, revision } = result.value;
+  if (address !== undefined && (urls.length || typeof address !== 'string' || address.length > 4096)) {
+    return projectError('INVALID_INPUT', 'Inspect one address or use connected links.');
+  }
+  const rows = (address === undefined ? urls : [address]).map(raw => localReport(raw, { ...linkOptions, expected }));
+  return { ok: true, value: { urls: address === undefined ? urls : [address], sourceRevision, revision, rows, report: rows.map(publicReport) } };
+}, { observe: false });
+
+bridge('link-inspection-cancel', input => {
+  inspectingLinks.get(input?.runId)?.abort();
+  return { ok: true, value: true };
+}, { needsCore: false, observe: false });
+
+bridge('link-inspection-run', async input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const { projectId, targetId, runId, sourceRevision, index, address } = input;
+  if (!siteIdPattern.test(runId ?? '') || inspectingLinks.size >= 2 || inspectingLinks.has(runId)) {
+    return projectError('PROJECT_BUSY', 'Wait for the active link inspection.');
+  }
+  const controller = new AbortController();
+  inspectingLinks.set(runId, controller);
+  const started = performance.now();
+  try {
+    const read = () => coreRequestWhenAvailable(input, { kind: 'linkInspectionInputs', id: targetId });
+    const result = await read();
+    if (!result.ok) return result;
+    const { urls } = result.value;
+    if (result.value.sourceRevision !== sourceRevision || !Number.isInteger(index) || index < 0 ||
+        (urls.length ? urls[index] !== address : index !== 0) || typeof address !== 'string') {
+      return projectError('SOURCE_CHANGED', 'The link input changed. Check it again.');
+    }
+    const upstream = [];
+    if (urls.length) {
+      const graph = await readSources(projectId, targetId, linkInspectionType);
+      if (!graph) return projectError('SOURCE_CHANGED', 'The link input changed.');
+      for (const [id, node] of graph.nodes) {
+        if (node.typeId !== sourcesType && node.typeId !== 'forge.site') continue;
+        const entry = await sourceEntry(projectId, targetId, id, address, graph);
+        if (!entry) continue;
+        const connections = [...entry.upstream];
+        if (!entry.linked) {
+          const local = new SiteProfileState(undefined, path.join(app.getPath('userData'), 'Source preferences', entry.sourceKey));
+          connections.push({ required: local.proxyRequired, link: local.proxy });
+        }
+        const hops = connections.filter(hop => hop.required);
+        if (hops.length > 0 && upstream.length > 0 && JSON.stringify(hops) !== JSON.stringify(upstream)) {
+          return projectError('WEB_PROXY_NOT_APPLIED', 'The same link has multiple proxy routes.');
+        }
+        if (hops.length && !upstream.length) upstream.push(...hops);
+      }
+    }
+    if (!urls.length && input.origin) {
+      const { nodeId, sourceId, sourceUrl } = input.origin;
+      const graph = await coreRequestWhenAvailable(input, { kind: 'view', renderEditorOutputs: false });
+      if (!graph.ok) return graph;
+      const node = graph.value.space.nodes.find(node => node.id === nodeId);
+      if (!node || !siteIdPattern.test(nodeId)) return projectError('SOURCE_CHANGED', 'The original node is unavailable.');
+      if (sourceId && sourceUrl) {
+        const entry = await sourceEntry(projectId, sourceId, nodeId, sourceUrl);
+        if (!entry) return projectError('SOURCE_CHANGED', 'The original link or proxy route changed.');
+        upstream.push(...entry.upstream);
+        const local = new SiteProfileState(undefined, path.join(app.getPath('userData'), 'Source preferences', entry.sourceKey));
+        upstream.push({ required: local.proxyRequired, link: local.proxy });
+      } else if (node.content.typeId === sourcesType) {
+        const gate = sourceGate(projectId, nodeId);
+        upstream.push({ required: gate.proxyRequired, link: sourceGateWrites.has(nodeId) ? undefined : gate.proxy });
+      } else if (siteNodeType(node.content.typeId)) {
+        const anonymous = JSON.parse(node.content.payload).anonymous === true || draftProjects.contains(openedDirectory);
+        upstream.push(readSiteProxy(projectId, node.content.plainId, anonymous));
+      } else return projectError('SOURCE_CHANGED', 'The original site is unavailable.');
+    }
+    const row = await inspectPage(address, {
+      signal: controller.signal, upstream: upstream.filter(hop => hop.required), xrayExecutable, fixture: linkOptions.fixture,
+      configureCertificate: fixtureMode ? useFixtureCertificate : undefined,
+      onProgress: (phase, fraction) => {
+        if (!window.isDestroyed() && openedProjectId === projectId) {
+          window.webContents.send('forge:link:progress', { runId, phase, fraction });
+        }
+      },
+    });
+    if (controller.signal.aborted) return projectError('CANCELLED', 'Inspection canceled or the proxy route changed.');
+    const latest = await read();
+    if (!latest.ok || latest.value.sourceRevision !== sourceRevision || controller.signal.aborted) {
+      return projectError('SOURCE_CHANGED', 'The link input changed during inspection.');
+    }
+    void diagnostics.linkInspection(projectId, targetId, row.level, true, started);
+    return { ok: true, value: { row, report: publicReport(row) } };
+  } finally {
+    if (controller.signal.aborted) void diagnostics.linkDecision(projectId, targetId, 'cancelLinkInspection');
+    inspectingLinks.delete(runId);
+  }
+}, { observe: false });
 
 function sourceProfileKey(projectId, nodeId, address) {
   return createHash('sha256').update(JSON.stringify([projectId, nodeId, address])).digest('hex');
@@ -4217,6 +4440,8 @@ async function discardSiteBrowser(projectId, nodeId, content) {
 
 function invalidateSourceRoutes() {
   sourceRouteGeneration++;
+  sourceApprovals.clear();
+  for (const controller of inspectingLinks.values()) controller.abort();
   for (const { browser } of sourceCaptures.values()) void browser.close().catch(() => {});
   sourceCaptures.clear();
   sourcePreviews.clear();
@@ -4236,13 +4461,13 @@ function closeProjectSites() {
 
 const sourcesType = 'forge.sources';
 
-async function readSources(projectId, id) {
+async function readSources(projectId, id, type = sourcesType) {
   if (!siteIdPattern.test(id ?? '') || projectId !== openedProjectId) return null;
   const reply = await coreRequestWhenAvailable({ projectId }, { kind: 'view', renderEditorOutputs: false });
   if (!reply.ok || projectId !== openedProjectId || reply.value.space.projectId !== projectId) return null;
   const { space, resolvedLinks } = reply.value;
   const nodes = new Map(space.nodes.map(node => [node.id, node.content]));
-  if (nodes.get(id)?.typeId !== sourcesType) return null;
+  if (nodes.get(id)?.typeId !== type) return null;
   return { nodes, links: resolvedLinks ?? space.links ?? [] };
 }
 
@@ -4256,9 +4481,9 @@ function sourceGateState(projectId, id) {
   return sourceGateStatus.get(id) ?? (local.proxyRequired ? local.proxy ? 'on' : 'error' : 'off');
 }
 
-async function sourceEntry(projectId, sourcesId, ownerId, address) {
+async function sourceEntry(projectId, sourcesId, ownerId, address, inspectionGraph) {
   if (typeof address !== 'string' || allowedSiteUrl(address) !== address || !siteIdPattern.test(ownerId ?? '')) return null;
-  const graph = await readSources(projectId, sourcesId);
+  const graph = inspectionGraph ?? await readSources(projectId, sourcesId);
   if (!graph) return null;
   const { nodes, links } = graph;
   const owner = nodes.get(ownerId);
@@ -4292,7 +4517,7 @@ async function sourceEntry(projectId, sourcesId, ownerId, address) {
       const connection = linked ? [readSiteProxy(projectId, owner.plainId, content.anonymous === true || draftProjects.contains(openedDirectory))] : [];
       return { linked, upstream: [...hops, ...connection], sourceKey: sourceProfileKey(projectId, ownerId, address) };
     }
-    if (type === sourcesType || type === 'forge.pool') {
+    if (type === sourcesType || type === 'forge.pool' || type === linkInspectionType) {
       for (const next of inputs.get(id) ?? []) pending.push({ id: next, upstream: hops });
     }
   }
@@ -4356,9 +4581,9 @@ async function copyProjectAsset(projectId, format, exportAsset) {
   return assetOpen.copy(format, destination => directory === openedDirectory ? exportAsset(destination) : changed(), workingDirectory);
 }
 
-function temporarySourceBrowser(projectId, plainId, profileDirectory, sourceKey, url, upstream, onProxyFailure) {
+function temporarySourceBrowser(projectId, plainId, profileDirectory, sourceKey, url, upstream, onProxyFailure, onInspection) {
   return new SiteBrowser(window, {
-    projectId, plainId, url, anonymous: true, profileDirectory, xrayExecutable, upstream, onProxyFailure,
+    projectId, plainId, url, anonymous: true, profileDirectory, xrayExecutable, upstream, onProxyFailure, onInspection,
     preferencesDirectory: path.join(app.getPath('userData'), 'Source preferences', sourceKey),
     configureTestCertificate: fixtureMode ? useFixtureCertificate : undefined,
     trackAlt: trackLeftAlt, leftAltDown: () => leftAltPressed,
@@ -4394,6 +4619,7 @@ function browserForSite(projectId, nodeId, createEmpty = false) {
       configureTestCertificate: fixtureMode ? useFixtureCertificate : undefined,
       trackAlt: trackLeftAlt, leftAltDown: () => leftAltPressed,
       url: url ?? reference?.url,
+      onInspection: level => { void diagnostics.linkInspection(projectId, nodeId, level); },
       onHardReload: () => { void diagnostics.webHardReload({ projectId, nodeId, cinema: content.typeId === cinemaType }); },
     });
     siteBrowsers.set(nodeId, browser);
@@ -4420,14 +4646,31 @@ bridge('site-attach', async input => {
     if (binding.temporaryId) {
       const generation = sourceRouteGeneration;
       binding.sourceRoot = input.sourceId ?? binding.nodeId;
-      const source = await sourceEntry(binding.projectId, binding.sourceRoot, binding.nodeId, input.sourceUrl);
+      let source;
+      if (input.sourceDraft && binding.sourceRoot === binding.nodeId &&
+          await readSources(binding.projectId, binding.nodeId)) {
+        const approval = sourceApprovals.get(binding.nodeId);
+        sourceApprovals.delete(binding.nodeId);
+        if (approval?.id !== input.sourceDraft || approval.address !== input.sourceUrl || approval.expires < Date.now()) {
+          return projectError('SOURCE_CHANGED', 'The address or route has changed. Check the link again.');
+        }
+        const gate = sourceGate(binding.projectId, binding.nodeId);
+        const required = gate.proxyRequired || ['connecting', 'error'].includes(sourceGateState(binding.projectId, binding.nodeId));
+        source = { linked: false, upstream: [{ required, link: sourceGateWrites.has(binding.nodeId) ? undefined : gate.proxy }],
+          sourceKey: sourceProfileKey(binding.projectId, binding.nodeId, input.sourceUrl) };
+      } else source = await sourceEntry(binding.projectId, binding.sourceRoot, binding.nodeId, input.sourceUrl);
       if (!source) return projectError('INVALID_INPUT', 'Choose a link from this Sources node.');
       binding.sourceKey = source.sourceKey;
       binding.linkedWeb = source.linked;
       const profileDirectory = await projectWorkingDirectory(binding.projectId, app.getPath('userData'));
       if (activeSite === binding && !choosingDirectory && generation === sourceRouteGeneration) {
         binding.browser = temporarySourceBrowser(binding.projectId, binding.temporaryId, profileDirectory,
-          binding.sourceKey, input.sourceUrl, source.upstream, () => invalidateSourceRoutes());
+          binding.sourceKey, input.sourceDraft ? undefined : input.sourceUrl, source.upstream, () => invalidateSourceRoutes(),
+          level => { void diagnostics.linkInspection(binding.projectId, binding.nodeId, level); });
+        if (input.sourceDraft) {
+          void diagnostics.linkDecision(binding.projectId, binding.nodeId, 'approveLink');
+          await binding.browser.navigate(input.sourceUrl, true);
+        }
       }
     } else {
       let reply = await browserForSite(binding.projectId, binding.nodeId, true);
@@ -4521,6 +4764,7 @@ bridge('source-preview', async input => {
   const generation = sourceRouteGeneration;
   const root = input?.sourceId ?? input?.nodeId;
   const address = input?.url;
+  if (localReport(address, linkOptions).level !== 'green') return { ok: true, value: null };
   const source = await sourceEntry(input?.projectId, root, input?.nodeId, address);
   if (!source || choosingDirectory || generation !== sourceRouteGeneration) return { ok: true, value: null };
   const { sourceKey, upstream } = source;
@@ -4593,6 +4837,11 @@ bridge('site-command', async (input, timing) => {
       } finally {
         void diagnostics.webProxy(binding, enabled, applied, timing.started);
       }
+    }
+    else if (input.action === 'link-decision') {
+      const accepted = browser.decide(input.id, input.open === true);
+      if (accepted) void diagnostics.linkDecision(binding.projectId, binding.nodeId, input.open === true ? 'approveLink' : 'dismissLink');
+      return { ok: true, value: accepted };
     }
     else if (input.action === 'go') await browser.navigate(input.address);
     else if (['back', 'forward', 'reload', 'hard-reload'].includes(input.action)) browser.history(input.action);

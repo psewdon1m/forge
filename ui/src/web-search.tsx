@@ -10,7 +10,8 @@ function searchChoice(query: string, publicAddress: (value: string) => string | 
   const address = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?$/i.test(query)
     ? 'https://' + query : query;
   const url = publicAddress(address);
-  if (url) return { title: 'Open website', detail: new URL(url).hostname, url, Icon: Globe };
+  if (url) return { title: 'Open website', detail: new URL(url).hostname, url: address, Icon: Globe };
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(query)) return { title: 'Check address', detail: 'Link Inspection', url: query, Icon: Globe };
   const google = new URL('https://www.google.com/search');
   google.searchParams.set('q', query);
   return google.href.length <= 4096

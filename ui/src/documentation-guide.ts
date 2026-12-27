@@ -55,7 +55,7 @@ export const guide: DocChapter[] = [
           ] },
           { title: 'Three records with different purposes', terms: [
             ['Project revision', 'A version of the project state, including objects and links.'],
-            ['Documentation revision', 'A published set of files made by one Documentation node. The node shows the latest successful result.'],
+            ['Documentation revision', 'Choose .docs, .forge and .history independently. A revision with .forge restores the canvas into a separate project. Use File → Archive to include all managed assets.'],
             ['.history event', 'A small text record of a supported operation, with its time, trigger, result, run ID and Forge version.'],
           ] },
         ],
@@ -80,13 +80,34 @@ export const guide: DocChapter[] = [
             ['Control hints', 'Rest the pointer on a button, field or port for about a second to see a short explanation. Move the pointer to dismiss it.'],
           ] },
           { title: 'Create and arrange objects', paragraphs: [
-            'Press Tab with the pointer on Space, Schematic or Pipeline to open the node menu. The available nodes are listed alphabetically in two columns. Right-click for editing commands. Drag a node by its header or body to reposition it. Select multiple items before moving, copying or deleting a selection.',
+            'Press Tab with the pointer on Space, Schematic or Pipeline to open the node menu. The available nodes are listed alphabetically in two columns. Your Space or Pipeline templates appear above the node list on the matching canvas. Right-click for editing commands. Drag a node by its header or body to reposition it. Select multiple items before moving, copying or deleting a selection.',
             'Ctrl-drag a Note to duplicate its current text. Click close to an arrow’s line or head to select it. Drag its endpoint or Bézier markers to reshape it. Connect labeled ports and use View → Data Links to inspect their accepted types.',
             'Use Group selection or draw a group frame. Grid snapping expands a drawn frame outward. A framed group includes objects that fit entirely inside it. Moving or resizing a card across the frame changes its membership. Drag the frame to move its current members together. If frames overlap, an object stays with its current group while it still fits. Older groups without saved frames keep their explicit membership.',
             'Use the Color menu on Space or Schematic to mark objects, arrows and groups where supported. A mixed selection can receive one color. Pipeline supports group colors. The minimap reflects assigned colors and Reset color restores the default.',
           ] },
         ],
         related: ['scheme-canvas', 'pipeline-graph', 'settings-workspace'],
+      },
+      {
+        id: 'group-templates', title: 'Reuse groups in Space and Pipeline',
+        keywords: 'templates library Tab fit all save group copy files components SAM 3',
+        summary: 'Keep a personal library of groups and insert them into other projects.',
+        sections: [
+          { title: 'Save and insert', steps: [
+            'Right-click a group in Space or Pipeline and choose Save as template. Confirm the proposed name or enter a new one.',
+            'In any project, open the same type of canvas. Press Tab where you want to place the group. Search by name or choose a preview showing the whole group.',
+            'Forge creates a separate copy with its original layout, node settings and internal links. Undo removes the entire insertion in one step.',
+          ] },
+          { title: 'Files and connections', paragraphs: [
+            'Space templates keep copies of imported files in your Forge profile. The original file or project can be moved or removed. Each inserted group uses the saved version.',
+            'Links crossing the group boundary stay open. Forge lists the ports to reconnect. Pipeline’s Import takes its source from Space. A template can replace the default Import and Export in a new Pipeline. If the target already has a configured Import, Export or Frame of the same kind, remove the conflict before inserting.',
+            'If a template requires a missing component such as SAM 3, Forge offers its Settings card. You can insert and edit the group before installing the component.',
+          ] },
+          { title: 'Manage the library', paragraphs: [
+            'Open File → Templates and choose Space or Pipeline. Both libraries start empty. Deleting a template removes its saved files from the library. Existing project copies remain available.',
+          ] },
+        ],
+        related: ['space-navigation', 'pipeline-graph', 'settings-components', 'diagnostic-logs'],
       },
       {
         id: 'scheme-canvas', title: 'Draw a Schematic',
@@ -259,7 +280,7 @@ export const guide: DocChapter[] = [
             ['FileCollection and ImageCollection', 'Files by reference, or visual media from a visual source. A target may allow photos, video, vectors or a narrower set.'],
             ['TextContent and LinkCollection', 'Text, a number shown as text, a URL, or an ordered set of links. Note can display the links from Sources on separate lines.'],
             ['TableSource and TabularData', 'A source that can become a worksheet or a complete Dataset workbook. CSV, TSV and XLSX can supply table data through File.'],
-            ['MetadataCollection and ColorPalette', 'Extracted file fields and calculated color samples. Dataset can expose each as a live worksheet.'],
+            ['MetadataCollection and ColorPalette', 'File inspection results, sanitized link reports and calculated color samples. Dataset can expose each as a live worksheet.'],
             ['GraphData, CalendarRecords and CalendarTasks', 'A Schematic diagram, Calendar entries or tasks exposed to Checklist. Checklist also publishes completion records.'],
             ['CalendarSchedules', 'Dated marks with local times. Connect Calendar’s Schedules to Signal Schedule and choose one mark.'],
             ['ResearchSources', 'Saved research versions and citations that Intelligent can use as reviewed context.'],
@@ -283,10 +304,14 @@ export const guide: DocChapter[] = [
         summary: 'A Signal starts a task. The next task starts after a successful result has been published.',
         keywords: 'trigger signal documentary saver compressor converter schedule workflow history tutorial editor video render nvenc',
         sections: [
+          { title: 'Example · Link Inspection to Dataset', steps: [
+            'Connect Web’s URL or Sources’ Links to Link Inspection. Forge checks each address locally. To visit a page, choose Inspect page and confirm with Start inspection.',
+            'Connect Report to Dataset’s Data input. Each row describes one link. The report omits the original address, private parameter values and captured page content.',
+          ] },
           { title: 'Example · Documentation to Saver', steps: [
-            'Connect a File, Directory’s Files, or Schematic’s Data to Documentation’s Assets.',
+            'Choose Sources inside Documentation. For .docs, connect a File, Directory’s Files, or Schematic’s Data to Assets. For a recoverable canvas, enable .forge.',
             'Connect Signal Button’s Signal to Documentation’s Signal input. Connect Documentation’s Signal output to Saver’s Signal input.',
-            'Choose Patch if you want the individual revision files, or Archive if you want one ZIP. Connect that output to Saver’s Files input.',
+            'Choose Batch for individual .docs files or Archive for one ZIP with all selected sources. Connect that output to Saver’s Files input.',
             'Set Saver’s destination or wire Documentation’s Export path to Saver. Press Pulse and wait for Documentation to finish. Saver then receives the signal and saves its chosen result.',
           ] },
           { title: 'Example · Render Editor video and save it', steps: [
