@@ -11,7 +11,7 @@ import {
 import {
   Archive, ArchiveRestore, PanelsTopLeft, Activity, ChartSpline, Waves, ChartNoAxesColumn, CircleDot, AudioLines, CalendarDays, CalendarClock, Timer, Hourglass, Bookmark, Files, Zap, FileCog, Package, ArrowDownToLine as SaveToDisk, ArrowDownToLine, ArrowLeft, ArrowUpRight, Box, Columns2, Crosshair, FileText, FolderOpen, GitBranch, Globe, Grid2X2, ListChecks, Maximize, Keyboard, Languages,
   AlignJustify, Minus, Network, Palette, Play, Plus, SlidersHorizontal, X, Link2, Scan, Square, Spline, ZoomIn, ZoomOut, FilePlus, Folder, History, Info, Lightbulb, Power, Save, SaveAll, Scissors, Copy, ClipboardPaste, Trash2, Undo2, Redo2, RotateCcw, Eraser, Filter, ListFilter,
-  BookOpenText, BrainCircuit, ChartBarStacked, ChartScatter, Clapperboard, FileSearch, Hand, Images, Layers, Monitor, ScanLine, ShieldCheck, SquareActivity, SquareStack, StickyNote, SwatchBook, Table2, Waypoints, Workflow, Droplet, Rainbow,
+  BookOpenText, BrainCircuit, ChartBarStacked, ChartScatter, Clapperboard, FileSearch, Hand, Images, Layers, Monitor, ScanLine, ShieldCheck, ShieldOff, SquareActivity, SquareStack, StickyNote, SwatchBook, Table2, Waypoints, Workflow, Droplet, Rainbow,
 } from 'lucide-react';
 import '@fontsource-variable/space-grotesk';
 import '@fontsource/ibm-plex-mono/400.css';
@@ -144,11 +144,11 @@ const kindIcon = {
   frequencySpectrum: ChartSpline, spectrogram: ChartBarStacked, audioWaveform: Waves, oscilloscope: SquareActivity,
   layout: PanelsTopLeft, documents: Files, converter: FileCog, compressor: Package, saver: SaveToDisk, metadataCleaner: Eraser,
   contentRedaction: ScanLine,
-  semanticDeidentification: ShieldCheck,
+  semanticDeidentification: ShieldOff,
   signalButton: Zap, signalSchedule: CalendarClock, signalTimer: Timer, signalDelay: Hourglass, indicator: Lightbulb, simpleEditor: SlidersHorizontal,
   fileTypeFilter: Filter, fileExtensionFilter: ListFilter,
   calendar: CalendarDays, sources: Bookmark, notes: StickyNote, asset: FileText, checklist: ListChecks, directory: FolderOpen, gallery: Grid2X2, dataset: Table2, scheme: Network, site: Globe, cinemaViewer: Clapperboard, collection: Images,
-  research: BookOpenText, intelligent: BrainCircuit, editor: Workflow, git: GitBranch, analysis: ChartScatter, palette: Palette, metadata: FileSearch, linkInspection: Globe, comparison: Columns2, arrow: ArrowUpRight, group: Square, junction: Waypoints, pool: Layers, unresolved: Box,
+  research: BookOpenText, intelligent: BrainCircuit, editor: Workflow, git: GitBranch, analysis: ChartScatter, palette: Palette, metadata: FileSearch, linkInspection: ShieldCheck, comparison: Columns2, arrow: ArrowUpRight, group: Square, junction: Waypoints, pool: Layers, unresolved: Box,
 };
 const plainTypes: Record<Exclude<AddKind, 'note'>, string> = { ...scopeTypes, color: colorType, referenceMonitor: referenceMonitorType, typingTrainer: typingTrainerType, translationTrainer: translationTrainerType, ...audioScopeTypes, ...workflowTypes, ...fileFilterTypes, indicator: indicatorType, calendar: 'forge.calendar', sources: 'forge.sources', checklist: checklistType, directory: directoryType, gallery: galleryType, dataset: datasetType, scheme: schemeType, site: siteType, cinemaViewer: cinemaType, research: researchType, intelligent: intelligentType, editor: editorType, git: gitType, pool: poolType, ...analysisTypes };
 const fixture = new URLSearchParams(location.search).get('fixture');
