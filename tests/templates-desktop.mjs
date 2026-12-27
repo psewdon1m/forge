@@ -23,8 +23,10 @@ async function launch() {
   app = await _electron.launch({ executablePath: electron, args: [root],
     env: { ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: profile } });
   await isolateClipboard(app);
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(window => !window.getParentWindow()).showInactive());
   page = await app.firstWindow();
+  const window = await app.browserWindow(page);
+  await window.evaluate(window => window.showInactive());
+  await window.dispose();
   page.setDefaultTimeout(12_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   page.on('pageerror', error => console.error(error.message));

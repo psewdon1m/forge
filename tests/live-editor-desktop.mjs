@@ -256,8 +256,11 @@ try {
     const timeline = editor.getByRole('region', { name: 'Video timeline' });
     const ruler = timeline.getByLabel('Timeline ruler', { exact: true });
     await expect(slider('Volume')).toBeEnabled();
+    // Loading metadata resets the playhead. Seek only after the preview is ready.
+    await expect.poll(() => editor.locator('video').evaluate(video => video.readyState)).toBeGreaterThanOrEqual(1);
     const bounds = await ruler.boundingBox();
     await ruler.click({ position: { x: bounds.width / 2, y: bounds.height / 2 } });
+    await expect(timeline.getByLabel('Timeline timecode')).toContainText('00:00:02:00');
     await timeline.getByLabel('Timeline ruler and tracks').press('Control+b');
     const clips = timeline.locator('.editor-timeline-clip[data-lane="video"]');
     await expect(clips).toHaveCount(2);

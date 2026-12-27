@@ -22,7 +22,9 @@ async function launch() {
   const app = await _electron.launch({ executablePath: electron, args: [root],
     env: { ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: profile } });
   await isolateClipboard(app);
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(window => !window.getParentWindow()).showInactive());
+  const window = await app.browserWindow(await app.firstWindow());
+  await window.evaluate(window => window.showInactive());
+  await window.dispose();
   await choose(app, run);
   return app;
 }
@@ -199,6 +201,8 @@ try {
   const noteInput = canvas.locator(`.react-flow__node[data-id="${connected[0].id}"] .react-flow__handle.target[data-handleid="text"]`);
   await expect(checklistOutput).toHaveClass(/\bconnectable\b/);
   await expect(noteInput).toHaveClass(/\bconnectable\b/);
+  await expect(checklistOutput).toBeVisible();
+  await expect(noteInput).toBeVisible();
   await checklistOutput.dragTo(noteInput, { steps: 12 });
   await expect.poll(async () => (await graph()).lines.filter(line => line.sourcePort === 'text').length).toBe(1);
   await expect(canvas.locator('.note-linked-value')).toHaveText('- [x] Charge lights');
