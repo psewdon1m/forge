@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AgentsWorkspace } from './agents-workspace';
-import { AgentBridge, AgentViewport, type Preview } from './agent-bridge';
+import { AgentBridge } from './agent-bridge';
+import { AgentViewport, type Preview } from './agent-viewport';
 import type { AgentSurface } from './agent-graph';
 import { TerminalView } from './terminal';
 import { formatBytes } from './byte-size';

@@ -4,7 +4,7 @@ import { Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, SelectionMo
   useReactFlow, useStore, useUpdateNodeInternals, type Connection, type Edge, type Node, type NodeChange, type NodeProps } from '@xyflow/react';
 import { Activity, AlignJustify, AudioLines, ChartNoAxesColumn, ArrowDownToLine, ArrowRight, ArrowUpRight, Circle, CircleDot, ClipboardPaste, Combine, Contrast, Copy, Crop as CropIcon, Crosshair, Diamond, Droplets, FileText, Frame, Grid2X2, Hand, Image as ImageIcon, Save,
   Layers2, ListChecks, Maximize, Move, Network, PaintBucket, Palette, Plus, RotateCcw, RotateCw, Scissors, SlidersHorizontal, Spline, Split, Square, SunMoon, Trash2, Type } from 'lucide-react';
-import { AgentViewport, type Preview } from '../../ui/src/agent-bridge';
+import { AgentViewport, type Preview } from '../../ui/src/agent-viewport';
 import { cloneSchemeGraph, schematicClipboardPrefix as prefix, spaceToSchematic } from '../../ui/src/canvas-clipboard';
 import { decodeSpaceClipboard } from '../../ui/src/space-clipboard';
 import { CanvasStatusBar } from '../../ui/src/canvas-status-bar';
