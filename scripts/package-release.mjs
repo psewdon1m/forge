@@ -8,6 +8,7 @@ import { writeCargoNotices } from './cargo-notices.mjs';
 import { stageReleaseMetadata } from './stage-metadata-tools.mjs';
 import { packageMetadataRuntime } from './stage-metadata-runtime.mjs';
 import { stageXray } from './stage-xray.mjs';
+import { buildForgeMcp } from './build-forge-mcp.mjs';
 import { componentCatalog, packageBuiltInComponents } from '../apps/desktop/pipeline-components.mjs';
 import { embeddedPython, imageWheels } from '../apps/desktop/component-sources.mjs';
 import { xrayRelease, xraySource } from '../apps/desktop/xray-release.mjs';
@@ -159,6 +160,11 @@ try {
   await mkdir(app);
   await buildRenderer({ root, build: { outDir: path.join(app, 'dist') } });
   const xray = await stageXray();
+  const mcpPackages = await buildForgeMcp(path.join(staging, 'resources', 'bin', 'forge-mcp.mjs'));
+  for (const entry of mcpPackages) {
+    if (!lock.packages[entry]?.version) throw new Error('Missing MCP dependency in lockfile: ' + entry);
+    if (lock.packages[entry].dev) runtimeNpmPackages.push([entry, lock.packages[entry]]);
+  }
   const metadataTools = await stageReleaseMetadata(staging);
   const componentCache = path.join(root, '.local', 'component-downloads');
   await packageBuiltInComponents(path.join(staging, 'resources', 'bin'), componentCache);

@@ -1,11 +1,14 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { ArrowLeft, ChevronRight, Plus, Redo2, Undo2, X } from 'lucide-react';
 
+import type { ProjectPosition } from './project-api';
+
 export type Command = {
   label: string;
   help?: string;
   key?: string;
-  run?: () => void;
+  run?: (point?: ProjectPosition) => void;
+  dragPreview?: () => ReactNode;
   icon?: ReactNode;
   shortcut?: string;
   disabled?: boolean;
@@ -14,6 +17,7 @@ export type Command = {
 };
 export type CommandGroup = { heading?: string; items: Command[] };
 type Menu = { label: string; groups: CommandGroup[] };
+export type PathPart = { label: string; run?: () => void; choices?: Command[]; help?: string };
 export type ProjectTab = { id: string; title: string; folderName?: string; temporary?: boolean };
 
 export function HistoryCommands({ canUndo, canRedo, onUndo, onRedo, shortcuts }: {
@@ -28,9 +32,9 @@ export function HistoryCommands({ canUndo, canRedo, onUndo, onRedo, shortcuts }:
   </div>;
 }
 
-export function ProjectChrome({ title, plainTitle, onPlainBack, version, sample, tabs, active, locked, canUndo, canRedo, onUndo, onRedo,
+export function ProjectChrome({ title, path, onProjectPath, version, sample, tabs, active, locked, canUndo, canRedo, onUndo, onRedo,
   onSelect, onClose, onNew, menus, actions, onMenuOpen, shortcuts }: {
-  title: string; plainTitle?: string; onPlainBack: () => void;
+  title: string; path: PathPart[]; onProjectPath: () => void;
   version: string; sample: boolean; tabs: ProjectTab[]; active: string; locked: boolean;
   canUndo: boolean; canRedo: boolean; onUndo: () => void; onRedo: () => void;
   onSelect: (id: string) => void; onClose: (id: string) => void; onNew: () => void;
@@ -56,12 +60,18 @@ export function ProjectChrome({ title, plainTitle, onPlainBack, version, sample,
         <span className="window-product">Forge {version}</span>
         <nav className="window-breadcrumbs" aria-label="Workspace path">
           <span aria-hidden="true">/</span>
-          {plainTitle ? <>
-            <button className="window-project" type="button" aria-label="Back" title="Back"
-              onClick={onPlainBack}>{title}</button>
+          {path.length ? <button className="window-project" type="button"
+            aria-label={path[0].choices || path[0].run ? 'Return to ' + title : 'Back'} title={title}
+            data-help={path[0].choices ? "Return to the canvas or node you left. You can also hold Left Alt and scroll down." : "Return to Space."} onClick={onProjectPath}>{title}</button>
+            : <span className="window-project" aria-current="page" title={title}>{title}</span>}
+          {path.map((part, index) => <span key={index} className="window-path-part">
             <span aria-hidden="true">/</span>
-            <span className="window-plain" aria-current="page" title={plainTitle}>{plainTitle}</span>
-          </> : <span className="window-project" title={title}>{title}</span>}
+            {part.choices ? <CommandMenus menus={[{ label: part.label, groups: [{ items: part.choices }] }]}
+              pathLabel={part.help ?? 'Choose ' + part.label} current={index === path.length - 1} onOpenChange={onMenuOpen} />
+              : part.run ? <button type="button" title={part.label} data-help={part.help} onClick={part.run}
+                aria-current={index === path.length - 1 ? 'page' : undefined}>{part.label}</button>
+              : <span className="window-plain" aria-current="page" title={part.label}>{part.label}</span>}
+          </span>)}
         </nav>
       </div>
     </div>
@@ -91,7 +101,9 @@ export function ProjectChrome({ title, plainTitle, onPlainBack, version, sample,
   </header>;
 }
 
-export function CommandMenus({ menus, onOpenChange }: { menus: Menu[]; onOpenChange?: (open: boolean) => void }) {
+export function CommandMenus({ menus, onOpenChange, pathLabel, current }: {
+  menus: Menu[]; onOpenChange?: (open: boolean) => void; pathLabel?: string; current?: boolean;
+}) {
   const [open, setOpen] = useState<string>();
   const [branch, setBranch] = useState<{ label: string; left: number; top: number }>();
   const [placement, setPlacement] = useState(0);
@@ -219,11 +231,16 @@ export function CommandMenus({ menus, onOpenChange }: { menus: Menu[]; onOpenCha
       </button>)}
     </div>);
   }
-  return <div className="command-menus" ref={root}>
+  return <div className={pathLabel ? 'command-menus path-menu' : 'command-menus'} ref={root}>
     {menus.map(item => <button key={item.label} type="button" data-menu-trigger={item.label} aria-haspopup="menu"
       aria-controls={open === item.label ? prefix : undefined} aria-expanded={open === item.label}
+      aria-current={current ? 'page' : undefined} aria-label={pathLabel} data-help={pathLabel} title={pathLabel ? item.label : undefined}
       onPointerEnter={() => { if (open && open !== item.label) show(item.label); }}
-      onClick={() => { if (open === item.label) options(panel.current)[0]?.focus(); else show(item.label); }}
+      onClick={() => {
+        if (open !== item.label) show(item.label);
+        else if (pathLabel) close(true);
+        else options(panel.current)[0]?.focus();
+      }}
       onKeyDown={event => {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault();
@@ -237,7 +254,7 @@ export function CommandMenus({ menus, onOpenChange }: { menus: Menu[]; onOpenCha
           trigger(menus[(index + (event.key === 'ArrowRight' ? 1 : -1) + menus.length) % menus.length]?.label)?.focus();
         }
       }}>{item.label}</button>)}
-    {menu && <div className="command-popup" role="menu" aria-label={menu.label} id={prefix} ref={panel}
+    {menu && <div className="command-popup" role="menu" aria-label={pathLabel ?? menu.label} id={prefix} ref={panel}
       style={{ left: placement }} onKeyDown={event => onPanelKey(event, false)}>
       {renderGroups(menu.groups)}
     </div>}
@@ -248,14 +265,14 @@ export function CommandMenus({ menus, onOpenChange }: { menus: Menu[]; onOpenCha
   </div>;
 }
 
-export function ProjectDialog({ title, description, children, onClose }: {
-  title: string; description?: string; children: ReactNode; onClose: () => void;
+export function ProjectDialog({ title, description, children, onClose, className }: {
+  title: string; description?: string; children: ReactNode; onClose: () => void; className?: string;
 }) {
   const element = useRef<HTMLDialogElement>(null);
   const id = useId();
   const descriptionId = useId();
   useEffect(() => { element.current?.showModal(); }, []);
-  return <dialog className="project-dialog" ref={element} aria-labelledby={id} aria-describedby={description ? descriptionId : undefined} onCancel={event => {
+  return <dialog className={className ? 'project-dialog ' + className : 'project-dialog'} ref={element} aria-labelledby={id} aria-describedby={description ? descriptionId : undefined} onCancel={event => {
     event.preventDefault();
     onClose();
   }}>

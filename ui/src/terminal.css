@@ -1,0 +1,65 @@
+.terminal-console, .python-editor {
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: #1d242c;
+  color: #e3e9ef;
+  font: 14px/1.55 'IBM Plex Mono', monospace;
+}
+.terminal-console > header, .terminal-console > footer, .python-editor > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  background: #303b47;
+  color: #e3e9ef;
+}
+.terminal-console strong, .python-editor strong {
+  font-weight: normal;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.terminal-console button, .python-editor > header button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  padding: 2px 7px;
+  color: #fff;
+  background: #485665;
+  font: inherit;
+  cursor: pointer;
+}
+.terminal-console button:hover, .python-editor > header button:hover { background: #576d83; }
+.terminal-console pre {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 12px;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  scrollbar-width: none;
+  user-select: text;
+}
+.terminal-console footer { background: #254a59; }
+.terminal-console footer[data-state="error"] { background: #793d41; }
+.terminal-console footer[data-state="done"] { background: #24634f; }
+.terminal-console time { white-space: nowrap; }
+.terminal-preview { height: 155px; font-size: 11px; }
+.terminal-preview > header, .terminal-preview > footer, .terminal-preview pre { padding: 4px 7px; }
+.terminal-preview pre { overflow: hidden; }
+.terminal-preview footer span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.python-editor .python-buffer { flex: 1; min-height: 0; overflow: hidden; }
+.python-editor .cm-editor { height: 100%; font: inherit; }
+.python-editor .cm-scroller { font: inherit; }
+.python-editor .cm-editor.cm-focused { outline: none; }
+.python-editor .cm-panels { background: #303b47; color: #eef3f8; }
+.python-editor .cm-search input, .python-editor .cm-search button { color: #1d242c; background: #f3f6fa; }
+.python-editor .cm-search input[type=checkbox] { width: auto; }
+.python-editor > footer { background: #276a76; padding: 3px 12px; color: white; }

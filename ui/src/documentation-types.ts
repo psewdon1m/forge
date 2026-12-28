@@ -15,7 +15,7 @@ export type DocArticle = {
   sections: readonly DocSection[];
   related?: readonly string[];
   portKind?: string;
-  action?: SettingsSection | 'logs';
+  action?: SettingsSection | 'logs' | 'agents';
 };
 
 export type DocChapter = {

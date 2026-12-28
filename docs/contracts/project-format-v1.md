@@ -18,11 +18,11 @@ The tab bar plus and File → New Project open Untitled, Untitled1 and so on imm
 
 ## Documentation revisions
 
-The `forge.documents` node saves a `revisionSources` bit mask. The default is 1 for `.docs`, 2 adds `.forge` and 4 adds `.history`. Any combination from 1 through 7 is valid. Batch contains only the selected documentation files. Archive is a single ZIP with the selected folders. A run takes the canvas before publishing its outputs and clears earlier Documentation results in that snapshot. Directory inputs skip the revision destination and prior revision ZIPs. History collects files present at the start of the run.
+The `forge.documents` node always reads Assets. Individual files, note text and Schematic PDFs use root names. Directory files retain their project-relative paths through direct connections and Pool. Batch supplies the individual files. Archive is one ZIP, with the optional .forge snapshot controlled by bit 2 of `revisionSources`. New edits store 1 or 3. Older masks retain the snapshot bit. Directory inputs skip the export folder and previous revision ZIPs. A case-insensitive collision fails before publishing. A run takes the canvas before publishing its outputs and clears earlier Documentation results in the snapshot.
 
 The `.forge` section has a fresh database with a single Space revision, its viewport and saved Plain cameras. The manifest identifies the source project and revision, records component requirements and checksums of `project.json`, `workspace.sqlite` and `assets.json`. The asset list holds version metadata, node IDs, storage paths and known original paths. The snapshot stores references to managed assets without embedding their bytes.
 
-File → Restore Documentation Revision creates a project with a new ID. Forge checks the original locations authorized by the local profile and then matches files from `.docs` by size and SHA-256. When the source is unknown, the user can authorize checking saved local paths. Missing versions remain in `documentation_missing` until verified copies are reconnected. A full project archive requires all asset versions to be available.
+File → Restore Documentation Revision creates a project with a new ID. Forge checks the original locations authorized by the local profile and then matches files anywhere in the ZIP outside `.forge` by size and SHA-256. When the source is unknown, the user can authorize checking saved local paths. Missing versions remain in `documentation_missing` until verified copies are reconnected. A full project archive requires all asset versions to be available.
 
 ## Desktop panel state
 

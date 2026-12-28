@@ -582,10 +582,13 @@ fn input(content: &Content, port: &str, data_type: DataType) -> Option<usize> {
             "files",
             DataType::FileCollection | DataType::ImageCollection,
         ) => Some(1),
+        (Some(crate::workflow::TERMINAL), "files", DataType::FileCollection) => Some(1),
         (Some(crate::workflow::COMPRESSOR), "files", DataType::FileCollection) => Some(64),
         (Some(kind), "files", DataType::FileCollection | DataType::ImageCollection)
-            if kind != crate::workflow::COMPRESSOR
-                && crate::workflow::known(kind)
+            if !matches!(
+                kind,
+                crate::workflow::COMPRESSOR | crate::workflow::TERMINAL
+            ) && crate::workflow::known(kind)
                 && !crate::workflow::signal(kind) =>
         {
             Some(64)
@@ -1140,6 +1143,16 @@ fn check_endpoints(
     recipient: &Content,
     target_port: &str,
 ) -> Result<()> {
+    if portal_type(recipient) == Some(crate::workflow::TERMINAL)
+        && target_port == "files"
+        && !matches!(provider, Content::Asset { asset } if asset.format == AssetFormat::Py)
+        && !(portal_type(provider) == Some(crate::workflow::EDITOR) && source_port == "files")
+    {
+        return Err(Error::Link(
+            "LINK_INCOMPATIBLE",
+            "Connect a Python file or Editor’s Files output",
+        ));
+    }
     if portal_type(recipient) == Some(crate::workflow::EDITOR)
         && target_port == "files"
         && !matches!(provider, Content::Asset { asset } if crate::workflow::editor_format(asset.format))

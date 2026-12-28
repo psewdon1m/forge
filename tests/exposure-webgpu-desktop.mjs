@@ -24,16 +24,16 @@ try {
     ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: path.join(run, 'Profile'),
   } });
   try {
-    const first = await app.firstWindow();
-    const opened = app.waitForEvent('window', { predicate: candidate => candidate !== first });
-    await app.evaluate(({ BrowserWindow }, url) => {
+    await app.firstWindow();
+    const report = await app.evaluate(async ({ BrowserWindow }, { url, source }) => {
       const window = new BrowserWindow({ show: false, webPreferences: { backgroundThrottling: false } });
-      void window.loadURL(url);
-    }, url);
-    const page = await opened;
-    await page.waitForURL(url);
-    page.on('console', message => console.log(message.text()));
-    const report = await page.evaluate(async () => {
+      try {
+        await window.loadURL(url);
+        return await window.webContents.executeJavaScript('(' + source + ')()');
+      } finally {
+        window.destroy();
+      }
+    }, { url, source: (async () => {
       const { requestExposureGpu } = await import('/ui/src/exposure-gpu.ts');
       const { exposureDefaults, exposureSettings, measureExposure } = await import('/ui/src/exposure-analysis.ts');
       const { renderExposure } = await import('/ui/src/exposure-render.ts');
@@ -208,7 +208,7 @@ try {
       setScopeAcceleration(true);
       const recovered = Boolean(await requestExposureGpu());
       return { adapter: { vendor, architecture }, checks, reports, blackMatches, wavelength, lost, disabled, recovered };
-    });
+    }).toString() });
     await writeFile(path.join(run, 'report.json'), JSON.stringify(report, null, 2) + '\n');
     console.log(JSON.stringify({ ...report, run }, null, 2));
     assert(report.lost && report.disabled && report.recovered);

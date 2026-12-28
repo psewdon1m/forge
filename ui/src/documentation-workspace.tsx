@@ -4,19 +4,36 @@ import { Archive, ArrowDownLeft, ArrowRight, ArrowUpRight, BookOpen, Boxes, Chev
 import { dataPorts, type Port } from './data-links';
 import { applicationChapters } from './documentation-application';
 import { guide } from './documentation-guide';
+import { agentChapter } from './agent-guide';
 import { nodeChapters } from './documentation-nodes';
 import type { DocArticle, DocChapter, DocSection } from './documentation-types';
 import './documentation-workspace.css';
 
-const chapters = [...guide, ...nodeChapters, ...applicationChapters];
+const chapters = [...guide, agentChapter, ...nodeChapters, ...applicationChapters];
 const icons: Record<string, LucideIcon> = {
-  'getting-started': BookOpen, canvases: Grid2X2, files: FileText, connections: Link2, workflows: Zap,
+  agents: Network, 'getting-started': BookOpen, canvases: Grid2X2, files: FileText, connections: Link2, workflows: Zap,
   'collection-nodes': Boxes, 'analysis-nodes': Gauge, 'automation-nodes': Zap, 'research-nodes': GitBranch,
   'pipeline-reference': Network, 'settings-help': SlidersHorizontal, recovery: Archive,
 };
 const groups: DocChapter['group'][] = ['Guide', 'Reference', 'Application'];
 const articleMap = new Map(chapters.flatMap(chapter => chapter.articles.map(article => [article.id, { chapter, article }] as const)));
 const sectionId = (i: number) => 'doc-section-' + i;
+
+function articleTopics(article: DocArticle) {
+  return [
+    ...(article.portKind ? [{ id: 'doc-ports', title: 'Ports on Space' }] : []),
+    ...article.sections.map((item, i) => ({ id: sectionId(i), title: item.title })),
+    ...(article.related?.length ? [{ id: 'doc-related', title: 'Related topics' }] : []),
+  ];
+}
+
+export function documentationPath(page: string, anchor?: string) {
+  const entry = articleMap.get(page);
+  const chapter = entry?.chapter ?? chapters.find(item => item.id === page) ?? chapters[0];
+  const article = entry?.article;
+  const topics = article ? articleTopics(article) : [];
+  return { chapter, article, topics, topic: topics.find(item => item.id === anchor), chapters };
+}
 
 function displayPorts(kind: string): { inputs: Port[]; outputs: Port[] } {
   if (kind === 'asset') {
@@ -39,10 +56,12 @@ function sectionText(section: DocSection) {
 const searchIndex = [...articleMap.values()].map(({ chapter, article }) => {
   const ports = article.portKind && displayPorts(article.portKind);
   const names = ports ? [...ports.inputs, ...ports.outputs].flatMap(port => [portLabel(port), ...port.types]) : [];
+  const terms = article.sections.flatMap(section => section.terms?.map(([term]) => term) ?? []);
   return {
     chapter, article,
     title: article.title.toLowerCase(),
     summary: [article.summary, article.keywords, ...names].join(' ').toLowerCase(),
+    terms: terms.flatMap(term => term.toLowerCase().split(' / ')),
     sections: article.sections.map(sectionText).map(lines => lines.join(' ').toLowerCase()),
   };
 });
@@ -50,17 +69,19 @@ const searchIndex = [...articleMap.values()].map(({ chapter, article }) => {
 function searchArticles(query: string) {
   const words = query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
   if (!words.length) return undefined;
+  const exactTerm = query.trim().toLowerCase();
   const results = searchIndex.flatMap(entry => {
     const searchable = [entry.title, entry.summary, entry.chapter.title.toLowerCase(), ...entry.sections].join(' ');
     if (!words.every(word => searchable.includes(word))) return [];
-    const rank = words.reduce((score, word) => score + (entry.title.includes(word) ? 6 : entry.summary.includes(word) ? 2 : 0), 0);
+    const rank = words.reduce((score, word) => score + (entry.title.includes(word) ? 6 : entry.summary.includes(word) ? 2 : 0),
+      entry.terms.includes(exactTerm) ? 10 : 0);
     const section = rank < words.length * 2 ? entry.sections.findIndex(value => words.every(word => value.includes(word))) : -1;
     return [{ chapter: entry.chapter, article: entry.article, rank, section }];
   });
   return results.sort((a, b) => b.rank - a.rank || a.article.title.localeCompare(b.article.title));
 }
 
-function Section({ section, index }: { section: DocSection; index: number }) {
+export function DocumentationSection({ section, index }: { section: DocSection; index: number }) {
   return <section className="documentation-section" aria-labelledby={sectionId(index)}>
     <h3 id={sectionId(index)} tabIndex={-1}>{section.title}</h3>
     {section.paragraphs?.map(paragraph => <p key={paragraph}>{paragraph}</p>)}
@@ -69,6 +90,16 @@ function Section({ section, index }: { section: DocSection; index: number }) {
       <dt>{term}</dt><dd>{detail}</dd>
     </div>)}</dl>}
   </section>;
+}
+
+export function DocumentationOutline({ topics, onSelect }: {
+  topics: { id: string; title: string }[];
+  onSelect: (id: string) => void;
+}) {
+  return <aside className="documentation-outline"><nav aria-label="On this page">
+    <h3>On this page</h3>
+    {topics.map(topic => <button type="button" onClick={() => onSelect(topic.id)} key={topic.id}>{topic.title}</button>)}
+  </nav></aside>;
 }
 
 function NodePorts({ kind }: { kind: string }) {
@@ -100,22 +131,19 @@ type Props = {
   page: string;
   anchor?: string;
   onPage: (page: string, anchor?: string) => void;
+  query: string; onSearch: (query: string) => void;
   onAction: (action: NonNullable<DocArticle['action']>) => void;
 };
 
-export function DocumentationWorkspace({ page, anchor, onPage, onAction }: Props) {
-  const [query, setQuery] = useState('');
+export function DocumentationWorkspace({ page, anchor, onPage, onAction, query, onSearch: setQuery }: Props) {
   const scroll = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const focusNext = useRef<string | null>(undefined);
-  const active = articleMap.get(page);
-  const chapter = active?.chapter ?? chapters.find(item => item.id === page) ?? chapters[0];
-  const article = active?.article;
-  const action = article?.action;
+  const { chapter, article, topics } = documentationPath(page, anchor);
+  const action = chapter === agentChapter ? 'agents' : article?.action;
   const Icon = icons[chapter.id] ?? CircleHelp;
   const results = searchArticles(query);
-
   useLayoutEffect(() => {
     const focus = focusNext.current;
     focusNext.current = undefined;
@@ -147,12 +175,6 @@ export function DocumentationWorkspace({ page, anchor, onPage, onAction }: Props
   function openResult(result: NonNullable<typeof results>[number]) {
     open(result.article.id, result.section >= 0 ? sectionId(result.section) : undefined);
   }
-
-  const topics = article && [
-    ...(article.portKind ? [{ id: 'doc-ports', title: 'Ports on Space' }] : []),
-    ...article.sections.map((item, i) => ({ id: sectionId(i), title: item.title })),
-    ...(article.related?.length ? [{ id: 'doc-related', title: 'Related topics' }] : []),
-  ];
 
   return <main className="documentation-workspace" onKeyDown={event => {
     if (event.key.toLowerCase() === 'f' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
@@ -217,12 +239,12 @@ export function DocumentationWorkspace({ page, anchor, onPage, onAction }: Props
             <div className="documentation-title"><Icon size={24} aria-hidden /><h2 ref={heading} tabIndex={-1}>{article?.title ?? chapter.title}</h2></div>
             <p>{article?.summary ?? chapter.summary}</p>
             {action && <button type="button" className="documentation-action" onClick={() => onAction(action)}>
-              {action === 'logs' ? 'Open Logs' : 'Open this section in Settings'}<ArrowUpRight size={15} aria-hidden />
+              {action === 'agents' ? 'Open Agents' : action === 'logs' ? 'Open Logs' : 'Open this section in Settings'}<ArrowUpRight size={15} aria-hidden />
             </button>}
           </header>
           {article ? <>
             {article.portKind && <NodePorts kind={article.portKind} />}
-            {article.sections.map((section, i) => <Section key={section.title} section={section} index={i} />)}
+            {article.sections.map((section, i) => <DocumentationSection key={section.title} section={section} index={i} />)}
             {article.related?.length && <section className="documentation-section" aria-labelledby="doc-related">
               <h3 id="doc-related" tabIndex={-1}>Related topics</h3>
               <ul className="documentation-related">{article.related.map(id => {
@@ -236,10 +258,7 @@ export function DocumentationWorkspace({ page, anchor, onPage, onAction }: Props
             </button></li>)}
           </ul>}
         </article>
-        {topics && <aside className="documentation-outline"><nav aria-label="On this page">
-          <h3>On this page</h3>
-          {topics.map(topic => <button type="button" onClick={() => open(page, topic.id)} key={topic.id}>{topic.title}</button>)}
-        </nav></aside>}
+        {topics.length > 0 && <DocumentationOutline topics={topics} onSelect={id => open(page, id)} />}
       </div>}
     </div>
   </main>;

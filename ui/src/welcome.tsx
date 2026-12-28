@@ -2,9 +2,12 @@ import { ArrowUpRight, FolderOpen, Plus } from 'lucide-react';
 import type { MouseEvent } from 'react';
 import { getSmoothStepPath, Position } from '@xyflow/react';
 import { arrowPathData } from './space-arrows';
+import { schemeLabels } from './scheme-canvas';
 import type { RecentProject } from './project-api';
 
-export function GraphPreview({ graph, label = 'Project canvas fit all' }: { graph: NonNullable<RecentProject['graph']>; label?: string }) {
+export function GraphPreview({ graph, label = 'Project canvas fit all', atScale = false }: {
+  graph: NonNullable<RecentProject['graph']>; label?: string; atScale?: boolean;
+}) {
   const groups = graph.groups ?? [];
   const shapes = [...groups, ...graph.nodes];
   if (!shapes.length) return <svg viewBox="0 0 320 160" aria-hidden />;
@@ -14,7 +17,11 @@ export function GraphPreview({ graph, label = 'Project canvas fit all' }: { grap
   const width = Math.max(...shapes.map(box => box.x + box.width)) - x;
   const height = Math.max(...shapes.map(box => box.y + box.height)) - y;
   const pad = Math.max(width, height, 1) * .06;
-  return <svg viewBox={`${x - pad} ${y - pad} ${width + pad * 2} ${height + pad * 2}`} role="img" aria-label={label}>
+  const origin = groups[0] ?? { x, y, width, height };
+  const viewBox = atScale ? `${origin.x} ${origin.y} ${origin.width} ${origin.height}`
+    : `${x - pad} ${y - pad} ${width + pad * 2} ${height + pad * 2}`;
+  return <svg viewBox={viewBox} width={atScale ? origin.width : undefined} height={atScale ? origin.height : undefined}
+    overflow={atScale ? 'visible' : undefined} role="img" aria-label={label}>
     {groups.map(box => <rect key={box.id} className="minimap-node minimap-group" data-space-color={box.color} data-group-id={box.id}
       vectorEffect="non-scaling-stroke" x={box.x} y={box.y} width={box.width} height={box.height} />)}
     {graph.links.map(([from, to], index) => {
@@ -27,8 +34,16 @@ export function GraphPreview({ graph, label = 'Project canvas fit all' }: { grap
     {graph.nodes.map(box => box.arrow ? <path key={box.id} className="minimap-arrow" data-node-id={box.id}
       data-space-color={box.color} vectorEffect="non-scaling-stroke"
       d={arrowPathData(box.arrow.points.map(point => ({ x: box.x + point.x * box.width, y: box.y + point.y * box.height })))} />
-      : <rect key={box.id} className="minimap-node" data-node-id={box.id} data-space-color={box.color}
-        vectorEffect="non-scaling-stroke" x={box.x} y={box.y} width={box.width} height={box.height} />)}
+      : <g key={box.id} data-space-color={box.color}>
+        <rect className="minimap-node" data-node-id={box.id} data-space-color={box.color}
+          vectorEffect="non-scaling-stroke" x={box.x} y={box.y} width={box.width} height={box.height} />
+        {atScale && <svg x={box.x} y={box.y} width={box.width} height={box.height} overflow="hidden">
+          <text className="template-preview-title" x={10} y={Math.min(21, box.height - 4)}>
+            {box.label || (box.kind && Object.hasOwn(schemeLabels, box.kind) ? schemeLabels[box.kind as keyof typeof schemeLabels] : '')}
+          </text>
+          {box.height > 34 && <path className="template-preview-header" d={'M0 32 H' + box.width} />}
+        </svg>}
+      </g>)}
   </svg>;
 }
 

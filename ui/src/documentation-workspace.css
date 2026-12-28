@@ -6,6 +6,9 @@
   background: var(--paper);
 }
 
+.documentation-workspace, .documentation-workspace * { scrollbar-width: none; }
+.documentation-workspace::-webkit-scrollbar, .documentation-workspace *::-webkit-scrollbar { display: none; }
+
 .documentation-sidebar {
   min-width: 0;
   min-height: 0;

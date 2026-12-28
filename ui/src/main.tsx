@@ -1,4 +1,8 @@
 import React, { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { AgentsWorkspace } from './agents-workspace';
+import { AgentBridge, AgentViewport, type Preview } from './agent-bridge';
+import type { AgentSurface } from './agent-graph';
+import { TerminalView } from './terminal';
 import { formatBytes } from './byte-size';
 import { fileFilterTypes, isFileFilterKind, useFileFilterPorts, type FileFilterKind } from './file-filters';
 import type { FileFilterPorts } from './project-api';
@@ -9,7 +13,7 @@ import {
   type Edge, type EdgeChange, type EdgeProps, type Node, type NodeChange, type NodeProps,
 } from '@xyflow/react';
 import {
-  Archive, ArchiveRestore, PanelsTopLeft, Activity, ChartSpline, Waves, ChartNoAxesColumn, CircleDot, AudioLines, CalendarDays, CalendarClock, Timer, Hourglass, Bookmark, Files, Zap, FileCog, Package, ArrowDownToLine as SaveToDisk, ArrowDownToLine, ArrowLeft, ArrowUpRight, Box, Columns2, Crosshair, FileText, FolderOpen, GitBranch, Globe, Grid2X2, ListChecks, Maximize, Keyboard, Languages,
+  Terminal as TerminalIcon, Archive, ArchiveRestore, PanelsTopLeft, Activity, ChartSpline, Waves, ChartNoAxesColumn, CircleDot, AudioLines, CalendarDays, CalendarClock, Timer, Hourglass, Bookmark, Files, Zap, FileCog, Package, ArrowDownToLine as SaveToDisk, ArrowDownToLine, ArrowLeft, ArrowUpRight, Box, Columns2, Crosshair, FileText, FolderOpen, GitBranch, Globe, Grid2X2, ListChecks, Maximize, Keyboard, Languages,
   AlignJustify, Minus, Network, Palette, Play, Plus, SlidersHorizontal, X, Link2, Scan, Square, Spline, ZoomIn, ZoomOut, FilePlus, Folder, History, Info, Lightbulb, Power, Save, SaveAll, Scissors, Copy, ClipboardPaste, Trash2, Undo2, Redo2, RotateCcw, Eraser, Filter, ListFilter,
   BookOpenText, BrainCircuit, ChartBarStacked, ChartScatter, Clapperboard, FileSearch, Hand, Images, Layers, Monitor, ScanLine, ShieldCheck, ShieldOff, SquareActivity, SquareStack, StickyNote, SwatchBook, Table2, Waypoints, Workflow, Droplet, Rainbow,
 } from 'lucide-react';
@@ -46,7 +50,7 @@ import { WebSearch } from './web-search';
 import type { CalendarEntry, AssetRef, PipelineComponentId, CinemaAction, CinemaJournal, DataType, ChecklistData, ChecklistItem, DataLink, DatasetCellAddress, DatasetWorkbook, EditorDocument, FileDrop, GalleryItem, ImportProgress, LinkPort, ModelResult, PaletteColors, ProjectChange, ProjectGroup, ProjectGroupFrame, ProjectNode, ProjectNodeSize, ProjectPosition, ProjectView, ProjectViewport, RecentProject, ResearchDocument, SchemeDocument, SiteData, SourceBookmark, SpaceColor } from './project-api';
 import { LinkedNoteValues, NoteInputContext, liveNoteLinks } from './note-input';
 import { checklistSummary, checklistType } from './checklist';
-import { CanvasTextCard, CardOutputs, InlineEditingContext, SpacePort, outputLabel } from './canvas-text-card';
+import { CanvasPreviewContext, CanvasTextCard, CardOutputs, InlineEditingContext, SpacePort, outputLabel } from './canvas-text-card';
 import { CanvasCopyPreview, useCanvasCopyDrag } from './canvas-copy-drag';
 import { useCardResize } from './card-resize';
 import { ArrowDraft, ArrowPath, EditableArrowPath, arrowGeometry, arrowType, arrowInstruction, completeArrow, finishArrow, readArrow, type ArrowDrawing, type ArrowKind } from './space-arrows';
@@ -74,19 +78,20 @@ import { RedactionPlain } from './redaction-plain';
 import { ComparisonCardPreview, ComparisonPlain, ComparisonSources } from './comparison-plain';
 import { CanvasFilePreview } from './canvas-file-preview';
 import { EditorCardPreview, type EditorInput } from './editor-card-preview';
-import { DiagnosticsLogs } from './diagnostics-logs';
+import { DiagnosticsLogs, shortcutFilters } from './diagnostics-logs';
 import { DesktopPreferencesContext, useHardwareAcceleration, useSettings } from './use-settings';
 import { useHotkeys } from './hotkeys';
 import { OperationNotice, useOperationNotices } from './notifications';
 import { SpaceCommandMenu, SpaceMinimap, spaceColors, spaceNodeSize } from './space-navigation';
 import { useSpacePreviewVisibility } from './space-preview-visibility';
 import { SpaceProjectResources } from './project-resources';
-import { SettingsWorkspace, type SettingsSection } from './settings-workspace';
-import { DocumentationWorkspace } from './documentation-workspace';
-import { TemplateDialog, TemplatesWorkspace, useTemplates } from './templates';
+import { SettingsWorkspace, settingsSections, type SettingsSection } from './settings-workspace';
+import { DocumentationWorkspace, documentationPath } from './documentation-workspace';
+import { TemplateDialog, TemplatesWorkspace, useTemplates, templateNames, modelNames } from './templates';
 import { ControlHelp } from './control-help';
 import { nodeSummaries } from './documentation-nodes';
-import { ProjectChrome, ProjectDialog, type Command, type CommandGroup, type ProjectTab } from './project-chrome';
+import { agentArticles } from './agent-guide';
+import { ProjectChrome, ProjectDialog, type PathPart, type Command, type CommandGroup, type ProjectTab } from './project-chrome';
 import { isPlainBackWheel, PlainPane, plainWheelPause } from './plain-pane';
 const DatasetPlain = React.lazy(() => import('./dataset-plain').then(module => ({ default: module.DatasetPlain })));
 const SchemePlain = React.lazy(() => import('./scheme-plain'));
@@ -110,9 +115,10 @@ type CardKind = ScopeKind | AudioScopeKind | WorkflowKind | FileFilterKind | 'co
 type CardData = { linkReport?: LinkInspectionReport; missingAssets?: string[]; exposure?: ExposureSettings; typing?: TypingDocument; translation?: TranslationDocument; kind: CardKind; title: string; description: string; color?: SpaceColor; routedType?: DataType; poolOutputs?: Port[]; calendar?: CalendarEntry[]; sources?: SourceBookmark[]; workflow?: { config: WorkflowConfig; count: number; outputVersion?: string; layoutImports?: GalleryItem[] }; provisional?: boolean; size?: ProjectNodeSize; previewLines?: string[]; arrow?: ArrowDrawing; checklist?: ChecklistData; directoryScope?: DirectoryScope; dataset?: DatasetWorkbook; datasetSheetSources?: Record<number, string>; scheme?: SchemeDocument; site?: SiteData; cinema?: CinemaJournal; research?: ResearchDocument; results?: ModelResult[]; editor?: EditorDocument; editorInput?: EditorInput; editorOutput?: AssetRef; pipelineInput?: [string, AssetRef]; images?: GalleryItem[]; paletteColors?: PaletteColors; asset?: AssetRef; groupId?: string };
 type AddKind = ScopeKind | AudioScopeKind | WorkflowKind | FileFilterKind | 'color' | 'indicator' | 'calendar' | 'sources' | 'note' | 'checklist' | 'directory' | 'gallery' | 'dataset' | 'scheme' | 'site' | 'cinemaViewer' | 'research' | 'intelligent' | 'editor' | 'git' | 'referenceMonitor' | 'typingTrainer' | 'translationTrainer' | 'pool' | AnalysisKind;
 type CardNode = Node<CardData & { metadataPrivateData?: boolean; legacyGroup?: boolean }, 'card' | 'groupFrame'>;
-type Destination = 'Welcome' | 'Projects' | 'Space' | 'Settings' | 'Logs' | 'Documentation' | 'Templates';
+type Destination = 'Welcome' | 'Projects' | 'Space' | 'Settings' | 'Logs' | 'Documentation' | 'Templates' | 'Agents';
 type WorkspaceLocation = { page: Destination; plain?: string; inline?: string; settings?: SettingsSection;
-  component?: PipelineComponentId; documentation?: string; documentationAnchor?: string; logQuery?: string };
+  component?: PipelineComponentId; documentation?: string; documentationAnchor?: string; logQuery?: string;
+  agent?: string; library?: 'space' | 'pipeline' };
 type SpaceMenu = { mode: 'context' | 'objects'; screen: ProjectPosition }
   | { mode: 'selection'; screen: ProjectPosition; selectionIds: string[] }
   | { mode: 'color'; screen: ProjectPosition; selectionIds: string[] }
@@ -133,7 +139,7 @@ const kindLabel: Record<CardKind, string> = {
   layout: 'Framework', documents: 'Documentation', converter: 'Converter', compressor: 'Compressor', saver: 'Saver', metadataCleaner: 'Metadata Cleaner',
   contentRedaction: 'Content Redaction',
   semanticDeidentification: 'Retired node',
-  signalButton: 'Signal Button', signalSchedule: 'Signal Schedule', signalTimer: 'Signal Timer', signalDelay: 'Signal Delay', indicator: 'Indicator', simpleEditor: 'Editor',
+  terminal: 'Terminal', signalButton: 'Signal Button', signalSchedule: 'Signal Schedule', signalTimer: 'Signal Timer', signalDelay: 'Signal Delay', indicator: 'Indicator', simpleEditor: 'Editor',
   fileTypeFilter: 'File Type Filter', fileExtensionFilter: 'File Extension Filter',
   calendar: 'Calendar', sources: 'Sources', notes: 'Note', asset: 'File', checklist: 'Checklist', directory: 'Directory', gallery: 'Gallery', dataset: 'Dataset', scheme: 'Schematic', site: 'Web', cinemaViewer: 'Cinema', collection: 'Gallery',
   research: 'Research', intelligent: 'Intelligent', editor: 'Pipeline', git: 'Git', analysis: 'Palette', palette: 'Palette', metadata: 'Metadata Inspection', linkInspection: 'Link Inspection', comparison: 'Comparison', arrow: 'Arrow', group: 'Group', junction: 'Junction', pool: 'Pool', unresolved: 'Unavailable Plain',
@@ -145,12 +151,33 @@ const kindIcon = {
   layout: PanelsTopLeft, documents: Files, converter: FileCog, compressor: Package, saver: SaveToDisk, metadataCleaner: Eraser,
   contentRedaction: ScanLine,
   semanticDeidentification: ShieldOff,
-  signalButton: Zap, signalSchedule: CalendarClock, signalTimer: Timer, signalDelay: Hourglass, indicator: Lightbulb, simpleEditor: SlidersHorizontal,
+  terminal: TerminalIcon, signalButton: Zap, signalSchedule: CalendarClock, signalTimer: Timer, signalDelay: Hourglass, indicator: Lightbulb, simpleEditor: SlidersHorizontal,
   fileTypeFilter: Filter, fileExtensionFilter: ListFilter,
   calendar: CalendarDays, sources: Bookmark, notes: StickyNote, asset: FileText, checklist: ListChecks, directory: FolderOpen, gallery: Grid2X2, dataset: Table2, scheme: Network, site: Globe, cinemaViewer: Clapperboard, collection: Images,
   research: BookOpenText, intelligent: BrainCircuit, editor: Workflow, git: GitBranch, analysis: ChartScatter, palette: Palette, metadata: FileSearch, linkInspection: ShieldCheck, comparison: Columns2, arrow: ArrowUpRight, group: Square, junction: Waypoints, pool: Layers, unresolved: Box,
 };
 const plainTypes: Record<Exclude<AddKind, 'note'>, string> = { ...scopeTypes, color: colorType, referenceMonitor: referenceMonitorType, typingTrainer: typingTrainerType, translationTrainer: translationTrainerType, ...audioScopeTypes, ...workflowTypes, ...fileFilterTypes, indicator: indicatorType, calendar: 'forge.calendar', sources: 'forge.sources', checklist: checklistType, directory: directoryType, gallery: galleryType, dataset: datasetType, scheme: schemeType, site: siteType, cinemaViewer: cinemaType, research: researchType, intelligent: intelligentType, editor: editorType, git: gitType, pool: poolType, ...analysisTypes };
+function newSpaceNode(kind: AddKind, position: ProjectPosition, site?: SiteData): ProjectNode {
+  return {
+    id: crypto.randomUUID(), position, label: kind === 'note' ? 'Untitled note' : kindLabel[kind],
+    content: kind === 'note' ? { kind: 'note', text: '' } : {
+      kind: 'portal', plainId: crypto.randomUUID(), typeId: plainTypes[kind],
+      schemaVersion: 1, payload: kind === 'dataset' ? '{"columns":[],"rows":[]}'
+        : kind === 'calendar' ? '{"entries":[]}'
+        : kind === 'pool' ? 'null'
+        : kind === 'scheme' ? '{"elements":[],"lines":[],"viewport":{"x":0,"y":0,"zoom":1}}'
+        : kind === 'site' ? JSON.stringify(site ?? { reference: null })
+        : kind === 'cinemaViewer' ? JSON.stringify({ url: null, sessions: [] })
+        : kind === 'research' ? '{"sources":[],"citations":[],"conclusions":[]}'
+        : kind === 'intelligent' ? '{"results":[]}'
+        : kind === 'editor' ? JSON.stringify({ recipe: null, exports: [], canvas: newEditorCanvas() } satisfies EditorDocument)
+        : kind === 'palette' ? JSON.stringify({ colors: defaultPaletteColors })
+        : kind === 'metadataCleaner' ? '{"config":{"cleanerOptionsSchemaVersion":2,"mode":"safe"}}'
+        : kind === 'checklist' || kind === 'gallery' ? '{"items":[]}' : '{}',
+    },
+  };
+}
+
 const fixture = new URLSearchParams(location.search).get('fixture');
 const fitShortcutLabel = 'Space × 2';
 const largeFixture = fixture === '500';
@@ -204,21 +231,24 @@ const EditorImagesContext = React.createContext<ReturnType<typeof editorImages>>
 
 const SpaceArrowEdit = React.createContext<(id: string, drawing: ArrowDrawing) => void>(() => {});
 
-function Card({ id, data, selected, width, height, positionAbsoluteX, positionAbsoluteY }: NodeProps<CardNode>) {
+function Card({ id, data, selected, width, height, positionAbsoluteX, positionAbsoluteY }:
+  Pick<NodeProps<CardNode>, 'id' | 'data' | 'selected' | 'width' | 'height' | 'positionAbsoluteX' | 'positionAbsoluteY'>) {
+  const draggingPreview = React.useContext(CanvasPreviewContext);
   const updateNodeInternals = useUpdateNodeInternals();
   const filter = isFileFilterKind(data.kind);
   const filterState = React.useContext(FileFilterPortsContext)[id];
   const handleKey = filter ? filterState?.outputs.map(port => port.id).join(',') ?? ''
     : data.kind === 'simpleEditor' ? data.editorInput?.asset.format ?? '' : data.poolOutputs?.map(port => port.id).join(',');
   useLayoutEffect(() => {
-    if (handleKey !== undefined) updateNodeInternals(id);
-  }, [id, handleKey, updateNodeInternals]);
+    if (!draggingPreview && handleKey !== undefined) updateNodeInternals(id);
+  }, [draggingPreview, id, handleKey, updateNodeInternals]);
   const Icon = kindIcon[data.kind];
   const isNote = data.kind === 'notes';
   const isChecklist = data.kind === 'checklist';
   const hasGalleryMedia = Boolean(data.images?.length);
   const { getZoom } = useReactFlow();
-  const sizing = React.useContext(CardResizeContext);
+  const cardSizing = React.useContext(CardResizeContext);
+  const sizing = draggingPreview ? undefined : cardSizing;
   const editArrow = React.useContext(SpaceArrowEdit);
   const palette = React.useContext(PalettePreviewContext).get(id);
   const metadata = React.useContext(MetadataPreviewContext).get(id);
@@ -232,7 +262,7 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
   const isScope = scopeKind(data.kind);
   const audioSource = React.useContext(AudioScopeSourceContext).get(id);
   const isAudioScope = audioScopeKind(data.kind);
-  const preview = useSpacePreviewVisibility(Boolean(data.asset || data.editor || data.editorInput || data.images || data.dataset || isScope || isAudioScope || isNote ||
+  const preview = useSpacePreviewVisibility(!draggingPreview && Boolean(data.asset || data.editor || data.editorInput || data.images || data.dataset || isScope || isAudioScope || isNote ||
     data.kind === 'directory' || data.kind === 'metadata' || data.kind === 'comparison' || data.kind === 'converter' ||
     data.kind === 'metadataCleaner' || data.kind === 'pool' || data.kind === 'layout'));
   const resizing = useCardResize(data.kind === 'junction' ? 24 : data.arrow ? 40 : isChecklist ? 224 : 152, getZoom,
@@ -274,7 +304,7 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
   if (isNote || data.checklist) return <CanvasTextCard id={id} title={data.title} text={data.description} checklist={data.checklist}
     selected={selected ?? false} ready={Boolean(width && height)} cardRef={resizing.card} bodyRef={preview.observe}
     size={dimensions && { width: dimensions.width, minHeight: isNote ? undefined : dimensions.height }}
-    resizeHandle={resizeHandle} noteValues={isNote && <LinkedNoteValues nodeId={id} active={preview.near} />}
+    resizeHandle={resizeHandle} noteValues={!draggingPreview && isNote && <LinkedNoteValues nodeId={id} active={preview.near} />}
     connectable={!data.provisional} spaceColor={data.color} />;
   const ports = dataPorts(data.kind, data.asset?.format ?? data.editorInput?.asset.format, data.routedType, fileFilterOutputPorts(filterState));
   if (data.kind === 'indicator') return <SignalIndicator title={data.title} selected={selected} color={data.color}
@@ -283,7 +313,8 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
   if (isSignalKind(data.kind)) return <SignalControls kind={data.kind} title={data.title} selected={selected} color={data.color}
     settings={data.workflow?.config ?? {}} nextAt={workflow?.signalSchedules[id]}
     schedules={workflow?.calendarSchedules.get(id)}
-    disabled={!workflow || workflow.busy || (data.kind === 'signalButton' ? workflow.signalLocked : Boolean(sizing?.disabled))}
+    disabled={!workflow || (workflow.busy && !(data.kind === 'signalButton' &&
+      [...workflow.status.values()].some(status => status.terminal && status.state === 'running'))) || (data.kind === 'signalButton' ? workflow.signalLocked : Boolean(sizing?.disabled))}
     status={workflow?.status.get(id)} onSave={config => workflow?.save(id, config) ?? Promise.resolve(false)}
     onRun={() => workflow?.run(id, true)}
     input={ports.inputs[0] && <SpacePort type="target" port={ports.inputs[0]} connectable={!data.provisional} />}
@@ -355,6 +386,8 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
           projectId={sizing?.projectId} linkedExportPath={workflow.linkedExportPaths.get(id)}
           settings={data.workflow.config} disabled={workflow.busy || Boolean(sizing?.disabled)}
           status={workflow.status.get(id)} onSave={config => workflow.save(id, config)} onRun={() => workflow.run(id)} />
+        : data.kind === 'terminal' && sizing?.projectId ? <TerminalView preview projectId={sizing.projectId} nodeId={id}
+          name={data.editorInput?.asset.name} status={workflow?.status.get(id)} />
         : data.kind === 'simpleEditor' ? data.editorInput && sizing?.projectId
           ? <>
             <EditorCardPreview key={sizing.projectId + ':' + data.editorInput.nodeId + ':' + data.editorInput.asset.versionId}
@@ -689,6 +722,8 @@ function Workspace() {
   const [workflowStatus, setWorkflowStatus] = useState(new Map<string, WorkflowStatus>());
   const [redactionChanges, setRedactionChanges] = useState(new Map<string, number>());
   const [workflowBusy, setWorkflowBusy] = useState(false);
+  const [agentPreview, setAgentPreview] = useState<Preview>();
+  const workflowRequests = useRef(0);
   const [signalSchedules, setSignalSchedules] = useState<Record<string, number>>({});
   const [webSearchLocation, setWebSearchLocation] = useState<ProjectPosition>();
   const [projectDialog, setProjectDialog] = useState<'save-draft' | 'revert' | 'info'>();
@@ -710,6 +745,11 @@ function Workspace() {
   const [selectedComponent, setSelectedComponent] = useState<PipelineComponentId>();
 
   const [navigationHistory, setNavigationHistory] = useState<WorkspaceLocation[]>([]);
+  const fileOrigin = useRef<WorkspaceLocation | undefined>(undefined);
+  const [sectionQuery, setSectionQuery] = useState('');
+  const searching = Boolean(sectionQuery.trim());
+  const [logDetail, setLogDetail] = useState<string>();
+  const [templateCanvas, setTemplateCanvas] = useState<'space' | 'pipeline'>('space');
   function openComponentSettings(id: PipelineComponentId) {
     navigate('Settings', { settings: 'components', component: id });
   }
@@ -721,6 +761,7 @@ function Workspace() {
   }, []);
   const [initialLogsQuery, setInitialLogsQuery] = useState('');
   const [documentationPage, setDocumentationPage] = useState('quick-start');
+  const [agentPage, setAgentPage] = useState('agent-bridge');
   const [documentationAnchor, setDocumentationAnchor] = useState<string>();
   const sourcesBack = useRef<(() => void) | undefined>(undefined);
   const logsBack = useRef<(() => boolean) | undefined>(undefined);
@@ -907,20 +948,56 @@ function Workspace() {
     void setViewport(viewport);
   }, [destination, projectTitle, realProject, setViewport, tabs]);
 
+  const backFromFile = useEffectEvent((event: WheelEvent) => {
+    if (destination === 'Space' || destination === 'Welcome' || openMenuCount || projectDialog || closeIntent ||
+        workingProject.current || !(event.target instanceof Element) ||
+        !event.target.closest('.app-body, .window-breadcrumbs') ||
+        event.target.closest('dialog, [role="dialog"], [role="menu"], [popover]:popover-open')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    plainWheelUntil.current = performance.now() + plainWheelPause;
+    returnToProject();
+    return true;
+  });
+
   useEffect(() => {
+    let leftAlt = false;
+    let returnedFromFile = false;
+    const resetAlt = () => {
+      leftAlt = false;
+      returnedFromFile = false;
+    };
+    const trackAlt = (event: KeyboardEvent) => {
+      if (event.code !== 'AltLeft') return;
+      if (event.type === 'keyup') resetAlt();
+      else leftAlt = true;
+    };
     function stopRemainingWheel(event: WheelEvent) {
-      if (performance.now() >= plainWheelUntil.current || !(event.target instanceof Element) ||
-        !canvasElement.current?.contains(event.target)) return;
       if (!isPlainBackWheel(event)) {
+        returnedFromFile = false;
         plainWheelUntil.current = 0;
         return;
       }
+      // A slow renderer can deliver a second wheel event long after the canvas is visible.
+      if (!returnedFromFile && performance.now() >= plainWheelUntil.current) {
+        if (leftAlt) returnedFromFile = backFromFile(event) === true;
+        return;
+      }
+      if (!(event.target instanceof Element) || !event.target.closest('.app-body, .window-breadcrumbs')) return;
       plainWheelUntil.current = performance.now() + plainWheelPause;
       event.preventDefault();
       event.stopPropagation();
     }
+    window.addEventListener('keydown', trackAlt, true);
+    window.addEventListener('keyup', trackAlt, true);
+    window.addEventListener('blur', resetAlt);
     window.addEventListener('wheel', stopRemainingWheel, { capture: true, passive: false });
-    return () => window.removeEventListener('wheel', stopRemainingWheel, true);
+    return () => {
+      window.removeEventListener('keydown', trackAlt, true);
+      window.removeEventListener('keyup', trackAlt, true);
+      window.removeEventListener('blur', resetAlt);
+      window.removeEventListener('wheel', stopRemainingWheel, true);
+    };
   }, []);
 
   useEffect(() => { document.title = 'Forge ' + (appVersion || appChannel) + ' / ' + projectTitle; }, [projectTitle]);
@@ -976,7 +1053,7 @@ function Workspace() {
     return () => { valid = false; };
   }, [destination, recentRefresh]);
 
-  const commit = useCallback((change: ProjectChange, applyToUi: () => void | Promise<void>, onFailure?: () => void, label?: string, quiet = false) => {
+  const commit = useCallback((change: ProjectChange, applyToUi: () => void | Promise<void>, onFailure?: () => void, label?: string, quiet = false, agentRequestId?: string) => {
     if (workingProject.current) return Promise.resolve(false);
     if (!realProject || !window.forge) return Promise.resolve(applyToUi()).then(() => true);
     const api = window.forge.project;
@@ -992,7 +1069,7 @@ function Workspace() {
     notify(action, 'running');
     setPendingWrites(count => count + 1);
     const saving = writeQueue.current.then(async () => {
-      const reply = await api.apply({ projectId: savingProjectId, operationId, baseRevision: revision.current, change });
+      const reply = await api.apply({ projectId: savingProjectId, operationId, baseRevision: revision.current, change, agentRequestId });
       if (!reply.ok) {
         lastSaveFailed.current = true;
         onFailure?.();
@@ -1020,7 +1097,8 @@ function Workspace() {
     addObject('linkInspection', undefined, { openAfterCreate: true, inspectAddress: { address, origin } });
   }
 
-  function addObject(kind: AddKind, screen?: ProjectPosition, { site, connection, openAfterCreate, inspectAddress }: {
+  function addObject(kind: AddKind, screen?: ProjectPosition, { site, connection, openAfterCreate, inspectAddress, dropped }: {
+    dropped?: boolean;
     inspectAddress?: { address: string; origin?: LinkOrigin };
     site?: SiteData;
     connection?: { port: LinkPort; direction: 'source' | 'target'; otherPort: string };
@@ -1031,25 +1109,8 @@ function Workspace() {
     const visible = screenToFlowPosition({ x: Math.min(window.innerWidth - 268, 190), y: 330 });
     const bottom = nodes.reduce((largest, node) => Math.max(largest,
       node.position.y + (node.measured?.height ?? node.data.size?.height ?? 150)), visible.y - 32);
-    const position = screen ? screenToFlowPosition(screen, { snapToGrid: snap }) : { x: visible.x, y: bottom + 32 };
-    const node: ProjectNode = {
-      id: crypto.randomUUID(), position, label: kind === 'note' ? 'Untitled note' : kindLabel[kind],
-      content: kind === 'note' ? { kind: 'note', text: '' } : {
-        kind: 'portal', plainId: crypto.randomUUID(), typeId: plainTypes[kind],
-        schemaVersion: 1, payload: kind === 'dataset' ? '{"columns":[],"rows":[]}'
-          : kind === 'calendar' ? '{"entries":[]}'
-          : kind === 'pool' ? 'null'
-          : kind === 'scheme' ? '{"elements":[],"lines":[],"viewport":{"x":0,"y":0,"zoom":1}}'
-          : kind === 'site' ? JSON.stringify(site ?? { reference: null })
-          : kind === 'cinemaViewer' ? JSON.stringify({ url: null, sessions: [] })
-          : kind === 'research' ? '{"sources":[],"citations":[],"conclusions":[]}'
-          : kind === 'intelligent' ? '{"results":[]}'
-          : kind === 'editor' ? JSON.stringify({ recipe: null, exports: [], canvas: newEditorCanvas() } satisfies EditorDocument)
-          : kind === 'palette' ? JSON.stringify({ colors: defaultPaletteColors })
-          : kind === 'metadataCleaner' ? '{"config":{"cleanerOptionsSchemaVersion":2,"mode":"safe"}}'
-          : kind === 'checklist' || kind === 'gallery' ? '{"items":[]}' : '{}',
-      },
-    };
+    const position = screen ? screenToFlowPosition(screen, { snapToGrid: snap && !dropped }) : { x: visible.x, y: bottom + 32 };
+    const node = newSpaceNode(kind, position, site);
     function addToSpace(card: CardNode) {
       setNodes(current => [...current.map(item => ({ ...item, selected: false })), { ...card, selected: true }]);
       const bounds = canvasElement.current?.getBoundingClientRect();
@@ -1101,6 +1162,7 @@ function Workspace() {
     setLinkPanel(false);
     resetPlains();
     notify(action, warning ? 'warning' : 'success', warning);
+    fileOrigin.current = undefined;
     if (!sameProject) {
       setNavigationHistory([]);
       linkDrafts.current.clear();
@@ -1154,6 +1216,13 @@ function Workspace() {
       if (target?.kind !== 'simpleEditor' || link.target.portId !== 'files') continue;
       const asset = cards.get(link.source.nodeId)?.asset;
       if (asset) target.editorInput = { nodeId: link.source.nodeId, asset };
+    }
+    for (const link of view.space.links ?? []) {
+      const target = cards.get(link.target.nodeId);
+      if (target?.kind !== 'terminal' || link.target.portId !== 'files') continue;
+      const source = cards.get(link.source.nodeId);
+      if (source?.asset) target.editorInput = { nodeId: link.source.nodeId, asset: source.asset };
+      else target.editorInput = source?.editorInput;
     }
     setNodes(current => {
       // Retain known card bounds while Chromium skips layout of offscreen previews.
@@ -1346,18 +1415,22 @@ function Workspace() {
   }
 
   const backgroundProjects = useRef(Promise.resolve());
+  async function openBackground(id: string, draft = false) {
+    const api = window.forge?.project;
+    if (!api) throw new Error('Open Forge Desktop first.');
+    const reply = await api.openInBackground({ id, draft });
+    if (!reply.ok) throw new Error(reply.error.message);
+    setTabs(current => current.some(tab => tab.id === id) ? current : [...current, reply.value]);
+    setProjectMessage('');
+    return reply.value;
+  }
   function openProjectCard(id: string, draft: boolean, background: boolean) {
     if (!background) {
       void chooseProject(draft ? { draftId: id } : { recentId: id });
       return;
     }
-    const api = window.forge?.project;
-    if (!api) return;
     backgroundProjects.current = backgroundProjects.current.then(async () => {
-      const reply = await api.openInBackground({ id, draft });
-      if (!reply.ok) { setProjectMessage(reply.error.message); return; }
-      setTabs(current => current.some(tab => tab.id === id) ? current : [...current, reply.value]);
-      setProjectMessage('');
+      await openBackground(id, draft);
     }).catch(() => setProjectMessage('Forge could not open the project in a background tab.'));
   }
 
@@ -1447,6 +1520,7 @@ function Workspace() {
     plainReturnFocus.current = undefined;
     resetPlains();
     resetInlineEditors();
+    fileOrigin.current = undefined;
     setNavigationHistory([]);
     restoredViewport.current = { x: 0, y: 0, zoom: 1 };
     setZoom(1);
@@ -1866,7 +1940,7 @@ function Workspace() {
     setDirtyPlains(dirtyPlainsRef.current);
   }
 
-  function applySpaceChange(change: ProjectChange, preserveSelection: boolean | Set<string> = false, afterSave?: () => void) {
+  function applySpaceChange(change: ProjectChange, preserveSelection: boolean | Set<string> = false, afterSave?: () => void, agentRequestId?: string) {
     const api = window.forge?.project;
     if (!api || !realProject || pendingWrites > 0 || working) return Promise.resolve(false);
     const selectedIds = preserveSelection instanceof Set ? preserveSelection :
@@ -1877,7 +1951,7 @@ function Workspace() {
       if (!reply.ok) throw new Error('Could not reload project');
       syncSpace(reply.value, selectedIds);
       afterSave?.();
-    });
+    }, undefined, undefined, false, agentRequestId);
   }
 
   function connectPorts(source: LinkPort, target: LinkPort) {
@@ -1930,7 +2004,7 @@ function Workspace() {
     void deleteNodes(ids);
   }
 
-  async function deleteNodes(ids: string[]) {
+  async function deleteNodes(ids: string[], agentRequestId?: string) {
     const deleting = new Set(ids);
     const stored = storedSpaceGroups();
     const groups = reconcileGroupMembers(stored, spaceGroupObjects());
@@ -1959,7 +2033,7 @@ function Workspace() {
         if (!reply.ok) throw new Error('Could not reload project');
         syncSpace(reply.value, selected);
       } else setEdges(current => current.filter(edge => !deleting.has(edge.source) && !deleting.has(edge.target)));
-    });
+    }, undefined, undefined, false, agentRequestId);
   }
 
   function createGroup(frame: ProjectGroupFrame) {
@@ -2021,7 +2095,7 @@ function Workspace() {
     return { nodes: copied, groups, links };
   }
 
-  async function saveSpaceTemplate(groupId: string) {
+  async function saveSpaceTemplate(groupId: string, name?: string) {
     const project = projectId.current;
     const api = window.forge?.project;
     if (!api || !project || pendingWrites || workingProject.current) return;
@@ -2044,7 +2118,13 @@ function Workspace() {
       return [members.get(port.nodeId) + ' · ' + port.portId + (incoming ? ' (input)' : ' (output)')];
     });
     const sizes = Object.fromEntries(nodes.filter(node => members.has(node.id)).map(node => [node.id, spaceNodeSize(node)]));
-    templates.save({ canvas: 'space', projectId: project, baseRevision: reply.value.revision, graph, sizes, inputs });
+    const snapshot = { canvas: 'space' as const, projectId: project, baseRevision: reply.value.revision, graph, sizes, inputs };
+    if (name) {
+      const saved = await api.saveTemplate({ ...snapshot, name });
+      if (!saved.ok) throw new Error(saved.error.message);
+      return saved.value;
+    }
+    templates.save(snapshot);
   }
 
   async function copySelection(selectionIds = selection.map(node => node.id)) {
@@ -2450,6 +2530,7 @@ function Workspace() {
     setNodes(sample.map(node => ({ ...node, data: { ...node.data }, position: { ...node.position } })));
     setEdges([{ id: 'sample-link', source: 'gallery', target: 'palette', ...defaultEdgeOptions }]);
     setProjectTitle('Production workspace');
+    fileOrigin.current = undefined;
     setNavigationHistory([]);
     resetPlains();
     setDestination('Space');
@@ -2461,12 +2542,17 @@ function Workspace() {
       case 'Settings': return { page: destination, settings: settingsSection, component: selectedComponent };
       case 'Documentation': return { page: destination, documentation: documentationPage, documentationAnchor };
       case 'Logs': return { page: destination, logQuery: initialLogsQuery };
+      case 'Agents': return { page: destination, agent: agentPage };
+      case 'Templates': return { page: destination, library: templateCanvas };
       default: return { page: destination };
     }
   }
 
-  function showLocation(next: WorkspaceLocation) {
+  function showLocation(next: WorkspaceLocation, previous = currentLocation()) {
+    setSectionQuery('');
     setSpaceMenu(undefined);
+    if (next.page === 'Space' || next.page === 'Welcome') fileOrigin.current = undefined;
+    else if (destination === 'Space' || destination === 'Welcome') fileOrigin.current = previous;
     if (next.page !== 'Space' && destination === 'Space') {
       if (!opened) restoredViewport.current = getViewport();
       dismissInlineEditor();
@@ -2484,6 +2570,8 @@ function Workspace() {
       setDocumentationAnchor(next.documentationAnchor);
     }
     if (next.page === 'Logs') setInitialLogsQuery(next.logQuery ?? '');
+    if (next.page === 'Agents') setAgentPage(next.agent ?? agentPage);
+    if (next.page === 'Templates') setTemplateCanvas(next.library ?? (openedNode?.data.editor ? 'pipeline' : 'space'));
     setDestination(next.page);
   }
 
@@ -2492,15 +2580,30 @@ function Workspace() {
     const previous = currentLocation();
     const next: WorkspaceLocation = page === 'Settings' ? { page, settings: settingsSection, ...details }
       : page === 'Documentation' ? { page, documentation: documentationPage, ...details }
-      : page === 'Logs' ? { page, logQuery: '', ...details } : { page, ...details };
+      : page === 'Logs' ? { page, logQuery: '', ...details }
+      : page === 'Agents' ? { page, agent: agentPage, ...details }
+      : page === 'Templates' ? { page, library: openedNode?.data.editor ? 'pipeline' : 'space', ...details }
+      : { page, ...details };
     if (previous.page === next.page && previous.plain === next.plain && previous.inline === next.inline && previous.settings === next.settings &&
       previous.component === next.component && previous.documentation === next.documentation &&
-      previous.documentationAnchor === next.documentationAnchor && previous.logQuery === next.logQuery) return;
+      previous.documentationAnchor === next.documentationAnchor && previous.logQuery === next.logQuery &&
+      previous.agent === next.agent && previous.library === next.library) {
+      setSectionQuery('');
+      return;
+    }
     const finish = () => {
       setNavigationHistory(history => [...history.slice(-99), previous]);
-      showLocation(next);
+      showLocation(next, previous);
     };
     if (page !== 'Space' || leaveCard(false, finish)) finish();
+  }
+
+  function returnToProject() {
+    if (workingProject.current) return;
+    const origin = fileOrigin.current ?? { page: realProject ? 'Space' : 'Welcome' };
+    const index = navigationHistory.lastIndexOf(origin);
+    setNavigationHistory(index < 0 ? [] : navigationHistory.slice(0, index));
+    showLocation(origin);
   }
 
   function goBack() {
@@ -2588,24 +2691,28 @@ function Workspace() {
     finally { setPendingWrites(count => count - 1); }
   }
 
-  async function runPipelineBatch(id: string) {
+  async function runPipelineBatch(id: string, agentRequestId?: string) {
     const api = window.forge?.project;
-    if (!api || pendingWrites || workingProject.current) return;
+    if (!api || pendingWrites || workingProject.current) return false;
     const active = projectId.current;
     setPendingWrites(count => count + 1);
     notify('Pipeline batch', 'running');
     try {
-      const reply = await api.runPipelineBatch({ projectId: active, nodeId: id, baseRevision: revision.current, operationId: crypto.randomUUID() });
-      if (projectId.current !== active) return;
+      const reply = await api.runPipelineBatch({ agentRequestId, projectId: active, nodeId: id, baseRevision: revision.current, operationId: crypto.randomUUID() });
+      if (projectId.current !== active) return false;
       if (!reply.ok) {
         notify('Pipeline batch', 'failed', reply.error.message);
         if (reply.error.code === 'PIPELINE_COMPONENT_REQUIRED' && reply.error.message.includes('SAM 3')) openComponentSettings('sam3');
-        return;
+        return false;
       }
       revision.current = reply.value.revision;
       syncSpace(reply.value, new Set([id]));
       notify('Pipeline batch', 'success');
-    } catch { if (projectId.current === active) notify('Pipeline batch', 'failed', 'Pipeline batch failed.'); }
+      return true;
+    } catch {
+      if (projectId.current === active) notify('Pipeline batch', 'failed', 'Pipeline batch failed.');
+      return false;
+    }
     finally { setPendingWrites(count => count - 1); }
   }
 
@@ -2634,7 +2741,10 @@ function Workspace() {
   async function runWorkflow(id: string, afterWrites = false, layoutExport?: LayoutExportRequest) {
     const api = window.forge?.project;
     const project = projectId.current;
-    if (!api || workflowBusy || (!afterWrites && pendingWrites > 0)) return;
+    const queuePulse = nodes.find(node => node.id === id)?.data.kind === 'signalButton' &&
+      [...workflowStatus.values()].some(status => status.terminal && status.state === 'running');
+    if (!api || (workflowBusy && !queuePulse) || (!afterWrites && pendingWrites > 0)) return;
+    workflowRequests.current++;
     setWorkflowBusy(true);
     setWorkflowStatus(current => new Map(current).set(id, { state: 'running' }));
     try {
@@ -2658,7 +2768,9 @@ function Workspace() {
       });
     } catch {
       if (projectId.current === project) setWorkflowStatus(current => new Map(current).set(id, { state: 'error', detail: 'Workflow unavailable.' }));
-    } finally { setWorkflowBusy(false); }
+    } finally {
+      if (--workflowRequests.current === 0) setWorkflowBusy(false);
+    }
   }
 
   const workflowSelection = useRef(new Set<string>());
@@ -3027,8 +3139,10 @@ function Workspace() {
           projectId={projectId.current} targetId={node.id} outputVersion={node.data.workflow.outputVersion}
           settings={node.data.workflow.config} status={workflowStatus.get(node.id)} disabled={workflowBusy || pendingWrites > 0}
           onSave={config => saveWorkflow(node.id, config)} onDirty={setPaneDirty} />
+        : node.data.kind === 'terminal' ? <TerminalView projectId={projectId.current} nodeId={node.id}
+          name={node.data.editorInput?.asset.name} status={workflowStatus.get(node.id)} />
         : node.data.kind === 'simpleEditor' ? <React.Suspense fallback={<p role="status">Loading Editor…</p>}>
-          <LiveEditor key={node.id} nodeId={node.id} projectId={projectId.current} source={node.data.editorInput?.asset}
+          <LiveEditor onDirty={setPaneDirty} key={node.id} nodeId={node.id} projectId={projectId.current} source={node.data.editorInput?.asset}
             renderStatus={workflowStatus.get(node.id)} />
         </React.Suspense>
         : node.data.calendar ? <CalendarPlain key={node.id} projectId={projectId.current} nodeId={node.id}
@@ -3052,7 +3166,7 @@ function Workspace() {
             })} /></React.Suspense>
         : node.data.scheme || node.data.editor
         ? <React.Suspense fallback={<p role="status">Loading {node.data.editor ? 'Pipeline' : kindLabel.scheme}…</p>}><SchemePlain key={node.id} projectId={projectId.current} canvasId={node.id} actions={schemeActions}
-          diagramName="Schematic"
+          diagramName="Schematic" agentPreview={agentPreview}
             editorId={node.data.editor ? node.id : undefined}
             templates={node.data.editor ? {
               save: (graph, inputs) => templates.save({ canvas: 'pipeline', projectId: projectId.current,
@@ -3354,6 +3468,84 @@ function Workspace() {
     } else revertProject();
   };
   const projectInfo = () => setProjectDialog('info');
+  const fileSections: Command[] = [
+    { label: 'Settings', icon: <SlidersHorizontal size={15} />, run: () => navigate('Settings') },
+    { label: 'Logs', icon: <History size={15} />, run: () => navigate('Logs') },
+    { label: 'Documentation', icon: <FileText size={15} />, run: () => navigate('Documentation') },
+    { label: 'Agents', icon: <BrainCircuit size={15} />, disabled: !hasDesktop,
+      help: 'Connect Codex or Antigravity, manage access and inspect agent activity.', run: () => navigate('Agents') },
+    { label: 'Templates', icon: <Layers size={15} />, disabled: !hasDesktop, run: () => navigate('Templates') },
+  ];
+
+  function workspacePath(): PathPart[] {
+    if (destination === 'Space') return openedNode ? [{ label: openedNode.data.title }] : [];
+    if (destination === 'Welcome') return [];
+    const root = { label: destination, choices: fileSections, help: 'Choose a File section' };
+    const search = { label: 'Search results', run: () => setSectionQuery(''), help: 'Return to the current section.' };
+    if (destination === 'Projects') return [root];
+    if (destination === 'Settings') {
+      const section = settingsSections.find(item => item.id === settingsSection)!;
+      const settingsPath = {
+        label: section.title, help: 'Choose a Settings section',
+        choices: settingsSections.map(item => ({
+          label: item.title, icon: <item.icon size={15} />, help: item.description,
+          run: () => navigate('Settings', { settings: item.id }),
+        })),
+      };
+      if (searching) return [root, settingsPath, search];
+      return selectedComponent ? [root, settingsPath, {
+        label: modelNames[selectedComponent], run: () => navigate('Settings', { settings: 'components' }),
+      }] : [root, settingsPath];
+    }
+    if (destination === 'Agents') {
+      return [root, {
+        label: agentArticles.find(item => item.id === agentPage)?.title ?? 'Permissions',
+        help: 'Choose an Agents section',
+        choices: agentArticles.map(item => ({ label: item.title, help: item.summary,
+          run: () => navigate('Agents', { agent: item.id }) })),
+      }];
+    }
+    if (destination === 'Templates') {
+      return [root, {
+        label: templateNames[templateCanvas], help: 'Choose a template library',
+        choices: (['space', 'pipeline'] as const).map(library => ({
+          label: templateNames[library], run: () => navigate('Templates', { library }),
+        })),
+      }];
+    }
+    if (destination === 'Logs') {
+      const filter = shortcutFilters.find(item => item.query === initialLogsQuery.trim().toLowerCase());
+      const logPath: PathPart[] = [root, {
+        label: filter?.label ?? (initialLogsQuery.trim() ? 'Search results' : 'All events'),
+        help: 'Choose a log filter',
+        choices: [
+          { label: 'All events', run: () => navigate('Logs') },
+          ...shortcutFilters.map(item => ({ label: item.label, help: item.help, run: () => navigate('Logs', { logQuery: item.query }) })),
+        ],
+      }];
+      if (logDetail) logPath.push({ label: logDetail, run: goBack, help: 'Close event details.' });
+      return logPath;
+    }
+    const { chapter, article, topic, chapters, topics } = documentationPath(documentationPage, documentationAnchor);
+    const parts: PathPart[] = [root, {
+      label: chapter.title, help: 'Choose a documentation chapter',
+      choices: chapters.map(item => ({ label: item.title, help: item.summary,
+        run: () => navigate('Documentation', { documentation: item.id }) })),
+    }];
+    if (searching) return [...parts, search];
+    if (article) parts.push({
+      label: article.title, help: 'Choose an article in ' + chapter.title,
+      choices: chapter.articles.map(item => ({ label: item.title, help: item.summary,
+        run: () => navigate('Documentation', { documentation: item.id }) })),
+    });
+    if (topic) parts.push({
+      label: topic.title, help: 'Choose a section in this article',
+      choices: topics.map(item => ({ label: item.title,
+        run: () => navigate('Documentation', { documentation: documentationPage, documentationAnchor: item.id }) })),
+    });
+    return parts;
+  }
+
   const fileMenu: CommandGroup[] = [
     { items: [{ label: 'New Project', shortcut: hotkeys.label('newProject'), icon: <FilePlus size={15} />, disabled: !hasDesktop || projectLocked, run: startProject }] },
     { heading: 'Open', items: [
@@ -3377,12 +3569,7 @@ function Workspace() {
       { label: 'Restore Documentation Revision…', icon: <ArchiveRestore size={15} />, disabled: !hasDesktop || projectLocked || workflowBusy,
         run: () => void chooseProject('restoreDocumentation') },
     ] },
-    { items: [
-      { label: 'Settings', icon: <SlidersHorizontal size={15} />, run: () => navigate('Settings') },
-      { label: 'Logs', icon: <History size={15} />, run: () => navigate('Logs') },
-      { label: 'Documentation', icon: <FileText size={15} />, run: () => navigate('Documentation') },
-      { label: 'Templates', icon: <Layers size={15} />, disabled: !hasDesktop, run: () => navigate('Templates') },
-    ] },
+    { items: fileSections },
     ...(!realProject && !nodes.length ? [{ items: [{ label: 'Load sample', run: showSample }] }] : []),
     { items: [{ label: 'Quit', icon: <Power size={15} />, disabled: !hasDesktop || projectLocked, run: () => windowCommand('quit') }] },
   ];
@@ -3396,7 +3583,7 @@ function Workspace() {
       { label: 'Cut', shortcut: hotkeys.label('cut'), icon: <Scissors size={15} />, disabled: !canEditGraph || !selection.length, run: () => void cutSelection() },
       { label: 'Copy', shortcut: hotkeys.label('copy'), icon: <Copy size={15} />, disabled: !canEditGraph || !selection.length, run: () => void copySelection() },
       { label: 'Paste', shortcut: hotkeys.label('paste'), icon: <ClipboardPaste size={15} />, disabled: !canEditGraph, run: () => void pasteSelection() },
-      { label: 'Delete', shortcut: hotkeys.label('delete'), icon: <Trash2 size={15} />, disabled: !canEditGraph || !selection.length, run: deleteSelection },
+      { label: 'Delete', shortcut: hotkeys.label('delete'), icon: <Trash2 size={15} />, disabled: !canEditGraph || !selection.length, run: () => deleteSelection() },
       { label: 'Group', disabled: !canEditGraph || !groupable, run: changeSelectionGroup },
       { label: 'Ungroup', disabled: !canEditGraph || !ungroupable, run: changeSelectionGroup },
     ] },
@@ -3425,12 +3612,37 @@ function Workspace() {
     ] },
   ];
   const addableKinds = (Object.keys(plainTypes) as Exclude<AddKind, 'note'>[]).filter(kind => kind !== 'semanticDeidentification');
+  const activeCanvas = destination !== 'Space' || !realProject ? undefined : canvasShown ? 'space'
+    : openedNode?.id;
+  async function agentSurface(view: ProjectView): Promise<AgentSurface> {
+    if (!activeCanvas) throw new Error('Open a canvas first.');
+    const kind = canvasShown ? 'space' : openedNode?.data.editor ? 'pipeline' : openedNode?.data.kind === 'layout' ? 'framework'
+      : openedNode?.data.scheme ? 'schematic' : 'node';
+    const document = canvasShown ? undefined : openedNode?.data.scheme ?? openedNode?.data.editor?.canvas;
+    const canvas = window.document.querySelector<HTMLElement>('.canvas:not([hidden])');
+    const selected = canvasShown ? selection.map(node => node.id)
+      : [...(canvas?.querySelectorAll<HTMLElement>('.react-flow__node.selected') ?? [])].map(item => item.dataset.id!);
+    const cards = new Map(nodes.map(node => [node.id, { kind: node.data.kind, ...spaceNodeSize(node),
+      format: node.data.asset?.format ?? node.data.editorInput?.asset.format }]));
+    const origin = canvasShown && canvas ? screenToFlowPosition({ x: canvas.getBoundingClientRect().left + 80,
+      y: canvas.getBoundingClientRect().top + 80 }) : { x: 0, y: 0 };
+    const kinds = kind === 'pipeline' ? ['note', 'shapeMask', ...(await import('../../packages/scheme-editor/editor')).pipelineKinds]
+      : ['note', ...addableKinds];
+    return { id: activeCanvas, kind, document, view, cards, selected, origin, kinds, scopeSources, audioSources: audioScopeSources,
+      create: (name, position) => newSpaceNode(name as AddKind, position) };
+  }
+  function previewSpaceNode(kind: AddKind) {
+    const node = projectCard(newSpaceNode(kind, { x: 0, y: 0 }));
+    return <Card id={node.id} data={node.data} selected={false} positionAbsoluteX={0} positionAbsoluteY={0} />;
+  }
   const objectCommands = (screen?: ProjectPosition) => addableKinds.map(kind => ({
+      key: kind,
       label: kindLabel[kind],
       help: nodeSummaries.get(kind),
       icon: React.createElement(kindIcon[kind], { size: 15 }),
       disabled: projectLocked || pendingWrites > 0,
-      run: () => addObject(kind, screen),
+      dragPreview: () => previewSpaceNode(kind),
+      run: (point?: ProjectPosition) => addObject(kind, point ?? screen, { dropped: !!point }),
     }));
   const portNodes = useMemo(() => new Map(linkNodes.map(node => [node.id, node])), [linkNodes]);
   const compatiblePorts = useMemo(() => linkCompatibility(portNodes, wireLinks), [portNodes, wireLinks]);
@@ -3529,7 +3741,9 @@ function Workspace() {
     { label: 'Delete', icon: <Trash2 size={15} />, shortcut: hotkeys.label('delete'), disabled: !canEditGraph,
       run: () => deleteSelection(spaceMenu.selectionIds) },
   ] : spaceMenu?.mode === 'compatible' ? compatibleObjects(spaceMenu) : spaceMenu ? [
-    { label: 'Note', icon: <Plus size={15} />, disabled: projectLocked || pendingWrites > 0, run: () => addObject('note', spaceMenu.screen) },
+    { label: 'Note', icon: <Plus size={15} />, disabled: projectLocked || pendingWrites > 0,
+      dragPreview: () => previewSpaceNode('note'),
+      run: (point?: ProjectPosition) => addObject('note', point ?? spaceMenu.screen, { dropped: !!point }) },
     ...(spaceMenu.mode === 'context' ? [
       { label: 'Group', icon: <Square size={15} />, disabled: !canEditGraph, run: () => {
         dismissInlineEditor();
@@ -3590,6 +3804,7 @@ function Workspace() {
   }} onKeyDown={event => {
     if (event.defaultPrevented || projectDialog || closeIntent || webSearchLocation) return;
     const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest('.python-editor')) return;
     const editing = target?.closest('input, textarea, select, [contenteditable="true"]');
     if (event.key === 'Escape') {
       if (openedNode) return;
@@ -3635,8 +3850,8 @@ function Workspace() {
       run();
     }
   }}>
-    <ProjectChrome title={projectTitle} plainTitle={destination === 'Space' ? openedNode?.data.title : undefined}
-      onPlainBack={goBack} version={appVersion || appChannel} sample={!realProject && nodes.length > 0}
+    <ProjectChrome title={projectTitle} path={workspacePath()}
+      onProjectPath={destination === 'Space' ? goBack : returnToProject} version={appVersion || appChannel} sample={!realProject && nodes.length > 0}
       tabs={tabs} active={projectId.current} locked={projectLocked || !hasDesktop}
       canUndo={canUndo} canRedo={canRedo} onUndo={undo} onRedo={redo}
       shortcuts={{ newProject: hotkeys.label('newProject'), undo: hotkeys.label('undo'), redo: hotkeys.label('redo') }}
@@ -3706,6 +3921,67 @@ function Workspace() {
       <div className="dialog-actions"><button autoFocus onClick={() => setProjectDialog(undefined)}>Close</button></div>
     </ProjectDialog>}
     <div className="app-body">
+      <AgentBridge preview={agentPreview} setPreview={setAgentPreview} context={{ projectId: projectId.current, canvasId: activeCanvas, revision: revision.current,
+        busy: Boolean(projectLocked || pendingWrites || workflowBusy || projectDialog || closeIntent || hasUnsavedEdits() || activeImport.current),
+        tabs, openBackground, surface: agentSurface, setBusy: setWorkflowBusy, adopt: adoptProject, status: workflowStatus,
+        batch: runPipelineBatch, refreshSettings: settings.refresh, refreshTemplates: templates.refresh, fit: fitAll, save: saveProject, saveTemplate: saveSpaceTemplate, clear: () => {
+          const closing = projectId.current;
+          clearProject();
+          setDestination('Projects');
+          setTabs(current => current.filter(tab => tab.id !== closing));
+        },
+        action: (change, requestId) => {
+          const apply = (edit: ProjectChange, selected?: Set<string>) => applySpaceChange(edit, selected, undefined, requestId);
+          if (change.kind === 'moveSelection') {
+            const positions = new Map(change.placements.map(item => [item.id, item.position]));
+            const stored = storedSpaceGroups();
+            const groups = reconcileGroupMembers(stored.map(group => {
+              const position = positions.get(group.id);
+              if (!position || !group.frame) return group;
+              const dx = position.x - group.frame.position.x;
+              const dy = position.y - group.frame.position.y;
+              for (const member of group.members) {
+                const node = nodes.find(item => item.id === member);
+                if (node && !positions.has(member)) positions.set(member, { x: node.position.x + dx, y: node.position.y + dy });
+              }
+              return { ...group, frame: { ...group.frame, position } };
+            }), spaceGroupObjects(positions));
+            return apply({ kind: 'moveSelection', placements: [...positions].map(([id, position]) => ({ id, position })),
+              groupMembership: changedGroupMembers(stored, groups) });
+          }
+          if (change.kind === 'resizeGroup') {
+            const stored = storedSpaceGroups();
+            const groups = reconcileGroupMembers(stored.map(group => group.id === change.id ? { ...group, frame: change.frame } : group),
+              spaceGroupObjects());
+            const group = groups.find(item => item.id === change.id);
+            if (!group) throw new Error('Choose a group.');
+            return apply({ ...change, members: group.members, groupMembership: changedGroupMembers(stored, groups) });
+          }
+          if (change.kind === 'deleteSelection') return deleteNodes(change.ids, requestId);
+          if (change.kind === 'groupSelection') {
+            const selected = nodes.filter(node => change.ids.includes(node.id));
+            if (selected.length !== change.ids.length || !selected.length) throw new Error('Select existing nodes.');
+            const frame = enclosingGroupFrame(selected, snap ? spaceGrid : undefined);
+            const id = crypto.randomUUID();
+            const stored = storedSpaceGroups();
+            const groups = reconcileGroupMembers([...stored, { id, frame, members: [] }], spaceGroupObjects());
+            return apply({ kind: 'groupSelection', id, frame, ids: groups.at(-1)!.members,
+              groupMembership: changedGroupMembers(stored, groups) }, new Set([id]));
+          }
+          return apply(change);
+        },
+        open: id => {
+          if (id === 'space') { resetPlains(); requestAnimationFrame(fitAll); return; }
+          const node = nodes.find(item => item.id === id);
+          if (!node || ['group', 'arrow', 'indicator', 'junction', 'notes', 'checklist'].includes(node.data.kind) ||
+              isFileFilterKind(node.data.kind) || workflowCardOnly(node.data.kind)) throw new Error('Choose a node with an openable workspace.');
+          openCard(node);
+        },
+        sync: (view, selected) => {
+          revision.current = view.revision;
+          syncSpace(view, selected);
+          notify('Agent graph', 'success', 'Saved in one revision.');
+        } }} />
       <aside className="operation-notices" aria-label="Notifications">
         {notices.map(notice => <OperationNotice key={notice.id} notice={notice} expire={removeNotice} />)}
       </aside>
@@ -3744,6 +4020,11 @@ function Workspace() {
               completeArrow(arrowDrawing.points, arrowDrawing.kind)) saveSpaceArrow(arrowDrawing);
           }}
           onPointerDownCapture={startMarquee} onPointerUpCapture={endMarquee} onPointerCancelCapture={endMarquee}
+          onDoubleClickCapture={event => {
+            if (event.button !== 0 || !spacePanAvailable || spacePanning || !canEditGraph ||
+              !(event.target instanceof Element) || !event.target.matches('.react-flow__pane')) return;
+            showSpaceMenu('objects', { x: event.clientX, y: event.clientY });
+          }}
           onWheelCapture={spaceKey.cancelTaps}
           onPointerMove={event => {
             const point = { x: event.clientX, y: event.clientY };
@@ -3855,13 +4136,15 @@ function Workspace() {
             onMoveStart={(event, viewport) => { if (event) zoomGestureStart.current = viewport.zoom; }}
             onMove={(_event, viewport) => setZoom(viewport.zoom)}
             onMoveEnd={finishMove}
-            snapToGrid={snap} snapGrid={[spaceGrid, spaceGrid]} defaultEdgeOptions={defaultEdgeOptions}
+            nodeDragThreshold={0} snapToGrid={snap} snapGrid={[spaceGrid, spaceGrid]} defaultEdgeOptions={defaultEdgeOptions}
             zoomOnDoubleClick={false} panActivationKeyCode={null} panOnDrag={spacePanning ? [0, 1, 2] : [1, 2]}
             panOnScroll={spacePanning} panOnScrollSpeed={1}
             selectionOnDrag={!spacePanning} selectionMode={SelectionMode.Full} selectionKeyCode={null} multiSelectionKeyCode="Shift" minZoom={0.05} maxZoom={8}
             nodesDraggable={!spacePanning && (!realProject || pendingWrites === 0)}
             nodesConnectable={!spacePanning && realProject && pendingWrites === 0} deleteKeyCode={realProject || noteDrafts.size ? null : ['Backspace', 'Delete']} proOptions={{ hideAttribution: true }}
-          />
+          >
+            {agentPreview?.plan.canvasId === 'space' && <AgentViewport preview={agentPreview} />}
+          </ReactFlow>
           {arrowDrawing?.pointer && <ArrowDraft points={[...arrowDrawing.points, arrowDrawing.pointer]} />}
           {copyDrag.preview && <CanvasCopyPreview preview={copyDrag.preview} />}
           </InlineEditingContext.Provider>
@@ -3894,13 +4177,14 @@ function Workspace() {
           </div>}
           {spaceMenu && <SpaceCommandMenu title={spaceMenu.mode === 'color' ? 'Object color' : spaceMenu.mode === 'link' ? 'Link actions' : spaceMenu.mode === 'selection' ? 'Object actions' : spaceMenu.mode === 'context' ? 'Space actions' : spaceMenu.mode === 'compatible' ? 'Compatible nodes' : 'New node'}
             screen={spaceMenu.screen} commands={popupCommands}
-            templates={spaceMenu.mode === 'objects' && canEditGraph ? templates.commands('space', async id => {
-              const position = screenToFlowPosition(spaceMenu.screen, { snapToGrid: snap });
+            canvasItems={spaceMenu.mode === 'objects'} recentScope={spaceMenu.mode === 'objects' ? 'space' : undefined}
+            templates={spaceMenu.mode === 'objects' && canEditGraph ? templates.commands('space', async (id, _graph, point) => {
+              const position = screenToFlowPosition(point ?? spaceMenu.screen, { snapToGrid: snap && !point });
               return applySpaceChange({ kind: 'insertTemplate', templateId: id, position });
             }) : undefined}
             search={spaceMenu.mode === 'objects' || spaceMenu.mode === 'compatible'}
             twoColumns={spaceMenu.mode === 'objects' || spaceMenu.mode === 'compatible'} onClose={closeSpaceMenu}
-            onSelect={command => { closeSpaceMenu(true); command.run?.(); }} />}
+            onSelect={(command, point) => { closeSpaceMenu(true); command.run?.(point); }} />}
           <div className="tools" aria-label="Canvas controls"
             onClick={event => { if (event.detail > 0) canvasElement.current?.focus({ preventScroll: true }); }}>
             <button aria-label="Pan canvas" title="Pan canvas (Space)" aria-pressed={spaceKey.hand}
@@ -3927,7 +4211,7 @@ function Workspace() {
         links={edges.length} zoom={zoom} onZoomOut={() => changeView(zoomOut())} onZoomIn={() => changeView(zoomIn())} />}
     </>}
 
-    {destination === 'Settings' && <SettingsWorkspace section={settingsSection} onSection={section => navigate('Settings', { settings: section })} settings={settings}
+    {destination === 'Settings' && <SettingsWorkspace section={settingsSection} query={sectionQuery} onSearch={setSectionQuery} onSection={section => navigate('Settings', { settings: section })} settings={settings}
       selectedComponent={selectedComponent} componentReturn={selectedComponent ? {
         label: openedNode?.data.title ?? 'Space',
         open: goBack,
@@ -3935,16 +4219,22 @@ function Workspace() {
       gpu={gpu} hotkeys={hotkeys} busy={pendingWrites > (activeImport.current ? 1 : 0) || working} version={appVersion} channel={appChannel}
       project={realProject ? { projectId: projectId.current, baseRevision: revision.current } : undefined}
       onOpenLogs={logQuery => navigate('Logs', { logQuery })}
+      onOpenAgents={() => navigate('Agents')}
       onOpenGuide={section => navigate('Documentation', { documentation: 'settings-' + section })} notify={notify} />}
     <TemplateDialog library={templates} onComponent={openComponentSettings} />
+    {destination === 'Agents' && <AgentsWorkspace onLogs={() => navigate('Logs', { logQuery: 'component:agents' })}
+      page={agentPage} onPage={agent => navigate('Agents', { agent })}
+      onGuide={documentation => navigate('Documentation', { documentation })} />}
     {destination === 'Templates' && <TemplatesWorkspace library={templates}
-      initial={openedNode?.data.editor ? 'pipeline' : 'space'} onComponent={openComponentSettings} />}
-    {destination === 'Documentation' && <DocumentationWorkspace page={documentationPage} anchor={documentationAnchor}
+      canvas={templateCanvas} onCanvas={library => navigate('Templates', { library })} onComponent={openComponentSettings} />}
+    {destination === 'Documentation' && <DocumentationWorkspace page={documentationPage} anchor={documentationAnchor} query={sectionQuery} onSearch={setSectionQuery}
       onPage={(documentation, documentationAnchor) => navigate('Documentation', { documentation, documentationAnchor })} onAction={action => {
-        if (action === 'logs') navigate('Logs');
+        if (action === 'agents') {
+          navigate('Agents', { agent: documentationPage.startsWith('agent-') ? documentationPage : agentPage });
+        } else if (action === 'logs') navigate('Logs');
         else navigate('Settings', { settings: action });
       }} />}
-    {destination !== 'Space' && destination !== 'Welcome' && destination !== 'Settings' && destination !== 'Documentation' && destination !== 'Templates' && <main className={'secondary' + (destination === 'Logs' ? ' logs-page' : '')}>
+    {destination !== 'Space' && destination !== 'Welcome' && destination !== 'Settings' && destination !== 'Documentation' && destination !== 'Templates' && destination !== 'Agents' && <main className={'secondary' + (destination === 'Logs' ? ' logs-page' : '')}>
       {destination !== 'Logs' && <div className="eyebrow">Forge</div>}<h1>{destination}</h1>
       {destination === 'Projects' && <section className="panel projects">
         <form onSubmit={event => { event.preventDefault(); void chooseProject('create'); }}>
@@ -3979,7 +4269,7 @@ function Workspace() {
           <button disabled={working || pendingWrites > 0 || !renameTitle.trim() || renameTitle === projectTitle}>Rename project</button>
         </form>}
       </section>}
-      {destination === 'Logs' && <DiagnosticsLogs initialQuery={initialLogsQuery} onQueryChange={setInitialLogsQuery} backRef={logsBack} health={diagnosticHealth}
+      {destination === 'Logs' && <DiagnosticsLogs initialQuery={initialLogsQuery} onDetail={setLogDetail} onQueryChange={setInitialLogsQuery} backRef={logsBack} health={diagnosticHealth}
         busy={pendingWrites > (activeImport.current ? 1 : 0) || working}
         onOpenGuide={() => navigate('Documentation', { documentation: 'diagnostic-logs' })} notify={notify} />}
     </main>}

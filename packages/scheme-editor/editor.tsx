@@ -4,10 +4,11 @@ import { Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, SelectionMo
   useReactFlow, useStore, useUpdateNodeInternals, type Connection, type Edge, type Node, type NodeChange, type NodeProps } from '@xyflow/react';
 import { Activity, AlignJustify, AudioLines, ChartNoAxesColumn, ArrowDownToLine, ArrowRight, ArrowUpRight, Circle, CircleDot, ClipboardPaste, Combine, Contrast, Copy, Crop as CropIcon, Crosshair, Diamond, Droplets, FileText, Frame, Grid2X2, Hand, Image as ImageIcon, Save,
   Layers2, ListChecks, Maximize, Move, Network, PaintBucket, Palette, Plus, RotateCcw, RotateCw, Scissors, SlidersHorizontal, Spline, Split, Square, SunMoon, Trash2, Type } from 'lucide-react';
-import { schematicClipboardPrefix as prefix, spaceToSchematic } from '../../ui/src/canvas-clipboard';
+import { AgentViewport, type Preview } from '../../ui/src/agent-bridge';
+import { cloneSchemeGraph, schematicClipboardPrefix as prefix, spaceToSchematic } from '../../ui/src/canvas-clipboard';
 import { decodeSpaceClipboard } from '../../ui/src/space-clipboard';
 import { CanvasStatusBar } from '../../ui/src/canvas-status-bar';
-import { CanvasTextCard, InlineEditingContext, SpacePort } from '../../ui/src/canvas-text-card';
+import { CanvasTextCard, InlineEditingContext, SpacePort, CanvasPreviewContext } from '../../ui/src/canvas-text-card';
 import { CanvasCopyPreview, useCanvasCopyDrag } from '../../ui/src/canvas-copy-drag';
 import { resizeDimension, useCardResize } from '../../ui/src/card-resize';
 import type { Command } from '../../ui/src/project-chrome';
@@ -77,6 +78,7 @@ type Gesture = { pointer: number; start: ProjectPosition } & (
 type Props = {
   document: SchemeDocument; projectId: string; canvasId: string; busy: boolean; actions: HTMLElement | null;
   inspectorBusy?: boolean;
+  agentPreview?: Preview;
   templates?: PipelineTemplates;
   editorId?: string;
   diagramName?: 'Scheme' | 'Schematic';
@@ -123,7 +125,7 @@ const imageIcons = { import: ArrowDownToLine, export: ArrowRight, view: ImageIco
   transform: Move, merge: Layers2, editorText: Type, corrector: SlidersHorizontal, curves: Spline, contrast: Contrast, blur: Droplets, lens: Circle,
   shapeMask: Square, channels: Split, inverseMatrix: Combine, invert: SunMoon, tonalAdjustment: Contrast, chromaticAdjustment: Droplets, statisticalAdjustment: Spline,
   processingControls: SlidersHorizontal, rawDevelop: ImageIcon, autoMask: Scissors, selectObject: Crosshair, parallax: Layers2, exrSlicer: Layers2, junction: Network };
-const pipelineKinds = ['import', 'export', 'view', 'crop', 'vectorscope', 'histogram', 'rgbParade', 'waveform', 'wavelength', 'falseColor', 'stopZone', 'zebra',
+export const pipelineKinds = ['import', 'export', 'view', 'crop', 'vectorscope', 'histogram', 'rgbParade', 'waveform', 'wavelength', 'falseColor', 'stopZone', 'zebra',
   'frequencySpectrum', 'spectrogram', 'audioWaveform', 'oscilloscope', 'background', 'frame',
   'transform', 'merge', 'editorText', 'tonalAdjustment', 'chromaticAdjustment', 'statisticalAdjustment', 'processingControls',
   'rawDevelop', 'exrSlicer', 'autoMask', 'selectObject', 'parallax', 'curves', 'blur', 'lens', 'invert', 'channels', 'inverseMatrix'] as const;
@@ -143,6 +145,43 @@ const channelGroups = [
   { label: 'Color difference', channels: ['cr', 'cb', 'v', 'u'] },
   { label: 'Achromatic', channels: ['y', 'a'] },
 ] as const;
+
+export function createPipelineNode(kind: EditorImageKind, position: ProjectPosition, maskKind: EditorMaskKind = 'rectangle'): SchemeElement {
+  const size = kind === 'junction' ? { width: 36, height: 24 } : scopeKind(kind) || audioScopeKind(kind) ? { width: 520, height: 416 }
+    : kind === 'crop' ? { width: 430, height: 360 }
+    : kind === 'view' ? editorViewSize : kind === 'editorText' ? { width: 384, height: 576 }
+    : kind === 'corrector' ? { width: 384, height: 672 }
+    : kind === 'curves' ? { width: 352, height: 416 }
+    : kind === 'contrast' ? { width: 352, height: 440 }
+    : kind === 'lens' ? { ...editorInspectorSize, height: 330 }
+    : kind === 'blur' ? { ...editorInspectorSize, height: 304 }
+    : kind === 'shapeMask' ? { width: 352, height: 456 }
+    : kind === 'tonalAdjustment' ? { width: 352, height: 440 }
+    : kind === 'processingControls' ? { width: 320, height: 320 }
+    : kind === 'channels' || kind === 'inverseMatrix' ? imageMinimum(kind)
+    : kind === 'transform' || kind === 'merge' ? { ...editorInspectorSize, height: 328 }
+    : inspectorNode(kind) ? editorInspectorSize : imageMinimum(kind);
+  const item: SchemeElement = { id: crypto.randomUUID(), kind, position, ...size, text: '' };
+  if (kind === 'frame') item.frame = defaultFrame;
+  if (kind === 'background') item.background = defaultBackground;
+  if (kind === 'transform') item.transform = defaultTransform;
+  if (kind === 'crop') item.crop = defaultCrop;
+  if (kind === 'merge') item.merge = defaultMerge;
+  if (kind === 'editorText') item.editorText = defaultEditorText;
+  if (kind === 'corrector') item.corrector = defaultCorrector;
+  if (kind === 'curves') item.curves = defaultCurves;
+  if (kind === 'contrast') item.contrast = defaultContrast;
+  if (kind === 'blur') item.blur = defaultBlur;
+  if (kind === 'lens') item.lens = defaultLens;
+  if (kind === 'shapeMask') item.shapeMask = defaultShapeMask(maskKind);
+  if (kind === 'channels') item.channels = fullChannels;
+  if (kind === 'inverseMatrix') item.inverseMatrix = defaultInverseMatrix;
+  if (gradeKind(kind)) item.grade = defaultGradeSettings;
+  if (kind === 'processingControls') item.controls = defaultProcessingControls;
+  if (kind === 'rawDevelop') item.rawDevelop = defaultRawDevelop;
+  if (kind === 'autoMask' || kind === 'selectObject' || kind === 'parallax') item.component = defaultComponent(kind);
+  return item;
+}
 
 function imageMinimum(kind: SchemeElement['kind']) {
   if (kind === 'import') return editorImportSize;
@@ -260,7 +299,8 @@ function TextEditor({ item, ready }: { item: SchemeElement; ready: boolean }) {
     }} />;
 }
 
-function SchemeTextCard({ id, data: { element }, selected, width, height, positionAbsoluteX, positionAbsoluteY }: NodeProps<ShapeNode>) {
+type ShapeProps = Pick<NodeProps<ShapeNode>, 'id' | 'data' | 'selected' | 'width' | 'height' | 'positionAbsoluteX' | 'positionAbsoluteY'>;
+function SchemeTextCard({ id, data: { element }, selected, width, height, positionAbsoluteX, positionAbsoluteY }: ShapeProps) {
   const editing = useContext(Editing);
   const { getZoom } = useReactFlow();
   const note = noteKind(element);
@@ -281,6 +321,8 @@ function SchemeTextCard({ id, data: { element }, selected, width, height, positi
 }
 
 function LegacyHandles() {
+  const preview = useContext(CanvasPreviewContext);
+  if (preview) return null;
   return <>
     <Handle id="legacy" className="scheme-legacy-handle" type="target" position={Position.Left} isConnectable={false} />
     <Handle id="legacy" className="scheme-legacy-handle" type="source" position={Position.Right} isConnectable={false} />
@@ -754,7 +796,7 @@ function SchemeAssetCard({ asset, label, selected, width, height, color }: {
 
 const schemeTextAsset = (asset?: AssetRef) => asset?.format === 'txt' || asset?.format === 'md';
 
-function Shape(props: NodeProps<ShapeNode>) {
+function Shape(props: ShapeProps) {
   const { data, selected, width, height } = props;
   const { element: item, points } = data;
   const editing = useContext(Editing);
@@ -841,7 +883,7 @@ function remove(graph: SchemeGraph, ids: Set<string>, edge?: string): SchemeGrap
 }
 
 function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, snap, toggleSnap, matchHotkey, onMenuOpen, onSave, imageEditor, editorId, onRunBatch,
-  onImportFiles, onSaveCanvas, onExportPdf, portable, savePortableViewport, onOpenComponent, templates, diagramName = 'Scheme' }: Props) {
+  onImportFiles, onSaveCanvas, onExportPdf, portable, savePortableViewport, onOpenComponent, templates, agentPreview, diagramName = 'Scheme' }: Props) {
   const { gridStep: grid, minimap, resourceIndicators } = useDesktopPreferences();
   const [graph, setGraph] = useState<SchemeGraph>(document);
   const [liveNode, setLiveNode] = useState<SchemeElement>();
@@ -1211,16 +1253,16 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     }
   }
 
-  function newTextNode(kind: 'note' | 'checklist', screen: ProjectPosition): SchemeElement {
-    return { id: crypto.randomUUID(), kind, position: at(screen), width: 232, height: kind === 'note' ? 23 : 92, text: '' };
+  function newTextNode(kind: 'note' | 'checklist', screen: ProjectPosition, dropped = false): SchemeElement {
+    return { id: crypto.randomUUID(), kind, position: at(screen, snap && !dropped), width: 232, height: kind === 'note' ? 23 : 92, text: '' };
   }
 
-  function add(kind: 'note' | 'checklist', screen: ProjectPosition) {
+  function add(kind: 'note' | 'checklist', screen: ProjectPosition, dropped = false) {
     const graph = latest.current;
     if (locked || graph.elements.length >= 500) return;
     if (editing) finishEditor(editing);
     setLine(undefined);
-    const item = newTextNode(kind, screen);
+    const item = newTextNode(kind, screen, dropped);
     if (kind === 'note') {
       draftNote.current = item;
       show(latest.current, [item.id]);
@@ -1228,49 +1270,16 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     setEditing(item.id);
   }
 
-  function newImageNode(kind: EditorImageKind, screen: ProjectPosition, maskKind: EditorMaskKind = 'rectangle'): SchemeElement {
-    const size = kind === 'junction' ? { width: 36, height: 24 } : scopeKind(kind) || audioScopeKind(kind) ? { width: 520, height: 416 }
-      : kind === 'crop' ? { width: 430, height: 360 }
-      : kind === 'view' ? editorViewSize : kind === 'editorText' ? { width: 384, height: 576 }
-      : kind === 'corrector' ? { width: 384, height: 672 }
-      : kind === 'curves' ? { width: 352, height: 416 }
-      : kind === 'contrast' ? { width: 352, height: 440 }
-      : kind === 'lens' ? { ...editorInspectorSize, height: 330 }
-      : kind === 'blur' ? { ...editorInspectorSize, height: 304 }
-      : kind === 'shapeMask' ? { width: 352, height: 456 }
-      : kind === 'tonalAdjustment' ? { width: 352, height: 440 }
-      : kind === 'processingControls' ? { width: 320, height: 320 }
-      : kind === 'channels' || kind === 'inverseMatrix' ? imageMinimum(kind)
-      : kind === 'transform' || kind === 'merge' ? { ...editorInspectorSize, height: 328 }
-      : inspectorNode(kind) ? editorInspectorSize : imageMinimum(kind);
-    const item: SchemeElement = { id: crypto.randomUUID(), kind, position: at(screen), ...size, text: '' };
-    if (kind === 'frame') item.frame = defaultFrame;
-    if (kind === 'background') item.background = defaultBackground;
-    if (kind === 'transform') item.transform = defaultTransform;
-    if (kind === 'crop') item.crop = defaultCrop;
-    if (kind === 'merge') item.merge = defaultMerge;
-    if (kind === 'editorText') item.editorText = defaultEditorText;
-    if (kind === 'corrector') item.corrector = defaultCorrector;
-    if (kind === 'curves') item.curves = defaultCurves;
-    if (kind === 'contrast') item.contrast = defaultContrast;
-    if (kind === 'blur') item.blur = defaultBlur;
-    if (kind === 'lens') item.lens = defaultLens;
-    if (kind === 'shapeMask') item.shapeMask = defaultShapeMask(maskKind);
-    if (kind === 'channels') item.channels = fullChannels;
-    if (kind === 'inverseMatrix') item.inverseMatrix = defaultInverseMatrix;
-    if (gradeKind(kind)) item.grade = defaultGradeSettings;
-    if (kind === 'processingControls') item.controls = defaultProcessingControls;
-    if (kind === 'rawDevelop') item.rawDevelop = defaultRawDevelop;
-    if (kind === 'autoMask' || kind === 'selectObject' || kind === 'parallax') item.component = defaultComponent(kind);
-    return item;
+  function newImageNode(kind: EditorImageKind, screen: ProjectPosition, maskKind?: EditorMaskKind, dropped = false) {
+    return createPipelineNode(kind, at(screen, snap && !dropped), maskKind);
   }
 
-  function addImageNode(kind: EditorImageKind, screen: ProjectPosition, maskKind?: EditorMaskKind, wire?: { port: DropPort; handle: string }) {
+  function addImageNode(kind: EditorImageKind, screen: ProjectPosition, maskKind?: EditorMaskKind, wire?: { port: DropPort; handle: string }, dropped = false) {
     const graph = latest.current;
     if (locked || graph.elements.length + (graph.groups?.length ?? 0) >= 500 ||
       (singletonImageNode(kind) && graph.elements.some(item => item.kind === kind))) return;
     if (editing) finishEditor(editing);
-    const item = newImageNode(kind, screen, maskKind);
+    const item = newImageNode(kind, screen, maskKind, dropped);
     setLine(undefined);
     const current = latest.current;
     const next = { ...current, elements: [...current.elements, item] };
@@ -1352,9 +1361,9 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     return window.document.elementsFromPoint(screen.x, screen.y).map(endpoint).find(Boolean);
   }
 
-  function startArrow(kind: ArrowKind, screen: ProjectPosition, from?: string) {
+  function startArrow(kind: ArrowKind, screen: ProjectPosition, from?: string, dropped = false) {
     const item = latest.current.elements.find(item => item.id === from && !item.arrow && item.kind !== 'line');
-    const start = item ? center(item) : at(screen);
+    const start = item ? center(item) : at(screen, snap && !dropped);
     setDrawing({ kind, points: [start], pointer: start, from: item?.id });
   }
   function placeArrow(draft: CanvasArrow, points: ProjectPosition[], target?: SchemeElement, create = false) {
@@ -1661,10 +1670,10 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     templates?.save(snapshot, inputs);
   }
 
-  async function insertPipelineTemplate(id: string, incoming?: SchemeGraph) {
+  async function insertPipelineTemplate(id: string, incoming?: SchemeGraph, point?: ProjectPosition) {
     if (!incoming || locked || pending.current) return false;
     const frame = incoming.groups?.[0]?.frame;
-    const position = screenToFlowPosition(screen, { snapToGrid: snap });
+    const position = at(point ?? screen, snap && !point);
     const x = frame?.position.x ?? Math.min(...incoming.elements.map(item => item.position.x));
     const y = frame?.position.y ?? Math.min(...incoming.elements.map(item => item.position.y));
     return !!(await merge(incoming, { x: position.x - x, y: position.y - y }, undefined, id));
@@ -1700,23 +1709,7 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
       setNotice('The ' + canvasName + ' supports up to 500 objects and 1,000 connections.');
       return;
     }
-    const ids = new Map(incoming.elements.map(item => [item.id, crypto.randomUUID()]));
-    const elements = incoming.elements.map(item => {
-      const checklistGroups = new Map(item.checklistGroups?.map(group => [group.id, crypto.randomUUID()]));
-      return { ...item, id: ids.get(item.id)!,
-        position: { x: item.position.x + delta.x, y: item.position.y + delta.y },
-        items: item.items?.map(task => ({ ...task, id: crypto.randomUUID(), groupId: checklistGroups.get(task.groupId ?? '') })),
-        checklistGroups: item.checklistGroups?.map(group => ({ ...group, id: checklistGroups.get(group.id)! })),
-        arrow: item.arrow && { ...item.arrow, from: ids.get(item.arrow.from ?? ''), to: ids.get(item.arrow.to ?? '') },
-      };
-    });
-    const lines = incoming.lines.flatMap(link => {
-      const from = ids.get(link.from);
-      const to = ids.get(link.to);
-      return from && to ? [{ ...link, id: crypto.randomUUID(), from, to }] : [];
-    });
-    const groups = (incoming.groups ?? []).map(group => ({ ...offsetGroup(group, delta), id: crypto.randomUUID(),
-      members: group.members.flatMap(id => ids.get(id) ?? []) }));
+    const { elements, lines, groups } = cloneSchemeGraph(incoming, delta);
     const grouped = new Set(groups.flatMap(group => group.members));
     return save({ elements: [...graph.elements, ...elements], lines: [...graph.lines, ...lines], groups: [...(graph.groups ?? []), ...groups] },
       [...groups.map(group => group.id), ...elements.filter(item => !grouped.has(item.id)).map(item => item.id)], pastedFromSpace, templateId);
@@ -1853,27 +1846,46 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
     }
   }
 
+  function previewNode(item: SchemeElement) {
+    const node = nodeFor(item);
+    return <Editing.Provider value={{
+      locked: true, inspectorLocked: true, projectId: '', imageEditor: imageEditor && {},
+      selection: new Set(), linkedValues: new Map(), pipelineRoutes: new Map(), junctionLabels: new Map(),
+      renderRevisions: new Map(), previewRevisions: new Map(), text: () => {}, renameGroup: () => {},
+      resizeCard: async () => false, resizeGroup: async () => false, setInspector: () => {}, begin: () => {}, editArrow: () => {},
+    }}>
+      <div style={node.style}>
+        <Shape id={node.id} data={node.data} selected={false} positionAbsoluteX={0} positionAbsoluteY={0} />
+      </div>
+    </Editing.Provider>;
+  }
+
   function objects(screen?: ProjectPosition): Command[] {
     const disabled = locked || graph.elements.length + (graph.groups?.length ?? 0) >= 500;
     if (imageEditor) return [
       ...pipelineKinds.map(kind => {
         const Icon = imageIcons[kind];
         return {
-          label: schemeLabels[kind], help: pipelineNodeHelp.get(schemeLabels[kind]), icon: <Icon size={15} />,
+          key: kind, label: schemeLabels[kind], help: pipelineNodeHelp.get(schemeLabels[kind]), icon: <Icon size={15} />,
           disabled: disabled || (singletonImageNode(kind) && graph.elements.some(item => item.kind === kind)),
-          run: () => addImageNode(kind, screen ?? screenCenter()),
+          dragPreview: () => previewNode(createPipelineNode(kind, origin)),
+          run: (point?: ProjectPosition) => addImageNode(kind, point ?? screen ?? screenCenter(), undefined, undefined, !!point),
         };
       }),
       ...maskKinds.map(kind => {
         const Icon = maskIcons[kind];
-        return { label: maskNames[kind], help: 'Generate a mask for Merge based on this shape.', icon: <Icon size={15} />, disabled,
-          run: () => addImageNode('shapeMask', screen ?? screenCenter(), kind) };
+        return { key: 'mask:' + kind, label: maskNames[kind], help: 'Generate a mask for Merge based on this shape.', icon: <Icon size={15} />, disabled,
+          dragPreview: () => previewNode(createPipelineNode('shapeMask', origin, kind)),
+          run: (point?: ProjectPosition) => addImageNode('shapeMask', point ?? screen ?? screenCenter(), kind, undefined, !!point) };
       }),
-      { label: 'Note', icon: <FileText size={15} />, disabled, run: () => add('note', screen ?? screenCenter()) },
+      { key: 'note', label: 'Note', icon: <FileText size={15} />, disabled, dragPreview: () => previewNode(newTextNode('note', origin, true)),
+        run: (point?: ProjectPosition) => add('note', point ?? screen ?? screenCenter(), !!point) },
     ];
     return [
-      { label: 'Note', icon: <FileText size={15} />, disabled, run: () => add('note', screen ?? screenCenter()) },
-      { label: 'Checklist', icon: <ListChecks size={15} />, disabled, run: () => add('checklist', screen ?? screenCenter()) },
+      { label: 'Note', icon: <FileText size={15} />, disabled, dragPreview: () => previewNode(newTextNode('note', origin, true)),
+        run: (point?: ProjectPosition) => add('note', point ?? screen ?? screenCenter(), !!point) },
+      { label: 'Checklist', icon: <ListChecks size={15} />, disabled, dragPreview: () => previewNode(newTextNode('checklist', origin, true)),
+        run: (point?: ProjectPosition) => add('checklist', point ?? screen ?? screenCenter(), !!point) },
     ];
   }
 
@@ -1932,12 +1944,29 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
   const screen = menu?.screen ?? screenCenter();
   const menuIds = menu?.mode === 'color' ? new Set(menu.selectionIds)
     : menu?.id && !ids.has(menu.id) ? new Set([menu.id]) : ids;
+  const previewArrow = (kind: ArrowKind) => <svg width={144} height={80} overflow="visible">
+    <ArrowPath points={kind === 'straight' ? [origin, { x: 144, y: 80 }]
+      : [origin, { x: 90, y: 0 }, { x: 54, y: 80 }, { x: 144, y: 80 }]} />
+  </svg>;
   const arrows = (from?: string): Command[] => [
-    { label: 'Straight arrow', icon: <ArrowRight size={15} />, disabled: locked, run: () => startArrow('straight', screen, from) },
-    { label: 'Bézier arrow', icon: <Spline size={15} />, disabled: locked, run: () => startArrow('bezier', screen, from) },
+    { label: 'Straight arrow', icon: <ArrowRight size={15} />, disabled: locked, dragPreview: () => previewArrow('straight'),
+      run: point => startArrow('straight', point ?? screen, from, !!point) },
+    { label: 'Bézier arrow', icon: <Spline size={15} />, disabled: locked, dragPreview: () => previewArrow('bezier'),
+      run: point => startArrow('bezier', point ?? screen, from, !!point) },
   ];
+  const newFigure = (kind: typeof figureKinds[number]['kind'], position: ProjectPosition): SchemeElement =>
+    ({ id: crypto.randomUUID(), kind, position, text: '', width: 144, height: 80 });
   const figures: Command[] = figureKinds.map(({ kind, icon: Icon }) => ({ label: schemeLabels[kind], icon: <Icon size={15} />,
-    disabled: locked, run: () => setDrawing({ kind }) }));
+    disabled: locked, dragPreview: () => previewNode(newFigure(kind, origin)), run: point => {
+      if (!point) {
+        setDrawing({ kind });
+        return;
+      }
+      const current = latest.current;
+      if (current.elements.length + (current.groups?.length ?? 0) >= 500) return;
+      const item = newFigure(kind, at(point, false));
+      void save({ ...current, elements: [...current.elements, item] }, [item.id]);
+    } }));
   const selectedGroup = menuIds.size === 1 ? graph.groups?.find(group => menuIds.has(group.id)) : undefined;
   const colorTargets = menu?.mode === 'selection' || menu?.mode === 'color'
     ? imageEditor ? (selectedGroup ? [selectedGroup] : []) : [
@@ -2034,6 +2063,11 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
       data-space-pan={spaceKey.panning || undefined}
       data-group-selected={selection.some(node => node.data.group) || undefined}
       onPointerDownCapture={pointerDown} onPointerMove={pointerMove}
+      onDoubleClickCapture={event => {
+        if (event.button !== 0 || locked || !canPan || spaceKey.panning || portable ||
+          !(event.target instanceof Element) || !event.target.matches('.react-flow__pane')) return;
+        setMenu({ mode: 'objects', screen: { x: event.clientX, y: event.clientY } });
+      }}
       onWheelCapture={spaceKey.cancelTaps}
       onPointerLeave={() => { pointer.current = undefined; }}
       onPointerUp={event => finishGesture(event)} onPointerCancel={event => finishGesture(event, true)}
@@ -2130,7 +2164,9 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
           panOnScroll={spaceKey.panning} panOnScrollSpeed={1}
           selectionOnDrag={!drawing && !drawingGroup && !spaceKey.panning}
           selectionMode={SelectionMode.Full} selectionKeyCode={null} multiSelectionKeyCode="Shift" deleteKeyCode={null}
-          snapToGrid={snap} snapGrid={[grid, grid]} minZoom={.05} maxZoom={8} proOptions={{ hideAttribution: true }} />
+          nodeDragThreshold={0} snapToGrid={snap} snapGrid={[grid, grid]} minZoom={.05} maxZoom={8} proOptions={{ hideAttribution: true }}>
+          {agentPreview?.plan.canvasId === canvasId && <AgentViewport preview={agentPreview} />}
+        </ReactFlow>
         {drawing && 'points' in drawing && <ArrowDraft points={[...drawing.points, drawing.pointer]} />}
         {copyDrag.preview && <CanvasCopyPreview preview={copyDrag.preview} />}
         {ghost?.id === 'draft' && <svg className="scheme-creation" aria-hidden>
@@ -2158,13 +2194,14 @@ function Editor({ document, projectId, canvasId, busy, inspectorBusy, actions, s
         menu.mode === 'color' ? 'Object color' : menu.mode === 'link' ? 'Link actions' :
           menu.mode === 'compatible' ? 'Compatible nodes' : menu.mode === 'arrowTarget' ? 'Arrow target' : canvasName + ' actions'}
         screen={screen} commands={commands}
+        canvasItems={menu.mode === 'objects'} recentScope={imageEditor && menu.mode === 'objects' ? 'pipeline' : undefined}
         templates={imageEditor && menu.mode === 'objects' && !locked ? templates?.commands(insertPipelineTemplate) : undefined}
         search={menu.mode === 'objects' || menu.mode === 'compatible'}
         twoColumns={menu.mode === 'objects' || menu.mode === 'compatible' || menu.mode === 'arrowTarget' ||
           (!imageEditor && menu.mode === 'context')}
         hideScrollbar={isImageEditor}
         onClose={closeMenu}
-        onSelect={command => { setMenu(undefined); canvas.current?.focus({ preventScroll: true }); command.run?.(); }} />}
+        onSelect={(command, point) => { closeMenu(true); command.run?.(point); }} />}
       <div className="tools" aria-label="Canvas controls"
         onClick={event => { if (event.detail > 0) canvas.current?.focus({ preventScroll: true }); }}>
         <button aria-label="Pan canvas" title="Pan canvas (Space)" aria-pressed={spaceKey.hand}

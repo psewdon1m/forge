@@ -129,18 +129,25 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
     ? [{ id: 'schedule', types: ['CalendarSchedules'], label: 'Schedule', description: 'Choose a dated schedule mark from a Calendar' }]
     : kind === 'signalDelay' ? [{ ...signalInput, required: true, description: 'Waits for an incoming pulse, then forwards it after the configured delay.' }]
     : [], outputs: [signalPort] };
+  if (kind === 'terminal') return {
+    inputs: [
+      { id: 'files', label: 'File', types: ['FileCollection'], required: true, description: 'One .py file or the saved Python output of Editor.' },
+      { ...signalInput, required: true, description: 'Run the saved script once per pulse.' },
+    ],
+    outputs: [{ ...signalPort, description: 'Send a pulse only when Python exits with code 0.' }],
+  };
   if (kind === 'indicator') return {
     inputs: [{ ...signalInput, required: true, description: 'Flashes once per incoming signal. A new connection replaces the current one.' }],
     outputs: [],
   };
   if (kind === 'documents') return {
     inputs: [
-      { id: 'files', types: [...fileCollections, 'GraphData', 'TextContent'], label: 'Assets', description: 'Files, collections, Schematic Data or text for .docs. Optional for .forge and .history.' },
+      { id: 'files', types: [...fileCollections, 'GraphData', 'TextContent'], label: 'Assets', description: 'Files go at the ZIP root. Directory keeps its folder structure. Pool combines sources. Optional with Include .forge.' },
       signalInput,
     ],
     outputs: [
-      { id: 'files', types: ['FileCollection'], label: 'Batch', description: 'Individual .docs files from the latest successful revision' },
-      { id: 'archive', types: ['FileCollection'], label: 'Archive', description: 'One ZIP with the selected .docs, .forge and .history sources' },
+      { id: 'files', types: ['FileCollection'], label: 'Batch', description: 'Individual files from Assets in the latest successful revision' },
+      { id: 'archive', types: ['FileCollection'], label: 'Archive', description: 'One ZIP with Assets and the optional .forge snapshot' },
       signalPort, exportPathPort,
     ],
   };
@@ -304,8 +311,10 @@ export function linkCompatibility(nodes: ReadonlyMap<string, PortObject>, links:
     if (target.kind === 'layout' && input === 'files' && source.kind === 'asset') {
       return !!source.format && layoutMediaFormats.includes(source.format);
     }
+    if (target.kind === 'terminal' && input === 'files') return source.format === 'py' &&
+      (source.kind === 'asset' || source.kind === 'simpleEditor');
     if (target.kind === 'simpleEditor' && input === 'files') return source.kind === 'asset' && Boolean(source.format &&
-      ['txt', 'md', 'json', 'pdf', 'docx', 'xlsx', 'csv', 'tsv', 'jpeg', 'png', 'webp', 'tiff', 'mp4', 'mov', 'mkv', 'webm'].includes(source.format));
+      ['txt', 'md', 'py', 'json', 'pdf', 'docx', 'xlsx', 'csv', 'tsv', 'jpeg', 'png', 'webp', 'tiff', 'mp4', 'mov', 'mkv', 'webm'].includes(source.format));
     const assetPort = type === 'ImageCollection' ? 'images' : type === 'TextContent' ? 'text' : type === 'TableSource' ? 'data' : 'files';
     if (target.kind === 'editor' && (input === 'mediaA' || input === 'mediaB')) {
       return source.kind === 'asset' && !!source.format &&

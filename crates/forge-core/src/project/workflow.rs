@@ -254,7 +254,10 @@ impl Project {
                     path,
                     &mut remaining,
                     None,
-                    type_id == crate::workflow::COMPRESSOR,
+                    matches!(
+                        type_id.as_str(),
+                        crate::workflow::COMPRESSOR | crate::workflow::DOCUMENTS
+                    ),
                     |bytes, _| progress(completed + bytes.min(size), total),
                 )?);
                 completed += size;

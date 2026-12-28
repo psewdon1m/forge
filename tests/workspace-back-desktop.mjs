@@ -26,6 +26,10 @@ let app = await launch();
 let groupId, schemeId, arrowId;
 try {
   const page = await app.firstWindow();
+  await page.evaluate(() => document.fonts.ready);
+  await app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows().find(window => !window.getParentWindow())?.webContents.setBackgroundThrottling(false);
+  });
   page.setDefaultTimeout(15_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   const choose = file => app.evaluate(({ dialog }, selected) => {
@@ -72,8 +76,63 @@ try {
   await button(scheme, 'Zoom in').click();
   const previousZoom = await canvasState();
 
+  const trail = page.getByRole('navigation', { name: 'Workspace path' });
+  const pathLabels = () => trail.locator('.window-path-part').evaluateAll(items =>
+    items.map(item => item.querySelector('button, .window-plain').textContent.trim()));
+  const choosePath = async (menu, label) => {
+    await button(trail, menu).click();
+    await page.getByRole('menu', { name: menu, exact: true }).getByRole('menuitem', { name: label, exact: true }).click();
+  };
+  const wheel = async (target, distance, modifier = 'AltLeft') => {
+    await target.hover();
+    await page.keyboard.down(modifier);
+    try {
+      await page.mouse.wheel(0, distance);
+      await page.mouse.wheel(0, distance);
+    } finally { await page.keyboard.up(modifier); }
+  };
   await chromeCommand(page, 'File', 'Settings');
   const settings = page.getByRole('navigation', { name: 'Settings sections' });
+  await expect.poll(pathLabels).toEqual(['Settings', 'Workspace']);
+  await choosePath('Choose a Settings section', 'Keyboard');
+  await expect.poll(pathLabels).toEqual(['Settings', 'Keyboard']);
+  await button(page, 'Section guide').click();
+  await expect.poll(pathLabels).toEqual(['Documentation', 'Settings', 'Keyboard shortcuts']);
+  await page.getByRole('navigation', { name: 'On this page' }).getByRole('button').first().click();
+  await expect.poll(async () => (await pathLabels()).length).toBe(4);
+  await wheel(trail, -120);
+  await expect(page.locator('.documentation-reader')).toBeVisible();
+  await wheel(trail, 120, 'AltRight');
+  await expect(page.locator('.documentation-reader')).toBeVisible();
+  await wheel(trail, 120);
+  await expect(schemeCanvas).toBeVisible();
+  assert.equal(await canvasState(), previousZoom);
+  await expect.poll(pathLabels).toEqual(['Schematic']);
+  await chromeCommand(page, 'File', 'Templates');
+  await expect.poll(pathLabels).toEqual(['Templates', 'Space']);
+  await choosePath('Choose a template library', 'Pipeline');
+  await expect.poll(pathLabels).toEqual(['Templates', 'Pipeline']);
+  await choosePath('Choose a File section', 'Agents');
+  await choosePath('Choose an Agents section', 'Connect');
+  await expect.poll(pathLabels).toEqual(['Agents', 'Connect']);
+  await button(page, 'Logs').click();
+  await expect.poll(pathLabels).toEqual(['Logs', 'Agents']);
+  await choosePath('Choose a log filter', 'All events');
+  const event = page.locator('.logs-event').first();
+  await event.click();
+  await expect.poll(async () => (await pathLabels()).length).toBe(3);
+  await choosePath('Choose a log filter', 'Canvas');
+  await expect.poll(pathLabels).toEqual(['Logs', 'Canvas']);
+  await expect(page.locator('.logs-event[aria-pressed="true"]')).toHaveCount(0);
+  await wheel(page.getByRole('region', { name: 'Application logs' }), 120);
+  await expect(schemeCanvas).toBeVisible();
+  assert.equal(await canvasState(), previousZoom);
+  await chromeCommand(page, 'File', 'Settings');
+  await expect.poll(pathLabels).toEqual(['Settings', 'Keyboard']);
+  await choosePath('Choose a Settings section', 'Workspace');
+  await button(trail, 'Return to Workspace continuity').click();
+  await expect(schemeCanvas).toBeVisible();
+  await chromeCommand(page, 'File', 'Settings');
   await expect(button(settings, 'Workspace')).toHaveAttribute('aria-current', 'page');
   for (const section of ['Startup', 'Performance', 'Playback', 'File analysis', 'Components', 'Keyboard', 'Storage & backups', 'Updates']) {
     await button(settings, section).click();
@@ -83,6 +142,7 @@ try {
   }
   const settingsSearch = page.getByRole('searchbox', { name: 'Search settings' });
   await settingsSearch.fill('Cinema');
+  await expect.poll(pathLabels).toEqual(['Settings', 'Workspace', 'Search results']);
   await settingsSearch.press('Enter');
   await expect(button(settings, 'Playback')).toHaveAttribute('aria-current', 'page');
   const viewCinemaLogs = button(page, 'View Cinema logs');

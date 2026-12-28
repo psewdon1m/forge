@@ -105,7 +105,6 @@ contextBridge.exposeInMainWorld('forge', {
     restoreArchive: () => ipcRenderer.invoke('forge:project:archive-restore'),
     restoreDocumentation: () => ipcRenderer.invoke('forge:project:documentation-restore'),
     relinkDocumentation: (projectId, folder) => ipcRenderer.invoke('forge:project:documentation-relink', { projectId, folder }),
-    documentationSummary: input => ipcRenderer.invoke('forge:project:documentation-summary', input),
     exportBackup: input => ipcRenderer.invoke('forge:project:backup-export', input),
     inspectBackup: () => ipcRenderer.invoke('forge:project:backup-inspect'),
     restoreBackup: token => ipcRenderer.invoke('forge:project:backup-restore', token),
@@ -132,12 +131,35 @@ contextBridge.exposeInMainWorld('forge', {
       return () => ipcRenderer.removeListener('forge:diagnostics:health', handler);
     },
     chooseExportPath: input => ipcRenderer.invoke('forge:project:choose-export-path', input),
+    terminalSettings: () => ipcRenderer.invoke('forge:project:terminal-settings'),
+    stopTerminal: input => ipcRenderer.invoke('forge:project:terminal-stop', input),
     runWorkflow: input => ipcRenderer.invoke('forge:project:workflow-run', input),
     onWorkflow: listener => {
       const handler = (_event, value) => listener(value);
       ipcRenderer.on('forge:project:workflow-event', handler);
       return () => ipcRenderer.removeListener('forge:project:workflow-event', handler);
     },
+    onAgent: listener => {
+      const handler = (_event, value) => listener(value);
+      ipcRenderer.on('forge:project:agent-event', handler);
+      void ipcRenderer.invoke('forge:project:agent-ready', true);
+      return () => {
+        ipcRenderer.removeListener('forge:project:agent-event', handler);
+        if (!ipcRenderer.listenerCount('forge:project:agent-event')) {
+          void ipcRenderer.invoke('forge:project:agent-ready', false);
+        }
+      };
+    },
+    agentReply: input => ipcRenderer.invoke('forge:project:agent-reply', input),
+    agentSite: input => ipcRenderer.invoke('forge:project:agent-site', input),
+    agentRestore: input => ipcRenderer.invoke('forge:project:agent-restore', input),
+    agentComponent: input => ipcRenderer.invoke('forge:project:agent-component', input),
+    agentPermissions: () => ipcRenderer.invoke('forge:project:agent-permissions'),
+    agentRevoke: input => ipcRenderer.invoke('forge:project:agent-revoke', input),
+    agentOpen: input => ipcRenderer.invoke('forge:project:agent-open', input),
+    agentCreate: input => ipcRenderer.invoke('forge:project:agent-create', input),
+    agentValidate: input => ipcRenderer.invoke('forge:project:agent-validate', input),
+    agentRun: input => ipcRenderer.invoke('forge:project:agent-run', input),
     apply: request => ipcRenderer.invoke('forge:project:apply', request),
     listTemplates: () => ipcRenderer.invoke('forge:project:templates-list'),
     saveTemplate: input => ipcRenderer.invoke('forge:project:template-save', input),

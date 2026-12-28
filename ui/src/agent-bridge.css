@@ -1,0 +1,41 @@
+.agent-preview {
+  position: absolute;
+  inset: 0;
+  z-index: 10000;
+  pointer-events: none;
+  color: #216554;
+}
+.agent-preview > div {
+  position: absolute;
+  border: 2px dashed currentColor;
+  background: #e3f1e9ed;
+  padding: 12px;
+  overflow: hidden;
+  white-space: pre-wrap;
+  font: 16px/1.4 var(--mono);
+}
+.agent-preview > svg { position: absolute; overflow: visible; }
+.agent-preview g path { stroke: currentColor; stroke-width: 2; fill: none; }
+.agent-preview text { fill: currentColor; font: 14px var(--mono); }
+.agent-permission dl {
+  padding: 12px 0;
+  border-block: 1px solid var(--line);
+}
+.agent-permission dt { color: var(--muted); }
+.agent-permission dd { font-family: var(--mono); }
+.agent-permission p { font-size: 14px; line-height: 1.5; }
+.agent-permission .dialog-actions button:last-child { background: var(--ink); color: var(--paper); }
+.agent-status {
+  position: fixed;
+  z-index: 9;
+  top: 116px;
+  right: 18px;
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  font: 12px var(--mono);
+  padding: 4px 6px;
+  gap: 8px;
+}
+.agent-status button { padding: 4px; font-size: 12px; border: 0; border-bottom: 1px solid currentColor; }

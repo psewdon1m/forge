@@ -102,7 +102,7 @@ try {
   assert(first?.includes('_remove-from-recent_'));
   const removal = await readFile(path.join(removedHistory, first), 'utf8');
   assert(removal.includes(' — Manual — Remove from recent projects — Success ['));
-  assert(removal.endsWith(' — Forge ' + version + '\n'));
+  assert(removal.endsWith(' — Forge ' + version + ' — Activated by: User\n'));
   await app.evaluate(({ dialog }, folder) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
   }, keep.directory);

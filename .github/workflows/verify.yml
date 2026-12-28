@@ -170,6 +170,14 @@ jobs:
           $tools = node --input-type=module -e "import { stageDevelopmentPlayback, developmentMetadataEnvironment } from './scripts/stage-metadata-tools.mjs'; await stageDevelopmentPlayback(); for (const [key, value] of Object.entries(await developmentMetadataEnvironment())) console.log(key + '=' + value);"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $tools | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+      - name: Verify MCP graph commands, previews and workflow execution
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
+        timeout-minutes: 3
+        run: node tests/agent-desktop.mjs
+      - name: Verify Python Editor, Terminal execution and signal delivery
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-editor' }}
+        timeout-minutes: 3
+        run: node tests/terminal-desktop.mjs
       - name: Verify Editor rendering, signals and diagnostics
         timeout-minutes: 8
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-editor' }}

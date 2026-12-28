@@ -425,12 +425,20 @@ async function checkLinkInspection(page) {
   };
   const back = () => button(page, 'Back').click();
   const before = () => [...routes.entries()];
+  async function checkAddress(field, level) {
+    const colors = { green: 'rgb(23, 106, 64)', yellow: 'rgb(134, 89, 0)', red: 'rgb(163, 34, 34)' };
+    await expect(field).toHaveAttribute('data-level', level);
+    await expect(field).toHaveCSS('color', colors[level]);
+    assert.ok(!(await field.evaluate(input => getComputedStyle(input).boxShadow)).includes(colors[level]));
+  }
   for (const name of ['Web', 'Cinema']) {
     const id = await create(name);
     await open(id);
     const baseline = before();
+    const field = page.getByRole('textbox', { name: 'HTTPS address' });
     await go(page, origin + '/needs-review?token=secret');
     await expect(button(page, 'Open once')).toBeVisible();
+    await checkAddress(field, 'yellow');
     await page.waitForTimeout(300);
     assert.deepEqual(before(), baseline);
     await go(page, origin + '/needs-review?token=another');
@@ -438,11 +446,16 @@ async function checkLinkInspection(page) {
     await button(page, 'Cancel').click();
     await go(page, origin.replace('https:', 'http:') + '/unsafe');
     await expect(page.getByText(/Only absolute HTTPS addresses/)).toBeVisible();
+    await checkAddress(field, 'red');
+    await field.fill(origin + '/edited');
+    await expect(field).not.toHaveAttribute('data-level');
     assert.deepEqual(before(), baseline);
     await go(page, origin + '/inspection-warning');
     await expect(button(page, 'Open once')).toBeVisible();
     assert.equal(routes.get('/needs-review'), undefined);
     await button(page, 'Cancel').click();
+    await go(page, origin + '/');
+    await checkAddress(field, 'green');
     await back();
   }
   console.log('Verified browser preflight and redirects');
@@ -450,9 +463,13 @@ async function checkLinkInspection(page) {
   await open(sources);
   const address = page.getByLabel('Link address', { exact: true });
   const baseline = before();
+  await address.fill(origin.replace('https:', 'http:') + '/unsafe');
+  await button(page, 'Add link').click();
+  await checkAddress(address, 'red');
   await address.fill(origin + '/needs-review?token=secret');
   await button(page, 'Add link').click();
   await expect(button(page, 'Open once')).toBeVisible();
+  await checkAddress(address, 'yellow');
   assert.deepEqual(before(), baseline);
   await button(page, 'Cancel').click();
   for (const path of ['/inspection-redirect', '/inspection-warning']) {
@@ -460,6 +477,11 @@ async function checkLinkInspection(page) {
     await button(page, 'Add link').click();
     await expect(page.locator('.source-card').filter({ hasText: path })).toBeVisible();
   }
+  await address.fill(origin + '/inspection-redirect');
+  await button(page, 'Add link').click();
+  await checkAddress(address, 'green');
+  await address.fill('');
+  await expect(address).not.toHaveAttribute('data-level');
   await back();
   console.log('Verified Sources preflight');
   const inspection = await create('Link Inspection');

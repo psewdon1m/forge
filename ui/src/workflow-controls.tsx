@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Play, Save } from 'lucide-react';
-import type { AssetRef, DocumentationSummary, MetadataCleanerStatus, ProjectView } from './project-api';
+import type { AssetRef, MetadataCleanerStatus, ProjectView } from './project-api';
 import { formatBytes } from './byte-size';
 import { openComponent } from './component-navigation';
 import { ProjectDialog } from './project-chrome';
@@ -10,7 +10,7 @@ import { galleryReads } from './gallery-mosaic';
 
 export const defaultDocumentaryFolder = '.docs/archive';
 export const workflowTypes = {
-  documents: 'forge.documents', converter: 'forge.converter', compressor: 'forge.compressor',
+  terminal: 'forge.terminal', documents: 'forge.documents', converter: 'forge.converter', compressor: 'forge.compressor',
   metadataCleaner: 'forge.metadata-cleaner', contentRedaction: 'forge.content-redaction', semanticDeidentification: 'forge.semantic-deidentification',
   layout: 'forge.layout', saver: 'forge.saver', ...signalTypes, simpleEditor: 'forge.simple-editor',
 } as const;
@@ -49,6 +49,7 @@ type Progress = {
   startedAt: number; finishedAt?: number; fraction?: number; remainingMs?: number; total?: number;
 };
 export type WorkflowStatus = { state: 'done' | 'error' | 'running'; pulse?: string; signalAt?: number; detail?: string; sourceVersion?: string; delayUntil?: number;
+  terminal?: { output: string; startedAt: number; finishedAt?: number; exitCode?: number };
   conversion?: Progress; compression?: Progress; revision?: Progress; render?: Progress; cleaning?: Progress; redaction?: Progress };
 export type WorkflowEvent = {
   projectId: string; nodeId?: string; status?: WorkflowStatus; view?: ProjectView; signalSchedules?: Record<string, number>;
@@ -69,10 +70,10 @@ function parseExportPath(value: string) {
   return folder === 'root' ? './root' : folder || 'root';
 }
 
-export function WorkflowControls({ kind, settings, status, disabled, onSave, onRun, onDirty, projectId, linkedExportPath, summary }: {
+export function WorkflowControls({ kind, settings, status, disabled, onSave, onRun, onDirty, projectId, linkedExportPath }: {
   kind: WorkflowKind; settings: WorkflowConfig; status?: WorkflowStatus; disabled: boolean;
   onSave: (settings: WorkflowConfig) => Promise<boolean>; onRun?: () => void; onDirty?: (dirty: boolean) => void;
-  projectId?: string; linkedExportPath?: LinkedExportPath; summary?: DocumentationSummary;
+  projectId?: string; linkedExportPath?: LinkedExportPath;
 }) {
   const key = JSON.stringify(settings);
   const [draft, setDraft] = useState(settings);
@@ -110,6 +111,13 @@ export function WorkflowControls({ kind, settings, status, disabled, onSave, onR
     if (kind === 'saver') delete updated.replace;
     void onSave(updated).then(saved => { if (saved) setPathDraft(undefined); }).finally(() => setSaving(false));
   };
+  const saveDocumentationPath = useEffectEvent(() => saveDraft());
+  useEffect(() => {
+    if (kind !== 'documents' || draft.folder === settings.folder) return;
+    const timer = window.setTimeout(saveDocumentationPath, 350);
+    return () => window.clearTimeout(timer);
+  }, [kind, draft.folder, settings.folder]);
+
   const chooseExportPath = async () => {
     const api = window.forge?.project;
     if (!api || !projectId || busy) return;
@@ -135,32 +143,29 @@ export function WorkflowControls({ kind, settings, status, disabled, onSave, onR
   return <form className="workflow-controls nodrag nopan nowheel nokey" data-kind={kind}
     onClick={event => event.stopPropagation()}
     onSubmit={event => { event.preventDefault(); saveDraft(); }}
-    onBlur={kind === 'saver' ? event => {
+    onBlur={kind === 'saver' || kind === 'documents' ? event => {
       if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) saveDraft();
     } : undefined}
-    onKeyDown={kind === 'saver' ? event => {
+    onKeyDown={kind === 'saver' || kind === 'documents' ? event => {
       if (!(event.target instanceof HTMLInputElement) || event.key !== 'Enter' || event.nativeEvent.isComposing) return;
       event.preventDefault();
       saveDraft();
     } : undefined}>
     <fieldset disabled={busy}>
       {kind === 'documents' && <>
-        <div className="documentation-sources" role="group" aria-label="Sources">
-          <strong data-help="Choose which folders to include in Archive. Only .docs supplies individual files on Batch.">Sources</strong>
-          {([['.docs', 1, 'Files connected to Assets, including text and Schematic PDFs.'],
-            ['.forge', 2, 'Recoverable canvas and file references. Original assets stay outside the snapshot.'],
-            ['.history', 4, 'Project history files present when the run starts.']] as const).map(([name, bit, help]) => {
-              const mask = Number(config.revisionSources ?? 1);
-              const estimate = summary?.[name];
-              return <label key={name} data-help={help}>
-                <input type="checkbox" checked={Boolean(mask & bit)} onChange={() => setDraft({ ...draft, revisionSources: mask ^ bit })} />
-                {name}
-                {estimate && <small data-help="Estimated file count and size before ZIP compression.">{estimate.files} {estimate.files === 1 ? 'file' : 'files'} · ≈{formatBytes(estimate.bytes)}</small>}
-              </label>;
-            })}
-        </div>
-        {config.revisionSources === 0 && <p role="alert">Select at least one source.</p>}
-        {field('folder', 'Export path', defaultDocumentaryFolder)}
+        <label className="workflow-option" data-help="Include a restorable canvas, settings and file references in .forge. Assets supplies the files.">
+          <input type="checkbox" checked={Boolean(Number(config.revisionSources ?? 1) & 2)}
+            onChange={event => {
+              const updated = { ...config, revisionSources: event.currentTarget.checked ? 3 : 1 };
+              setDraft(updated);
+              saveDraft(updated);
+            }} /> Include .forge
+        </label>
+        <label>Export path
+          <input type="text" value={String(draft.folder ?? '')} placeholder={defaultDocumentaryFolder}
+            data-help="Enter a project-relative folder for Archive. Forge saves the path automatically. Press Enter to apply it immediately."
+            onChange={event => setDraft({ ...draft, folder: event.currentTarget.value })} />
+        </label>
       </>}
       {kind === 'saver' && <>
         <div className="workflow-export-path">
@@ -206,8 +211,8 @@ export function WorkflowControls({ kind, settings, status, disabled, onSave, onR
               <option value="animations">All formats incl. APNG</option>
             </select></label>}
       </>}
-      {kind !== 'saver' && <div className="workflow-buttons">
-        <button type="submit" aria-label="Save workflow settings" disabled={!changed || kind === 'documents' && config.revisionSources === 0}><Save size={13} /> Save</button>
+      {kind !== 'saver' && kind !== 'documents' && <div className="workflow-buttons">
+        <button type="submit" aria-label="Save workflow settings" disabled={!changed}><Save size={13} /> Save</button>
         {onRun && <button type="button" onClick={onRun} disabled={changed}><Play size={13} /> Run</button>}
       </div>}
     </fieldset>

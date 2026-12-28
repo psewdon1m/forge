@@ -213,6 +213,11 @@ export class SiteBrowser {
     }
   };
 
+  get agentStatus() {
+    return { proxy: this.#proxy, level: this.#state.level, muted: this.#muted, fullscreen: this.#cinemaFullscreen,
+      pendingApproval: Boolean(this.#pending), hasPage: Boolean(this.#view), download: this.#downloads?.state?.phase };
+  }
+
   get cinema() { return this.#cinema; }
 
   get cinemaAddress() {

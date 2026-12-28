@@ -71,7 +71,7 @@ export function useAudioPosition(source: AudioScopeSource | undefined, active: b
   return useSyncExternalStore(subscribe, () => key ? positions.get(key) ?? 0 : 0);
 }
 
-function decode(data: AudioScopeData): AudioMeasurement {
+export function decodeAudioMeasurement(data: AudioScopeData): AudioMeasurement {
   return {
     ...data,
     spectrum: new Int16Array(base64Buffer(data.spectrum)),
@@ -79,7 +79,7 @@ function decode(data: AudioScopeData): AudioMeasurement {
   };
 }
 
-function base64Buffer(value: string) {
+export function base64Buffer(value: string) {
   const bytes = Uint8Array as typeof Uint8Array & { fromBase64?: (encoded: string) => Uint8Array<ArrayBuffer> };
   return (bytes.fromBase64?.(value) ?? Uint8Array.from(atob(value), char => char.charCodeAt(0))).buffer;
 }
@@ -134,7 +134,7 @@ export function useAudioMeasurement(source: AudioScopeSource | undefined, active
     let request = cache.get(key);
     if (!request) {
       request = api.audioScope({ projectId, nodeId, versionId, fftSize }).then(reply =>
-        reply.ok ? { data: decode(reply.value) } : { error: reply.error.message }
+        reply.ok ? { data: decodeAudioMeasurement(reply.value) } : { error: reply.error.message }
       ).catch(() => ({ error: 'Could not analyze the audio track.' }));
       void request.then(reply => { if (reply.error && cache.get(key) === request) cache.delete(key); });
     }

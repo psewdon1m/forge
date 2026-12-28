@@ -32,7 +32,8 @@ export const guide: DocChapter[] = [
           { title: 'From draft to project', paragraphs: [
             'New project starts a draft. Use Save Project or Save Project As to select a permanent folder. Forge can offer recovery for drafts with edits after an interrupted session. Closing a draft with unsaved work gives you a choice to save or discard it.',
             'A saved project opens as a tab. Home project cards fit the Space canvas, including groups and arrows. Ctrl-click cards to open several background tabs without leaving Home. Hover over or click File → Open Recent to see the recent projects. A recent project can reuse the current empty draft tab. If the draft has edits, the recent project opens in another tab. If you moved a project, choose Open project and browse to its current folder.',
-            'Back returns to the previous workspace or subsection. From Settings, Documentation or Logs it can return directly to the open node and its current canvas view. Open Edit → Project Settings to rename the active project.',
+            'Click a segment of the title-bar path to change levels. The first menu switches File pages. The next menu selects a settings section, agent guide, template library, log filter or documentation chapter. In Documentation, choose an article and then a topic. In Logs, select an event to add its details to the path.',
+            'Back retraces one step. Click the project name or hold Left Alt and scroll down to return directly from a File page to the canvas or node you left. For example, if you opened Settings from Schematic, you return to that diagram at the same zoom. Open Edit → Project Settings to rename the active project.',
           ] },
           { title: 'Return from the Windows tray', paragraphs: [
             'Closing the window sends Forge to the tray. Left-click or right-click the tray icon and choose Open Forge to return, or Quit Forge to close the app.',
@@ -55,7 +56,7 @@ export const guide: DocChapter[] = [
           ] },
           { title: 'Three records with different purposes', terms: [
             ['Project revision', 'A version of the project state, including objects and links.'],
-            ['Documentation revision', 'Choose .docs, .forge and .history independently. A revision with .forge restores the canvas into a separate project. Use File → Archive to include all managed assets.'],
+            ['Documentation revision', 'Connect files and folders to Assets directly or through Pool. Include .forge saves the canvas for restoration in a separate project. Use File → Archive to include all managed assets.'],
             ['.history event', 'A small text record of a supported operation, with its time, trigger, result, run ID and Forge version.'],
           ] },
         ],
@@ -70,7 +71,7 @@ export const guide: DocChapter[] = [
       {
         id: 'space-navigation', title: 'Navigate and organize a canvas',
         summary: 'Space is the main project view. Schematic and Pipeline share the same canvas gestures.',
-        keywords: 'space navigation pan zoom minimap group color arrow shortcuts',
+        keywords: 'space navigation pan zoom minimap group color arrow shortcuts Tab double-click drag drop Recents preview snap pointer',
         sections: [
           { title: 'Move around', terms: [
             ['Pan and zoom', 'Hold Space or enable the hand button in the canvas controls. Then drag with the left mouse button or slide two fingers on the touchpad to pan. Press Escape to exit the hand tool. Use the wheel to zoom outside pan mode, or pinch to zoom. Drag the viewport rectangle in the minimap to move a long distance.'],
@@ -80,7 +81,9 @@ export const guide: DocChapter[] = [
             ['Control hints', 'Rest the pointer on a button, field or port for about a second to see a short explanation. Move the pointer to dismiss it.'],
           ] },
           { title: 'Create and arrange objects', paragraphs: [
-            'Press Tab with the pointer on Space, Schematic or Pipeline to open the node menu. The available nodes are listed alphabetically in two columns. Your Space or Pipeline templates appear above the node list on the matching canvas. Right-click for editing commands. Drag a node by its header or body to reposition it. Select multiple items before moving, copying or deleting a selection.',
+            'Press Tab or double-click empty canvas in Space, Schematic or Pipeline. Double-click an openable node to enter its workspace. Type to filter the two columns or use the page arrows. Space and Pipeline each show up to four recent nodes above the list and saved templates on the right.',
+            'Click an entry to insert at the menu position. Drag a node, recent entry or template to see its size at the current zoom. For a template, the preview includes the group, nodes and connections. Release on empty canvas to put the top-left corner exactly under the pointer. Release outside the canvas to cancel.',
+            'Drag an existing node by its header or body. The point you grabbed follows the pointer, subject to grid snapping. Select multiple items to move, copy or delete them together. Right-click for editing commands.',
             'Ctrl-drag a Note to duplicate its current text. Click close to an arrow’s line or head to select it. Drag its endpoint or Bézier markers to reshape it. Connect labeled ports and use View → Data Links to inspect their accepted types.',
             'Use Group selection or draw a group frame. Grid snapping expands a drawn frame outward. A framed group includes objects that fit entirely inside it. Moving or resizing a card across the frame changes its membership. Drag the frame to move its current members together. If frames overlap, an object stays with its current group while it still fits. Older groups without saved frames keep their explicit membership.',
             'Use the Color menu on Space or Schematic to mark objects, arrows and groups where supported. A mixed selection can receive one color. Pipeline supports group colors. The minimap reflects assigned colors and Reset color restores the default.',
@@ -95,7 +98,7 @@ export const guide: DocChapter[] = [
         sections: [
           { title: 'Save and insert', steps: [
             'Right-click a group in Space or Pipeline and choose Save as template. Confirm the proposed name or enter a new one.',
-            'In any project, open the same type of canvas. Press Tab where you want to place the group. Search by name or choose a preview showing the whole group.',
+            'In any project, open the same type of canvas. Press Tab or double-click empty canvas. Find the group by name on the right. Click to insert at the menu position or drag to preview the full group at the current zoom. Drop on empty canvas to place the frame’s top-left corner at the pointer.',
             'Forge creates a separate copy with its original layout, node settings and internal links. Undo removes the entire insertion in one step.',
           ] },
           { title: 'Files and connections', paragraphs: [
@@ -114,7 +117,7 @@ export const guide: DocChapter[] = [
         summary: 'Build a diagram using figures, notes, checklists, files and arrows. Schematic has its own camera and canvas contents.',
         sections: [
           { title: 'Figures and arrows', paragraphs: [
-            'Add a rectangle, circle, diamond, note or checklist. Use the arrow tools to draw straight or Bézier arrows between items. When drawing an arrow into empty space, choose a figure to create at its endpoint or finish the arrow there. Select an existing arrow and drag its endpoints or Bézier points to edit it. Drop an endpoint on an object to attach it.',
+            'Double-click empty canvas or press Tab. Drag a rectangle, circle, diamond, note or checklist to place it at the pointer. Dropping an arrow sets its starting point. Use the arrow tools to draw straight or Bézier arrows between items. When drawing an arrow into empty space, choose a figure to create at its endpoint or finish the arrow there. Select an existing arrow and drag its endpoints or Bézier points to edit it. Drop an endpoint on an object to attach it.',
             'A typed text wire works differently from a drawn arrow. TXT and Markdown files offer a Text output. Drag a compatible text wire onto empty space to see possible targets or add a Junction. Other imported Schematic files can be opened on the canvas.',
           ] },
           { title: 'Copy between Space and Schematic', paragraphs: [
@@ -136,7 +139,7 @@ export const guide: DocChapter[] = [
           { title: 'From image input to result', steps: [
             'On Space, connect a supported file, a Gallery, a compatible Pool output or a Reference Monitor to Pipeline’s Image input. JPG, PNG, camera RAW and OpenEXR are supported direct file inputs.',
             'Open Pipeline. Import supplies the current input image on the inner canvas. To work on a different individual image, change the linked File on Space.',
-            'Press Tab to add a processing node such as Tonal Adjustment. Connect Import to its Image in, then connect Image out to Viewer. Adjust a control and watch the preview update.',
+            'Press Tab or double-click empty canvas. Drag a processing node such as Tonal Adjustment to preview its size and position it. Connect Import to its Image in, then connect Image out to Viewer. Adjust a control and watch the preview update.',
             'Connect the result to Export to make it available from Pipeline’s Image output on Space. Run batch applies the setup to multiple inputs and publishes files on Batch.',
           ] },
           { title: 'Preview and export', paragraphs: [
@@ -206,7 +209,7 @@ export const guide: DocChapter[] = [
             ['3D scenes and CAD', '.obj, .fbx, .gltf, .glb, .usd, .usda, .usdc, .usdz, .abc, .step and .stp'],
           ] },
           { title: 'Documents and other files', terms: [
-            ['Documents and presentations', '.txt, .md, .htm, .html, .pdf, .docx, .odt, .pptx'],
+            ['Documents and presentations', '.txt, .md, .py, .htm, .html, .pdf, .docx, .odt, .pptx'],
             ['Vector artwork', '.svg, .svgz, .ai with an embedded PDF, .eps, .epsf'],
             ['Tables and structured text', '.csv, .tsv, .xlsx, .json'],
             ['Archives', '.zip, .7z, .rar'],
@@ -304,14 +307,18 @@ export const guide: DocChapter[] = [
         summary: 'A Signal starts a task. The next task starts after a successful result has been published.',
         keywords: 'trigger signal documentary saver compressor converter schedule workflow history tutorial editor video render nvenc',
         sections: [
+          { title: 'Example · Python to Indicator', steps: [
+            'Import a .py file. Connect File to Terminal or insert Editor and save your changes to Files first.',
+            'Connect Signal Button to Terminal and Terminal to Indicator. Send a pulse and approve the script. The indicator lights only on exit code 0.',
+          ] },
           { title: 'Example · Link Inspection to Dataset', steps: [
             'Connect Web’s URL or Sources’ Links to Link Inspection. Forge checks each address locally. To visit a page, choose Inspect page and confirm with Start inspection.',
             'Connect Report to Dataset’s Data input. Each row describes one link. The report omits the original address, private parameter values and captured page content.',
           ] },
           { title: 'Example · Documentation to Saver', steps: [
-            'Choose Sources inside Documentation. For .docs, connect a File, Directory’s Files, or Schematic’s Data to Assets. For a recoverable canvas, enable .forge.',
+            'Connect a File, Directory’s Files or Schematic’s Data to Assets. Combine file sources in Pool and connect its output to Assets. Enable Include .forge for a recoverable canvas.',
             'Connect Signal Button’s Signal to Documentation’s Signal input. Connect Documentation’s Signal output to Saver’s Signal input.',
-            'Choose Batch for individual .docs files or Archive for one ZIP with all selected sources. Connect that output to Saver’s Files input.',
+            'Choose Batch for individual files or Archive for one ZIP with the connected files and optional snapshot. Connect that output to Saver’s Files input.',
             'Set Saver’s destination or wire Documentation’s Export path to Saver. Press Pulse and wait for Documentation to finish. Saver then receives the signal and saves its chosen result.',
           ] },
           { title: 'Example · Render Editor video and save it', steps: [
@@ -360,6 +367,7 @@ export const guide: DocChapter[] = [
             ['Converter shows Skip or Unavailable', 'Choose a supported target for each source format you want to convert. The list is based on the connected files and available conversion routes.'],
             ['Editor did not send Signal', 'Check that a supported video is connected and that the render finished. The editing preview can be ahead of Files while the render is pending. Inspect Render Editor video in Logs and retry from Editor.'],
             ['Editor adjustments did not return', 'Check that you reopened the same Editor and that the linked file is still the same version. In Logs, choose Editor and look for Save Editor adjustments errors.'],
+            ['Terminal did not send Signal', 'Check the output for a Python error. Verify the interpreter in Settings → Workspace. Only a successful run sends the next pulse.'],
             ['Saver did not run', 'Connect a successful upstream Signal and a Files output. Check Export path, folder permissions and whether the drive or network share is available. In Logs, search Save workflow files and open the failed event.'],
             ['Stored file failed its integrity check', 'Check whether the original was moved or changed outside Forge. Restore a verified copy or import the intended version again.'],
             ['No video frame or metadata', 'Try the file viewer. Check whether the format, stream and dependencies are available. FFprobe provides stream information and ExifTool reads embedded tags.'],

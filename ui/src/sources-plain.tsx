@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { ArrowLeft, ArrowUpRight, Globe, Network, Plus, Trash2 } from 'lucide-react';
-import type { LinkOrigin, LinkReport, SiteState, SourceBookmark } from './project-api';
+import type { LinkLevel, LinkOrigin, LinkReport, SiteState, SourceBookmark } from './project-api';
 import { LinkDecision } from './link-inspection';
 
 export type WebSource = SourceBookmark & { nodeId: string; saved?: boolean };
@@ -91,6 +91,7 @@ export function SourcesPlain({ projectId, nodeId, items, saved, visible, busy, b
   const [error, setError] = useState('');
   const [openUrl, setOpenUrl] = useState<string>();
   const [warning, setWarning] = useState<LinkReport>();
+  const [level, setLevel] = useState<LinkLevel>();
   const [draft, setDraft] = useState<WebSource & { approval?: string }>();
   const checking = useRef(0);
   const [proxyOpen, setProxyOpen] = useState(false);
@@ -155,10 +156,12 @@ export function SourcesPlain({ projectId, nodeId, items, saved, visible, busy, b
     const id = ++checking.current;
     setError('');
     setWarning(undefined);
+    setLevel(undefined);
     const raw = /^[a-z][a-z0-9+.-]*:/i.test(value) ? value : 'https://' + value;
     const reply = await api.checkLink({ projectId, address: raw, sourceId: nodeId });
     if (checking.current !== id) return;
     if (!reply.ok) { setError(reply.error.message); return; }
+    setLevel(reply.value.level);
     if (reply.value.level !== 'green') { setWarning(reply.value); return; }
     const address = new URL(reply.value.address);
     address.hash = '';
@@ -166,7 +169,10 @@ export function SourcesPlain({ projectId, nodeId, items, saved, visible, busy, b
       setError('This link is already saved here.');
       return;
     }
-    if (await onSave([...saved, { url: address.href }])) setUrl('');
+    if (await onSave([...saved, { url: address.href }]) && checking.current === id) {
+      setUrl('');
+      setLevel(undefined);
+    }
   }
 
   if (opened) return <div className="site-shell sources-site" ref={viewer} tabIndex={-1}
@@ -189,8 +195,8 @@ export function SourcesPlain({ projectId, nodeId, items, saved, visible, busy, b
 
   return <section className="sources-plain" aria-label="Sources links">
     <form className="sources-form" onSubmit={event => { event.preventDefault(); void add(url); }}>
-      <input aria-label="Link address" data-help="Forge checks the address locally before loading a preview. Review any warning before opening it." placeholder="https://example.com/" value={url} maxLength={4096} required
-        autoComplete="off" spellCheck={false} disabled={busy} data-level={warning?.level}
+      <input aria-label="Link address" placeholder="https://example.com/" value={url} maxLength={4096} required
+        autoComplete="off" spellCheck={false} disabled={busy} data-level={level}
         onPaste={event => {
           const value = event.clipboardData.getData('text');
           if (!value) return;
@@ -198,16 +204,17 @@ export function SourcesPlain({ projectId, nodeId, items, saved, visible, busy, b
           setUrl(value);
           void add(value);
         }}
-        onChange={event => { checking.current++; setWarning(undefined); setUrl(event.currentTarget.value); setError(''); }} />
+        onChange={event => { checking.current++; setLevel(undefined); setWarning(undefined); setUrl(event.currentTarget.value); setError(''); }} />
       <button data-help="Check the link before adding it. A yellow warning needs your approval and a red result blocks the link." disabled={busy || !url.trim()}><Plus size={15} /> Add link</button>
       <button type="button" className="source-proxy-toggle" aria-label="Sources VLESS proxy" title="Sources VLESS proxy"
         aria-expanded={proxyOpen} data-connected={proxy === 'on' || undefined}
         onClick={() => setProxyOpen(open => !open)}><Network size={17} aria-hidden /></button>
     </form>
-    {warning && <LinkDecision report={warning} onCancel={() => setWarning(undefined)}
+    {warning && <LinkDecision report={warning} onCancel={() => { setWarning(undefined); setLevel(undefined); }}
       onInspect={() => onInspect(url, { nodeId })} onOpen={() => {
         setDraft({ nodeId, url: warning.address, approval: warning.approval });
         setWarning(undefined);
+        setLevel(undefined);
       }} />}
     {proxyOpen && <form className="site-proxy" aria-label="Sources VLESS connection" onSubmit={event => {
       event.preventDefault();

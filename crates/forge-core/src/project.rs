@@ -791,6 +791,7 @@ impl Project {
                 staged_assets,
                 clipboard_assets,
                 None,
+                None,
             );
         }
         let (chart, bytes) = crate::reference_monitor::chart()?;
@@ -823,11 +824,33 @@ impl Project {
             staged_assets,
             clipboard_assets,
             Some(&chart),
+            None,
         );
         if outcome.is_err() && !exists && staged_assets.is_empty() {
             store.recover(&self.connection)?;
         }
         outcome
+    }
+
+    /// Exercise the same validation and snapshot rules as a real graph edit.
+    /// The transaction is dropped before publishing a revision or updating caches.
+    pub fn validate_graph(&mut self, request: EditRequest) -> Result<Vec<DataLink>> {
+        if !matches!(
+            request.change,
+            Change::BuildGraph { .. } | Change::EditScheme { .. } | Change::EditEditorCanvas { .. }
+        ) {
+            return Err(Error::Invalid("Choose a graph edit"));
+        }
+        let mut links = Vec::new();
+        self.apply_edit_with_chart(
+            request,
+            |_| Err(Error::Invalid("Unsupported graph source")),
+            &[],
+            &[],
+            None,
+            Some(&mut links),
+        )?;
+        Ok(links)
     }
 
     fn apply_edit_with_chart(
@@ -837,6 +860,7 @@ impl Project {
         staged_assets: &[AssetRef],
         clipboard_assets: &[AssetRef],
         chart: Option<&AssetRef>,
+        preview: Option<&mut Vec<DataLink>>,
     ) -> Result<i64> {
         if request.operation_id.is_nil() || request.base_revision < 0 {
             return Err(Error::Invalid("Invalid operation identity or revision"));
@@ -916,6 +940,7 @@ impl Project {
                         | Change::EditChecklist { .. }
                         | Change::Connect { .. }
                         | Change::AddConnected { .. }
+                        | Change::BuildGraph { .. }
                         | Change::Disconnect { .. }
                         | Change::DeleteNode { .. }
                         | Change::DeleteSelection { .. }
@@ -987,6 +1012,43 @@ impl Project {
                     }
                     Change::EditEditorCanvas { id, document } => {
                         editor::save_canvas(&mut state, id, document)?;
+                    }
+                    Change::BuildGraph { changes } => {
+                        if changes.is_empty() || changes.len() > 256 {
+                            return Err(Error::Invalid("A graph edit needs 1–256 operations"));
+                        }
+                        for change in changes {
+                            match change {
+                                Change::Add { ref node }
+                                    if !matches!(node.content, Content::Asset { .. })
+                                        && !crate::reference_monitor::is_monitor(&node.content) =>
+                                {
+                                    state.apply(change, None)?
+                                }
+                                Change::EditWorkflow { .. }
+                                | Change::EditNote { .. }
+                                | Change::Move { .. } => state.apply(change, None)?,
+                                Change::Connect { .. } => {
+                                    let previous =
+                                        data_links::resolved_links(&state.nodes, &state.links)
+                                            .into_owned();
+                                    apply_connection(&mut state, change)?;
+                                    let current =
+                                        data_links::resolved_links(&state.nodes, &state.links);
+                                    for link in new_connections(&previous, &current) {
+                                        apply_linked_snapshot(
+                                            &tx,
+                                            &self.root,
+                                            &mut state,
+                                            &link,
+                                            staged_assets,
+                                        )?;
+                                    }
+                                }
+                                _ => return Err(Error::Invalid("Unsupported graph operation")),
+                            }
+                        }
+                        state.validate()?;
                     }
                     Change::Connect { .. } | Change::AddConnected { .. } => {
                         let previous =
@@ -1107,6 +1169,10 @@ impl Project {
             }
         }
         validate_asset_refs(&tx, &state)?;
+        if let Some(links) = preview {
+            *links = state.links;
+            return Ok(head);
+        }
         append_revision(
             &tx,
             revision,
@@ -2908,6 +2974,7 @@ fn navigation_for(connection: &Connection, revision: i64) -> Result<Navigation> 
 fn reason(edit: &Change) -> &'static str {
     match edit {
         Change::Add { .. } => "add",
+        Change::BuildGraph { .. } => "buildGraph",
         Change::AddConnected { .. } => "addConnected",
         Change::Move { .. } => "move",
         Change::MoveSelection { .. } => "moveSelection",

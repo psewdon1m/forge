@@ -160,7 +160,8 @@ export async function writeLayoutJob(job, config, frames, names, input, compatib
     }
     return result;
   }
-  const renderFrame = async id => (await renderLayout(config, input, compatibleImage, { frameIds: [id], fullResolution: true }))[0];
+  const fullResolution = job.kind !== 'presentation' || job.resolution !== 'screen';
+  const renderFrame = async id => (await renderLayout(config, input, compatibleImage, { frameIds: [id], fullResolution }))[0];
   if (job.kind === 'presentation') {
     const pdf = await PDFDocument.create();
     for (const { id } of frames) {

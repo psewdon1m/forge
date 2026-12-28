@@ -340,7 +340,7 @@ export default function SitePlain({ projectId, nodeId, savedUrl, sourceUrl, sour
         void run({ action: 'go', address });
       }}>
         <input type="text" aria-label="HTTPS address" placeholder="https://example.com/" spellCheck={false}
-          autoComplete="off" value={address} disabled={locked} data-level={state?.inspection?.level}
+          autoComplete="off" value={address} disabled={locked} data-level={address && address === (state?.pendingAddress ?? state?.address) ? state?.inspection?.level : undefined}
           onPaste={event => {
             const value = event.clipboardData.getData('text');
             if (!value || locked || networking) return;

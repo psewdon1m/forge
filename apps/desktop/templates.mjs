@@ -72,8 +72,13 @@ function preview(canvas, graph, sizes) {
   return { nodes, groups, links };
 }
 
-function describe({ id, name, canvas, preview, assets, components, inputs }) {
-  return { id, name, canvas, preview, files: assets.length, components, inputs };
+function describe({ id, name, canvas, graph, preview, assets, components, inputs }) {
+  // Older templates already store the labels in the graph. Keep the preview independent of the file payloads.
+  const labels = new Map((canvas === 'space' ? graph.nodes : graph.elements).map(node => [node.id, {
+    label: node.label, kind: canvas === 'pipeline' ? node.kind : node.content.kind,
+  }]));
+  const nodes = preview.nodes.map(node => ({ ...node, ...labels.get(node.id) }));
+  return { id, name, canvas, preview: { ...preview, nodes }, files: assets.length, components, inputs };
 }
 
 async function verifyFile(file, asset) {

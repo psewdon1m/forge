@@ -44,7 +44,7 @@ Asset versions referenced in project history are retained when a card is deleted
 
 Core resolves a file through the current Space using its card ID and version ID, then matches the card reference to the SQLite registry. It opens the managed original without following a terminal symbolic link and checks its entire length and SHA-256 before returning any preview or publishing a copy. A stale card or version returns `ASSET_UNAVAILABLE`. A missing or modified original returns `ASSET_INTEGRITY`. Reading and downloading add no revision.
 
-The File view displays a read-only, literal UTF-8 preview of TXT and MD up to 64 KiB, ending on a character boundary. Raster images use generated PNG previews up to 512 pixels on each edge. Other supported files display integrity status and file details. A linked WAV can play in Research. [Research audio and transcripts](source-provenance.md#local-audio-and-transcripts)
+The File view displays a read-only, literal UTF-8 preview of TXT, MD and Python files up to 64 KiB, ending on a character boundary. Raster images use generated PNG previews up to 512 pixels on each edge. Other supported files display integrity status and file details. A linked WAV can play in Research. [Research audio and transcripts](source-provenance.md#local-audio-and-transcripts)
 
 HTML executes on a Space file card and in its File viewer. Self-contained documents can use inline JavaScript, inline styles and embedded media. The sandbox gives the preview an isolated origin and blocks network requests, nested frames, forms and navigation outside the preview. Imported HTML has no access to Forge APIs or adjacent files.
 

@@ -38,7 +38,7 @@ function FileContents({ asset, sourceRevision, projectId, nodeId, poster }: File
   const pdf = format === 'pdf' || format === 'ai';
   const audio = format !== null && audioFormats.includes(format);
   const image = format !== null && imageFormat(format);
-  const textFile = format === 'txt' || format === 'md' || format === 'json';
+  const textFile = format === 'txt' || format === 'py' || format === 'md' || format === 'json';
   const docx = format === 'docx';
   const office = format === 'pptx' || format === 'odt';
   const table = format === 'xlsx' || format === 'csv' || format === 'tsv';

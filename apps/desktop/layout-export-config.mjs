@@ -12,6 +12,7 @@ const jobKinds = ['images', 'presentation', 'layout-data'];
 function validJob(job) {
   return job && identifier(job.id) && typeof job.name === 'string' && job.name.length <= 100 &&
     jobKinds.includes(job.kind) && typeof job.active === 'boolean' && folder(job.folder) && format(job.format) &&
+    (job.resolution === undefined || ['original', 'screen'].includes(job.resolution)) &&
     frameIds(job.frameIds) && typeof job.pdfName === 'string' && job.pdfName.length <= 100;
 }
 

@@ -134,6 +134,7 @@ fn open_revision(path: &Path) -> Result<(ZipArchive<File>, Revision)> {
         let entry = zip_result(zip.by_index(index))?;
         let name = zip_result(entry.name())?;
         if matches!(name.as_ref(), ".docs/" | ".history/")
+            && names.insert(name.trim_end_matches('/').to_uppercase())
             && entry.is_dir()
             && entry.size() == 0
             && !entry.encrypted()
@@ -143,9 +144,11 @@ fn open_revision(path: &Path) -> Result<(ZipArchive<File>, Revision)> {
         if !files::valid_relative(name.as_ref())
             || !names.insert(name.to_uppercase())
             || entry.encrypted()
-            || !(name.starts_with(".docs/")
-                || name.starts_with(".history/")
-                || matches!(
+            || (name
+                .split('/')
+                .next()
+                .is_some_and(|part| part.eq_ignore_ascii_case(".forge"))
+                && !matches!(
                     name.as_ref(),
                     ".forge/project.json"
                         | ".forge/workspace.sqlite"
@@ -374,11 +377,11 @@ impl Project {
         drop(db);
         let store = AssetStore::open(&project.root, &project.connection, true)?;
         project.connection.execute_batch("CREATE TABLE documentation_missing(version_id TEXT PRIMARY KEY REFERENCES asset_versions(version_id)) STRICT;")?;
-        let mut docs = BTreeMap::<u64, Vec<usize>>::new();
+        let mut candidates_by_size = BTreeMap::<u64, Vec<usize>>::new();
         for i in 0..zip.len() {
             let entry = zip_result(zip.by_index(i))?;
-            if !entry.is_dir() && entry.name().is_ok_and(|name| name.starts_with(".docs/")) {
-                docs.entry(entry.size()).or_default().push(i);
+            if !entry.is_dir() && entry.name().is_ok_and(|name| !name.starts_with(DIRECTORY)) {
+                candidates_by_size.entry(entry.size()).or_default().push(i);
             }
         }
         let root = trusted_root
@@ -400,7 +403,7 @@ impl Project {
             if !found && let Some(root) = root {
                 found = try_file(&store, &root.join(&item.storage), asset)?;
             }
-            if !found && let Some(candidates) = docs.get(&asset.bytes) {
+            if !found && let Some(candidates) = candidates_by_size.get(&asset.bytes) {
                 for index in candidates {
                     let mut member = zip_result(zip.by_index(*index))?;
                     match store.restore_missing_version(&mut member, asset) {

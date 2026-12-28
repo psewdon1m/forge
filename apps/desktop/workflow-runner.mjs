@@ -18,7 +18,7 @@ import { literalDocumentInput, maxLiteralBytes } from './privacy-literal.mjs';
 import { staticSvgFormats } from './privacy-svg.mjs';
 import { writeExternalArchive } from './workflow-archive.mjs';
 import { writeProjectHistory } from './project-history.mjs';
-import { historyFiles, includedDocument, revisionSources, snapshotSources } from './documentation-revision.mjs';
+import { includedDocument, revisionPaths, snapshotSources } from './documentation-revision.mjs';
 
 const files = new Set(['FileCollection', 'ImageCollection']);
 const itemLimit = 5000;
@@ -35,6 +35,7 @@ const redactionType = 'forge.content-redaction';
 const semanticType = 'forge.semantic-deidentification';
 const datasetType = 'forge.dataset';
 const indicatorType = 'forge.indicator';
+const terminalType = 'forge.terminal';
 const signalDelayType = 'forge.signal-delay';
 const editorType = 'forge.simple-editor';
 const compressible = new Set(['jpg', 'jpeg', 'png', 'webp', ...video]);
@@ -46,7 +47,7 @@ const workflowLabel = node => {
 };
 const historyEvents = new Map([
   [cinemaType, 'cinema'], [documentsType, 'documentary'], [converterType, 'converter'], [compressorType, 'compressor'], ['forge.saver', 'saver'],
-  [cleanerType, 'metadata-cleaner'], [redactionType, 'content-redaction'], [semanticType, 'semantic-deidentification'], [indicatorType, 'indicator'], [signalDelayType, 'signal-delay'], ['forge.layout', 'layout-export'],
+  [cleanerType, 'metadata-cleaner'], [redactionType, 'content-redaction'], [semanticType, 'semantic-deidentification'], [indicatorType, 'indicator'], [terminalType, 'terminal'], [signalDelayType, 'signal-delay'], ['forge.layout', 'layout-export'],
 ]);
 const layoutOperations = {
   layoutRenderFrames: 'Render frames',
@@ -54,7 +55,7 @@ const layoutOperations = {
   layoutExportJob: 'Run job',
   layoutExportActive: 'Run active jobs',
 };
-const revisionSuffix = /_revision_\d{2}-\d{2}-\d{4}_\d{2}-\d{2}(?:_\d+)?\.zip$/i;
+
 const encoders = {
   jpg: ['-c:v', 'mjpeg'], jpeg: ['-c:v', 'mjpeg'], png: ['-c:v', 'png'], webp: ['-c:v', 'libwebp'],
   tiff: ['-c:v', 'tiff'], tif: ['-c:v', 'tiff'], mp4: ['-c:v', 'libx264', '-c:a', 'aac'],
@@ -106,7 +107,7 @@ const signalModes = new Map([
 const legacySignal = 'forge.signal';
 const isSignal = type => type === legacySignal || signalModes.has(type);
 const runnable = new Set([cinemaType, documentsType, converterType, compressorType, cleanerType, redactionType, semanticType, datasetType, 'forge.saver',
-  'forge.layout', editorType, signalDelayType, legacySignal, ...signalModes.keys()]);
+  'forge.layout', editorType, terminalType, signalDelayType, legacySignal, ...signalModes.keys()]);
 const filenameExt = value => path.extname(value).slice(1).toLowerCase();
 const nameOf = value => path.basename(value, path.extname(value));
 
@@ -370,49 +371,20 @@ function documentationInputs(incoming, sources, graphLinks) {
   return { textLinks, schemes };
 }
 
-function documentationFile(file, destination) {
-  if (revisionSuffix.test(file.relativePath?.at(-1) ?? file.name)) return false;
-  return !file.relativePath || (file.format && includedDocument(file, destination));
-}
-
-export async function documentationSummary(root, targetId, read) {
-  const request = async command => requireValue(await read(command));
-  const view = await request({ kind: 'view', renderEditorOutputs: false });
-  const nodes = new Map(view.space.nodes.map(node => [node.id, node]));
-  const target = nodes.get(targetId);
-  if (target?.content.typeId !== documentsType) throw new Error('Choose a Documentation node.');
-  const links = view.resolvedLinks ?? view.space.links;
-  const incoming = links.filter(link => link.target.nodeId === targetId);
-  const destination = relativeFolder(settings(target).folder, defaultDocumentaryFolder);
-  const { textLinks, schemes } = documentationInputs(incoming, nodes, links);
-  const docs = { files: textLinks.length + schemes.size, bytes: 0 };
-  const unique = new Set();
-  for (const link of incoming) {
-    if (link.target.portId !== 'files' || !files.has(link.dataType)) continue;
-    let offset = 0, sourceRevision;
-    do {
-      const page = await request({ kind: 'linkedAssets', targetId, linkId: link.id, offset, sourceRevision, limit: 100 });
-      sourceRevision = page.sourceRevision;
-      for (const file of page.items) {
-        if (!documentationFile(file, destination) || unique.has(file.versionId)) continue;
-        unique.add(file.versionId);
-        docs.files++;
-        docs.bytes += file.bytes;
-      }
-      offset = page.nextOffset;
-    } while (offset !== null && docs.files <= itemLimit);
-  }
-  for (const link of textLinks) {
-    const data = await request({ kind: 'linkedText', targetId, linkId: link.id });
-    docs.bytes += Buffer.byteLength(data.text);
-  }
-  for (const id of schemes) docs.bytes += Buffer.byteLength(nodes.get(id)?.content.payload ?? '');
-  const history = await historyFiles(root);
-  return {
-    '.docs': docs,
-    '.forge': { files: 4, bytes: 65536 + Buffer.byteLength(JSON.stringify(view.space)) },
-    '.history': { files: history.length, bytes: history.reduce((size, item) => size + item.before.size, 0) },
+function documentationOrigins(sources, links) {
+  const origins = new Map();
+  const visited = new Set();
+  const visit = id => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    const source = sources.get(id);
+    if (source?.content.kind === 'asset') origins.set(source.content.asset.versionId, source.label);
+    if (source?.content.typeId === 'forge.pool') {
+      for (const link of links) if (link.target.nodeId === id && link.target.portId === 'assets') visit(link.source.nodeId);
+    }
   };
+  for (const link of links) if (link.target.portId === 'files') visit(link.source.nodeId);
+  return origins;
 }
 
 function calendarMarks(node) {
@@ -455,6 +427,7 @@ export class WorkflowRunner {
   #renderEditor;
   #privacyWork;
   #privacyQueue;
+  #terminal;
   #schedule = new Map();
   #timer;
   #project;
@@ -463,7 +436,7 @@ export class WorkflowRunner {
   #editorWork = limitWork(4);
 
   constructor(request, resolve, report, rendererDirectory, acceleration = () => true, diagnose = () => {},
-    awaitEditor = async () => {}, renderEditor = async () => {}, privacyWork, privacyQueue) {
+    awaitEditor = async () => {}, renderEditor = async () => {}, privacyWork, privacyQueue, terminal) {
     this.#request = request;
     this.#resolve = resolve;
     this.#report = report;
@@ -474,6 +447,7 @@ export class WorkflowRunner {
     this.#renderEditor = renderEditor;
     this.#privacyWork = privacyWork;
     this.#privacyQueue = privacyQueue;
+    this.#terminal = terminal;
   }
 
   async #acquirePrivacyWork(projectId, background) {
@@ -600,30 +574,45 @@ export class WorkflowRunner {
     }, Math.max(5, Math.min(2147483647, next - Date.now())));
   }
 
-  async run(projectId, nodeId, cause = 'Manual', scheduledAt, editorVersion, layoutExport) {
+  async run(projectId, nodeId, cause = 'Manual', scheduledAt, editorVersion, layoutExport, expectedRevision, agent) {
+    // Retain manual pulses while a script is running, including during the trust prompt.
+    const queued = this.#activeRun?.projectId === projectId && this.#terminal?.running && cause === 'Manual';
+    while (queued && this.#activeRun?.projectId === projectId) await this.#activeRun.done.promise;
     while (this.#importReservation) await this.#importReservation.promise;
     const root = this.#resolve(projectId);
     if (!root || this.#active || this.#paused) return { ok: false, error: { code: 'PROJECT_BUSY', message: 'Wait for the active workflow or project operation.' } };
     clearTimeout(this.#timer);
     this.#active = true;
     const cancel = new AbortController();
+    const revoke = () => cancel.abort();
+    agent?.signal?.addEventListener('abort', revoke, { once: true });
+    if (agent?.signal?.aborted) revoke();
     const importReady = Promise.withResolvers();
-    this.#activeRun = { projectId, cancel, importReady };
+    const done = Promise.withResolvers();
+    this.#activeRun = { projectId, cancel, importReady, done };
     const pulse = randomUUID();
+    const activatedBy = agent ? 'Agent (' + agent.client + ')' : cause === 'Manual' ? 'User' : 'User (scheduled)';
+    const record = (reason, node, status, occurredAt) => this.#history(root, reason, node, status, pulse, occurredAt, activatedBy);
     const startedAt = Date.now();
     const useCore = limitWork(4);
     const request = (command, options) => useCore(async () => {
+      if (agent && !agent.authorized()) throw new Error('Agent access ended.');
       if (cancel.signal.aborted || this.#resolve(projectId) !== root) throw new Error('The project changed during the workflow.');
       return requireValue(await this.#request(command, options));
     });
     let success = 0, failed = 0;
+    const steps = [];
     let signal = false;
     let editorRender;
     let editorRenderError;
     try {
       const initial = await this.#withActiveWork(() => request({ kind: 'view', renderEditorOutputs: false }));
+      if (expectedRevision !== undefined && initial.revision !== expectedRevision) {
+        throw new Error('The project changed. Read the graph and confirm the run again.');
+      }
       const start = initial.space.nodes.find(node => node.id === nodeId && runnable.has(node.content.typeId));
       if (!start) throw new Error('Choose a workflow object in the open project.');
+      if (start.content.typeId === terminalType) throw new Error('Connect an incoming signal to Terminal.');
       if (start.content.typeId === signalDelayType) throw new Error('Connect an incoming signal to Signal Delay.');
       if (layoutExport && start.content.typeId !== 'forge.layout') throw new Error('Choose a Framework node.');
       const links = initial.resolvedLinks ?? initial.space.links ?? [];
@@ -649,7 +638,7 @@ export class WorkflowRunner {
       const repeating = timer && settings(start).timerMode === 'repeat';
       const reason = timer ? (repeating ? 'Repeating timer' : 'One-shot timer') + ' · ' + workflowLabel(start)
         : cause !== 'Manual' || mode === 'manual' ? cause + ' · ' + workflowLabel(start) : cause;
-      const trigger = cause === 'Scheduled date' ? 'scheduled-date' : timer ? (repeating ? 'timer-repeat' : 'timer-once')
+      const trigger = agent ? 'agent' : cause === 'Scheduled date' ? 'scheduled-date' : timer ? (repeating ? 'timer-repeat' : 'timer-once')
         : mode === 'manual' ? 'signal-button' : 'manual';
       const nodes = new Map(initial.space.nodes.map(node => [node.id, node]));
       const { order, dependencies, signals } = workflowPlan(nodeId, layoutExport?.mode === 'quick' ? [] : links, nodes);
@@ -670,13 +659,14 @@ export class WorkflowRunner {
         this.#report(projectId, undefined, undefined, undefined, undefined, { sourceId, pulse, signalAt, targets });
       };
       const runNode = async id => {
+        if (cancel.signal.aborted) return false;
         const node = nodes.get(id);
         const signalAt = arrivals.get(id);
         if (node?.content.typeId === indicatorType) {
           const started = performance.now();
           let errorCode;
           try {
-            await recordIndicators(() => this.#history(root, reason, node, 'Success', pulse, signalAt));
+            await recordIndicators(() => record(reason, node, 'Success', signalAt));
           } catch {
             errorCode = 'PROJECT_HISTORY_WRITE_FAILED';
           }
@@ -691,11 +681,16 @@ export class WorkflowRunner {
           : node.content.typeId === compressorType ? 'compression'
           : node.content.typeId === cleanerType ? 'cleaning'
           : node.content.typeId === redactionType ? 'redaction' : undefined;
+        let terminal;
         let progress = progressKind && { phase: 'preparing', startedAt: Date.now() };
         let lastProgress = performance.now();
-        const report = (state, detail) => this.#report(projectId, node.id, { state, pulse, signalAt, detail,
+        const report = (state, detail) => {
+          if (expectedRevision !== undefined && state !== 'running') steps.push({ nodeId: node.id, state, detail, ...(terminal && { terminal }) });
+          this.#report(projectId, node.id, { state, pulse, signalAt, detail,
+          ...(terminal && { terminal: state === 'running' ? terminal : { ...terminal, finishedAt: Date.now() } }),
           ...(progress && { [progressKind]: state === 'running' ? progress : { ...progress, finishedAt: Date.now() } }),
-        });
+          });
+        };
         const updateProgress = progress && (update => {
           const phaseChanged = update.phase && update.phase !== progress.phase;
           progress = { ...progress, ...update };
@@ -731,14 +726,27 @@ export class WorkflowRunner {
         let releasePrivacyWork;
         try {
           const type = node.content.typeId;
+          let detail;
           if (this.#privacyQueue && ([cleanerType, redactionType].includes(type)
             || (type === 'forge.saver' && settings(node).requireVerification === true))) {
             report('running', 'Waiting for the privacy analysis queue.');
             releasePrivacyWork = await this.#acquirePrivacyWork(projectId, renderContext.background);
             report('running');
           }
-          let detail;
-          if (node.content.typeId === cleanerType) {
+          if (type === terminalType) {
+            const link = links.find(item => item.target.nodeId === id && item.target.portId === 'files');
+            terminal = { output: '', startedAt: Date.now() };
+            report('running', 'Preparing Python…');
+            detail = await this.#terminal.run({
+              projectId, nodeId: id, root, signal: cancel.signal, request, link, agentApproval: agent?.authorized,
+              ready: () => nodes.get(link.source.nodeId)?.content.typeId === editorType
+                ? this.#editorWork(() => this.#awaitEditor(projectId, link.source.nodeId)) : undefined,
+              update: (output, exitCode) => {
+                terminal = { ...terminal, output, exitCode };
+                report('running', 'Running…');
+              },
+            });
+          } else if (node.content.typeId === cleanerType) {
             cleaning = await this.#perform(root, initial, node, request, updateProgress, renderContext, {
               onProgress: ({ bytes, total }) => updateProgress({ phase: 'cleaning', fraction: bytes / total,
                 total: total / 100, remainingMs: bytes ? (performance.now() - started) * (total - bytes) / bytes : undefined }),
@@ -759,7 +767,7 @@ export class WorkflowRunner {
             return false;
           }
           if (startEditor) editorRender = detail;
-          await this.#history(root, historyReason, node, 'Success', pulse);
+          await record(historyReason, node, 'Success');
           success++;
           if (!editor) report('done', detail);
           diagnose();
@@ -767,7 +775,7 @@ export class WorkflowRunner {
         } catch (error) {
           failed++;
           let detail = error.message;
-          try { await this.#history(root, historyReason, node, 'Failed · ' + error.message, pulse); }
+          try { await record(historyReason, node, 'Failed · ' + error.message); }
           catch (failure) { detail += ' · ' + failure.message; }
           if (startEditor) editorRenderError = detail;
           if (!editor) report('error', detail);
@@ -784,12 +792,20 @@ export class WorkflowRunner {
         const delayUntil = signalAt + seconds * 1000;
         this.#report(projectId, id, { state: 'running', pulse, signalAt, delayUntil });
         importReady.resolve();
-        await wait(Math.max(0, delayUntil - Date.now()), undefined, { ref: false, signal: cancel.signal });
+        try {
+          await wait(Math.max(0, delayUntil - Date.now()), undefined, { ref: false, signal: cancel.signal });
+        } catch (error) {
+          if (!cancel.signal.aborted) throw error;
+          const detail = agent?.signal?.aborted ? 'Agent access ended.' : 'Stopped';
+          this.#report(projectId, id, { state: 'error', pulse, signalAt, detail });
+          await record(reason, node, 'Failed · ' + detail);
+          return false;
+        }
         return this.#withActiveWork(async () => {
           if (cancel.signal.aborted || this.#resolve(projectId) !== root) return false;
           let errorCode;
           try {
-            await this.#history(root, reason, node, 'Success', pulse);
+            await record(reason, node, 'Success');
             success++;
             this.#report(projectId, id, { state: 'done', pulse, signalAt });
           } catch (error) {
@@ -805,7 +821,7 @@ export class WorkflowRunner {
       const jobs = new Map();
       for (const id of order) {
         const job = Promise.all(dependencies.get(id).map(source => jobs.get(source))).then(async upstream => {
-          if (upstream.includes(false)) return false;
+          if (upstream.includes(false) || cancel.signal.aborted) return false;
           const type = nodes.get(id)?.content.typeId;
           const done = type === signalDelayType ? await delaySignal(id)
             : type === indicatorType || isSignal(type) ? await this.#withActiveWork(() => runNode(id))
@@ -825,13 +841,15 @@ export class WorkflowRunner {
       if (signal) this.#report(projectId, nodeId, failed
         ? { state: 'error', pulse, detail: 'One or more workflow actions failed.' } : { state: 'done', pulse });
       this.#report(projectId, undefined, undefined, final);
-      return { ok: true, value: { view: final, pulse, success, failed, editorRender, editorRenderError } };
+      return { ok: true, value: { view: final, pulse, success, failed, editorRender, editorRenderError, steps } };
     } catch (error) {
       if (signal) this.#report(projectId, nodeId, { state: 'error', pulse, detail: error.message });
       return { ok: false, error: { code: 'WORKFLOW_FAILED', message: error.message } };
     } finally {
+      agent?.signal?.removeEventListener('abort', revoke);
       this.#active = false;
       this.#activeRun = undefined;
+      done.resolve();
       importReady.resolve();
       this.#arm();
     }
@@ -864,9 +882,9 @@ export class WorkflowRunner {
     return request({ kind: 'view' });
   }
 
-  async #history(root, reason, node, status, pulse, occurredAt) {
+  async #history(root, reason, node, status, pulse, occurredAt, activatedBy) {
     const event = historyEvents.get(node.content.typeId);
-    if (event) await writeProjectHistory(root, { event, reason, label: workflowLabel(node), result: status, pulse, occurredAt });
+    if (event) await writeProjectHistory(root, { event, reason, label: workflowLabel(node), result: status, pulse, occurredAt, activatedBy });
   }
 
   async #perform(root, initial, node, request, updateProgress, renderContext, cleanerProgress, layoutRun) {
@@ -891,9 +909,7 @@ export class WorkflowRunner {
       return { skipped: true, message: 'No active export jobs.' };
     }
     const documentary = type === documentsType;
-    const selectedSources = documentary ? revisionSources(config) : undefined;
-    const includeDocs = selectedSources?.docs === true;
-    const needsFiles = documentary ? includeDocs : !layoutJobs || layoutJobs.some(job => job.kind !== 'layout-data');
+    const needsFiles = !layoutJobs || layoutJobs.some(job => job.kind !== 'layout-data');
     const layoutSources = new Set();
     if (layout && needsFiles) {
       const frames = JSON.parse(String(config.canvas ?? '[]'));
@@ -1012,8 +1028,9 @@ export class WorkflowRunner {
     const scratch = privacyWork?.directory ?? await mkdtemp(path.join(scratchBase, 'run-'));
     try {
       const input = [];
-      const snapshot = documentary ? await snapshotSources(root, scratch, selectedSources, request, initial.revision, renderContext.startedAt) : [];
+      const snapshot = documentary ? await snapshotSources(scratch, config, request, initial.revision) : [];
       const destination = documentary ? relativeFolder(config.folder, defaultDocumentaryFolder) : [];
+      const origins = documentary ? documentationOrigins(sources, initial.resolvedLinks ?? initial.space.links) : undefined;
       const stagedFiles = [];
       const unique = new Set();
       for (const link of sourceLinks) {
@@ -1037,7 +1054,7 @@ export class WorkflowRunner {
               const extension = filenameExt(file.name);
               if (!rules.has(extension) || rules.get(extension) === extension) continue;
             }
-            if (documentary && !documentationFile(file, destination)) continue;
+            if (documentary && !includedDocument(file, destination)) continue;
             staged.push(file);
           }
           if (type === documentsType && staged.length + stagedFiles.length > itemLimit) throw new Error('The source exceeds 5000 files.');
@@ -1048,9 +1065,10 @@ export class WorkflowRunner {
           const key = layout ? `${link.source.nodeId}:${file.versionId}` : file.versionId;
           if (unique.has(key)) continue;
           unique.add(key);
-          const relativePath = file.relativePath?.slice(folder.length) ?? [file.name];
+          const relativePath = file.relativePath?.slice(documentary ? 0 : folder.length) ?? [file.name];
+          const origin = file.relativePath?.join('/') ?? origins?.get(file.versionId) ?? source?.label;
           const name = safePart(relativePath.at(-1));
-          stagedFiles.push({ link, sourceRevision, versionId: file.versionId, name, relativePath,
+          stagedFiles.push({ link, sourceRevision, versionId: file.versionId, name, relativePath, origin,
             layoutSource: layout ? layoutKey(file) : undefined,
             format: layout || cleaner ? file.format : undefined });
         }
@@ -1140,7 +1158,7 @@ export class WorkflowRunner {
         return await request({ kind: 'runMetadataCleaner', targetId: node.id, operationId: randomUUID(), preparedRasters, preparedArchives },
           { ...cleanerProgress, needsLegacyMetadataRuntime: !verified });
       }
-      const { textLinks, schemes } = includeDocs
+      const { textLinks, schemes } = documentary
         ? documentationInputs(incoming, sources, initial.resolvedLinks ?? initial.space.links)
         : { textLinks: [], schemes: new Set() };
       const resourceCount = stagedFiles.length + textLinks.length + schemes.size + snapshot.length;
@@ -1164,12 +1182,12 @@ export class WorkflowRunner {
         if (compressionProgress) compressionProgress('preparing', 0.15 * count / resourceCount);
       };
       if (snapshot.length) prepared(snapshot.length);
-      for (const { link, sourceRevision, versionId, name, relativePath, layoutSource, format } of stagedFiles) {
+      for (const { link, sourceRevision, versionId, name, relativePath, layoutSource, format, origin } of stagedFiles) {
         const displayImage = layout && displayImageFormats.includes(format);
         const destination = path.join(await folderIn(scratch, ['input', String(input.length)]), displayImage ? 'display.png' : name);
         await request({ kind: 'exportLinkedWorkflowFile', targetId: node.id, linkId: link.id, sourceRevision, versionId, destination,
           ...(displayImage && { displayImage: true }) });
-        input.push({ file: destination, sourceId: layoutSource ?? link.source.nodeId, name, relativePath,
+        input.push({ file: destination, sourceId: layoutSource ?? link.source.nodeId, name, relativePath, origin,
           format: displayImage ? 'png' : format ?? filenameExt(name) });
         prepared(input.length + snapshot.length);
       }
@@ -1192,7 +1210,7 @@ export class WorkflowRunner {
           const name = safePart(source.label.replace(/[<>:"/\\|?*]/g, '_').slice(0, 200) + '.txt');
           const file = path.join(await folderIn(scratch, ['text', String(input.length)]), name);
           await writeFile(file, data.text, { flag: 'wx' });
-          input.push({ file, name, relativePath: [name] });
+          input.push({ file, name, relativePath: [name], origin: source.label });
           prepared(input.length + snapshot.length);
         }
       }
@@ -1212,16 +1230,13 @@ export class WorkflowRunner {
           const name = safePart(source.label.replace(/[<>:"/\\|?*]/g, '_').slice(0, 210) + '.pdf');
           const file = await resultFile(name, outputs.length);
           await printWorkflowPdf(schemePage(JSON.parse(source.content.payload)), file);
-          outputs.push({ file, name, relativePath: [name] });
+          outputs.push({ file, name, relativePath: [name], origin: source.label });
           prepared(outputs.length + snapshot.length);
         }
-        if (includeDocs && !outputs.length) {
-          if (!snapshot.length) throw workflowError('WORKFLOW_INPUT_MISSING', 'Connect at least one resource to Assets.');
-          snapshot.push(['.docs/', scratch]);
+        if (!outputs.length && !snapshot.length) {
+          throw workflowError('WORKFLOW_INPUT_MISSING', 'Connect at least one resource to Assets.');
         }
-        const docs = archivePaths(outputs.map(item => ({ ...item, relativePath:
-          item.relativePath.length > 1 && item.relativePath[0].toLowerCase() === '.docs' ? item.relativePath.slice(1) : item.relativePath })));
-        const paths = [...docs.map(([name, file]) => ['.docs/' + name, file]), ...snapshot];
+        const paths = revisionPaths(outputs, snapshot);
         const name = revisionFilename(initial.space.title);
         archivePath = await resultFile(name, outputs.length);
         revisionProgress('archiving', archivingFrom);
@@ -1232,10 +1247,11 @@ export class WorkflowRunner {
       } else if (layout) {
         const decoded = new Map();
         const loadImage = async (item, fullResolution) => {
-          if (decoded.has(item.file)) return decoded.get(item.file);
+          const key = fullResolution + ':' + item.file;
+          if (decoded.has(key)) return decoded.get(key);
           const folder = await folderIn(scratch, ['rasters', randomUUID()]);
           const image = await layoutImage(item, folder, this.#rendererDirectory, fullResolution);
-          decoded.set(item.file, image);
+          decoded.set(key, image);
           return image;
         };
         if (layoutJobs) {

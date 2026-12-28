@@ -3,7 +3,7 @@ import { createHash, X509Certificate, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, watch } from 'node:fs';
 import { ImportedFiles } from './imported-files.mjs';
 import { HtmlPreviews, htmlScheme } from './html-preview.mjs';
-import { link, mkdtemp, readFile, realpath, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, link, mkdtemp, readFile, realpath, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -21,7 +21,9 @@ import { compatibleAudio, mediaWaveform } from './media-waveform.mjs';
 import { bundledExifTool } from './bundled-metadata.mjs';
 import { DocumentEdits, chooseDocumentEditor, documentEditorFormat } from './document-edits.mjs';
 import { GitBindings } from './git-bindings.mjs';
-import { conversionTargets, documentationSummary, relativeFolder, saverExportFolder, WorkflowRunner } from './workflow-runner.mjs';
+import { AgentBridge } from './agent-bridge.mjs';
+import { TerminalRunner } from './terminal.mjs';
+import { conversionTargets, relativeFolder, saverExportFolder, WorkflowRunner } from './workflow-runner.mjs';
 import { clearWorkflowLiteralPreview, renderRedactionDraftPages, renderRedactionThumbnails, reviewRedactionDocumentPage, reviewSemanticVisual, scanSemanticVisual, searchRedactionDocument, withRedactionDocumentSource } from './workflow-pdf.mjs';
 import { findRedactionMasks } from './redaction-suggestions.mjs';
 import { visibleOcrSession } from './workflow-ocr.mjs';
@@ -204,6 +206,28 @@ const liveEditors = new LiveEditors(coreRequestWhenAvailable, copyProjectAsset, 
     window.webContents.send('forge:project:workflow-event', { projectId, nodeId, status });
   }
 }, event => { void diagnostics.editorRender(event); });
+let agentReady = false;
+const agents = new AgentBridge(app.getPath('userData'), async (client, projectId) => {
+  if (!window || window.isDestroyed() || !window.isVisible() || projectId !== openedProjectId) return false;
+  if (!projectId) return 'Home';
+  const view = await coreRequestWhenAvailable({ projectId }, { kind: 'view', renderEditorOutputs: false });
+  if (!view.ok || view.value.space.projectId !== projectId) return false;
+  return view.value.space.title;
+}, event => {
+  if (!agentReady || !window || window.isDestroyed()) return false;
+  window.webContents.send('forge:project:agent-event', event);
+  return true;
+}, (client, operation, outcome) => void diagnostics.agentPermission(client, operation, outcome));
+const terminal = new TerminalRunner(async ({ name, executable, root, hash }) => {
+  if (!window || window.isDestroyed()) return false;
+  const result = await dialog.showMessageBox(window, {
+    type: 'warning', title: 'Terminal', message: 'Run ' + name + ' in Python?',
+    detail: 'This script can access files and the network with your permissions. Only run code you trust. Forge remembers this exact script for this node until you quit.\n\n' +
+      'Python: ' + executable + '\nWorking directory: ' + root + '\nSHA-256: ' + hash,
+    buttons: ['Cancel', 'Run'], defaultId: 0, cancelId: 0,
+  });
+  return result.response === 1;
+});
 const workflow = new WorkflowRunner(async (command, options) => {
   const projectId = openedProjectId;
   if (command.kind === 'documentationSnapshot') {
@@ -229,7 +253,7 @@ const workflow = new WorkflowRunner(async (command, options) => {
   }, rendererDirectory, () => hardwareAcceleration, event => diagnostics.workflowStep(event),
   (projectId, nodeId, context) => liveEditors.ready(projectId, nodeId, context),
   (projectId, nodeId, expectedVersion, context) => liveEditors.render(projectId, nodeId, expectedVersion, context),
-  privacyWork, privacyQueue);
+  privacyWork, privacyQueue, terminal);
 const editorRenderRequests = new Map();
 let directoryWatcher;
 let directoryWatchTimer;
@@ -763,6 +787,7 @@ async function adoptDirectory(result, directory, expectedProjectId) {
   if (openedDirectory !== directory || openedProjectId !== space.projectId) clearWorkflowLiteralPreview();
   openedDirectory = directory;
   openedProjectId = space.projectId;
+  agents.bind(openedProjectId);
   workflow.observe(space.projectId, space, result.value.resolvedLinks);
   projectResources.bind(space.projectId, directory);
   watchProjectDirectory(directory, space.projectId);
@@ -908,11 +933,11 @@ async function safeDeletionDirectory(entry) {
   return directory;
 }
 
-async function projectHistoryReply(reply, directory, event, label) {
+async function projectHistoryReply(reply, directory, event, label, activatedBy) {
   if (!reply.ok) return reply;
   if (directory) {
     try {
-      await writeProjectHistory(directory, { event, label, reason: 'Manual', result: 'Success' });
+      await writeProjectHistory(directory, { event, label, reason: 'Manual', result: 'Success', activatedBy });
       return reply;
     } catch { /* The project action has already completed. */ }
   }
@@ -1055,6 +1080,23 @@ bridge('save-as', async input => {
   }
 });
 
+async function agentPath(input, tool, file, purpose, output = false) {
+  if (!agents.authorized(input.agentRequestId, tool) || typeof file !== 'string' ||
+      !/^[a-z]:[\\/]/i.test(file) || /[\x00-\x1f]/.test(file) || file.slice(2).includes(':')) {
+    throw new Error('Choose an absolute local path.');
+  }
+  const folder = await realpath(output ? path.dirname(file) : file);
+  if (!/^[a-z]:[\\/]/i.test(folder)) throw new Error('Choose a local path.');
+  const target = output ? path.join(folder, path.basename(file)) : folder;
+  if (output && existsSync(target)) throw new Error('Choose a new filename.');
+  const { response } = await dialog.showMessageBox(window, {
+    type: 'question', title: 'Forge · Agent files', message: purpose + '?',
+    detail: agents.client(input.agentRequestId) + '\n' + target,
+    buttons: ['Cancel', 'Allow'], defaultId: 0, cancelId: 0,
+  });
+  return { canceled: response !== 1 || !agents.authorized(input.agentRequestId, tool), filePath: target, filePaths: [target] };
+}
+
 const mergeablePlains = new Set(['forge.checklist', 'forge.dataset', 'forge.scheme', 'forge.site']);
 
 bridge('merge', async input => {
@@ -1065,7 +1107,8 @@ bridge('merge', async input => {
   choosingDirectory = true;
   let source;
   try {
-    const choice = await dialog.showOpenDialog(window, {
+    const choice = input.agentRequestId ? await agentPath(input, 'merge_project', input.directory, 'Merge this project')
+      : await dialog.showOpenDialog(window, {
       title: 'Choose a Forge project to merge into the current project', properties: ['openDirectory'],
     });
     if (choice.canceled) return { ok: true, value: null };
@@ -1156,6 +1199,7 @@ async function closeProject() {
     clearWorkflowLiteralPreview();
     openedDirectory = undefined;
     openedProjectId = undefined;
+    agents.bind(undefined);
     workflow.observe(undefined, undefined);
     intelligent.clear();
     semanticOrderRequest?.abort();
@@ -1192,24 +1236,27 @@ bridge('archive', async input => {
   if (!openedProjectId || input?.projectId !== openedProjectId || !Number.isSafeInteger(input.baseRevision)) {
     return projectError('PROJECT_CHANGED', 'Open the project again before archiving it.');
   }
+  if (input.agentRequestId && !agents.authorized(input.agentRequestId, 'archive_project')) return projectError('FORBIDDEN', 'Agent access ended.');
   if (!workflow.pause()) return projectError('PROJECT_BUSY', 'Wait for the current workflow to finish.');
   const directory = openedDirectory;
   choosingDirectory = true;
   try {
     const result = await core.request({ kind: 'archiveProject', baseRevision: input.baseRevision });
-    return await projectHistoryReply(result, directory, 'create-project-archive', 'Create project archive');
+    return await projectHistoryReply(result, directory, 'create-project-archive', 'Create project archive',
+      input.agentRequestId ? 'Agent (' + agents.client(input.agentRequestId) + ')' : 'User');
   } finally {
     choosingDirectory = false;
     workflow.resume();
   }
 });
-async function restoreProjectArchive(documentation) {
+async function restoreProjectArchive(documentation, input) {
   if (choosingDirectory || activeImport || activeAnalysis || !workflow.pause()) {
     return projectError('PROJECT_BUSY', 'Wait for the current project operation to finish.');
   }
   choosingDirectory = true;
   try {
-    const selected = await dialog.showOpenDialog(window, {
+    const selected = input?.agentRequestId ? await agentPath(input, 'restore_project', input.archive, 'Restore this archive')
+      : await dialog.showOpenDialog(window, {
       title: documentation ? 'Open a Documentation revision' : 'Open a Forge project archive', properties: ['openFile'],
       defaultPath: openedDirectory && path.join(openedDirectory, documentation ? '.docs/archive' : '.archive'),
       filters: [{ name: documentation ? 'Documentation revision' : 'Forge project archive', extensions: ['zip'] }],
@@ -1235,7 +1282,8 @@ async function restoreProjectArchive(documentation) {
       }
       source = { sourceId, trustedRoot, origins, allowSavedPaths };
     }
-    const choice = await dialog.showOpenDialog(window, {
+    const choice = input?.agentRequestId ? await agentPath(input, 'restore_project', input.parent, 'Create the restored project here')
+      : await dialog.showOpenDialog(window, {
       title: 'Choose a parent folder for the restored project', properties: ['openDirectory'],
       defaultPath: path.basename(archiveParent).toLowerCase() === '.archive' ? path.dirname(path.dirname(archiveParent)) : archiveParent,
     });
@@ -1250,12 +1298,14 @@ async function restoreProjectArchive(documentation) {
     const restored = await adoptDirectory(result, directory);
     return await projectHistoryReply(restored, directory,
       documentation ? 'restore-documentation' : 'restore-project-archive',
-      documentation ? 'Restore Documentation revision' : 'Restore project archive');
+      documentation ? 'Restore Documentation revision' : 'Restore project archive',
+      input?.agentRequestId ? 'Agent (' + agents.client(input.agentRequestId) + ')' : 'User');
   } finally {
     choosingDirectory = false;
     workflow.resume();
   }
 }
+bridge('agent-restore', input => restoreProjectArchive(input.documentation === true, input));
 bridge('archive-restore', () => restoreProjectArchive(false));
 bridge('documentation-restore', () => restoreProjectArchive(true));
 bridge('documentation-relink', async input => {
@@ -1390,7 +1440,84 @@ bridge('template-save', input => templateOperation(() => templates.save(input)))
 bridge('template-load', input => templateOperation(() => templates.load(input)), { needsCore: false, observe: false });
 bridge('template-remove', input => templateOperation(() => templates.remove(input)), { needsCore: false });
 
+bridge('agent-ready', ready => {
+  agentReady = ready === true;
+  return { ok: true };
+}, { needsCore: false, observe: false });
+bridge('agent-reply', input => {
+  agents.reply(input.id, input.result);
+  return { ok: true };
+}, { needsCore: false, observe: false });
+bridge('agent-component', async ({ id, component, operation }) => {
+  if (!agents.authorized(id, 'components') || !['install', 'remove'].includes(operation) || !components.terms(component)) {
+    return projectError('INVALID_INPUT', 'Choose an optional component.');
+  }
+  const item = (await components.status()).find(entry => entry.id === component && !entry.builtIn);
+  if (!item) return projectError('INVALID_INPUT', 'Choose a downloadable component.');
+  const answer = await dialog.showMessageBox(window, {
+    type: 'question', title: 'Forge · Components', message: (operation === 'install' ? 'Install ' : 'Remove ') + item.title + '?',
+    detail: agents.client(id) + ' requested this change for the current Forge profile.\n' + item.detail + '\n' + components.terms(component),
+    buttons: ['Cancel', operation === 'install' ? 'Install' : 'Remove'], defaultId: 0, cancelId: 0,
+  });
+  if (answer.response !== 1 || !agents.authorized(id, 'components')) return projectError('CANCELLED', 'Component change declined.');
+  const signal = agents.signal(id);
+  const cancel = () => components.cancel(component);
+  try {
+    if (operation === 'install') {
+      const installation = components.install(component);
+      signal?.addEventListener('abort', cancel, { once: true });
+      await installation;
+    } else await components.remove(component);
+  } catch (error) {
+    return projectError(error.code === 'COMPONENT_CANCELED' ? 'CANCELLED' : 'COMPONENT_FAILED', error.message);
+  } finally { signal?.removeEventListener('abort', cancel); }
+  if (openedProjectId) void refreshMetadataReaders({ projectId: openedProjectId }).catch(() => {});
+  return { ok: true, value: await components.status() };
+}, { needsCore: false });
+bridge('agent-permissions', () => ({
+  ok: true, value: { profile: app.getPath('userData'), clients: agents.permissions() },
+}), { needsCore: false, observe: false });
+bridge('agent-revoke', input => {
+  agents.revoke(input?.client, input?.workflowsOnly === true);
+  return { ok: true, value: agents.permissions() };
+}, { needsCore: false, observe: false });
+bridge('agent-open', async ({ id, directory }) => {
+  if (!agents.authorized(id, 'open_project') || openedProjectId || choosingDirectory ||
+      typeof directory !== 'string' || !/^[a-z]:[\\/]/i.test(directory)) {
+    return projectError('INVALID_INPUT', 'Open a local project from Home.');
+  }
+  const target = await realpath(directory);
+  if (!/^[a-z]:[\\/]/i.test(target) || !agents.authorized(id, 'open_project') || openedProjectId) {
+    return projectError('PROJECT_CHANGED', 'The project changed.');
+  }
+  return openDirectory({ kind: 'open', directory: target });
+});
+bridge('agent-create', async ({ id, parent, title }) => {
+  if (!agents.authorized(id, 'create_project') || openedProjectId || choosingDirectory) {
+    return projectError('FORBIDDEN', 'Create a project from an empty Forge window.');
+  }
+  if (typeof parent !== 'string' || !/^[a-z]:[\\/]/i.test(parent) || typeof title !== 'string' ||
+      !title.trim() || title.length > 100 || /[<>:"/\\|?*\x00-\x1f]|[. ]$/.test(title)) {
+    return projectError('INVALID_INPUT', 'Choose a local parent folder and a project name.');
+  }
+  const directory = await realpath(parent);
+  if (!/^[a-z]:[\\/]/i.test(directory) || !(await stat(directory)).isDirectory() || existsSync(path.join(directory, title))) {
+    return projectError('INVALID_INPUT', 'Choose an existing local folder and a new project name.');
+  }
+  if (!agents.authorized(id, 'create_project') || openedProjectId) return projectError('PROJECT_CHANGED', 'The project changed.');
+  return openDirectory({ kind: 'createIn', directory, title });
+});
+bridge('agent-validate', ({ id, envelope }) => {
+  if (!agents.authorized(id, 'validate_graph')) return projectError('FORBIDDEN', 'Agent access has ended.');
+  const { projectId, ...request } = envelope;
+  return coreRequestWhenAvailable({ projectId }, { kind: 'validateGraph', request }, { interactive: true });
+}, { observe: false });
 bridge('apply', async envelope => {
+  if (envelope.agentRequestId && !['apply_graph', 'space_action', 'add_reference', 'draw_arrow', 'canvas_action', 'copy_selection', 'analyze_node'].some(name => agents.authorized(envelope.agentRequestId, name))) {
+    return projectError('FORBIDDEN', 'Agent access has ended.');
+  }
+  const { agentRequestId, ...requestEnvelope } = envelope;
+  envelope = requestEnvelope;
   if (choosingDirectory) return projectError('PROJECT_BUSY', 'Wait for project selection to finish before saving.');
   if (!openedProjectId || envelope?.projectId !== openedProjectId) {
     return projectError('PROJECT_CHANGED', 'Open the project again before saving.');
@@ -1722,7 +1849,23 @@ bridge('import-assets', async (input, timing) => {
   let clipboardFile;
   try {
     let paths;
-    if (input.clipboardImageToken !== undefined) {
+    if (input.agentImport) {
+      const { id, paths: requested } = input.agentImport;
+      if (!agents.authorized(id, 'import_files') || !validImportPaths(requested) ||
+          requested.some(file => !/^[a-z]:[\\/]/i.test(file) || file.slice(2).includes(':') || /[\x00-\x1f]/.test(file))) {
+        return projectError('INVALID_INPUT', 'Choose up to 50 local file paths.');
+      }
+      paths = await Promise.all(requested.map(file => realpath(file)));
+      if (paths.some(file => !/^[a-z]:[\\/]/i.test(file)) || new Set(paths).size !== paths.length ||
+          !(await Promise.all(paths.map(async file => (await stat(file)).isFile()))).every(Boolean)) {
+        return projectError('INVALID_INPUT', 'Choose distinct local files.');
+      }
+      const answer = await dialog.showMessageBox(window, {
+        title: 'Forge · Agent import', type: 'question', message: 'Import these files into the open project?',
+        detail: paths.join('\n'), buttons: ['Cancel', 'Import'], defaultId: 0, cancelId: 0,
+      });
+      if (answer.response !== 1 || !agents.authorized(id, 'import_files')) return projectError('IMPORT_CANCELED', 'Import declined.');
+    } else if (input.clipboardImageToken !== undefined) {
       const image = pendingClipboardImage;
       if (!image || input.clipboardImageToken !== image.token || image.projectId !== openedProjectId || image.expiresAt < Date.now()) {
         return projectError('INVALID_INPUT', 'The clipboard image has expired. Paste again.');
@@ -1758,6 +1901,9 @@ bridge('import-assets', async (input, timing) => {
     const current = await core.request({ kind: 'view', renderEditorOutputs: false });
     if (!current.ok) return current;
     if (current.value.space.projectId !== input.projectId) return projectError('PROJECT_CHANGED', 'The project changed before import.');
+    if (input.agentImport && (input.baseRevision !== current.value.revision || !agents.authorized(input.agentImport.id, 'import_files'))) {
+      return projectError('PROJECT_CHANGED', 'The revision changed. Read the project again.');
+    }
     const observations = input.clipboardImageToken === undefined ? await importedFiles.observe(paths) : undefined;
     if (operation.cancelRequested) return projectError('IMPORT_CANCELED', 'Import canceled.');
     const imported = await core.request({
@@ -1913,7 +2059,8 @@ bridge('git-bind', async input => {
   try {
     const card = await core.request({ kind: 'gitCheck', nodeId });
     if (!card.ok) return card;
-    const choice = await dialog.showOpenDialog(window, {
+    const choice = input.agentRequestId ? await agentPath(input, 'git', input.directory, 'Connect this repository')
+      : await dialog.showOpenDialog(window, {
       title: 'Choose the root of a local Git working tree', properties: ['openDirectory'],
     });
     if (choice.canceled) return { ok: true, value: null };
@@ -2200,6 +2347,72 @@ bridge('choose-export-path', async input => {
   } finally { choosingDirectory = false; }
 }, { observe: false });
 
+bridge('terminal-settings', async () => ({ ok: true, value: await terminal.settings() }), { needsCore: false, observe: false });
+bridge('terminal-stop', input => {
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  return { ok: true, value: terminal.stop(input.projectId, input.nodeId) };
+}, { needsCore: false, observe: false });
+bridge('agent-run', async input => {
+  const { projectId, nodeId, baseRevision, id, client } = input;
+  if (!agents.authorized(id, 'run_workflow') || agents.client(id) !== client) return projectError('FORBIDDEN', 'Agent access has ended.');
+  const view = await coreRequestWhenAvailable({ projectId }, { kind: 'view', renderEditorOutputs: false });
+  if (!view.ok) return view;
+  if (view.value.revision !== baseRevision) return projectError('PROJECT_CHANGED', 'Read the latest graph first.');
+  const nodes = view.value.space.nodes;
+  const targets = new Set([nodeId]);
+  for (const source of targets) {
+    for (const link of view.value.resolvedLinks ?? view.value.space.links ?? []) {
+      if (link.dataType === 'Signal' && link.source.nodeId === source) targets.add(link.target.nodeId);
+    }
+  }
+  const steps = nodes.filter(node => targets.has(node.id));
+  const start = steps.find(node => node.id === nodeId);
+  if (!start || !window || window.isDestroyed()) return projectError('INVALID_INPUT', 'Choose an available workflow.');
+  const { layoutExport } = input;
+  if (layoutExport !== undefined && (start.content.typeId !== 'forge.layout' || !validLayoutExport(layoutExport))) {
+    return projectError('INVALID_INPUT', 'Choose a valid Framework export.');
+  }
+  const agent = { client: agents.client(id), signal: agents.signal(id), authorized: () => agents.authorized(id, 'run_workflow') };
+  if (agents.workflowPermission(id)) {
+    return workflow.run(projectId, nodeId, 'Manual', undefined, undefined, layoutExport, baseRevision, agent);
+  }
+  const summary = await Promise.all(steps.map(async node => {
+    if (node.content.kind !== 'portal') return node.label;
+    const config = JSON.parse(node.content.payload)?.config ?? {};
+    const destinations = node.id === nodeId && layoutExport?.mode === 'quick' ? [layoutExport.folder]
+      : node.content.typeId === 'forge.layout' && config.layoutJobs && layoutExport?.mode !== 'svg'
+      ? JSON.parse(config.layoutJobs).filter(job => layoutExport?.jobId ? job.id === layoutExport.jobId : job.active).map(job => job.folder)
+      : config.folder ? [config.folder] : [];
+    const file = node.content.typeId === 'forge.terminal' && (view.value.resolvedLinks ?? view.value.space.links ?? [])
+      .find(link => link.target.nodeId === node.id && link.target.portId === 'files');
+    let script;
+    if (file) {
+      const source = await coreRequestWhenAvailable({ projectId }, {
+        kind: 'linkedAssets', targetId: node.id, linkId: file.id, offset: 0, limit: 1,
+      });
+      if (!source.ok || source.value.total !== 1 || source.value.items[0]?.format !== 'py') {
+        throw new Error('Connect one Python file before running Terminal.');
+      }
+      script = source.value.items[0].name;
+    }
+    return [node.label + ' · ' + node.content.typeId, script, ...destinations].filter(Boolean).join('\n');
+  }));
+  const answer = await dialog.showMessageBox(window, {
+    type: 'warning', title: 'Forge · Agent workflow',
+    message: 'Allow ' + client + ' to run “' + start.label + '”?',
+    detail: 'This run may execute Python and write outside the project. Allow for profile lets this client run future workflows, including other scripts and destinations in any open project, without asking again. Disconnect agents revokes access.\n\n' +
+      summary.join('\n\n'),
+    buttons: ['Deny', 'Allow once', 'Allow for profile'], defaultId: 0, cancelId: 0,
+  });
+  if (![1, 2].includes(answer.response) || !agents.authorized(id, 'run_workflow')) {
+    void diagnostics.agentPermission(client, 'Workflow', 'denied');
+    return projectError('CANCELLED', 'Run declined.');
+  }
+  if (answer.response === 2) agents.workflowPermission(id, true);
+  void diagnostics.agentPermission(client, answer.response === 2 ? 'WorkflowProfile' : 'WorkflowOnce', 'success');
+  return workflow.run(projectId, nodeId, 'Manual', undefined, undefined, layoutExport, baseRevision, agent);
+});
 bridge('workflow-run', input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
@@ -2226,14 +2439,6 @@ bridge('converter-formats', async input => {
   if (!current.ok) return current;
   const result = await coreRequestWhenAvailable(input, { kind: 'converterInputFormats', targetId: input.targetId });
   return result.ok ? { ok: true, value: result.value.map(source => ({ source, targets: conversionTargets(source) })) } : result;
-}, { observe: false });
-
-bridge('documentation-summary', async input => {
-  const current = currentAsset(input);
-  if (!current.ok) return current;
-  const value = await documentationSummary(openedDirectory, input.targetId,
-    command => coreRequestWhenAvailable(input, command, { interactive: true }));
-  return { ok: true, value };
 }, { observe: false });
 
 bridge('documentary-files', input => {
@@ -2399,7 +2604,8 @@ bridge('export-workbook', async input => {
   const name = typeof title === 'string' ? title.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '').slice(0, 160) : '';
   choosingDirectory = true;
   try {
-    const pick = await dialog.showSaveDialog(window, {
+    const pick = input.agentRequestId ? await agentPath(input, 'export_node', input.destination, 'Export Dataset', true)
+      : await dialog.showSaveDialog(window, {
       title: 'Export Dataset', defaultPath: (name || 'Untitled') + '.xlsx',
       filters: [
         { name: 'Excel workbook', extensions: ['xlsx'] },
@@ -2495,7 +2701,8 @@ bridge('scheme-export', async input => {
   }
   choosingDirectory = true;
   try {
-    const pick = await dialog.showSaveDialog(window, {
+    const pick = input.agentRequestId ? await agentPath(input, 'export_node', input.destination, 'Export Schematic JSON', true)
+      : await dialog.showSaveDialog(window, {
       title: 'Export Schematic JSON', defaultPath: 'Schematic.forge-scheme.json',
       filters: [{ name: 'Schematic JSON', extensions: ['json'] }],
     });
@@ -2558,7 +2765,8 @@ bridge('scheme-export-pdf', async input => {
     choosingDirectory = true;
     let pick;
     try {
-      pick = await dialog.showSaveDialog(window, { title: 'Export Schematic PDF', defaultPath: 'Schematic.pdf',
+      pick = input.agentRequestId ? await agentPath(input, 'export_node', input.destination, 'Export Schematic PDF', true)
+        : await dialog.showSaveDialog(window, { title: 'Export Schematic PDF', defaultPath: 'Schematic.pdf',
         filters: [{ name: 'PDF', extensions: ['pdf'] }] });
     } finally { choosingDirectory = false; }
     if (pick.canceled || !pick.filePath) return { ok: true, value: false };
@@ -2604,6 +2812,7 @@ bridge('scheme-export-pdf', async input => {
 });
 
 async function runAnalysis(input, kind, options = {}) {
+  if (input.agentRequestId && !agents.authorized(input.agentRequestId, 'analyze_node')) return projectError('FORBIDDEN', 'Agent access ended.');
   const current = currentAsset(input);
   if (!current.ok) return current;
   if (activeAnalysis) return projectError('PROJECT_BUSY', 'Wait for the current analysis to finish.');
@@ -3786,6 +3995,7 @@ bridge('html-release', async src => {
 
 const layoutMaskJobs = new Set();
 bridge('layout-auto-mask', async input => {
+  if (input.agentRequestId && !agents.authorized(input.agentRequestId, 'analyze_node')) return projectError('FORBIDDEN', 'Agent access ended.');
   const state = currentAsset(input);
   if (!state.ok) return state;
   const { projectId, nodeId, versionId } = input;
@@ -3956,6 +4166,8 @@ bridge('live-editor-open', input => {
 bridge('live-editor-update', input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
+  if (input.agentRequestId && !agents.authorized(input.agentRequestId, 'edit_python') &&
+      !(agents.authorized(input.agentRequestId, 'editor_action') && ['media', 'table', 'text', 'selectClip', 'document'].includes(input.change?.kind))) return projectError('FORBIDDEN', 'Agent access ended.');
   if (input.change?.kind !== 'renderVideo') return liveEditors.update(input);
   const key = input.projectId + ':' + input.nodeId + ':' + input.versionId;
   const running = editorRenderRequests.get(key);
@@ -4121,6 +4333,7 @@ bridge('editor-curves-input', async input => {
 }, { observe: false });
 
 bridge('pipeline-batch', async input => {
+  if (input.agentRequestId && !agents.authorized(input.agentRequestId, 'run_pipeline_batch')) return projectError('FORBIDDEN', 'Agent access ended.');
   const current = currentAsset(input);
   if (!current.ok) return current;
   const result = await components.track('sam3', () =>
@@ -4530,11 +4743,28 @@ bridge('source-gate-status', async input => {
   return { ok: true, value: sourceGateState(projectId, nodeId) };
 });
 
+async function approveAgentProxy(input, nodeId, link) {
+  const id = input.agentRequestId;
+  if (!agents.authorized(id, 'site_action') || !window || window.isDestroyed()) return false;
+  const target = link === null ? 'Disable the proxy and allow direct access' : 'Enable the supplied proxy';
+  let host = '';
+  if (link !== null) {
+    try { host = new URL(link).host; } catch { return false; }
+  }
+  const answer = await dialog.showMessageBox(window, {
+    title: 'Forge · Agent proxy', type: 'question', message: target + '?',
+    detail: [agents.client(id), nodeId, host].filter(Boolean).join('\n'),
+    buttons: ['Deny', 'Allow once'], defaultId: 0, cancelId: 0,
+  });
+  return answer.response === 1 && agents.authorized(id, 'site_action');
+}
+
 bridge('source-gate-set', async (input, timing) => {
   const { projectId, nodeId, link } = input ?? {};
   if ((link !== null && typeof link !== 'string') || !await readSources(projectId, nodeId)) {
     return projectError('INVALID_INPUT', 'Choose a Sources node and enter a vless:// link.');
   }
+  if (input.agentRequestId && !await approveAgentProxy(input, nodeId, link)) return projectError('CANCELLED', 'Proxy change declined.');
   if (sourceGateWrites.has(nodeId)) return projectError('PROJECT_BUSY', 'The Sources proxy is connecting.');
   const operation = new AbortController();
   sourceGateWrites.set(nodeId, operation);
@@ -4806,6 +5036,12 @@ bridge('source-preview', async input => {
   return work;
 }, { observe: false });
 
+bridge('agent-site', async input => {
+  const binding = activeSite;
+  if (!agents.authorized(input.id, 'site_action') || !binding?.browser || binding.nodeId !== input.nodeId ||
+      binding.projectId !== openedProjectId) return projectError('SITE_UNAVAILABLE', 'Open this site in Forge first.');
+  return { ok: true, value: { lease: binding.lease, cinema: binding.browser.cinema, status: binding.browser.agentStatus } };
+}, { needsCore: false, observe: false });
 bridge('site-command', async (input, timing) => {
   const binding = activeSite;
   const browser = binding?.browser;
@@ -4829,6 +5065,10 @@ bridge('site-command', async (input, timing) => {
       const enabled = input.action === 'set-proxy';
       if (enabled && typeof input.link !== 'string') return projectError('INVALID_INPUT', 'Enter a vless:// link.');
       if (binding.linkedWeb) return projectError('INVALID_INPUT', 'Change this proxy in the connected Web node.');
+      if (input.agentRequestId && !await approveAgentProxy(input, binding.nodeId, enabled ? input.link : null)) {
+        return projectError('CANCELLED', 'Proxy change declined.');
+      }
+      if (binding !== activeSite) return projectError('SITE_UNAVAILABLE', 'The active Web node changed.');
       invalidateSourceRoutes();
       let applied = false;
       try {
@@ -5096,7 +5336,10 @@ async function openWindow() {
     if (event.frame?.url.startsWith(htmlScheme + ':')) event.preventDefault();
   });
   window.webContents.on('did-start-navigation', details => {
-    if (details.isMainFrame && !details.isSameDocument) restoreGalleryWindow();
+    if (details.isMainFrame && !details.isSameDocument) {
+      agentReady = false;
+      restoreGalleryWindow();
+    }
   });
   window.webContents.on('render-process-gone', (_event, details) => {
     restoreGalleryWindow();
@@ -5120,6 +5363,13 @@ async function openWindow() {
 }
 
 app.whenReady().then(async () => {
+  if (process.platform === 'win32') {
+    void agents.start(async destination => {
+      if (packaged) return copyFile(path.join(process.resourcesPath, 'bin', 'forge-mcp.mjs'), destination);
+      const { buildForgeMcp } = await import('../../scripts/build-forge-mcp.mjs');
+      await buildForgeMcp(destination);
+    }).catch(() => console.warn('Local Forge MCP is unavailable.'));
+  }
   process.env.FORGE_PRIVATE_WORK_ROOT = await privacyWork.start().catch(() => '');
   if (!startupChallenge) void installedMetadata?.ensure().catch(() => {});
   if (process.platform === 'win32') {
@@ -5184,6 +5434,7 @@ app.on('before-quit', event => {
   if (quitting) return;
   event.preventDefault();
   quitting = true;
+  void agents.close();
   stopDirectoryWatch();
   importedFiles.stop();
   projectResources.clear();

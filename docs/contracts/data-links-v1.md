@@ -16,6 +16,7 @@ Space stores a link's UUID, source node and port, target node and port, data typ
 | Link Inspection | `report` MetadataCollection (Report) | `links` TextContent or LinkCollection, 64 |
 | Cinema | `batch` FileCollection (Batch), `patch` FileCollection (Archive), `signal` Signal | `url` TextContent, 1, `trigger` Signal, 1 |
 | Documentation | `files` FileCollection (Batch), `archive` FileCollection (Archive), `exportPath` ExportPath, `signal` Signal | `files` FileCollection, ImageCollection, GraphData or TextContent (Assets), 64, `trigger` Signal, 1 |
+| Terminal | `signal` Signal on exit code 0 | `files` FileCollection (one .py file or Editor Files), 1, `trigger` Signal, 1 |
 | Indicator | | `trigger` Signal, 1 |
 | Gallery | `images` ImageCollection, `imageCount` TextContent, `totalSize` TextContent | `files` FileCollection or ImageCollection, 64 |
 | Directory | `fileCount` TextContent, `folderSize` TextContent, `files` FileCollection | |
@@ -35,7 +36,9 @@ Incoming branches at a shared port join at right angles. Click a connection whil
 
 Link Inspection checks addresses locally. Page inspection requires confirmation and uses an isolated session. Report supplies Dataset with one sanitized row per link. Original URLs, private values, page text and captures stay out of the report. Metadata Inspection has a separate Data → Dataset option for including private file details in linked sheets and exports.
 
-Documentation publishes individual .docs files on Batch and one ZIP with the selected .docs, .forge and .history sources on Archive. A .forge snapshot contains canvas data and asset references. Cinema publishes the current video’s Markdown and PNG files on Batch. Its Archive port retains the stored identifier `patch` and supplies the most recent ZIP across all videos. Connect the corresponding Signal output to Saver to save a completed archive.
+Terminal accepts a Python file directly or through Editor. Save in Editor to publish a UTF-8 script of up to 256 KiB. The project restores saved code for the same node and source version. Only an incoming Signal starts Terminal. Approval covers the exact bytes, interpreter, project and node for the current session. A failed, declined or stopped run ends the branch. Logs and project history record the outcome without console contents.
+
+Documentation publishes individual Assets files on Batch. Archive keeps Directory paths, including through Pool, and places individual files at the ZIP root. Include .forge adds a restorable snapshot. A .forge snapshot contains canvas data and asset references. Cinema publishes the current video’s Markdown and PNG files on Batch. Its Archive port retains the stored identifier `patch` and supplies the most recent ZIP across all videos. Connect the corresponding Signal output to Saver to save a completed archive.
 
 ## Source reads
 

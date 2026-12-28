@@ -75,6 +75,7 @@ pub enum AssetFormat {
     Psd,
     Psb,
     Txt,
+    Py,
     Md,
     Html,
     Pdf,
@@ -178,6 +179,7 @@ impl AssetFormat {
                 | "fff" | "kdc" | "dcr" | "dcs" | "erf" | "mef" | "x3f" | "ari",
             ) => Ok(Self::Raw),
             Some("txt") => Ok(Self::Txt),
+            Some("py") => Ok(Self::Py),
             Some("md") => Ok(Self::Md),
             Some("html" | "htm") => Ok(Self::Html),
             Some("pdf") => Ok(Self::Pdf),
@@ -236,6 +238,7 @@ impl AssetFormat {
             Self::Psd => "psd",
             Self::Psb => "psb",
             Self::Txt => "txt",
+            Self::Py => "py",
             Self::Md => "md",
             Self::Html => "html",
             Self::Pdf => "pdf",
@@ -420,7 +423,11 @@ impl AssetStore {
             return self.visual_thumbnail(asset, IMAGE_PREVIEW_EDGE);
         }
         match asset.format {
-            AssetFormat::Txt | AssetFormat::Md | AssetFormat::Csv | AssetFormat::Tsv => {
+            AssetFormat::Txt
+            | AssetFormat::Py
+            | AssetFormat::Md
+            | AssetFormat::Csv
+            | AssetFormat::Tsv => {
                 let mut prefix = AssetPrefix(Vec::with_capacity(TEXT_PREVIEW_BYTES));
                 self.copy_verified(asset, &mut prefix)?;
                 let truncated = asset.bytes > TEXT_PREVIEW_BYTES as u64;
@@ -1914,7 +1921,9 @@ fn validate_content(file: &mut File, format: AssetFormat) -> Result<()> {
             file.read_to_end(&mut original)?;
             decode_display_image(&original, format, None).map(|_| ())
         }
-        AssetFormat::Txt | AssetFormat::Md | AssetFormat::Html => validate_text(file),
+        AssetFormat::Txt | AssetFormat::Py | AssetFormat::Md | AssetFormat::Html => {
+            validate_text(file)
+        }
         AssetFormat::Pdf => validate_pdf(file),
         AssetFormat::Ai => validate_pdf(file).map_err(|error| match error {
             Error::Invalid(_) => {

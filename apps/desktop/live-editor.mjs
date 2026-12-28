@@ -138,6 +138,10 @@ export class LiveEditors {
       const recipe = isMediaDraft(result.value.recipe) ? result.value.recipe : preset;
       entry = { asset, sourceId: nodeId, recipe };
       this.#editors.set(key, entry);
+      if (asset.format === 'py' && typeof result.value.recipe?.python === 'string') {
+        const restored = await this.#publishOutput({ ...input, change: { kind: 'text', text: result.value.recipe.python } }, entry);
+        if (!restored.ok) return restored;
+      }
       // Rebuild the temporary photo output from the saved adjustments.
       if (photo.has(asset.format) && recipe && Object.keys(recipe).length) {
         void this.#publishOutput({ ...input, change: { kind: 'media', recipe } }, entry);
@@ -158,6 +162,9 @@ export class LiveEditors {
     const entry = result.value;
     const { asset, sourceId } = entry;
     const state = { asset, sourceId, recipe: entry.recipe, preview: entry.preview, photoRecipe: entry.photoRecipe };
+    if (asset.format === 'py' && (entry.outputAsset ?? asset).bytes > 256 * 1024) {
+      return failed('EDITOR_RENDER', 'Python editing supports up to 256 KiB.');
+    }
     if (entry.outputAsset?.bytes === 0) return succeeded({ ...state, text: '' });
     if (editorMedia(asset.format)) return succeeded(state);
     if (tables.has(asset.format) && entry.workbook) return succeeded({ ...state, workbook: entry.workbook });
@@ -402,9 +409,12 @@ export class LiveEditors {
         });
         if (!result.ok && !unchanged) return result;
         output = result.value;
-      } else if (change.kind === 'text' && ['txt', 'md', 'json'].includes(format) && typeof change.text === 'string') {
+      } else if (change.kind === 'text' && ['txt', 'md', 'py', 'json'].includes(format) && typeof change.text === 'string') {
         await new Promise(resolve => setTimeout(resolve, 80));
         if (!latest()) return superseded();
+        if (format === 'py' && Buffer.byteLength(change.text) > 256 * 1024) {
+          return failed('EDITOR_RENDER', 'Python editing supports up to 256 KiB.');
+        }
         if (format === 'json') {
           try { JSON.parse(change.text); } catch { return failed('EDITOR_RENDER', 'Fix the JSON syntax to update the file on Files.'); }
         }
@@ -495,7 +505,10 @@ export class LiveEditors {
     const current = await this.#core({ projectId }, { kind: 'liveEditorInput', id: nodeId });
     if (!current.ok) return;
     const source = await this.#source({ projectId, nodeId, versionId: current.value.asset.versionId });
-    if (!source.ok) return;
+    if (!source.ok) {
+      if (current.value.asset.format === 'py') throw new Error('Unable to restore the saved Python file.');
+      return;
+    }
     const entry = source.value;
     if (video.has(entry.asset.format)) {
       if (renderContext) await this.#readyVideo({ projectId, nodeId, versionId: entry.asset.versionId }, entry, renderContext);

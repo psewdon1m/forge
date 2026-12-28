@@ -194,6 +194,10 @@ impl Action {
                 ("insertSpaceTemplate", "Insert Space template"),
                 ("insertPipelineTemplate", "Insert Pipeline template"),
                 ("add", "Add object"),
+                ("buildGraph", "Build graph"),
+                ("agentSpace", "Apply agent graph to Space"),
+                ("agentSchematic", "Apply agent graph to Schematic"),
+                ("agentPipeline", "Apply agent graph to Pipeline"),
                 ("addConnected", "Add linked object"),
                 ("addReferenceMonitor", "Add Reference Monitor"),
                 ("addWavelengthMonitor", "Add Wavelength Monitor"),
@@ -228,6 +232,14 @@ impl Action {
                 ("editLinkInspection", "Update link report"),
                 ("editSite", "Edit Web card"),
                 ("editWorkflow", "Edit workflow settings"),
+                (
+                    "documentationAssets",
+                    "Save Documentation settings with Assets only",
+                ),
+                (
+                    "documentationSnapshot",
+                    "Save Documentation settings with .forge",
+                ),
                 ("documentationSources1", "Save revision sources: .docs"),
                 ("documentationSources2", "Save revision sources: .forge"),
                 (
@@ -264,6 +276,36 @@ impl Action {
                 ("setDirectoryExclusion", "Change Directory exclusions"),
             ],
             Self::WorkflowStep => &[
+                ("agentCodexAccess", "Codex · Project access"),
+                ("agentCodexWorkflow", "Codex · Workflow permission"),
+                (
+                    "agentCodexWorkflowProfile",
+                    "Codex · Allow workflows for profile",
+                ),
+                ("agentCodexWorkflowOnce", "Codex · Allow one workflow"),
+                (
+                    "agentCodexResetWorkflow",
+                    "Codex · Reset workflow permission",
+                ),
+                ("agentCodexRevoke", "Codex · Revoke access"),
+                ("agentAntigravityAccess", "Antigravity · Project access"),
+                (
+                    "agentAntigravityWorkflow",
+                    "Antigravity · Workflow permission",
+                ),
+                (
+                    "agentAntigravityWorkflowProfile",
+                    "Antigravity · Allow workflows for profile",
+                ),
+                (
+                    "agentAntigravityWorkflowOnce",
+                    "Antigravity · Allow one workflow",
+                ),
+                (
+                    "agentAntigravityResetWorkflow",
+                    "Antigravity · Reset workflow permission",
+                ),
+                ("agentAntigravityRevoke", "Antigravity · Revoke access"),
                 (
                     "completeCalendarSchedule",
                     "Complete Calendar schedule mark",
@@ -287,6 +329,7 @@ impl Action {
                 ("forge.saver", "Save workflow files"),
                 ("forge.signal-timer", "Send Signal Timer pulse"),
                 ("forge.signal-delay", "Delay incoming pulse"),
+                ("forge.terminal", "Run Python script"),
                 ("forge.indicator", "Record Indicator activation"),
                 ("forge.simple-editor", "Run Editor workflow step"),
                 ("editorRenderManual", "Render Editor video · Render button"),
@@ -616,6 +659,7 @@ impl RenderBackend {
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum Trigger {
+    Agent,
     Manual,
     SignalButton,
     ScheduledDate,
@@ -627,6 +671,7 @@ enum Trigger {
 impl Trigger {
     fn search_text(self) -> &'static str {
         match self {
+            Self::Agent => "agent",
             Self::Manual => "manual",
             Self::SignalButton => "signal button",
             Self::ScheduledDate => "scheduled date",
@@ -893,6 +938,13 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "ASSET_UNAVAILABLE",
         "LINK_WARNING",
         "LINK_BLOCKED",
+        "TERMINAL_EXIT",
+        "TERMINAL_STOPPED",
+        "TERMINAL_DECLINED",
+        "TERMINAL_MISSING",
+        "TERMINAL_START",
+        "TERMINAL_INPUT",
+        "DOCUMENTATION_PATH_CONFLICT",
         "DOCUMENTATION_ASSETS_MISSING",
         "ARCHIVE_INVALID",
         "AUDIO_SCOPE_UNAVAILABLE",
@@ -1027,6 +1079,15 @@ fn error_message(code: &str) -> Option<&'static str> {
         "ASSET_UNAVAILABLE" => "The source file or asset version could not be read.",
         "LINK_WARNING" => "The link requires review or the inspection was incomplete.",
         "LINK_BLOCKED" => "The link or page was blocked by the inspection policy.",
+        "TERMINAL_EXIT" => "Python returned a nonzero exit code.",
+        "TERMINAL_STOPPED" => "The script was stopped.",
+        "TERMINAL_DECLINED" => "Execution was declined.",
+        "TERMINAL_MISSING" => "Python was not found.",
+        "TERMINAL_START" => "Python could not start.",
+        "TERMINAL_INPUT" => "The Python input could not be read.",
+        "DOCUMENTATION_PATH_CONFLICT" => {
+            "Two sources share an archive path. Check the conflicting inputs in Documentation."
+        }
         "DOCUMENTATION_ASSETS_MISSING" => "Locate missing files to reconnect the remaining assets.",
         "AUDIO_SCOPE_UNAVAILABLE" => {
             "Forge could not decode or analyze the audio. Check the file and local media tools."
@@ -1247,6 +1308,10 @@ impl StoredEvent {
             }
             Outcome::Success | Outcome::Canceled => Level::Info,
         };
+        let permission = matches!(row.action, Action::WorkflowStep)
+            && operation.is_some_and(|key| {
+                key.starts_with("agentCodex") || key.starts_with("agentAntigravity")
+            });
         let automatic = row.action.operational()
             || matches!(
                 operation,
@@ -1268,6 +1333,7 @@ impl StoredEvent {
             occurred_at: self.occurred_at,
             severity,
             component: match row.action {
+                _ if permission => "Agents",
                 _ if operation
                     .is_some_and(|key| key.starts_with("layout") || key == "forge.layout") =>
                 {
@@ -1280,6 +1346,14 @@ impl StoredEvent {
                     ) =>
                 {
                     "Templates"
+                }
+                Action::Apply
+                    if matches!(
+                        operation,
+                        Some("agentSpace" | "agentSchematic" | "agentPipeline")
+                    ) =>
+                {
+                    "Agents"
                 }
                 Action::Apply if matches!(operation, Some("editScheme" | "pasteFromSpace")) => {
                     "Schematic"
@@ -1398,11 +1472,16 @@ impl StoredEvent {
                 }
                 Action::Apply if operation == Some("editLinkInspection") => "Link Inspection",
                 Action::Apply
-                    if operation.is_some_and(|value| value.starts_with("documentationSources")) =>
+                    if matches!(
+                        operation,
+                        Some("documentationAssets" | "documentationSnapshot")
+                    ) || operation
+                        .is_some_and(|value| value.starts_with("documentationSources")) =>
                 {
                     "Documentation"
                 }
                 Action::WorkflowStep if operation == Some("forge.documents") => "Documentation",
+                Action::WorkflowStep if operation == Some("forge.terminal") => "Terminal",
                 Action::WorkflowStep if operation == Some("forge.indicator") => "Indicator",
                 Action::WorkflowStep if operation == Some("forge.dataset") => "Dataset",
                 Action::WorkflowStep
@@ -1426,8 +1505,28 @@ impl StoredEvent {
             details: row.details.as_ref(),
             outcome: row.outcome,
             action: row.action,
-            actor: if automatic { "Forge" } else { "local OS user" },
-            actor_type: if automatic { "system" } else { "os-user" },
+            actor: if permission {
+                "local OS user"
+            } else if row
+                .details
+                .as_ref()
+                .is_some_and(|details| matches!(details.trigger, Some(Trigger::Agent)))
+                || matches!(
+                    operation,
+                    Some("agentSpace" | "agentSchematic" | "agentPipeline")
+                )
+            {
+                "Agent"
+            } else if automatic {
+                "Forge"
+            } else {
+                "local OS user"
+            },
+            actor_type: if automatic && !permission {
+                "system"
+            } else {
+                "os-user"
+            },
             target: if row.project_id.is_some() {
                 "Project"
             } else {
@@ -1901,7 +2000,8 @@ impl Diagnostics {
 fn search_matches(event: &Event<'_>, query: &str) -> bool {
     if let Some(component) = query.strip_prefix("component:") {
         let component = component.trim();
-        return event.component.eq_ignore_ascii_case(component)
+        return (component.eq_ignore_ascii_case("agents") && event.actor == "Agent")
+            || event.component.eq_ignore_ascii_case(component)
             || matches!(
                 (component, event.component),
                 ("layout", "Framework") | ("scheme", "Schematic") | ("canvas", "Schematic")

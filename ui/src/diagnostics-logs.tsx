@@ -12,6 +12,7 @@ export const linkInspectionLogQuery = 'component:link inspection';
 export const frameworkLogQuery = 'component:framework';
 export const schematicLogQuery = 'component:schematic';
 export const filesLogQuery = 'component:files';
+export const terminalLogQuery = 'component:terminal';
 export const indicatorLogQuery = 'component:indicator';
 export const canvasLogQuery = 'component:canvas';
 export const templatesLogQuery = 'component:templates';
@@ -26,17 +27,19 @@ export const pipelineLogQuery = 'component:pipeline';
 export const imageScopesLogQuery = 'component:image scopes';
 const editorLogQuery = 'component:editor';
 const cleanerModes = { balance: 'Balance', full: 'Full', safe: 'Safe', uncompromising: 'Uncompromising' } as const;
-const shortcutFilters = [
+export const shortcutFilters = [
   { label: 'Editor', query: editorLogQuery, help: 'Show video renders and problems saving photo or video adjustments.' },
-  { label: 'Documentation', query: documentationLogQuery, help: 'Show selected revision sources, exports, restores and missing file recovery.' },
-  { label: 'Templates', query: templatesLogQuery, help: 'Show saves, insertions and deletions for Space and Pipeline templates.' },
+  { label: 'Documentation', query: documentationLogQuery, help: 'Show snapshot settings, exports, path conflicts, restores and missing file recovery.' },
+  { label: 'Templates', query: templatesLogQuery, help: 'Find saves, insertions and deletions in both libraries. Drag previews and canceled drops create no insertion event.' },
+  { label: 'Agents', query: 'component:agents', help: 'Find access decisions, revocations, agent edits and workflow steps triggered through Signal.' },
+  { label: 'Terminal', query: terminalLogQuery, help: 'Trace Python runs, stops and failures by pulse. Console output stays in Terminal.' },
   { label: 'Indicator', query: indicatorLogQuery, help: 'Find incoming signals that lit an Indicator. Search by reference to trace the same pulse.' },
-  { label: 'Canvas', query: canvasLogQuery, help: 'Show canvas changes, group membership updates and transfers between Space and Schematic.' },
+  { label: 'Canvas', query: canvasLogQuery, help: 'Find committed canvas edits, including moves, group membership changes and transfers between Space and Schematic.' },
   { label: 'Schematic', query: schematicLogQuery, help: 'Show Schematic graph edits, transfers from Space and PDF and JSON activity.' },
   { label: 'Cinema', query: cinemaLogQuery, help: 'Show captures, ZIP exports, hard reloads, and playback or frame capture failures.' },
   { label: 'Files', query: filesLogQuery, help: 'Show imports, Copy image results, and failures opening HTML previews.' },
   { label: 'Framework', query: frameworkLogQuery, help: 'Show Framework imports, Auto Mask, workspace saves and frame exports.' },
-  { label: 'Link Inspection', query: linkInspectionLogQuery, help: 'Review address checks, navigation decisions, blocked host settings and page inspections.' },
+  { label: 'Link Inspection', query: linkInspectionLogQuery, help: 'Find local checks and decisions. LINK_WARNING marks yellow results and LINK_BLOCKED marks red results. Addresses stay private.' },
   { label: 'Metadata', query: metadataLogQuery, help: 'Show Metadata Inspection, Cleaner and runtime events.' },
   { label: 'Components', query: componentsLogQuery, help: 'Show downloadable component operations and preparation of the built-in components.' },
   { label: 'Pipeline', query: pipelineLogQuery, help: 'Show batch runs, preview and sample read failures, and monitor backend decisions in Pipeline.' },
@@ -62,7 +65,7 @@ const names: Record<LogLevel | 'all', string> = {
   all: 'All', debug: 'Debug', info: 'Info', warning: 'Warning', error: 'Error',
 };
 const triggers = {
-  manual: 'Manual', 'signal-button': 'Signal Button', 'scheduled-date': 'Scheduled date', 'scheduled-interval': 'Scheduled interval',
+  agent: 'Agent', manual: 'Manual', 'signal-button': 'Signal Button', 'scheduled-date': 'Scheduled date', 'scheduled-interval': 'Scheduled interval',
   'timer-once': 'One-shot timer', 'timer-repeat': 'Repeating timer',
 } satisfies Record<NonNullable<NonNullable<LogsRow['details']>['trigger']>, string>;
 const renderBackends = {
@@ -238,7 +241,8 @@ export function LogStorageSettings({ busy, onOpenLogs }: { busy: boolean; onOpen
   </section>;
 }
 
-export function DiagnosticsLogs({ initialQuery, onQueryChange, backRef, health, busy, onOpenGuide, notify }: {
+export function DiagnosticsLogs({ initialQuery, onQueryChange, backRef, health, busy, onOpenGuide, notify, onDetail }: {
+  onDetail: (title?: string) => void;
   initialQuery: string; onQueryChange: (query: string) => void; backRef: RefObject<(() => boolean) | undefined>;
   health: LogsHealth; busy: boolean; onOpenGuide: () => void; notify: Notify;
 }) {
@@ -256,6 +260,19 @@ export function DiagnosticsLogs({ initialQuery, onQueryChange, backRef, health, 
   const [exporting, setExporting] = useState(false);
   const [storage, setStorage] = useState(false);
   const [selected, setSelected] = useState<LogsRow>();
+
+  // The title-bar path can change the query while an event or an older page is open.
+  useLayoutEffect(() => {
+    section.current?.closest('main')?.scrollTo(0, 0);
+    setSelected(undefined);
+    setCursors([null]);
+    setPage(undefined);
+  }, [query, level]);
+
+  useLayoutEffect(() => {
+    onDetail(selected?.summary);
+    return () => onDetail(undefined);
+  }, [onDetail, selected]);
   const inspecting = useRef(false);
   inspecting.current = Boolean(selected);
 
@@ -364,16 +381,16 @@ export function DiagnosticsLogs({ initialQuery, onQueryChange, backRef, health, 
     <div className="logs-toolbar">
       <div className="logs-filters" role="group" aria-label="Severity">
         {(['all', ...levels] as const).map(value => <button type="button" key={value} aria-pressed={value === level}
-          onClick={() => { setLevel(value); navigate([null]); }}>{value === 'all' ? names.all : <Level value={value} />}</button>)}
+          onClick={() => setLevel(value)}>{value === 'all' ? names.all : <Level value={value} />}</button>)}
       </div>
       <label className="logs-search">
         <input type="search" placeholder="Search events" aria-label="Search events" value={query} maxLength={96}
           data-help="Search by component, monitor name, event, error code, processing backend or copied reference."
-          onChange={event => { onQueryChange(event.currentTarget.value); navigate([null]); }} />
+          onChange={event => onQueryChange(event.currentTarget.value)} />
       </label>
       <div className="logs-actions">
         {shortcutFilters.map(filter => <button type="button" key={filter.query} aria-pressed={currentQuery === filter.query}
-          data-help={filter.help} onClick={() => { onQueryChange(currentQuery === filter.query ? '' : filter.query); navigate([null]); }}>
+          data-help={filter.help} onClick={() => onQueryChange(currentQuery === filter.query ? '' : filter.query)}>
           {filter.label}
         </button>)}
         <button type="button" onClick={onOpenGuide}><BookOpen size={15} aria-hidden /> Logs guide</button>
@@ -407,8 +424,9 @@ export function DiagnosticsLogs({ initialQuery, onQueryChange, backRef, health, 
           <td><button type="button" className="logs-event" aria-pressed={row.id === selected?.id}
             onClick={() => setSelected(row.id === selected?.id ? undefined : row)}>
             <strong>{row.summary}</strong>
-            {row.error && <small>{row.error.code}</small>}
+            {row.error && row.outcome !== 'denied' && <small>{row.error.code}</small>}
             {!row.error && row.outcome === 'canceled' && <small>Canceled</small>}
+            {row.outcome === 'denied' && <small>Denied</small>}
           </button></td>
           <td>{row.component}</td>
           <td>{duration(row.details?.durationMs)}</td>

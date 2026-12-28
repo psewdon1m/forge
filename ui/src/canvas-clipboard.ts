@@ -1,3 +1,4 @@
+import { offsetGroup } from './space-groups';
 import { checklistType } from './checklist';
 import { junctionType } from './data-links';
 import type { ChecklistData, DataLink, ProjectContent, ProjectGroup, ProjectNode, SchemeElement, SchemeGraph } from './project-api';
@@ -127,4 +128,25 @@ export function schematicToSpace(graph: SchemeGraph & { sourceProjectId?: string
   const clipboard: SpaceClipboard = { nodes, links, groups: copiedGroups(graph.groups ?? [], byId) };
   return { clipboard,
     skipped: graph.elements.length - nodes.length + graph.lines.length - links.length };
+}
+
+export function cloneSchemeGraph(incoming: SchemeGraph, delta: { x: number; y: number }) {
+  const ids = new Map(incoming.elements.map(item => [item.id, crypto.randomUUID()]));
+  const elements = incoming.elements.map(item => {
+    const checklistGroups = new Map(item.checklistGroups?.map(group => [group.id, crypto.randomUUID()]));
+    return { ...item, id: ids.get(item.id)!,
+      position: { x: item.position.x + delta.x, y: item.position.y + delta.y },
+      items: item.items?.map(task => ({ ...task, id: crypto.randomUUID(), groupId: checklistGroups.get(task.groupId ?? '') })),
+      checklistGroups: item.checklistGroups?.map(group => ({ ...group, id: checklistGroups.get(group.id)! })),
+      arrow: item.arrow && { ...item.arrow, from: ids.get(item.arrow.from ?? ''), to: ids.get(item.arrow.to ?? '') },
+    };
+  });
+  const lines = incoming.lines.flatMap(link => {
+    const from = ids.get(link.from);
+    const to = ids.get(link.to);
+    return from && to ? [{ ...link, id: crypto.randomUUID(), from, to }] : [];
+  });
+  const groups = (incoming.groups ?? []).map(group => ({ ...offsetGroup(group, delta), id: crypto.randomUUID(),
+    members: group.members.flatMap(id => ids.get(id) ?? []) }));
+  return { elements, lines, groups };
 }

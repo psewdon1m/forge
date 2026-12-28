@@ -72,9 +72,26 @@ export function outputLabel(port: Port) {
   return port.label ?? (port.id.charAt(0).toUpperCase() + port.id.slice(1));
 }
 
-export function SpacePort({ type, port, connectable, top, name }: {
+export const CanvasPreviewContext = createContext(false);
+
+type SpacePortProps = {
   type: 'source' | 'target'; port?: Port; connectable?: boolean; top?: string; name?: string;
-}) {
+};
+
+export function SpacePort(props: SpacePortProps) {
+  const preview = useContext(CanvasPreviewContext);
+  if (!preview) return <ConnectedPort {...props} />;
+  const { type, port, top } = props;
+  const required = type === 'target' && port?.required;
+  return <span className={'space-port react-flow__handle react-flow__handle-' + (type === 'source' ? 'right' : 'left')}
+    data-required={required || undefined} style={{ top }}>
+    {required && <svg className="space-port-circle" viewBox="0 0 10 10" aria-hidden="true">
+      <circle cx="5" cy="5" r="3.7" />
+    </svg>}
+  </span>;
+}
+
+function ConnectedPort({ type, port, connectable, top, name }: SpacePortProps) {
   const connected = useNodeConnections({ handleType: type, handleId: port?.id }).length > 0;
   const required = type === 'target' && port?.required;
   const types = port?.types.join(', ');

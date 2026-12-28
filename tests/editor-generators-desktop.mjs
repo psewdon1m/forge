@@ -77,7 +77,7 @@ try {
     await expect(source.locator('.react-flow__handle.source[data-handleid="image"]')).toHaveCount(1);
   }
   await button(page, 'New node').click();
-  await expect(page.getByRole('menu', { name: 'New node' }).getByRole('menuitem', { name: 'Frame' })).toBeDisabled();
+  await expect(page.getByRole('menu', { name: 'New node' }).getByRole('menuitem', { name: 'Frame', exact: true })).toBeDisabled();
   await page.keyboard.press('Escape');
 
   const frameField = name => frame.getByRole('spinbutton', { name, exact: true });

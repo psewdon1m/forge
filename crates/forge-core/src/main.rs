@@ -248,6 +248,9 @@ enum Command {
         revision: String,
         action: git::Action,
     },
+    ValidateGraph {
+        request: EditRequest,
+    },
     Apply {
         request: EditRequest,
     },
@@ -1275,6 +1278,9 @@ fn execute(
                         &revision,
                         action,
                     )?)?)
+                }
+                Command::ValidateGraph { request } => {
+                    Ok(json!({ "links": project.validate_graph(request)? }))
                 }
                 Command::Apply { request } => Ok(
                     json!({ "revision": project.apply_with_pdf_extractor(request, pdf_worker::extract)? }),

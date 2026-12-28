@@ -207,6 +207,7 @@ try {
   };
   const failureRecords = await recordsFor(branched.pulse);
   assert.equal(failureRecords.length, 2);
+  assert(failureRecords.every(record => record.text.includes('Activated by: User')));
   assert(failureRecords.some(record => record.name.includes('_documentary_') &&
     record.text.includes('Manual · Signal — Documentation — Failed')));
   assert(failureRecords.some(record => record.name.includes('_saver_') &&
@@ -243,7 +244,7 @@ try {
   const customPath = 'Delivery/Revisions';
   const currentFolder = async () => JSON.parse((await view()).space.nodes.find(node => node.id === target).content.payload).config?.folder;
   await exportPath.fill(customPath);
-  await button('Save workflow settings', gallery).click();
+  await exportPath.press('Tab');
   await expect.poll(currentFolder).toBe(customPath);
   assert.deepEqual(await list(), secondRevision);
 
@@ -260,7 +261,7 @@ try {
     record.text.includes('Manual · Signal — Documentation — Success')));
   assert(successRecords.some(record => record.name.includes('_saver_') &&
     record.text.includes('Manual · Signal — Archive Saver — Success')));
-  assert(successRecords.every(record => record.text.split('\n').length === 2 && record.text.endsWith(' — Forge ' + version + '\n')));
+  assert(successRecords.every(record => record.text.split('\n').length === 2 && record.text.endsWith(' — Forge ' + version + ' — Activated by: User\n')));
   const customRevision = await list();
   assert.deepEqual(await archives(customPath), [customRevision.archiveName]);
   assert.equal((await archives()).length, 2);

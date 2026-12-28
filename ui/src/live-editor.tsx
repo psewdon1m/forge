@@ -34,16 +34,18 @@ export type DocumentUpdate =
   | { kind: 'beginDocument'; token: string }
   | { kind: 'endDocument'; token: string; error?: string };
 export type PublishDocument = (build: () => Promise<Uint8Array<ArrayBufferLike> | undefined>) => Promise<void>;
+const PythonEditor = lazy(() => import('./python-editor'));
 const ignoreDirty = () => {};
 
-export default function LiveEditor({ projectId, nodeId, source, renderStatus }: {
+export default function LiveEditor({ projectId, nodeId, source, renderStatus, onDirty }: {
+  onDirty: (dirty: boolean) => void;
   projectId: string; nodeId: string; source?: AssetRef; renderStatus?: WorkflowStatus;
 }) {
   if (!source) return <p role="status" className="live-editor-empty">Connect one supported file to Editor.</p>;
-  return <ConnectedEditor key={source.versionId} projectId={projectId} nodeId={nodeId} versionId={source.versionId} renderStatus={renderStatus} />;
+  return <ConnectedEditor onDirty={onDirty} key={source.versionId} projectId={projectId} nodeId={nodeId} versionId={source.versionId} renderStatus={renderStatus} />;
 }
 
-function ConnectedEditor({ projectId, nodeId, versionId, renderStatus }: AssetSelection & { renderStatus?: WorkflowStatus }) {
+function ConnectedEditor({ projectId, nodeId, versionId, renderStatus, onDirty }: AssetSelection & { onDirty: (dirty: boolean) => void; renderStatus?: WorkflowStatus }) {
   const [state, setState] = useState<EditorState>();
   const [text, setText] = useState<string>();
   const [document, setDocument] = useState<ArrayBuffer>();
@@ -72,7 +74,7 @@ function ConnectedEditor({ projectId, nodeId, versionId, renderStatus }: AssetSe
       if (url) {
         const response = await fetch(url, { signal: stop.signal });
         if (!response.ok) throw new Error('Could not read the file.');
-        if (['txt', 'md', 'json'].includes(reply.value.asset.format)) {
+        if (['txt', 'md', 'py', 'json'].includes(reply.value.asset.format)) {
           const bytes = await response.arrayBuffer();
           setText(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
         } else setDocument(await response.arrayBuffer());
@@ -147,7 +149,10 @@ function ConnectedEditor({ projectId, nodeId, versionId, renderStatus }: AssetSe
     {['mp4', 'mov', 'mkv', 'webm'].includes(state.asset.format) &&
       <EditorRenderProgress status={renderStatus} sourceVersion={versionId} showError={!error} />}
     {status && <span className="live-editor-status" role="status">{status}</span>}
-    {text !== undefined ? <textarea aria-label="File text" spellCheck={false} value={text} onChange={event => {
+    {state.asset.format === 'py' && text !== undefined ? <Suspense fallback="Opening Python…">
+      <PythonEditor initial={text} name={state.asset.name} publish={publish} onDirty={onDirty} />
+    </Suspense>
+    : text !== undefined ? <textarea aria-label="File text" spellCheck={false} value={text} onChange={event => {
       const next = event.currentTarget.value;
       setText(next);
       void publish({ kind: 'text', text: next });

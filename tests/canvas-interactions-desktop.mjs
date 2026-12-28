@@ -20,7 +20,10 @@ async function launch() {
   }, run);
   const window = await app.browserWindow(await app.firstWindow());
   try {
-    await window.evaluate(browserWindow => browserWindow.setSize(1280, 900));
+    await window.evaluate(browserWindow => {
+      browserWindow.webContents.setBackgroundThrottling(false);
+      browserWindow.setSize(1280, 900);
+    });
   } finally {
     await window.dispose();
   }
@@ -132,13 +135,6 @@ try {
     await page.mouse.click(p.x, p.y, { button: 'right' });
     await menuItem(menu, item).click();
   }
-  async function add(canvas, x, y, menu, item) {
-    const p = await at(canvas, x, y);
-    await canvas.focus();
-    await page.mouse.move(p.x, p.y);
-    await page.keyboard.press('Tab');
-    await menuItem(menu, item).click();
-  }
   async function pan(canvas, id, from) {
     const revision = (await view()).revision;
     await canvas.focus();
@@ -244,13 +240,15 @@ try {
   await reset();
   await expect(status('Schematic')).toContainText('0 objects · 0 links');
   await checkZoom('Schematic', scheme);
-  await add(scheme, 130, 105, 'New node', 'Checklist');
+  const emptyScheme = await at(scheme, 860, 450);
+  await page.mouse.dblclick(emptyScheme.x, emptyScheme.y);
+  await drag(await center(menuItem('New node', 'Checklist')), await at(scheme, 130, 105));
   await expect.poll(async () => (await doc(schemeId)).elements.length).toBe(1);
   const checklist = (await doc(schemeId)).elements[0];
   await scheme.getByRole('textbox', { name: 'New task' }).fill('Verify text route');
   await scheme.getByRole('textbox', { name: 'New task' }).press('Enter');
   await expect.poll(async () => (await doc(schemeId)).elements[0].items?.[0]?.label).toBe('Verify text route');
-  assert.ok(Math.abs(checklist.position.x - 130) <= 16 && Math.abs(checklist.position.y - 105) <= 16);
+  assert.deepEqual(checklist.position, { x: 130, y: 105 });
   await card(scheme, checklist.id).locator('.card-head').click({ button: 'right' });
   await menuItem('Object actions', 'Straight arrow').click();
   const end = await at(scheme, 480, 175);
@@ -309,8 +307,13 @@ try {
   assert.equal(moved.position.x - figure.position.x, diagram.groups[0].frame.position.x - group.frame.position.x);
   const groupAfter = diagram.groups[0].frame.position;
   const fromFigure = await center(card(scheme, figure.id));
-  await drag(fromFigure, { x: fromFigure.x + 35, y: fromFigure.y + 20 });
-  await expect.poll(async () => (await doc(schemeId)).elements.find(item => item.id === figure.id).position.x).toBeGreaterThan(moved.position.x);
+  const target = { x: fromFigure.x + 35, y: fromFigure.y + 20 };
+  await drag(fromFigure, target);
+  const movedFigure = async () => (await doc(schemeId)).elements.find(item => item.id === figure.id).position;
+  await expect.poll(async () => (await movedFigure()).x).toBeGreaterThan(moved.position.x);
+  const position = await movedFigure();
+  assert.equal(position.x, Math.round((moved.position.x + 35) / 16) * 16);
+  assert.equal(position.y, Math.round((moved.position.y + 20) / 16) * 16);
   assert.deepEqual((await doc(schemeId)).groups[0].frame.position, groupAfter);
   await moveThroughGroupBoundary(scheme, schemeId, group.id, figure.id, shape);
   await border.click({ button: 'right' });
@@ -321,7 +324,7 @@ try {
   assert.ok(copied.members.every(id => !group.members.includes(id)));
   assert.equal(copied.color, 'teal');
   const textPort = (id, direction) => card(scheme, id).locator(`.react-flow__handle.${direction}[data-handleid="text"]`);
-  await drag(await center(textPort(checklist.id, 'source')), await at(scheme, 720, 120));
+  await drag(await center(textPort(checklist.id, 'source')), await at(scheme, 780, 110));
   await expect(menuItem('Compatible nodes', 'Note')).toBeVisible();
   await expect(menuItem('Compatible nodes', 'Checklist')).toHaveCount(0);
   await menuItem('Compatible nodes', 'Junction').click();
@@ -389,9 +392,12 @@ try {
   assert.equal(routed.find(link => link.to === junction.id).from, background.id);
   assert.equal(routed.filter(link => link.from === junction.id && link.sourcePort === 'routed').length, 2);
   await expect(status('Pipeline')).toContainText((await doc(pipelineId)).elements.length + ' objects · ' + routed.length + ' links');
-  await add(pipeline, 880, 510, 'New node', 'Processing Controls');
+  const emptyPipeline = await at(pipeline, 395, 94);
+  await page.mouse.dblclick(emptyPipeline.x, emptyPipeline.y);
+  await drag(await center(menuItem('New node', 'Processing Controls')), await at(pipeline, 880, 510));
   await expect.poll(async () => (await doc(pipelineId)).elements.some(item => item.kind === 'processingControls')).toBe(true);
   const controls = (await doc(pipelineId)).elements.find(item => item.kind === 'processingControls');
+  assert.deepEqual(controls.position, { x: 880, y: 510 });
   await pipelineReady();
   await drag(await center(output(controls.id)), await center(input(junction.id)));
   assert.deepEqual((await doc(pipelineId)).lines, routed, 'A controls source cannot replace the input of image branches');

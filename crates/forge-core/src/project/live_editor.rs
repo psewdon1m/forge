@@ -82,7 +82,9 @@ impl Project {
         let (space, _, _) = self.read_data_head()?;
         let (node_id, asset) =
             input(&space, id).ok_or(Error::Invalid("Connect one supported file to Editor"))?;
-        let recipe = if crate::workflow::editor_media_kind(asset.format).is_some() {
+        let recipe = if asset.format == AssetFormat::Py
+            || crate::workflow::editor_media_kind(asset.format).is_some()
+        {
             let recipe: Option<String> = self
                 .connection
                 .query_row(
@@ -124,6 +126,10 @@ impl Project {
         if recipe.len() > 128 * 1024 {
             return Err(Error::Invalid("The Editor draft exceeds its size limit"));
         }
+        self.store_editor_draft(id, version, &recipe)
+    }
+
+    fn store_editor_draft(&self, id: Uuid, version: Uuid, recipe: &str) -> Result<()> {
         self.connection.execute(
             "INSERT INTO editor_drafts(node_id, source_version, recipe) VALUES (?1, ?2, ?3)
              ON CONFLICT(node_id) DO UPDATE SET source_version=excluded.source_version, recipe=excluded.recipe",
@@ -157,6 +163,15 @@ impl Project {
             &mut remaining,
             |_| Ok(()),
         )?;
+        if source.format == AssetFormat::Py {
+            // Keep code with this editor and input version, independent of the temporary output file.
+            if bytes > crate::assets::MAX_EDIT_TEXT_BYTES as u64 {
+                return Err(Error::Invalid("Python editing supports up to 256 KiB"));
+            }
+            let text = std::fs::read_to_string(&path)?;
+            let recipe = serde_json::to_string(&serde_json::json!({ "python": text }))?;
+            self.store_editor_draft(id, version, &recipe)?;
+        }
         if sha256 == source.sha256 {
             self.editor_outputs.remove(&id);
             return Ok(source);

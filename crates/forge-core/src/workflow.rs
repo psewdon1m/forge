@@ -106,6 +106,7 @@ pub(crate) fn audio_scope(kind: &str) -> bool {
     )
 }
 
+pub(crate) const TERMINAL: &str = "forge.terminal";
 pub(crate) const EDITOR: &str = "forge.simple-editor";
 
 pub(crate) fn editor_format(format: crate::AssetFormat) -> bool {
@@ -113,6 +114,7 @@ pub(crate) fn editor_format(format: crate::AssetFormat) -> bool {
     matches!(
         format,
         Txt | Md
+            | Py
             | Json
             | Pdf
             | Docx
@@ -180,6 +182,7 @@ pub(crate) fn known(kind: &str) -> bool {
         || matches!(
             kind,
             DOCUMENTS
+                | TERMINAL
                 | CONVERTER
                 | COMPRESSOR
                 | METADATA_CLEANER

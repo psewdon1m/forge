@@ -31,7 +31,7 @@ export function CanvasFilePreview({ projectId, nodeId, asset, active, player }: 
     let timer: number | undefined;
     let backoff = 150;
     const input = { projectId, nodeId, versionId };
-    const standard = imageFormat(format) || vectorFormat(format) || format === 'txt' || format === 'md';
+    const standard = imageFormat(format) || vectorFormat(format) || format === 'txt' || format === 'py' || format === 'md';
 
     async function load() {
       try {

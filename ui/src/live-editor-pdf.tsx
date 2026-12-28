@@ -10,7 +10,7 @@ import type { PublishDocument } from './live-editor';
 type Position = { x: number; y: number };
 type CoverMark = Position & { kind: 'cover'; page: number; w: number; h: number };
 type TextMark = Position & { kind: 'text'; page: number; text: string; size: number };
-type Mark = CoverMark | TextMark;
+export type Mark = CoverMark | TextMark;
 const textLineHeight = 1.2;
 
 function paint(canvas: HTMLCanvasElement, marks: readonly Mark[]) {
@@ -63,6 +63,36 @@ async function outputPdf(bytes: ArrayBuffer, source: PDFDocumentProxy, marks: re
     }
   }
   return result.save();
+}
+
+export async function editPdf(bytes: ArrayBuffer, marks?: Mark[]) {
+  const port = new ViewerWorker();
+  const worker = PDFWorker.create({ port });
+  const loading = getDocument({ data: new Uint8Array(bytes.slice(0)), worker, enableXfa: false, useWasm: false, useWorkerFetch: false });
+  try {
+    const doc = await loading.promise;
+    if (!marks) {
+      const pages = [];
+      for (let index = 1; index <= Math.min(20, doc.numPages); index++) {
+        const page = await doc.getPage(index);
+        const content = await page.getTextContent();
+        pages.push(content.items.flatMap(item => 'str' in item ? item.str : []).join(' ').slice(0, 10000));
+      }
+      return { pages, count: doc.numPages };
+    }
+    if (!Array.isArray(marks) || !marks.length || marks.length > 100 || marks.some(mark =>
+      !Number.isInteger(mark.page) || mark.page < 0 || mark.page >= doc.numPages ||
+      ![mark.x, mark.y].every(value => Number.isFinite(value) && value >= 0 && value < 1) ||
+      (mark.kind === 'cover' ? !(mark.w > 0 && mark.h > 0 && mark.x + mark.w <= 1 && mark.y + mark.h <= 1)
+        : mark.kind !== 'text' || typeof mark.text !== 'string' || !mark.text || mark.text.length > 2000 || !(mark.size > 0 && mark.size <= 1)))) {
+      throw new Error('Supply valid marks in page-relative coordinates.');
+    }
+    return { bytes: await outputPdf(bytes, doc, marks, new AbortController().signal) };
+  } finally {
+    await loading.destroy().catch(() => {});
+    worker.destroy();
+    port.terminate();
+  }
 }
 
 export default function PdfEditor({ bytes, publish, report }: {

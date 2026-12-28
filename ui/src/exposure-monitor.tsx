@@ -12,7 +12,7 @@ import { requestExposureGpu, type ExposureGpu } from './exposure-gpu';
 import { scopeAccelerationEnabled, scopeAccelerationVersion, subscribeScopeAcceleration } from './scope-device';
 
 type Measured = { result: ExposureResult; frame: ScopeFrame; input: ExposurePixels['input']; token: string; sourceKey?: string };
-const exposurePixels = (frame: ScopeFrame): ExposurePixels => frame.exposure ?? {
+export const exposurePixels = (frame: ScopeFrame): ExposurePixels => frame.exposure ?? {
   width: frame.pixels.width, height: frame.pixels.height, data: frame.pixels.data, input: 'display',
 };
 

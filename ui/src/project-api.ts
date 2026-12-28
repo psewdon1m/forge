@@ -184,14 +184,13 @@ export type VideoFormat = 'webm' | 'mp4' | 'mov' | 'mkv';
 export type ModelFormat = 'obj' | 'fbx' | 'gltf' | 'glb' | 'usd' | 'abc' | 'step';
 export type ModelAsset = { id: string; src: string; base: string; animation?: { start: number; count: number; rate: number } };
 export type AssetFormat = 'png' | 'jpeg' | 'webp' | 'gif' | 'exr' | 'raw' | 'tiff' | 'heic' | 'avif' | 'psd' | 'psb'
-  | 'txt' | 'md' | 'html' | 'json' | 'svg' | 'svgz' | 'pdf' | 'ai' | 'eps' | 'docx' | 'odt' | 'pptx' | 'csv' | 'tsv' | 'xlsx'
+  | 'txt' | 'py' | 'md' | 'html' | 'json' | 'svg' | 'svgz' | 'pdf' | 'ai' | 'eps' | 'docx' | 'odt' | 'pptx' | 'csv' | 'tsv' | 'xlsx'
   | 'wav' | 'mp3' | 'flac' | 'aac' | 'm4a' | 'zip' | '7z' | 'rar' | 'exe' | 'dll'
   | 'ttf' | 'otf' | 'ttc' | 'woff' | 'woff2' | 'opaque' | VideoFormat | ModelFormat;
 export type AssetRef = { assetId: string; versionId: string; name: string; format: AssetFormat; bytes: number; sha256: string };
 export type ClipboardFile = { asset: AssetRef; base64: string };
 export type GalleryItem = Pick<AssetRef, 'assetId' | 'versionId'>;
 export type AssetPage = { sourceRevision: string; total: number; nextOffset: number | null; items: AssetRef[]; imageDimensions?: Record<string, [number, number]> };
-export type DocumentationSummary = Record<'.docs' | '.forge' | '.history', { files: number; bytes: number }>;
 export type DocumentaryPage = AssetPage & { archiveName: string | null; savedAt: string | null };
 export type DirectoryFile = Omit<AssetRef, 'format' | 'sha256'> & {
   relativePath: string[]; fingerprint: string; format: AssetFormat | null; sha256: string | null;
@@ -547,6 +546,7 @@ export type ProjectView = {
   temporary?: boolean;
 };
 export type ProjectChange =
+  | { kind: 'buildGraph'; changes: ProjectChange[] }
   | { kind: 'add'; node: ProjectNode }
   | { kind: 'addConnected'; node: ProjectNode; id: string; source: LinkPort; target: LinkPort }
   | { kind: 'move'; id: string; position: ProjectPosition }
@@ -593,7 +593,7 @@ type ProjectError = { code: string; message: string; currentRevision?: number; c
 export type ProjectRevision = { revision: number; actor: string; reason: string; occurredAt: string; digest: string };
 export type RecentCanvasBox = ProjectPosition & ProjectNodeSize & { id: string; color?: SpaceColor };
 export type RecentProject = { id: string; title: string; openedAt: string; createdAt?: string; revisedAt?: string;
-  graph?: { nodes: (RecentCanvasBox & { arrow?: { points: ProjectPosition[] } })[]; groups?: RecentCanvasBox[]; links: [string, string][] }; };
+  graph?: { nodes: (RecentCanvasBox & { label?: string; kind?: string; arrow?: { points: ProjectPosition[] } })[]; groups?: RecentCanvasBox[]; links: [string, string][] }; };
 export type TemplateCanvas = 'space' | 'pipeline';
 export type GroupTemplate = {
   id: string; canvas: TemplateCanvas; name: string; preview: NonNullable<RecentProject['graph']>;
@@ -638,6 +638,7 @@ export type SettingsBackupInfo = {
   name: string; archiveBytes: number; createdAt: string; sourceVersion: string; schemaVersion: number; snapToGrid: boolean;
   desktop?: DesktopPreferences;
 };
+export type AgentGrant = { client: 'Codex' | 'Antigravity'; access: boolean; workflows: boolean; running: boolean };
 export type LogsCursor = { occurredAt: number; sequence: number };
 export type LogLevel = 'debug' | 'info' | 'warning' | 'error';
 export type LogStorage = { eventCount: number; bytes: number; retentionDays: number; maxEvents: number; maxBytes: number };
@@ -650,7 +651,7 @@ export type LogsRow = {
   severity: LogLevel; action: string; appVersion: string | null; component: string; transport: string;
   details: { operation?: string; durationMs?: number; revision?: number; nodeId?: string; completed?: number; failed?: number;
     cleaningMode?: 'balance' | 'full' | 'safe' | 'uncompromising';
-    trigger?: 'manual' | 'signal-button' | 'scheduled-date' | 'scheduled-interval' | 'timer-once' | 'timer-repeat';
+    trigger?: 'agent' | 'manual' | 'signal-button' | 'scheduled-date' | 'scheduled-interval' | 'timer-once' | 'timer-repeat';
     renderBackend?: 'nvenc-cuda' | 'nvenc' | 'cpu-cuda' | 'cpu'; renderFallback?: boolean;
     monitorKind?: 'falseColor' | 'stopZone' | 'zebra' | 'wavelength'; groupsChanged?: number } | null;
   context: { stage: string; code: string; http?: { status: number; endpoint: string };
@@ -780,14 +781,13 @@ declare global {
         removeRecent(input: { id: string; mode: 'forget' | 'delete' }): Promise<Reply<{ removed: boolean; closed: boolean } | null>>;
         activate(id: string): Promise<Reply<ProjectView>>;
         saveAs(input: { projectId: string; baseRevision: number; title?: string }): Promise<Reply<ProjectView | null>>;
-        merge(input: { projectId: string; baseRevision: number }): Promise<Reply<ProjectView | null>>;
+        merge(input: { projectId: string; baseRevision: number; agentRequestId?: string; directory?: string }): Promise<Reply<ProjectView | null>>;
         close(): Promise<Reply<null>>;
         resources(input: { projectId: string }): Promise<Reply<ProjectResourceUsage>>;
         view(options?: { renderEditorOutputs?: boolean }): Promise<Reply<ProjectView>>;
-        archive(input: { projectId: string; baseRevision: number }): Promise<Reply<string>>;
+        archive(input: { projectId: string; baseRevision: number; agentRequestId?: string }): Promise<Reply<string>>;
         restoreArchive(): Promise<Reply<ProjectView | null>>;
         restoreDocumentation(): Promise<Reply<ProjectView | null>>;
-        documentationSummary(input: AnalysisTarget): Promise<Reply<DocumentationSummary>>;
         relinkDocumentation(projectId: string, folder?: boolean): Promise<Reply<{ count: number; view: ProjectView } | null>>;
         exportBackup(input: { projectId: string; baseRevision: number }): Promise<Reply<BackupInfo | null>>;
         inspectBackup(): Promise<Reply<{ token: string; info: BackupInfo } | null>>;
@@ -807,9 +807,24 @@ declare global {
         exportLogs(): Promise<Reply<true | null>>;
         onLogsHealth(listener: (health: LogsHealth) => void): () => void;
         chooseExportPath(input: { projectId: string; folder: string }): Promise<Reply<string | null>>;
+        terminalSettings(): Promise<Reply<{ executable?: string }>>;
+        stopTerminal(input: { projectId: string; nodeId: string }): Promise<Reply<boolean>>;
         runWorkflow(input: { projectId: string; nodeId: string; layoutExport?: LayoutExportRequest }): Promise<Reply<{ view: ProjectView; pulse: string; success: number; failed: number }>>;
         onWorkflow(listener: (event: import('./workflow-controls').WorkflowEvent) => void): () => void;
-        apply(request: { projectId: string; operationId: string; baseRevision: number; change: ProjectChange }): Promise<Reply<{ revision: number }>>;
+        onAgent(listener: (event: import('./agent-graph').AgentEvent) => void): () => void;
+        agentReply(input: { id: string; result: unknown }): Promise<void>;
+        agentRestore(input: { agentRequestId: string; archive: string; parent: string; documentation: boolean }): Promise<Reply<ProjectView | null>>;
+        agentSite(input: { id: string; nodeId: string }): Promise<Reply<{ lease: string; cinema: boolean; status: { proxy: SiteState['proxy']; level: SiteState['level']; pendingApproval: boolean; muted: boolean; fullscreen: boolean; hasPage: boolean } }>>;
+        agentComponent(input: { id: string; component: PipelineComponentId; operation: 'install' | 'remove' }): Promise<Reply<PipelineComponentsStatus[]>>;
+        agentPermissions(): Promise<Reply<{ profile: string; clients: AgentGrant[] }>>;
+        agentRevoke(input?: { client: AgentGrant['client']; workflowsOnly?: boolean }): Promise<Reply<AgentGrant[]>>;
+        agentOpen(input: { id: string; directory: string }): Promise<Reply<ProjectView>>;
+        agentCreate(input: { id: string; parent: string; title: string }): Promise<Reply<ProjectView>>;
+        agentValidate(input: { id: string; envelope: import('./agent-graph').AgentEnvelope }): Promise<Reply<{ links: DataLink[] }>>;
+        agentRun(input: { id: string; projectId: string; nodeId: string; client: string; baseRevision: number; layoutExport?: LayoutExportRequest }): Promise<Reply<{
+          pulse: string; failed: number; success: number; steps: { nodeId: string; state: string; detail?: string; terminal?: { exitCode?: number; output: string } }[];
+        }>>;
+        apply(request: { agentRequestId?: string; projectId: string; operationId: string; baseRevision: number; change: ProjectChange }): Promise<Reply<{ revision: number }>>;
         listTemplates(): Promise<Reply<GroupTemplate[]>>;
         saveTemplate(input: TemplateSnapshot & { name: string }): Promise<Reply<GroupTemplate>>;
         loadTemplate(input: Pick<GroupTemplate, 'id' | 'canvas'>): Promise<Reply<{ graph?: SchemeGraph; inputs: string[]; missing: PipelineComponentId[] }>>;
@@ -821,8 +836,8 @@ declare global {
         saveViewport(input: { projectId: string; viewport: ProjectViewport; nodeId?: string }): Promise<Reply<null>>;
         plainViewport(input: { projectId: string; nodeId: string }): Promise<Reply<ProjectViewport | null>>;
         history(before?: number): Promise<Reply<ProjectRevision[]>>;
-        layoutAutoMask(input: AssetSelection): Promise<Reply<ImportResult>>;
-        importAssets(input: { projectId: string; operationId: string; baseRevision: number; position: ProjectPosition; dropToken?: string; galleryId?: string; schemeId?: string; layoutId?: string; datasetCell?: DatasetCellAddress; clipboardImageToken?: string }): Promise<Reply<ImportResult | null>>;
+        layoutAutoMask(input: AssetSelection & { agentRequestId?: string }): Promise<Reply<ImportResult>>;
+        importAssets(input: { agentImport?: { id: string; paths: string[] }; projectId: string; operationId: string; baseRevision: number; position: ProjectPosition; dropToken?: string; galleryId?: string; schemeId?: string; layoutId?: string; datasetCell?: DatasetCellAddress; clipboardImageToken?: string }): Promise<Reply<ImportResult | null>>;
         galleryPage(input: { projectId: string; nodeId: string; sourceRevision?: string; offset: number; limit: number; includeImageDimensions?: boolean }): Promise<Reply<AssetPage>>;
         galleryPreview(input: { projectId: string; nodeId: string; sourceRevision: string; versionId: string; thumbnailEdge?: number }): Promise<Reply<AssetPreview>>;
         galleryOpenImage(input: AssetSelection & { sourceRevision: string; format: AssetFormat }): Promise<Reply<{ src: string }>>;
@@ -858,14 +873,14 @@ declare global {
         datasetPage(input: { projectId: string; nodeId: string; query: DatasetQuery }): Promise<Reply<DatasetPage>>;
         datasetWorkbook(input: { projectId: string; nodeId: string }): Promise<Reply<DatasetWorkbookRead>>;
         linkedDataset(input: { projectId: string; targetId: string; linkId: string; sourceRevision?: string }): Promise<Reply<DatasetWorkbookRead>>;
-        exportWorkbook(input: { projectId: string; nodeId: string; sourceRevision: string; sheet: number; title: string }): Promise<Reply<boolean>>;
+        exportWorkbook(input: { projectId: string; nodeId: string; sourceRevision: string; sheet: number; title: string; agentRequestId?: string; destination?: string }): Promise<Reply<boolean>>;
         datasetAttachmentPreview(input: { projectId: string; cell: DatasetCellAddress; versionId: string }): Promise<Reply<AssetPreview>>;
         openDatasetAttachment(input: { projectId: string; cell: DatasetCellAddress; versionId: string; format: AssetFormat }): Promise<Reply<boolean>>;
-        datasetExport(input: { projectId: string; nodeId: string; sourceRevision: string; delimiter: DatasetDelimiter }): Promise<Reply<boolean>>;
+        datasetExport(input: { projectId: string; nodeId: string; sourceRevision: string; delimiter: DatasetDelimiter; agentRequestId?: string; destination?: string }): Promise<Reply<boolean>>;
         schemeRead(input: { projectId: string }): Promise<Reply<{ name: string; document: SchemeDocument } | null>>;
         schemeGraph(input: { projectId: string; nodeId: string; sourceRevision?: string }): Promise<Reply<SchemeGraph & { sourceRevision: string }>>;
-        schemeExport(input: { projectId: string; nodeId: string; baseRevision: number }): Promise<Reply<boolean>>;
-        schemeExportPdf(input: { projectId: string; nodeId: string; baseRevision: number;
+        schemeExport(input: { projectId: string; nodeId: string; baseRevision: number; agentRequestId?: string; destination?: string }): Promise<Reply<boolean>>;
+        schemeExportPdf(input: { projectId: string; nodeId: string; baseRevision: number; agentRequestId?: string; destination?: string;
           width: number; height: number; svg: string }): Promise<Reply<boolean>>;
         siteAttach(input: { projectId: string; nodeId: string; lease: string; sourceUrl?: string; sourceId?: string; sourceDraft?: string }): Promise<Reply<boolean>>;
         siteDetach(lease: string): Promise<Reply<boolean>>;
@@ -874,7 +889,7 @@ declare global {
         cinemaPalette(input: { projectId: string; nodeId: string }): Promise<Reply<Swatch[]>>;
         cinemaEdit(input: { lease: string; action: CinemaAction }): Promise<Reply<{ revision: number; journal: CinemaJournal }>>;
         onCinemaShortcut(listener: (value: { lease: string; action: 'capture' | 'toggle' | 'compose' }) => void): () => void;
-        siteCommand(input: { lease: string } & SiteCommand): Promise<Reply<boolean>>;
+        siteCommand(input: { lease: string; agentRequestId?: string } & SiteCommand): Promise<Reply<boolean>>;
         blockedHosts(): Promise<Reply<string>>;
         saveBlockedHosts(text: string): Promise<Reply<string>>;
         checkLink(input: { projectId: string; address: string; sourceId?: string }): Promise<Reply<LinkReport>>;
@@ -884,7 +899,7 @@ declare global {
         onInspectionProgress(listener: (event: { runId: string; phase: string; fraction: number }) => void): () => void;
         sitePreview(input: { projectId: string; nodeId: string; loaded?: boolean }): Promise<Reply<{ image: string; playing?: boolean } | null>>;
         sourceGateStatus(input: { projectId: string; nodeId: string }): Promise<Reply<NonNullable<SiteState['proxy']>>>;
-        sourceGateSet(input: { projectId: string; nodeId: string; link: string | null }): Promise<Reply<NonNullable<SiteState['proxy']>>>;
+        sourceGateSet(input: { agentRequestId?: string; projectId: string; nodeId: string; link: string | null }): Promise<Reply<NonNullable<SiteState['proxy']>>>;
         sourcePreview(input: { projectId: string; sourceId: string; nodeId: string; url: string }): Promise<Reply<{ image: string; title: string } | null>>;
         onSiteState(listener: (value: { lease: string; state: SiteState }) => void): () => void;
         onSiteEscape(listener: (lease: string) => void): () => void;
@@ -968,7 +983,7 @@ declare global {
         directorySelectionVersion(input: DirectoryMedia): Promise<Reply<string>>;
         directoryPreview(input: DirectoryMedia): Promise<Reply<AssetPreview>>;
         directoryVideoOpen(input: DirectoryVideoSelection & VideoPlayback): Promise<Reply<{ src: string }>>;
-        gitBind(input: GitCard): Promise<Reply<GitSnapshot | null>>;
+        gitBind(input: GitCard & { agentRequestId?: string; directory?: string }): Promise<Reply<GitSnapshot | null>>;
         gitUnbind(input: GitCard): Promise<Reply<null>>;
         gitRead(input: GitCard): Promise<Reply<GitSnapshot | null>>;
         gitDiff(input: GitCard & { path: string; side: GitSide; revision: string }): Promise<Reply<GitPatch>>;
@@ -985,7 +1000,7 @@ declare global {
         previewLayoutInput(input: { projectId: string; targetId: string; linkId: string; sourceRevision: string; versionId: string; format: AssetFormat }): Promise<Reply<AssetPreview>>;
         viewerAsset(input: AssetSelection & { audioCompatibility?: boolean; editorPixels?: boolean }): Promise<Reply<{ src: string; media: boolean; bytes: number; pdf?: boolean }>>;
         liveEditorOpen(input: AssetSelection): Promise<Reply<import('./live-editor').EditorState>>;
-        liveEditorUpdate(input: AssetSelection & { change: import('./live-editor').EditorChange }):
+        liveEditorUpdate(input: AssetSelection & { agentRequestId?: string; change: import('./live-editor').EditorChange }):
           Promise<Reply<import('./live-editor').EditorChangeResult>>;
         liveEditorDocument(input: AssetSelection & { change: import('./live-editor').DocumentUpdate }): Promise<Reply<null>>;
         liveEditorCardPreview(input: AssetSelection & { video?: boolean; photo?: boolean; docxPage?: boolean }):
@@ -998,7 +1013,7 @@ declare global {
         fileFilterPorts(input: { projectId: string }): Promise<Reply<FileFilterPorts>>;
         openAsset(input: AssetSelection): Promise<Reply<{ kind: 'image'; src: string } | { kind: 'external' }>>;
         editorOpenImage(input: AssetSelection): Promise<Reply<{ src: string }>>;
-        runPipelineBatch(input: { projectId: string; nodeId: string; operationId: string; baseRevision: number }): Promise<Reply<ProjectView>>;
+        runPipelineBatch(input: { agentRequestId?: string; projectId: string; nodeId: string; operationId: string; baseRevision: number }): Promise<Reply<ProjectView>>;
         pipelineSourceInfo(input: AssetSelection): Promise<Reply<PipelineSourceInfo>>;
         editorOpenCanvasImage(input: { projectId: string; targetId: string; viewId: string; draft?: SchemeDocument; previewEdge?: number; inputPort?: 'image' | 'reference' | 'depth'; pixelReadable?: boolean }): Promise<Reply<{ src: string; frame?: EditorFrame }>>;
         editorImageDimensions(input: AssetSelection): Promise<Reply<[number, number]>>;

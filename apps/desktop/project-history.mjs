@@ -4,7 +4,7 @@ import path from 'node:path';
 
 export const historyText = value => String(value).replace(/[\r\n\t\x00-\x1f]+/g, ' ').slice(0, 450);
 
-export async function writeProjectHistory(root, { event, reason, label, result, pulse = randomUUID(), occurredAt = Date.now() }) {
+export async function writeProjectHistory(root, { event, reason, label, result, pulse = randomUUID(), occurredAt = Date.now(), activatedBy = 'User' }) {
   const { app } = await import('electron');
   const directory = path.join(await realpath(root), '.history');
   await mkdir(directory).catch(error => { if (error.code !== 'EEXIST') throw error; });
@@ -16,7 +16,7 @@ export async function writeProjectHistory(root, { event, reason, label, result, 
   const stamp = timestamp.replace(/[:.]/g, '-');
   const filename = path.join(directory, stamp + '_' + event + '_' + randomUUID() + '.txt');
   const line = [timestamp, historyText(reason), historyText(label), historyText(result) + ' [' + pulse + ']',
-    'Forge ' + historyText(app.getVersion())].join(' — ') + '\n';
+    'Forge ' + historyText(app.getVersion()), 'Activated by: ' + historyText(activatedBy)].join(' — ') + '\n';
   const file = await open(filename, 'wx', 0o600);
   try {
     try { await file.writeFile(line, 'utf8'); }

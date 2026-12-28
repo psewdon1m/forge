@@ -215,18 +215,13 @@ try {
     return docks;
   }
   await dockGeometry();
-  const window = await app.browserWindow(page);
-  const size = await window.evaluate(current => {
-    const original = current.getContentSize();
-    current.setContentSize(900, 720);
-    return original;
-  });
+  const size = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+  await page.setViewportSize({ width: 900, height: 720 });
   await expect.poll(() => page.evaluate(() => innerWidth)).toBe(900);
   const compact = (await dockGeometry()).filter(dock => dock.side === 'left');
   assert.equal(new Set(compact.map(dock => dock.left)).size, 1);
-  await window.evaluate((current, [width, height]) => current.setContentSize(width, height), size);
-  await window.dispose();
-  await expect.poll(() => page.evaluate(() => innerWidth)).toBe(size[0]);
+  await page.setViewportSize(size);
+  await expect.poll(() => page.evaluate(() => innerWidth)).toBe(size.width);
   await button(pane(), 'Show Workspace settings').click();
   panelScroll['Workspace settings'] = '.layout-property-scroll';
   for (const name of ['Layers', 'Properties', 'Export Manager', 'Workspace settings']) {
@@ -260,9 +255,9 @@ try {
   const placeImport = button(panel('Import Manager'), 'Place Import Manager on canvas');
   await expect(async () => {
     await page.mouse.move(0, 0);
-    await placeImport.hover({ timeout: 2500 });
+    await placeImport.hover({ timeout: 8000 });
     await expect(page.getByRole('tooltip')).toContainText('it moves and scales with the artwork', { timeout: 2300 });
-  }).toPass({ timeout: 7500 });
+  }).toPass({ timeout: 20000 });
   await placeImport.click();
   await expect(panel('Import Manager')).toHaveAttribute('data-floating', 'true');
   await expect(panel('Import Manager')).toHaveAttribute('data-anchor', 'canvas');

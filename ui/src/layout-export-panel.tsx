@@ -139,6 +139,12 @@ export function LayoutExportManager({ projectId, jobs, frames, disabled, status,
               <option value="images">Images</option><option value="presentation">PDF presentation</option><option value="layout-data">Frame layout data (JSON)</option>
             </select></label>
             {job.kind === 'images' && <label>Format<select value={job.format} onChange={event => update(job.id, { format: event.currentTarget.value as LayoutImageFormat })}><FormatOptions/></select></label>}
+            {job.kind === 'presentation' && <label>Image quality
+              <select value={job.resolution ?? 'original'} onChange={event => update(job.id, { resolution: event.currentTarget.value as LayoutExportJob['resolution'] })}>
+                <option value="original">Original resolution</option>
+                <option value="screen">Screen · up to 2048 px</option>
+              </select>
+            </label>}
             {job.kind === 'presentation' && <label>PDF filename<input value={job.pdfName} maxLength={100} placeholder="Presentation"
               onChange={event => update(job.id, { pdfName: event.currentTarget.value })}/></label>}
             <fieldset className="layout-export-frame-list"><legend>Frames</legend>

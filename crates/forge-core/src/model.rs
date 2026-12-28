@@ -348,6 +348,9 @@ pub enum Change {
         id: Uuid,
         detailed: bool,
     },
+    BuildGraph {
+        changes: Vec<Change>,
+    },
     AddConnected {
         node: Node,
         id: Uuid,
@@ -903,7 +906,8 @@ impl Space {
             Change::SaveIntelligentResult { id, result, .. } => {
                 intelligent::Document::save(&mut self.node_mut(id)?.content, result)?;
             }
-            Change::AddConnected { .. }
+            Change::BuildGraph { .. }
+            | Change::AddConnected { .. }
             | Change::EditResearch { .. }
             | Change::EditEditor { .. }
             | Change::EditEditorCanvas { .. }

@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, BookOpen, FileSearch, Gauge, Grid2X2, HardDrive, Keyboard, Package, Play, RefreshCw, Rocket, Search, X } from 'lucide-react';
 import { BackupSettings } from './backup-settings';
-import { canvasLogQuery, indicatorLogQuery, cinemaLogQuery, clipboardImageLogQuery, componentsLogQuery, editorRenderLogQuery, filesLogQuery, frameworkLogQuery, imageScopesLogQuery,
+import { TerminalSettings } from './terminal';
+import { terminalLogQuery, canvasLogQuery, indicatorLogQuery, cinemaLogQuery, clipboardImageLogQuery, componentsLogQuery, editorRenderLogQuery, filesLogQuery, frameworkLogQuery, imageScopesLogQuery,
   LogStorageSettings, documentationLogQuery, linkInspectionLogQuery, metadataLogQuery, pipelineLogQuery, practiceLogQuery, privacyLogQuery, schematicLogQuery, templatesLogQuery, updatesLogQuery } from './diagnostics-logs';
 import { HotkeySettings, type useHotkeys } from './hotkeys';
 import { monitorLabels } from './monitor-labels';
@@ -47,11 +48,11 @@ function BlockedHosts() {
   </div>;
 }
 
-const sections = [
+export const settingsSections = [
   { id: 'startup', title: 'Startup', icon: Rocket, description: 'Choose what Forge opens when it starts.',
     fields: ['At startup', 'Home', 'Last project', 'Windows tray', 'Open Forge', 'Quit Forge'] },
   { id: 'workspace', title: 'Workspace', icon: Grid2X2, description: 'Set up the canvases and choose when imported files update.',
-    fields: ['Snap to grid', 'Grid spacing', 'Framed groups and group membership', 'Templates', 'Save as template', 'Template libraries', 'View template logs', 'View Canvas logs', 'Indicator', 'View Indicator logs', 'Link Inspection', 'Link checks', 'Save blocked hosts', 'Blocked hosts', 'View link inspection logs', 'Show minimap', 'Auto-refresh imported files', 'Source changes',
+    fields: ['Agents', 'Codex', 'Antigravity', 'MCP', 'Workflow permissions', 'Revoke access', 'Snap to grid', 'Grid spacing', 'Tab menu', 'Drag and drop', 'Node preview', 'Recents', 'Framed groups and group membership', 'Templates', 'Save as template', 'Template libraries', 'View template logs', 'View Canvas logs', 'Indicator', 'View Indicator logs', 'Terminal', 'Python', 'View Terminal logs', 'Link Inspection', 'Link checks', 'Address color', 'Save blocked hosts', 'Blocked hosts', 'View link inspection logs', 'Show minimap', 'Auto-refresh imported files', 'Source changes',
       'Framework workspace settings', 'Floating panels', 'Resize panel', 'Rulers and guides', 'Snap to objects and guides', 'Canvas, panel, accent and panel border colors', 'View import logs', 'View Framework logs', 'View Schematic logs', 'Export PDF', 'Copy image', 'Clipboard',
       'Copy and Paste between Space and Schematic', 'Typing Trainer', 'Translation Trainer', 'Practice settings', 'View practice logs'] },
   { id: 'performance', title: 'Performance', icon: Gauge, description: 'Control graphics acceleration, preview quality and resource indicators.',
@@ -63,20 +64,20 @@ const sections = [
   { id: 'components', title: 'Components', icon: Package, description: 'Manage downloads for image, speech and USD workflows.',
     fields: ['SAM 3', 'Select Object', 'Object masks from text and points', 'OWL-ViT', 'Find objects by description', 'Whisper', 'Local speech transcription', 'OpenUSD', 'Binary USD', 'Cancel download', 'Clear download', 'Remove component', 'RAM', 'Disk space', 'View component logs'] },
   { id: 'keyboard', title: 'Keyboard', icon: Keyboard, description: 'Customize keyboard shortcuts and restore their defaults.',
-    fields: ['Keyboard shortcuts', 'Reset shortcuts'] },
+    fields: ['Keyboard shortcuts', 'Reset shortcuts', 'Left Alt', 'Scroll down', 'File navigation'] },
   { id: 'storage', title: 'Storage & backups', icon: HardDrive, description: 'Choose where projects start, manage backups, and control log storage.',
-    fields: ['Default project folder', 'First save', 'Documents', 'Export project', 'Inspect archive', 'Documentation revisions', 'Restore Documentation Revision', 'Locate missing files', 'Locate missing folder', 'Documentation sources', 'Batch', 'Archive', 'View Documentation logs', 'Export settings', 'Inspect settings archive', 'Log storage', 'Retention', 'Saver export path', 'Framework export folders', 'Editor draft', 'Editor adjustments', 'video timeline', 'crop settings'] },
+    fields: ['Default project folder', 'First save', 'Documents', 'Export project', 'Inspect archive', 'Documentation revisions', 'Restore Documentation Revision', 'Locate missing files', 'Locate missing folder', 'Include .forge', 'Batch', 'Archive', 'View Documentation logs', 'Export settings', 'Inspect settings archive', 'Log storage', 'Retention', 'Saver export path', 'Framework export folders', 'Editor draft', 'Editor adjustments', 'video timeline', 'crop settings'] },
   { id: 'updates', title: 'Updates', icon: RefreshCw, description: 'Check your installed version, manage updates and uninstall Forge.',
     fields: ['Installed version', 'Release channel', 'Check for updates', 'GitHub rate limit', 'Full Stable check', 'Open release downloads',
       'View check event', 'View update logs', 'Roll back', 'Uninstall Forge'] },
 ] as const;
 
-export type SettingsSection = typeof sections[number]['id'];
+export type SettingsSection = typeof settingsSections[number]['id'];
 type Props = {
-  section: SettingsSection; onSection: (section: SettingsSection) => void;
+  section: SettingsSection; onSection: (section: SettingsSection) => void; query: string; onSearch: (query: string) => void;
   settings: ReturnType<typeof useSettings>; gpu: ReturnType<typeof useHardwareAcceleration>; hotkeys: ReturnType<typeof useHotkeys>;
   busy: boolean; version?: string; channel: string; selectedComponent?: PipelineComponentId; componentReturn?: { label: string; open: () => void };
-  project?: { projectId: string; baseRevision: number }; onOpenLogs: (query?: string) => void; onOpenGuide: (section: SettingsSection) => void; notify: Notify;
+  project?: { projectId: string; baseRevision: number }; onOpenLogs: (query?: string) => void; onOpenGuide: (section: SettingsSection) => void; onOpenAgents: () => void; notify: Notify;
 };
 
 function SettingRow({ title, description, children }: { title: string; description: string; children: ReactNode }) {
@@ -241,14 +242,13 @@ function Volume({ value, disabled, change }: { value: number; disabled: boolean;
   </SettingRow>;
 }
 
-export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, busy, version, channel, project, onOpenLogs, onOpenGuide, notify, selectedComponent, componentReturn }: Props) {
-  const [query, setQuery] = useState('');
+export function SettingsWorkspace({ section, onSection, query, onSearch: setQuery, settings, gpu, hotkeys, busy, version, channel, project, onOpenLogs, onOpenGuide, onOpenAgents, notify, selectedComponent, componentReturn }: Props) {
   const content = useRef<HTMLElement>(null);
   const focusBackup = useRef(false);
-  const entry = sections.find(item => item.id === section) ?? sections[0];
+  const entry = settingsSections.find(item => item.id === section) ?? settingsSections[0];
   const Icon = entry.icon;
   const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
-  const matched = words.length && sections.map(item => {
+  const matched = words.length && settingsSections.map(item => {
     const fields = item.id === 'keyboard' ? [...item.fields, ...hotkeys.rows.map(row => row.label)] : item.fields;
     const where = (item.title + ' ' + item.description + ' ' + fields.join(' ')).toLowerCase();
     return { item, fields: fields.filter(field => words.some(word => field.toLowerCase().includes(word))),
@@ -291,7 +291,7 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
         {query && <button type="button" onClick={() => setQuery('')} aria-label="Clear search"><X size={14} /></button>}
       </div>
       <nav aria-label="Settings sections">
-        {sections.map(item => <button type="button" key={item.id} aria-current={section === item.id && !words.length ? 'page' : undefined}
+        {settingsSections.map(item => <button type="button" key={item.id} aria-current={section === item.id && !words.length ? 'page' : undefined}
           onClick={() => select(item.id)}><item.icon size={17} aria-hidden />{item.title}</button>)}
       </nav>
     </aside>
@@ -323,7 +323,7 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
           <p className="settings-behavior">On Windows, either mouse button opens the Forge tray menu. Choose Open Forge to return to the window.</p>
         </div>}
         {section === 'workspace' && <div className="settings-rows">
-          <Toggle title="Snap to grid" description="Align objects and groups to the grid when moving or resizing them in Space and Schematic."
+          <Toggle title="Snap to grid" description="Align supported moves and resizes in Space and Schematic. Drag existing nodes by any point. Drops from the Tab menu use the exact pointer position."
             disabled={disabled} checked={snapToGrid} change={value => { void settings.update({ snapToGrid: value }); }} />
           <SettingRow title="Grid spacing" description="Set the distance between grid snap points in Space and Schematic.">
             <select aria-label="Grid spacing" value={desktop.gridStep} disabled={disabled} onChange={event => change({
@@ -337,11 +337,17 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
             disabled={disabled} checked={desktop.refreshImportedFiles !== false}
             change={refreshImportedFiles => change({ refreshImportedFiles })} />
           <p className="settings-behavior">In Space, Schematic and Pipeline, a framed group includes objects whose entire bounds fit inside. Moving or resizing a card across the edge can change its membership.</p>
-          <p className="settings-behavior">Save a group from Space or Pipeline with Save as template. File → Templates manages both libraries for this profile. Press Tab on the matching canvas to insert a copy.</p>
+          <p className="settings-behavior">Save a group from Space or Pipeline with Save as template. File → Templates manages both libraries for this profile. Press Tab or double-click empty space on the matching canvas. Drag a template from the right to preview its group and connections at the current zoom.</p>
           <p className="settings-behavior">Open Workspace settings inside a Framework node to set snapping, rulers, guides and colors. The project saves those choices along with the position and size of floating panels.</p>
+          <TerminalSettings />
+          <p className="settings-behavior">Manage MCP connections and workflow permissions for Codex and Antigravity.</p>
           <div className="backup-actions">
+            <button type="button" onClick={onOpenAgents}
+              data-help="Open File → Agents to connect a client or revoke its permissions.">Manage agents</button>
+            <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(terminalLogQuery)}
+              data-help="Find Python execution status and elapsed time without script contents.">View Terminal logs</button>
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(canvasLogQuery)}
-              data-help="Find group membership changes and transfers between Space and Schematic.">View Canvas logs</button>
+              data-help="Find committed moves, group membership changes and transfers between Space and Schematic.">View Canvas logs</button>
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(indicatorLogQuery)}
               data-help="Trace each signal received by an Indicator.">View Indicator logs</button>
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(templatesLogQuery)}
@@ -356,10 +362,10 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
           </div>
           <section className="panel" aria-labelledby="settings-link-inspection">
             <h2 id="settings-link-inspection">Link Inspection</h2>
-            <p>Web, Sources and Cinema check addresses locally before loading them. Yellow addresses require confirmation. Red addresses are blocked. Inspect page uses a separate browser session and follows the configured proxy route for connected links.</p>
+            <p>Web, Sources and Cinema check addresses locally before loading them. The address text turns green when loading is allowed, yellow when approval is needed or red when blocked. Inspect page uses a separate browser session and follows the configured proxy route for connected links.</p>
             <BlockedHosts />
             <button disabled={!window.forge?.project} onClick={() => onOpenLogs(linkInspectionLogQuery)}
-              data-help="Show address checks, navigation decisions, blocked host settings and page inspection results.">View link inspection logs</button>
+              data-help="Find checks and decisions by node. LINK_WARNING means yellow and LINK_BLOCKED means red. Logs omit the address.">View link inspection logs</button>
           </section>
           <section className="panel" aria-labelledby="settings-practice">
             <h2 id="settings-practice">Practice nodes</h2>
@@ -424,16 +430,19 @@ export function SettingsWorkspace({ section, onSection, settings, gpu, hotkeys, 
         </>}
         {section === 'components' && <PipelineComponentSettings selected={selectedComponent} back={componentReturn}
           onOpenLogs={reference => onOpenLogs(reference ?? componentsLogQuery)} />}
-        {section === 'keyboard' && <HotkeySettings hotkeys={hotkeys} />}
+        {section === 'keyboard' && <>
+          <p className="settings-behavior">From a File page, hold Left Alt and scroll down to return to the canvas or node you left. Use the title-bar path to switch sections.</p>
+          <HotkeySettings hotkeys={hotkeys} />
+        </>}
         {section === 'storage' && <>
           <ProjectLocationSetting disabled={busy} />
           <BackupSettings project={project} disabled={busy || settings.busy} onSettingsRestored={settings.adopt} notify={notify} />
           <h3>Documentation revisions</h3>
-          <p className="settings-behavior">Choose Sources inside each Documentation node. Batch supplies individual .docs files. Archive supplies the selected sources in one ZIP. Enable .forge to restore a canvas with File → Restore Documentation Revision. Forge checks the original locations and reconnects matching files. Right-click a marked node to locate missing files or a folder.</p>
+          <p className="settings-behavior">Connect files or Directory nodes to Assets directly or through Pool. Batch supplies individual files. Archive preserves folder paths. Select Include .forge to restore a canvas with File → Restore Documentation Revision. Forge checks the original locations and reconnects matching files. Right-click a marked node to locate missing files or a folder.</p>
           <p className="settings-behavior">Use File → Archive for a full project ZIP with the assets included.</p>
           <div className="backup-actions">
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(documentationLogQuery)}
-              data-help="Show Documentation revision exports, restores and file recovery.">View Documentation logs</button>
+              data-help="Show snapshot settings, revision exports, path conflicts, restores and file recovery.">View Documentation logs</button>
           </div>
           <LogStorageSettings busy={busy} onOpenLogs={() => onOpenLogs()} />
         </>}

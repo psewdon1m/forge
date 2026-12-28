@@ -23,7 +23,10 @@ async function launch() {
     env: { ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: profile } });
   await isolateClipboard(app);
   const window = await app.browserWindow(await app.firstWindow());
-  await window.evaluate(window => window.showInactive());
+  await window.evaluate(window => {
+    window.webContents.setBackgroundThrottling(false);
+    window.showInactive();
+  });
   await window.dispose();
   await choose(app, run);
   return app;
@@ -111,13 +114,16 @@ try {
   await expect(checkbox).toBeChecked();
 
   await menu(350, 255, 'Rectangle');
+  await expect(canvas).toHaveAttribute('data-drawing-arrow', 'true');
   await page.keyboard.down('Shift');
   await drag(at(100, 220), at(218, 270));
   await page.keyboard.up('Shift');
   await expect.poll(async () => (await document()).elements[2]?.width).toBe(118);
   const rectangle = () => nodes.filter({ has: page.locator('.scheme-shape[data-kind="rectangle"]') });
   assert.equal((await document()).elements[2].height, 118);
-  const grip = await rectangle().getByRole('button', { name: 'Resize Rectangle' }).boundingBox();
+  const resize = rectangle().getByRole('button', { name: 'Resize Rectangle' });
+  await expect(resize).toBeVisible();
+  const grip = await resize.boundingBox();
   assert(grip);
   await page.keyboard.down('Shift');
   await drag({ x: grip.x + 5, y: grip.y + 5 }, { x: grip.x + 35, y: grip.y - 15 });
@@ -133,7 +139,7 @@ try {
   assert(box);
   await drag({ x: box.x + box.width / 2, y: box.y + box.height / 2 },
     { x: box.x + box.width / 2 + 35, y: box.y + box.height / 2 + 15 });
-  await expect.poll(async () => (await document()).elements[2].position.x).toBeGreaterThan(before.x + 25);
+  await expect.poll(async () => (await document()).elements[2].position.x).toBeCloseTo(before.x + 35, 0);
 
   await menu(320, 240, 'Circle');
   await drag(at(340, 225), at(425, 267));

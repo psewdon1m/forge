@@ -1,73 +1,45 @@
-import { constants } from 'node:fs';
-import { copyFile, lstat, mkdir, readdir, realpath } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
-export function revisionSources(config) {
-  const mask = config.revisionSources ?? 1;
-  if (!Number.isInteger(mask) || mask < 1 || mask > 7) throw new Error('Select at least one Documentation source.');
-  return { docs: Boolean(mask & 1), forge: Boolean(mask & 2), history: Boolean(mask & 4) };
-}
+const revisionSuffix = /_revision_\d{2}-\d{2}-\d{4}_\d{2}-\d{2}(?:_\d+)?\.zip$/i;
 
-export async function historyFiles(root, startedAt = Infinity) {
-  const files = [];
-  const directory = path.join(await realpath(root), '.history');
-  const visit = async (folder, parts) => {
-    if (parts.length > 31) throw new Error('The history folder is too deeply nested.');
-    const info = await lstat(folder).catch(error => {
-      if (error.code !== 'ENOENT' || parts.length) throw error;
-    });
-    if (!info) return;
-    if (!info.isDirectory() || info.isSymbolicLink() || path.relative(await realpath(folder), folder)) {
-      throw new Error('The history folder contains a linked directory.');
-    }
-    for (const item of await readdir(folder, { withFileTypes: true })) {
-      const file = path.join(folder, item.name);
-      const relative = [...parts, item.name];
-      if (item.isDirectory()) await visit(file, relative);
-      else if (item.isFile()) {
-        if (/^\.forge-(saving|export)-/i.test(item.name)) continue;
-        const before = await lstat(file);
-        if (before.mtimeMs >= startedAt) continue;
-        if (files.length >= 5000) throw new Error('The revision exceeds 5000 files.');
-        files.push({ file, name: relative.join('/'), before });
-      } else throw new Error('The history folder contains a linked or special file.');
-    }
-  };
-  await visit(directory, []);
-  return files;
-}
-
-export async function snapshotSources(root, scratch, sources, request, baseRevision, startedAt) {
-  const paths = [];
-  const history = sources.history ? await historyFiles(root, startedAt) : [];
-  if (sources.forge) {
-    const directory = path.join(scratch, 'snapshot');
-    await mkdir(directory);
-    await request({ kind: 'documentationSnapshot', baseRevision, directory });
-    for (const name of ['manifest.json', 'project.json', 'workspace.sqlite', 'assets.json']) {
-      paths.push(['.forge/' + name, path.join(directory, '.forge', name)]);
-    }
-  }
-  if (sources.history && !history.length) paths.push(['.history/', scratch]);
-  for (const [index, { file, name, before }] of history.entries()) {
-    const destination = path.join(scratch, 'history-' + index);
-    await copyFile(file, destination, constants.COPYFILE_EXCL);
-    const after = await lstat(file);
-    if (!after.isFile() || after.dev !== before.dev || after.ino !== before.ino ||
-        after.size !== before.size || after.mtimeMs !== before.mtimeMs) {
-      throw new Error('A history file changed during export. Run Documentation again.');
-    }
-    paths.push(['.history/' + name, destination]);
-  }
-  return paths;
+export async function snapshotSources(scratch, config, request, baseRevision) {
+  if (!(Number(config.revisionSources ?? 1) & 2)) return [];
+  const directory = path.join(scratch, 'snapshot');
+  await mkdir(directory);
+  await request({ kind: 'documentationSnapshot', baseRevision, directory });
+  return ['manifest.json', 'project.json', 'workspace.sqlite', 'assets.json'].map(name =>
+    ['.forge/' + name, path.join(directory, '.forge', name)]);
 }
 
 export function includedDocument(file, folder) {
+  if (revisionSuffix.test(file.relativePath?.at(-1) ?? file.name)) return false;
   if (!file.relativePath) return true;
   const parts = file.relativePath.map(part => part.toLowerCase());
-  if (['.forge', '.history', '.archive', 'assets'].includes(parts[0])) return false;
+  if (['.forge', '.archive', 'assets'].includes(parts[0])) return false;
   if (parts[0] === '.docs' && parts[1] === 'archive') return false;
-  const destination = folder.map(part => part.toLowerCase());
-  if (destination.length && destination.every((part, index) => parts[index] === part)) return false;
+  if (folder.length && folder.every((part, index) => parts[index] === part.toLowerCase())) return false;
   return !parts.some(part => part.startsWith('.forge-saving-') || part.startsWith('.forge-export-'));
+}
+
+export function revisionPaths(input, snapshot) {
+  const files = new Map();
+  const folders = new Map();
+  const paths = [];
+  for (const item of input) {
+    const name = item.relativePath.join('/');
+    const key = name.toUpperCase();
+    const parents = item.relativePath.slice(0, -1).map((_, depth) =>
+      item.relativePath.slice(0, depth + 1).join('/').toUpperCase());
+    const conflict = files.get(key) ?? folders.get(key) ?? parents.map(parent => files.get(parent)).find(Boolean);
+    if (conflict || key === '.FORGE' || key.startsWith('.FORGE/')) {
+      const other = conflict?.origin ?? 'the reserved .forge folder';
+      throw Object.assign(new Error(`Archive path conflict at "${name}" between ${other} and ${item.origin}.`),
+        { code: 'DOCUMENTATION_PATH_CONFLICT' });
+    }
+    files.set(key, item);
+    for (const parent of parents) folders.set(parent, item);
+    paths.push([name, item.file]);
+  }
+  return [...paths, ...snapshot];
 }

@@ -71,7 +71,7 @@ try {
   assert.equal(createdHistory.length, 1);
   const creation = await readFile(path.join(sourceHistory, createdHistory[0]), 'utf8');
   assert(creation.includes(' — Manual — Create project archive — Success ['));
-  assert(creation.endsWith(' — Forge ' + version + '\n'));
+  assert(creation.endsWith(' — Forge ' + version + ' — Activated by: User\n'));
   const archive = path.join(source, '.archive', (await readdir(path.join(source, '.archive')))[0]);
   const archived = await request('view');
   const history = await request('history');
@@ -109,7 +109,7 @@ try {
   assert(receipt);
   const restoration = await readFile(path.join(restoredHistory, receipt), 'utf8');
   assert(restoration.includes(' — Manual — Restore project archive — Success ['));
-  assert(restoration.endsWith(' — Forge ' + version + '\n'));
+  assert(restoration.endsWith(' — Forge ' + version + ' — Activated by: User\n'));
   assert.deepEqual(await readdir(sourceHistory), [...createdHistory, 'previous.txt'].sort());
   assert.equal(await readFile(path.join(copy, 'Media', 'brief.txt'), 'utf8'), 'Working file from the archive');
   assert.equal(await readFile(path.join(copy, '.project-info'), 'utf8'), 'Hidden working file');

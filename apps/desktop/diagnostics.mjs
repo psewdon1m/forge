@@ -152,6 +152,14 @@ export class DesktopDiagnostics {
     }
   }
 
+  agentPermission(client, operation, outcome) {
+    if (!['Codex', 'Antigravity'].includes(client)) return;
+    return this.#record('workflow-step', outcome, {
+      errorCode: outcome === 'denied' ? 'FORBIDDEN' : undefined,
+      details: { operation: 'agent' + client + operation, trigger: 'agent' },
+    });
+  }
+
   deny() {
     return this.#record('access-denied', 'denied', { errorCode: 'FORBIDDEN' });
   }
@@ -162,7 +170,7 @@ export class DesktopDiagnostics {
     const intelligence = command === 'metadata-intelligence';
     const metadata = intelligence || metadataOperations.has(command);
     const privacyOperation = privacyOperations.get(command);
-    const componentAction = command === 'pipeline-components-install' ? 'install'
+    const componentAction = command === 'agent-component' ? input?.operation : command === 'pipeline-components-install' ? 'install'
       : command === 'pipeline-components-remove' ? 'remove' : command === 'pipeline-components-cancel' ? 'cancel' : undefined;
     const layoutMask = command === 'layout-auto-mask';
     const templateAction = command === 'template-save' ? 'save' : command === 'template-remove' ? 'delete' : undefined;
@@ -198,7 +206,7 @@ export class DesktopDiagnostics {
       : metadata ? metadataOperations.get(command)
       : command === 'save-blocked-hosts' ? 'saveBlockedHosts'
       : command === 'apply' && input?.change?.kind === 'editWorkflow' && [1, 2, 3, 4, 5, 6, 7].includes(input.change.config?.revisionSources)
-        ? 'documentationSources' + input.change.config.revisionSources
+        ? (input.change.config.revisionSources & 2 ? 'documentationSnapshot' : 'documentationAssets')
       : location ? (input === true ? 'resetProjectFolder' : 'chooseProjectFolder')
       : hardware && typeof input === 'boolean' ? (input ? 'enableHardwareAcceleration' : 'disableHardwareAcceleration')
       : typeof autoRefresh === 'boolean' ? (autoRefresh ? 'enableImportedFileRefresh' : 'disableImportedFileRefresh')
@@ -208,7 +216,7 @@ export class DesktopDiagnostics {
       : command === 'import-assets'
         ? (validId(input?.layoutId) ? (input?.dropToken !== undefined ? 'layoutImportDrop' : 'layoutImportPicker')
           : input?.dropToken !== undefined ? 'importDrop' : input?.clipboardImageToken !== undefined ? 'importClipboard' : 'importPicker')
-      : componentAction && componentOperations.has(input) ? componentAction + componentOperations.get(input)
+      : componentAction && componentOperations.has(input?.component ?? input) ? componentAction + componentOperations.get(input?.component ?? input)
       : layoutMask ? 'layoutAutoMask'
       : scopeOperations ? (exposureSample(input?.sampleMode) ? scopeOperations.exposure
         : input?.sampleMode === 'fullDisplay' ? scopeOperations.fullDisplay ?? scopeOperations.display : scopeOperations.display)
@@ -232,6 +240,11 @@ export class DesktopDiagnostics {
     }
     const details = detailsFor(layoutMask ? command : action, input, reply, started);
     if (operation) details.operation = operation;
+    if (input?.agentRequestId || input?.agentImport || command === 'agent-component') details.trigger = 'agent';
+    if (command === 'apply' && input?.agentRequestId) {
+      details.operation = input.change.kind === 'editScheme' ? 'agentSchematic'
+        : input.change.kind === 'editEditorCanvas' ? 'agentPipeline' : 'agentSpace';
+    }
     if (addedOperation) details.nodeId = validId(input.change.node.id);
     const code = reply.ok ? (details.failed ? (action === 'workflow-run' ? 'WORKFLOW_FAILED' : action === 'documentation-restore' ? 'DOCUMENTATION_ASSETS_MISSING' : 'IMPORT_PARTIAL') :
       reply.warning ? 'PROJECT_CATALOG' : null) : reply.error.code;
@@ -270,7 +283,8 @@ export class DesktopDiagnostics {
 
   workflowStep({ projectId, nodeId, type, pulse, trigger, duration, errorCode, revision, cleaning, layoutRun }) {
     const partial = (errorCode === 'CLEAN_PARTIAL' && cleaning?.cleaned > 0) || errorCode === 'LAYOUT_EXPORT_PARTIAL';
-    const outcome = partial ? 'warning' : errorCode ? 'error' : 'success';
+    const canceled = errorCode === 'TERMINAL_STOPPED' || errorCode === 'TERMINAL_DECLINED';
+    const outcome = canceled ? 'canceled' : partial ? 'warning' : errorCode ? 'error' : 'success';
     const mode = cleaning?.mode;
     const operation = errorCode === 'WORKFLOW_RETIRED' ? 'retiredWorkflow'
       : mode === 'safe' ? 'metadataCleanerSafe' : mode === 'uncompromising' ? 'metadataCleanerUncompromising' : layoutRun?.operation ?? type;

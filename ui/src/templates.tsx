@@ -1,16 +1,16 @@
 import { useEffect, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import { ProjectDialog, type Command } from './project-chrome';
-import type { GroupTemplate, PipelineComponentId, SchemeGraph, TemplateCanvas, TemplateSnapshot } from './project-api';
+import type { GroupTemplate, ProjectPosition, PipelineComponentId, SchemeGraph, TemplateCanvas, TemplateSnapshot } from './project-api';
 import type { Notify } from './notifications';
 import { GraphPreview } from './welcome';
 import './templates.css';
 
-const modelNames: Record<PipelineComponentId, string> = {
+export const modelNames: Record<PipelineComponentId, string> = {
   sam3: 'SAM 3', owlVit: 'OWL-ViT', whisper: 'Whisper', openUsd: 'OpenUSD',
   biRefNetV2: 'BiRefNet v2', parallax: 'Depth Anything V2',
 };
-const names = { space: 'Space', pipeline: 'Pipeline' };
+export const templateNames = { space: 'Space', pipeline: 'Pipeline' };
 const bundled = (id: PipelineComponentId) => id === 'biRefNetV2' || id === 'parallax';
 
 type SavedGroup = { graph?: SchemeGraph; inputs: string[]; missing: PipelineComponentId[] };
@@ -19,6 +19,7 @@ type Dialog = { kind: 'save'; snapshot: TemplateSnapshot } | { kind: 'delete'; i
 
 export function useTemplates(notify: Notify) {
   const [items, setItems] = useState<GroupTemplate[]>([]);
+  const [generation, setGeneration] = useState(0);
   const [dialog, setDialog] = useState<Dialog>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -31,7 +32,7 @@ export function useTemplates(notify: Notify) {
       else if (active && !reply.ok) notify('Templates', 'failed', reply.error.message);
     }).catch(() => { if (active) notify('Templates', 'failed', 'Could not open the template library.'); });
     return () => { active = false; };
-  }, [api, notify]);
+  }, [api, notify, generation]);
 
   async function confirm(name: string) {
     if (!dialog || !api || busy || dialog.kind === 'connections') return;
@@ -58,16 +59,17 @@ export function useTemplates(notify: Notify) {
     }
   }
 
-  function commands(canvas: TemplateCanvas, insert: (id: string, graph?: SchemeGraph) => Promise<boolean>): Command[] {
+  function commands(canvas: TemplateCanvas, insert: (id: string, graph?: SchemeGraph, point?: ProjectPosition) => Promise<boolean>): Command[] {
     return items.filter(item => item.canvas === canvas).map(({ id, name, preview }) => ({
       key: id, label: name, icon: <GraphPreview graph={preview} label="Template fit all" />,
-      help: 'Insert an independent copy of this group at the cursor.',
-      run: async () => {
+      dragPreview: () => <GraphPreview graph={preview} atScale />,
+      help: 'Insert a separate copy of the group with its nodes, settings and internal links.',
+      run: async point => {
         try {
           const reply = await api!.loadTemplate({ id, canvas });
           if (!reply.ok) throw new Error(reply.error.message);
           const result = reply.value;
-          if (await insert(id, result.graph) && (result.inputs.length || result.missing.length)) {
+          if (await insert(id, result.graph, point) && (result.inputs.length || result.missing.length)) {
             setDialog({ kind: 'connections', result });
           }
         } catch (error) {
@@ -77,7 +79,7 @@ export function useTemplates(notify: Notify) {
     }));
   }
 
-  return { items, dialog, busy, error, commands, confirm, close: () => {
+  return { items, dialog, busy, error, commands, confirm, refresh: () => setGeneration(value => value + 1), close: () => {
     if (!busy) { setError(undefined); setDialog(undefined); }
   },
     save: (snapshot: TemplateSnapshot) => setDialog({ kind: 'save', snapshot }),
@@ -87,19 +89,19 @@ export function useTemplates(notify: Notify) {
 export type TemplateLibrary = ReturnType<typeof useTemplates>;
 export type PipelineTemplates = {
   save: (graph: SchemeGraph, inputs: string[]) => void;
-  commands: (insert: (id: string, graph?: SchemeGraph) => Promise<boolean>) => Command[];
+  commands: (insert: (id: string, graph?: SchemeGraph, point?: ProjectPosition) => Promise<boolean>) => Command[];
 };
 
-export function TemplatesWorkspace({ library, initial, onComponent }: {
-  library: TemplateLibrary; initial: TemplateCanvas; onComponent: (id: PipelineComponentId) => void;
+export function TemplatesWorkspace({ library, canvas, onCanvas, onComponent }: {
+  library: TemplateLibrary; canvas: TemplateCanvas; onCanvas: (canvas: TemplateCanvas) => void; onComponent: (id: PipelineComponentId) => void;
 }) {
-  const [canvas, setCanvas] = useState(initial);
+  const names = templateNames;
   const items = library.items.filter(item => item.canvas === canvas);
-  return <main className="secondary templates-workspace">
+  return <main className="secondary templates-workspace" tabIndex={0} aria-label="Templates">
     <h1>Templates</h1>
     <div className="template-tabs" role="group" aria-label="Template library">
       {(['space', 'pipeline'] as const).map(key => <button key={key} type="button" data-help="Show the templates available on this canvas." aria-pressed={key === canvas}
-        onClick={() => setCanvas(key)}>{names[key]}</button>)}
+        onClick={() => onCanvas(key)}>{names[key]}</button>)}
     </div>
     {items.length === 0 ? <p>Right-click a group in {names[canvas]} and choose Save as template.</p> :
       <section className="template-cards" aria-label={names[canvas] + ' templates'}>
@@ -126,7 +128,7 @@ export function TemplateDialog({ library, onComponent }: {
   if (!dialog) return null;
   if (dialog.kind === 'connections') {
     const { inputs, missing } = dialog.result;
-    return <ProjectDialog title="Template inserted" onClose={close}>
+    return <ProjectDialog className="template-dialog" title="Template inserted" onClose={close}>
       {inputs.length > 0 && <><p>Reconnect these ports</p><ul>{inputs.map((value, index) => <li key={index}>{value}</li>)}</ul></>}
       {missing.length > 0 && <><p>These operations need additional components.</p>
         <div className="template-models">{missing.map(id => bundled(id)
@@ -138,11 +140,12 @@ export function TemplateDialog({ library, onComponent }: {
       <div className="dialog-actions"><button type="button" className="primary" onClick={close}>Done</button></div>
     </ProjectDialog>;
   }
+  const names = templateNames;
   const saving = dialog.kind === 'save';
   const title = saving ? 'Save as template' : 'Delete template';
   const description = saving ? 'Save a copy of this group and its files in your ' + names[dialog.snapshot.canvas] + ' library.'
     : 'Remove “' + dialog.item.name + '” from your library? Groups already inserted in projects will stay.';
-  return <ProjectDialog title={title} description={description} onClose={close}>
+  return <ProjectDialog className="template-dialog" title={title} description={description} onClose={close}>
     <form onSubmit={event => {
       event.preventDefault();
       const name = String(new FormData(event.currentTarget).get('name') ?? '').trim();
