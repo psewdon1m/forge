@@ -5,6 +5,10 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && rustup target add --toolchain 1.94.1 x86_64-pc-windows-gnu \
     && rustup component add --toolchain 1.94.1 clippy rustfmt
-ENV CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc-posix \
+# MinGW otherwise links the full Core into the launcher and updater, exceeding
+# the same expanded ZIP limit enforced by installed Forge versions.
+ENV CARGO_PROFILE_RELEASE_LTO=thin \
+    CARGO_PROFILE_RELEASE_STRIP=symbols \
+    CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc-posix \
     CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc-posix
 WORKDIR /forge
