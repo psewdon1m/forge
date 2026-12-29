@@ -25,7 +25,14 @@ export async function chromeCommand(page, menu, command) {
   if (menu === 'File' && command === 'Projects') [menu, command] = ['Edit', 'Project Settings…'];
   const trigger = page.getByRole('button', { name: menu, exact: true });
   if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click();
-  await page.getByRole('menu', { name: menu, exact: true }).getByRole('menuitem', { name: command, exact: true }).click();
+  const popup = page.getByRole('menu', { name: menu, exact: true });
+  const item = popup.getByRole('menuitem', { name: command, exact: true });
+  if (menu === 'New node') {
+    await expect(popup).toBeVisible();
+    // Small windows paginate the node list. Search also handles a changed page after adding a recent node.
+    if (!await item.isVisible()) await popup.getByRole('textbox', { name: 'Search objects' }).fill(command);
+  }
+  await item.click();
 }
 
 export async function openSettings(page, section) {

@@ -542,6 +542,8 @@ async function runQualification() {
   await page.getByLabel('Project name').fill('Studio lighting reference');
   await button(page, 'Create project').click();
   if (process.argv.includes('--link-inspection-only')) {
+    // At this height Web is on a later page of the node menu.
+    await page.setViewportSize({ width: 1024, height: 600 });
     await checkLinkInspection(page);
     return;
   }
