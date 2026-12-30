@@ -17,7 +17,7 @@ The development runtime starts from local packaged UI files. Use **Load sample**
 
 Shift-click to select multiple Space objects, then use **Group** to keep their positions together. The arrow keys move a selection when a card or its actions have focus. **Copy** and **Paste** duplicate a selection inside Forge. **Undo** and **Redo** append revisions, and **Archive** in the object actions removes a selection from Space while keeping its snapshots in history.
 
-Open a card to see its working panel. Press **Esc**, choose **Back**, or hold **left Alt** and scroll down to return to Space. Use **Fit all** to fit the Space canvas.
+Press Tab or double-click empty canvas to open the node menu. Drag an entry to preview it at the current zoom and place its top-left corner at the pointer. Space and Pipeline show Recents on the left after the first insertion. Open a card to see its working panel. Press **Esc**, choose **Back**, or hold **left Alt** and scroll down to return to Space. Use **Fit all** to fit the Space canvas.
 
 Choose **New node → Framework** to compose on a free canvas with frames, layers and linked media. Use **Export frames** to save files to a folder or **Export Manager** to configure reusable jobs and publish results on **Files**. The **Framework** article in **File → Documentation** covers shortcuts, workspace settings, import and export.
 
@@ -45,15 +45,19 @@ Use **Add Pipeline** to build a processing graph with Viewer, Crop, Channel Sepa
 
 In **Pipeline**, add **Auto Mask**, **Select Object**, or **Parallax** from New node. Install their models in **Settings → Components**. A Parallax node with a connected depth map can run without a model. [Optional Pipeline components](docs/contracts/editor-v1.md#optional-pipeline-components)
 
-Use **Add Git** and choose the root of an existing working tree. Review the staged and unstaged changes, create a local commit, or switch branches from a clean working tree. Open remote hosting in Web. [Git Plain](docs/contracts/git-plain.md)
+In a saved project, add **Project Setup** on Space to create a journal guide, README.md or AGENTS.md. The SSH button creates a named key pair in .ssh. Full project archives include private keys and research data. Review the contents before sharing.
+
+Open **File → Agents** to connect a client, review permissions or revoke access. **Settings → AI** manages the model connections. Use **Development** to prepare evidence, **RAG** to index it and **Research** or **Agent** to work with it. [AI Workspace guide](docs/AI_WORKSPACE_RU.md)
+
+Use **Link Inspection** to check an address locally and review the report before approving network checks. Connect the report to Dataset to export it. [Web profile](docs/contracts/site-profile.md)
 
 Use **Add Web** to browse an HTTPS source in an isolated profile. Its URL updates as you browse, and the card shows a live, silent preview. [Web profile](docs/contracts/site-profile.md)
 
-Use **Add Research** and connect a TXT, Markdown or PDF file, a saved Web quote, text, or an image. Research captures selected material, preserves old versions and lets you cite a selection from a saved version. For PDFs with no readable text layer, **Enter PDF text** saves your excerpt with the exact attachment. Search covers titles and text in saved versions. Project backups include the research and its managed attachments. [Research source provenance](docs/contracts/source-provenance.md)
+Existing legacy Research cards still open saved sources and citations. Research captures selected material, preserves old versions and lets you cite a selection from a saved version. For PDFs with no readable text layer, **Enter PDF text** saves your excerpt with the exact attachment. Search covers titles and text in saved versions. Project backups include the research and its managed attachments. [Research source provenance](docs/contracts/source-provenance.md)
 
-Connect a PCM WAV file to Research to listen to the saved recording and add a versioned transcript. Enter start and end times in seconds. Select a time range to seek in the recording, or select text to cite the transcript. [Research audio and transcripts](docs/contracts/source-provenance.md#local-audio-and-transcripts)
+Connect a PCM WAV file to legacy Research to listen to the saved recording and add a versioned transcript. Enter start and end times in seconds. Select a time range to seek in the recording, or select text to cite the transcript. [Research audio and transcripts](docs/contracts/source-provenance.md#local-audio-and-transcripts)
 
-If whisper.cpp is running locally, choose **Transcribe automatically** to review the exact WAV and approve sending it to the local provider. Review the proposed segments before saving them as a new Research version. [Automatic transcription setup](docs/contracts/source-provenance.md#automatic-transcription)
+In legacy Research, if whisper.cpp is running locally, choose **Transcribe automatically** to review the exact WAV and approve sending it to the local provider. Review the proposed segments before saving them as a new Research version. [Automatic transcription setup](docs/contracts/source-provenance.md#automatic-transcription)
 
 Use **Add Intelligent** to review material from linked Palette, Research, Dataset, saved Web quotes and text. Choose the local test provider or an installed Ollama model on this computer. Review exact inputs before sending and save responses explicitly to the project. [Model context and provider workflow](docs/contracts/model-context.md)
 
