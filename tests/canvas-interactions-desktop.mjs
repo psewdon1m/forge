@@ -395,12 +395,17 @@ try {
   await expect(status('Pipeline')).toContainText((await doc(pipelineId)).elements.length + ' objects · ' + routed.length + ' links');
   const emptyPipeline = await at(pipeline, 395, 94);
   await page.mouse.dblclick(emptyPipeline.x, emptyPipeline.y);
-  await drag(await center(menuItem('New node', 'Processing Controls')), await at(pipeline, 880, 510));
+  // Keep the output handle clear of the bottom-right minimap.
+  const controlsOrigin = { x: 912, y: 300 };
+  await drag(await center(menuItem('New node', 'Processing Controls')), await at(pipeline, controlsOrigin.x, controlsOrigin.y));
   await expect.poll(async () => (await doc(pipelineId)).elements.some(item => item.kind === 'processingControls')).toBe(true);
   const controls = (await doc(pipelineId)).elements.find(item => item.kind === 'processingControls');
-  assert.deepEqual(controls.position, { x: 880, y: 510 });
+  assert.deepEqual(controls.position, controlsOrigin);
   await pipelineReady();
-  await drag(await center(output(controls.id)), await center(input(junction.id)));
+  const controlsPort = await center(output(controls.id));
+  assert.ok(await output(controls.id).evaluate((port, point) =>
+    port.contains(document.elementFromPoint(point.x, point.y)), controlsPort), 'The drag must start on Controls out');
+  await drag(controlsPort, await center(input(junction.id)));
   assert.deepEqual((await doc(pipelineId)).lines, routed, 'A controls source cannot replace the input of image branches');
   assert.equal((await image.evaluate(img => img.naturalWidth)), 128);
   const empty = await at(pipeline, 395, 94);
