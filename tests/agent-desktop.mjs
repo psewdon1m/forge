@@ -38,7 +38,8 @@ async function connect(name) {
   clients.push(client);
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [launcher, name, profile] }));
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 45);
+  assert.equal(tools.length, 46);
+  assert(tools.some(tool => tool.name === 'project_setup'));
   assert(!tools.some(tool => tool.name === 'git'));
   assert(!JSON.stringify(tools).includes('editTranslationTrainer'));
   return async (tool, args = {}, failure = false) => {
