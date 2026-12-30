@@ -79,6 +79,7 @@ try {
   }
   const card = (canvas, id) => canvas.locator(`.react-flow__node[data-id="${id}"]`);
   const center = async locator => {
+    await locator.scrollIntoViewIfNeeded();
     const box = await locator.boundingBox();
     assert.ok(box);
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };

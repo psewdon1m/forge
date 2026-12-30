@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
-  AudioLines,
+  FileStack,
   BookOpenText,
   Bot,
   Boxes,
@@ -35,7 +35,7 @@ export const aiLabels = {
   agent: 'Agent',
   projectSettings: 'Project Settings',
 };
-export const aiIcons = { development: AudioLines, rag: Boxes, study: BookOpenText, agent: Bot, projectSettings: Cpu };
+export const aiIcons = { development: FileStack, rag: Boxes, study: BookOpenText, agent: Bot, projectSettings: Cpu };
 export const isAiKind = (kind: string): kind is AiKind => Object.hasOwn(aiTypes, kind);
 export const aiOperator = (kind: string) => ['development', 'rag', 'projectSettings'].includes(kind);
 type Props = { projectId?: string; id: string; kind: AiKind; active: boolean };
