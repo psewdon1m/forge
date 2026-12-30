@@ -1,0 +1,336 @@
+.ai-components {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.card.ai-node {
+  width: 310px;
+  min-width: 224px;
+}
+.card.ai-projectSettings {
+  width: 400px;
+}
+.card.ai-agent,
+.card.ai-study {
+  width: 246px;
+}
+.ai-node .card-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+.ai-kit,
+.ai-summary {
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.45;
+  min-width: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.ai-kit :is(button, input, select, textarea) {
+  color: inherit;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  font: inherit;
+  min-height: 28px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 7px;
+  border-radius: 0;
+}
+.ai-kit :is(input, select, textarea):focus-visible {
+  outline: 1px solid var(--ink);
+  outline-offset: 1px;
+}
+.ai-kit :is(button, select) {
+  cursor: pointer;
+}
+.ai-kit button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.ai-kit button:not(:disabled):hover {
+  background: #deded9;
+  color: #141412;
+}
+.ai-kit button.primary,
+.ai-kit button[aria-pressed='true'] {
+  background: var(--ink);
+  color: var(--paper);
+}
+.ai-kit input[type='checkbox'] {
+  width: 14px;
+  height: 14px;
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--ink);
+  flex: none;
+}
+.ai-kit input[type='number'] {
+  width: 78px;
+}
+.ai-kit textarea {
+  resize: vertical;
+  width: 100%;
+  display: block;
+  flex: 1 1 100px;
+  white-space: pre-wrap;
+}
+.ai-kit :is(p, pre) {
+  margin: 7px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.ai-kit :is(pre, code),
+.ai-meta,
+.ai-kit small,
+.ai-summary small {
+  font: 11px/1.55 var(--mono);
+  color: var(--muted);
+  display: block;
+}
+.ai-row,
+.ai-strip,
+.ai-kit label {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+  min-width: 0;
+}
+.ai-row > span {
+  margin-right: auto;
+}
+.ai-kit label,
+.ai-strip {
+  justify-content: space-between;
+  margin: 4px 0;
+}
+.ai-strip {
+  font: 11px/1.65 var(--mono);
+  background: color-mix(in srgb, var(--line) 27%, transparent);
+  padding: 4px 7px;
+}
+.ai-card,
+.ai-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  font-size: 12px;
+}
+.ai-kit section {
+  padding: 11px 0;
+  border-bottom: 1px solid var(--line);
+}
+.ai-kit output {
+  display: block;
+  background: #fff2da;
+  color: #774614;
+  font: 11px/1.5 var(--mono);
+  padding: 6px;
+  white-space: pre-wrap;
+  user-select: text;
+}
+.ai-kit summary {
+  cursor: pointer;
+  font-weight: 500;
+  padding: 6px 0;
+}
+.ai-scroll {
+  max-height: 340px;
+  overflow: auto;
+}
+.ai-kit .ai-link,
+.ai-kit .ai-cite {
+  padding: 0;
+  min-height: 0;
+  background: transparent;
+  border: 0;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  justify-content: flex-start;
+}
+.ai-card button,
+.ai-card select {
+  padding: 3px 6px;
+  min-height: 25px;
+}
+.ai-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+.ai-metrics div {
+  border-top: 1px solid var(--line);
+  padding-top: 5px;
+}
+.ai-metrics b {
+  font: 13px var(--mono);
+}
+.ai-kit table {
+  width: 100%;
+  font: 11px/1.6 var(--mono);
+  text-align: right;
+  border-collapse: collapse;
+}
+.ai-kit td:first-child {
+  text-align: left;
+}
+.ai-connections {
+  max-width: 840px;
+  padding: 12px 0;
+}
+.ai-connections strong {
+  margin-right: auto;
+}
+.ai-connections section {
+  padding: 18px 0;
+}
+/* Show the graph above Plain while keeping the agent controls at level 9 clickable. */
+.space-canvas:has(.agent-preview) {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  background: var(--paper);
+}
+.ai-plain {
+  display: grid;
+  grid-template-columns: clamp(170px, 18vw, 260px) minmax(300px, 1fr) clamp(240px, 24vw, 400px);
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--paper);
+}
+.ai-plain > aside {
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  padding: 16px;
+  background: color-mix(in srgb, var(--line) 10%, var(--paper));
+  border-right: 1px solid var(--line);
+}
+.ai-plain > aside:last-child {
+  border-left: 1px solid var(--line);
+  border-right: 0;
+}
+.ai-plain > aside > .ai-row:first-child {
+  justify-content: space-between;
+  padding-bottom: 14px;
+}
+.ai-plain > aside :is(input[type='search'], input:not([type]), .ai-chat) {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  margin-bottom: 5px;
+}
+.ai-plain .ai-chat {
+  padding: 9px;
+  border-color: transparent;
+}
+.ai-dialog {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.ai-dialog > header,
+.ai-dialog > footer {
+  padding: 12px 18px;
+  display: grid;
+  gap: 6px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.ai-dialog > header select {
+  max-width: 190px;
+}
+.ai-dialog > footer {
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+}
+.ai-dialog > footer textarea {
+  font-size: 14px;
+  padding: 12px;
+  max-height: 26vh;
+}
+.ai-dialog > footer small,
+.ai-dialog > header small {
+  margin-right: auto;
+}
+.ai-log {
+  overflow-y: auto;
+  padding: 12px clamp(14px, 3vw, 56px) 40px;
+  min-height: 0;
+}
+.ai-log section {
+  max-width: 880px;
+  margin: auto;
+  padding: 22px 0;
+}
+.ai-log h3 {
+  margin: 0 0 8px;
+  font-size: 17px;
+  font-weight: 550;
+  user-select: text;
+}
+.ai-log .ai-answer {
+  font-size: 15px;
+  line-height: 1.65;
+  margin: 18px 0;
+}
+.ai-log .ai-row {
+  font-size: 11px;
+  margin: 12px 0 0;
+}
+.ai-empty {
+  margin: auto;
+  max-width: 430px;
+  padding: 12vh 30px;
+  text-align: center;
+  grid-row: 1/-1;
+}
+.ai-empty h2 {
+  font-size: 23px;
+  font-weight: 500;
+  margin: 0 0 14px;
+}
+.ai-empty p {
+  color: var(--muted);
+  margin-bottom: 16px;
+}
+.ai-proof :is(img, svg) {
+  max-width: 100%;
+  display: block;
+  margin: 8px auto;
+}
+.ai-proof img {
+  max-height: 45vh;
+  object-fit: contain;
+}
+.ai-plain .ai-grant-status { display: block; margin-top: 8px; }
+.ai-plain .ai-shortcuts { justify-content: flex-start; margin-top: 12px; }
+.ai-plain aside button {
+  font-size: 12px;
+}
+.ai-sources .ai-link {
+  flex: 1;
+}
+@media (max-width: 880px) {
+  .ai-plain {
+    grid-template-columns: 145px minmax(270px, 1fr) 200px;
+  }
+  .ai-plain > aside {
+    padding: 9px;
+  }
+  .ai-dialog > header,
+  .ai-dialog > footer {
+    padding: 8px;
+  }
+}

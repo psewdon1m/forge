@@ -212,16 +212,17 @@ try {
     { key: 'inspection', kind: 'linkInspection' }, { key: 'cinema', kind: 'cinemaViewer' },
     { key: 'note', kind: 'note', text: origin + '/video' }], [link('note', 'text', 'cinema', 'url')]);
   const site = (key, operation, options = {}, fail = false) => request('site_action', { nodeId: ids[key], operation, ...options }, fail);
-  const check = address => request('analyze_node', { nodeId: ids.inspection, operation: 'deep', address });
+  const check = address => request('analyze_node', { nodeId: ids.inspection, operation: 'deep', address }, true);
   const local = await request('check_link', { address: origin + '/redirect' });
   assert.equal(local.level, 'green');
   assert.equal(hits.length, 0);
   const inspected = await check(origin + '/redirect');
-  assert(hits.includes('/landing'), JSON.stringify(inspected));
+  assert.match(JSON.stringify(inspected), /consent_required/);
+  assert.equal(hits.length, 0);
   const blocked = await check(origin + '/blocked');
-  assert.equal(blocked.rows[0].level, 'red');
+  assert.match(JSON.stringify(blocked), /consent_required/);
   assert(!hits.includes('/unsafe'));
-  console.log('Deep inspection and redirect checks passed');
+  console.log('Deep inspection requires user consent');
   const proxy = await fixtureVlessProxy('127.0.0.4');
   await site('sources', 'set-proxy', { address: proxy.link }, true);
   assert.equal(await site('sources', 'proxy_status'), 'off');

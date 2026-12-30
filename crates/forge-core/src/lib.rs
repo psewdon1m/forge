@@ -11,6 +11,7 @@ pub mod editor;
 mod file_filter;
 pub mod git;
 pub mod intelligent;
+mod link_report;
 mod local_tool;
 mod model;
 mod palette;
@@ -65,7 +66,6 @@ pub use project::{
     RefreshImportedAssets, ReplaceAssetRequest, ResearchStatus, RevisionEntry, SettingsBackupInfo,
     create_settings_backup, inspect_settings_backup, read_settings_backup,
 };
-pub use project::{PreparedSemanticPdf, SemanticRender, VisualResult};
 pub use project::{
     PreparedUpdateBackup, RecoveredUpdateBackup, UpdateBackupInfo, UpdateBackupReceipt,
     UpdateBackupScope, UpdateProjectScope, open_update_backup, prepare_update_backup,

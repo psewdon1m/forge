@@ -7,6 +7,7 @@ import type { LogLevel, LogStorage, LogsCursor, LogsHealth, LogsMaintenance, Log
 import { ProjectDialog } from './project-chrome';
 import { monitorLabels } from './monitor-labels';
 
+export const aiLogQuery = 'component:ai workspace';
 export const metadataLogQuery = 'component:metadata';
 export const linkInspectionLogQuery = 'component:link inspection';
 export const frameworkLogQuery = 'component:framework';
@@ -16,6 +17,7 @@ export const terminalLogQuery = 'component:terminal';
 export const indicatorLogQuery = 'component:indicator';
 export const canvasLogQuery = 'component:canvas';
 export const templatesLogQuery = 'component:templates';
+export const projectSetupLogQuery = 'component:project setup';
 export const documentationLogQuery = 'component:documentation';
 export const cinemaLogQuery = 'component:cinema';
 export const practiceLogQuery = 'component:practice';
@@ -30,22 +32,24 @@ const cleanerModes = { balance: 'Balance', full: 'Full', safe: 'Safe', uncomprom
 export const shortcutFilters = [
   { label: 'Editor', query: editorLogQuery, help: 'Show video renders and problems saving photo or video adjustments.' },
   { label: 'Documentation', query: documentationLogQuery, help: 'Show snapshot settings, exports, path conflicts, restores and missing file recovery.' },
-  { label: 'Templates', query: templatesLogQuery, help: 'Find saves, insertions and deletions in both libraries. Drag previews and canceled drops create no insertion event.' },
-  { label: 'Agents', query: 'component:agents', help: 'Find access decisions, revocations, agent edits and workflow steps triggered through Signal.' },
+  { label: 'Project Setup', query: projectSetupLogQuery, help: 'Find starter file and SSH key creation attempts. Match successful events to .history by reference. Key names and contents stay private.' },
+  { label: 'Templates', query: templatesLogQuery, help: 'Find saves, insertions and deletions in both libraries. Preview motion and canceled drops create no insertion event.' },
+  { label: 'AI Workspace', query: aiLogQuery, help: 'Find model checks, Development revisions, RAG indexing, Research answers, Agent tools and project policy changes.' },
+  { label: 'Agents', query: 'component:agents', help: 'Review Codex, Antigravity and Local MCP decisions, agent actions and workflow runs.' },
   { label: 'Terminal', query: terminalLogQuery, help: 'Trace Python runs, stops and failures by pulse. Console output stays in Terminal.' },
   { label: 'Indicator', query: indicatorLogQuery, help: 'Find incoming signals that lit an Indicator. Search by reference to trace the same pulse.' },
-  { label: 'Canvas', query: canvasLogQuery, help: 'Find committed canvas edits, including moves, group membership changes and transfers between Space and Schematic.' },
+  { label: 'Canvas', query: canvasLogQuery, help: 'Find committed canvas edits, including insertions, moves, group membership changes and transfers between Space and Schematic.' },
   { label: 'Schematic', query: schematicLogQuery, help: 'Show Schematic graph edits, transfers from Space and PDF and JSON activity.' },
   { label: 'Cinema', query: cinemaLogQuery, help: 'Show captures, ZIP exports, hard reloads, and playback or frame capture failures.' },
   { label: 'Files', query: filesLogQuery, help: 'Show imports, Copy image results, and failures opening HTML previews.' },
   { label: 'Framework', query: frameworkLogQuery, help: 'Show Framework imports, Auto Mask, workspace saves and frame exports.' },
-  { label: 'Link Inspection', query: linkInspectionLogQuery, help: 'Find local checks and decisions. LINK_WARNING marks yellow results and LINK_BLOCKED marks red results. Addresses stay private.' },
+  { label: 'Link Inspection', query: linkInspectionLogQuery, help: 'Find local checks, visits, QR scans, catalog and repository checks, approvals and cancellations. Search by the reference in project history.' },
   { label: 'Metadata', query: metadataLogQuery, help: 'Show Metadata Inspection, Cleaner and runtime events.' },
   { label: 'Components', query: componentsLogQuery, help: 'Show downloadable component operations and preparation of the built-in components.' },
   { label: 'Pipeline', query: pipelineLogQuery, help: 'Show batch runs, preview and sample read failures, and monitor backend decisions in Pipeline.' },
   { label: 'Web', query: 'component:web', help: 'Show VLESS connection changes for Web and Sources and hard reloads in Web.' },
-  { label: 'Research', query: 'component:research', help: 'Show transcription results, cancellations and provider errors.' },
-  { label: 'Practice', query: practiceLogQuery, help: 'Show creation and saves for Typing Trainer and Translation Trainer. Exercise text and answers stay out of Logs.' },
+  { label: 'Research', query: 'component:research', help: 'Show research answers, evidence extraction, findings, measurements and legacy transcription events.' },
+  { label: 'Practice', query: practiceLogQuery, help: 'Show creation and saves for Typing Trainer. Exercise text and answers stay out of Logs.' },
   { label: 'Image scopes', query: imageScopesLogQuery, help: 'Show failed sample reads, monitor backend decisions and measurement failures on Space.' },
   { label: 'Updates', query: updatesLogQuery, help: 'Show Stable request limits, release verification and update preparation events.' },
 ] as const;
@@ -91,6 +95,7 @@ function EventDetails({ row, onClose }: { row: LogsRow; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
   const info = row.details;
   const layoutExport = row.component === 'Framework' && row.action === 'workflow-step' && info?.operation !== 'layoutAutoMask';
+  const collection = info?.operation === 'aiLive' || info?.operation === 'aiIndex';
   const svgRender = info?.operation === 'layoutRenderFrames';
   const cleaningMode = info?.cleaningMode ?? (info?.operation === 'metadataCleanerSafe' ? 'safe'
     : info?.operation === 'metadataCleanerUncompromising' ? 'uncompromising' : undefined);
@@ -105,12 +110,12 @@ function EventDetails({ row, onClose }: { row: LogsRow; onClose: () => void }) {
     ['Fallback', info?.renderFallback ? 'A different GPU or CPU path was used.' : undefined],
     ['Project UUID', row.targetId],
     ['Node UUID', info?.nodeId],
-    ['Revision', info?.revision],
+    [collection ? 'Collection revision' : 'Revision', info?.revision],
     ['Monitor', info?.monitorKind && monitorLabels[info.monitorKind]],
     ['Group memberships updated', info?.groupsChanged],
     ['Cleaning mode', cleaningMode && cleanerModes[cleaningMode]],
-    [row.component === 'Documentation' ? 'Files reconnected' : layoutExport ? svgRender ? 'Files published' : 'Files exported' : 'Completed', info?.completed],
-    [row.component === 'Documentation' ? 'Missing files' : layoutExport ? 'Jobs failed' : 'Failed', info?.failed],
+    [row.component === 'Link Inspection' ? 'Links checked' : collection ? 'Sources' : row.component === 'Documentation' ? 'Files reconnected' : layoutExport ? svgRender ? 'Files published' : 'Files exported' : 'Completed', info?.completed],
+    [collection ? 'Coverage gaps' : row.component === 'Documentation' ? 'Missing files' : layoutExport ? 'Jobs failed' : 'Failed', info?.failed],
     ['App version', row.appVersion],
     ['Actor', row.actor],
     ['Transport', row.transport],

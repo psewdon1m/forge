@@ -84,13 +84,20 @@ async function insert(name, group, other) {
   await expect(item(recent, 'Recent: ' + recentName)).toBeVisible();
   await expect(recent.getByRole('menuitem')).toHaveCount(1);
   const commands = menu.locator('.command-group');
-  assert(await menu.evaluate(element => [element, ...element.querySelectorAll('.command-group, .template-commands, .recent-nodes')]
-    .every(group => group.scrollHeight <= group.clientHeight && group.scrollWidth <= group.clientWidth)));
+  await expect(commands).toHaveCSS('scrollbar-width', 'none');
+  await expect(library).toHaveCSS('scrollbar-width', 'none');
+  const history = await recent.boundingBox();
   const [nodes, sidebar, popup] = await Promise.all([commands, library, menu].map(target => target.boundingBox()));
-  assert(nodes && sidebar && popup);
+  assert(nodes && sidebar && popup && history);
+  assert(history.x + history.width <= nodes.x && history.y === nodes.y && history.height === nodes.height);
+  assert.equal(history.width, nodes.width);
+  assert.equal(nodes.width, sidebar.width);
   assert(sidebar.x >= nodes.x + nodes.width && sidebar.y === nodes.y);
   assert.equal(sidebar.height, nodes.height);
   assert(popup.x + popup.width <= bounds.x + bounds.width && popup.y + popup.height <= bounds.y + bounds.height);
+  await page.keyboard.press('Home');
+  await expect(item(recent, 'Recent: ' + recentName)).toBeFocused();
+  await expect(recent.locator('button:focus-visible')).toHaveCSS('outline-offset', '-2px');
   const last = commands.getByRole('menuitem').last();
   await last.press('ArrowRight');
   await expect(item(library, group)).toBeFocused();
@@ -115,6 +122,7 @@ async function insert(name, group, other) {
   await page.mouse.down();
   await page.mouse.move(point.x, point.y, { steps: 8 });
   const preview = area.locator('.canvas-item-preview');
+  await expect(preview.locator('.space-drag-surface')).toHaveCSS('animation-name', 'space-pick-up');
   const geometry = (await call('listTemplates')).find(item => item.name === group).preview;
   await expect(preview.locator('[data-node-id]')).toHaveCount(geometry.nodes.length);
   await expect(preview.locator('.minimap-edge')).toHaveCount(geometry.links.length);
@@ -188,6 +196,7 @@ try {
   await launch();
   await create('Destination project');
   assert.notEqual((await view()).space.projectId, original.space.projectId);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   const spacePosition = await insert('Space', spaceName, pipelineName);
   const notice = page.getByRole('dialog', { name: 'Template inserted' });
   await expect(notice).toContainText('Note 0', { timeout: 15_000 });
@@ -246,20 +255,45 @@ try {
   assert.equal((await colors()).length, 1);
   await recentColor.hover();
   await page.mouse.down();
+  await expect.poll(() => recentColor.evaluate(button => button.hasPointerCapture(1))).toBe(true);
   await page.mouse.move(area.x + 940, area.y + 560, { steps: 5 });
   const swatch = space.locator('.canvas-item-preview .card');
   await expect(swatch).toBeVisible();
+  await expect(space.locator('.space-drag-surface')).toHaveCSS('animation-name', 'space-pick-up');
+  const surface = space.locator('.space-drag-surface');
+  // Record the drag target before the idle timer clears it, even on a slow frame.
+  await surface.evaluate(item => {
+    const observer = new MutationObserver(() => {
+      if (!item.style.transform) return;
+      const matrix = new DOMMatrix(item.style.transform);
+      if (matrix.m13 < -.1 && matrix.m23 < 0 && matrix.m34 < 0) {
+        item.dataset.tilted = 'true';
+        observer.disconnect();
+      }
+    });
+    observer.observe(item, { attributes: true, attributeFilter: ['style'] });
+  });
+  await page.mouse.move(area.x + 1110, area.y + 630);
+  await page.mouse.move(area.x + 940, area.y + 560, { steps: 8 });
+  await expect(surface).toHaveAttribute('data-tilted', 'true');
+  await expect(surface).toHaveCSS('transform', 'none');
+  await expect(surface).toHaveCSS('translate', 'none');
   const previewSize = await swatch.boundingBox();
   await page.mouse.up();
   await expect.poll(async () => (await colors()).length).toBe(2);
   const color = (await colors()).at(-1);
   assert.deepEqual(color.position, { x: 940, y: 560 });
-  const actualSize = await space.locator('[data-id="' + color.id + '"] .card').boundingBox();
-  assert.equal(previewSize.width, actualSize.width);
-  assert.equal(previewSize.height, actualSize.height);
+  await expect(space.locator('[data-id="' + color.id + '"]')).toHaveCSS('translate', 'none');
+  const placed = space.locator('[data-id="' + color.id + '"] .card');
+  await expect(placed).toBeVisible();
+  const actualSize = await placed.boundingBox();
+  assert.ok(Math.abs(previewSize.width - actualSize.width) < .01);
+  assert.ok(Math.abs(previewSize.height - actualSize.height) < .01);
   await button(space, 'Snap to grid').click();
   await expect(button(space, 'Snap to grid')).toHaveAttribute('aria-pressed', 'false');
   await button(page, 'Zoom in').click();
+  await expect.poll(() => space.locator('.react-flow__viewport').evaluate(item =>
+    new DOMMatrix(getComputedStyle(item).transform).a)).toBeGreaterThan(1);
   const card = space.locator('[data-id="' + color.id + '"]');
   const header = card.locator('.card-head');
   await header.hover();
@@ -267,6 +301,7 @@ try {
   const handle = await header.boundingBox();
   const grab = { x: handle.x + handle.width / 2, y: handle.y + handle.height / 2 };
   const drop = { x: area.x + 815, y: area.y + 470 };
+  await page.mouse.move(grab.x, grab.y);
   await page.mouse.down();
   await page.mouse.move(drop.x, drop.y, { steps: 7 });
   await page.mouse.up();
@@ -279,9 +314,12 @@ try {
   await page.setViewportSize({ width: 1000, height: 570 });
   await button(page, 'New node').click();
   const menu = page.getByRole('menu', { name: 'New node' });
-  await expect(menu.getByRole('button', { name: 'Next nodes page' })).toBeEnabled();
-  await menu.getByRole('button', { name: 'Next nodes page' }).click();
-  await expect(item(menu, 'Zebra Monitor')).toBeVisible();
+  const list = menu.locator('.command-group');
+  await expect(menu.locator('.node-pages')).toHaveCount(0);
+  await list.hover();
+  await page.mouse.wheel(0, 3000);
+  await expect(item(menu, 'Zebra Monitor')).toBeInViewport();
+  await expect.poll(() => list.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
   assert(await menu.evaluate(element => element.scrollHeight <= element.clientHeight && element.scrollWidth <= element.clientWidth));
   await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 1440, height: 900 });

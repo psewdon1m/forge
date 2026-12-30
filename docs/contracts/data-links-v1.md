@@ -34,7 +34,7 @@ Incoming branches at a shared port join at right angles. Click a connection whil
 
 ## Link reports and revision outputs
 
-Link Inspection checks addresses locally. Page inspection requires confirmation and uses an isolated session. Report supplies Dataset with one sanitized row per link. Original URLs, private values, page text and captures stay out of the report. Metadata Inspection has a separate Data → Dataset option for including private file details in linked sheets and exports.
+Link Inspection checks addresses locally. Page inspection requires confirmation and uses an isolated session. Report supplies Dataset with one sanitized summary row per link and separate sheets for available details, coverage, findings, network events, redirects, page observations, actions, QR, catalog and repository data. Run ID and link number connect the sheets. CSV and TSV export the selected sheet, XLSX exports the workbook and Signal produces one CSV per sheet. Original URLs, private values, page text and captures stay out of the report. Metadata Inspection has a separate Data → Dataset option for including private file details in linked sheets and exports.
 
 Terminal accepts a Python file directly or through Editor. Save in Editor to publish a UTF-8 script of up to 256 KiB. The project restores saved code for the same node and source version. Only an incoming Signal starts Terminal. Approval covers the exact bytes, interpreter, project and node for the current session. A failed, declined or stopped run ends the branch. Logs and project history record the outcome without console contents.
 

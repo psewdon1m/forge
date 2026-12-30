@@ -59,8 +59,6 @@ pub use privacy::pdf_source::run as run_privacy_pdf_source_worker;
 #[doc(hidden)]
 pub use privacy::scene::verify as verify_privacy_glb;
 mod research;
-pub(crate) mod semantic;
-pub use semantic::{PreparedSemanticPdf, SemanticRender, visual::VisualResult};
 mod sources;
 mod workflow;
 pub use analysis::{
@@ -204,8 +202,7 @@ pub struct Project {
     cleaner_outputs: std::collections::HashMap<Uuid, metadata_cleaner::Batch>,
     redaction_outputs: std::collections::HashMap<Uuid, content_redaction::Batch>,
     redaction_drafts: content_redaction::drafts::DraftStore,
-    semantic_outputs: std::collections::HashMap<Uuid, semantic::Batch>,
-    semantic_visual: semantic::visual::Scans,
+
     _lock: File,
 }
 
@@ -244,8 +241,6 @@ impl Project {
             cleaner_outputs: Default::default(),
             redaction_outputs: Default::default(),
             redaction_drafts: Default::default(),
-            semantic_outputs: Default::default(),
-            semantic_visual: semantic::visual::Scans::new(),
             _lock: self._lock.try_clone()?,
         })
     }
@@ -585,8 +580,6 @@ impl Project {
             cleaner_outputs: std::collections::HashMap::new(),
             redaction_outputs: std::collections::HashMap::new(),
             redaction_drafts: Default::default(),
-            semantic_outputs: std::collections::HashMap::new(),
-            semantic_visual: semantic::visual::Scans::new(),
             _lock: lock,
         };
         let (space, _, _) = project.read_head()?;
@@ -704,11 +697,15 @@ impl Project {
         Ok((space, revision, viewport))
     }
 
+    pub fn decode_link_qr(&self, png: &str) -> Result<serde_json::Value> {
+        Ok(serde_json::json!(crate::link_report::decode_qr(png)?))
+    }
+
     pub fn link_inspection_inputs(&self, id: Uuid) -> Result<serde_json::Value> {
         let (space, revision, _) = self.read_data_head()?;
-        let (urls, source_revision) = crate::web_sources::inspection_inputs(&space, id)?;
+        let (urls, source_revision, origins) = crate::web_sources::inspection_inputs(&space, id)?;
         Ok(
-            serde_json::json!({ "urls": urls, "sourceRevision": source_revision, "revision": revision }),
+            serde_json::json!({ "urls": urls, "sourceRevision": source_revision, "revision": revision, "origins": origins }),
         )
     }
 
@@ -1130,44 +1127,6 @@ impl Project {
                 record_asset_version(&tx, asset)?;
             }
         }
-        let mut stale_semantic = Vec::new();
-        if matches!(reason, "editWorkflow" | "undo" | "redo" | "restoreRevision") {
-            let mut approvals = tx.prepare("SELECT target_id FROM privacy_semantic_approvals")?;
-            let targets = approvals
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            if !targets.is_empty() {
-                let previous = read_snapshot(&tx, self.id, head)?;
-                let policy = |space: &Space, target| {
-                    space
-                        .nodes
-                        .iter()
-                        .find(|node| node.id == target)
-                        .and_then(|node| {
-                            if let Content::Portal {
-                                type_id, payload, ..
-                            } = &node.content
-                                && type_id == crate::workflow::SEMANTIC_DEIDENTIFICATION
-                            {
-                                return crate::workflow::Document::decode(payload)
-                                    .ok()
-                                    .map(|document| document.config);
-                            }
-                            None
-                        })
-                };
-                for id in targets {
-                    let target = Uuid::parse_str(&id).map_err(|_| Error::AssetIntegrity)?;
-                    if policy(&previous, target) != policy(&state, target) {
-                        tx.execute(
-                            "DELETE FROM privacy_semantic_approvals WHERE target_id=?1",
-                            [&id],
-                        )?;
-                        stale_semantic.push(target);
-                    }
-                }
-            }
-        }
         validate_asset_refs(&tx, &state)?;
         if let Some(links) = preview {
             *links = state.links;
@@ -1188,11 +1147,6 @@ impl Project {
         self.cleaner_outputs
             .retain(|id, _| state.nodes.iter().any(|node| node.id == *id));
         self.redaction_outputs
-            .retain(|id, _| state.nodes.iter().any(|node| node.id == *id));
-        self.semantic_outputs.retain(|id, _| {
-            !stale_semantic.contains(id) && state.nodes.iter().any(|node| node.id == *id)
-        });
-        self.semantic_visual
             .retain(|id, _| state.nodes.iter().any(|node| node.id == *id));
         Ok(revision)
     }

@@ -103,6 +103,18 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
     inputs: [{ id: 'in', types: [routedType], label: 'Input', description: 'Routes compatible sources to connected inputs', required: true }],
     outputs: [{ id: 'out', types: [routedType], label: 'Output' }],
   };
+  if (kind === 'development' || kind === 'rag') {
+    const types: DataType[] = [...poolTypes, 'EvidenceData', 'ComparisonResult', 'CalendarTasks', 'CalendarSchedules', 'ResearchSources'];
+    return kind === 'development'
+      ? { inputs: [{ id: 'sources', label: 'Sources', types }, signalInput], outputs: [{ id: 'data', label: 'Data', types: ['EvidenceData'] }, signalPort] }
+      : { inputs: [{ id: 'data', label: 'Data', types }], outputs: [{ id: 'context', label: 'Context', types: ['ResearchContext'] }] };
+  }
+  if (kind === 'study' || kind === 'agent') return {
+    inputs: [{ id: 'context', label: 'Context', types: ['ResearchContext'], required: kind === 'study' }],
+    outputs: ['Text', 'Data', 'Files', kind === 'study' ? 'Findings' : 'Report'].map(label => ({
+      id: label.toLowerCase(), label, types: ['EvidenceData'] as DataType[],
+    })),
+  };
   if (kind === 'research') return { inputs: [{ id: 'sources', types: [...fileCollections, 'TextContent'] }], outputs: [{ id: 'sources', types: ['ResearchSources'] }] };
   if (kind === 'intelligent') return { inputs: [{ id: 'context', types: ['ColorPalette', 'ResearchSources', 'TabularData', 'GraphData', 'TextContent'] }], outputs: [
     { id: 'data', types: ['TableSource'], label: 'Data', description: 'Save a tabular result to a linked Dataset' },
@@ -256,11 +268,10 @@ export function dataPorts(kind: string, format?: AssetFormat, routedType?: DataT
       { ...signalPort, description: 'Emitted when every input file has been cleaned' },
     ],
   };
-  if (kind === 'contentRedaction' || kind === 'semanticDeidentification') return {
+  if (kind === 'contentRedaction') return {
     inputs: [{ id: 'files', label: 'Files', types: fileCollections, required: true }, signalInput],
     outputs: [
-      { id: 'files', label: 'Files', types: ['FileCollection'], description: kind === 'semanticDeidentification'
-        ? 'One independently verified image-only public summary' : 'Rebuilt and independently verified raster files' },
+      { id: 'files', label: 'Files', types: ['FileCollection'], description: 'Rebuilt and independently verified raster files' },
       { id: 'data', label: 'Data', types: ['MetadataCollection'], description: 'Coverage and verification status for Dataset' },
       { ...signalPort, description: 'Emitted after every approved file passes verification' },
     ],

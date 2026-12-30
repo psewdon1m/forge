@@ -4,7 +4,6 @@ import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { _electron, expect } from '@playwright/test';
 import electron from 'electron';
-import { execFileSync } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
@@ -83,8 +82,39 @@ try {
   const report = await request('check_link', { address: 'https://example.com/' });
   assert.equal(report.host, 'example.com');
   assert.equal(report.level, 'green');
-  const cards = await plan(['dataset', 'directory', 'git', 'sources', 'site', 'cinemaViewer', 'research',
-    'typingTrainer', 'translationTrainer', 'scheme', 'editor', 'linkInspection', 'gallery', 'palette', 'metadata', 'comparison']
+  const checked = await request('check_link', { address: 'https://github.com/example/repo?token=private-marker',
+    expectedHost: 'other.example', expectedObject: 'another/repo' });
+  assert(checked.findings.some(f => f.code === 'expected_host'));
+  assert(checked.findings.some(f => f.code === 'expected_object'));
+  assert.doesNotMatch(JSON.stringify(checked), /private-marker|https:\/\//);
+  const catalog = await request('describe_nodes', { canvasId: 'space' });
+  const tools = (await client.listTools()).tools.map(tool => tool.name);
+  assert(tools.includes('project_setup') && !tools.includes('git'));
+  const setup = catalog.nodes.find(item => item.kind === 'projectSetup');
+  assert.deepEqual(setup.actions, ['history', 'readme', 'agents']);
+  const setupCard = await plan([{ key: 'setup', kind: 'projectSetup', x: 5400, y: 4000 }]);
+  const nodeId = setupCard.setup;
+  assert.deepEqual((await inspect(nodeId)).actions, setup.actions);
+  await request('project_setup', { nodeId, operation: 'ssh' }, true);
+  await request('project_setup', { nodeId: 'wrong-node', operation: 'history' }, true);
+  for (const operation of setup.actions) await request('project_setup', { nodeId, operation });
+  await request('project_setup', { nodeId, operation: 'agents' }, true);
+  const journal = path.join(project, '.history');
+  const entries = await Promise.all((await readdir(journal)).filter(name => name.includes('_setup')).map(name => readFile(path.join(journal, name), 'utf8')));
+  assert.equal(entries.length, 3);
+  assert(entries.every(entry => entry.includes('Activated by: Agent (Codex)')));
+  await expect.poll(async () => {
+    const { rows } = await call('agent_logs', { component: 'setup' });
+    return rows.filter(row => row.actor === 'Agent' && entries.some(entry => entry.includes('[' + row.correlationId + ']'))).length;
+  }).toBe(3);
+  console.log('Project Setup MCP, conflicts and history attribution passed');
+  for (const kind of ['git', 'translationTrainer']) {
+    assert(!catalog.nodes.some(node => node.kind === kind));
+    await request('validate_graph', { canvasId: 'space', nodes: [{ key: kind, kind }], links: [] }, true);
+  }
+  await request('git', { operation: 'read' }, true);
+  const cards = await plan(['dataset', 'directory', 'sources', 'site', 'cinemaViewer', 'study',
+    'typingTrainer', 'scheme', 'editor', 'linkInspection', 'gallery', 'palette', 'metadata', 'comparison']
     .map((kind, index) => ({ key: kind, kind, x: index % 5 * 380, y: Math.floor(index / 5) * 460 })));
   await answer(1);
   const image = (await request('import_files', { paths: [path.join(root, 'tests', 'fixtures', 'forge-test-grid.png')] })).items[0];
@@ -124,17 +154,34 @@ try {
     { x: 0, y: 1650 }, { x: 80, y: 1800 }, { x: 160, y: 1500 }, { x: 340, y: 1650 },
   ] });
   await action({ kind: 'moveSelection', placements: [{ id: arrow.nodeId, position: { x: 210, y: 1900 } }] });
-  await action({ kind: 'editTranslationTrainer', id: cards.translationTrainer, document: { direction: 'enRu', category: 'sentences' } });
-  assert.equal((await inspect(cards.translationTrainer)).data.direction, 'enRu');
+  await request('space_action', { action: { kind: 'editTranslationTrainer', id: cards.typingTrainer, document: {} } }, true);
   const typing = (await inspect(cards.typingTrainer)).data;
   await action({ kind: 'editTypingTrainer', id: cards.typingTrainer, document: { ...typing, mode: 'custom', customText: 'Forge' } });
   assert.equal((await inspect(cards.typingTrainer)).data.customText, 'Forge');
-  await action({ kind: 'editResearch', id: cards.research, action: { kind: 'manual', sourceId: null, title: 'Log', text: 'Example observation' } });
+  assert.equal((await inspect(cards.study)).kind, 'study');
   await action({ kind: 'editSources', id: cards.sources, links: [{ url: 'https://example.com/', title: 'Example' }] });
   assert.equal((await inspect(cards.sources)).data[0].host, 'example.com');
   await request('site_action', { nodeId: cards.sources, operation: 'proxy_status' });
   const local = await request('analyze_node', { nodeId: cards.linkInspection, operation: 'local', address: 'https://example.com/' });
   assert.equal(local.rows[0].host, 'example.com');
+  const linkComparison = await request('analyze_node', { nodeId: cards.linkInspection, operation: 'local',
+    address: 'https://github.com/example/repo?token=private-marker', expectedObject: 'other/repo' });
+  assert.match(JSON.stringify(linkComparison), /expected_object/);
+  assert.doesNotMatch(JSON.stringify(linkComparison), /private-marker/);
+  const reportRead = await inspect(cards.linkInspection);
+  assert.deepEqual(reportRead.data, []);
+  const denied = await request('analyze_node', { nodeId: cards.linkInspection, operation: 'deep', address: 'https://example.com/' }, true);
+  assert.match(JSON.stringify(denied), /consent_required/);
+  const activity = (await call('agent_logs')).rows.filter(row => row.component === 'Link Inspection');
+  assert(activity.some(row => row.actor === 'Agent' && row.details?.operation === 'inspectLinkLocal'));
+  assert(activity.some(row => row.details?.operation === 'readLinkReport' && row.actor === 'Agent'));
+  const rejected = activity.find(row => row.details?.operation === 'inspectLinkPage' && row.outcome === 'denied');
+  assert(rejected);
+  const directory = path.join(project, '.history');
+  const historyFiles = (await readdir(directory)).filter(file => file.includes('_link-inspection-'));
+  const records = await Promise.all(historyFiles.map(file => readFile(path.join(directory, file), 'utf8')));
+  assert(records.some(record => record.includes(rejected.correlationId) && record.includes('Agent (Codex)')));
+  assert.doesNotMatch(records.join(''), /private-marker|example\.com|github\.com|https:\/\//);
   console.log('Training, arrows, research, Sources and link checks');
   await action({ kind: 'editDataset', id: cards.dataset, edit: { kind: 'importText', title: 'Studio', text: 'Name,Count\nImage,1',
     options: { delimiter: 'comma', header: true, types: ['string', 'number'] } } });
@@ -160,19 +207,6 @@ try {
   await action({ kind: 'setDirectoryExclusion', id: cards.directory, folder: ['Studio files'], excluded: true });
   await action({ kind: 'setDirectoryExclusion', id: cards.directory, folder: ['Studio files'], excluded: false });
   console.log('Dataset and Directory');
-  const repository = path.join(run, 'repo');
-  await mkdir(repository);
-  execFileSync('git', ['init', '--quiet', repository]);
-  await writeFile(path.join(repository, 'note.txt'), 'Test');
-  const git = (operation, options = {}) => request('git', { nodeId: cards.git, operation, ...options });
-  await answer(1);
-  await git('bind', { directory: repository });
-  const snapshot = await git('read');
-  assert(snapshot.entries.some(entry => entry.path === 'note.txt'));
-  const staged = await git('mutate', { gitRevision: snapshot.revision, gitAction: { kind: 'stage', path: 'note.txt' } });
-  assert.match((await git('diff', { gitRevision: staged.revision, text: 'note.txt', side: 'staged' })).text, /Test/);
-  await git('unbind');
-  console.log('Git');
   const open = canvasId => request('open_canvas', { canvasId });
   const { memo } = await plan([{ key: 'memo', kind: 'note', text: 'Travel between canvases' }]);
   await request('copy_selection', { operation: 'duplicate', canvasId: 'space', ids: [memo] });
@@ -284,6 +318,7 @@ try {
   console.log('Revision', docRun.steps);
   const [revisionArchive] = await readdir(path.join(project, 'Revisions'));
   assert(revisionArchive.endsWith('.zip'));
+  await answer(1);
   const archive = await request('archive_project', {});
   console.log('Archive', archive);
   await request('close_project', {});

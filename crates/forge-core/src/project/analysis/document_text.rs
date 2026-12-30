@@ -2,9 +2,7 @@ use std::io::{Cursor, Read};
 
 use quick_xml::{NsReader, events::Event, name::ResolveResult};
 
-use crate::{
-    Error, Result, project::content_redaction::word::detached_metadata_part, research::MAX_TEXT,
-};
+use crate::{Error, Result, research::MAX_TEXT};
 
 pub(super) const MAX_DOCX_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_XML: u64 = 8 * 1024 * 1024;
@@ -25,27 +23,9 @@ pub(in crate::project) fn docx_text(
     input: &[u8],
     checkpoint: &mut dyn FnMut() -> Result<()>,
 ) -> Result<String> {
-    read_docx(input, checkpoint, false)
-}
-
-pub(in crate::project) fn semantic_docx_text(
-    input: &[u8],
-    checkpoint: &mut dyn FnMut() -> Result<()>,
-) -> Result<String> {
-    read_docx(input, checkpoint, true)
-}
-
-fn read_docx(
-    input: &[u8],
-    checkpoint: &mut dyn FnMut() -> Result<()>,
-    semantic: bool,
-) -> Result<String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(input)).map_err(|_| unreadable())?;
     if archive.len() > 4096 {
         return Err(limit());
-    }
-    if semantic {
-        semantic_package(&mut archive)?;
     }
     let mut member = archive
         .by_name("word/document.xml")
@@ -73,83 +53,10 @@ fn read_docx(
     if xml.len() as u64 != expected {
         return Err(unreadable());
     }
-    body_text(&xml, checkpoint, semantic)
+    body_text(&xml, checkpoint)
 }
 
-fn semantic_package(archive: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Result<()> {
-    use std::collections::BTreeSet;
-    let mut names = BTreeSet::new();
-    for index in 0..archive.len() {
-        let member = archive.by_index(index).map_err(|_| unreadable())?;
-        let name = member.name().map_err(|_| unreadable())?;
-        if !names.insert(name.to_ascii_lowercase())
-            || member.is_symlink()
-            || member.encrypted()
-            || member.enclosed_name().is_none()
-        {
-            return Err(unreadable());
-        }
-        if !member.is_dir()
-            && !detached_metadata_part(&name)
-            && !matches!(
-                name.as_ref(),
-                "[Content_Types].xml"
-                    | "_rels/.rels"
-                    | "word/document.xml"
-                    | "word/_rels/document.xml.rels"
-                    | "word/comments.xml"
-                    | "word/commentsExtended.xml"
-                    | "word/commentsIds.xml"
-                    | "word/numbering.xml"
-                    | "word/styles.xml"
-                    | "word/stylesWithEffects.xml"
-                    | "word/settings.xml"
-                    | "word/fontTable.xml"
-                    | "word/webSettings.xml"
-                    | "word/theme/theme1.xml"
-                    | "docProps/core.xml"
-                    | "docProps/app.xml"
-                    | "docProps/custom.xml"
-            )
-        {
-            return Err(unreadable());
-        }
-    }
-    for name in ["word/styles.xml", "word/stylesWithEffects.xml"] {
-        if !names.contains(&name.to_ascii_lowercase()) {
-            continue;
-        }
-        let mut source = Vec::new();
-        archive
-            .by_name(name)
-            .map_err(|_| unreadable())?
-            .take(MAX_XML + 1)
-            .read_to_end(&mut source)?;
-        if source.len() as u64 > MAX_XML {
-            return Err(limit());
-        }
-        let mut reader = quick_xml::Reader::from_reader(source.as_slice());
-        loop {
-            match reader.read_event().map_err(|_| unreadable())? {
-                Event::Start(tag) | Event::Empty(tag)
-                    if matches!(tag.local_name().as_ref(), "vanish" | "webHidden") =>
-                {
-                    return Err(unreadable());
-                }
-                Event::DocType(_) => return Err(unreadable()),
-                Event::Eof => break,
-                _ => {}
-            }
-        }
-    }
-    Ok(())
-}
-
-fn body_text(
-    xml: &[u8],
-    checkpoint: &mut dyn FnMut() -> Result<()>,
-    semantic: bool,
-) -> Result<String> {
+fn body_text(xml: &[u8], checkpoint: &mut dyn FnMut() -> Result<()>) -> Result<String> {
     let mut reader = NsReader::from_reader(xml);
     reader.config_mut().expand_empty_elements = true;
     let mut root = false;
@@ -171,9 +78,6 @@ fn body_text(
                     return Err(limit());
                 }
                 let local = element.local_name();
-                if semantic && body && local.as_ref() == "AlternateContent" {
-                    return Err(unreadable());
-                }
                 if depth == 1 {
                     if root || !word || local.as_ref() != "document" {
                         return Err(unreadable());
@@ -188,14 +92,6 @@ fn body_text(
                 } else if body && word && skipped_depth.is_none() {
                     match local.as_ref() {
                         "del" | "moveFrom" => skipped_depth = Some(depth),
-                        "vanish" | "webHidden" | "altChunk" | "fldChar" | "fldSimple"
-                        | "object" | "pict" | "drawing" | "txbxContent" | "footnoteReference"
-                        | "endnoteReference" | "AlternateContent" | "dataBinding" | "customXml"
-                        | "sdt"
-                            if semantic =>
-                        {
-                            return Err(unreadable());
-                        }
                         "p" => paragraphs += 1,
                         "t" if paragraphs > 0 => text_depth = Some(depth),
                         "tab" if paragraphs > 0 => output.push('\t'),
@@ -279,7 +175,7 @@ mod tests {
           <d:tbl><d:tr><d:tc><d:p><d:r><d:t>Cell</d:t></d:r></d:p></d:tc></d:tr></d:tbl>
         </d:body></d:document>"#;
         assert_eq!(
-            body_text(xml, &mut || Ok(()), false).unwrap(),
+            body_text(xml, &mut || Ok(())).unwrap(),
             "Lens & <blue> \tα\nNext & <here>\nCell\n"
         );
     }
@@ -288,11 +184,11 @@ mod tests {
     fn rejects_incomplete_document_and_bounds_extracted_text() {
         let prefix = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>"#;
         let suffix = "</w:t></w:r></w:p></w:body></w:document>";
-        let incomplete = body_text(prefix.as_bytes(), &mut || Ok(()), false);
+        let incomplete = body_text(prefix.as_bytes(), &mut || Ok(()));
         assert!(matches!(incomplete, Err(Error::Link("DOCX_UNREADABLE", _))));
         let large = format!("{prefix}{}{suffix}", "a".repeat(MAX_TEXT + 1));
         assert!(matches!(
-            body_text(large.as_bytes(), &mut || Ok(()), false),
+            body_text(large.as_bytes(), &mut || Ok(())),
             Err(Error::Link("DOCX_LIMIT", _))
         ));
     }

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { useStore, type Edge, type Node as FlowNode } from '@xyflow/react';
-import { Check, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Check } from 'lucide-react';
 import type { Command } from './project-chrome';
 import { CanvasPreviewContext } from './canvas-text-card';
 import type { ProjectPosition, SpaceColor } from './project-api';
@@ -127,70 +127,98 @@ function recentNodes(scope: string, commands: Command[]) {
   } catch { return []; }
 }
 
-function PageArrows({ name, current, count, change }: {
-  name: string; current: number; count: number; change: (page: number) => void;
-}) {
-  if (count <= 1) return null;
-  return <div className="node-pages">
-    <button type="button" aria-label={'Previous ' + name + ' page'} disabled={current === 0}
-      onClick={() => change(current - 1)}><ChevronLeft size={14} /></button>
-    <span>{current + 1} / {count}</span>
-    <button type="button" aria-label={'Next ' + name + ' page'} disabled={current + 1 === count}
-      onClick={() => change(current + 1)}><ChevronRight size={14} /></button>
-  </div>;
+type DragPoint = ProjectPosition & { impulse?: ProjectPosition };
+
+export function landSpaceItems(canvas: HTMLElement, ids: Set<string>, impulse: ProjectPosition, zoom: number) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  // Animate the independent translate property, leaving React Flow's positioning transform intact.
+  // Finish the preview's trailing motion in one pass, without reversing direction.
+  const frames = [
+    { translate: `${-impulse.x * .18 / zoom}px ${-impulse.y * .18 / zoom}px` },
+    { translate: '0px 0px' },
+  ];
+  let remaining = 3;
+  function play() {
+    if (!canvas.isConnected || canvas.hidden) return;
+    // React Flow draws links after measuring the newly inserted cards.
+    const items = Array.from(canvas.querySelectorAll<HTMLElement>('.react-flow__node, .react-flow__edge'))
+      .filter(item => item.dataset.id && ids.has(item.dataset.id));
+    if (items.length < ids.size && remaining-- > 0) {
+      requestAnimationFrame(play);
+      return;
+    }
+    for (const item of items) {
+      item.animate(frames, { duration: 120, easing: 'ease-out', id: 'space-landing' });
+    }
+  }
+  requestAnimationFrame(play);
 }
 
-function CanvasItemPreview({ command, point }: { command: Command; point: ProjectPosition }) {
+function CanvasItemPreview({ command, point }: { command: Command; point: DragPoint }) {
   const zoom = useStore(state => state.transform[2]);
   const content = useMemo(() => command.dragPreview?.(), [command]);
+  const surface = useRef<HTMLDivElement>(null);
+  const compactness = useRef(0);
+  useLayoutEffect(() => {
+    const item = surface.current;
+    if (!item) return;
+    // Measure in canvas units so zooming does not change the tilt of the same item.
+    const size = Math.max(item.offsetWidth, item.offsetHeight);
+    compactness.current = Math.max(0, Math.min(1, (600 - size) / 340));
+  }, [content]);
+  useLayoutEffect(() => {
+    if (!point.impulse || !surface.current) return;
+    // The outer preview stays at the pointer. Only the lifted surface trails it.
+    const item = surface.current;
+    const { x, y } = point.impulse;
+    item.style.translate = `${-x * .18 / zoom}px ${-y * .18 / zoom}px`;
+    // Tip the leading edge away from the viewer, with no rotation in the canvas plane.
+    const angle = .6 + compactness.current * 1.0;
+    const distance = (900 - compactness.current * 420) / zoom;
+    item.style.transform = `perspective(${distance}px) rotateX(${y * angle}deg) rotateY(${-x * angle}deg)`;
+    const settle = window.setTimeout(() => {
+      item.style.translate = '';
+      item.style.transform = '';
+    }, 55);
+    return () => window.clearTimeout(settle);
+  }, [point, zoom]);
   return <div aria-hidden="true" inert className="canvas-item-preview"
     style={{ left: point.x, top: point.y, transform: 'scale(' + zoom + ')' }}>
-    <CanvasPreviewContext.Provider value>{content}</CanvasPreviewContext.Provider>
+    <div ref={surface} className={point.impulse ? 'space-drag-surface' : undefined}>
+      <CanvasPreviewContext.Provider value>{content}</CanvasPreviewContext.Provider>
+    </div>
   </div>;
 }
 
 export function SpaceCommandMenu({ title, screen, commands, canvasItems = false, recentScope, templates = [], search = false, twoColumns = false, hideScrollbar = false, onClose, onSelect }: {
   title: string; screen: ProjectPosition; commands: Command[]; templates?: Command[]; search?: boolean; twoColumns?: boolean;
   canvasItems?: boolean; hideScrollbar?: boolean; recentScope?: 'space' | 'pipeline';
-  onClose: (focus: boolean) => void; onSelect: (command: Command, point?: ProjectPosition) => void;
+  onClose: (focus: boolean) => void; onSelect: (command: Command, point?: ProjectPosition, impulse?: ProjectPosition) => void;
 }) {
   const popup = useRef<HTMLDivElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
   const filter = (command: Command) => !search || command.label.toLowerCase().includes(query.trim().toLowerCase());
-  const [bounds, setBounds] = useState({ width: 720, height: 800 });
-  const [nodePage, setNodePage] = useState(0);
-  const [templatePage, setTemplatePage] = useState(0);
   const recent = recentScope && !query.trim() ? recentNodes(recentScope, commands) : [];
   const allTemplates = templates.filter(filter);
   const matches = commands.filter(filter);
   if (twoColumns) matches.sort((left, right) => commandNames.compare(left.label, right.label));
-  const available = bounds.height - (recent.length ? 38 : query.trim() ? 32 : 0);
-  const fullRows = Math.ceil(matches.length / 2);
-  const needsPages = recentScope && fullRows * 22 + 10 > available;
-  const capacity = needsPages ? Math.max(1, Math.floor((available - 40) / 22)) * 2 : Math.max(1, matches.length);
-  const nodePages = Math.ceil(matches.length / capacity);
-  const currentNodePage = Math.min(nodePage, Math.max(0, nodePages - 1));
-  const visibleNodes = matches.slice(currentNodePage * capacity, (currentNodePage + 1) * capacity);
-  const rows = twoColumns ? Math.ceil(visibleNodes.length / 2) : 0;
-  const rowHeight = Math.min(30, Math.max(22, Math.floor((available - (needsPages ? 40 : 10)) / Math.max(1, rows))));
-  const templateColumns = matches.length ? 1 : Math.max(1, Math.floor((Math.min(bounds.width, 720) - 16) / 218));
-  const templateCapacity = recentScope ? Math.max(1, Math.floor((available - 38) / 120)) * templateColumns : Math.max(1, allTemplates.length);
-  const templatePages = Math.ceil(allTemplates.length / templateCapacity);
-  const currentTemplatePage = Math.min(templatePage, Math.max(0, templatePages - 1));
-  const matchingTemplates = allTemplates.slice(currentTemplatePage * templateCapacity, (currentTemplatePage + 1) * templateCapacity);
+  const rows = twoColumns && !recentScope ? Math.ceil(matches.length / 2) : 0;
 
-  const drag = useRef<{ command: Command; pointer: number; start: ProjectPosition } | undefined>(undefined);
-  const [preview, setPreview] = useState<ProjectPosition>();
+  const drag = useRef<{
+    command: Command; pointer: number; start: ProjectPosition;
+    last: ProjectPosition; time: number; impulse?: ProjectPosition;
+  } | undefined>(undefined);
+  const [preview, setPreview] = useState<DragPoint>();
   const suppressClick = useRef(false);
 
-  function select(command: Command, point?: ProjectPosition) {
+  function select(command: Command, point?: ProjectPosition, impulse?: ProjectPosition) {
     if (recentScope && command.key && commands.includes(command)) {
       const ids = [command.key, ...recentNodes(recentScope, commands).map(item => item.key).filter(key => key !== command.key)];
       try { localStorage.setItem(recentKey(recentScope), JSON.stringify(ids.slice(0, recentLimit))); }
       catch { /* The menu still works when profile storage is unavailable. */ }
     }
-    onSelect(command, point);
+    onSelect(command, point, impulse);
   }
 
   function itemHelp(command: Command) {
@@ -205,7 +233,10 @@ export function SpaceCommandMenu({ title, screen, commands, canvasItems = false,
       onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
         if (!canvasItems || command.disabled || !event.isPrimary || event.button !== 0) return;
         suppressClick.current = false;
-        drag.current = { command, pointer: event.pointerId, start: { x: event.clientX, y: event.clientY } };
+        const start = { x: event.clientX, y: event.clientY };
+        drag.current = { command, pointer: event.pointerId, start, last: start, time: event.timeStamp,
+          impulse: !matchMedia('(prefers-reduced-motion: reduce)').matches
+            ? { x: 0, y: 0 } : undefined };
         event.currentTarget.setPointerCapture(event.pointerId);
       },
     };
@@ -218,7 +249,17 @@ export function SpaceCommandMenu({ title, screen, commands, canvasItems = false,
     const bounds = popup.current?.parentElement?.getBoundingClientRect();
     if (!bounds) return;
     suppressClick.current = true;
-    setPreview({ x: event.clientX - bounds.left, y: event.clientY - bounds.top });
+    if (active.impulse) {
+      const elapsed = Math.max(8, event.timeStamp - active.time);
+      const blend = 1 - Math.exp(-elapsed / 32);
+      const x = active.impulse.x * (1 - blend) + (event.clientX - active.last.x) / elapsed * 6 * blend;
+      const y = active.impulse.y * (1 - blend) + (event.clientY - active.last.y) / elapsed * 6 * blend;
+      const limit = Math.max(1, Math.hypot(x, y) / 8);
+      active.impulse = { x: x / limit, y: y / limit };
+      active.last = { x: event.clientX, y: event.clientY };
+      active.time = event.timeStamp;
+    }
+    setPreview({ x: event.clientX - bounds.left, y: event.clientY - bounds.top, impulse: active.impulse });
   }
 
   function finishItem(event: ReactPointerEvent, cancel = false) {
@@ -229,25 +270,26 @@ export function SpaceCommandMenu({ title, screen, commands, canvasItems = false,
     if (cancel || !suppressClick.current || active.command.disabled) return;
     const target = document.elementFromPoint(event.clientX, event.clientY);
     if (target?.matches('.react-flow__pane') && popup.current?.parentElement?.contains(target)) {
-      select(active.command, { x: event.clientX, y: event.clientY });
+      const decay = Math.exp(-Math.max(0, event.timeStamp - active.time) / 65);
+      const impulse = active.impulse && { x: active.impulse.x * decay, y: active.impulse.y * decay };
+      select(active.command, { x: event.clientX, y: event.clientY }, impulse);
     }
   }
 
   useLayoutEffect(() => {
-    setNodePage(0);
-    setTemplatePage(0);
-  }, [query]);  useLayoutEffect(() => {
+    if (!recentScope) return;
+    popup.current?.querySelectorAll<HTMLElement>('.command-group, .template-commands').forEach(column => {
+      column.scrollTop = 0;
+    });
+  }, [query, recentScope]);
+
+  useLayoutEffect(() => {
     const menu = popup.current;
     const canvas = menu?.parentElement;
     if (!menu || !canvas) return;
     function place() {
       if (!menu || !canvas) return;
       const area = canvas.getBoundingClientRect();
-      if (recentScope) {
-        const width = Math.floor(area.width) - 16;
-        const height = Math.floor(area.height) - 16;
-        setBounds(previous => previous.width === width && previous.height === height ? previous : { width, height });
-      }
       const left = Math.max(8, Math.min(screen.x - area.left, area.width - menu.offsetWidth - 8));
       const top = Math.max(8, Math.min(screen.y - area.top, area.height - menu.offsetHeight - 8));
       menu.style.left = left + 'px';
@@ -267,10 +309,11 @@ export function SpaceCommandMenu({ title, screen, commands, canvasItems = false,
       document.removeEventListener('pointerdown', dismiss, true);
       window.removeEventListener('blur', blur);
     };
-  }, [screen, title, onClose, recentScope]);
+  }, [screen, title, onClose]);
 
-  return <><div className="command-popup space-command-menu" data-canvas-items={canvasItems || undefined} data-dragging={!!preview || undefined} data-searchable={search || undefined} data-two-columns={twoColumns || undefined}
-    data-nodes={recentScope} data-templates={matchingTemplates.length > 0 || undefined}
+  return <><div className="command-popup space-command-menu" data-canvas-items={canvasItems || undefined} data-dragging={!!preview || undefined} data-searchable={search || undefined} data-two-columns={twoColumns && !recentScope || undefined}
+    data-nodes={recentScope}
+    onWheel={recentScope ? event => event.stopPropagation() : undefined}
     data-hide-scrollbar={hideScrollbar || undefined}
     ref={popup} tabIndex={-1} role="menu" aria-label={title}
     onPointerMove={moveItem} onPointerUp={event => finishItem(event)}
@@ -305,14 +348,10 @@ export function SpaceCommandMenu({ title, screen, commands, canvasItems = false,
         const right = event.key === 'ArrowRight';
         if (index < 0) return;
         let neighbor: HTMLButtonElement | undefined;
-        if (parent?.classList.contains('recent-nodes')) {
-          neighbor = items[index + (right ? 1 : -1)];
-        } else if (parent?.classList.contains('template-commands')) {
-          const nodes = popup.current?.querySelectorAll<HTMLButtonElement>('.command-group button');
-          if (!right && nodes?.length) neighbor = nodes[Math.min(rows + index, nodes.length - 1)];
-        } else if (right && index >= rows) {
-          const cards = popup.current?.querySelectorAll<HTMLButtonElement>('.template-commands button[role=menuitem]');
-          if (cards?.length) neighbor = cards[Math.min(index - rows, cards.length - 1)];
+        if (recentScope) {
+          const column = right ? parent?.nextElementSibling : parent?.previousElementSibling;
+          const choices = column?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
+          if (choices?.length) neighbor = choices[Math.min(index, choices.length - 1)];
         } else {
           neighbor = items[index + (right ? rows : -rows)];
         }
@@ -343,7 +382,7 @@ export function SpaceCommandMenu({ title, screen, commands, canvasItems = false,
       onKeyDown={event => {
         if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
         event.preventDefault();
-        const first = [...matchingTemplates, ...visibleNodes].find(command => !command.disabled);
+        const first = [...allTemplates, ...matches].find(command => !command.disabled);
         if (first) select(first);
       }} />}
     {recent.length > 0 && <div className="recent-nodes" role="group" aria-label="Recents">
@@ -354,12 +393,11 @@ export function SpaceCommandMenu({ title, screen, commands, canvasItems = false,
         {command.icon}<span>{command.label}</span>
       </button>)}
     </div>}
-    {needsPages && <PageArrows name="nodes" current={currentNodePage} count={nodePages} change={setNodePage} />}
     <div className="command-group" style={rows > 0 ? {
-      gridTemplateRows: 'repeat(' + rows + ', ' + (recentScope ? rowHeight + 'px' : 'auto') + ')',
+      gridTemplateRows: 'repeat(' + rows + ', auto)',
     } : undefined}>
-      {matches.length === 0 && matchingTemplates.length === 0 && <p role="status" className="space-command-empty">{query.trim() ? 'No matching objects' : 'No compatible objects'}</p>}
-      {visibleNodes.map(command => <button key={command.key ?? command.label} type="button" data-help={itemHelp(command)}
+      {matches.length === 0 && allTemplates.length === 0 && <p role="status" className="space-command-empty">{query.trim() ? 'No matching objects' : 'No compatible objects'}</p>}
+      {matches.map(command => <button key={command.key ?? command.label} type="button" data-help={itemHelp(command)}
         role={command.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={command.checked} disabled={command.disabled}
         {...itemEvents(command)}>
         {command.icon && <span className="command-icon" aria-hidden="true">{command.icon}</span>}
@@ -368,11 +406,9 @@ export function SpaceCommandMenu({ title, screen, commands, canvasItems = false,
         {command.shortcut && <kbd aria-hidden="true">{command.shortcut}</kbd>}
       </button>)}
     </div>
-    {matchingTemplates.length > 0 && <div className="template-commands" role="group" aria-label="Templates">
-      <div className="command-group-title">Templates
-        <PageArrows name="templates" current={currentTemplatePage} count={templatePages} change={setTemplatePage} />
-      </div>
-      {matchingTemplates.map(item => <button type="button" role="menuitem" key={item.key}
+    {(allTemplates.length > 0 || (recentScope && !query.trim())) && <div className="template-commands" role="group" aria-label="Templates">
+      <div className="command-group-title">Templates</div>
+      {allTemplates.map(item => <button type="button" role="menuitem" key={item.key}
         aria-label={item.label} data-help={itemHelp(item)} {...itemEvents(item)}>
         {item.icon}<span>{item.label}</span>
       </button>)}

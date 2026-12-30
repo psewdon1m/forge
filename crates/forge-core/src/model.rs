@@ -426,6 +426,11 @@ pub(crate) fn validate_label(label: &str) -> Result<()> {
 
 impl Space {
     pub(crate) fn remove_retired_links(&mut self) {
+        // Keep old portal payloads in snapshots, but discard links to ports that no longer exist.
+        let retired: HashSet<_> = self.nodes.iter().filter_map(|node| {
+            matches!(&node.content, Content::Portal { type_id, .. } if type_id == "forge.semantic-deidentification")
+                .then_some(node.id)
+        }).collect();
         let editors: HashSet<_> = self
             .nodes
             .iter()
@@ -471,6 +476,9 @@ impl Space {
             .collect();
         let mut connected_signals = HashSet::new();
         self.links.retain(|link| {
+            if retired.contains(&link.source.node_id) || retired.contains(&link.target.node_id) {
+                return false;
+            }
             if editors.contains(&link.target.node_id)
                 && link.target.port_id == "files"
                 && unsupported.contains(&link.source.node_id)
@@ -492,6 +500,19 @@ impl Space {
 
     pub(crate) fn validate(&self) -> Result<()> {
         validate_label(&self.title)?;
+        if self
+            .nodes
+            .iter()
+            .filter(|node| {
+                matches!(&node.content, Content::Portal {
+            type_id, schema_version: 1, ..
+        } if type_id == "forge.project-settings")
+            })
+            .nth(1)
+            .is_some()
+        {
+            return Err(Error::Invalid("Project Settings already exists"));
+        }
         if self.project_id.is_nil() || self.nodes.len() + self.groups.len() > MAX_NODES {
             return Err(Error::Invalid(
                 "Invalid project identity or object limit exceeded",

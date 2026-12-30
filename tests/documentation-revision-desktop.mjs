@@ -127,6 +127,10 @@ try {
   assert.equal(snapshot.length, 4);
   assert(snapshot.every(name => name.startsWith('.forge/')));
   const pool = await add('pool', 1300, 'FileCollection');
+  await mkdir(path.join(project, '.ssh'));
+  await writeFile(path.join(project, '.ssh', 'fixture'), 'Test private key placeholder');
+  await writeFile(path.join(project, '.ssh', 'fixture.pub'), 'Test public key placeholder');
+  const ssh = await add('directory', 3050, { folder: ['.ssh'] });
   const history = await add('directory', 1650, { folder: ['.history'] });
   const docs = await add('directory', 2000, { folder: ['.docs'] });
   const revisions = await add('directory', 2350, { folder: ['Revisions'] });
@@ -136,13 +140,15 @@ try {
   await writeFile(path.join(project, '.docs', 'draft', 'Old_revision_01-01-2026_00-00_00123.zip'), 'Previous revision');
   await writeFile(path.join(project, '.docs', 'draft', 'Previous_revision_01-01-2026_00-00.zip'), 'Old revision');
   await connect(asset.nodeId, 'file', pool, 'assets');
-  for (const folder of [history, docs, revisions]) await connect(folder, 'files', pool, 'assets');
+  for (const folder of [history, docs, revisions, ssh]) await connect(folder, 'files', pool, 'assets');
   await connect(pool, 'out', target, 'files');
   await apply({ kind: 'editWorkflow', id: target, config: { folder: 'Revisions', revisionSources: 1 } });
   const files = await exportRevision('files');
   assert(!files.some(name => name.startsWith('.forge/')));
   assert(files.includes('source.txt'));
   assert(files.includes('.history/notes/original.md'));
+  assert.equal(tar('-xOf', archives.get('files'), '.ssh/fixture'), 'Test private key placeholder');
+  assert.equal(tar('-xOf', archives.get('files'), '.ssh/fixture.pub'), 'Test public key placeholder');
   assert(files.includes('.docs/draft/source.txt'));
   assert(files.includes('.docs/draft/data.bin'));
   assert.equal(tar('-xOf', archives.get('files'), 'source.txt'), content);

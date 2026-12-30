@@ -1,4 +1,4 @@
-import { chromeCommand, openSpaceNode } from './chrome-command.mjs';
+import { addLegacyResearch, chromeCommand, openSpaceNode } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { link, mkdir, mkdtemp, readFile, rename, stat, symlink, utimes, writeFile } from 'node:fs/promises';
@@ -157,7 +157,7 @@ try {
   await expect.poll(async () => (await api('metadataStatus', meta)).value?.state).toBe('current');
   assert.deepEqual((await api('metadataHistory', meta)).value.find(item => item.summary.id === oldMeta.id)?.summary, oldMeta);
 
-  await chromeCommand(page, 'New node', 'Research');
+  await addLegacyResearch(page);
   await expect(page.getByText('4 objects · 1 links')).toBeVisible();
   const research = (await view()).space.nodes.find(node => node.content.typeId === 'forge.research').id;
   for (const [port, title] of [['fileCount', 'File count'], ['folderSize', 'Folder size']]) {

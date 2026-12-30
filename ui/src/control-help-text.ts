@@ -3,7 +3,7 @@ import { monitorLabels } from './monitor-labels';
 const descriptions = new Map(Object.entries({
   'file': 'Create, open, save or archive a project. This menu also opens Settings, Logs, Documentation, Agents and Templates. Use the title-bar path to switch sections.',
   'edit': 'Undo and redo changes, manage the selection, or view project information.',
-  'agents': 'Connect Codex or Antigravity, review permissions and open the agent guide. Use the title-bar path to choose a section.',
+  'agents': 'Review MCP grants for Codex, Antigravity and Local. The guide covers Project Setup, journals and workflow approvals. Use the title-bar path to choose a section.',
   'view': 'Change the canvas view, open Data Links or control the application window.',
   'undo': 'Revert the latest undoable project change.',
   'redo': 'Reapply the last change that was undone.',
@@ -16,7 +16,7 @@ const descriptions = new Map(Object.entries({
   'save project as': 'Choose a name and permanent folder for this draft.',
   'revert to saved project': 'Restore the project to its last saved state.',
   'merge project': 'Bring another Forge project into the current project.',
-  'archive': 'Create a full project ZIP in the project’s .archive folder.',
+  'archive': 'Create a full project ZIP in .archive, including private keys in .ssh. Review research data before confirming.',
   'include .forge': 'Save the canvas and its file references for restoration. Connect files to Assets to include their contents.',
   'restore documentation revision': 'Open a revision containing .forge as a new project. Forge checks saved file locations and matches contents by SHA-256.',
   'locate missing files': 'Select one or more files. Forge reconnects matching contents even if the filenames changed.',
@@ -37,10 +37,11 @@ const descriptions = new Map(Object.entries({
   'documentation': 'Open the Forge guide and the reference for nodes, ports and settings.',
   'back': 'Return one step. From a File page, hold Left Alt and scroll down to return directly to the canvas or node you left.',
   'back to links': 'Return to the list of links in this Sources node.',
-  'new node': 'Press Tab or double-click empty canvas to open the node menu. Click to insert at the menu position. Drag to preview the actual size at this zoom and place the top-left corner at the pointer. Space and Pipeline show saved templates on the right.',
+  'new node': 'Press Tab or double-click empty canvas to open the node menu. Click to insert at the menu position. Drag to preview the item at this zoom. It tilts with motion and levels out at rest. Drop to place its top-left corner at the pointer. Space and Pipeline show Recents after first use.',
   'templates': 'Manage your personal Space and Pipeline libraries. Open the matching canvas and press Tab to insert a template.',
   'save as template': 'Save this group, its settings, internal connections and files in your personal library.',
   'template name': 'Choose a name to find this group in the Tab menu and File → Templates.',
+  'view project setup logs': 'Check starter document and key pair creation. Match the reference to the project’s .history entry.',
   'view template logs': 'Find saves, insertions and deletions for both template libraries.',
   'note': 'Place a text note on this canvas.',
   'checklist': 'Place a checklist on this canvas to track tasks.',
@@ -203,14 +204,16 @@ const descriptions = new Map(Object.entries({
   'copy image': 'Copy the full-resolution image as PNG to the system clipboard. Forge confirms after the write completes.',
   'copy node': 'Copy this Forge file card. Paste it in Space or in a Schematic in the same project.',
   'export pdf': 'Export the whole Schematic in Fit all on one PDF page, with vector geometry and full-resolution raster images.',
-  'save blocked hosts': 'Save the exact blocked domains in this profile. The list applies to Web, Sources, Cinema and Link Inspection.',
+  'save blocked hosts': 'Apply exact domains across this profile. Forge stops active inspections and checks open links locally again.',
   'check address': 'Inspect the address locally without contacting the destination.',
   'expected host': 'Compare the exact domain with the host parsed from the link.',
-  'inspect page': 'Review the destination before visiting it in a separate browser session.',
-  'start inspection': 'Visit the selected pages with fresh browser data and the configured proxy route.',
+  'inspect page': 'Confirm a single isolated visit. Forge allows up to 80 requests, 8 redirects and 12 seconds.',
+  'inspect add-on': 'Approve a Mozilla catalog request for the public add-on name. Compare the package link, version and declared permissions.',
+  'inspect repository': 'Approve a GitHub API request for the public project and revision. Review the README, declarations and selected files at the resolved commit.',
+  'read qr locally': 'Decode QR targets in the current capture without opening them.',
   'open once': 'Approve this exact address for one navigation. Redirects are checked separately.',
   'open in link inspection': 'Review this address without loading the website.',
-  'view link inspection logs': 'Find checks and decisions by node. LINK_WARNING means yellow and LINK_BLOCKED means red. Logs omit the address.',
+  'view link inspection logs': 'Find checks and decisions by node or reference. LINK_INCOMPLETE marks missing coverage. LINK_CONSENT_REQUIRED marks a denied network operation.',
   'clear site data': 'Clear the browser data stored for this Web card after confirmation.',
   'cleaning mode': 'Choose the verification profile. Safe can retain a private partial ZIP. Uncompromising requires every ZIP member and can remove supported timecode tracks.',
   'review migration': 'See how migrating this legacy Cleaner changes its output formats and verification requirements.',
@@ -398,6 +401,11 @@ const monitorCreationHelp = new Map(Object.entries({
   [monitorLabels.audioWaveform]: 'Show the audio level and peaks across the track.',
   [monitorLabels.oscilloscope]: 'Inspect the shape of the audio signal near the current time.',
   'color': 'Place a solid sRGB swatch on Space and set it with the color picker or a hex code.',
+  'project setup': 'Create starter documents or a named SSH key pair on this card. Save the project first. Existing files are protected.',
+  'history example': 'Create .history/00-READ-FIRST.txt. Use one dated journal per goal and append related tasks to it.',
+  'readme example': 'Create a starter README.md at the project root.',
+  'agent instructions': 'Create AGENTS.md with 15 working principles and instructions for keeping a journal per goal.',
+  'ssh key pair': 'Choose a unique name for an Ed25519 pair in .ssh. The private key has no passphrase and is included in full archives.',
   'typing trainer': 'Practice with local suggested text or your own passage and keep the latest result in the project.',
   'auto mask': 'Estimate the foreground with the built-in BiRefNet v2 model.',
   'select object': 'Generate a mask with SAM 3 using a short description or points on the image. Install SAM 3 in Components to use it.',
@@ -461,8 +469,84 @@ const layoutHelp = new Map(Object.entries({
   'include in svg render': 'Include this frame in Render frames and in quick export when you choose All exportable frames.',
 }));
 
+const workspaceHelp = new Map(Object.entries({
+  'atomic port': 'Port on 127.0.0.1 used by Check. The managed Qwen engine uses its own configured port.',
+  'check': 'Ask this client for available models and context limits. No project content is sent.',
+  'sign in': 'Open the client sign-in flow for this profile. Review MCP permissions separately in Agents.',
+  'disconnect': 'Stop new model requests through this connection and cancel active calls. The external account and MCP permissions stay unchanged.',
+  'start qwen': 'Launch the managed Atomic engine locally, then check available models. Loading weights uses RAM and VRAM.',
+  'stop managed engine': 'Stop the Qwen process started by Forge and clear its model list.',
+  'set up offline tools': 'Review the download of local tools and weights before installation. Optional components are selected above.',
+  'google': 'Include the Antigravity command-line client in setup. Sign in separately after installation.',
+  'atomic': 'Configure managed Qwen using the existing Atomic Chat installation.',
+  'mind': 'Prepare the offline Docker image for multi-step verification with a compatible local model.',
+  'eco': 'Reduce background concurrency for this project.',
+  'balanced': 'Use the standard resource budget for this project.',
+  'performance': 'Allow more concurrent background work. Monitor memory and GPU use below.',
+  'custom': 'Use the resource limits under Limits and access for this project.',
+  'resource breakdown': 'Compare resource use by process group. Global GPU readings can include other applications.',
+  'pause background': 'Pause scheduled background jobs for this project. Active work may finish at a safe stopping point.',
+  'limits and access': 'Choose the project sharing policy and adjust resource targets in Custom.',
+  'project sharing': 'Apply the project limit to all sources. A stricter source policy still applies.',
+  'storage': 'Show disk use for the research database, copies of originals and temporary files.',
+  'check storage': 'Check the research database and stored originals. A missing file may limit evidence review.',
+  'rebuild indexes': 'Rebuild search indexes from active RAG evidence without changing original sources.',
+  'clear cache': 'Review the size before removing temporary copies. Saved revisions and citations remain available.',
+  'update mode': 'Live follows input changes. Snapshot waits for an incoming Signal and publishes one revision for each new pulse.',
+  'perception depth': 'Basic reads structure. Standard adds local analysis. Deep requests denser sampling and Sense. Custom exposes individual operations.',
+  'operations': 'Choose additional analysis and required channels for Custom depth.',
+  'files': 'Copy selected files into Development. For changes to the original, connect a File or Directory node.',
+  'add source': 'Add the supplied text or URL to this Development card. Snapshot collects changes until the next Signal.',
+  'drop files or paste a url or text': 'Drop local files or paste a supplied link or text. Review coverage after processing.',
+  'refresh links': 'Check the supplied URLs again in Live mode. This can contact the source websites.',
+  'inspect': 'Review sources, pending changes, coverage gaps and revision history.',
+  'pause': 'Pause automatic updates on this card. The last published revision remains available.',
+  'resume': 'Allow queued background updates to continue.',
+  'source sharing': 'Local Only blocks export and cloud use of this evidence. Project and inherited limits also apply.',
+  'remove': 'Exclude this direct source from future revisions. Earlier evidence remains accessible.',
+  'revoke': 'Block this source across revisions and invalidate dependent answers. Review the confirmation before proceeding.',
+  'purge': 'Revoke access and remove stored research data where possible. Copies already exported stay outside Forge.',
+  'attach transcript or media copy': 'Attach an authorized transcript or local media file to fill missing channels. A transcript supplies no video frames.',
+  'attach gltf buffers or textures': 'Choose the companion files referenced by this glTF model.',
+  'semantic and visual indexing': 'Create local text and image embeddings for matching. Full-text search remains available when disabled.',
+  'notebook task': 'Describe the work for the external notebook. Review the selected evidence before exporting.',
+  'notebook package': 'Export authorized text fragments for this revision. Local Only material cannot be included.',
+  'import result': 'Accept a matching notebook result once. Its output starts as an unverified hypothesis.',
+  'measure an interval': 'Read up to 60 seconds of the stored original for this measurement.',
+  'start': 'Start of the measurement in seconds.',
+  'end': 'End of the measurement in seconds, up to 60 seconds after Start.',
+  'toggle pin': 'Require or release this evidence fragment in the next context.',
+  'similar images': 'Find visual matches for this fragment. Inspect each candidate before using it as evidence.',
+  'research mode': 'Grounded uses supplied evidence. Evidence Only extracts passages without inference. Exploratory allows labeled hypotheses. No web or file tools.',
+  'provider': 'Choose a connection from Settings → AI. Changing a provider after a reply starts a branch without previous tool grants.',
+  'model': 'Choose an available model from the last connection check. Changing it after a reply requires a new branch.',
+  'context budget': 'Limit the tokens Forge assembles for evidence, history and the answer. External clients may apply their own limits.',
+  'verification': 'Standard checks citations. Verified asks for another reading. Mind requires local inference and Docker. Custom lets you choose reviewers.',
+  'agent access': 'View allows reading. Confirm reviews changes and commands. Trusted grants limited actions for this chat until the project closes.',
+  'project files': 'Browse files in the working directory and any extra folders granted to this chat.',
+  'web': 'Allow this Agent chat to request web search or public pages. Forge asks before opening the URL.',
+  'command': 'Allow reviewed commands and isolated Python in this chat. View blocks execution.',
+  'forge mcp': 'Allow this chat to call Forge tools. The client also needs project access in Agents. Workflow runs have separate approval.',
+  'revision': 'Latest follows the ready RAG. Pinned keeps a selected revision. Compare retrieves evidence from two revisions.',
+  'context details': 'Review the selected material, token budget and required evidence before sending.',
+  'add root': 'Choose an extra working directory for this chat. The grant ends when the project closes.',
+  'save as finding': 'Review a proposed finding before making it available to other chats using this RAG.',
+  'pin question': 'Save the current draft as a question for this collection without sending it to a model.',
+  'branch': 'Start another chat from this result. Tool permissions must be reviewed in the new chat.',
+  'publish': 'Update only the selected output port using this result. Other outputs keep their previous versions.',
+  'send to': 'Transfer this result to a compatible node. Development receives it as model-generated material.',
+  'message': 'Enter sends the message. Shift+Enter inserts a line break.',
+  'stop': 'Request cancellation. Work already committed remains available.',
+}));
+
 export function describeControl(control: Element, label: string) {
   const normalized = label.toLowerCase().replace(/…|\.\.\.$/g, '').replace(/ slider$/, '').trim();
+  if (control.closest('.ai-kit, .ai-summary')) {
+    if (normalized.startsWith('resume signal')) return 'Continue a saved Signal from the committed snapshot. This creates no additional revision.';
+    if (normalized === 'files' && control.closest('.ai-plain')) return 'Allow this chat to read working files. Writes also depend on Agent access and confirmation.';
+    const help = workspaceHelp.get(normalized.split(' · ')[0]);
+    if (help) return help;
+  }
   if (control.closest('.wavelength-scope')) {
     if (normalized === 'analysis') return 'Preview samples up to 65,536 pixels. Exact analyzes every pixel in the area at full resolution on the CPU.';
     if (normalized === 'weighting') return 'Choose the share of sampled pixels or their share of total linear luminance in the analysis area.';
@@ -542,15 +626,6 @@ export function describeControl(control: Element, label: string) {
   if (control.closest('.file-viewer-pages')) {
     if (normalized === 'previous page') return 'Show the previous page of this file.';
     if (normalized === 'next page') return 'Show the next page of this file.';
-  }
-  if (control.closest('.translation-exercise, [aria-label="Translation settings"]')) {
-    if (normalized === 'expressions') return 'Practice short expressions in context in the selected direction.';
-    if (normalized === 'sentences') return 'Translate complete sentences in the selected direction.';
-    if (normalized === 'your translation') return 'Type your translation. Enter compares it with the references. Shift+Enter adds a line.';
-    if (normalized === 'check translation') return 'Compare your answer with the bundled references. Review other valid wording yourself.';
-    if (normalized === 'skip') return 'Reveal the reference translations and count this exercise as skipped.';
-    if (normalized === 'next') return 'Count this result and show the next exercise.';
-    if (normalized === 'finish') return 'End this practice and save the latest result to the project.';
   }
   if (control.closest('[aria-label="Space canvas"], [aria-label="Schematic canvas"]') && normalized === 'paste')
     return 'Paste text or compatible objects. Space and Schematic can exchange supported objects and groups.';

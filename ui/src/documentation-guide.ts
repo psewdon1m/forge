@@ -81,8 +81,9 @@ export const guide: DocChapter[] = [
             ['Control hints', 'Rest the pointer on a button, field or port for about a second to see a short explanation. Move the pointer to dismiss it.'],
           ] },
           { title: 'Create and arrange objects', paragraphs: [
-            'Press Tab or double-click empty canvas in Space, Schematic or Pipeline. Double-click an openable node to enter its workspace. Type to filter the two columns or use the page arrows. Space and Pipeline each show up to four recent nodes above the list and saved templates on the right.',
+            'Press Tab or double-click empty canvas in Space, Schematic or Pipeline. Double-click an openable node to enter its workspace. Type to filter items. In Space and Pipeline, scroll the node list and templates independently. After the first insertion, Recents appears on the left with up to four recently used nodes for that canvas. Nodes are in the middle and templates are on the right.',
             'Click an entry to insert at the menu position. Drag a node, recent entry or template to see its size at the current zoom. For a template, the preview includes the group, nodes and connections. Release on empty canvas to put the top-left corner exactly under the pointer. Release outside the canvas to cancel.',
+            'The preview tilts toward the pointer’s movement and levels out when you stop. Smaller cards tilt more than large templates. The preview settles smoothly on release. Forge follows the operating system’s reduced motion setting.',
             'Drag an existing node by its header or body. The point you grabbed follows the pointer, subject to grid snapping. Select multiple items to move, copy or delete them together. Right-click for editing commands.',
             'Ctrl-drag a Note to duplicate its current text. Click close to an arrow’s line or head to select it. Drag its endpoint or Bézier markers to reshape it. Connect labeled ports and use View → Data Links to inspect their accepted types.',
             'Use Group selection or draw a group frame. Grid snapping expands a drawn frame outward. A framed group includes objects that fit entirely inside it. Moving or resizing a card across the frame changes its membership. Drag the frame to move its current members together. If frames overlap, an object stays with its current group while it still fits. Older groups without saved frames keep their explicit membership.',
@@ -218,7 +219,7 @@ export const guide: DocChapter[] = [
           ] },
           { title: 'Why two files can behave differently', paragraphs: [
             'The extension describes the container. A decoder must also support the stream, camera compression, embedded preview, or features used by the file. Metadata Inspection can still show the file’s name, size and signature when a media preview is unavailable.',
-            'WAV import accepts structurally valid WAV containers, including PCM, floating-point audio, and compressed WAV encodings. Playback depends on the audio decoder. Research has its own WAV requirements for capture and transcription.',
+            'WAV import accepts structurally valid WAV containers, including PCM, floating-point audio, and compressed WAV encodings. Playback depends on the audio decoder. Use Development to inspect sound and attach a recording to Research through RAG. Legacy Research has separate WAV requirements for transcription.',
             'When a preview depends on a local renderer, the app can report a missing dependency. FFmpeg and FFprobe handle many media formats, ExifTool exposes embedded metadata, and some documents and models need format-specific tools.',
           ] },
         ],
@@ -312,8 +313,9 @@ export const guide: DocChapter[] = [
             'Connect Signal Button to Terminal and Terminal to Indicator. Send a pulse and approve the script. The indicator lights only on exit code 0.',
           ] },
           { title: 'Example · Link Inspection to Dataset', steps: [
-            'Connect Web’s URL or Sources’ Links to Link Inspection. Forge checks each address locally. To visit a page, choose Inspect page and confirm with Start inspection.',
-            'Connect Report to Dataset’s Data input. Each row describes one link. The report omits the original address, private parameter values and captured page content.',
+            'Connect Web’s URL or Sources’ Links to Link Inspection. Forge checks each address locally as it changes. Choose Inspect page to approve an isolated visit.',
+            'Connect Report to Dataset’s Data input. The summary has one row per link. Additional sheets share a run ID and link number. The report omits the original address, private parameter values and captured page content.',
+            'Export the selected sheet as CSV or TSV, or choose XLSX for the whole workbook. Send a Signal to Dataset for one CSV per sheet.',
           ] },
           { title: 'Example · Documentation to Saver', steps: [
             'Connect a File, Directory’s Files or Schematic’s Data to Assets. Combine file sources in Pool and connect its output to Assets. Enable Include .forge for a recoverable canvas.',
@@ -347,16 +349,23 @@ export const guide: DocChapter[] = [
         summary: 'Find one text file per supported event in the project’s .history folder. Use Logs for detailed application diagnostics.',
         sections: [
           { title: 'Which events are recorded', paragraphs: [
-            'History includes Documentation, Converter, Compressor, Metadata Cleaner, Framework export and Saver results along with each Indicator activation. Creating or restoring a full project archive and removing a project from Forge also have entries where the project folder is available.',
-            'Each line records the event time, cause, action or node, result, run UUID and Forge version. Search Logs by that UUID to trace the same pulse. Indicator entries use the shared arrival timestamp for their branch.',
+            'History includes Project Setup creations, Documentation, Converter, Compressor, Metadata Cleaner, Framework export and Saver results along with each Indicator activation. Creating or restoring a full project archive and removing a project from Forge also have entries where the project folder is available.',
+            'Each line records the UTC time, cause, action or node, result, reference, Forge version and initiator. Search Logs by the bracketed reference. For a signal chain it identifies the pulse. Indicator entries use the shared arrival timestamp for their branch.',
+          ] },
+          { title: 'Link Inspection', paragraphs: [
+            'A saved local check, a cleared report, a visit, a QR read or a public catalog or repository check creates a history entry. Agent checks and denied visits identify the requesting client. The entry records the operation and outcome without the address, page content or secrets.',
+            'Search Logs → Link Inspection by the reference in brackets. A history entry identifies the operation. Dataset uses runId and link number to connect the report sheets.',
           ] },
           { title: 'Identify the trigger', terms: [
+            ['Automatic', 'A connected link or the current inspection policy changed.'],
+            ['Agent', 'A check or request from the named MCP client.'],
+            ['Activated by', 'Look for User, User (scheduled) or Agent with the client name. Project Setup uses a separate reference for each successful file operation.'],
             ['Manual', 'An action started directly. Manual · <button name> identifies a pulse started by a Signal Button.'],
             ['Scheduled date', 'A pulse from a named Signal Schedule.'],
             ['One-shot timer and Repeating timer', 'A pulse from a named Signal Timer. Older history entries use Scheduled interval.'],
           ] },
         ],
-        related: ['diagnostic-logs', 'signal-chain', 'project-revisions'],
+        related: ['node-project-setup', 'diagnostic-logs', 'signal-chain', 'project-revisions'],
       },
       {
         id: 'workflow-troubleshooting', title: 'Troubleshoot empty or failed results',

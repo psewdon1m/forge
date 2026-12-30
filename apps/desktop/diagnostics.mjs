@@ -36,8 +36,7 @@ const prerequisiteWarnings = new Set([
   'TRANSCRIPTION_NO_SPEECH',
 ]);
 const privacyOperations = new Map([
-  ['redaction-find-masks', 'searchRedactionMasks'], ['semantic-review', 'reviewDisclosure'],
-  ['semantic-approve', 'approveDisclosure'], ['semantic-suggest-order', 'suggestDisclosureOrder'],
+  ['redaction-find-masks', 'searchRedactionMasks'],
 ]);
 const backgroundActions = new Map([
   ['editor-open-canvas-image', 'pipeline-preview'], ['pipeline-scope-pixels', 'pipeline-preview'],
@@ -152,8 +151,19 @@ export class DesktopDiagnostics {
     }
   }
 
+  aiActivity({ projectId, nodeId, operation, outcome, duration, revision, completed, failed, correlationId, trigger }) {
+    const errorCode = outcome === 'denied' ? 'FORBIDDEN' : outcome === 'error'
+      ? (operation === 'aiHistory' ? 'AI_HISTORY' : 'AI_WORKSPACE') : undefined;
+    return this.#record('ai-workspace', outcome, {
+      projectId, correlationId, errorCode, details: {
+        nodeId: validId(nodeId), operation: name(operation), trigger, durationMs: count(duration),
+        revision: count(revision), completed: count(completed), failed: count(failed),
+      },
+    });
+  }
+
   agentPermission(client, operation, outcome) {
-    if (!['Codex', 'Antigravity'].includes(client)) return;
+    if (!['Codex', 'Antigravity', 'Local'].includes(client)) return;
     return this.#record('workflow-step', outcome, {
       errorCode: outcome === 'denied' ? 'FORBIDDEN' : undefined,
       details: { operation: 'agent' + client + operation, trigger: 'agent' },
@@ -179,7 +189,10 @@ export class DesktopDiagnostics {
       : command === 'apply' && input?.change?.kind === 'insertTemplate' ? 'insertSpaceTemplate'
       : command === 'apply' && input?.change?.kind === 'editEditorCanvas' && input.change.templateId ? 'insertPipelineTemplate'
       : undefined;
-    let action = templateAction ? 'templates' : componentAction ? 'pipeline-components-install'
+    const setup = command === 'project-setup' ? new Map([
+      ['history', 'setupHistory'], ['readme', 'setupReadme'], ['agents', 'setupAgents'], ['ssh', 'setupSsh'],
+    ]).get(input?.action) : undefined;
+    let action = setup ? 'workflow-step' : templateAction ? 'templates' : componentAction ? 'pipeline-components-install'
       : metadata || privacyOperation ? 'run-metadata' : layoutMask ? 'workflow-step'
       : location || hardware || command === 'save-blocked-hosts' ? 'settings-save' : command === 'remove-recent' ? 'remove-project' : command;
     const autoRefresh = command === 'settings-save' ? input?.preferences?.desktop?.refreshImportedFiles : undefined;
@@ -190,6 +203,7 @@ export class DesktopDiagnostics {
       : addedType === 'forge.wavelength' ? 'addWavelengthMonitor'
       : addedType === 'forge.typing-trainer' ? 'addTypingTrainer'
       : addedType === 'forge.translation-trainer' ? 'addTranslationTrainer' : undefined;
+    if (addedOperation === 'addTranslationTrainer' || input?.change?.kind === 'editTranslationTrainer') return reply;
     const transferOperation = command === 'apply' && input?.change?.kind === 'paste' && input.change.pastedFromSchematic === true
       ? 'pasteFromSchematic'
       : command === 'apply' && input?.change?.kind === 'editScheme' && input.change.pastedFromSpace === true
@@ -202,7 +216,7 @@ export class DesktopDiagnostics {
       return reply;
     }
     const scopeOperations = imageScopeOperations.get(command);
-    const operation = templateOperation ?? transferOperation ?? addedOperation ?? privacyOperation ?? (intelligence ? (input?.fullVideo === true ? 'metadataFullVideo' : 'metadataIntelligence')
+    const operation = setup ?? templateOperation ?? transferOperation ?? addedOperation ?? privacyOperation ?? (intelligence ? (input?.fullVideo === true ? 'metadataFullVideo' : 'metadataIntelligence')
       : metadata ? metadataOperations.get(command)
       : command === 'save-blocked-hosts' ? 'saveBlockedHosts'
       : command === 'apply' && input?.change?.kind === 'editWorkflow' && [1, 2, 3, 4, 5, 6, 7].includes(input.change.config?.revisionSources)
@@ -252,11 +266,11 @@ export class DesktopDiagnostics {
       ? (reply.value === null && (location || cancelWithNull.has(action))) || (reply.value === false && (metadata || cancelWithFalse.has(action)))
       : code === 'CANCELLED' || code === 'IMPORT_CANCELED' || code === 'SEMANTIC_CANCELED' || code === 'PIPELINE_COMPONENT_CANCELED' || code === 'TRANSCRIPTION_CANCELED';
     const outcome = canceled ? 'canceled' : code === 'FORBIDDEN' ? 'denied' :
-      prerequisiteWarnings.has(code) || (metadata && code === 'SOURCE_CHANGED')
+      code === 'SETUP_EXISTS' || prerequisiteWarnings.has(code) || (metadata && code === 'SOURCE_CHANGED')
         ? 'warning' : reply.ok ? (code ? 'warning' : 'success') : 'error';
     const projectId = appActions.has(action) || command === 'template-remove' ? null :
       reply.value?.space?.projectId ?? reply.value?.projectId ?? input?.projectId ?? previousProjectId;
-    const correlationId = validId(reply.value?.pulse) ?? validId(input?.operationId) ?? randomUUID();
+    const correlationId = validId(reply.correlationId) ?? validId(reply.value?.pulse) ?? validId(input?.operationId) ?? randomUUID();
     void this.#record(action, outcome, { projectId, errorCode: code, correlationId, details });
     return reply.ok ? reply : { ...reply, error: { ...reply.error, correlationId } };
   }
@@ -286,8 +300,7 @@ export class DesktopDiagnostics {
     const canceled = errorCode === 'TERMINAL_STOPPED' || errorCode === 'TERMINAL_DECLINED';
     const outcome = canceled ? 'canceled' : partial ? 'warning' : errorCode ? 'error' : 'success';
     const mode = cleaning?.mode;
-    const operation = errorCode === 'WORKFLOW_RETIRED' ? 'retiredWorkflow'
-      : mode === 'safe' ? 'metadataCleanerSafe' : mode === 'uncompromising' ? 'metadataCleanerUncompromising' : layoutRun?.operation ?? type;
+    const operation = mode === 'safe' ? 'metadataCleanerSafe' : mode === 'uncompromising' ? 'metadataCleanerUncompromising' : layoutRun?.operation ?? type;
     return this.#record('workflow-step', outcome, {
       projectId, correlationId: pulse, errorCode,
       details: { nodeId: validId(nodeId), operation: name(operation), trigger, revision: count(revision),
@@ -354,6 +367,14 @@ export class DesktopDiagnostics {
     return this.#record('workflow-step', level === 'green' ? 'success' : 'warning', {
       projectId, errorCode: level === 'red' ? 'LINK_BLOCKED' : level === 'yellow' ? 'LINK_WARNING' : undefined,
       details: { nodeId: validId(nodeId), operation, durationMs: count(Math.round(performance.now() - started)) },
+    });
+  }
+
+  linkActivity({ projectId, nodeId, operation, outcome, errorCode, runId, started, agent, count: links }) {
+    return this.#record('workflow-step', outcome, {
+      projectId, errorCode, correlationId: runId,
+      details: { nodeId: validId(nodeId), operation, completed: count(links),
+        trigger: agent ? 'agent' : undefined, durationMs: count(Math.round(performance.now() - started)) },
     });
   }
 

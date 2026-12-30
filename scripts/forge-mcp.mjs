@@ -7,8 +7,8 @@ import { createConnection } from 'node:net';
 import path from 'node:path';
 
 const [client, profile = path.join(process.env.LOCALAPPDATA, 'Forge', 'Profile')] = process.argv.slice(2);
-if (!['Codex', 'Antigravity'].includes(client) || !path.isAbsolute(profile)) {
-  throw new Error('Usage: node forge-mcp.mjs Codex|Antigravity [absolute profile directory]');
+if (!['Codex', 'Antigravity', 'Local'].includes(client) || !path.isAbsolute(profile)) {
+  throw new Error('Usage: node forge-mcp.mjs Codex|Antigravity|Local [absolute profile directory]');
 }
 const session = randomUUID();
 const keyFile = path.join(profile, 'MCP', client + '.key');
@@ -56,20 +56,24 @@ const tools = [
       'cinema-play', 'cinema-pause', 'cinema-expand', 'cinema-restore', 'open', 'note', 'capture', 'test', 'setTime', 'delete',
       'proxy_status', 'status', 'set-proxy', 'disable-proxy', 'cancel-download', 'dismiss-download'] }, address: string, text: string, entryId: string,
       timeMs: { type: 'integer', minimum: 0 } }, ['projectId', 'revision', 'nodeId', 'operation']) },
-  { name: 'get_settings', description: 'Read desktop preferences and the settings revision.', inputSchema: object({}) },
+  { name: 'get_settings', description: 'Read desktop preferences and the settings revision. includeAI adds the initial compute profile, local runtime status and last model counts without contacting providers.',
+    inputSchema: object({ includeAI: { type: 'boolean' } }, []) },
   { name: 'set_settings', description: 'Save a preferences patch using the settings revision from get_settings.',
     inputSchema: object({ revision, preferences: object({ snapToGrid: { type: 'boolean' }, desktop: { type: 'object' } }, []) }) },
-  { name: 'agent_logs', description: 'Return recent access decisions, revocations, agent activity and workflow steps without file bodies or scripts.', inputSchema: object({}) },
+  { name: 'agent_logs', description: 'Read recent activity. Defaults to client permissions and agent actions. Use ai for all AI Workspace operations or research for Research diagnostics. Use setup for Project Setup results.',
+    inputSchema: object({ component: { type: 'string', enum: ['agents', 'ai', 'research', 'setup'] } }, []) },
   { name: 'components', description: 'Inspect optional components, install, cancel or remove a download. Forge confirms installation and removal.',
     inputSchema: object({ operation: { enum: ['status', 'install', 'cancel', 'remove'] }, component: { enum: ['sam3', 'owlVit', 'whisper', 'openUsd'] } }, []) },
   { name: 'remove_template', description: 'Remove a saved template by ID from the space or pipeline library.',
     inputSchema: object({ nodeId: string, canvasId: { enum: ['space', 'pipeline'] } }) },
+  { name: 'project_setup', description: 'Create one starter document on a saved project’s Project Setup card. Use history for the journal guide, readme for README.md or agents for AGENTS.md. Existing files are protected. SSH key creation requires the card in Forge.',
+    inputSchema: object({ projectId, revision, nodeId: string, operation: { enum: ['history', 'readme', 'agents'] } }) },
   { name: 'project_history', description: 'List saved project revisions and their timestamps.', inputSchema: object({ projectId, revision }) },
-  { name: 'check_link', description: 'Check a URL locally without navigating. Returns redacted findings and the host.',
-    inputSchema: object({ projectId, revision, address: string }) },
-  { name: 'analyze_node', description: 'Analyze connected inputs on image and audio monitors. Use timeMs and fftSize for audio. Use auto_mask with versionId on an imported Framework image. Analyze Palette, Metadata Inspection, Comparison or Link Inspection. For Comparison use inspect_node to get sources, then pass left and right selections with linkId, sourceRevision and versionId. For Link Inspection use operation deep for page analysis. For Metadata Inspection, run basic analysis first, then files, deep, forensic or intelligence with resultId and versionId. Use transcribe or objectQueries for installed models.',
+  { name: 'check_link', description: 'Check one address offline. Optional expectedHost and expectedObject compare the host and GitHub owner/repository. Returns a sanitized report with rule codes and coverage.',
+    inputSchema: object({ projectId, revision, address: string, expectedHost: string, expectedObject: string }, ['projectId', 'revision', 'address']) },
+  { name: 'analyze_node', description: 'Analyze connected inputs on image and audio monitors. Use timeMs and fftSize for audio. Use auto_mask with versionId on an imported Framework image. Analyze Palette, Metadata Inspection, Comparison or Link Inspection. For Comparison use inspect_node to get sources, then pass left and right selections with linkId, sourceRevision and versionId. For Link Inspection use local with connected links or one address and optional expectedHost and expectedObject. Read the saved report with inspect_node. Deep returns consent_required. Only the user can approve visits and catalog or repository reads in Forge. For Metadata Inspection, run basic analysis first, then files, deep, forensic or intelligence with resultId and versionId. Use transcribe or objectQueries for installed models.',
     inputSchema: object({ projectId, revision, nodeId: string, colors: { type: 'integer', minimum: 2, maximum: 20, multipleOf: 2 }, left: { type: 'object' },
-      right: { type: 'object' }, address: string, timeMs: { type: 'number' }, fftSize: { type: 'integer' }, versionId: string, resultId: string, objectQueries: { type: 'array', items: string }, transcribe: { type: 'boolean' }, language: { enum: ['auto', 'en', 'ru'] }, operation: { enum: ['local', 'deep', 'auto_mask', 'files', 'forensic', 'intelligence'] } }, ['projectId', 'revision', 'nodeId']) },
+      right: { type: 'object' }, address: string, expectedHost: string, expectedObject: string, timeMs: { type: 'number' }, fftSize: { type: 'integer' }, versionId: string, resultId: string, objectQueries: { type: 'array', items: string }, transcribe: { type: 'boolean' }, language: { enum: ['auto', 'en', 'ru'] }, operation: { enum: ['local', 'deep', 'auto_mask', 'files', 'forensic', 'intelligence'] } }, ['projectId', 'revision', 'nodeId']) },
   { name: 'add_reference', description: 'Create a Reference Monitor with Forge’s built-in chart at x and y on Space. Use preview_image to read it.',
     inputSchema: object({ projectId, revision, x: { type: 'number' }, y: { type: 'number' } }) },
   { name: 'draw_arrow', description: 'Draw or edit a Space arrow with absolute canvas points. Straight needs 2 points, Bézier needs 1 + 3 per segment.',
@@ -86,7 +90,7 @@ const tools = [
   { name: 'list_templates', description: 'List the profile template libraries and their required components.', inputSchema: object({}) },
   { name: 'save_template', description: 'Save an existing Space group with its members, internal links, files and component requirements.',
     inputSchema: object({ projectId, revision, nodeId: string, title: string }) },
-  { name: 'archive_project', description: 'Create a full project archive with its assets. Returns the archive location.', inputSchema: object({ projectId, revision }) },
+  { name: 'archive_project', description: 'Create a full archive with assets, .ssh and research data. Confirm inclusion of research data in Forge when prompted. Returns the archive location.', inputSchema: object({ projectId, revision }) },
   { name: 'save_project', description: 'Flush project edits and save the current revision.', inputSchema: object({ projectId, revision }) },
   { name: 'preview_image', description: 'Return an image preview of a Space file, a video first frame, a Reference Monitor or a Pipeline viewer. For Pipeline supply the Space node ID and the internal viewId.',
     inputSchema: object({ projectId, revision, nodeId: string, viewId: string }, ['projectId', 'revision', 'nodeId']) },
@@ -98,10 +102,10 @@ const tools = [
   { name: 'close_project', description: 'Return to Home after pending edits have finished.', inputSchema: object({ projectId, revision }) },
   { name: 'fit_all', description: 'Fit the current Space canvas to its window.', inputSchema: object({ projectId, revision }) },
   { name: 'stop_terminal', description: 'Stop a Terminal started by this MCP session.', inputSchema: object({ projectId, nodeId: string }) },
-  { name: 'space_action', description: 'Perform a single undoable Space action. Use ids for groupSelection, deleteSelection and setSpaceColors. Use id for disconnect, ungroup, renameGroup, resizeNode or setPaletteColors. Use size, label, color or colors as appropriate. Use editChecklist with items, editCalendar with entries and setMetadataData with detailed. Use insertTemplate with templateId and position, renameProject with title, and Directory operations with id and a relative folder array. Use editDataset with edit, editResearch with action, editGallery with items, editSources with links, editTypingTrainer and editTranslationTrainer with document, editWorkflow with config. Use moveSelection with placements, resizeGroup with frame, restoreRevision with revision. Undo and redo need only the kind.',
+  { name: 'space_action', description: 'Perform a single undoable Space action. Use ids for groupSelection, deleteSelection and setSpaceColors. Use id for disconnect, ungroup, renameGroup, resizeNode or setPaletteColors. Use size, label, color or colors as appropriate. Use editChecklist with items, editCalendar with entries and setMetadataData with detailed. Use insertTemplate with templateId and position, renameProject with title, and Directory operations with id and a relative folder array. Use editDataset with edit, editResearch for legacy research only, editGallery with items, editSources with links, editTypingTrainer with document, editWorkflow with config. Use moveSelection with placements, resizeGroup with frame, restoreRevision with revision. Undo and redo need only the kind.',
     inputSchema: object({ projectId, revision, action: object({
       kind: { enum: ['undo', 'redo', 'groupSelection', 'ungroup', 'renameGroup', 'deleteSelection', 'disconnect', 'resizeNode', 'setSpaceColors', 'setPaletteColors', 'editChecklist', 'editCalendar', 'setMetadataData', 'renameProject', 'setSpaceColor', 'insertTemplate', 'setDirectoryFolder', 'setDirectoryExclusion', 'editDataset', 'editResearch', 'editGallery', 'editSources',
-        'editTypingTrainer', 'editTranslationTrainer', 'editWorkflow', 'restoreRevision', 'moveSelection', 'resizeGroup'] },
+        'editTypingTrainer', 'editWorkflow', 'restoreRevision', 'moveSelection', 'resizeGroup'] },
       edit: { type: 'object' }, action: { type: 'object' }, document: { type: 'object' }, config: { type: 'object' },
       links: { type: 'array', items: object({ url: string, title: string }, ['url']) },
       placements: { type: 'array', items: { type: 'object' } }, frame: { type: 'object' }, revision,
@@ -129,11 +133,15 @@ const tools = [
     inputSchema: object({ projectId, revision, nodeId: string, paths: { type: 'array', minItems: 1, maxItems: 50, items: string }, x: { type: 'number' }, y: { type: 'number' } }, ['projectId', 'revision', 'paths']) },
   { name: 'open_canvas', description: 'Open Space or a node workspace using its Space node ID. Works for Pipeline, Schematic, Framework, Web, Cinema and other openable nodes. Read get_project after switching.',
     inputSchema: object({ projectId, revision, canvasId }) },
-  { name: 'inspect_node', description: 'Inspect a Space node. Reads Terminal output, Framework frames and jobs, linked files, Comparison sources, Pipeline outputs, checklist tasks and calendar entries. Does not return file bodies.',
+  { name: 'inspect_node', description: 'Inspect a Space node. AI cards expose settings, readyRevision and counts without chat text or source details. Reads saved Link Inspection reports, Terminal output, Framework frames and jobs, linked files, Comparison sources, Pipeline outputs, checklist tasks and calendar entries. Does not return file bodies.',
     inputSchema: object({ projectId, revision, nodeId: string }) },
   { name: 'get_project', description: 'Read Home or the active Forge canvas, selected nodes, note text, links and revision. Requests permission once per client and Forge profile. File bodies are excluded.',
     inputSchema: object({}) },
-  { name: 'describe_nodes', description: 'List supported node kinds, ports and settings on the active canvas. Use exact kind and port identifiers.',
+  { name: 'configure_ai', description: 'Change one AI Workspace card setting with user confirmation. Development accepts mode, depth, paused. RAG accepts semantic, paused. Project Settings accepts profile, paused. Call inspect_node for current values and readyRevision. Does not grant access or run a Snapshot.',
+    inputSchema: object({ projectId, revision, nodeId: string,
+      setting: { type: 'string', enum: ['mode', 'depth', 'paused', 'semantic', 'profile'] },
+      value: { anyOf: [{ type: 'boolean' }, { type: 'string', enum: ['Live', 'Snapshot', 'Basic', 'Standard', 'Deep', 'Custom', 'Eco', 'Balanced', 'Performance'] }] } }) },
+  { name: 'describe_nodes', description: 'List supported node kinds, ports and settings on the active canvas. Use exact kind and port identifiers. Research uses study. Project Setup uses projectSetup and project_setup. Use inspect_node for AI status and configure_ai for card settings.',
     inputSchema: object({ projectId }) },
   { name: 'validate_graph', description: 'Check a graph edit without saving. Add nodes using local keys, link keys or existing IDs. Omit x and y for automatic placement. For existing nodes use id with optional x, y or settings. Review displaced links before enabling replaceInputs. On Space, layout accepts settings.frames and settings.jobs. Pipeline Export accepts delivery: sdrPng or linearExr.',
     inputSchema: object({ projectId, revision, canvasId,
@@ -172,7 +180,8 @@ async function request(name, args, signal) {
   });
 }
 
-server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
+const availableTools = tools.filter(tool => tool.name !== 'git');
+server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: availableTools }));
 server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
   let result;
   try {

@@ -10,6 +10,8 @@ New events can record the application version, duration, project and node UUIDs,
 
 ## Editor
 
+Choose **Project Setup** in Logs for journal guide, README, agent instructions and SSH key pair creation. A conflict produces a warning with `SETUP_EXISTS`. Successful actions write a project `.history` entry with the same reference and the initiator. Search by reference to match the two records. The event omits key names and file contents. Use `agent_logs` with `component: setup` to read these events through MCP.
+
 Choose **Editor** in Logs to find video renders and failed writes of photo or video adjustments. **Save Editor adjustments** records the project ID, node ID and `EDITOR_DRAFT_SAVE`. Repeated failures for the same node are throttled. Successful adjustment saves and preview frames generate no event. The adjustment values stay in the project database.
 
 **Render Editor video** records the initiating action, elapsed time and the final or last attempted encoding and decoding backend. The fallback field appears when the render switches processing paths. **Settings → Performance → View render logs** opens only those render events. Live effects can use a GPU or software path independently of encoding.
@@ -48,15 +50,23 @@ Choose **Image scopes** in Logs or **View image scope logs** in **Settings → P
 
 Events use controlled operation names and error codes. Model prompts, clicked coordinates, media, local paths and model download URLs are excluded from the audit export.
 
+## AI Workspace and Agents
+
+Use **Settings → AI → View AI logs** or search for `component:ai workspace`. Model checks, sign-in, disconnection, managed engine changes and setup belong to the profile. Project events include Development revisions, RAG updates, findings, tool requests and policy changes. A canceled confirmation leaves the setting unchanged. A completed revision with gaps requires a coverage check in Inspect.
+
+**Agents** includes Local, Codex and Antigravity permission decisions and agent-initiated operations. **Research** includes answers, extracts, findings, measurements and earlier transcription events. The MCP tool `agent_logs` accepts `agents` (default), `ai` or `research` as its component.
+
+Match the correlation ID in Logs to the ID in brackets in the project’s `.history` files. A tool call shares its parent turn’s ID. A Snapshot uses its Signal pulse. AI entries use fixed action labels and outcomes. They omit prompts, source bodies, URLs, paths, command output and client error text. Routine status polling writes no event. Profile changes and read-only file listings stay outside the project journal. Check write permissions if an AI_HISTORY error appears. Verify the current state before retrying a change.
+
 ## Research and practice nodes
 
 Choose **Research** in Logs to find audio transcription attempts. Use the result, duration and event reference to follow up. The diagnostic record omits the recording, transcript and provider address. A canceled run has the canceled outcome. Missing local Whisper and a run with no detected speech are warnings.
 
-Choose **Practice** in Logs or **View practice logs** in **Settings → Workspace** to find creation and save events for Typing Trainer and Translation Trainer. The diagnostics omit passages, answers and result values.
+Choose **Practice** in Logs or **View practice logs** in **Settings → Workspace** to find creation and save events for Typing Trainer. The diagnostics omit passages, answers and result values.
 
 ## File analysis
 
-Use **Metadata** in Logs or **View Metadata logs** in **Settings → File analysis** to filter those events. Metadata Inspection records the result and duration of extended scans and exports. Search **component:Privacy** for redaction mask searches and verified render results. A saved retired workflow that received a Signal can produce **Stop a retired workflow**. Search **component:Dataset** for worksheet export from Signal. Progress polls and preview reads are omitted. Metadata Cleaner records Safe or Uncompromising along with the completed and failed file counts. Historical and compatibility runs can show Balance or Full. A partial batch is logged as a warning. Open the linked Dataset for per-file details, including PDFs withheld because page rendering failed, and the field groups removed from successful files.
+Use **Metadata** in Logs or **View Metadata logs** in **Settings → File analysis** to filter those events. Metadata Inspection records the result and duration of extended scans and exports. Search **component:Privacy** for redaction mask searches and verified render results. Search **component:Dataset** for worksheet export from Signal. Progress polls and preview reads are omitted. Metadata Cleaner records Safe or Uncompromising along with the completed and failed file counts. Historical and compatibility runs can show Balance or Full. A partial batch is logged as a warning. Open the linked Dataset for per-file details, including PDFs withheld because page rendering failed, and the field groups removed from successful files.
 
 **Prepare signed Metadata runtime** records the result of an installation attempt and identifies descriptor, download or installer failures. Settings shows the current state and lets the user retry. The event payload omits metadata values, source or destination paths, recognition prompts and reports.
 

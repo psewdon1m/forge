@@ -141,27 +141,42 @@ export const applicationChapters: DocChapter[] = [
         related: ['project-lifecycle'],
       },
       {
+        id: 'settings-ai', title: 'AI connections', action: 'ai',
+        summary: 'Use a profile-wide Codex, Google or local model connection.',
+        sections: [{ title: 'Connections', paragraphs: [
+          'Initial profile for new AI projects sets the starting resource budget. Change an existing project from Project Settings on Space. Offline component checks show files and caches found on this computer.',
+          'Manage agents opens the MCP grants for Local, Codex and Antigravity. Each Agent chat has separate tool switches. View AI logs shows connection checks, indexing and tool activity.',
+          'Choose Check to discover an existing ChatGPT or Google session. Sign in only when needed. The client owns credentials. Disconnect prevents new calls in Forge. It keeps the external account signed in.',
+          'Local uses a loopback Atomic Engine server. Check its port or start the managed Qwen installation. The displayed window comes from the model server. A cloud budget is an estimate for the context assembled by Forge.',
+          'OpenAI and Google are restricted to Agent until isolation of their native tools and account memory can be verified. Research can use Local or Evidence Only. Mind uses an offline Docker image with a separate local inference relay.',
+          'A project ZIP includes the research database, copied sources, findings and conversations. Treat it as sensitive. The model weights, client credentials and extra directory grants stay outside it.',
+        ] }],
+        related: ['agent-ai','node-development','node-rag','node-study','node-agent','node-project-settings'],
+      },
+      {
         id: 'settings-workspace', title: 'Workspace preferences', action: 'workspace',
         summary: 'Set up canvas navigation and choose when imported file cards update.',
-        keywords: 'Tab menu Recents drag preview drop pointer address color auto refresh source changes external files live import settings blocked hosts link inspection Indicator signal Framework rulers guides accent panel border schematic export pdf canvas logs clipboard copy image translation typing practice',
+        keywords: 'Project Setup journal SSH AGENTS.md Tab menu Recents drag preview tilt drop pointer address color auto refresh source changes external files live import settings blocked hosts link inspection Indicator signal Framework rulers guides accent panel border schematic export pdf canvas logs clipboard copy image typing practice',
         sections: [{ title: 'Canvas and file options', terms: [
           ['Snap to grid', 'Align supported moves and sizes to the grid. Existing nodes follow the point you grabbed. Dropping a new node or template from the Tab menu places its top-left corner at the exact pointer position. You can also toggle the grid from the canvas.'],
+          ['Tab menu', 'Drag from the menu in Space, Schematic or Pipeline. Preview tilt follows movement and scales with item size. In Space and Pipeline, Recents appears after the first insertion. The node list and template library scroll independently.'],
+          ['Project Setup', 'Create starter documents or SSH keys on the Space card. View Project Setup logs shows creation results and conflicts. Match successful events to .history by reference.'],
           ['Grid spacing', 'Set the grid in Space and Schematic. Choose 8, 16, 24, 32, 48 or 64 px. The default is 16 px.'],
           ['Show minimap', 'Show the navigable overview in Space, Schematic and Pipeline. It is on by default.'],
           ['Auto-refresh imported files', 'On by default. Space and Schematic files follow changes at the original path, including replacements written by Saver, and publish updated versions to connected nodes. Turning this off pauses that refresh. Directory continues to read its selected folder live.'],
           ['Framework workspace settings', 'Open the Workspace settings panel in Framework to change colors, rulers and snapping for that canvas. Panels dock to the sides or move and scale with the artwork. Forge stores these choices with the project.'],
           ['Framed groups', 'In Space, Schematic and Pipeline, a card belongs to a framed group while its full bounds fit inside. Drawn frames snap outward so the enclosed selection stays inside. View Canvas logs to find recorded membership changes on Space.'],
-          ['Link Inspection', 'Under Settings → Workspace → Link Inspection, enter one exact domain per line and choose Save blocked hosts. List subdomains separately. The list applies to this profile across all projects. Web, Sources and Cinema color the address text after a local check. Green allows loading, yellow asks for approval and red blocks loading.'],
-          ['File → Agents', 'Open the agent guide, copy the configuration for Codex or Antigravity and manage permissions separately. Settings → Workspace → Manage agents opens the same page.'],
+          ['Link Inspection', 'Under Settings → Workspace → Link Inspection, enter one exact domain per line and choose Save blocked hosts. List subdomains separately. The list applies to this profile across all projects. Web, Sources and Cinema color the address text after a local check. Saving the list cancels active inspections and refreshes open Link Inspection inputs. Green means no local warnings, yellow asks for review and red blocks loading.'],
+          ['File → Agents', 'Open the agent guide, copy the configuration for Codex or Antigravity and manage permissions separately. Link Inspection gives agents local checks and saved reports. Approve network operations in the node. Settings → Workspace → Manage agents opens the same page.'],
           ['View Indicator logs', 'Find a flash by its node ID or follow the same signal through the workflow using its reference.'],
           ['Templates', 'Use File → Templates to manage your personal Space and Pipeline libraries. Drag a template from the right of the matching canvas menu to preview its connections and size. View template logs shows saves, insertions and deletions.'],
           ['View import logs', 'See results by dialog, drag and drop or clipboard, including drops rejected before copying starts. For the dialog, processing time starts after file selection and ends before the preview appears.'],
           ['View Schematic logs', 'Find Schematic graph edits, transfers from Space, and PDF and JSON activity.'],
           ['View Copy image logs', 'Check whether Forge wrote the selected image to the system clipboard.'],
-          ['Practice nodes', 'Set typing and translation options inside each trainer’s Practice settings. Find trainer creation and saves with View practice logs.'],
+          ['Practice nodes', 'Choose exercises in Typing Trainer’s Practice settings. Find creation and save events with View practice logs.'],
           ['View Framework logs', 'See imports, Auto Mask, automatic workspace saves and exports from Framework.'],
         ] }],
-        related: ['group-templates', 'space-navigation', 'scheme-canvas', 'live-file-sources', 'node-layout', 'node-translation-trainer', 'diagnostic-logs'],
+        related: ['group-templates', 'space-navigation', 'scheme-canvas', 'live-file-sources', 'node-layout', 'node-typing-trainer', 'diagnostic-logs'],
       },
       {
         id: 'settings-performance', title: 'Performance preferences', action: 'performance',
@@ -321,7 +336,7 @@ export const applicationChapters: DocChapter[] = [
         summary: 'Keep a verified copy of the project and its history when moving or protecting work.',
         sections: [
           { title: 'Archive the project', steps: [
-            'Save pending edits. Use File → Archive for a full ZIP in the project’s .archive folder, or Settings → Storage & backups → Export project to choose a backup destination.',
+            'Save pending edits. Use File → Archive for a full ZIP in the project’s .archive folder. It includes .ssh and its private keys. When Forge asks about research data, confirm to include sources, indexes, findings and chats or cancel the archive. Settings → Storage & backups → Export project uses separate backup rules.',
             'Keep the ZIP in a location you can reach after moving or losing the original project. The archive preserves project references and versions needed by the backed-up state.',
           ] },
           { title: 'Restore to a new location', steps: [
@@ -341,7 +356,7 @@ export const applicationChapters: DocChapter[] = [
       {
         id: 'diagnostic-logs', title: 'Read and manage Logs', action: 'logs',
         summary: 'Use File → Logs to find warnings, errors and details about what Forge was doing.',
-        keywords: 'debug error warning info diagnostics logs retention cleanup export audio analysis oscilloscope waveform trigger settings calendar timer repeat saver destination source refresh editor draft save video render nvenc gpu cpu fallback layout import frames job files svg pipeline model install image scopes exposure false color stop zone zebra reference monitor wavelength exact webgpu group membership templates save insert delete rate limit stable github research transcription whisper html vless proxy sources typing cinema chat capture frame schematic framework export pdf',
+        keywords: 'debug error warning info diagnostics logs retention cleanup export audio analysis oscilloscope waveform trigger settings calendar timer repeat saver destination source refresh editor draft save video render nvenc gpu cpu fallback layout import frames job files svg pipeline model install image scopes exposure false color stop zone zebra reference monitor wavelength exact webgpu group membership templates save insert delete rate limit stable github ai workspace development rag agent mcp qwen research transcription whisper html vless proxy sources typing cinema chat capture frame schematic framework export pdf',
         sections: [
           { title: 'Investigate an event', steps: [
             'Open Logs and filter by level or search by text. Click the filter in the title-bar path to switch components or show all events. A change of filter closes the current event and starts at the newest matching page. Debug and Info help reconstruct what happened. Warning and Error draw attention to failures or recoverable problems.',
@@ -361,9 +376,11 @@ export const applicationChapters: DocChapter[] = [
             ['Copy image to clipboard', 'Find the result and duration of writing a Space image as PNG to the system clipboard. File names and image pixels stay out of Logs.'],
             ['Open HTML preview', 'Find errors while reading a local HTML file to open its isolated preview. The record omits the HTML contents and preview address.'],
             ['Components shortcut', 'Find installation, cancellation and removal events for SAM 3, OWL-ViT, Whisper and OpenUSD. Prepare built-in components records unpacking of the bundled tools on a managed installation.'],
-            ['Research shortcut', 'Find audio transcription attempts, including cancellations, a missing component and provider errors. The event stores the result, duration and context IDs. The WAV, transcript and provider address stay out of Logs.'],
+            ['AI Workspace shortcut', 'Use component:ai workspace for profile checks, Live and Snapshot updates, RAG indexing, Research and Agent activity. A project .history record carries the correlation ID in brackets. Input text, file paths, URLs and model replies stay out of these records.'],
+            ['Agents shortcut', 'Use component:agents for Local, Codex and Antigravity access decisions, MCP work and Agent tool calls.'],
+            ['Research shortcut', 'Find answers, evidence extraction, findings, measurements and earlier audio transcription attempts, including cancellations, a missing component and provider errors. The event stores the result, duration and context IDs. The WAV, transcript and provider address stay out of Logs.'],
             ['Updates shortcut', 'Find verification and preparation failures and temporary GitHub limits. A rate-limit event shows the earliest full check time and whether the installed release was verified. Open the event from Settings → Updates.'],
-            ['Link Inspection shortcut', 'Review local checks, navigation decisions, blocked host list changes, page inspections and report updates. A green result is successful. Yellow and red both appear as warnings. Look for LINK_WARNING for yellow and LINK_BLOCKED for red. Events omit addresses, host lists, page text and screenshots.'],
+            ['Link Inspection shortcut', 'Review local checks, navigation decisions, blocklist changes, visits, QR reads, Mozilla catalog checks, GitHub reads and report updates. LINK_WARNING means review, LINK_BLOCKED marks a block, LINK_INCOMPLETE marks missing coverage and LINK_CONSENT_REQUIRED marks a denied request. Search by the reference in .history. Events omit addresses, host lists, page text and screenshots.'],
             ['Web shortcut', 'Find hard reload requests in Web and the result of changing VLESS for a Web card, Sources node or saved link. URLs and proxy credentials stay out of Logs.'],
           ] },
           { title: 'Schematic and Cinema', terms: [
@@ -376,6 +393,7 @@ export const applicationChapters: DocChapter[] = [
           { title: 'Framework imports and exports', terms: [
             ['Framework shortcut', 'Filter to Framework image imports, Auto Mask, workspace saves and exports. Successful automatic saves are Debug events.'],
             ['Export results', 'Quick export, Render frames, individual jobs and active jobs have distinct events. Details include the trigger, duration and file or job counts where available. A batch that writes some files and fails other jobs is a warning. Export Manager shows the failing jobs.'],
+            ['Project Setup', 'Filter by Project Setup to find file creation attempts and conflicts. Match the reference of a successful action to .history. Entries omit key names and contents.'],
             ['Project history', 'Actual Framework export runs are also recorded in the project’s .history. Match a history entry’s run UUID to its Logs reference.'],
           ] },
           { title: 'Pipeline models and image scopes', terms: [
@@ -387,7 +405,7 @@ export const applicationChapters: DocChapter[] = [
             ['Analyze audio overview', 'An issue while preparing Spectrum, Spectrogram or Audio Waveform. A connected file missing an audio track is reported as a warning.'],
             ['Read Oscilloscope samples', 'An issue reading the selected portion of a track. Routine playback and repeated background failures are throttled or omitted.'],
             ['Build playback waveform', 'An issue extracting audio for the player timeline. A silent video can play with just its video timeline.'],
-            ['Practice shortcut', 'Find creation and save events for Typing Trainer and Translation Trainer. Prompts, answers and result values stay out of Logs. Open it from Workspace settings with View practice logs.'],
+            ['Practice shortcut', 'Find creation and save events for Typing Trainer. Prompts, answers and result values stay out of Logs. Open it from Workspace settings with View practice logs.'],
             ['Set or reset the default project folder', 'The result of changing the first-save location. Profile diagnostics omit the folder path.'],
             ['Enable or disable imported file auto-refresh', 'The result of changing the Workspace preference in this profile.'],
           ] },
@@ -405,7 +423,7 @@ export const applicationChapters: DocChapter[] = [
             ['Metadata Inspection Data mode', 'A log entry records switching the linked Dataset between a public summary and private inspection details. The event omits the report data.'],
             ['Metadata Inspection', 'Logs records completed deep and forensic scans, import observations, content and full-video analyses, and report or asset exports. A canceled analysis or export is shown as canceled.'],
             ['Metadata Cleaner', 'Open the Cleaner workflow step for its mode, completed and failed counts, trigger and duration. A partial batch has a warning and no completion signal. The connected Dataset identifies the failed inputs, including PDFs that could not be flattened.'],
-            ['Privacy', 'Search component:Privacy for Content Redaction mask searches, approvals and verified renders. A retired node blocked from running is also recorded here. Source excerpts and recognition terms stay out of Logs.'],
+            ['Privacy', 'Search component:Privacy for Content Redaction mask searches, approvals and verified renders. Source excerpts and recognition terms stay out of Logs.'],
             ['Dataset', 'Search component:Dataset for workbook exchanges and Signal runs that publish one CSV per worksheet.'],
             ['Signed Metadata runtime', 'A preparation event identifies a descriptor, download or installation failure. Use File analysis in Settings to check the component and retry. Logs omit metadata values, prompts, extracted text, file names and paths.'],
           ] },

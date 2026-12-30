@@ -66,12 +66,9 @@ function value(reply) {
 }
 const view = page => request(page, 'view').then(value);
 
-async function openCard(page, nodeId) {
-  await button(page, 'Fit all').click();
-  await page.locator(`.react-flow__node[data-id="${nodeId}"]`).dblclick();
-  const panel = page.getByRole('region', { name: 'Git', exact: true });
-  await expect(panel).toBeVisible();
-  return panel;
+async function checkHidden(page, nodeId) {
+  await expect(page.getByLabel('Space canvas', { exact: true })).toBeVisible();
+  await expect(page.locator(`.react-flow__node[data-id="${nodeId}"]`)).toHaveCount(0);
 }
 
 let app;
@@ -82,57 +79,50 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Git qualification');
   await button(page, 'Create project').click();
-  await chromeCommand(page, 'New node', 'Git');
-  await expect(page.getByText('1 objects · 0 links')).toBeVisible();
+  await button(page, 'New node').click();
+  const menu = page.getByRole('menu', { name: 'New node' });
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: /^(Recent: )?(Git|Translation Trainer)$/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  const initial = await view(page);
+  const node = { id: randomUUID(), label: 'Git', position: { x: 100, y: 100 },
+    content: { kind: 'portal', typeId: 'forge.git', plainId: randomUUID(), schemaVersion: 1, payload: '{}' } };
+  value(await request(page, 'apply', { projectId: initial.space.projectId, baseRevision: initial.revision,
+    operationId: randomUUID(), change: { kind: 'add', node } }));
   const original = await view(page);
-  const gitNode = original.space.nodes.find(node => node.content.typeId === 'forge.git');
-  const card = { projectId: original.space.projectId, nodeId: gitNode.id };
-  let panel = await openCard(page, card.nodeId);
-  await expect(button(panel, 'Choose repository')).toBeEnabled();
-  assert.equal(value(await request(page, 'gitRead', { ...card, repository })), null, 'IPC cannot take a repository from the renderer');
+  const card = { projectId: original.space.projectId, nodeId: node.id };
+  await checkHidden(page, card.nodeId);
+  const read = () => request(page, 'gitRead', card).then(value);
+  const mutate = async action => value(await request(page, 'gitMutate', { ...card, action, revision: (await read()).revision }));
+  const diff = async side => value(await request(page, 'gitDiff', { ...card, side, path: 'changes.txt', revision: (await read()).revision }));
+  assert.equal(value(await request(page, 'gitRead', { ...card, repository })), null);
   await select(app, project);
-  await button(panel, 'Choose repository').click();
-  await expect(panel.getByRole('alert')).toContainText('own .git directory');
+  assert.equal((await request(page, 'gitBind', card)).error.code, 'GIT_REPOSITORY');
   await select(app, repository);
-  await button(panel, 'Choose repository').click();
-  await expect(panel.getByRole('heading', { name: 'Fixture worktree' })).toBeVisible();
-  await expect(panel.getByText('Working tree is clean.')).toBeVisible();
-  assert.equal(value(await request(page, 'gitRead', card)).head, baseHead);
+  assert.equal(value(await request(page, 'gitBind', card)).repositoryName, 'Fixture worktree');
+  assert.equal((await read()).head, baseHead);
   assert.equal((await request(page, 'gitRead', { ...card, projectId: randomUUID() })).error.code, 'PROJECT_CHANGED');
 
   await writeFile(file, 'approved from Forge\n');
-  await button(panel, 'Refresh').click();
-  const row = panel.getByRole('listitem').filter({ hasText: 'changes.txt' });
-  await expect(row).toBeVisible();
-  await panel.getByLabel('Local branches').selectOption('feature');
-  await expect(button(panel, 'Switch branch')).toBeDisabled();
-  const dirty = value(await request(page, 'gitRead', card));
-  await button(row, 'Unstaged diff').click();
-  await expect(panel.getByRole('region', { name: 'Selected diff' })).toContainText('+approved from Forge');
-  await button(row, 'Stage').click();
-  await expect(row).toContainText('Staged · modified');
-  await button(row, 'Staged diff').click();
-  await expect(panel.getByRole('region', { name: 'Selected diff' })).toContainText('-base');
+  const dirty = await read();
+  assert.equal(dirty.entries.find(item => item.path === 'changes.txt').unstaged, 'modified');
+  assert.match((await diff('unstaged')).text, /\+approved from Forge/);
+  const stage = { kind: 'stage', path: 'changes.txt' };
+  assert.equal((await mutate(stage)).entries.find(item => item.path === 'changes.txt').staged, 'modified');
+  assert.match((await diff('staged')).text, /-base/);
   const stale = await request(page, 'gitMutate', { ...card, action: { kind: 'stage', path: 'changes.txt' }, revision: dirty.revision });
   assert.equal(stale.error.code, 'GIT_CHANGED');
-  await button(row, 'Unstage').click();
-  await expect(row).toContainText('Unstaged · modified');
-  await button(row, 'Stage').click();
-  await expect(row).toContainText('Staged · modified');
-  await panel.getByLabel('Author name').fill('Forge fixture');
-  await panel.getByLabel('Author email').fill('forge@example.invalid');
-  await panel.getByLabel('Commit message').fill('Reviewed commit');
-  await button(panel, 'Commit staged changes').click();
-  await expect(panel.getByText('Reviewed commit')).toBeVisible();
-  await expect(panel.getByText('Working tree is clean.')).toBeVisible();
+  assert.equal((await mutate({ ...stage, kind: 'unstage' })).entries.find(item => item.path === 'changes.txt').unstaged, 'modified');
+  await mutate(stage);
+  const committed = await mutate({ kind: 'commit', authorName: 'Forge fixture', authorEmail: 'forge@example.invalid', message: 'Reviewed commit' });
+  assert.equal(committed.history[0].subject, 'Reviewed commit');
+  assert.equal(committed.entries.length, 0);
   const committedHead = git('rev-parse', 'HEAD');
   assert.notEqual(committedHead, baseHead);
   assert.equal(git('log', '-1', '--format=%s%n%an%n%ae'), 'Reviewed commit\nForge fixture\nforge@example.invalid');
   assert.equal(git('show', 'HEAD:changes.txt'), 'approved from Forge');
 
-  await panel.getByLabel('Local branches').selectOption('feature');
-  await button(panel, 'Switch branch').click();
-  await expect(panel.getByText('feature · ' + featureHead.slice(0, 12))).toBeVisible();
+  assert.equal((await mutate({ kind: 'switchBranch', branch: 'feature' })).head, featureHead);
   assert.equal(await readFile(file, 'utf8'), 'feature\n');
   await assert.rejects(readFile(path.join(repository, 'forge-hook-marker')), { code: 'ENOENT' });
 
@@ -142,8 +132,6 @@ try {
   assert.throws(() => git('merge', 'main'), error => error.status === 1);
   const conflicted = await readFile(file, 'utf8');
   assert.match(conflicted, /<<<<<<< HEAD/);
-  await button(panel, 'Refresh').click();
-  await expect(panel.getByText('Resolve merge conflicts', { exact: false })).toBeVisible();
   const conflictState = value(await request(page, 'gitRead', card));
   assert.equal(conflictState.conflicted, true);
   const indexPath = path.join(repository, '.git', 'index');
@@ -165,9 +153,9 @@ try {
   await select(app, project);
   await chromeCommand(page, 'File', 'Projects');
   await button(page, 'Open project').click();
-  panel = await openCard(page, card.nodeId);
-  await expect(panel.getByText('feature · ' + featureHead.slice(0, 12))).toBeVisible();
-  await expect(panel.getByText('Working tree is clean.')).toBeVisible();
+  await checkHidden(page, card.nodeId);
+  assert.equal((await read()).head, featureHead);
+  assert.equal((await read()).entries.length, 0);
   await app.close();
 
   app = await launch('Restored profile');
@@ -183,16 +171,13 @@ try {
   const recovered = await view(page);
   const recoveredGit = recovered.space.nodes.find(node => node.content.typeId === 'forge.git');
   assert.notEqual(recovered.space.projectId, card.projectId);
-  panel = await openCard(page, recoveredGit.id);
-  await expect(button(panel, 'Choose repository')).toBeEnabled();
-  assert.equal(value(await request(page, 'gitRead', { projectId: recovered.space.projectId, nodeId: recoveredGit.id })), null);
+  const restoredCard = { projectId: recovered.space.projectId, nodeId: recoveredGit.id };
+  await checkHidden(page, recoveredGit.id);
+  assert.equal(value(await request(page, 'gitRead', restoredCard)), null);
   await select(app, repository);
-  await button(panel, 'Choose repository').click();
-  await expect(panel.getByText('feature · ' + featureHead.slice(0, 12))).toBeVisible();
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(760, 720));
-  assert.equal(await panel.evaluate(element => element.scrollWidth <= element.clientWidth + 1), true);
-  await button(panel, 'Disconnect').click();
-  await expect(button(panel, 'Choose repository')).toBeEnabled();
+  assert.equal(value(await request(page, 'gitBind', restoredCard)).head, featureHead);
+  value(await request(page, 'gitUnbind', restoredCard));
+  assert.equal(value(await request(page, 'gitRead', restoredCard)), null);
   assert.equal(git('rev-parse', 'HEAD'), featureHead);
 
   await writeFile(path.join(run, 'observations.json'), JSON.stringify({
@@ -200,7 +185,7 @@ try {
     nativeDirectorySelectionRequired: true, phaseDiffsVerified: true, staleRevisionDenied: true,
     stageUnstageCommitAndCheckoutVerified: true, localHookAndFiltersBypassed: true,
     conflictIndexAndWorktreePreserved: true, reopenedSameDeviceBinding: true,
-    restoredCardRequiredNewBinding: true, disconnectedWithoutMutatingRepository: true, narrowPanelFits: true,
+    restoredCardRequiredNewBinding: true, disconnectedWithoutMutatingRepository: true, legacyCardHidden: true,
   }, null, 2) + '\n');
   console.log('Git Desktop PASS. Evidence: ' + run);
 } finally {

@@ -13,7 +13,8 @@ export type AgentRequest = {
   kind: 'request'; id: string; name: string; projectId: string; client: string; session: string;
   args: { projectId?: string; revision?: number; canvasId?: string; nodes?: NodeSpec[]; links?: LinkSpec[];
     replaceInputs?: boolean; planId?: string; nodeId?: string; parent?: string; title?: string;
-    background?: boolean;
+    includeAI?: boolean;
+    background?: boolean; setting?: string; value?: boolean | string;
     versionId?: string;
     fftSize?: number;
     sheet?: number;
@@ -29,7 +30,7 @@ export type AgentRequest = {
     edit?: import('./project-api').DatasetWorkbookEdit;
     index?: number;
     layoutExport?: import('../../apps/desktop/layout-export-config.mjs').LayoutExportRequest;
-    operation?: string; address?: string; component?: string; preferences?: import('./project-api').PreferencesPatch;
+    operation?: string; address?: string; expectedHost?: string; expectedObject?: string; component?: string; preferences?: import('./project-api').PreferencesPatch;
     ids?: string[]; points?: ProjectPosition[]; frame?: import('./project-api').ProjectGroupFrame;
     route?: 'straight' | 'orthogonal'; document?: SchemeDocument; colors?: import('./project-api').PaletteColors;
     left?: import('./project-api').ComparisonSelection; right?: import('./project-api').ComparisonSelection;
@@ -70,7 +71,7 @@ const pipelinePorts = (kind: SchemeKind) => ({
     ...(kind === 'shapeMask' ? ['mask'] : []),
   ],
 });
-const excluded = new Set(['referenceMonitor', 'semanticDeidentification']);
+const excluded = new Set(['referenceMonitor']);
 const workflowFields: Record<string, Record<string, string>> = {
   layout: { workspace: 'Canvas colors, guides, panel positions, rulers, snapping and canvasLayers', frames: 'Array of frames with layers', jobs: 'Export Manager jobs. For PDF use kind: presentation, format: pdf, resolution: screen or original.' },
   documents: { revisionSources: '1: Assets, 3: Assets and .forge', folder: 'Project-relative export folder' },
@@ -94,13 +95,27 @@ function elementBox(node: SchemeElement): Box {
   return { id: node.id, label: node.text || node.label || schemeLabels[node.kind], ...node.position, width: node.width, height: node.height };
 }
 
+export const projectSetupActions = ['history', 'readme', 'agents'] as const;
+const aiGuidance = new Map([
+  ['development', 'Card only. Live updates automatically. Snapshot requires an incoming Signal. configure_ai accepts mode Live/Snapshot, depth Basic/Standard/Deep/Custom and paused (boolean).'],
+  ['rag', 'Card only. Index Data and supply ResearchContext. configure_ai accepts semantic and paused (boolean).'],
+  ['study', 'Research Plain. One ready RAG required. Local or Evidence Only. No agent tools.'],
+  ['agent', 'Agent Plain. One optional RAG. Each chat controls its own tools. MCP access does not grant chat permissions.'],
+  ['projectSettings', 'One card per project, no Plain. configure_ai accepts profile Eco/Balanced/Performance/Custom and paused (boolean).'],
+]);
 export function describe(surface: AgentSurface) {
   return { canvas: surface.kind, canvasId: surface.id, nodes: types(surface).map(kind => {
     if (surface.kind === 'space') {
       const node = surface.create(kind, { x: 0, y: 0 });
       const ports = dataPorts(kind === 'note' ? 'notes' : kind);
       const clean = (port: ReturnType<typeof dataPorts>['inputs'][number]) => ({ id: port.id, types: port.types, label: port.label });
-      return { kind, label: node.label, inputs: ports.inputs.map(clean), outputs: ports.outputs.map(clean),
+      const analysis = kind === 'linkInspection' ? {
+        operation: 'local', automatic: true, savedReport: 'inspect_node',
+        consent: 'Visits, add-on checks and repository reads require approval in Forge.',
+      } : undefined;
+      return { kind, label: node.label, inputs: ports.inputs.map(clean), outputs: ports.outputs.map(clean), analysis,
+        ...(kind === 'projectSetup' ? { actions: projectSetupActions, tool: 'project_setup' } : {}),
+        ...(aiGuidance.has(kind) ? { workspace: aiGuidance.get(kind) } : {}),
         settings: workflowFields[kind] ?? {} };
     }
     const name = schemeLabels[kind as SchemeKind];

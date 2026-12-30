@@ -1,3 +1,4 @@
+import { visibleSpace } from './space-visibility.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, readFile, readdir, rename, rm, writeFile, lstat, open } from 'node:fs/promises';
@@ -74,10 +75,16 @@ function preview(canvas, graph, sizes) {
 
 function describe({ id, name, canvas, graph, preview, assets, components, inputs }) {
   // Older templates already store the labels in the graph. Keep the preview independent of the file payloads.
-  const labels = new Map((canvas === 'space' ? graph.nodes : graph.elements).map(node => [node.id, {
+  const space = canvas === 'space' ? visibleSpace(graph) : undefined;
+  const labels = new Map((space?.nodes ?? graph.elements).map(node => [node.id, {
     label: node.label, kind: canvas === 'pipeline' ? node.kind : node.content.kind,
   }]));
-  const nodes = preview.nodes.map(node => ({ ...node, ...labels.get(node.id) }));
+  const nodes = preview.nodes.filter(node => labels.has(node.id)).map(node => ({ ...node, ...labels.get(node.id) }));
+  if (space && nodes.length !== preview.nodes.length) {
+    const groups = preview.groups.filter(group => space.groups.some(item => item.id === group.id));
+    const links = preview.links.filter(([from, to]) => labels.has(from) && labels.has(to));
+    preview = { ...preview, groups, links };
+  }
   return { id, name, canvas, preview: { ...preview, nodes }, files: assets.length, components, inputs };
 }
 

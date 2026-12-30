@@ -1,4 +1,4 @@
-import { chromeCommand, expectNoticeDetail } from './chrome-command.mjs';
+import { addLegacyResearch, chromeCommand, expectNoticeDetail } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
@@ -150,7 +150,7 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Field study');
   await button(page, 'Create project').click();
-  await chromeCommand(page, 'New node', 'Research');
+  await addLegacyResearch(page);
   await chromeCommand(page, 'New node', 'Web');
   await chromeCommand(page, 'New node', 'Gallery');
   await picker(app, [textPath, imagePath, pdfPath, scanPath, brokenPath, longPath, audioPath, malformedWav]);
@@ -384,7 +384,7 @@ try {
   await chromeCommand(page, 'File', 'Documentation');
   await page.getByRole('searchbox', { name: 'Search documentation' }).fill('Research sources and citations');
   await page.getByRole('searchbox', { name: 'Search documentation' }).press('Enter');
-  await expect(page.getByRole('heading', { name: 'Research sources and citations' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Legacy Research sources and citations' })).toBeVisible();
   await writeFile(path.join(run, 'observations.json'), JSON.stringify({
     outcome: 'PASS', projectRevision: before.revision, sources: 7,
     archiveSha256: createHash('sha256').update(await readFile(archive)).digest('hex'),

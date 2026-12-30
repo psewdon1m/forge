@@ -25,7 +25,6 @@ use forge_core::{
     ReplaceAssetRequest, Result, Viewport, create_settings_backup, inspect_settings_backup,
     read_settings_backup,
 };
-use forge_core::{PreparedSemanticPdf, SemanticRender, VisualResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -169,6 +168,9 @@ enum Command {
         directory: PathBuf,
         base_revision: i64,
         origins: BTreeMap<Uuid, PathBuf>,
+    },
+    DecodeLinkQr {
+        png: String,
     },
     LinkInspectionInputs {
         id: Uuid,
@@ -649,55 +651,6 @@ enum Command {
         pdfs: Option<BTreeMap<Uuid, PreparedRedactionPdf>>,
         #[serde(default)]
         use_drafts: bool,
-    },
-    SemanticReview {
-        target_id: Uuid,
-    },
-    SemanticVisualInputs {
-        target_id: Uuid,
-    },
-    StageSemanticVisual {
-        target_id: Uuid,
-        source_version: Uuid,
-        destination: PathBuf,
-    },
-    RecordSemanticVisual {
-        target_id: Uuid,
-        source_version: Uuid,
-        result: VisualResult,
-    },
-    SemanticVisualProof {
-        target_id: Uuid,
-        source_version: Uuid,
-        page: u32,
-    },
-    MarkSemanticVisualViewed {
-        target_id: Uuid,
-        source_version: Uuid,
-        page: u32,
-        sha256: String,
-    },
-    ReviewSemanticRaster {
-        target_id: Uuid,
-        snapshot: String,
-        render: SemanticRender,
-        approval_token: Option<String>,
-        #[serde(default)]
-        risk_accepted: bool,
-    },
-    RevokeSemanticApproval {
-        target_id: Uuid,
-    },
-    SemanticReleaseWork {
-        target_id: Uuid,
-        #[serde(default)]
-        from_signal: bool,
-    },
-    RunSemanticRelease {
-        target_id: Uuid,
-        operation_id: Uuid,
-        prepared: PreparedSemanticPdf,
-        signal_snapshot: Option<String>,
     },
     RunMetadataCleaner {
         target_id: Uuid,
@@ -1198,6 +1151,7 @@ fn execute(
                     project.documentation_snapshot(&directory, base_revision, origins)?;
                     Ok(Value::Null)
                 }
+                Command::DecodeLinkQr { png } => project.decode_link_qr(&png),
                 Command::LinkInspectionInputs { id } => project.link_inspection_inputs(id),
                 Command::RelinkDocumentation { paths, folder } => {
                     let count = project.relink_documentation(&paths, folder)?;
@@ -1842,82 +1796,6 @@ fn execute(
                     observe(CommandProgress::Workflow { bytes, total })
                 })?}),
                 ),
-                Command::SemanticReview { target_id } => project.semantic_review(target_id),
-                Command::SemanticVisualInputs { target_id } => {
-                    Ok(json!(project.semantic_visual_inputs(target_id)?))
-                }
-                Command::StageSemanticVisual {
-                    target_id,
-                    source_version,
-                    destination,
-                } => Ok(json!(project.stage_semantic_visual(
-                    target_id,
-                    source_version,
-                    &destination
-                )?)),
-                Command::RecordSemanticVisual {
-                    target_id,
-                    source_version,
-                    result,
-                } => {
-                    project.record_semantic_visual(target_id, source_version, result)?;
-                    Ok(json!({}))
-                }
-                Command::SemanticVisualProof {
-                    target_id,
-                    source_version,
-                    page,
-                } => project.semantic_visual_proof(target_id, source_version, page),
-                Command::MarkSemanticVisualViewed {
-                    target_id,
-                    source_version,
-                    page,
-                    sha256,
-                } => {
-                    project.mark_semantic_visual_viewed(
-                        target_id,
-                        source_version,
-                        page,
-                        &sha256,
-                    )?;
-                    Ok(json!({}))
-                }
-                Command::ReviewSemanticRaster {
-                    target_id,
-                    snapshot,
-                    render,
-                    approval_token,
-                    risk_accepted,
-                } => project.review_semantic_raster(
-                    target_id,
-                    &snapshot,
-                    render,
-                    approval_token.as_deref(),
-                    risk_accepted,
-                ),
-                Command::RevokeSemanticApproval { target_id } => {
-                    project.revoke_semantic_approval(target_id)?;
-                    Ok(json!({}))
-                }
-                Command::SemanticReleaseWork {
-                    target_id,
-                    from_signal,
-                } => project.semantic_release_work(target_id, from_signal),
-                Command::RunSemanticRelease {
-                    target_id,
-                    operation_id,
-                    prepared,
-                    signal_snapshot,
-                } => {
-                    project.run_semantic_release(
-                        target_id,
-                        operation_id,
-                        prepared,
-                        signal_snapshot.as_deref(),
-                        || observe_analysis(AnalysisPhase::Working),
-                    )?;
-                    Ok(json!({"count": 1}))
-                }
                 Command::StageCleanerSvg {
                     target_id,
                     source_version,
@@ -2359,7 +2237,6 @@ fn read_input(sender: &SyncSender<io::Result<CoreEvent>>) -> io::Result<()> {
                     Command::RunMetadata { request } => Some((true, request.operation_id)),
                     Command::RunMetadataCleaner { operation_id, .. } => Some((true, *operation_id)),
                     Command::RunRedaction { operation_id, .. } => Some((true, *operation_id)),
-                    Command::RunSemanticRelease { operation_id, .. } => Some((true, *operation_id)),
                     Command::PublishVerifiedExport { operation_id, .. } => {
                         Some((true, *operation_id))
                     }

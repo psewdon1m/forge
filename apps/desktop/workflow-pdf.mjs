@@ -4,7 +4,7 @@ import { open, unlink, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { deflateRaw, inflateRaw } from 'node:zlib';
 import { withDocumentRenderer } from './document-renderer.mjs';
-import { recognizePdfPage, visibleOcrSession } from './workflow-ocr.mjs';
+import { recognizePdfPage } from './workflow-ocr.mjs';
 import { writePrivacyPdf } from './privacy-pdf.mjs';
 import { encodeRasterPng, maskRasterState, readRasterSequence } from './privacy-raster-sequence.mjs';
 import { literalDocumentInput, literalDocumentMarkup, maxStagedLiteralBytes } from './privacy-literal.mjs';
@@ -195,18 +195,8 @@ async function renderPrivacyPages(rendererDirectory, source, sourceSha256, rende
       return format === 'review' ? { ...page, preview: encodeRasterPng(page) } : page;
     } : readRaster;
     return render(count, raster, signal, { nativeTextDiffers: (number, visible) => invoke('nativeTextDiffers', [number, visible]),
-      nativeTextMayMatch: (number, query) => invoke('nativeTextMayMatch', [number, query]),
-      semanticText: () => invoke('semanticText', []) });
+      nativeTextMayMatch: (number, query) => invoke('nativeTextMayMatch', [number, query]) });
   }, { label: 'Privacy PDF rendering', timeout: 25_000, signal, temporarySourceSha256: sourceSha256 });
-}
-
-export function inspectSemanticPdf(rendererDirectory, source, sha256) {
-  return renderPrivacyPages(rendererDirectory, source, sha256, async (pageCount, raster, _signal, presentation) => {
-    if (pageCount !== 1) return { pageCount };
-    const text = await presentation.semanticText();
-    const { preview: _preview, ...page } = await raster(1, 'rgb');
-    return { pageCount, text, page };
-  });
 }
 
 const byteDigest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -296,75 +286,6 @@ async function renderDocumentPages(rendererDirectory, source, { format, sha256, 
       return render(count, raster, signal, office ? undefined : presentation);
     }, expectedSheets, deadline, entry);
   } finally { await unlink(intermediate).catch(() => {}); }
-}
-
-const semanticOcrProfile = 'visible-rgb-v1/tesseract-7.0.0/tessdata-fast-4.1.0/eng+rus';
-const semanticPixelLimits = { ...rasterScanLimits, totalLimit: 256_000_000 };
-
-function semanticOfficeProof(snapshot) {
-  return officeInput(snapshot.format) ? {
-    stagedSha256: snapshot.stagedSha256 ?? snapshot.sha256, runtimeSha256: officeRuntimeDigest(),
-  } : undefined;
-}
-
-export async function scanSemanticVisual(rendererDirectory, source, snapshot, runtime, deadline) {
-  const office = semanticOfficeProof(snapshot);
-  return renderDocumentPages(rendererDirectory, source, { ...snapshot, runtimeSha256: office?.runtimeSha256 }, async (pageCount, raster, signal, presentation) => {
-    const pages = [];
-    const pixels = new BatchBudget(semanticPixelLimits);
-    let textBytes = 0;
-    async function scanPage(number, ocr) {
-      const page = await raster(number, 'review');
-      if (!pixels.charge(page.width * page.height)) {
-        throw pdfError('SEMANTIC_SCAN_PIXEL_LIMIT', 'The source exceeds the visible OCR pixel limit.');
-      }
-      const lines = await ocr.recognize(page.preview);
-      const visible = lines.map(line => line.text).join('\n');
-      textBytes += Buffer.byteLength(visible) + 1;
-      if (textBytes > 256 * 1024) {
-        throw pdfError('SEMANTIC_SCAN_TEXT_LIMIT', 'The source exceeds the visible OCR text limit.');
-      }
-      if (lines.some(line => Buffer.byteLength(line.text) > 2048)) {
-        throw pdfError('SEMANTIC_OCR_INCOMPLETE', 'A visible line exceeds the OCR evidence limit.');
-      }
-      const nativeTextDiffers = await presentation?.nativeTextDiffers?.(number, visible) ?? false;
-      return { number, width: page.width, height: page.height, pixelSha256: byteDigest(page.pixels),
-        nativeTextDiffers, lines };
-    }
-    const sessions = Array.from({ length: Math.min(pageCount, 2) }, () => visibleOcrSession(runtime, signal, 25_000));
-    try {
-      for (let first = 1; first <= pageCount; first += sessions.length) {
-        signal.throwIfAborted();
-        const batch = await Promise.allSettled(sessions.slice(0, pageCount - first + 1)
-          .map((ocr, index) => scanPage(first + index, ocr)));
-        for (const result of batch) {
-          if (result.status === 'rejected') throw result.reason;
-          pages.push(result.value);
-        }
-      }
-    } finally {
-      await Promise.all(sessions.map(ocr => ocr.close()));
-    }
-    signal.throwIfAborted();
-    return { profile: semanticOcrProfile, sha256: snapshot.sha256, pageCount, pages, ...(office && { office }) };
-  }, deadline);
-}
-
-export async function reviewSemanticVisual(rendererDirectory, source, snapshot, number, proof) {
-  if (snapshot.sha256 !== proof.sha256) throw pdfError('SOURCE_CHANGED', 'The visible source changed.');
-  const office = semanticOfficeProof(snapshot);
-  if (office?.stagedSha256 !== proof.office?.stagedSha256 || office?.runtimeSha256 !== proof.office?.runtimeSha256) {
-    throw pdfError('SOURCE_CHANGED', 'The verified Office projection or renderer changed.');
-  }
-  return renderDocumentPages(rendererDirectory, source, { ...snapshot, runtimeSha256: office?.runtimeSha256 }, async (count, raster) => {
-    if (count !== proof.pageCount) throw pdfError('SOURCE_CHANGED', 'The visible page count changed.');
-    const page = await raster(number, 'rgb');
-    const pixelSha256 = byteDigest(page.pixels);
-    if (pixelSha256 !== proof.pixelSha256) throw pdfError('SOURCE_CHANGED', 'The visible source page changed.');
-    const png = encodeRasterPng(page);
-    if (png.length > documentLimits.previewBytes) throw pdfError('LIMIT', 'The visible source preview exceeds the size limit.');
-    return { png: png.toString('base64'), pixelSha256, width: page.width, height: page.height };
-  });
 }
 
 export async function reviewRedactionDocumentPage(rendererDirectory, source, snapshot, page, regions, originalRaster, { signal, inspectPage } = {}) {

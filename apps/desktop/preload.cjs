@@ -36,6 +36,11 @@ function onFileDrop(listener) {
       });
       if (registration.paths.some(file => !file)) registration.issue = 'virtual';
     }
+    if (zone?.hasAttribute('data-forge-development') && registration.paths?.length && !registration.issue) {
+      const result = await ipcRenderer.invoke('forge:project:ai-drop', { projectId: zone.dataset.forgeDevelopment, id: targetId, paths: registration.paths });
+      if (!result.ok) zone.dispatchEvent(new CustomEvent('forge-drop-error', { detail: result.error.message }));
+      return;
+    }
     let reply;
     try { reply = await ipcRenderer.invoke('forge:project:register-drop', registration); }
     catch { reply = { ok: false, error: { code: 'IMPORT_UNAVAILABLE', message: 'Forge could not receive the dropped files.' } }; }
@@ -99,6 +104,7 @@ contextBridge.exposeInMainWorld('forge', {
     saveAs: input => ipcRenderer.invoke('forge:project:save-as', input),
     merge: input => ipcRenderer.invoke('forge:project:merge', input),
     close: () => ipcRenderer.invoke('forge:project:close'),
+    ai: input => ipcRenderer.invoke('forge:project:ai', input),
     resources: input => ipcRenderer.invoke('forge:project:resources', input),
     view: options => ipcRenderer.invoke('forge:project:view', options),
     archive: input => ipcRenderer.invoke('forge:project:archive', input),
@@ -131,6 +137,7 @@ contextBridge.exposeInMainWorld('forge', {
       return () => ipcRenderer.removeListener('forge:diagnostics:health', handler);
     },
     chooseExportPath: input => ipcRenderer.invoke('forge:project:choose-export-path', input),
+    projectSetup: input => ipcRenderer.invoke('forge:project:project-setup', input),
     terminalSettings: () => ipcRenderer.invoke('forge:project:terminal-settings'),
     stopTerminal: input => ipcRenderer.invoke('forge:project:terminal-stop', input),
     runWorkflow: input => ipcRenderer.invoke('forge:project:workflow-run', input),
@@ -220,6 +227,11 @@ contextBridge.exposeInMainWorld('forge', {
     linkInspection: input => ipcRenderer.invoke('forge:project:link-inspection', input),
     inspectPage: input => ipcRenderer.invoke('forge:project:link-inspection-run', input),
     cancelInspection: runId => ipcRenderer.invoke('forge:project:link-inspection-cancel', { runId }),
+    onInspectionPolicy: listener => {
+      const handler = () => listener();
+      ipcRenderer.on('forge:link:policy', handler);
+      return () => ipcRenderer.removeListener('forge:link:policy', handler);
+    },
     onInspectionProgress: listener => {
       const handler = (_, data) => listener(data);
       ipcRenderer.on('forge:link:progress', handler);
@@ -288,11 +300,6 @@ contextBridge.exposeInMainWorld('forge', {
     redactionCancelScan: input => ipcRenderer.invoke('forge:project:redaction-cancel-scan', input),
     redactionThumbnails: input => ipcRenderer.invoke('forge:project:redaction-thumbnails', input),
     redactionCancelThumbnails: input => ipcRenderer.invoke('forge:project:redaction-cancel-thumbnails', input),
-    semanticReview: input => ipcRenderer.invoke('forge:project:semantic-review', input),
-    semanticSuggestOrder: input => ipcRenderer.invoke('forge:project:semantic-suggest-order', input),
-    semanticSourcePage: input => ipcRenderer.invoke('forge:project:semantic-source-page', input),
-    semanticApprove: input => ipcRenderer.invoke('forge:project:semantic-approve', input),
-    semanticRevoke: input => ipcRenderer.invoke('forge:project:semantic-revoke', input),
     redactionApprove: input => ipcRenderer.invoke('forge:project:redaction-approve', input),
     redactionRevoke: input => ipcRenderer.invoke('forge:project:redaction-revoke', input),
     metadataHistory: input => ipcRenderer.invoke('forge:project:metadata-history', input),

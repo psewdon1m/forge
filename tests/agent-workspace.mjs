@@ -211,8 +211,8 @@ try {
   await panel.getByRole('button', { name: 'Connect', exact: true }).click();
   await expect(panel).toContainText('forge-mcp.mjs');
   const sections = panel.getByRole('navigation', { name: 'Agent sections' });
-  await expect(sections.getByRole('button')).toHaveCount(7);
-  for (const name of ['First task', 'Canvases and files', 'Workflows and analysis', 'MCP tools', 'Troubleshooting']) {
+  await expect(sections.getByRole('button')).toHaveCount(8);
+  for (const name of ['First task', 'Canvases and files', 'Workflows and analysis', 'AI Workspace', 'MCP tools', 'Troubleshooting']) {
     await sections.getByRole('button', { name, exact: true }).click();
     await expect(panel.getByRole('heading', { name, exact: true })).toBeVisible();
   }

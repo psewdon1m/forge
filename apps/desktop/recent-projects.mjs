@@ -1,3 +1,4 @@
+import { visibleSpace } from './space-visibility.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
 import { lstat, mkdir, open, rename, stat, unlink } from 'node:fs/promises';
@@ -54,7 +55,8 @@ function graphBounds(boxes) {
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
-function graphPreview(space, before) {
+function graphPreview(source, before) {
+  const space = visibleSpace(source);
   const measured = new Map(before?.nodes.filter(node => node.measured).map(node => [node.id, node]) ?? []);
   const nodes = space.nodes.map(node => {
     const type = node.content.typeId;
@@ -79,7 +81,7 @@ function graphPreview(space, before) {
   });
   const links = (space.links ?? []).filter(link => byId.has(link.source.nodeId) && byId.has(link.target.nodeId))
     .map(link => [link.source.nodeId, link.target.nodeId]);
-  return { version: 2, nodes, groups, links };
+  return { version: 3, nodes, groups, links };
 }
 
 async function projectFiles(directory) {
@@ -139,13 +141,13 @@ export class RecentProjects {
       if (withPreview) {
         graph = entry.graph;
         const stamp = (await projectFiles(entry.directory)).revisedAt;
-        if (graph?.version !== 2 || stamp !== revisedAt) {
+        if (graph?.version !== 3 || stamp !== revisedAt) {
           const key = id + ':' + available[index] + ':' + (stamp ?? openedAt);
           graph = this.#legacyGraphs.get(key);
           if (!graph) {
             await setImmediate();
             graph = await readSavedGraph(entry).catch(() => entry.graph);
-            if (graph?.version === 2) {
+            if (graph?.version === 3) {
               if (this.#legacyGraphs.size >= maxEntries) this.#legacyGraphs.delete(this.#legacyGraphs.keys().next().value);
               this.#legacyGraphs.set(key, graph);
             }
@@ -195,7 +197,7 @@ export class RecentProjects {
     const measured = new Map(boxes.map(box => [box.id, box]));
     return this.#update(current => {
       const item = current.find(entry => entry.id === id && entry.directory === directory);
-      if (item?.graph?.version !== 2) return current;
+      if (item?.graph?.version !== 3) return current;
       let changed = false;
       const nodes = item.graph.nodes.map(node => {
         const box = measured.get(node.id);

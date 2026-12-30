@@ -7,7 +7,6 @@ fn generated_assets(project: &Project, type_id: &str, target: Uuid) -> Vec<Asset
     match type_id {
         crate::dataset::TYPE_ID => project.dataset_csv_assets(target),
         crate::workflow::CONTENT_REDACTION => project.redaction_assets(target),
-        crate::workflow::SEMANTIC_DEIDENTIFICATION => project.semantic_assets(target),
         _ => project.cleaner_assets(target),
     }
 }

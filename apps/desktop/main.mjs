@@ -1,6 +1,11 @@
 import { app, BrowserWindow, ClipboardItem, Tray, WebContentsView, clipboard, dialog, ipcMain, nativeImage, protocol, session, shell } from 'electron';
 import { createHash, X509Certificate, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, watch } from 'node:fs';
+import { connectionActions, failureOutcome, recordActivity } from './ai-activity.mjs';
+import { Workspace, isWorkspaceNode } from './ai-workspace.mjs';
+import { Connections } from './ai-connectors.mjs';
+import { execFile as runSetup } from 'node:child_process';
+import { OfflineTools, installPath as aiRuntime } from './ai-runtime.mjs';
 import { ImportedFiles } from './imported-files.mjs';
 import { HtmlPreviews, htmlScheme } from './html-preview.mjs';
 import { copyFile, link, mkdtemp, readFile, realpath, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
@@ -24,14 +29,11 @@ import { GitBindings } from './git-bindings.mjs';
 import { AgentBridge } from './agent-bridge.mjs';
 import { TerminalRunner } from './terminal.mjs';
 import { conversionTargets, relativeFolder, saverExportFolder, WorkflowRunner } from './workflow-runner.mjs';
-import { clearWorkflowLiteralPreview, renderRedactionDraftPages, renderRedactionThumbnails, reviewRedactionDocumentPage, reviewSemanticVisual, scanSemanticVisual, searchRedactionDocument, withRedactionDocumentSource } from './workflow-pdf.mjs';
+import { clearWorkflowLiteralPreview, renderRedactionDraftPages, renderRedactionThumbnails, reviewRedactionDocumentPage, searchRedactionDocument, withRedactionDocumentSource } from './workflow-pdf.mjs';
 import { findRedactionMasks } from './redaction-suggestions.mjs';
 import { visibleOcrSession } from './workflow-ocr.mjs';
 import { PrivacyWorkQueue } from './privacy-work-queue.mjs';
 import { documentLimits } from './privacy-budget.mjs';
-import { prepareSemanticReport } from './privacy-semantic.mjs';
-import { orderableSemanticFacts, suggestSemanticOrder } from './semantic-local-model.mjs';
-import { localOllamaPort, validLocalOllamaName } from './ollama-local.mjs';
 import { PrivacyWork } from './privacy-work.mjs';
 import { mountRendererAssets, rendererPage, rendererScheme } from './renderer-assets.mjs';
 import { layoutRasterArguments } from './workflow-layout.mjs';
@@ -39,7 +41,9 @@ import { layoutImage, layoutImageFormats, layoutMediaFormats } from './layout-me
 import { printVectorCanvas, rasterizeLayoutArtwork } from './layout-export.mjs';
 import { validLayoutExport } from './layout-export-config.mjs';
 import { LiveEditors } from './live-editor.mjs';
+import { setupProject } from './project-setup.mjs';
 import { writeProjectHistory } from './project-history.mjs';
+import { recordLinkActivity } from './link-activity.mjs';
 import { ProjectResources } from './project-resources.mjs';
 import { RecentProjects, inspectRecentProject } from './recent-projects.mjs';
 import { DraftProjects } from './draft-projects.mjs';
@@ -56,6 +60,9 @@ import { templateLibrary } from './templates.mjs';
 import { metadataRuntime } from './metadata-runtime.mjs';
 import { allowedSiteUrl, clearSiteSession, denySitePermissions, siteViewOptions } from './site-policy.mjs';
 import { inspectPage, localReport, publicReport } from './link-inspection.mjs';
+import { compareQr, consentRequired } from './link-evidence.mjs';
+import { inspectCatalog, inspectRepository, publicApi } from './link-objects.mjs';
+import { record, step } from './link-report.mjs';
 import { parseBlockedHosts, profileBlockedHosts } from './link-policy.mjs';
 import { SiteBrowser, purgeSiteBrowser, readSiteProxy } from './site-browser.mjs';
 import { SiteProfileState } from './site-profile-state.mjs';
@@ -167,6 +174,42 @@ async (directory, source, asset) => {
 const modelPreview = new ModelPreview(directory => assetOpen.discard(directory));
 const documentEdits = new DocumentEdits(app.getPath('userData'));
 const projectResources = new ProjectResources(coreExecutable);
+const aiConnections = new Connections(app.getPath('userData'), url => shell.openExternal(url));
+const aiMeters = new OfflineTools();
+let aiWorkspace;
+function closeWorkspace() {
+  const former = aiWorkspace;
+  aiWorkspace = undefined;
+  return former?.close();
+}
+function observeWorkspace(space, directory) {
+  if (space.projectId !== openedProjectId || directory !== openedDirectory) return;
+  if (aiWorkspace && (directory !== aiWorkspace.root || aiWorkspace.projectId !== space.projectId)) void closeWorkspace();
+  if (!space.nodes.some(isWorkspaceNode)) {
+    if (aiWorkspace) void closeWorkspace();
+    return;
+  }
+  const projectId = space.projectId;
+  const request = async command => {
+    if (directory !== openedDirectory) throw Error('Project changed.');
+    const result = await coreRequestWhenAvailable({ projectId }, command);
+    if (!result.ok) throw Error(result.error.message);
+    return result.value;
+  };
+  aiWorkspace ??= new Workspace(directory, projectId, request, aiConnections, {
+    audit: event => recordActivity(diagnostics, directory, { ...event, projectId }),
+    confirm: async (message, detail) => (await dialog.showMessageBox(window, { type: 'question', message, detail,
+      buttons: ['Cancel', 'Allow once'], defaultId: 0, cancelId: 0 })).response === 1 && openedProjectId === projectId,
+    pick: async () => (await dialog.showOpenDialog(window, { properties: ['openFile', 'multiSelections'] })).filePaths,
+    directory: async () => (await dialog.showOpenDialog(window, { properties: ['openDirectory'] })).filePaths[0],
+    resume: (nodeId, revision, pulse) => workflow.run(projectId, nodeId, 'Snapshot recovery', undefined, undefined, undefined, revision, undefined, pulse),
+    save: async defaultPath => (await dialog.showSaveDialog(window, { defaultPath })).filePath,
+    pids: () => ({ Core: core?.pid, UI: window?.webContents.getOSProcessId(), Desktop: process.pid, Media: mediaDecoderPid(projectId) }),
+    stats: groups => aiMeters.submit({ op: 'metrics', groups }, undefined, 8000).catch(() => ({})),
+  });
+  aiWorkspace.observe(space);
+}
+
 const desktopUpdates = new DesktopUpdates({
   installation,
   executable: process.execPath,
@@ -263,7 +306,6 @@ const intelligent = new Intelligent({
   prepare: request => core.request({ kind: 'modelContext', request }), currentProject: () => openedProjectId,
   fixturePort: ollamaFixturePort,
 });
-let semanticOrderRequest;
 const transcribeManaged = (audio, duration, language, signal) => components.use('whisper', directory =>
   transcribeWithWhisper(directory, audio, duration, language, signal, privacyWork));
 const transcription = new Transcription({
@@ -276,10 +318,10 @@ const transcription = new Transcription({
   cancelCopy: operationId => core.cancelAnalysis(operationId),
   fixturePort: fixtureMode ? Number(process.env.FORGE_QUALIFICATION_TRANSCRIPTION_PORT) : undefined,
 });
-const semanticPort = fixtureMode ? Number(process.env.FORGE_QUALIFICATION_TRANSCRIPTION_PORT) : NaN;
+const transcriptionPort = fixtureMode ? Number(process.env.FORGE_QUALIFICATION_TRANSCRIPTION_PORT) : NaN;
 const objectRuntime = installedMetadata?.directory ?? process.env.FORGE_OBJECT_RUNTIME ??
   path.join(root, '.local', 'metadata-tools', 'file-intelligence-runtime');
-const speechPort = Number.isInteger(semanticPort) && semanticPort > 0 && semanticPort <= 65535 ? semanticPort : undefined;
+const speechPort = Number.isInteger(transcriptionPort) && transcriptionPort > 0 && transcriptionPort <= 65535 ? transcriptionPort : undefined;
 const fixtureWhisper = fixtureMode && !speechPort && existsSync(path.join(objectRuntime, 'whisper', 'whisper-cli.exe'));
 const fixtureVocabulary = fixtureMode && existsSync(path.join(objectRuntime, 'open-vocabulary', 'owlvit.onnx'));
 if (path.isAbsolute(objectRuntime)) process.env.FORGE_OBJECT_RUNTIME = objectRuntime;
@@ -728,6 +770,9 @@ async function remember(space, directory, result) {
   if (space.projectId === openedProjectId && directory === openedDirectory) {
     const targets = new Set(space.nodes.filter(node => node.content.typeId === 'forge.metadata').map(node => node.id));
     metadataAutoScan.prune(space.projectId, targets);
+    try { observeWorkspace(space, directory); } catch {
+      void diagnostics.aiActivity({ projectId: space.projectId, operation: 'aiStorage', outcome: 'error' });
+    }
   }
   if (draftProjects.contains(directory)) return result;
   try {
@@ -793,7 +838,6 @@ async function adoptDirectory(result, directory, expectedProjectId) {
   watchProjectDirectory(directory, space.projectId);
   authorizedProjects.set(space.projectId, directory);
   intelligent.clear();
-  semanticOrderRequest?.abort();
   transcription.clear();
   metadataAutoScan.clear();
   metadataIntelligence.clear();
@@ -937,7 +981,7 @@ async function projectHistoryReply(reply, directory, event, label, activatedBy) 
   if (!reply.ok) return reply;
   if (directory) {
     try {
-      await writeProjectHistory(directory, { event, label, reason: 'Manual', result: 'Success', activatedBy });
+      await writeProjectHistory(directory, { event, label, reason: 'Manual', result: 'Success', activatedBy, pulse: reply.correlationId });
       return reply;
     } catch { /* The project action has already completed. */ }
   }
@@ -1186,6 +1230,7 @@ bridge('gallery-image-fullscreen', active => {
 }, { needsCore: false });
 
 async function closeProject() {
+  await closeWorkspace();
   await liveEditors.flushDrafts();
   const result = await core.request({ kind: 'close' });
   if (result.ok) {
@@ -1202,8 +1247,7 @@ async function closeProject() {
     agents.bind(undefined);
     workflow.observe(undefined, undefined);
     intelligent.clear();
-    semanticOrderRequest?.abort();
-    transcription.clear();
+        transcription.clear();
     metadataAutoScan.clear();
     metadataIntelligence.clear();
     pendingDrops.clear();
@@ -1215,6 +1259,72 @@ bridge('close', async () => {
   if (choosingDirectory) return projectError('PROJECT_BUSY', 'Wait for project selection to finish.');
   return closeProject();
 });
+workflow.aiWorkspace = projectId => aiWorkspace?.projectId === projectId ? aiWorkspace : undefined;
+let installingAI = false;
+async function installAI(input) {
+  if (installingAI || aiConnections.engine || aiWorkspace?.compute.state().tasks.length) throw Error('Wait for local work and stop the managed engine before changing components.');
+  const flags = ['Atomic', 'Mind', 'Google'].filter(name => input.components?.includes(name));
+  const choice = await dialog.showMessageBox(window, { type: 'question', message: 'Set up local AI components?',
+    detail: ['Download Python packages and model weights to ' + aiRuntime, ...flags, 'This can take several minutes. Existing projects are not sent.'].join('\n'),
+    buttons: ['Cancel', 'Install'], defaultId: 0, cancelId: 0 });
+  if (choice.response !== 1 || installingAI) return { ...await aiConnections.status(), canceled: true };
+  installingAI = true;
+  try {
+    aiWorkspace?.worker.release();
+    aiWorkspace?.encoder.release();
+    aiMeters.release();
+    const script = path.join(root, 'scripts', 'setup-ai.ps1');
+    await new Promise((resolve, reject) => {
+      const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      runSetup(powershell, ['-NoProfile', '-NonInteractive', '-File', script, '-Runtime', aiRuntime, ...flags.map(name => '-' + name)],
+        { cwd: root, windowsHide: true, timeout: 3600000, maxBuffer: 4 * 1024 * 1024 },
+        (error, out, err) => error ? reject(Error('Setup failed. ' + (err || out || error.message).slice(-360))) : resolve());
+    });
+    return aiConnections.status();
+  } finally { installingAI = false; }
+}
+async function aiCommand(input, drop = false) {
+  try {
+    if (input?.op === 'connections' && !drop) {
+      if (!input.action) return { ok: true, value: await aiConnections.status() };
+      const operation = connectionActions.get(input.action);
+      if (!operation) throw Error('Unknown connection action.');
+      const started = Date.now();
+      let outcome = 'error';
+      try {
+        const value = input.action === 'install' ? await installAI(input) : await aiConnections.change(input);
+        const check = ['probe', 'login', 'start'].includes(input.action);
+        const connected = value.clients.find(c => c.id === input.client)?.models.length;
+        outcome = value.canceled ? 'canceled' : check && !connected ? 'error' : 'success';
+        return { ok: true, value };
+      } catch (error) {
+        outcome = failureOutcome(error);
+        throw error;
+      } finally {
+        await diagnostics.aiActivity({ operation, outcome, duration: Date.now() - started });
+      }
+    }
+    const active = currentAsset(input);
+    if (!active.ok) return active;
+    if (!aiWorkspace) {
+      const reply = await coreRequestWhenAvailable(input, { kind: 'view', renderEditorOutputs: false });
+      if (!reply.ok) return reply;
+      observeWorkspace(reply.value.space, openedDirectory);
+    }
+    if (!aiWorkspace || aiWorkspace.projectId !== input.projectId || (!drop && input.op === 'drop')) throw Error('Workspace unavailable.');
+    if (!drop && ['agentInspect', 'agentConfigure'].includes(input.op)) {
+      const tool = input.op === 'agentInspect' ? 'inspect_node' : 'configure_ai';
+      const authorized = () => openedProjectId === input.projectId && agents.authorized(input.agentRequestId, tool);
+      if (!authorized()) return projectError('FORBIDDEN', 'Agent access ended.');
+      const value = await aiWorkspace.track(aiWorkspace.agentCommand(input, authorized, agents.client(input.agentRequestId)));
+      return { ok: true, value };
+    }
+    const value = await aiWorkspace.track(aiWorkspace.handle(drop ? { ...input, op: 'drop' } : input));
+    return { ok: true, value };
+  } catch (error) { return projectError('AI_WORKSPACE', String(error.message).slice(0, 600)); }
+}
+bridge('ai', input => aiCommand(input), { needsCore: false, observe: false });
+bridge('ai-drop', input => aiCommand(input, true), { observe: false });
 bridge('resources', async input => {
   const projectId = input?.projectId;
   if (!projectId || projectId !== openedProjectId || choosingDirectory) {
@@ -1241,6 +1351,15 @@ bridge('archive', async input => {
   const directory = openedDirectory;
   choosingDirectory = true;
   try {
+    if (aiWorkspace?.compute.state().tasks.length) return projectError('PROJECT_BUSY', 'Finish or stop research jobs before archiving.');
+    if (aiWorkspace) {
+      const usage = await aiWorkspace.storage();
+      const allow = await dialog.showMessageBox(window, { type: 'question', message: 'Include this project’s research data?',
+        detail: 'The project ZIP includes all research sources, indexes, findings and chats. ' +
+          ((usage.database + usage.objects) / 1048576).toFixed(1) + ' MiB before compression. Account credentials and model files remain in the profile.',
+        buttons: ['Cancel archive', 'Create archive'], cancelId: 0, defaultId: 0 });
+      if (allow.response !== 1) return projectError('CANCELLED', 'Archive cancelled.');
+    }
     const result = await core.request({ kind: 'archiveProject', baseRevision: input.baseRevision });
     return await projectHistoryReply(result, directory, 'create-project-archive', 'Create project archive',
       input.agentRequestId ? 'Agent (' + agents.client(input.agentRequestId) + ')' : 'User');
@@ -1525,6 +1644,13 @@ bridge('apply', async envelope => {
   const { projectId: _projectId, ...request } = envelope;
   if (request.change?.kind === 'setPipelineBatch') return projectError('FORBIDDEN', 'Run Pipeline to publish its results.');
   if (request.change?.kind === 'publishWorkflow') return projectError('FORBIDDEN', 'Run a workflow to publish its result.');
+  if (request.change?.kind === 'editLinkInspection' && request.change.report?.context) {
+    const saved = inspectionSessions.get(request.change.id);
+    if (!saved || saved.context !== request.change.report.context ||
+        JSON.stringify(saved.rows.map(publicReport)) !== JSON.stringify(request.change.report.rows)) {
+      return projectError('SOURCE_CHANGED', 'This inspection has been superseded.');
+    }
+  }
   if (request.change?.kind === 'editCinema') return projectError('FORBIDDEN', 'Edit the chat from Cinema.');
   if (request.change?.kind === 'completeCalendarSchedule') return projectError('FORBIDDEN', 'Run the linked schedule to complete its Calendar mark.');
   if (request.change?.kind === 'editWorkflow' && Object.hasOwn(request.change.config ?? {}, 'folder')) {
@@ -1582,6 +1708,22 @@ bridge('apply', async envelope => {
     : await coreRequestWhenAvailable(envelope, { kind: 'apply', request }, interactive);
   if (result.ok) {
     const change = request.change;
+    if (kind === 'editLinkInspection' && change.report?.context) {
+      const session = inspectionSessions.get(change.id);
+      if (session?.context === change.report.context && !session.logged) {
+        session.logged = true;
+        const rows = change.report.rows;
+        const warning = await recordLinkActivity(diagnostics, directory, { projectId: envelope.projectId, nodeId: change.id,
+          action: rows.length ? 'local' : 'clear', rows, runId: rows.length === 1 ? rows[0].detail.runId : session.context,
+          started: session.started, automatic: !session.manual });
+        if (warning) result.warning = warning;
+      }
+    }
+    for (const id of deleted) {
+      inspectionSessions.get(id)?.controller?.abort();
+      inspectionSessions.delete(id);
+      inspectionReads.delete(id);
+    }
     if (restored) await assetOpen.invalidateVideos();
     else if (change.kind === 'editGallery') await assetOpen.invalidateVideos(change.id);
     else if (change.kind === 'connect' && change.target.portId === 'files') await assetOpen.invalidateVideos(change.target.nodeId);
@@ -2347,6 +2489,34 @@ bridge('choose-export-path', async input => {
   } finally { choosingDirectory = false; }
 }, { observe: false });
 
+bridge('project-setup', async input => {
+  const agentId = input?.agentRequestId;
+  const authorized = () => !agentId || (agents.authorized(agentId, 'project_setup') &&
+    ['history', 'readme', 'agents'].includes(input.action));
+  if (!authorized()) return projectError('FORBIDDEN', 'Project Setup access denied.');
+  const current = currentAsset(input);
+  if (!current.ok) return current;
+  const directory = openedDirectory;
+  if (draftProjects.contains(directory)) return projectError('SETUP_FAILED', 'Save the project before creating setup files.');
+  const view = await coreRequestWhenAvailable(input, { kind: 'view', renderEditorOutputs: false });
+  if (!view.ok) return view;
+  if (directory !== openedDirectory || !currentAsset(input).ok || !view.value.space.nodes.some(node =>
+    node.id === input.nodeId && node.content.kind === 'portal' && node.content.typeId === 'forge.project-setup' &&
+    node.content.schemaVersion === 1)) {
+    return projectError('PROJECT_CHANGED', 'Open Project Setup in the current project and try again.');
+  }
+  if (!authorized()) return projectError('FORBIDDEN', 'Project Setup access ended.');
+  const result = await setupProject(directory, input.action, input.name);
+  if (result.error) return projectError(result.conflict ? 'SETUP_EXISTS' : 'SETUP_FAILED', result.error);
+  const correlationId = randomUUID();
+  const activatedBy = agentId ? 'Agent (' + agents.client(agentId) + ')' : 'User';
+  const labels = { history: 'Create journal guide', readme: 'Create README example',
+    agents: 'Create agent instructions', ssh: 'Create SSH key pair' };
+  const event = 'setup' + input.action[0].toUpperCase() + input.action.slice(1);
+  const reply = await projectHistoryReply({ ok: true, value: result.message, correlationId }, directory,
+    event, 'Project Setup · ' + labels[input.action], activatedBy);
+  return reply;
+});
 bridge('terminal-settings', async () => ({ ok: true, value: await terminal.settings() }), { needsCore: false, observe: false });
 bridge('terminal-stop', input => {
   const current = currentAsset(input);
@@ -3103,15 +3273,6 @@ bridge('redaction-revoke', input => coreRequestWhenAvailable(input, {
   targetId: input.targetId, sourceVersion: input.sourceVersion, page: input.page,
 }), { observe: false });
 
-bridge('semantic-review', input => reviewSemanticDocument(input));
-bridge('semantic-suggest-order', requestSemanticOrder);
-bridge('semantic-approve', input => reviewSemanticDocument(input, true));
-bridge('semantic-revoke', input => coreRequestWhenAvailable(input, {
-  kind: 'revokeSemanticApproval', targetId: input.targetId,
-}), { observe: false });
-bridge('semantic-source-page', input => withPrivacySlot(input, () => reviewSemanticSourcePage(input)), { observe: false });
-
-const semanticVisualScans = new Map();
 const redactionPreviews = new Map();
 const redactionReviewJobs = new Map();
 const validRedactionId = value => typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
@@ -3318,146 +3479,6 @@ async function copyRedactionMask(input) {
     await work?.close();
     release?.();
   }
-}
-
-async function withSemanticVisualSource(input, sourceVersion, use, signal) {
-  const work = await privacyWork.create();
-  const scratch = work.directory;
-  try {
-    return await withRedactionDocumentSource(path.join(scratch, 'source.snapshot'), async destination => {
-      const staged = await coreRequestWhenAvailable(input, {
-        kind: 'stageSemanticVisual', targetId: input.targetId, sourceVersion, destination,
-      }, { signal });
-      if (!staged.ok) throw Object.assign(new Error(staged.error.message), { code: staged.error.code, reply: staged });
-      return staged.value;
-    }, use);
-  } finally { await work.close(); }
-}
-
-function scanSemanticSources(input, { background = false } = {}) {
-  const key = input.projectId + '/' + input.targetId;
-  if (semanticVisualScans.has(key)) return semanticVisualScans.get(key);
-  const scan = (async () => {
-    const targetId = input.targetId;
-    const missing = await coreRequestWhenAvailable(input, { kind: 'semanticVisualInputs', targetId });
-    if (!missing.ok) return missing;
-    const issues = new Map();
-    const runtime = path.join(objectRuntime, 'ocr');
-    const available = ['tesseract.cjs', 'eng.traineddata', 'rus.traineddata'].every(file => existsSync(path.join(runtime, file)));
-    const deadline = AbortSignal.timeout(360_000);
-    for (const sourceVersion of missing.value) {
-      if (!available) {
-        issues.set(sourceVersion, 'SEMANTIC_OCR_UNAVAILABLE');
-        continue;
-      }
-      try {
-        deadline.throwIfAborted();
-        const recorded = await withPrivacySlot(input, async () => {
-          const result = await withSemanticVisualSource(input, sourceVersion, (source, snapshot) =>
-            scanSemanticVisual(rendererDirectory, source, snapshot, runtime, deadline), deadline);
-          return coreRequestWhenAvailable(input, { kind: 'recordSemanticVisual', targetId, sourceVersion, result }, { signal: deadline });
-        }, { signal: deadline, background });
-        if (!recorded.ok) issues.set(sourceVersion, deadline.aborted ? 'SEMANTIC_SCAN_TIMEOUT' : recorded.error.code);
-      } catch (error) {
-        issues.set(sourceVersion, deadline.aborted ? 'SEMANTIC_SCAN_TIMEOUT' : error.code ?? 'SEMANTIC_OCR_INCOMPLETE');
-      }
-    }
-    return { ok: true, value: issues };
-  })().finally(() => semanticVisualScans.delete(key));
-  semanticVisualScans.set(key, scan);
-  return scan;
-}
-
-async function reviewSemanticSourcePage(input) {
-  const current = currentAsset(input);
-  if (!current.ok) return current;
-  const { targetId, sourceVersion, page } = input;
-  if (!validCanonicalPage(page)) {
-    return projectError('INVALID_INPUT', 'Choose an inventoried source page.');
-  }
-  const proof = await coreRequestWhenAvailable(input, { kind: 'semanticVisualProof', targetId, sourceVersion, page });
-  if (!proof.ok) return proof;
-  try {
-    const { pixelSha256, ...image } = await withSemanticVisualSource(input, sourceVersion, (source, snapshot) =>
-      reviewSemanticVisual(rendererDirectory, source, snapshot, page, proof.value));
-    const marked = await coreRequestWhenAvailable(input, { kind: 'markSemanticVisualViewed', targetId, sourceVersion, page, sha256: pixelSha256 });
-    return marked.ok ? { ok: true, value: image } : marked;
-  } catch (error) {
-    return error.reply ?? projectError('SEMANTIC_VISUAL_PREVIEW_UNAVAILABLE', 'The inventoried page could not be reproduced.');
-  }
-}
-
-async function requestSemanticOrder(input) {
-  const current = currentAsset(input);
-  if (!current.ok) return current;
-  const { targetId, model } = input;
-  if (!validLocalOllamaName(model)) return projectError('INVALID_MODEL_REQUEST', 'Choose an installed local Ollama model.');
-  if (semanticOrderRequest) return projectError('MODEL_BUSY', 'Wait for the current layout suggestion.');
-  const controller = new AbortController();
-  semanticOrderRequest = controller;
-  const command = { kind: 'semanticReview', targetId };
-  try {
-    const draft = await coreRequestWhenAvailable(input, command);
-    if (!draft.ok) return draft;
-    if (!draft.value.snapshot || !orderableSemanticFacts(draft.value.document)) {
-      return projectError('SEMANTIC_MODEL_NOT_APPLICABLE', 'A layout suggestion requires both supported facts in the new report.');
-    }
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(45_000)]);
-    const order = await suggestSemanticOrder(localOllamaPort(ollamaFixturePort), model, draft.value.document, signal);
-    const latest = await coreRequestWhenAvailable(input, command);
-    if (!latest.ok) return latest;
-    if (latest.value.snapshot !== draft.value.snapshot) {
-      return projectError('SOURCE_CHANGED', 'The sources or disclosure policy changed. Request a new layout suggestion.');
-    }
-    return { ok: true, value: { order } };
-  } catch (error) {
-    if (controller.signal.aborted) return projectError('PROJECT_CHANGED', 'Open the project again to request a layout suggestion.');
-    if (error.code === 'UNSUPPORTED_CLAIM') return projectError(error.code, 'The model did not return the exact approved facts.');
-    return projectError('MODEL_UNAVAILABLE', 'The installed local Ollama model could not produce a layout suggestion.');
-  } finally { semanticOrderRequest = undefined; }
-}
-
-async function reviewSemanticDocument(input, approving = false) {
-  const current = currentAsset(input);
-  if (!current.ok) return current;
-  const { targetId, approvalToken, riskAccepted } = input;
-  if (approving && (riskAccepted !== true || !/^[a-f0-9]{64}$/.test(approvalToken ?? ''))) {
-    return projectError('SEMANTIC_REVIEW_REQUIRED', 'Approve the new summary and acknowledge the residual inference risk.');
-  }
-  const scan = approving ? null : await scanSemanticSources(input);
-  if (scan && !scan.ok) return scan;
-  const draft = await coreRequestWhenAvailable(input, { kind: 'semanticReview', targetId });
-  if (!draft.ok) return draft;
-  if (scan?.value.size) {
-    for (const source of draft.value.sources) {
-      if (source.issue === 'SEMANTIC_VISUAL_REVIEW_NEEDED') source.issue = scan.value.get(source.version) ?? source.issue;
-    }
-    if (draft.value.blocked === 'SEMANTIC_VISUAL_REVIEW_NEEDED') {
-      draft.value.blocked = draft.value.sources.find(source => scan.value.has(source.version))?.issue ?? draft.value.blocked;
-    }
-  }
-  if (!draft.value.document) return approving
-    ? projectError('SEMANTIC_APPROVAL_OUTDATED', 'The new summary is no longer available for approval.') : draft;
-  return withPrivacySlot(input, async () => {
-    const work = await privacyWork.create();
-    const scratch = work.directory;
-    const { document, counterfactualVariants, snapshot, ...review } = draft.value;
-    try {
-      const { png, render } = await prepareSemanticReport(rendererDirectory, scratch, { document, counterfactualVariants });
-      const checked = await coreRequestWhenAvailable(input, { kind: 'reviewSemanticRaster', targetId, snapshot,
-        render, ...(approving && { approvalToken, riskAccepted }) });
-      if (!checked.ok && !approving && ['COUNTERFACTUAL_LEAK', 'UNSUPPORTED_CLAIM'].includes(checked.error.code)) {
-        return { ok: true, value: { ...review, blocked: checked.error.code, counterfactual: checked.error.message } };
-      }
-      if (!checked.ok || approving) return checked;
-      return { ok: true, value: { ...review, ...checked.value, png, canSuggestOrder: orderableSemanticFacts(document) } };
-    } catch (error) {
-      if (error.code === 'COUNTERFACTUAL_LEAK') return projectError(error.code, error.message);
-      return projectError('SEMANTIC_RENDER_UNAVAILABLE', 'The neutral summary could not be rendered completely.');
-    } finally {
-      await work.close();
-    }
-  });
 }
 
 async function reviewRedactionDocument(input, approving = false, { signal, inspectPage } = {}) {
@@ -4474,6 +4495,8 @@ const sourceGateStatus = new Map();
 const sourceGateWrites = new Map();
 let sourceRouteGeneration = 0;
 const inspectingLinks = new Map();
+const inspectionSessions = new Map();
+const inspectionReads = new Map();
 const sourceApprovals = new Map();
 const blockedHostsPath = path.join(app.getPath('userData'), 'blocked-hosts.txt');
 function setBlockedHosts(hosts) {
@@ -4492,7 +4515,15 @@ bridge('save-blocked-hosts', async text => {
     await writeFile(staged, [...hosts].join('\n'), { flag: 'wx', mode: 0o600 });
     await rename(staged, blockedHostsPath);
     setBlockedHosts(hosts);
+    const manual = [...inspectionSessions.entries()].filter(([, session]) => session.manual);
     invalidateSourceRoutes();
+    for (const [id, session] of manual) {
+      const rows = session.urls.map(raw => localReport(raw, { ...linkOptions, expected: session.expected,
+        expectedObject: session.expectedObject, source: 'manual' }));
+      inspectionSessions.set(id, { ...session, context: randomUUID(), rows, controller: undefined, logged: false, started: performance.now(),
+        key: JSON.stringify([session.urls, session.expected, session.expectedObject, session.origin, [], session.sourceRevision, sourceRouteGeneration]) });
+    }
+    if (!window.isDestroyed()) window.webContents.send('forge:link:policy');
     for (const browser of siteBrowsers.values()) browser.refreshPolicy();
     return { ok: true, value: [...hosts].join('\n') };
   } catch {
@@ -4503,10 +4534,23 @@ bridge('save-blocked-hosts', async text => {
 const linkInspectionType = 'forge.link-inspection';
 const linkOptions = { fixture: fixtureMode && Boolean(process.env.FORGE_FIXTURE_CERTIFICATE_FINGERPRINT) };
 
-bridge('check-link', input => {
+bridge('check-link', async input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
-  const value = localReport(input.address, linkOptions);
+  if (input.agentRequestId && !agents.authorized(input.agentRequestId, 'check_link')) {
+    return projectError('FORBIDDEN', 'Agent access ended.');
+  }
+  const started = performance.now();
+  if ([input.expected, input.expectedObject].some(field => field !== undefined && (typeof field !== 'string' || field.length > 255))) {
+    return projectError('INVALID_INPUT', 'Use an expected host or repository name.');
+  }
+  const value = localReport(input.address, { ...linkOptions, expected: input.expected, expectedObject: input.expectedObject });
+  if (input.agentRequestId) {
+    const report = publicReport(value);
+    const warning = await recordLinkActivity(diagnostics, openedDirectory, { projectId: input.projectId,
+      action: 'local', rows: [report], runId: value.runId, started, client: agents.client(input.agentRequestId) });
+    return { ok: true, value: { ...report, unicode: value.unicode, sensitive: value.sensitive, historyWarning: warning } };
+  }
   if (input.sourceId && siteIdPattern.test(input.sourceId)) {
     sourceApprovals.delete(input.sourceId);
     if (value.level === 'yellow') {
@@ -4518,18 +4562,59 @@ bridge('check-link', input => {
   return { ok: true, value };
 }, { observe: false });
 
+function inspectionValue(context, revision, agent = false) {
+  const { urls, sourceRevision, rows } = context;
+  const visible = agent ? [] : rows.map(({ capture, ...row }) => row);
+  return { urls: agent ? [] : urls, sourceRevision, revision, rows: visible, report: rows.map(publicReport), context: context.context };
+}
+
 bridge('link-inspection', async input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
-  const { projectId, targetId, address, expected } = input;
+  const { targetId, address, expected, expectedObject } = input;
+  const readOnly = !!input.agentRequestId;
+  const started = performance.now();
+  const agent = input.agentRequestId;
+  if (agent && !agents.authorized(agent, 'analyze_node') && !agents.authorized(agent, 'inspect_node')) {
+    return projectError('FORBIDDEN', 'Agent access ended.');
+  }
+  const readId = randomUUID();
+  if (!readOnly) inspectionReads.set(targetId, readId);
   const result = await coreRequestWhenAvailable(input, { kind: 'linkInspectionInputs', id: targetId });
   if (!result.ok) return result;
-  const { urls, sourceRevision, revision } = result.value;
-  if (address !== undefined && (urls.length || typeof address !== 'string' || address.length > 4096)) {
+  if (!readOnly && inspectionReads.get(targetId) !== readId) return projectError('SOURCE_CHANGED', 'The link changed.');
+  const { urls, sourceRevision, revision, origins } = result.value;
+  if (address !== undefined && (urls.length || typeof address !== 'string' || address.length > 4096) ||
+      [expected, expectedObject].some(value => value !== undefined && (typeof value !== 'string' || value.length > 255))) {
     return projectError('INVALID_INPUT', 'Inspect one address or use connected links.');
   }
-  const rows = (address === undefined ? urls : [address]).map(raw => localReport(raw, { ...linkOptions, expected }));
-  return { ok: true, value: { urls: address === undefined ? urls : [address], sourceRevision, revision, rows, report: rows.map(publicReport) } };
+  const selected = address === undefined ? urls : address ? [address] : [];
+  const previous = inspectionSessions.get(targetId);
+  if (agent && !agents.client(agent)) return projectError('FORBIDDEN', 'Agent access ended.');
+  if (agent && agents.authorized(agent, 'inspect_node') && previous?.sourceRevision === sourceRevision) {
+    const value = inspectionValue(previous, revision, true);
+    await recordLinkActivity(diagnostics, openedDirectory, { projectId: input.projectId, nodeId: targetId,
+      action: 'read', rows: value.report, runId: agent, started, client: agents.client(agent) });
+    return { ok: true, value };
+  }
+  if (!readOnly && previous && previous.sourceRevision === sourceRevision && address === undefined && !urls.length && previous.manual) {
+    return { ok: true, value: inspectionValue(previous, revision) };
+  }
+  const key = JSON.stringify([selected, expected, expectedObject, input.origin, origins, sourceRevision, sourceRouteGeneration]);
+  if (!readOnly && previous?.key === key) return { ok: true, value: inspectionValue(previous, revision) };
+  if (!readOnly) previous?.controller?.abort();
+  const rows = selected.map((raw, index) => localReport(raw, { ...linkOptions, expected, expectedObject,
+    source: address === undefined ? origins?.[index] ?? 'linked' : 'manual' }));
+  const context = { key, context: randomUUID(), sourceRevision, urls: selected, rows, expected, started,
+    expectedObject, origin: input.origin, manual: address !== undefined };
+  if (!readOnly) inspectionSessions.set(targetId, context);
+  const value = inspectionValue(context, revision, readOnly);
+  if (agent && !input.deep) {
+    const action = agents.authorized(agent, 'inspect_node') ? 'read' : 'local';
+    value.historyWarning = await recordLinkActivity(diagnostics, openedDirectory, { projectId: input.projectId, nodeId: targetId,
+      action, rows: value.report, runId: agent, started, client: agents.client(agent) });
+  }
+  return { ok: true, value };
 }, { observe: false });
 
 bridge('link-inspection-cancel', input => {
@@ -4540,13 +4625,29 @@ bridge('link-inspection-cancel', input => {
 bridge('link-inspection-run', async input => {
   const current = currentAsset(input);
   if (!current.ok) return current;
-  const { projectId, targetId, runId, sourceRevision, index, address } = input;
+  const { projectId, targetId, runId, sourceRevision, index, address, operation = 'visit' } = input;
+  const context = inspectionSessions.get(targetId);
+  if (input.agentRequestId || !context || input.context !== context.context) {
+    if (agents.authorized(input.agentRequestId, 'analyze_node')) {
+      await recordLinkActivity(diagnostics, openedDirectory, { projectId, nodeId: targetId, action: 'visit',
+        runId: input.agentRequestId, started: performance.now(), client: agents.client(input.agentRequestId),
+        outcome: 'denied', errorCode: 'LINK_CONSENT_REQUIRED' });
+    }
+    return projectError('consent_required', 'Approve this operation in Link Inspection.');
+  }
+  if (context.urls[index] !== address || !['visit', 'catalog', 'repository', 'qr'].includes(operation)) {
+    return projectError('SOURCE_CHANGED', 'The link or operation changed.');
+  }
+  if (context.controller) return projectError('PROJECT_BUSY', 'Wait for the active link inspection.');
   if (!siteIdPattern.test(runId ?? '') || inspectingLinks.size >= 2 || inspectingLinks.has(runId)) {
     return projectError('PROJECT_BUSY', 'Wait for the active link inspection.');
   }
   const controller = new AbortController();
   inspectingLinks.set(runId, controller);
+  context.controller = controller;
   const started = performance.now();
+  const activity = { projectId, nodeId: targetId, action: operation, runId, started };
+  const directory = openedDirectory;
   try {
     const read = () => coreRequestWhenAvailable(input, { kind: 'linkInspectionInputs', id: targetId });
     const result = await read();
@@ -4576,8 +4677,8 @@ bridge('link-inspection-run', async input => {
         if (hops.length && !upstream.length) upstream.push(...hops);
       }
     }
-    if (!urls.length && input.origin) {
-      const { nodeId, sourceId, sourceUrl } = input.origin;
+    if (!urls.length && context.origin) {
+      const { nodeId, sourceId, sourceUrl } = context.origin;
       const graph = await coreRequestWhenAvailable(input, { kind: 'view', renderEditorOutputs: false });
       if (!graph.ok) return graph;
       const node = graph.value.space.nodes.find(node => node.id === nodeId);
@@ -4596,25 +4697,104 @@ bridge('link-inspection-run', async input => {
         upstream.push(readSiteProxy(projectId, node.content.plainId, anonymous));
       } else return projectError('SOURCE_CHANGED', 'The original site is unavailable.');
     }
-    const row = await inspectPage(address, {
-      signal: controller.signal, upstream: upstream.filter(hop => hop.required), xrayExecutable, fixture: linkOptions.fixture,
-      configureCertificate: fixtureMode ? useFixtureCertificate : undefined,
-      onProgress: (phase, fraction) => {
-        if (!window.isDestroyed() && openedProjectId === projectId) {
-          window.webContents.send('forge:link:progress', { runId, phase, fraction });
+    const currentRow = context.rows[index];
+    if (currentRow.level === 'red' && operation !== 'qr') return projectError('FORBIDDEN', 'The address is blocked.');
+    const object = currentRow.object;
+    const isApi = ['catalog', 'repository'].includes(operation);
+    const provider = operation === 'catalog' ? 'addons.mozilla.org' : 'api.github.com';
+    if (input.revision && (operation !== 'repository' || !/^[a-zA-Z0-9._-]{1,128}$/.test(input.revision))) {
+      return projectError('INVALID_INPUT', 'Choose a public revision name or commit ID.');
+    }
+    if (isApi && (!object || object.kind === 'unknown' || currentRow.sensitive || profileBlockedHosts.has(provider) || (operation === 'catalog') !== (object.kind === 'addon') ||
+        currentRow.findings.some(item => item.code === 'expected_object' || item.code === 'expected_host'))) {
+      return projectError('FORBIDDEN', 'Select a public object with a matching identity.');
+    }
+    const present = () => !controller.signal.aborted && inspectionSessions.get(targetId) === context &&
+      openedProjectId === projectId;
+    const progress = (phase, fraction) => {
+      if (present() && !window.isDestroyed()) window.webContents.send('forge:link:progress', { runId, phase, fraction });
+    };
+    const row = operation === 'visit'
+      ? localReport(address, { ...linkOptions, expected: context.expected, expectedObject: context.expectedObject, source: currentRow.source })
+      : structuredClone(currentRow);
+    if (operation === 'qr') {
+      if (!row.capture) return projectError('INVALID_INPUT', 'No current page capture is available.');
+      const reply = await coreRequestWhenAvailable(input, { kind: 'decodeLinkQr', png: Buffer.from(row.capture).toString('base64') });
+      if (!reply.ok) return reply;
+      const targets = reply.value.map(url => localReport(url, linkOptions));
+      if (targets.length) {
+        const comparisons = targets.map(target => compareQr(address, target.address || address));
+        row.qr = { count: targets.length, sameObject: comparisons.every(item => item.sameObject) && targets.every(item => item.level !== 'red'),
+          sameUrl: comparisons.every(item => item.sameUrl) && targets.every(item => item.level !== 'red'),
+          hosts: targets.map(item => item.host) };
+        if (!row.qr.sameObject) record(row, 'Redirect', 'The QR target differs from this object or is blocked.', 'high', 'yellow', 'qr_mismatch');
+      }
+      step(row, 'qr', targets.length ? 'complete' : 'unavailable', targets.length, 0, targets.length ? '' : 'no_code');
+    } else {
+      const action = isApi ? (operation === 'catalog' ? 'Inspect add-on' : 'Inspect repository') : 'Inspect page';
+      const route = upstream.length ? 'Required proxy route' : 'System network';
+      const detail = isApi
+        ? provider + ' receives the public object name ' + object.name + (input.revision ? ' and revision ' + input.revision : '') +
+          '. Up to 12 JSON requests, 2 MiB, 12 seconds. No installation or execution.'
+        : currentRow.host + ' and permitted page resources receive requests. Up to 80 requests, 8 redirects, 12 seconds.' +
+          (currentRow.sensitive ? ' The link may disclose private data or activate a one-time action.' : '');
+      const { response } = await dialog.showMessageBox(window, {
+        title: 'Link Inspection', type: 'warning', message: action + ' · ' + route, detail,
+        buttons: ['Cancel', action], defaultId: 0, cancelId: 0, noLink: true,
+      });
+      if (response !== 1 || !present()) {
+        if (!controller.signal.aborted) await recordLinkActivity(diagnostics, directory, { ...activity, outcome: 'canceled' });
+        return projectError('consent_required', 'The operation was not approved.');
+      }
+      const grant = { operation, expires: Date.now() + 12000 };
+      const verified = await read();
+      if (!verified.ok || verified.value.sourceRevision !== sourceRevision || !present() || consentRequired(operation, grant)) {
+        return projectError('SOURCE_CHANGED', 'The inspection context changed before the visit.');
+      }
+      if (isApi) {
+        if (upstream.length) {
+          await recordLinkActivity(diagnostics, directory, { ...activity, outcome: 'denied', errorCode: 'LINK_ROUTE_UNVERIFIED' });
+          return projectError('route_unverified', 'The required proxy cannot verify the API destination.');
         }
-      },
-    });
+        progress('Reading public metadata', .3);
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
+        try {
+          const request = publicApi(provider, signal);
+          if (operation === 'catalog') await inspectCatalog(row, request);
+          else await inspectRepository(row, request, input.revision);
+        } catch (error) {
+          const reason = signal.aborted ? 'timeout' : ['limit', 'rate_limit', 'invalid_response'].includes(error.message) ? error.message : 'unavailable';
+          if (row.repository) row.repository.partial = true;
+          step(row, operation, 'unavailable', 0, 0, reason);
+        }
+      } else {
+        await inspectPage(address, {
+          signal: controller.signal, upstream: upstream.filter(hop => hop.required), xrayExecutable, fixture: linkOptions.fixture,
+          expected: context.expected, initial: row, configureCertificate: fixtureMode ? useFixtureCertificate : undefined,
+          onProgress: progress,
+        });
+      }
+    }
     if (controller.signal.aborted) return projectError('CANCELLED', 'Inspection canceled or the proxy route changed.');
     const latest = await read();
     if (!latest.ok || latest.value.sourceRevision !== sourceRevision || controller.signal.aborted) {
       return projectError('SOURCE_CHANGED', 'The link input changed during inspection.');
     }
-    void diagnostics.linkInspection(projectId, targetId, row.level, true, started);
-    return { ok: true, value: { row, report: publicReport(row) } };
+    if (!present()) return projectError('SOURCE_CHANGED', 'The link changed during inspection.');
+    const next = [...context.rows];
+    next[index] = row;
+    if (Buffer.byteLength(JSON.stringify(next.map(publicReport))) > 1024 * 1024 - 256) {
+      return projectError('LIMIT', 'The report exceeds the project limit. Inspect a smaller group of links.');
+    }
+    context.rows = next;
+    const { capture, ...visible } = row;
+    const report = publicReport(row);
+    const historyWarning = await recordLinkActivity(diagnostics, directory, { ...activity, rows: [report] });
+    return { ok: true, value: { row: visible, report, historyWarning } };
   } finally {
-    if (controller.signal.aborted) void diagnostics.linkDecision(projectId, targetId, 'cancelLinkInspection');
+    if (controller.signal.aborted) await recordLinkActivity(diagnostics, directory, { ...activity, outcome: 'canceled' });
     inspectingLinks.delete(runId);
+    if (context.controller === controller) context.controller = undefined;
   }
 }, { observe: false });
 
@@ -4655,6 +4835,8 @@ function invalidateSourceRoutes() {
   sourceRouteGeneration++;
   sourceApprovals.clear();
   for (const controller of inspectingLinks.values()) controller.abort();
+  inspectionSessions.clear();
+  inspectionReads.clear();
   for (const { browser } of sourceCaptures.values()) void browser.close().catch(() => {});
   sourceCaptures.clear();
   sourcePreviews.clear();
@@ -4997,6 +5179,21 @@ bridge('source-preview', async input => {
   if (localReport(address, linkOptions).level !== 'green') return { ok: true, value: null };
   const source = await sourceEntry(input?.projectId, root, input?.nodeId, address);
   if (!source || choosingDirectory || generation !== sourceRouteGeneration) return { ok: true, value: null };
+  const graph = await readSources(input.projectId, root);
+  if (!graph) return { ok: true, value: null };
+  const queue = [root];
+  const visited = new Set(queue);
+  for (const id of queue) {
+    for (const link of graph.links) {
+      if (link.source.nodeId !== id || visited.has(link.target.nodeId)) continue;
+      const kind = graph.nodes.get(link.target.nodeId)?.typeId;
+      if (kind === linkInspectionType) return { ok: true, value: null };
+      if (kind === sourcesType || kind === 'forge.pool') {
+        visited.add(link.target.nodeId);
+        queue.push(link.target.nodeId);
+      }
+    }
+  }
   const { sourceKey, upstream } = source;
   const previewKey = root + ':' + sourceKey;
   const cached = sourcePreviews.get(previewKey);
@@ -5434,6 +5631,9 @@ app.on('before-quit', event => {
   if (quitting) return;
   event.preventDefault();
   quitting = true;
+  void closeWorkspace();
+  aiConnections.close();
+  aiMeters.close();
   void agents.close();
   stopDirectoryWatch();
   importedFiles.stop();
@@ -5444,8 +5644,7 @@ app.on('before-quit', event => {
   if (activeAnalysis) void core?.cancelAnalysis(activeAnalysis.operationId).catch(() => {});
   pipelinePreviewCore?.close();
   intelligent.clear();
-  semanticOrderRequest?.abort();
-  transcription.clear();
+    transcription.clear();
   closeProjectSites();
   const draftsSaved = liveEditors.flushDrafts().then(() => core?.close());
   metadataAutoScan.clear();

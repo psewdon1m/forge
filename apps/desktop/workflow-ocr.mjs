@@ -112,12 +112,12 @@ function requireVisibleRuntime(runtime) {
   const completeRuntime = runtime && ['tesseract.cjs', 'eng.traineddata', 'rus.traineddata']
     .every(file => existsSync(path.join(runtime, file)));
   if (!completeRuntime) {
-    throw Object.assign(new Error('The local English and Russian OCR component is unavailable'), { code: 'SEMANTIC_OCR_UNAVAILABLE' });
+    throw Object.assign(new Error('The local English and Russian OCR component is unavailable'), { code: 'REDACTION_OCR_UNAVAILABLE' });
   }
 }
 
 function incompleteVisibleOcr() {
-  return Object.assign(new Error('The visible page could not be inventoried completely by local OCR'), { code: 'SEMANTIC_OCR_INCOMPLETE' });
+  return Object.assign(new Error('The visible page could not be inventoried completely by local OCR'), { code: 'REDACTION_OCR_INCOMPLETE' });
 }
 
 export async function recognizeVisiblePage(png, runtime, signal) {
@@ -160,7 +160,7 @@ export function visibleOcrSession(runtime, signal, pageTimeout = 12_000) {
         await close();
         signal.throwIfAborted();
         if (error.cause?.name === 'TimeoutError') {
-          throw Object.assign(new Error('The OCR page reached its time limit.'), { code: 'SEMANTIC_SCAN_TIMEOUT' });
+          throw Object.assign(new Error('The OCR page reached its time limit.'), { code: 'REDACTION_SCAN_TIMEOUT' });
         }
         throw incompleteVisibleOcr();
       }

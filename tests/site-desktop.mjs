@@ -2,7 +2,7 @@ import { chromeCommand } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID, X509Certificate } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { createConnection, createServer as reservePort } from 'node:net';
 import { once } from 'node:events';
@@ -17,7 +17,7 @@ const parent = path.join(root, '.local', 'qualification');
 await mkdir(parent, { recursive: true });
 const run = await mkdtemp(path.join(parent, 'site-ui-'));
 const savedDownload = path.join(run, 'lighting.txt');
-const xray = process.platform === 'win32' && process.arch === 'x64' ? path.join(await stageXray(), 'xray.exe') : undefined;
+const xray = !process.argv.includes('--link-inspection-only') && process.platform === 'win32' && process.arch === 'x64' ? path.join(await stageXray(), 'xray.exe') : undefined;
 const proxies = [];
 let firstProxy;
 let secondProxy;
@@ -117,7 +117,7 @@ const lighting = 'Fixture light settings.\n';
 let requestCount = 0;
 let cacheControl;
 const routes = new Map();
-const server = createServer({ key, cert }, (request, response) => {
+const server = createServer({ key, cert }, async (request, response) => {
   const route = new URL(request.url, 'https://127.0.0.1').pathname;
   routes.set(route, (routes.get(route) ?? 0) + 1);
   response.setHeader('Cache-Control', 'no-store');
@@ -149,6 +149,13 @@ const server = createServer({ key, cert }, (request, response) => {
   if (route === '/thumbnail.png') {
     response.setHeader('Content-Type', 'image/png');
     return response.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jTioAAAAASUVORK5CYII=', 'base64'));
+  }
+  if (route === '/inspection-qr') {
+    response.setHeader('Content-Type', 'text/html');
+    const qr = await readFile(path.join(root, 'tests/fixtures/link-qr.png'));
+    return response.end('<img src="data:image/png;base64,' + qr.toString('base64') + '"><script>' +
+      'setTimeout(() => { const input = document.createElement("input"); input.autocomplete = "one-time-code";' +
+      'document.body.append(input); setTimeout(() => input.remove(), 100); }, 1400);</script>');
   }
   if (route === '/inspection') {
     response.setHeader('Content-Type', 'text/html');
@@ -416,8 +423,12 @@ async function checkLinkInspection(page) {
   assert.equal(value(await invoke(page, 'saveBlockedHosts', '')), '');
   const card = id => page.locator('.react-flow__node[data-id="' + id + '"]');
   const create = async name => {
+    const count = (await view(page)).space.nodes.length;
     await chromeCommand(page, 'New node', name);
-    return (await view(page)).space.nodes.at(-1).id;
+    await expect.poll(async () => (await view(page)).space.nodes.length).toBe(count + 1);
+    const id = (await view(page)).space.nodes.at(-1).id;
+    await expect(card(id)).toBeAttached();
+    return id;
   };
   const open = async id => {
     await button(page, 'Fit all').click();
@@ -484,6 +495,57 @@ async function checkLinkInspection(page) {
   await expect(address).not.toHaveAttribute('data-level');
   await back();
   console.log('Verified Sources preflight');
+  const manual = await create('Link Inspection');
+  await open(manual);
+  await expect(page.locator('.link-inspection')).toBeVisible();
+  const field = page.getByRole('textbox', { name: 'Link address' });
+  const local = async () => JSON.parse((await view(page)).space.nodes.find(node => node.id === manual).content.payload);
+  const offline = before();
+  await field.fill(origin + '/manual#first');
+  await expect.poll(async () => (await local()).rows?.[0]?.detail?.fragment).toBe(true);
+  const firstContext = (await local()).context;
+  await field.fill(origin + '/manual#second');
+  await expect.poll(async () => (await local()).context).not.toBe(firstContext);
+  const secondContext = (await local()).context;
+  await field.fill(origin + '/manual#first');
+  await expect.poll(async () => (await local()).context).not.toBe(secondContext);
+  assert.notEqual((await local()).context, firstContext);
+  await page.getByLabel('Expected host').fill('example.org');
+  await expect.poll(async () => (await local()).rows[0].detail.expected).toBe('example.org');
+  await expect(button(page, 'Check address')).toHaveCount(0);
+  await expect(field).toHaveAttribute('data-help', /locally/);
+  const oldPolicy = (await local()).context;
+  value(await invoke(page, 'saveBlockedHosts', '127.0.0.1'));
+  await expect.poll(async () => (await local()).rows[0].level).toBe('red');
+  assert.notEqual((await local()).context, oldPolicy);
+  await expect(button(page, 'Inspect page')).toBeDisabled();
+  value(await invoke(page, 'saveBlockedHosts', ''));
+  await expect.poll(async () => (await local()).rows[0].level).toBe('yellow');
+  await expect(page.locator('.link-inspection input').first()).toHaveCSS('border-radius', '0px');
+  await expect(page.locator('.link-inspection .metadata-inspector')).toHaveCSS('scrollbar-width', 'none');
+  assert.deepEqual(before(), offline);
+  const denied = await invoke(page, 'inspectPage', { projectId, targetId: manual, context: firstContext,
+    index: 0, sourceRevision: (await local()).sourceRevision, address: origin + '/manual#first', runId: randomUUID() });
+  assert.equal(denied.error.code, 'consent_required');
+  await field.fill(origin + '/inspection-qr');
+  await expect.poll(async () => (await local()).context).not.toBe(firstContext);
+  await expect.poll(async () => (await local()).rows[0].detail.fragment).toBe(false);
+  await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1 }); });
+  await button(page, 'Inspect page').click();
+  await expect(page.getByRole('progressbar', { name: 'Inspection progress' })).toHaveCount(0, { timeout: 30000 });
+  await expect.poll(async () => (await local()).rows[0].detail.page?.snapshots.length).toBe(3);
+  assert((await local()).rows[0].detail.findings.some(finding => finding.code === 'late_change'));
+  assert((await local()).rows[0].detail.mismatch.includes('final'));
+  await button(page, 'Page').click();
+  await button(page, 'Read QR locally').click();
+  await expect.poll(async () => (await local()).rows[0].detail.qr?.count).toBe(1);
+  assert.equal((await local()).rows[0].detail.qr.sameObject, false);
+  assert.equal((await local()).rows[0].detail.qr.hosts[0], 'example.org');
+  assert.equal(routes.get('/inspection-qr'), 1);
+  await field.fill('');
+  await expect.poll(async () => (await local()).rows.length).toBe(0);
+  await back();
+  console.log('Verified automatic manual inspection, context changes, clearing and no network');
   const inspection = await create('Link Inspection');
   const dataset = await create('Dataset');
   const connect = async (source, port, target, input) => value(await invoke(page, 'apply', {
@@ -498,9 +560,21 @@ async function checkLinkInspection(page) {
   console.log('Reading links');
   assert.equal(routes.get('/needs-review'), undefined);
   const count = routes.get('/inspection-redirect');
+  await app.evaluate(({ dialog }) => {
+    globalThis.inspectionApprovals = [];
+    dialog.showMessageBox = async (_, options) => {
+      assertInspectionTitle(options);
+      return { response: globalThis.inspectionApprovals.shift() ?? 0 };
+    };
+    function assertInspectionTitle(options) {
+      if (options.title !== 'Link Inspection') throw new Error('Unexpected dialog');
+    }
+  });
   await button(page, 'Inspect selected (2)').click();
+  await expect(page.getByRole('alert')).toContainText('not approved');
   assert.equal(routes.get('/inspection-redirect'), count);
-  await button(page, 'Start inspection').click();
+  await app.evaluate(() => globalThis.inspectionApprovals.push(1, 1));
+  await button(page, 'Inspect selected (2)').click();
   await expect(page.getByRole('progressbar', { name: 'Inspection progress' })).toBeVisible();
   await expect(page.getByRole('progressbar', { name: 'Inspection progress' })).toHaveCount(0, { timeout: 30000 });
   await button(page, 'Findings').click();
@@ -519,16 +593,39 @@ async function checkLinkInspection(page) {
   const book = value(await invoke(page, 'datasetWorkbook', { projectId, nodeId: dataset })).workbook;
   const sheet = book.sheets.find(sheet => sheet.name === 'Link Inspection');
   assert.equal(sheet.rows.length, 2);
+  assert.deepEqual(sheet.columns.map(column => column.name), ['Link #', 'Host', 'Level', 'Findings', 'Coverage · UTC ms']);
+  assert.deepEqual(sheet.rows.map(row => row.cells), output.rows.map((row, i) =>
+    [String(i + 1), row.host, row.level, row.findings.join(', '), row.coverage + ' · ' + row.checked]));
+  assert(book.sheets.some(item => item.name === 'Inspection network'));
+  assert(book.sheets.some(item => item.name === 'Inspection findings'));
+  assert.doesNotMatch(JSON.stringify(book), /token|secret|\/inspection|synthetic-private-value|data:image/);
+  await back();
+  await open(inspection);
+  await button(page, 'Network').click();
+  await expect(page.locator('.link-events')).toContainText('blocked_pre_send');
   assert.doesNotMatch(JSON.stringify(sheet), /token|secret|\/inspection|synthetic-private-value|data:image/);
   const events = value(await invoke(page, 'logsPage', { before: null, query: 'component:link inspection' })).rows;
   assert(events.some(row => row.summary === 'Inspect page in an isolated session'));
+  assert(events.some(row => row.details?.operation === 'inspectLinkLocal'));
+  assert(events.some(row => row.details?.operation === 'inspectLinkPage' && row.outcome === 'canceled'));
+  assert(events.some(row => row.details?.operation === 'clearLinkReport'));
+  const qrEvent = events.find(row => row.details?.operation === 'inspectLinkQr');
+  assert(qrEvent && qrEvent.details.nodeId === manual);
+  const directory = path.join(run, 'Studio lighting reference', '.history');
+  const records = await Promise.all((await readdir(directory)).filter(file => file.includes('_link-inspection-'))
+    .map(file => readFile(path.join(directory, file), 'utf8')));
+  assert(records.some(record => record.includes(qrEvent.correlationId) && record.includes('Read QR code locally')));
+  assert(records.some(record => record.includes('Automatic') && record.includes('Check links locally')));
+  assert.doesNotMatch(records.join(''), /127\.0\.0\.1|example\.org|synthetic-private-value|\/inspection|#first|secret|data:image/);
   assert(events.some(row => row.summary === 'Save blocked hosts'));
   assert(events.some(row => row.summary === 'Cancel navigation' && row.outcome === 'canceled'));
   assert.doesNotMatch(JSON.stringify(events), /example\.org|secret|synthetic-private-value/);
   const protectedLink = await invoke(page, 'sourceGateSet', { projectId, nodeId: sources, link: 'vless://invalid' });
   assert(protectedLink.value === 'error' || !protectedLink.ok);
   const hits = routes.get('/inspection-redirect');
-  const failed = value(await invoke(page, 'inspectPage', { projectId, targetId: inspection, index: 0,
+  const input = value(await invoke(page, 'linkInspection', { projectId, targetId: inspection }));
+  await app.evaluate(() => globalThis.inspectionApprovals.push(1));
+  const failed = value(await invoke(page, 'inspectPage', { projectId, targetId: inspection, index: 0, context: input.context,
     address: origin + '/inspection-redirect', sourceRevision: output.sourceRevision, runId: randomUUID() }));
   assert.equal(failed.row.coverage, 'Incomplete');
   assert.equal(routes.get('/inspection-redirect'), hits);

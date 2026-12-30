@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AgentsWorkspace } from './agents-workspace';
+import { AgentsIcon, AgentsWorkspace } from './agents-workspace';
 import { AgentBridge } from './agent-bridge';
 import { AgentViewport, type Preview } from './agent-viewport';
 import type { AgentSurface } from './agent-graph';
@@ -16,7 +16,7 @@ import {
 import {
   Terminal as TerminalIcon, Archive, ArchiveRestore, PanelsTopLeft, Activity, ChartSpline, Waves, ChartNoAxesColumn, CircleDot, AudioLines, CalendarDays, CalendarClock, Timer, Hourglass, Bookmark, Files, Zap, FileCog, Package, ArrowDownToLine as SaveToDisk, ArrowDownToLine, ArrowLeft, ArrowUpRight, Box, Columns2, Crosshair, FileText, FolderOpen, GitBranch, Globe, Grid2X2, ListChecks, Maximize, Keyboard, Languages,
   AlignJustify, Minus, Network, Palette, Play, Plus, SlidersHorizontal, X, Link2, Scan, Square, Spline, ZoomIn, ZoomOut, FilePlus, Folder, History, Info, Lightbulb, Power, Save, SaveAll, Scissors, Copy, ClipboardPaste, Trash2, Undo2, Redo2, RotateCcw, Eraser, Filter, ListFilter,
-  BookOpenText, BrainCircuit, ChartBarStacked, ChartScatter, Clapperboard, FileSearch, Hand, Images, Layers, Monitor, ScanLine, ShieldCheck, ShieldOff, SquareActivity, SquareStack, StickyNote, SwatchBook, Table2, Waypoints, Workflow, Droplet, Rainbow,
+  BookOpenText, BrainCircuit, ChartBarStacked, ChartScatter, Clapperboard, FileSearch, Hand, Images, Layers, Monitor, ScanLine, ShieldCheck, SquareActivity, SquareStack, StickyNote, SwatchBook, Table2, Waypoints, Workflow, Droplet, Rainbow,
 } from 'lucide-react';
 import '@fontsource-variable/space-grotesk';
 import '@fontsource/ibm-plex-mono/400.css';
@@ -57,6 +57,8 @@ import { useCardResize } from './card-resize';
 import { ArrowDraft, ArrowPath, EditableArrowPath, arrowGeometry, arrowType, arrowInstruction, completeArrow, finishArrow, readArrow, type ArrowDrawing, type ArrowKind } from './space-arrows';
 import { SchemePreview } from './scheme-canvas';
 import { SiteCardPreview } from './site-preview';
+import { AiCard, AiPlain, isAiKind, aiOperator, aiTypes, aiLabels, aiIcons, type AiKind } from './ai-workspace';
+import { ProjectSetupCard, ProjectSetupIcon, projectSetupType } from './project-setup';
 import { ColorPlain, ColorSwatch, readColor, colorType } from './color-plain';
 import { enclosingGroupFrame, groupObjects, offsetGroup, SpaceGroupDraw } from './space-groups';
 import { changedGroupMembers, reconcileGroupMembers } from './group-membership';
@@ -79,17 +81,18 @@ import { RedactionPlain } from './redaction-plain';
 import { ComparisonCardPreview, ComparisonPlain, ComparisonSources } from './comparison-plain';
 import { CanvasFilePreview } from './canvas-file-preview';
 import { EditorCardPreview, type EditorInput } from './editor-card-preview';
-import { DiagnosticsLogs, shortcutFilters } from './diagnostics-logs';
+import { DiagnosticsLogs, shortcutFilters, aiLogQuery } from './diagnostics-logs';
 import { DesktopPreferencesContext, useHardwareAcceleration, useSettings } from './use-settings';
 import { useHotkeys } from './hotkeys';
 import { OperationNotice, useOperationNotices } from './notifications';
-import { SpaceCommandMenu, SpaceMinimap, spaceColors, spaceNodeSize } from './space-navigation';
+import { SpaceCommandMenu, SpaceMinimap, landSpaceItems, spaceColors, spaceNodeSize } from './space-navigation';
 import { useSpacePreviewVisibility } from './space-preview-visibility';
 import { SpaceProjectResources } from './project-resources';
 import { SettingsWorkspace, settingsSections, type SettingsSection } from './settings-workspace';
 import { DocumentationWorkspace, documentationPath } from './documentation-workspace';
 import { TemplateDialog, TemplatesWorkspace, useTemplates, templateNames, modelNames } from './templates';
 import { ControlHelp } from './control-help';
+import { hiddenSpaceKinds, visibleSpace, visibleSpaceNode } from '../../apps/desktop/space-visibility.mjs';
 import { nodeSummaries } from './documentation-nodes';
 import { agentArticles } from './agent-guide';
 import { ProjectChrome, ProjectDialog, type PathPart, type Command, type CommandGroup, type ProjectTab } from './project-chrome';
@@ -112,9 +115,9 @@ const gitType = 'forge.git';
 const appVersion = window.forge?.build.version;
 const appChannel = window.forge?.build.channel ?? 'Development';
 
-type CardKind = ScopeKind | AudioScopeKind | WorkflowKind | FileFilterKind | 'color' | 'indicator' | 'calendar' | 'sources' | 'notes' | 'asset' | 'checklist' | 'directory' | 'gallery' | 'dataset' | 'scheme' | 'site' | 'cinemaViewer' | 'research' | 'intelligent' | 'editor' | 'git' | 'referenceMonitor' | 'typingTrainer' | 'translationTrainer' | 'collection' | 'analysis' | AnalysisKind | 'arrow' | 'group' | 'junction' | 'pool' | 'unresolved';
+type CardKind = AiKind | ScopeKind | AudioScopeKind | WorkflowKind | FileFilterKind | 'projectSetup' | 'color' | 'indicator' | 'calendar' | 'sources' | 'notes' | 'asset' | 'checklist' | 'directory' | 'gallery' | 'dataset' | 'scheme' | 'site' | 'cinemaViewer' | 'research' | 'intelligent' | 'editor' | 'git' | 'referenceMonitor' | 'typingTrainer' | 'translationTrainer' | 'collection' | 'analysis' | AnalysisKind | 'arrow' | 'group' | 'junction' | 'pool' | 'unresolved';
 type CardData = { linkReport?: LinkInspectionReport; missingAssets?: string[]; exposure?: ExposureSettings; typing?: TypingDocument; translation?: TranslationDocument; kind: CardKind; title: string; description: string; color?: SpaceColor; routedType?: DataType; poolOutputs?: Port[]; calendar?: CalendarEntry[]; sources?: SourceBookmark[]; workflow?: { config: WorkflowConfig; count: number; outputVersion?: string; layoutImports?: GalleryItem[] }; provisional?: boolean; size?: ProjectNodeSize; previewLines?: string[]; arrow?: ArrowDrawing; checklist?: ChecklistData; directoryScope?: DirectoryScope; dataset?: DatasetWorkbook; datasetSheetSources?: Record<number, string>; scheme?: SchemeDocument; site?: SiteData; cinema?: CinemaJournal; research?: ResearchDocument; results?: ModelResult[]; editor?: EditorDocument; editorInput?: EditorInput; editorOutput?: AssetRef; pipelineInput?: [string, AssetRef]; images?: GalleryItem[]; paletteColors?: PaletteColors; asset?: AssetRef; groupId?: string };
-type AddKind = ScopeKind | AudioScopeKind | WorkflowKind | FileFilterKind | 'color' | 'indicator' | 'calendar' | 'sources' | 'note' | 'checklist' | 'directory' | 'gallery' | 'dataset' | 'scheme' | 'site' | 'cinemaViewer' | 'research' | 'intelligent' | 'editor' | 'git' | 'referenceMonitor' | 'typingTrainer' | 'translationTrainer' | 'pool' | AnalysisKind;
+type AddKind = AiKind | ScopeKind | AudioScopeKind | WorkflowKind | FileFilterKind | 'projectSetup' | 'color' | 'indicator' | 'calendar' | 'sources' | 'note' | 'checklist' | 'directory' | 'gallery' | 'dataset' | 'scheme' | 'site' | 'cinemaViewer' | 'research' | 'intelligent' | 'editor' | 'git' | 'referenceMonitor' | 'typingTrainer' | 'translationTrainer' | 'pool' | AnalysisKind;
 type CardNode = Node<CardData & { metadataPrivateData?: boolean; legacyGroup?: boolean }, 'card' | 'groupFrame'>;
 type Destination = 'Welcome' | 'Projects' | 'Space' | 'Settings' | 'Logs' | 'Documentation' | 'Templates' | 'Agents';
 type WorkspaceLocation = { page: Destination; plain?: string; inline?: string; settings?: SettingsSection;
@@ -135,29 +138,28 @@ const CardResizeContext = React.createContext<{
 } | undefined>(undefined);
 
 const kindLabel: Record<CardKind, string> = {
-  ...monitorLabels,
-  referenceMonitor: 'Reference Monitor', typingTrainer: 'Typing Trainer', translationTrainer: 'Translation Trainer', color: 'Color',
+  ...monitorLabels, ...aiLabels,
+  referenceMonitor: 'Reference Monitor', typingTrainer: 'Typing Trainer', translationTrainer: 'Translation Trainer', color: 'Color', projectSetup: 'Project Setup',
   layout: 'Framework', documents: 'Documentation', converter: 'Converter', compressor: 'Compressor', saver: 'Saver', metadataCleaner: 'Metadata Cleaner',
   contentRedaction: 'Content Redaction',
-  semanticDeidentification: 'Retired node',
   terminal: 'Terminal', signalButton: 'Signal Button', signalSchedule: 'Signal Schedule', signalTimer: 'Signal Timer', signalDelay: 'Signal Delay', indicator: 'Indicator', simpleEditor: 'Editor',
   fileTypeFilter: 'File Type Filter', fileExtensionFilter: 'File Extension Filter',
   calendar: 'Calendar', sources: 'Sources', notes: 'Note', asset: 'File', checklist: 'Checklist', directory: 'Directory', gallery: 'Gallery', dataset: 'Dataset', scheme: 'Schematic', site: 'Web', cinemaViewer: 'Cinema', collection: 'Gallery',
   research: 'Research', intelligent: 'Intelligent', editor: 'Pipeline', git: 'Git', analysis: 'Palette', palette: 'Palette', metadata: 'Metadata Inspection', linkInspection: 'Link Inspection', comparison: 'Comparison', arrow: 'Arrow', group: 'Group', junction: 'Junction', pool: 'Pool', unresolved: 'Unavailable Plain',
 };
 const kindIcon = {
+  ...aiIcons,
   vectorscope: CircleDot, histogram: ChartNoAxesColumn, rgbParade: AudioLines, waveform: Activity,
-  falseColor: SwatchBook, stopZone: SquareStack, zebra: AlignJustify, referenceMonitor: Monitor, typingTrainer: Keyboard, translationTrainer: Languages, color: Droplet, wavelength: Rainbow,
+  falseColor: SwatchBook, stopZone: SquareStack, zebra: AlignJustify, referenceMonitor: Monitor, typingTrainer: Keyboard, translationTrainer: Languages, color: Droplet, projectSetup: ProjectSetupIcon, wavelength: Rainbow,
   frequencySpectrum: ChartSpline, spectrogram: ChartBarStacked, audioWaveform: Waves, oscilloscope: SquareActivity,
   layout: PanelsTopLeft, documents: Files, converter: FileCog, compressor: Package, saver: SaveToDisk, metadataCleaner: Eraser,
   contentRedaction: ScanLine,
-  semanticDeidentification: ShieldOff,
   terminal: TerminalIcon, signalButton: Zap, signalSchedule: CalendarClock, signalTimer: Timer, signalDelay: Hourglass, indicator: Lightbulb, simpleEditor: SlidersHorizontal,
   fileTypeFilter: Filter, fileExtensionFilter: ListFilter,
   calendar: CalendarDays, sources: Bookmark, notes: StickyNote, asset: FileText, checklist: ListChecks, directory: FolderOpen, gallery: Grid2X2, dataset: Table2, scheme: Network, site: Globe, cinemaViewer: Clapperboard, collection: Images,
   research: BookOpenText, intelligent: BrainCircuit, editor: Workflow, git: GitBranch, analysis: ChartScatter, palette: Palette, metadata: FileSearch, linkInspection: ShieldCheck, comparison: Columns2, arrow: ArrowUpRight, group: Square, junction: Waypoints, pool: Layers, unresolved: Box,
 };
-const plainTypes: Record<Exclude<AddKind, 'note'>, string> = { ...scopeTypes, color: colorType, referenceMonitor: referenceMonitorType, typingTrainer: typingTrainerType, translationTrainer: translationTrainerType, ...audioScopeTypes, ...workflowTypes, ...fileFilterTypes, indicator: indicatorType, calendar: 'forge.calendar', sources: 'forge.sources', checklist: checklistType, directory: directoryType, gallery: galleryType, dataset: datasetType, scheme: schemeType, site: siteType, cinemaViewer: cinemaType, research: researchType, intelligent: intelligentType, editor: editorType, git: gitType, pool: poolType, ...analysisTypes };
+const plainTypes: Record<Exclude<AddKind, 'note'>, string> = { ...aiTypes, ...scopeTypes, color: colorType, projectSetup: projectSetupType, referenceMonitor: referenceMonitorType, typingTrainer: typingTrainerType, translationTrainer: translationTrainerType, ...audioScopeTypes, ...workflowTypes, ...fileFilterTypes, indicator: indicatorType, calendar: 'forge.calendar', sources: 'forge.sources', checklist: checklistType, directory: directoryType, gallery: galleryType, dataset: datasetType, scheme: schemeType, site: siteType, cinemaViewer: cinemaType, research: researchType, intelligent: intelligentType, editor: editorType, git: gitType, pool: poolType, ...analysisTypes };
 function newSpaceNode(kind: AddKind, position: ProjectPosition, site?: SiteData): ProjectNode {
   return {
     id: crypto.randomUUID(), position, label: kind === 'note' ? 'Untitled note' : kindLabel[kind],
@@ -238,7 +240,8 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
   const updateNodeInternals = useUpdateNodeInternals();
   const filter = isFileFilterKind(data.kind);
   const filterState = React.useContext(FileFilterPortsContext)[id];
-  const handleKey = filter ? filterState?.outputs.map(port => port.id).join(',') ?? ''
+  const [snapshot, setSnapshot] = useState(false);
+  const handleKey = data.kind === 'development' ? String(snapshot) : filter ? filterState?.outputs.map(port => port.id).join(',') ?? ''
     : data.kind === 'simpleEditor' ? data.editorInput?.asset.format ?? '' : data.poolOutputs?.map(port => port.id).join(',');
   useLayoutEffect(() => {
     if (!draggingPreview && handleKey !== undefined) updateNodeInternals(id);
@@ -263,7 +266,7 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
   const isScope = scopeKind(data.kind);
   const audioSource = React.useContext(AudioScopeSourceContext).get(id);
   const isAudioScope = audioScopeKind(data.kind);
-  const preview = useSpacePreviewVisibility(!draggingPreview && Boolean(data.asset || data.editor || data.editorInput || data.images || data.dataset || isScope || isAudioScope || isNote ||
+  const preview = useSpacePreviewVisibility(!draggingPreview && Boolean(isAiKind(data.kind) || data.asset || data.editor || data.editorInput || data.images || data.dataset || isScope || isAudioScope || isNote ||
     data.kind === 'directory' || data.kind === 'metadata' || data.kind === 'comparison' || data.kind === 'converter' ||
     data.kind === 'metadataCleaner' || data.kind === 'pool' || data.kind === 'layout'));
   const resizing = useCardResize(data.kind === 'junction' ? 24 : data.arrow ? 40 : isChecklist ? 224 : 152, getZoom,
@@ -320,21 +323,26 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
     onRun={() => workflow?.run(id, true)}
     input={ports.inputs[0] && <SpacePort type="target" port={ports.inputs[0]} connectable={!data.provisional} />}
     output={<SpacePort type="source" port={ports.outputs[0]} connectable={!data.provisional} />} />;
+  if (data.kind === 'development' && !snapshot) {
+    ports.inputs = ports.inputs.filter(port => port.id !== 'trigger');
+    ports.outputs = ports.outputs.filter(port => port.id !== 'signal');
+  }
   const outputs = data.kind === 'collection' ? [undefined] : [...(data.poolOutputs ?? []), ...ports.outputs];
   const showOutputRows = outputs.length > 0;
   const datasetExportStatus = data.dataset ? workflow?.status.get(id) : undefined;
   return <article ref={resizing.card} className={'card'
+    + (isAiKind(data.kind) ? ' ai-node ai-' + data.kind : '')
     + (hasGalleryMedia ? ' gallery-card' : '') + (data.calendar ? ' calendar-card' : '')
     + (data.kind === 'layout' ? ' layout-card' : '')
     + (filter ? ' file-filter-card' : '')
     + (showOutputRows ? ' card-with-output-list' : '') + (selected ? ' selected' : '')}
     data-missing-assets={data.missingAssets?.length || undefined}
     data-space-color={data.color} style={dimensions && { width: dimensions.width, minHeight: dimensions.height }}
-    aria-label={filter || hasGalleryMedia || data.kind === 'metadataCleaner' || data.kind === 'metadata' || data.kind === 'contentRedaction' || data.kind === 'semanticDeidentification' ? data.title : undefined}>
+    aria-label={isAiKind(data.kind) || data.kind === 'projectSetup' || filter || hasGalleryMedia || data.kind === 'metadataCleaner' || data.kind === 'metadata' || data.kind === 'contentRedaction' ? data.title : undefined}>
     <div className="card-head">
       <Icon size={14} aria-hidden />
       <strong className="card-title">{data.title}</strong>
-      {!filter && !workflowCardOnly(data.kind) && <ArrowUpRight size={15} aria-hidden />}
+      {!filter && !aiOperator(data.kind) && data.kind !== 'projectSetup' && !workflowCardOnly(data.kind) && <ArrowUpRight size={15} aria-hidden />}
     </div>
     <div className="card-body" ref={preview.observe}>
       {data.missingAssets?.length ? <div className="missing-asset" role="status">
@@ -360,6 +368,10 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
             {datasetExportStatus.state === 'running' ? 'Preparing CSV…' : datasetExportStatus.detail}
           </output>}
         </>
+        : isAiKind(data.kind) ? <AiCard key={sizing?.projectId} kind={data.kind} projectId={sizing?.projectId} id={id}
+          active={!!sizing?.visible && preview.near && !data.provisional} onSnapshot={setSnapshot} />
+        : data.kind === 'projectSetup' ? <ProjectSetupCard key={sizing?.projectId} projectId={sizing?.projectId}
+          nodeId={id} disabled={!sizing?.visible || sizing.disabled || Boolean(data.provisional)} />
         : data.kind === 'color' ? <ColorSwatch value={data.previewLines?.[0]} />
         : data.kind === 'typingTrainer' ? <TypingTrainerCard result={data.typing?.lastResult} />
         : data.kind === 'translationTrainer' && data.translation ? <TranslationTrainerCard document={data.translation} />
@@ -382,7 +394,7 @@ function Card({ id, data, selected, width, height, positionAbsoluteX, positionAb
           settings={data.workflow.config} disabled={workflow.busy || Boolean(sizing?.disabled)}
           status={workflow.status.get(id)} onSave={config => workflow.save(id, config)} />
         : data.kind === 'contentRedaction' ? <span>{workflow?.status.get(id)?.detail ?? 'Review and approve masks'}</span>
-        : data.kind === 'semanticDeidentification' ? <span>{workflow?.status.get(id)?.detail ?? 'This node is no longer available'}</span>
+
         : data.workflow && workflow && workflowCardOnly(data.kind) ? <WorkflowControls kind={data.kind as WorkflowKind}
           projectId={sizing?.projectId} linkedExportPath={workflow.linkedExportPaths.get(id)}
           settings={data.workflow.config} disabled={workflow.busy || Boolean(sizing?.disabled)}
@@ -577,6 +589,11 @@ function projectCardContent(node: ProjectNode, groupId?: string): CardNode {
     return { ...base, data: { kind: 'pool', title: node.label, description: '', poolOutputs: [], groupId } };
   }
   if (content.kind === 'portal' && content.schemaVersion === 1) {
+    const ai = (Object.keys(aiTypes) as AiKind[]).find(kind => aiTypes[kind] === content.typeId);
+    if (ai) return { ...base, data: { title: node.label, kind: ai, description: '', groupId } };
+    if (content.typeId === projectSetupType) {
+      return { ...base, data: { title: node.label, kind: 'projectSetup', description: '', groupId } };
+    }
     if (content.typeId === colorType) {
       return { ...base, data: { title: node.label, kind: 'color', description: '', groupId, previewLines: [readColor(content.payload)] } };
     }
@@ -637,7 +654,7 @@ function projectCardContent(node: ProjectNode, groupId?: string): CardNode {
     if (workflowKind || content.typeId === 'forge.signal') {
       const document = JSON.parse(content.payload) as { config?: WorkflowConfig; output?: GalleryItem[]; layoutImports?: GalleryItem[] };
       const kind = workflowKind ?? legacySignalKind(document.config ?? {});
-      const title = kind === 'semanticDeidentification' ? kindLabel[kind] : (!workflowKind && node.label === 'Signal') ||
+      const title = (!workflowKind && node.label === 'Signal') ||
         (kind === 'documents' && ['Documents', 'Documentary'].includes(node.label)) ||
         (kind === 'layout' && node.label === 'Layout') ? kindLabel[kind] : node.label;
       return { ...base, data: { title, kind,
@@ -843,6 +860,14 @@ function Workspace() {
   const extendSelection = useKeyPress('Shift', { actInsideInputWithModifier: false });
   const marqueeBase = useRef<{ nodes: Set<string>; edges: Set<string> }>(undefined);
   const canvasElement = useRef<HTMLDivElement>(null);
+  const landing = useRef<{ ids: Set<string>; impulse: ProjectPosition } | undefined>(undefined);
+  useLayoutEffect(() => {
+    const drop = landing.current;
+    if (!drop || !nodes.some(node => drop.ids.has(node.id))) return;
+    landing.current = undefined;
+    const canvas = canvasElement.current;
+    if (canvas && !canvas.hidden) landSpaceItems(canvas, drop.ids, drop.impulse, getViewport().zoom);
+  }, [nodes, getViewport]);
   const spacePointer = useRef<ProjectPosition | undefined>(undefined);
   const zoomGestureStart = useRef(1);
   const closeSpaceMenu = useCallback((focus: boolean) => {
@@ -900,7 +925,8 @@ function Workspace() {
     return () => window.removeEventListener('keydown', escape);
   }, [opened]);
   const selected = nodes.find(node => node.selected);
-  const selection = nodes.filter(node => node.selected);
+  const visibleNodes = useMemo(() => nodes.filter(node => !node.hidden), [nodes]);
+  const selection = visibleNodes.filter(node => node.selected);
   const selectedGroup = selected?.data.kind === 'group' ? selected.id : undefined;
   const ungroupable = selectedGroup && selection.every(node => node.data.groupId === selectedGroup);
 
@@ -1098,24 +1124,43 @@ function Workspace() {
     addObject('linkInspection', undefined, { openAfterCreate: true, inspectAddress: { address, origin } });
   }
 
-  function addObject(kind: AddKind, screen?: ProjectPosition, { site, connection, openAfterCreate, inspectAddress, dropped }: {
+  function addObject(kind: AddKind, screen?: ProjectPosition, { site, connection, openAfterCreate, inspectAddress, dropped, impulse }: {
+    impulse?: ProjectPosition;
     dropped?: boolean;
     inspectAddress?: { address: string; origin?: LinkOrigin };
     site?: SiteData;
     connection?: { port: LinkPort; direction: 'source' | 'target'; otherPort: string };
     openAfterCreate?: boolean;
   } = {}) {
-    if (kind === 'semanticDeidentification') return;
+    if (kind === 'projectSettings') {
+      const card = nodes.find(n => n.data.kind === kind);
+      if (card) {
+        setNodes(existing => existing.map(n => ({ ...n, selected: n.id === card.id })));
+        void setCenter(card.position.x + 180, card.position.y + 120, { zoom: 1 });
+        return;
+      }
+    }
     dismissInlineEditor();
     const visible = screenToFlowPosition({ x: Math.min(window.innerWidth - 268, 190), y: 330 });
     const bottom = nodes.reduce((largest, node) => Math.max(largest,
       node.position.y + (node.measured?.height ?? node.data.size?.height ?? 150)), visible.y - 32);
     const position = screen ? screenToFlowPosition(screen, { snapToGrid: snap && !dropped }) : { x: visible.x, y: bottom + 32 };
+    if (isAiKind(kind) && !dropped && !connection) {
+      const w = kind === 'projectSettings' ? 400 : 310;
+      for (let pass = 0; pass <= nodes.length; pass++) {
+        const hit = nodes.find(n => n.data.kind !== 'group' && n.position.x < position.x + w + 20 &&
+          n.position.x + (n.measured?.width ?? n.data.size?.width ?? 310) + 20 > position.x &&
+          n.position.y < position.y + 250 && n.position.y + (n.measured?.height ?? n.data.size?.height ?? 240) + 20 > position.y);
+        if (!hit) break;
+        position.y = hit.position.y + (hit.measured?.height ?? hit.data.size?.height ?? 240) + 40;
+      }
+    }
     const node = newSpaceNode(kind, position, site);
     function addToSpace(card: CardNode) {
+      if (impulse) landing.current = { ids: new Set([card.id]), impulse };
       setNodes(current => [...current.map(item => ({ ...item, selected: false })), { ...card, selected: true }]);
       const bounds = canvasElement.current?.getBoundingClientRect();
-      if (!bounds || (screen && kind !== 'note')) return;
+      if (!bounds || (screen && kind !== 'note' && !isAiKind(kind))) return;
       const viewport = getViewport();
       const x = viewport.x + position.x * viewport.zoom;
       const y = viewport.y + position.y * viewport.zoom;
@@ -1129,7 +1174,10 @@ function Workspace() {
       const [source, target] = connection.direction === 'source' ? [connection.port, endpoint] : [endpoint, connection.port];
       applySpaceChange({ kind: 'addConnected', node, source, target, id: crypto.randomUUID() });
     } else if (kind === 'referenceMonitor') {
-      applySpaceChange({ kind: 'add', node }, new Set([node.id]), openAfterCreate ? () => openCard(projectCard(node)) : undefined);
+      applySpaceChange({ kind: 'add', node }, new Set([node.id]), () => {
+        if (impulse) landing.current = { ids: new Set([node.id]), impulse };
+        if (openAfterCreate) openCard(projectCard(node));
+      });
     } else if (kind === 'note') {
       provisionalNotes.current.set(node.id, node);
       const card = projectCard(node);
@@ -1180,6 +1228,8 @@ function Workspace() {
 
   function syncSpace(view: ProjectView, selectedIds = new Set<string>(), keepMeasurements = true, keepPipelineOutputs = false) {
     const groups = view.space.groups ?? [];
+    const shown = visibleSpace(view.space);
+    const shownGroups = new Set(shown.groups?.map(group => group.id));
     const membership = new Map(groups.flatMap(group => group.members.map(id => [id, group.id] as const)));
     setProjectTitle(view.space.title);
     if (nameDraft.current === undefined) setRenameTitle(view.space.title);
@@ -1201,10 +1251,12 @@ function Workspace() {
       card.data.datasetSheetSources = view.datasetSheetSources?.[node.id];
       card.data.editorOutput = view.editorOutputs?.[node.id];
       card.data.pipelineInput = view.pipelineInputs?.[node.id];
-      return { ...card, selected: selectedIds.has(node.id) };
+      const hidden = !visibleSpaceNode(node);
+      return { ...card, hidden, selected: !hidden && selectedIds.has(node.id) };
     });
+    const hiddenIds = new Set(restored.filter(node => node.hidden).map(node => node.id));
     const cards = new Map(restored.map(node => [node.id, node.data]));
-    const graph = view.space.links ?? [];
+    const graph = shown.links ?? [];
     for (const link of graph) {
       const source = cards.get(link.source.nodeId);
       if (source?.poolOutputs && link.source.portId === 'out') {
@@ -1236,13 +1288,16 @@ function Workspace() {
           ? { ...node, measured: old.measured } : node;
       });
       const byId = new Map(measured.map(node => [node.id, node]));
-      const frames = groups.map(group => groupCard(group,
-        group.frame ?? enclosingGroupFrame(group.members.map(id => byId.get(id)!)), selectedIds.has(group.id)));
+      const frames = groups.map(group => {
+        const hidden = !shownGroups.has(group.id);
+        const frame = group.frame ?? enclosingGroupFrame(group.members.map(id => byId.get(id)!));
+        return { ...groupCard(group, frame, !hidden && selectedIds.has(group.id)), hidden };
+      });
       return [...frames, ...measured,
         ...current.filter(node => provisionalNotes.current.has(node.id)),
       ];
     });
-    setOpened(current => current && restored.some(node => node.id === current) ? current : undefined);
+    setOpened(current => current && restored.some(node => !node.hidden && node.id === current) ? current : undefined);
     setHistoryActions({ canUndo: view.canUndo, canRedo: view.canRedo });
     const acceptsEditorSignal = (id: string) => {
       const card = cards.get(id);
@@ -1251,7 +1306,8 @@ function Workspace() {
     const wires = graph.filter(link => link.dataType !== 'Signal' ||
       acceptsEditorSignal(link.source.nodeId) && acceptsEditorSignal(link.target.nodeId));
     setWireLinks(wires);
-    setLinks(view.resolvedLinks ?? graph);
+    setLinks(view.resolvedLinks?.filter(link => !hiddenIds.has(link.source.nodeId) &&
+      !hiddenIds.has(link.target.nodeId)) ?? graph);
     setEdges(dataLinkEdges(wires, restored));
   }
 
@@ -1921,7 +1977,7 @@ function Workspace() {
       if (canEditGraph) editGroupName(node.id);
       return;
     }
-    if (node.data.kind === 'junction' || node.data.kind === 'indicator' || isFileFilterKind(node.data.kind) || node.data.arrow ||
+    if (node.data.kind === 'junction' || node.data.kind === 'indicator' || aiOperator(node.data.kind) || node.data.kind === 'projectSetup' || isFileFilterKind(node.data.kind) || node.data.arrow ||
         workflowCardOnly(node.data.kind) || workingProject.current) return;
     setSpaceMenu(undefined);
     setLinkPanel(false);
@@ -1941,7 +1997,7 @@ function Workspace() {
     setDirtyPlains(dirtyPlainsRef.current);
   }
 
-  function applySpaceChange(change: ProjectChange, preserveSelection: boolean | Set<string> = false, afterSave?: () => void, agentRequestId?: string) {
+  function applySpaceChange(change: ProjectChange, preserveSelection: boolean | Set<string> = false, afterSave?: (view: ProjectView) => void, agentRequestId?: string) {
     const api = window.forge?.project;
     if (!api || !realProject || pendingWrites > 0 || working) return Promise.resolve(false);
     const selectedIds = preserveSelection instanceof Set ? preserveSelection :
@@ -1951,7 +2007,7 @@ function Workspace() {
       const reply = await api.view();
       if (!reply.ok) throw new Error('Could not reload project');
       syncSpace(reply.value, selectedIds);
-      afterSave?.();
+      afterSave?.(reply.value);
     }, undefined, undefined, false, agentRequestId);
   }
 
@@ -2009,6 +2065,11 @@ function Workspace() {
     const deleting = new Set(ids);
     const stored = storedSpaceGroups();
     const groups = reconcileGroupMembers(stored, spaceGroupObjects());
+    // Deleting a group cascades to its members. Detach dormant cards before sending the change.
+    const hidden = new Set(nodes.filter(node => node.hidden).map(node => node.id));
+    for (const group of groups) {
+      if (deleting.has(group.id)) group.members = group.members.filter(id => !hidden.has(id));
+    }
     for (const node of nodesInSelection(deleting, groups)) deleting.add(node.id);
     function forget(removed: string[]) {
       const removedIds = new Set(removed);
@@ -2073,17 +2134,18 @@ function Workspace() {
 
   const fileFilterIds = nodes.filter(node => isFileFilterKind(node.data.kind)).map(node => node.id).join(',');
   const fileFilterPorts = useFileFilterPorts(projectId.current, realProject && Boolean(fileFilterIds), links, directoryEpoch);
-  const linkNodes = useMemo(() => nodes.filter(node => !node.data.provisional && node.data.kind !== 'group').map(node => ({
+  const linkNodes = useMemo(() => visibleNodes.filter(node => !node.data.provisional && node.data.kind !== 'group').map(node => ({
     id: node.id, title: node.data.title, kind: node.data.kind, format: node.data.asset?.format ?? node.data.editorInput?.asset.format,
     routedType: node.data.routedType, assetVersionId: node.data.asset?.versionId, research: node.data.research,
     fileFilterOutputs: fileFilterOutputPorts(fileFilterPorts[node.id]),
-  })), [nodes, fileFilterPorts]);
+  })), [visibleNodes, fileFilterPorts]);
 
   function selectedGraph(view: ProjectView, ids: ReadonlySet<string>, includeDrafts = false) {
-    const groups = reconcileGroupMembers(view.space.groups ?? [], spaceGroupObjects()).filter(group => ids.has(group.id));
+    const space = visibleSpace(view.space);
+    const groups = reconcileGroupMembers(space.groups ?? [], groupObjects(visibleNodes)).filter(group => ids.has(group.id));
     const included = new Set(ids);
     for (const group of groups) for (const member of group.members) included.add(member);
-    const copied = view.space.nodes.filter(node => included.has(node.id)).map(node => {
+    const copied = space.nodes.filter(node => included.has(node.id)).map(node => {
       const draft = includeDrafts ? noteDraftsRef.current.get(node.id) : undefined;
       if (node.content.kind === 'note' && draft !== undefined) return { ...node, content: { ...node.content, text: draft } };
       const sources = view.datasetSheetSources?.[node.id];
@@ -2092,7 +2154,7 @@ function Workspace() {
       payload.workbook?.sheets.forEach((sheet, index) => { if (sources[index]) sheet.sourceLinkId = sources[index]; });
       return { ...node, content: { ...node.content, payload: JSON.stringify(payload) } };
     });
-    const links = (view.space.links ?? []).filter(link => included.has(link.source.nodeId) && included.has(link.target.nodeId));
+    const links = (space.links ?? []).filter(link => included.has(link.source.nodeId) && included.has(link.target.nodeId));
     return { nodes: copied, groups, links };
   }
 
@@ -2465,7 +2527,8 @@ function Workspace() {
     const request = ++fitRequest.current;
     const project = projectId.current;
     const viewportToFit = () => {
-      const { nodes: current, minZoom, maxZoom } = flowStore.getState();
+      const { nodes: all, minZoom, maxZoom } = flowStore.getState();
+      const current = all.filter(node => !node.hidden);
       if (!current.length) return { x: 0, y: 0, zoom: 1 };
       const bounds = getNodesBounds(current.map(node => ({ ...node, measured: spaceNodeSize(node) })));
       return getViewportForBounds(bounds, canvas.clientWidth, canvas.clientHeight, minZoom, maxZoom, '96px');
@@ -3015,12 +3078,17 @@ function Workspace() {
   }, [nodes, links]);
 
   const [inspections, setInspections] = useState(new Map<string, LinkInspectionInput>());
+  const [inspectionPolicy, setInspectionPolicy] = useState(0);
+  useEffect(() => window.forge?.project.onInspectionPolicy(() => setInspectionPolicy(n => n + 1)), []);
   const inspectionKey = JSON.stringify(nodes.filter(node => node.data.kind === 'linkInspection').map(node =>
     [node.id, webCollections.get(node.id)?.map(item => item.url)]));
-  const updateInspection = useEffectEvent(async (id: string, report: LinkInspectionReport) => {
+  const updateInspection = useEffectEvent(async (id: string, input: LinkInspectionInput) => {
+    const report = { sourceRevision: input.sourceRevision, context: input.context, rows: input.report };
     const card = nodes.find(node => node.id === id);
-    if (!card || card.data.kind !== 'linkInspection') return;
-    await commit({ kind: 'editLinkInspection', id, report }, () => {
+    if (!card || card.data.kind !== 'linkInspection') return false;
+    return commit({ kind: 'editLinkInspection', id, report }, () => {
+      setInspections(previous => new Map(previous).set(id, input));
+      linkDrafts.current.delete(id);
       setNodes(cards => cards.map(node => node.id === id ? { ...node, data: { ...node.data, linkReport: report } } : node));
     }, undefined, 'Update link report', true);
   });
@@ -3030,22 +3098,26 @@ function Workspace() {
     if (!api || !project || !realProject) return;
     let active = true;
     const targets = JSON.parse(inspectionKey) as [string, string[]][];
-    setInspections(new Map());
+    setInspections(previous => new Map([...previous].filter(([id]) => targets.some(([key]) => key === id))));
     void (async () => {
       for (const [targetId] of targets) {
         const reply = await api.linkInspection({ projectId: project, targetId });
         if (!active || projectId.current !== project) return;
         if (!reply.ok) continue;
         const input = reply.value;
-        setInspections(previous => new Map(previous).set(targetId, input));
         const saved = nodes.find(node => node.id === targetId)?.data.linkReport;
-        if (input.sourceRevision !== saved?.sourceRevision && (input.urls.length || saved?.sourceRevision)) {
-          await updateInspection(targetId, { sourceRevision: input.sourceRevision, rows: input.report });
+        const refreshed = inspections.has(targetId) && inspections.get(targetId)?.context === saved?.context && input.context !== saved?.context;
+        if ((input.sourceRevision !== saved?.sourceRevision || refreshed) && (input.urls.length || saved?.sourceRevision)) {
+          await updateInspection(targetId, input);
+        } else if (saved?.rows?.length && saved.context !== input.context) {
+          setInspections(previous => { const next = new Map(previous); next.delete(targetId); return next; });
+        } else {
+          setInspections(previous => new Map(previous).set(targetId, input));
         }
       }
     })().catch(() => {});
     return () => { active = false; };
-  }, [inspectionKey, realProject, projectId.current]);
+  }, [inspectionKey, inspectionPolicy, realProject, projectId.current]);
 
   const calendarTasks = useMemo(() => {
     const byCalendar = new Map<string, Set<string>>();
@@ -3213,6 +3285,17 @@ function Workspace() {
             projectId={projectId.current} targetId={node.id} revision={revision.current}
             links={links} nodes={linkNodes} saved={node.data.results} onDirty={setPaneDirty}
             onSave={(resultId, datasetTargetId) => saveProviderResult('model', node.id, resultId, datasetTargetId)} /></React.Suspense>
+        : node.data.kind === 'study' || node.data.kind === 'agent'
+        ? <AiPlain key={node.id} projectId={projectId.current} id={node.id} kind={node.data.kind} active={visible}
+            onAI={() => navigate('Settings', { settings: 'ai' })}
+            onAgents={() => navigate('Agents', { agent: 'agent-bridge' })}
+            onLogs={() => navigate('Logs', { logQuery: node.data.kind === 'study' ? 'component:research' : aiLogQuery })}
+            onSpace={text => {
+              const note = newSpaceNode('note', { x: node.position.x + 360, y: node.position.y });
+              note.label = 'Model output';
+              note.content = { kind: 'note', text };
+              void applySpaceChange({ kind: 'add', node: note });
+            }} />
         : node.data.research
         ? <React.Suspense fallback={<p role="status">Loading Research…</p>}><ResearchPlain key={node.id}
             projectId={projectId.current} targetId={node.id} document={node.data.research}
@@ -3279,8 +3362,8 @@ function Workspace() {
                 onColors={colors => applySpaceChange({ kind: 'setPaletteColors', id: node.id, colors }, true)} />
               : node.data.kind === 'linkInspection'
                 ? <LinkInspectionPlain key={node.id} projectId={projectId.current} targetId={node.id}
-                  result={inspections.get(node.id)} initial={linkDrafts.current.get(node.id)?.address} origin={linkDrafts.current.get(node.id)?.origin} busy={pendingWrites > 0 || working}
-                  onSave={report => applySpaceChange({ kind: 'editLinkInspection', id: node.id, report }, true)} />
+                  result={inspections.get(node.id)} saved={node.data.linkReport} initial={linkDrafts.current.get(node.id)?.address} origin={linkDrafts.current.get(node.id)?.origin} busy={pendingWrites > 0 || working}
+                  onSave={input => updateInspection(node.id, input)} />
               : node.data.kind === 'metadata'
                 ? <MetadataPlain key={node.id} projectId={projectId.current} targetId={node.id} result={metadataResults.get(node.id)}
                   privateData={node.data.metadataPrivateData === true} dataBusy={pendingWrites > 0 || working}
@@ -3294,8 +3377,6 @@ function Workspace() {
                   status={workflowStatus.get(node.id)} disabled={workflowBusy || pendingWrites > 0 || working}
                   onApprovalChanged={() => setRedactionChanges(current => new Map(current).set(node.id, (current.get(node.id) ?? 0) + 1))}
                   onRun={() => void runWorkflow(node.id)} />
-              : node.data.kind === 'semanticDeidentification'
-                ? <p>This node is no longer available.</p>
               : node.data.kind === 'comparison'
                 ? <ComparisonPlain key={node.id} projectId={projectId.current} targetId={node.id} shortcuts={visible} />
                 : <p>{node.data.description}</p>
@@ -3330,7 +3411,7 @@ function Workspace() {
     const sourceVersion = (id: string, source?: CardData) => source?.asset?.versionId ??
       source?.images?.map(item => item.versionId).join(',') ?? source?.editorOutput?.versionId ??
       source?.editorInput?.asset.versionId ??
-      (source?.kind === 'contentRedaction' || source?.kind === 'semanticDeidentification' ? JSON.stringify([
+      (source?.kind === 'contentRedaction' ? JSON.stringify([
         workflowStatus.get(id)?.state === 'running' ? undefined : workflowStatus.get(id)?.pulse, redactionChanges.get(id),
       ]) : undefined) ??
       (source?.kind === 'metadataCleaner' && workflowStatus.get(id)?.state !== 'running' ? workflowStatus.get(id)?.pulse : undefined) ??
@@ -3473,8 +3554,8 @@ function Workspace() {
     { label: 'Settings', icon: <SlidersHorizontal size={15} />, run: () => navigate('Settings') },
     { label: 'Logs', icon: <History size={15} />, run: () => navigate('Logs') },
     { label: 'Documentation', icon: <FileText size={15} />, run: () => navigate('Documentation') },
-    { label: 'Agents', icon: <BrainCircuit size={15} />, disabled: !hasDesktop,
-      help: 'Connect Codex or Antigravity, manage access and inspect agent activity.', run: () => navigate('Agents') },
+    { label: 'Agents', icon: <AgentsIcon />, disabled: !hasDesktop,
+      help: 'Manage MCP access for Codex, Antigravity and Local, check model status and review agent activity.', run: () => navigate('Agents') },
     { label: 'Templates', icon: <Layers size={15} />, disabled: !hasDesktop, run: () => navigate('Templates') },
   ];
 
@@ -3612,24 +3693,24 @@ function Workspace() {
       { label: 'Close window', icon: <X size={15} />, shortcut: 'Alt+F4', disabled: !hasDesktop, run: () => windowCommand('close') },
     ] },
   ];
-  const addableKinds = (Object.keys(plainTypes) as Exclude<AddKind, 'note'>[]).filter(kind => kind !== 'semanticDeidentification');
-  const activeCanvas = destination !== 'Space' || !realProject ? undefined : canvasShown ? 'space'
+  const addableKinds = (Object.keys(plainTypes) as Exclude<AddKind, 'note'>[]).filter(kind => kind !== 'research' && !hiddenSpaceKinds.has(kind));
+  const activeCanvas = destination !== 'Space' || !realProject ? undefined : (canvasShown || openedNode?.data.kind === 'agent') ? 'space'
     : openedNode?.id;
   async function agentSurface(view: ProjectView): Promise<AgentSurface> {
     if (!activeCanvas) throw new Error('Open a canvas first.');
-    const kind = canvasShown ? 'space' : openedNode?.data.editor ? 'pipeline' : openedNode?.data.kind === 'layout' ? 'framework'
+    const kind = activeCanvas === 'space' ? 'space' : openedNode?.data.editor ? 'pipeline' : openedNode?.data.kind === 'layout' ? 'framework'
       : openedNode?.data.scheme ? 'schematic' : 'node';
     const document = canvasShown ? undefined : openedNode?.data.scheme ?? openedNode?.data.editor?.canvas;
     const canvas = window.document.querySelector<HTMLElement>('.canvas:not([hidden])');
     const selected = canvasShown ? selection.map(node => node.id)
       : [...(canvas?.querySelectorAll<HTMLElement>('.react-flow__node.selected') ?? [])].map(item => item.dataset.id!);
-    const cards = new Map(nodes.map(node => [node.id, { kind: node.data.kind, ...spaceNodeSize(node),
+    const cards = new Map(visibleNodes.map(node => [node.id, { kind: node.data.kind, ...spaceNodeSize(node),
       format: node.data.asset?.format ?? node.data.editorInput?.asset.format }]));
     const origin = canvasShown && canvas ? screenToFlowPosition({ x: canvas.getBoundingClientRect().left + 80,
       y: canvas.getBoundingClientRect().top + 80 }) : { x: 0, y: 0 };
     const kinds = kind === 'pipeline' ? ['note', 'shapeMask', ...(await import('../../packages/scheme-editor/editor')).pipelineKinds]
       : ['note', ...addableKinds];
-    return { id: activeCanvas, kind, document, view, cards, selected, origin, kinds, scopeSources, audioSources: audioScopeSources,
+    return { id: activeCanvas, kind, document, view: { ...view, space: visibleSpace(view.space) }, cards, selected, origin, kinds, scopeSources, audioSources: audioScopeSources,
       create: (name, position) => newSpaceNode(name as AddKind, position) };
   }
   function previewSpaceNode(kind: AddKind) {
@@ -3643,7 +3724,7 @@ function Workspace() {
       icon: React.createElement(kindIcon[kind], { size: 15 }),
       disabled: projectLocked || pendingWrites > 0,
       dragPreview: () => previewSpaceNode(kind),
-      run: (point?: ProjectPosition) => addObject(kind, point ?? screen, { dropped: !!point }),
+      run: (point?: ProjectPosition, impulse?: ProjectPosition) => addObject(kind, point ?? screen, { dropped: !!point, impulse }),
     }));
   const portNodes = useMemo(() => new Map(linkNodes.map(node => [node.id, node])), [linkNodes]);
   const compatiblePorts = useMemo(() => linkCompatibility(portNodes, wireLinks), [portNodes, wireLinks]);
@@ -3744,7 +3825,7 @@ function Workspace() {
   ] : spaceMenu?.mode === 'compatible' ? compatibleObjects(spaceMenu) : spaceMenu ? [
     { label: 'Note', icon: <Plus size={15} />, disabled: projectLocked || pendingWrites > 0,
       dragPreview: () => previewSpaceNode('note'),
-      run: (point?: ProjectPosition) => addObject('note', point ?? spaceMenu.screen, { dropped: !!point }) },
+      run: (point?: ProjectPosition, impulse?: ProjectPosition) => addObject('note', point ?? spaceMenu.screen, { dropped: !!point, impulse }) },
     ...(spaceMenu.mode === 'context' ? [
       { label: 'Group', icon: <Square size={15} />, disabled: !canEditGraph, run: () => {
         dismissInlineEditor();
@@ -3918,7 +3999,7 @@ function Workspace() {
     </ProjectDialog>}
     {projectDialog === 'info' && <ProjectDialog title="Project Info" onClose={() => setProjectDialog(undefined)}>
       <dl><dt>Project</dt><dd>{projectTitle}</dd><dt>Revision</dt><dd>{revision.current}</dd>
-        <dt>Objects</dt><dd>{nodes.length}</dd><dt>Data Links</dt><dd>{edges.length}</dd></dl>
+        <dt>Objects</dt><dd>{visibleNodes.length}</dd><dt>Data Links</dt><dd>{edges.length}</dd></dl>
       <div className="dialog-actions"><button autoFocus onClick={() => setProjectDialog(undefined)}>Close</button></div>
     </ProjectDialog>}
     <div className="app-body">
@@ -3960,7 +4041,7 @@ function Workspace() {
           }
           if (change.kind === 'deleteSelection') return deleteNodes(change.ids, requestId);
           if (change.kind === 'groupSelection') {
-            const selected = nodes.filter(node => change.ids.includes(node.id));
+            const selected = visibleNodes.filter(node => change.ids.includes(node.id));
             if (selected.length !== change.ids.length || !selected.length) throw new Error('Select existing nodes.');
             const frame = enclosingGroupFrame(selected, snap ? spaceGrid : undefined);
             const id = crypto.randomUUID();
@@ -3973,9 +4054,9 @@ function Workspace() {
         },
         open: id => {
           if (id === 'space') { resetPlains(); requestAnimationFrame(fitAll); return; }
-          const node = nodes.find(item => item.id === id);
+          const node = visibleNodes.find(item => item.id === id);
           if (!node || ['group', 'arrow', 'indicator', 'junction', 'notes', 'checklist'].includes(node.data.kind) ||
-              isFileFilterKind(node.data.kind) || workflowCardOnly(node.data.kind)) throw new Error('Choose a node with an openable workspace.');
+              aiOperator(node.data.kind) || node.data.kind === 'projectSetup' || isFileFilterKind(node.data.kind) || workflowCardOnly(node.data.kind)) throw new Error('Choose a node with an openable workspace.');
           openCard(node);
         },
         sync: (view, selected) => {
@@ -4011,7 +4092,7 @@ function Workspace() {
     {(destination === 'Space' || opened) && <>
       <ComparisonSources.Provider value={comparisonInputs}>
       <main className="workspace" hidden={destination !== 'Space'}>
-        <div ref={canvasElement} className="canvas space-canvas" tabIndex={0} hidden={!!openedNode} aria-label="Space canvas"
+        <div ref={canvasElement} className="canvas space-canvas" tabIndex={0} hidden={!!openedNode && !(agentPreview?.plan.canvasId === 'space' && openedNode.data.kind === 'agent')} aria-label="Space canvas"
           data-space-pan={spacePanning || undefined}
           data-extend-selection={extendSelection || undefined}
           data-group-selected={selection.some(node => node.data.kind === 'group') || undefined}
@@ -4165,7 +4246,7 @@ function Workspace() {
           </GroupEditingContext.Provider>
           </CardResizeContext.Provider>
           {desktopPreferences.resourceIndicators && realProject && canvasShown && <SpaceProjectResources key={projectId.current} projectId={projectId.current} />}
-          {desktopPreferences.minimap && <SpaceMinimap nodes={nodes} edges={visibleEdges} navigate={point => changeView(setCenter(point.x, point.y, { zoom: getViewport().zoom }))} />}
+          {desktopPreferences.minimap && <SpaceMinimap nodes={visibleNodes} edges={visibleEdges} navigate={point => changeView(setCenter(point.x, point.y, { zoom: getViewport().zoom }))} />}
           {drawingGroup && <>
             <SpaceGroupDraw screenToPosition={point => screenToFlowPosition(point, { snapToGrid: false })}
               positionToScreen={flowToScreenPosition} grid={snap ? spaceGrid : undefined}
@@ -4179,13 +4260,22 @@ function Workspace() {
           {spaceMenu && <SpaceCommandMenu title={spaceMenu.mode === 'color' ? 'Object color' : spaceMenu.mode === 'link' ? 'Link actions' : spaceMenu.mode === 'selection' ? 'Object actions' : spaceMenu.mode === 'context' ? 'Space actions' : spaceMenu.mode === 'compatible' ? 'Compatible nodes' : 'New node'}
             screen={spaceMenu.screen} commands={popupCommands}
             canvasItems={spaceMenu.mode === 'objects'} recentScope={spaceMenu.mode === 'objects' ? 'space' : undefined}
-            templates={spaceMenu.mode === 'objects' && canEditGraph ? templates.commands('space', async (id, _graph, point) => {
+            templates={spaceMenu.mode === 'objects' && canEditGraph ? templates.commands('space', async (id, _graph, point, impulse) => {
               const position = screenToFlowPosition(point ?? spaceMenu.screen, { snapToGrid: snap && !point });
-              return applySpaceChange({ kind: 'insertTemplate', templateId: id, position });
+              return applySpaceChange({ kind: 'insertTemplate', templateId: id, position }, false, view => {
+                if (!impulse) return;
+                const group = view.space.groups?.find(item => !nodes.some(node => node.id === item.id));
+                if (!group) return;
+                const ids = new Set([group.id, ...group.members]);
+                for (const link of view.space.links ?? []) {
+                  if (ids.has(link.source.nodeId) && ids.has(link.target.nodeId)) ids.add(link.id);
+                }
+                landing.current = { ids, impulse };
+              });
             }) : undefined}
             search={spaceMenu.mode === 'objects' || spaceMenu.mode === 'compatible'}
             twoColumns={spaceMenu.mode === 'objects' || spaceMenu.mode === 'compatible'} onClose={closeSpaceMenu}
-            onSelect={(command, point) => { closeSpaceMenu(true); command.run?.(point); }} />}
+            onSelect={(command, point, impulse) => { closeSpaceMenu(true); command.run?.(point, impulse); }} />}
           <div className="tools" aria-label="Canvas controls"
             onClick={event => { if (event.detail > 0) canvasElement.current?.focus({ preventScroll: true }); }}>
             <button aria-label="Pan canvas" title="Pan canvas (Space)" aria-pressed={spaceKey.hand}
@@ -4208,7 +4298,7 @@ function Workspace() {
         </PlainPane>}
       </main>
       </ComparisonSources.Provider>
-      {canvasShown && <CanvasStatusBar canvas="Space" objects={nodes.filter(node => node.data.kind !== 'group').length}
+      {canvasShown && <CanvasStatusBar canvas="Space" objects={visibleNodes.filter(node => node.data.kind !== 'group').length}
         links={edges.length} zoom={zoom} onZoomOut={() => changeView(zoomOut())} onZoomIn={() => changeView(zoomIn())} />}
     </>}
 
@@ -4220,10 +4310,10 @@ function Workspace() {
       gpu={gpu} hotkeys={hotkeys} busy={pendingWrites > (activeImport.current ? 1 : 0) || working} version={appVersion} channel={appChannel}
       project={realProject ? { projectId: projectId.current, baseRevision: revision.current } : undefined}
       onOpenLogs={logQuery => navigate('Logs', { logQuery })}
-      onOpenAgents={() => navigate('Agents')}
+      onOpenAgents={() => navigate('Agents', { agent: 'agent-bridge' })}
       onOpenGuide={section => navigate('Documentation', { documentation: 'settings-' + section })} notify={notify} />}
     <TemplateDialog library={templates} onComponent={openComponentSettings} />
-    {destination === 'Agents' && <AgentsWorkspace onLogs={() => navigate('Logs', { logQuery: 'component:agents' })}
+    {destination === 'Agents' && <AgentsWorkspace onAI={() => navigate('Settings', { settings: 'ai' })} onLogs={() => navigate('Logs', { logQuery: 'component:agents' })}
       page={agentPage} onPage={agent => navigate('Agents', { agent })}
       onGuide={documentation => navigate('Documentation', { documentation })} />}
     {destination === 'Templates' && <TemplatesWorkspace library={templates}

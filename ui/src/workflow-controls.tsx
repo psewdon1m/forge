@@ -11,7 +11,7 @@ import { galleryReads } from './gallery-mosaic';
 export const defaultDocumentaryFolder = '.docs/archive';
 export const workflowTypes = {
   terminal: 'forge.terminal', documents: 'forge.documents', converter: 'forge.converter', compressor: 'forge.compressor',
-  metadataCleaner: 'forge.metadata-cleaner', contentRedaction: 'forge.content-redaction', semanticDeidentification: 'forge.semantic-deidentification',
+  metadataCleaner: 'forge.metadata-cleaner', contentRedaction: 'forge.content-redaction',
   layout: 'forge.layout', saver: 'forge.saver', ...signalTypes, simpleEditor: 'forge.simple-editor',
 } as const;
 

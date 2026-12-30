@@ -37,7 +37,10 @@ async function connect(name) {
   const client = new Client({ name, version: '1.0.0' });
   clients.push(client);
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [launcher, name, profile] }));
-  assert.equal((await client.listTools()).tools.length, 45);
+  const { tools } = await client.listTools();
+  assert.equal(tools.length, 45);
+  assert(!tools.some(tool => tool.name === 'git'));
+  assert(!JSON.stringify(tools).includes('editTranslationTrainer'));
   return async (tool, args = {}, failure = false) => {
     const response = await client.callTool({ name: tool, arguments: args });
     const result = JSON.parse(response.content[0].text);
@@ -79,6 +82,11 @@ try {
   const act = (agent, plan, fail = false) => agent('apply_graph', { projectId, planId: plan.planId }, fail);
   const components = await codex('describe_nodes', { projectId });
   assert(components.nodes.some(node => node.kind === 'terminal'));
+  for (const kind of ['git', 'translationTrainer', 'semanticDeidentification']) {
+    assert(!components.nodes.some(node => node.kind === kind));
+    await validate(codex, initial, [{ key: kind, kind }], [], true);
+  }
+  await codex('git', { projectId, revision: initial.revision, operation: 'read' }, true);
   const graph = await validate(codex, initial, [
     { key: 'note', kind: 'note', text: 'System architecture', x: 60, y: 90 },
     { key: 'docs', kind: 'documents', x: 390, y: 90 },

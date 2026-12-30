@@ -24,7 +24,7 @@ const metadata = 'PRIVATE_WORD_PACKAGE_METADATA_MARKER';
 const word = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const relationships = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
-const modes = ['redaction', 'safe', 'uncompromising', 'semantic'];
+const modes = ['redaction', 'safe', 'uncompromising'];
 let revision;
 let app;
 
@@ -89,17 +89,13 @@ try {
   const folder = await portal('directory', 'Word source', 0, 0, { folder: ['inputs'] });
   const boundFolder = await portal('directory', 'Bound Word source', 0, 500, { folder: ['bound'] });
   const blocked = await portal('content-redaction', 'Bound Word Redaction', 250, 500);
-  const blockedSemantic = await portal('semantic-deidentification', 'Bound Word Semantic', 470, 500);
   await connect(boundFolder, 'files', blocked, 'files');
-  await connect(boundFolder, 'files', blockedSemantic, 'files');
   const trigger = await portal('signal-button', 'Run Word workflow', 0, 250);
   const specs = [
     ['content-redaction', {}],
     ['metadata-cleaner', { cleanerOptionsSchemaVersion: 2, mode: 'safe' }],
     ['metadata-cleaner', { cleanerOptionsSchemaVersion: 2, mode: 'uncompromising' }],
-    ['semantic-deidentification', {}],
   ];
-  let semantic;
   for (const [index, [kind, config]] of specs.entries()) {
     const mode = modes[index];
     const target = await portal(kind, mode, 250, index * 240, { config });
@@ -111,16 +107,6 @@ try {
     } });
     await connect(target, 'files', saver, 'files');
     await connect(target, 'signal', saver, 'trigger');
-    if (mode === 'semantic') {
-      semantic = await request({ kind: 'semanticReview', targetId: target });
-      assert.equal(semantic.sources[0].format, 'docx');
-      assert.notEqual(semantic.sources[0].issue, 'DOCX_UNREADABLE');
-      if (!external) {
-        assert.equal(semantic.sources[0].coverage, 'Final body text');
-        assert.equal(semantic.document?.processing, 'complete');
-      }
-      continue;
-    }
     const { items: [input] } = await request({ kind: 'linkedAssets', targetId: target, linkId, offset: 0, limit: 10 });
     const destination = path.join(run, mode + '.docx');
     try {
@@ -139,30 +125,29 @@ try {
   const refusal = await core.request({ kind: 'stageRedactionDocument', targetId: blocked, sourceVersion: boundSource.sourceVersion,
     destination: path.join(run, 'blocked.docx') });
   assert.equal(refusal.error?.code, 'REDACTION_OFFICE_UNSUPPORTED');
-  assert.equal((await request({ kind: 'semanticReview', targetId: blockedSemantic })).blocked, 'DOCX_UNREADABLE');
   let chainCleaner;
   if (!external && process.env.FORGE_OBJECT_RUNTIME) {
     await mkdir(path.join(project, 'chained'));
     const cleaner = await portal('metadata-cleaner', 'Chain Cleaner', 250, 1020, { config: {
       cleanerOptionsSchemaVersion: 2, mode: 'uncompromising',
     } });
-    const semantic = await portal('semantic-deidentification', 'Chain Semantic', 510, 1020);
+    const redaction = await portal('content-redaction', 'Chain Redaction', 510, 1020);
     const saver = await portal('saver', 'Chain Saver', 760, 1020, { config: {
       folder: 'chained', requireVerification: true, policyId: 'privacy.strict-raster.v1',
       policyDigest: 'd822d4e39da38d33496eba08e05689ac77468743d819660a5239c12f24fbbcc6',
     } });
     await connect(folder, 'files', cleaner, 'files');
-    const reverse = await connect(semantic, 'files', cleaner, 'files');
-    await connect(semantic, 'files', saver, 'files');
-    await connect(semantic, 'signal', saver, 'trigger');
+    const reverse = await connect(redaction, 'files', cleaner, 'files');
+    await connect(redaction, 'files', saver, 'files');
+    await connect(redaction, 'signal', saver, 'trigger');
     const cyclic = await core.request({ kind: 'apply', request: { baseRevision: revision, operationId: randomUUID(),
       change: { kind: 'connect', id: randomUUID(), source: { nodeId: cleaner, portId: 'signal' },
-        target: { nodeId: semantic, portId: 'trigger' } } } });
+        target: { nodeId: redaction, portId: 'trigger' } } } });
     assert.equal(cyclic.error?.code, 'LINK_CYCLE');
     assert.equal((await request({ kind: 'view' })).revision, revision);
     await change({ kind: 'disconnect', id: reverse });
-    await connect(cleaner, 'signal', semantic, 'trigger');
-    await connect(cleaner, 'files', semantic, 'files');
+    await connect(cleaner, 'signal', redaction, 'trigger');
+    await connect(cleaner, 'files', redaction, 'files');
     chainCleaner = cleaner;
   }
   core.close();
@@ -187,7 +172,7 @@ try {
     result = await execute(trigger);
   }
   assert(result.ok, JSON.stringify(result.error));
-  const expected = semantic.blocked ? modes.slice(0, -1) : modes;
+  const expected = modes;
   const publications = {};
   for (const mode of expected) {
     const directory = path.join(project, mode, 'publication');
@@ -196,9 +181,8 @@ try {
     assert(!output.includes(metadata));
     publications[mode] = { pages: (await PDFDocument.load(output)).getPageCount(), bytes: output.length };
   }
-  if (semantic.blocked) await assert.rejects(readdir(path.join(project, 'semantic', 'publication')), { code: 'ENOENT' });
   assert.equal(result.value.success, expected.length * 2);
-  assert.equal(result.value.failed, semantic.blocked ? 1 : 0);
+  assert.equal(result.value.failed, 0);
   assert.equal(digest(await readFile(source)), digest(bytes));
   if (chainCleaner) {
     const chained = await execute(chainCleaner);
@@ -207,7 +191,7 @@ try {
     assert.deepEqual(await readdir(path.join(project, 'chained', 'publication')), ['file-0001.pdf']);
   }
   const observed = { outcome: 'PASS', run, external: Boolean(external), publications,
-    semantic: semantic.blocked ?? 'Verified and published', boundMetadataRejected: true,
+    boundMetadataRejected: true,
     cleanerSignalVerified: Boolean(chainCleaner), elapsedMs: Date.now() - started };
   await writeFile(path.join(run, 'observed.json'), JSON.stringify(observed, null, 2));
   console.log(JSON.stringify(observed));

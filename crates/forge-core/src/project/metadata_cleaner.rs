@@ -1201,7 +1201,6 @@ impl Project {
 
     pub(super) fn is_privacy_asset(&self, asset: &AssetRef) -> bool {
         self.redaction_has_version(asset.version_id)
-            || self.semantic_has_version(asset.version_id)
             || self
                 .cleaner_outputs
                 .values()
@@ -1210,7 +1209,6 @@ impl Project {
 
     pub(super) fn is_verified_privacy_version(&self, version: Uuid) -> bool {
         self.redaction_has_version(version)
-            || self.semantic_has_version(version)
             || self.cleaner_outputs.values().any(|batch| {
                 batch.summary.mode.versioned()
                     && batch

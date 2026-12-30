@@ -80,6 +80,7 @@ pub enum Action {
     PipelineBatch,
     WorkflowRun,
     WorkflowStep,
+    AiWorkspace,
     EditorDraftSave,
     PipelinePreview,
     PipelineComponentsInstall,
@@ -109,6 +110,7 @@ impl Action {
             }
             Self::Apply => "Canvas",
             Self::Templates => "Templates",
+            Self::AiWorkspace => "AI Workspace",
             Self::DocumentationRestore | Self::DocumentationRelink => "Documentation",
             Self::SchemeRead | Self::SchemeExport | Self::SchemeExportPdf => "Schematic",
             Self::PipelinePreview | Self::PipelineBatch => "Pipeline",
@@ -275,7 +277,69 @@ impl Action {
                 ("setDirectoryFolder", "Select Directory folder"),
                 ("setDirectoryExclusion", "Change Directory exclusions"),
             ],
+            Self::AiWorkspace => &[
+                ("aiProfile", "AI · Change initial project profile"),
+                ("aiInstall", "AI · Set up offline components"),
+                ("aiCheck", "AI · Check connection"),
+                ("aiLogin", "AI · Sign in to client"),
+                ("aiDisconnect", "AI · Disconnect client"),
+                ("aiStart", "AI · Start managed Qwen"),
+                ("aiStop", "AI · Stop managed Qwen"),
+                ("aiDevelopment", "Development · Change processing settings"),
+                ("aiSource", "Development · Add sources"),
+                ("aiAttach", "Development · Attach source files"),
+                ("aiRemove", "Development · Remove source"),
+                ("aiRefresh", "Development · Request URL refresh"),
+                ("aiPolicy", "AI · Change source sharing"),
+                ("aiRevoke", "AI · Revoke source access"),
+                ("aiPurge", "AI · Purge source"),
+                ("aiLive", "Development · Publish Live revision"),
+                ("aiResume", "Development · Resume saved signal"),
+                ("aiRag", "RAG · Change indexing settings"),
+                ("aiIndex", "RAG · Update index"),
+                ("aiExport", "RAG · Export notebook package"),
+                ("aiImport", "RAG · Import notebook result"),
+                ("aiEdge", "RAG · Review graph relation"),
+                ("aiFinding", "Research · Save finding revision"),
+                ("aiMeasure", "Research · Measure evidence"),
+                ("aiExtract", "Research · Extract evidence"),
+                ("aiResearch", "Research · Answer from sources"),
+                ("aiAgent", "Agent · Answer in project"),
+                ("aiBranch", "AI · Create branch or transfer result"),
+                ("aiPublish", "AI · Publish selected result"),
+                ("aiAccess", "Agent · Change tool permissions"),
+                ("aiRoot", "Agent · Grant directory"),
+                ("aiForget", "Agent · Forget directory"),
+                ("aiToolRead", "Agent · Read project file"),
+                ("aiToolList", "Agent · List project files"),
+                ("aiToolWrite", "Agent · Write project file"),
+                ("aiToolWeb", "Agent · Open public page"),
+                ("aiToolSearch", "Agent · Search web"),
+                ("aiToolCommand", "Agent · Run command"),
+                ("aiToolPython", "Agent · Run isolated Python"),
+                ("aiToolMcp", "Agent · Call Forge MCP"),
+                ("aiProject", "Project Settings · Update project policy"),
+                ("aiRebuild", "Project Settings · Rebuild indexes"),
+                ("aiClear", "Project Settings · Clear cache"),
+                ("aiIntegrity", "Project Settings · Check storage"),
+                ("aiCancel", "AI · Request cancellation"),
+                ("aiHistory", "AI · Write project history"),
+                ("aiStorage", "AI · Open project storage"),
+            ],
             Self::WorkflowStep => &[
+                ("forge.development", "Development · Publish Snapshot"),
+                ("agentLocalAccess", "Local · Project access"),
+                ("agentLocalWorkflow", "Local · Workflow permission"),
+                (
+                    "agentLocalWorkflowProfile",
+                    "Local · Allow workflows for profile",
+                ),
+                ("agentLocalWorkflowOnce", "Local · Allow one workflow"),
+                (
+                    "agentLocalResetWorkflow",
+                    "Local · Reset workflow permission",
+                ),
+                ("agentLocalRevoke", "Local · Revoke access"),
                 ("agentCodexAccess", "Codex · Project access"),
                 ("agentCodexWorkflow", "Codex · Workflow permission"),
                 (
@@ -313,11 +377,6 @@ impl Action {
                 ("forge.documents", "Create Documentation revision"),
                 ("forge.dataset", "Export Dataset worksheets from Signal"),
                 ("forge.content-redaction", "Render Content Redaction batch"),
-                ("retiredWorkflow", "Stop a retired workflow"),
-                (
-                    "forge.semantic-deidentification",
-                    "Render Semantic De-identification summary",
-                ),
                 ("forge.converter", "Convert files"),
                 ("forge.compressor", "Compress files"),
                 ("forge.metadata-cleaner", "Run Metadata Cleaner"),
@@ -348,12 +407,22 @@ impl Action {
                     "layoutExportSkipped",
                     "Skip Framework export · no active jobs",
                 ),
+                ("setupHistory", "Project Setup · Create journal guide"),
+                ("setupReadme", "Project Setup · Create README example"),
+                ("setupAgents", "Project Setup · Create agent instructions"),
+                ("setupSsh", "Project Setup · Create SSH key pair"),
                 ("layoutAutoMask", "Apply Framework Auto Mask"),
                 ("checkLink", "Check link before navigation"),
                 ("approveLink", "Approve navigation once"),
                 ("dismissLink", "Cancel navigation"),
                 ("cancelLinkInspection", "Cancel page inspection"),
                 ("inspectLinkPage", "Inspect page in an isolated session"),
+                ("inspectLinkLocal", "Check links locally"),
+                ("inspectLinkCatalog", "Compare with Mozilla add-on catalog"),
+                ("inspectLinkRepository", "Inspect public GitHub repository"),
+                ("inspectLinkQr", "Read QR code locally"),
+                ("clearLinkReport", "Clear link report"),
+                ("readLinkReport", "Read saved link report"),
                 ("webHardReload", "Request hard reload in Web"),
                 ("cinemaHardReload", "Request hard reload in Cinema"),
                 ("webProxyConnect", "Connect Web VLESS proxy"),
@@ -380,9 +449,6 @@ impl Action {
                     "searchRedactionMasks",
                     "Find Content Redaction mask suggestions",
                 ),
-                ("reviewDisclosure", "Review Semantic De-identification"),
-                ("approveDisclosure", "Approve Semantic De-identification"),
-                ("suggestDisclosureOrder", "Suggest disclosure layout"),
                 ("metadataRuntime", "Prepare signed Metadata runtime"),
                 ("researchTranscription", "Transcribe Research audio"),
                 ("metadataDeep", "Metadata Inspection · Deep scan"),
@@ -539,6 +605,7 @@ impl Action {
             Self::PipelineBatch => "Run Pipeline batch",
             Self::WorkflowRun => "Run workflow",
             Self::WorkflowStep => "Run workflow action",
+            Self::AiWorkspace => "AI Workspace activity",
             Self::EditorDraftSave => "Save Editor adjustments",
             Self::PipelinePreview => "Render Pipeline preview",
             Self::PipelineComponentsInstall => "Manage local component",
@@ -938,6 +1005,10 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "ASSET_UNAVAILABLE",
         "LINK_WARNING",
         "LINK_BLOCKED",
+        "LINK_CONSENT_REQUIRED",
+        "LINK_ROUTE_UNVERIFIED",
+        "LINK_INCOMPLETE",
+        "LINK_HISTORY_FAILED",
         "TERMINAL_EXIT",
         "TERMINAL_STOPPED",
         "TERMINAL_DECLINED",
@@ -986,6 +1057,8 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "EXPORT_EXISTS",
         "FORBIDDEN",
         "IMPORT_PARTIAL",
+        "AI_WORKSPACE",
+        "AI_HISTORY",
         "INVALID_INPUT",
         "LIMIT_EXCEEDED",
         "LINK_CARDINALITY",
@@ -1005,6 +1078,8 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "PIPELINE_COMPONENT_INSTALL",
         "PIPELINE_COMPONENT_REQUIRED",
         "PIPELINE_COMPONENT_RUN",
+        "SETUP_EXISTS",
+        "SETUP_FAILED",
         "PROJECT_BUSY",
         "PROJECT_CATALOG",
         "PROJECT_CHANGED",
@@ -1053,7 +1128,6 @@ fn safe_error(value: Option<&str>) -> &'static str {
         "VIDEO_UNAVAILABLE",
         "VIEWER_UNAVAILABLE",
         "WORKFLOW_FAILED",
-        "WORKFLOW_RETIRED",
         "IMPORTED_REFRESH_REJECTED",
         "CALENDAR_COMPLETION_FAILED",
         "WORKFLOW_INPUT_MISSING",
@@ -1079,6 +1153,14 @@ fn error_message(code: &str) -> Option<&'static str> {
         "ASSET_UNAVAILABLE" => "The source file or asset version could not be read.",
         "LINK_WARNING" => "The link requires review or the inspection was incomplete.",
         "LINK_BLOCKED" => "The link or page was blocked by the inspection policy.",
+        "LINK_CONSENT_REQUIRED" => "Approve the network operation in Link Inspection.",
+        "LINK_ROUTE_UNVERIFIED" => "The required route could not verify the destination.",
+        "LINK_INCOMPLETE" => {
+            "Some checks were skipped or unavailable. Review coverage in Link Inspection."
+        }
+        "LINK_HISTORY_FAILED" => {
+            "Forge could not write the Link Inspection entry to project history."
+        }
         "TERMINAL_EXIT" => "Python returned a nonzero exit code.",
         "TERMINAL_STOPPED" => "The script was stopped.",
         "TERMINAL_DECLINED" => "Execution was declined.",
@@ -1175,6 +1257,8 @@ fn error_message(code: &str) -> Option<&'static str> {
         "CALENDAR_COMPLETION_FAILED" => {
             "The workflow ran, but Forge could not mark the Calendar entry as complete."
         }
+        "AI_WORKSPACE" => "Check the AI node, model or project settings for details.",
+        "AI_HISTORY" => "Forge could not append the AI event to project history.",
         "INVALID_INPUT" => "The operation received an invalid selection or setting.",
         "LINK_CARDINALITY" => "The input has no free connection slots.",
         "LINK_INCOMPATIBLE" => "The ports do not accept the same data type.",
@@ -1190,6 +1274,8 @@ fn error_message(code: &str) -> Option<&'static str> {
             "This graph needs a local model. Open Settings → Components to check whether it can be installed."
         }
         "PIPELINE_COMPONENT_RUN" => "The local model could not complete the Pipeline operation.",
+        "SETUP_EXISTS" => "The target already exists. No file was overwritten.",
+        "SETUP_FAILED" => "Project Setup could not create the requested files.",
         "PROJECT_CHANGED" => "The active project changed before the operation completed.",
         "PROJECT_LOCKED" => "The project is locked by another process.",
         "PROJECT_CATALOG" => "The operation completed, but updating Recent Projects failed.",
@@ -1219,7 +1305,6 @@ fn error_message(code: &str) -> Option<&'static str> {
         "WORKFLOW_FAILED" => {
             "The workflow action failed. Check the node status and its input connections."
         }
-        "WORKFLOW_RETIRED" => "This saved node is retired. Remove it or update the workflow.",
         "WORKFLOW_INPUT_MISSING" => {
             "The workflow node has no usable input. Connect the required files or assets."
         }
@@ -1310,9 +1395,12 @@ impl StoredEvent {
         };
         let permission = matches!(row.action, Action::WorkflowStep)
             && operation.is_some_and(|key| {
-                key.starts_with("agentCodex") || key.starts_with("agentAntigravity")
+                key.starts_with("agentCodex")
+                    || key.starts_with("agentAntigravity")
+                    || key.starts_with("agentLocal")
             });
         let automatic = row.action.operational()
+            || matches!(operation, Some("aiLive" | "aiIndex" | "aiStorage"))
             || matches!(
                 operation,
                 Some("metadataRuntime" | "prepareBuiltInComponents")
@@ -1334,6 +1422,15 @@ impl StoredEvent {
             severity,
             component: match row.action {
                 _ if permission => "Agents",
+                Action::WorkflowStep
+                    if matches!(
+                        operation,
+                        Some("setupHistory" | "setupReadme" | "setupAgents" | "setupSsh")
+                    ) =>
+                {
+                    "Project Setup"
+                }
+                Action::WorkflowStep if operation == Some("forge.development") => "AI Workspace",
                 _ if operation
                     .is_some_and(|key| key.starts_with("layout") || key == "forge.layout") =>
                 {
@@ -1422,19 +1519,7 @@ impl StoredEvent {
                     "Components"
                 }
                 Action::RunMetadata if operation == Some("researchTranscription") => "Research",
-                Action::RunMetadata
-                    if matches!(
-                        operation,
-                        Some(
-                            "searchRedactionMasks"
-                                | "reviewDisclosure"
-                                | "approveDisclosure"
-                                | "suggestDisclosureOrder"
-                        )
-                    ) =>
-                {
-                    "Privacy"
-                }
+                Action::RunMetadata if operation == Some("searchRedactionMasks") => "Privacy",
                 Action::WorkflowStep if is_editor_render(operation) => "Editor",
                 Action::Apply
                     if matches!(
@@ -1462,6 +1547,12 @@ impl StoredEvent {
                         Some(
                             "checkLink"
                                 | "inspectLinkPage"
+                                | "inspectLinkLocal"
+                                | "inspectLinkCatalog"
+                                | "inspectLinkRepository"
+                                | "inspectLinkQr"
+                                | "clearLinkReport"
+                                | "readLinkReport"
                                 | "approveLink"
                                 | "dismissLink"
                                 | "cancelLinkInspection"
@@ -1484,18 +1575,7 @@ impl StoredEvent {
                 Action::WorkflowStep if operation == Some("forge.terminal") => "Terminal",
                 Action::WorkflowStep if operation == Some("forge.indicator") => "Indicator",
                 Action::WorkflowStep if operation == Some("forge.dataset") => "Dataset",
-                Action::WorkflowStep
-                    if matches!(
-                        operation,
-                        Some(
-                            "forge.content-redaction"
-                                | "forge.semantic-deidentification"
-                                | "retiredWorkflow"
-                        )
-                    ) =>
-                {
-                    "Privacy"
-                }
+                Action::WorkflowStep if operation == Some("forge.content-redaction") => "Privacy",
                 _ => row.action.component(),
             },
             app_version: self
@@ -1971,9 +2051,16 @@ impl Diagnostics {
         ])?;
         let mut older = None;
         while let Some(row) = rows.next()? {
-            let record = parse_record(&row.get::<_, String>(2)?)?;
+            let Some(record) = parse_record(&row.get::<_, String>(2)?)? else {
+                continue;
+            };
             let event = record.event();
-            if filter.level.is_some_and(|level| event.severity != level)
+            if matches!(
+                event
+                    .details
+                    .and_then(|details| details.operation.as_deref()),
+                Some("addTranslationTrainer" | "editTranslationTrainer")
+            ) || filter.level.is_some_and(|level| event.severity != level)
                 || !search_matches(&event, &query)
             {
                 continue;
@@ -2001,6 +2088,13 @@ fn search_matches(event: &Event<'_>, query: &str) -> bool {
     if let Some(component) = query.strip_prefix("component:") {
         let component = component.trim();
         return (component.eq_ignore_ascii_case("agents") && event.actor == "Agent")
+            || (component.eq_ignore_ascii_case("research")
+                && event
+                    .details
+                    .and_then(|d| d.operation.as_deref())
+                    .is_some_and(|op| {
+                        matches!(op, "aiFinding" | "aiMeasure" | "aiExtract" | "aiResearch")
+                    }))
             || event.component.eq_ignore_ascii_case(component)
             || matches!(
                 (component, event.component),
@@ -2066,14 +2160,31 @@ fn prune_audit(db: &Connection, cutoff: i64) -> Result<()> {
     Ok(())
 }
 
-fn parse_record(encoded: &str) -> Result<StoredEvent> {
+fn parse_record(encoded: &str) -> Result<Option<StoredEvent>> {
     if encoded.len() > EVENT_BYTES {
         return Err(unavailable());
     }
     let mut event: StoredEvent = serde_json::from_str(encoded)?;
+    // Check before sanitizing operation names, so obsolete events never appear as generic workflow runs.
+    if matches!(
+        event
+            .observation
+            .details
+            .as_ref()
+            .and_then(|details| details.operation.as_deref()),
+        Some(
+            "forge.semantic-deidentification"
+                | "retiredWorkflow"
+                | "reviewDisclosure"
+                | "approveDisclosure"
+                | "suggestDisclosureOrder"
+        )
+    ) {
+        return Ok(None);
+    }
     event.observation.occurred_at = None;
     event.observation.sanitize();
-    Ok(event)
+    Ok(Some(event))
 }
 
 fn now() -> Result<i64> {
@@ -2295,6 +2406,46 @@ mod tests {
         let group = find("group membership");
         assert_eq!(group["severity"], "debug");
         assert_eq!(group["details"]["groupsChanged"], 2);
+    }
+
+    #[test]
+    fn ai_operations_filter_private_details_and_keep_local_decisions_separate() {
+        let profile = Profile::new();
+        let mut store = Diagnostics::open(&profile.0).unwrap();
+        let at = now().unwrap();
+        for (action, key) in [
+            (Action::AiWorkspace, "aiResearch"),
+            (Action::AiWorkspace, "aiToolWrite"),
+            (Action::AiWorkspace, "secret query"),
+            (Action::WorkflowStep, "agentLocalAccess"),
+            (Action::WorkflowStep, "forge.development"),
+        ] {
+            let mut row = observation(action, Outcome::Success, None);
+            row.details = Some(EventDetails {
+                operation: Some(key.into()),
+                trigger: (key == "aiToolWrite" || key == "agentLocalAccess")
+                    .then_some(Trigger::Agent),
+                ..Default::default()
+            });
+            store.record_at(row, at).unwrap();
+        }
+        let mut query = |text: &str| {
+            store
+                .page(
+                    None,
+                    Filter {
+                        query: Some(text.into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .rows
+        };
+        assert_eq!(query("component:ai workspace").len(), 4);
+        assert_eq!(query("component:research").len(), 1);
+        assert_eq!(query("component:agents").len(), 2);
+        assert_eq!(query("Local · Project access")[0]["actor"], "local OS user");
+        assert!(query("secret query").is_empty());
     }
 
     #[test]

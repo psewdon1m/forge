@@ -394,16 +394,6 @@ impl Receipt {
         self
     }
 
-    pub(in crate::project) fn bind_semantic_plan(
-        mut self,
-        plan_digest: String,
-        sources: Vec<SourceIdentity>,
-    ) -> Self {
-        self.plan_digest = Some(plan_digest);
-        self.semantic_sources = sources;
-        self
-    }
-
     fn matches(&self, asset: &AssetRef) -> bool {
         let (policy_id, policy_digest) = proof_policy(asset.format, &self.profile);
         self.schema_version == 1

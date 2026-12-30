@@ -1,3 +1,4 @@
+import { hiddenSpaceKinds } from '../../apps/desktop/space-visibility.mjs';
 import type { DocArticle, DocChapter } from './documentation-types';
 import { monitorLabels } from './monitor-labels';
 
@@ -24,7 +25,7 @@ function audioScope(id: string, portKind: keyof typeof monitorLabels, summary: s
   ], ['pipeline-monitors', 'file-viewer', 'node-frequency-spectrum', 'node-spectrogram', 'node-audio-waveform', 'node-oscilloscope'].filter(target => target !== 'node-' + id));
 }
 
-export const nodeChapters: DocChapter[] = [
+const chapters: DocChapter[] = [
   {
     id: 'collection-nodes', title: 'Files, collections & data', group: 'Reference',
     summary: 'Find what each Space node accepts, what it sends and when its results update.',
@@ -70,6 +71,11 @@ export const nodeChapters: DocChapter[] = [
           'In the expanded Checklist, type in the task field and press Enter to add a task. Long text wraps while you type. Click existing task text to edit it in place. Enter applies the change and Escape cancels it.',
           'Use Text to include checklist contents in a Note. Use Data to read structured completion records in Dataset.'],
         ['node-calendar', 'node-dataset']),
+      node('project-setup', 'Project Setup', 'projectSetup', 'Create starter files and a named SSH key pair directly on Space.',
+        ['Save the project first. Add Project Setup and choose an action on the card. Each button creates files independently. Existing files block creation, including either half of a key pair.',
+          'History example creates .history/00-READ-FIRST.txt. Agent instructions creates AGENTS.md in the project root with 15 working principles and journal instructions. Use one dated journal per goal and append complete entries for related tasks across chats. Agents can create these documents on Space using project_setup. README example creates a starter README.md.',
+          'SSH key pair asks for a name and creates .ssh/name and .ssh/name.pub using OpenSSH and Ed25519. The private key has no passphrase. Keep .ssh outside version control. File → Archive includes .ssh and its private keys. Connect a Directory for .ssh to Documentation → Assets to include the folder in a revision. Logs → Project Setup records attempts and conflicts. Each successful action adds an entry to .history with the same reference and the initiator.'],
+        ['space-navigation', 'diagnostic-logs', 'workflow-history'], 'setup journal readme agents ssh ed25519 project_setup'),
       node('typing-trainer', 'Typing Trainer', 'typingTrainer', 'Practice typing with suggested Russian and English text or your own material.',
         ['Add Typing Trainer on Space and open it. For Suggested text, select content categories, languages and letter case independently. Russian and English can run in the same exercise. Punctuation, digits and special symbols can each run by themselves.',
           'Practice text scrolls along one line. Hide Practice settings to center it. In Suggested text, choose Endless to continue until Finish, or set a limit of 1–60 minutes with Timed. The timer starts on the first character and counts active typing time. Custom text ends after the passage. Use Backspace to correct an error or Escape to pause.',
@@ -353,15 +359,47 @@ export const nodeChapters: DocChapter[] = [
     ],
   },
   {
-    id: 'research-nodes', title: 'Web, research & Git', group: 'Reference',
+    id: 'research-nodes', title: 'Web & research', group: 'Reference',
     summary: 'Store links, capture source versions and citations, review model context, or work with a local repository.',
     articles: [
+      node('development','Development','development','Prepare multimodal sources and publish revisioned Data without opening a chat.',[
+        'Drop files, paste a URL or text, or link File, Pool, Sources, Note, Directory, Gallery, Dataset or Schematic. Inspect lists the origins. Pasted files are saved copies. For changing files, connect Directory or File.',
+        'Live compares inputs after edits. URL refresh is manual unless an interval is set. Snapshot waits for a Signal. Each new pulse publishes a revision, even if all bytes match. Failed attempts keep the previous Data.',
+        'Basic collects available structure. Standard adds OCR, sampled frames, speech and measurements. Deep adds closer frame sampling and Sense. Custom lets you request speaker notes, hidden slides and required operations. Review coverage warnings before relying on a result.',
+        'YouTube links provide public metadata when available. Supply authorized SRT, VTT or video files for speech, pictures or sound. A transcript cannot establish what was visible. Sampled frames do not cover events between samples.',
+        'Remove affects future membership. Revoke blocks historical evidence and dependent results. Purge also deletes stored research data where possible. Existing copies outside Forge are unaffected.',
+      ],['node-rag','settings-ai']),
+      node('rag','RAG','rag','Combine published Data into a searchable research context.',[
+        'Connect one or more Development outputs and any other compatible Data. A URL in a Dataset is a cell value. A Context port carries a reference to the authorized revision.',
+        'Search uses full text, multilingual embeddings, CLIP previews and graph relations. Visual matches are candidates. Open evidence to check a location. Use the Graph tab to correct names or reject a relation.',
+        'Notebook package exports authorized text blocks with a revision and digest. Import result accepts a matching job once. Imported text starts as an unverified hypothesis.',
+      ],['node-study','node-agent','node-development']),
+      node('study','Research','study','Ask questions within one connected RAG.',[
+        'Choose New chat, a context budget and a local model. Evidence Only returns extracts directly. Exploratory permits labeled hypotheses. No project file browser, internet, terminal or MCP is available.',
+        'Latest follows the ready collection. Pinned retains one revision. Compare lists changes and retrieves both versions. Use Sources to narrow evidence. Select a citation for a stored passage, frame, graph element or measurement.',
+        'Save as finding is experimental and explicit. Pin an unanswered question, edit its criteria, confirm, withdraw or inspect earlier versions. Other chats in the same RAG can use eligible findings.',
+        'Standard checks citations, direct quotes and numbers. Verified requests an independent reading. Custom checks each recipient. Mind runs the Omni preset through a compatible local backend. Use Publish to update exactly one output.',
+      ],['settings-ai','node-rag','node-agent']),
+      node('agent','Agent','agent','Work with a project, optionally using RAG evidence.',[
+        'Select a model in a separate chat. Enable individual tools. View is read-only. Confirm reviews file changes and commands. Trusted is temporary. New external transfers and script execution still require review.',
+        'Project files can include extra roots for this session. Protected storage, credentials and indirect links are excluded by the file tools. Changes and Terminal show observed results. The isolated Python tool accepts selected text copies.',
+        'Choose MCP access beside the chat list or open File → Agents. When Forge MCP is enabled, the chat shows the selected client’s project and workflow grants. In the chat, inspect_node reads AI status and configure_ai requests a single card setting. It cannot grant tool access or change source sharing.',
+        'Forge MCP reads the graph, describes ports and validates a plan before applying a single canvas revision. Escape stops preview. Re-read the graph after a conflict. Undo covers canvas edits only. A workflow requires a separate instruction and approval.',
+      ],['agent-ai','settings-ai','node-study','node-project-settings']),
+      node('project-settings','Project Settings','projectSettings','Control the AI job queue and inspect resource use on Space.',[
+        'Settings → AI chooses the initial profile for a new workspace. The card changes only the current project. Use Logs → AI Workspace to trace changes, background revisions and errors.',
+        'A project has one settings card. Choose Eco, Balanced, Performance or Custom. Pause background processing to favor interactive work. Stops take effect at safe points. A dash means a metric was unavailable.',
+        'The resource table separates process groups and marks global GPU values. Custom targets limit new work. Shared external model memory is excluded from per-project totals. Storage reports copied originals and database components. Use Check storage after a move.',
+      ],['node-development','settings-ai']),
       node('link-inspection', 'Link Inspection', 'linkInspection', 'Check an address locally and inspect a page in an isolated session.',
-        ['Connect Web’s URL or Sources’ Links, directly or through Pool. Alternatively enter one address and an optional expected host. The local check makes no network requests. Green means the rules found no warnings. Yellow requires a decision. Red blocks navigation. Add exact domains under Settings → Workspace → Link Inspection → Blocked hosts.',
-          'Inspect page or Inspect selected asks for confirmation before sending requests. The isolated browser uses the connected proxy route and a fresh session. It blocks forms submitted with POST, downloads and permission requests. A failed proxy stops the scan. Use Cancel to stop a run.',
-          'Address shows the original input, ASCII and Unicode hosts and possible destinations. Redirects shows observed transitions. Page shows a capture and form details. Network lists requests and blocked destinations. Findings includes evidence and confidence. Incomplete means the page or some requests were blocked or unavailable.',
-          'Connect Report to Dataset for one row per link. The report includes the host, level, categories, confidence, time and coverage. Paths, parameter values, page contents and screenshots stay in the local viewer. A changed input invalidates the earlier report.'],
-        ['node-site', 'node-sources', 'node-dataset', 'diagnostic-logs'], 'inspection phishing redirect threat url security proxy'),
+        ['Connect Web’s URL or Sources’ Links, directly or through Pool. Alternatively enter one address and an optional expected host. The local check starts automatically and makes no network requests. Green means the rules found no warnings. Yellow requires a decision. Red blocks navigation. Add exact domains under Settings → Workspace → Link Inspection → Blocked hosts.',
+          'Inspect page or Inspect selected asks for confirmation before sending requests. The isolated browser uses a fresh session. A required route that cannot verify the destination stops the visit. It blocks forms submitted with POST, downloads and permission requests. A failed proxy stops the scan. Use Cancel to stop a run.',
+          'Address shows the masked input, ASCII and Unicode hosts, expected host and possible destinations. Show original reveals the address for this session. Web can supply an already shortened address. Redirects separates attempts from committed navigation.',
+          'Page shows the capture, form recipients, observations over time and download candidates. Network records the decision and transport stage for each request. Use Request and Show finding to follow the evidence in either direction. A blocked request or timeout can leave coverage incomplete.',
+          'A visit allows up to 80 requests, 8 redirects and 12 seconds. The journal holds up to 256 events and counts omissions. Inspect selected asks separately for each eligible address. Read QR locally checks the existing capture.',
+          'Inspect add-on compares the public Mozilla listing with the observed package link and declared permissions. Inspect repository reads selected public GitHub files at a resolved commit. Each requires separate approval. Agents can check addresses locally and read the saved report.',
+          'Connect Report to Dataset for one row per link. The summary includes the host, level, categories, confidence, time and coverage. Additional sheets show individual findings, requests, redirects, observed actions, page details and coverage. Use CSV or TSV for one sheet, XLSX for the whole workbook or Signal for separate CSV files. Paths, parameter values, page contents and screenshots stay in the local viewer. A changed input invalidates the earlier report.'],
+        ['node-site', 'node-sources', 'node-dataset', 'diagnostic-logs', 'workflow-history', 'agent-workflows'], 'inspection phishing redirect threat url security proxy QR Mozilla GitHub expected host consent_required'),
       node('site', 'Web', 'site', 'Open an HTTPS page in a browser associated with the project node.',
         ['Paste an HTTPS address or enter it and press Enter. Forge checks the address before navigation and on redirects. Green text allows loading. Review the warning for yellow text before choosing Open once. Red text means the address is blocked. Open in Link Inspection shows details without visiting the site.',
           'Use the browser controls. Ctrl+R reloads the page. Ctrl+Shift+R reloads it without the cache. The card shows the same page as the opened node. Video starts paused. Audio is muted when only the card is visible. URL reflects the browsed page.',
@@ -378,7 +416,7 @@ export const nodeChapters: DocChapter[] = [
           'Links remains a LinkCollection. Connect it to another Sources or to Note to list the URLs one per line.'],
         ['node-note', 'node-site', 'link-types'], 'bookmarks web preview url batch list'),
       {
-        id: 'node-research', title: 'Research sources and citations', portKind: 'research',
+        id: 'node-research', title: 'Legacy Research sources and citations', portKind: 'research',
         summary: 'Capture exact source versions and use citations to connect notes and conclusions to their evidence.',
         keywords: 'research pdf wav whisper transcription quote saved source citation',
         sections: [
@@ -406,6 +444,11 @@ export const nodeChapters: DocChapter[] = [
     ],
   },
 ];
+
+export const nodeChapters = chapters.map(chapter => ({
+  ...chapter,
+  articles: chapter.articles.filter(article => !hiddenSpaceKinds.has(article.portKind ?? article.id.slice(5))),
+}));
 
 export const nodeSummaries = new Map(nodeChapters.flatMap(chapter => chapter.articles
   .map(article => [article.portKind ?? article.id.replace(/^node-/, ''), article.summary] as const)));

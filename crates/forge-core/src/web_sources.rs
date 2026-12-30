@@ -20,6 +20,8 @@ pub struct Inspection {
     pub source_revision: String,
     #[serde(default)]
     pub rows: Vec<InspectionRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<Uuid>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -30,6 +32,8 @@ pub struct InspectionRow {
     coverage: String,
     checked: u64,
     findings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) detail: Option<crate::link_report::Detail>,
 }
 
 impl Inspection {
@@ -46,6 +50,9 @@ impl Inspection {
             return Err(Error::Invalid("Invalid link report"));
         }
         for row in &report.rows {
+            if let Some(detail) = &row.detail {
+                detail.validate()?;
+            }
             if row.host.len() > 255
                 || (!row.host.is_empty() && url::Host::parse(&row.host).is_err())
                 || row.host.starts_with(['-', '.'])
@@ -83,8 +90,11 @@ impl Inspection {
     }
 
     pub(crate) fn store(self, space: &mut Space, id: Uuid) -> Result<()> {
-        let (urls, revision) = inspection_inputs(space, id)?;
-        if revision != self.source_revision || (!urls.is_empty() && self.rows.len() != urls.len()) {
+        let (urls, revision, _) = inspection_inputs(space, id)?;
+        if revision != self.source_revision
+            || (!urls.is_empty() && self.rows.len() != urls.len())
+            || (urls.is_empty() && self.rows.len() > 1)
+        {
             return Err(Error::Link(
                 "SOURCE_CHANGED",
                 "Links changed during inspection",
@@ -107,7 +117,11 @@ impl Inspection {
         Ok(())
     }
 
-    pub(crate) fn table(space: &Space, id: Uuid, payload: &str) -> Result<Vec<[String; 5]>> {
+    pub(crate) fn table(
+        space: &Space,
+        id: Uuid,
+        payload: &str,
+    ) -> Result<(Vec<[String; 5]>, Vec<crate::link_report::Detail>)> {
         let report = Self::decode(payload)?;
         if inspection_inputs(space, id)?.1 != report.source_revision {
             return Err(Error::Link(
@@ -115,11 +129,15 @@ impl Inspection {
                 "Refresh Link Inspection before reading its report",
             ));
         }
-        Ok(report
+        let mut details = Vec::new();
+        let rows = report
             .rows
             .into_iter()
             .enumerate()
             .map(|(index, row)| {
+                if let Some(detail) = row.detail {
+                    details.push(detail);
+                }
                 [
                     (index + 1).to_string(),
                     row.host,
@@ -128,20 +146,24 @@ impl Inspection {
                     format!("{} · {}", row.coverage, row.checked),
                 ]
             })
-            .collect())
+            .collect();
+        Ok((rows, details))
     }
 }
 
-pub(crate) fn inspection_inputs(space: &Space, id: Uuid) -> Result<(Vec<String>, String)> {
+pub(crate) fn inspection_inputs(
+    space: &Space,
+    id: Uuid,
+) -> Result<(Vec<String>, String, Vec<&'static str>)> {
     if !space.nodes.iter().any(|node| node.id == id && matches!(&node.content, Content::Portal { type_id, schema_version: 1, .. } if type_id == INSPECTION)) {
         return Err(Error::Invalid("Choose Link Inspection"));
     }
-    let urls = urls(space, id)?;
+    let (urls, origins) = source_addresses(space, id)?;
     if urls.len() > 1000 {
         return Err(Error::Limit);
     }
     let revision = crate::intelligent::sha(&serde_json::to_string(&urls)?);
-    Ok((urls, revision))
+    Ok((urls, revision, origins))
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -206,6 +228,10 @@ pub(crate) fn count(space: &Space, id: Uuid) -> Result<usize> {
 }
 
 pub(crate) fn urls(space: &Space, id: Uuid) -> Result<Vec<String>> {
+    Ok(source_addresses(space, id)?.0)
+}
+
+fn source_addresses(space: &Space, id: Uuid) -> Result<(Vec<String>, Vec<&'static str>)> {
     let nodes: HashMap<_, _> = space
         .nodes
         .iter()
@@ -232,9 +258,11 @@ pub(crate) fn urls(space: &Space, id: Uuid) -> Result<Vec<String>> {
     let mut visited = HashSet::new();
     let mut seen = HashSet::new();
     let mut urls = Vec::new();
-    let mut add = |url: String| {
+    let mut origins = Vec::new();
+    let mut add = |url: String, origin: &'static str| {
         if seen.insert(url.clone()) {
             urls.push(url);
+            origins.push(origin);
         }
     };
     while let Some(id) = pending.pop_front() {
@@ -254,13 +282,13 @@ pub(crate) fn urls(space: &Space, id: Uuid) -> Result<Vec<String>> {
             site::TYPE_ID => {
                 let site = site::Site::decode(payload)?;
                 if let Some(url) = site.url.or_else(|| site.reference.map(|page| page.url)) {
-                    add(url);
+                    add(url, "saved_transformed");
                 }
             }
             TYPE_ID | POOL | INSPECTION => {
                 if type_id == TYPE_ID {
                     for link in Sources::decode(payload)?.links {
-                        add(link.url);
+                        add(link.url, "linked");
                     }
                 }
                 pending.extend(inputs.get(&id).into_iter().flatten().copied());
@@ -268,5 +296,5 @@ pub(crate) fn urls(space: &Space, id: Uuid) -> Result<Vec<String>> {
             _ => {}
         }
     }
-    Ok(urls)
+    Ok((urls, origins))
 }

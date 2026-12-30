@@ -54,7 +54,7 @@ impl Project {
                 .create_new(true)
                 .open(&draft)?,
         );
-        write_tree(&mut zip, &self.root, "", &database)?;
+        write_tree(&mut zip, &self.root, "", &database, &self.canonical_root)?;
         zip_result(zip.finish())?.sync_all()?;
 
         files::publish(&draft, &destination).map_err(|error| match error {
@@ -323,7 +323,13 @@ fn archive_name(title: &str, stamp: &str) -> String {
     name
 }
 
-fn write_tree(zip: &mut ZipWriter<File>, dir: &Dir, prefix: &str, database: &Path) -> Result<()> {
+fn write_tree(
+    zip: &mut ZipWriter<File>,
+    dir: &Dir,
+    prefix: &str,
+    database: &Path,
+    root: &Path,
+) -> Result<()> {
     for entry in dir.entries()? {
         let name = entry?
             .file_name()
@@ -364,8 +370,25 @@ fn write_tree(zip: &mut ZipWriter<File>, dir: &Dir, prefix: &str, database: &Pat
             let child = dir.open_dir_nofollow(&name)?;
             let path = format!("{path}/");
             zip_result(zip.add_directory(&path, SimpleFileOptions::default()))?;
-            write_tree(zip, &child, &path, database)?;
+            write_tree(zip, &child, &path, database, root)?;
         } else if metadata.is_file() {
+            if path == ".forge/research/registry.sqlite" {
+                // The desktop owns a live SQLite connection. Copy a consistent snapshot
+                // instead of asking Windows for exclusive read access to its database.
+                let registry = Connection::open_with_flags(
+                    root.join(&path),
+                    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+                )?;
+                let snapshot = database.with_file_name("registry.sqlite");
+                let destination = snapshot.to_str().ok_or(Error::Invalid(
+                    "The archive path cannot be represented as UTF-8",
+                ))?;
+                registry.execute("VACUUM main INTO ?1", [destination])?;
+                let mut file = File::open(snapshot)?;
+                start_file(zip, &path, file.metadata()?.len())?;
+                io::copy(&mut file, zip)?;
+                continue;
+            }
             // A ZIP member contains bytes at this path, independent of any hard-link aliases.
             let mut file = files::open_nofollow(dir, &name)?;
             let fingerprint = files::fingerprint_archive_member(&file)?;

@@ -195,7 +195,7 @@ impl Project {
                             } if type_id == crate::web_sources::INSPECTION => {
                                 // This report intentionally includes a validated host, unlike the
                                 // anonymous file reports which suppress all domains and IPs.
-                                let rows = crate::web_sources::Inspection::table(
+                                let (rows, details) = crate::web_sources::Inspection::table(
                                     space, source.id, payload,
                                 )?;
                                 public_report::check_fields(
@@ -204,6 +204,7 @@ impl Project {
                                         .map(String::as_str),
                                 )?;
                                 workbook.append_link_inspection(rows);
+                                workbook.append_inspection_details(details)?;
                                 continue;
                             }
                             Content::Portal { type_id, .. }
@@ -227,11 +228,6 @@ impl Project {
                                 if type_id == crate::workflow::CONTENT_REDACTION =>
                             {
                                 ("Mask verification", self.redaction_table(source.id), true)
-                            }
-                            Content::Portal { type_id, .. }
-                                if type_id == crate::workflow::SEMANTIC_DEIDENTIFICATION =>
-                            {
-                                ("Disclosure review", self.semantic_table(source.id), true)
                             }
                             _ => {
                                 let detailed =

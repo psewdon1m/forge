@@ -60,6 +60,8 @@ pub enum DataType {
     TableSource,
     GraphData,
     ResearchSources,
+    EvidenceData,
+    ResearchContext,
     CalendarRecords,
     CalendarTasks,
     CalendarSchedules,
@@ -452,6 +454,12 @@ fn output(content: &Content, port: &str) -> Option<DataType> {
         }
         (Content::Note { .. }, "text") => Some(DataType::TextContent),
         _ => match (portal_type(content), port) {
+            (Some("forge.development"), "signal") => Some(DataType::Signal),
+            (Some("forge.rag"), "context") => Some(DataType::ResearchContext),
+            (Some("forge.development" | "forge.study" | "forge.agent"), "data")
+            | (Some("forge.study" | "forge.agent"), "text" | "files")
+            | (Some("forge.study"), "findings")
+            | (Some("forge.agent"), "report") => Some(DataType::EvidenceData),
             (Some(GALLERY), "files") => Some(DataType::FileCollection),
             (Some(GALLERY), "imageCount" | "totalSize") => Some(DataType::TextContent),
             (Some(crate::directory::DIRECTORY_TYPE), "files") => Some(DataType::FileCollection),
@@ -564,6 +572,16 @@ fn input(content: &Content, port: &str, data_type: DataType) -> Option<usize> {
         return Some(8);
     }
     match (portal_type(content), port, data_type) {
+        (Some("forge.development"), "trigger", DataType::Signal) => Some(1),
+        (Some("forge.study" | "forge.agent"), "context", DataType::ResearchContext) => Some(1),
+        (Some("forge.development"), "sources", kind) | (Some("forge.rag"), "data", kind)
+            if !matches!(
+                kind,
+                DataType::ExportPath | DataType::Signal | DataType::ResearchContext
+            ) =>
+        {
+            Some(4096)
+        }
         (Some(crate::dataset::TYPE_ID), "trigger", DataType::Signal) => Some(1),
         (Some(crate::cinema::TYPE_ID), "url", DataType::TextContent) => Some(1),
         (Some(kind), "audio", DataType::FileCollection) if crate::workflow::audio_scope(kind) => {
@@ -735,6 +753,11 @@ fn opaque(content: &Content) -> bool {
                     | crate::dataset::TYPE_ID
                     | crate::scheme::TYPE_ID
                     | crate::site::TYPE_ID
+                    | "forge.development"
+                    | "forge.rag"
+                    | "forge.study"
+                    | "forge.agent"
+                    | "forge.project-settings"
                     | crate::research::TYPE_ID
                     | crate::intelligent::TYPE_ID
                     | crate::editor::TYPE_ID

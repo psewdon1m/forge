@@ -3,7 +3,7 @@ import { ArrowRight, BookOpen, FileSearch, Gauge, Grid2X2, HardDrive, Keyboard, 
 import { BackupSettings } from './backup-settings';
 import { TerminalSettings } from './terminal';
 import { terminalLogQuery, canvasLogQuery, indicatorLogQuery, cinemaLogQuery, clipboardImageLogQuery, componentsLogQuery, editorRenderLogQuery, filesLogQuery, frameworkLogQuery, imageScopesLogQuery,
-  LogStorageSettings, documentationLogQuery, linkInspectionLogQuery, metadataLogQuery, pipelineLogQuery, practiceLogQuery, privacyLogQuery, schematicLogQuery, templatesLogQuery, updatesLogQuery } from './diagnostics-logs';
+  LogStorageSettings, aiLogQuery, documentationLogQuery, projectSetupLogQuery, linkInspectionLogQuery, metadataLogQuery, pipelineLogQuery, practiceLogQuery, privacyLogQuery, schematicLogQuery, templatesLogQuery, updatesLogQuery } from './diagnostics-logs';
 import { HotkeySettings, type useHotkeys } from './hotkeys';
 import { monitorLabels } from './monitor-labels';
 import type { Notify } from './notifications';
@@ -35,26 +35,29 @@ function BlockedHosts() {
       if (!reply.ok) { setMessage(reply.error.message); return; }
       setSaved(reply.value);
       setText(reply.value);
-      setMessage('Host list saved.');
+      setMessage('Host list saved. Open links are checked again locally.');
     } finally { setBusy(false); }
   }
   return <div className="blocked-hosts">
     <label>Blocked hosts<textarea rows={3} value={text} disabled={busy || saved === undefined} maxLength={32768}
       data-help="Enter one exact domain per line. Forge blocks these hosts for all projects in this profile."
       onChange={event => { setText(event.target.value); setMessage(''); }} /></label>
-    <small>One exact domain per line. List subdomains separately.</small>
+    <small>One exact domain per line. List subdomains separately. Applies to all projects in this profile.</small>
     <button type="button" onClick={() => void save()} disabled={busy || saved === undefined || text === saved}>Save blocked hosts</button>
     {message && <span role="status">{message}</span>}
   </div>;
 }
 
+import { AiConnections } from './ai-workspace';
+
 export const settingsSections = [
   { id: 'startup', title: 'Startup', icon: Rocket, description: 'Choose what Forge opens when it starts.',
     fields: ['At startup', 'Home', 'Last project', 'Windows tray', 'Open Forge', 'Quit Forge'] },
   { id: 'workspace', title: 'Workspace', icon: Grid2X2, description: 'Set up the canvases and choose when imported files update.',
-    fields: ['Agents', 'Codex', 'Antigravity', 'MCP', 'Workflow permissions', 'Revoke access', 'Snap to grid', 'Grid spacing', 'Tab menu', 'Drag and drop', 'Node preview', 'Recents', 'Framed groups and group membership', 'Templates', 'Save as template', 'Template libraries', 'View template logs', 'View Canvas logs', 'Indicator', 'View Indicator logs', 'Terminal', 'Python', 'View Terminal logs', 'Link Inspection', 'Link checks', 'Address color', 'Save blocked hosts', 'Blocked hosts', 'View link inspection logs', 'Show minimap', 'Auto-refresh imported files', 'Source changes',
+    fields: ['Agents', 'Codex', 'Antigravity', 'Local', 'MCP', 'Workflow permissions', 'Revoke access', 'Snap to grid', 'Grid spacing', 'Tab menu', 'Drag and drop', 'Node preview', 'Tilt', 'Recents', 'Project Setup', 'History example', 'AGENTS.md', 'SSH key pair', 'View Project Setup logs', 'Framed groups and group membership', 'Templates', 'Save as template', 'Template libraries', 'View template logs', 'View Canvas logs', 'Indicator', 'View Indicator logs', 'Terminal', 'Python', 'View Terminal logs', 'Link Inspection', 'Link checks', 'Address color', 'Local checks', 'Network consent', 'QR', 'GitHub', 'Mozilla', 'Report', 'Save blocked hosts', 'Blocked hosts', 'View link inspection logs', 'Show minimap', 'Auto-refresh imported files', 'Source changes',
       'Framework workspace settings', 'Floating panels', 'Resize panel', 'Rulers and guides', 'Snap to objects and guides', 'Canvas, panel, accent and panel border colors', 'View import logs', 'View Framework logs', 'View Schematic logs', 'Export PDF', 'Copy image', 'Clipboard',
-      'Copy and Paste between Space and Schematic', 'Typing Trainer', 'Translation Trainer', 'Practice settings', 'View practice logs'] },
+      'Copy and Paste between Space and Schematic', 'Typing Trainer', 'Practice settings', 'View practice logs'] },
+  { id: 'ai', title: 'AI', icon: FileSearch, description: 'Choose the initial compute profile, connect models and check local tools.', fields: ['Connections', 'Codex', 'Antigravity', 'Qwen', 'Atomic Engine', 'Omni Sense', 'Mind', 'Research', 'AI Workspace', 'Development', 'RAG', 'Agent', 'Local', 'Project Settings', 'MCP', 'Offline components', 'View AI logs'] },
   { id: 'performance', title: 'Performance', icon: Gauge, description: 'Control graphics acceleration, preview quality and resource indicators.',
     fields: ['Hardware acceleration', 'Pipeline preview quality', 'Unchanged Pipeline branches', 'Show resource indicators', 'GPU', 'NVENC', 'CUDA', 'CPU', 'FPS', 'Editor render', 'Editor preview effects', 'software fallback', 'View render logs', 'RAW preview', 'View image scope logs', 'View Pipeline logs', 'WebGPU', 'CPU fallback', 'Exact wavelength analysis', 'Exposure monitor settings', 'False Color IRE zones and RED KOMODO', 'Stop Zone palette', 'Zebra channels and stripe direction', 'Analysis area and pinned pixel', monitorLabels.falseColor, monitorLabels.stopZone, monitorLabels.zebra, monitorLabels.wavelength, 'Reference Monitor'] },
   { id: 'playback', title: 'Playback', icon: Play, description: 'Choose how Forge plays audio and video files.',
@@ -322,6 +325,7 @@ export function SettingsWorkspace({ section, onSection, query, onSearch: setQuer
           </SettingRow>
           <p className="settings-behavior">On Windows, either mouse button opens the Forge tray menu. Choose Open Forge to return to the window.</p>
         </div>}
+        {section === 'ai' && <AiConnections onAgents={onOpenAgents} onLogs={() => onOpenLogs(aiLogQuery)} />}
         {section === 'workspace' && <div className="settings-rows">
           <Toggle title="Snap to grid" description="Align supported moves and resizes in Space and Schematic. Drag existing nodes by any point. Drops from the Tab menu use the exact pointer position."
             disabled={disabled} checked={snapToGrid} change={value => { void settings.update({ snapToGrid: value }); }} />
@@ -337,13 +341,16 @@ export function SettingsWorkspace({ section, onSection, query, onSearch: setQuer
             disabled={disabled} checked={desktop.refreshImportedFiles !== false}
             change={refreshImportedFiles => change({ refreshImportedFiles })} />
           <p className="settings-behavior">In Space, Schematic and Pipeline, a framed group includes objects whose entire bounds fit inside. Moving or resizing a card across the edge can change its membership.</p>
+          <p className="settings-behavior">In Space, Schematic and Pipeline, drag from the Tab menu to preview the item at the current zoom. Small cards tilt more than large groups and level out when you stop. Forge follows the system’s reduced motion preference.</p>
           <p className="settings-behavior">Save a group from Space or Pipeline with Save as template. File → Templates manages both libraries for this profile. Press Tab or double-click empty space on the matching canvas. Drag a template from the right to preview its group and connections at the current zoom.</p>
           <p className="settings-behavior">Open Workspace settings inside a Framework node to set snapping, rulers, guides and colors. The project saves those choices along with the position and size of floating panels.</p>
           <TerminalSettings />
-          <p className="settings-behavior">Manage MCP connections and workflow permissions for Codex and Antigravity.</p>
+          <p className="settings-behavior">Manage MCP connections and workflow permissions for Codex, Antigravity and Local. On Space, Project Setup creates starter documents and SSH keys in a saved project. Agents can create the documents. Use the card to create keys.</p>
           <div className="backup-actions">
             <button type="button" onClick={onOpenAgents}
               data-help="Open File → Agents to connect a client or revoke its permissions.">Manage agents</button>
+            <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(projectSetupLogQuery)}
+              data-help="Review creation attempts and conflicts. Match a successful action to its .history entry by reference.">View Project Setup logs</button>
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(terminalLogQuery)}
               data-help="Find Python execution status and elapsed time without script contents.">View Terminal logs</button>
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(canvasLogQuery)}
@@ -362,17 +369,18 @@ export function SettingsWorkspace({ section, onSection, query, onSearch: setQuer
           </div>
           <section className="panel" aria-labelledby="settings-link-inspection">
             <h2 id="settings-link-inspection">Link Inspection</h2>
-            <p>Web, Sources and Cinema check addresses locally before loading them. The address text turns green when loading is allowed, yellow when approval is needed or red when blocked. Inspect page uses a separate browser session and follows the configured proxy route for connected links.</p>
+            <p>Link Inspection checks inputs automatically. Green means no local warnings, yellow means review and red blocks the address. Saving the list refreshes open checks and cancels active visits.</p>
+            <p>Page visits, Mozilla catalog checks and GitHub reads each ask for approval. An unverifiable required route stops the operation. QR reading stays local. Agents can check addresses and read reports.</p>
             <BlockedHosts />
             <button disabled={!window.forge?.project} onClick={() => onOpenLogs(linkInspectionLogQuery)}
-              data-help="Find checks and decisions by node. LINK_WARNING means yellow and LINK_BLOCKED means red. Logs omit the address.">View link inspection logs</button>
+              data-help="Find local checks, page visits, QR reads, catalog and repository results by node or reference. Logs omit addresses and page contents.">View link inspection logs</button>
           </section>
           <section className="panel" aria-labelledby="settings-practice">
             <h2 id="settings-practice">Practice nodes</h2>
-            <p>Open Practice settings inside Typing Trainer or Translation Trainer to choose your exercise. The project stores those choices for each node.</p>
+            <p>Open Practice settings inside Typing Trainer to choose your exercise. The project stores those choices for each node.</p>
             <div className="backup-actions">
               <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(practiceLogQuery)}
-                data-help="Find creation and save events for Typing Trainer and Translation Trainer.">View practice logs</button>
+                data-help="Find creation and save events for Typing Trainer.">View practice logs</button>
             </div>
           </section>
         </div>}
@@ -439,7 +447,7 @@ export function SettingsWorkspace({ section, onSection, query, onSearch: setQuer
           <BackupSettings project={project} disabled={busy || settings.busy} onSettingsRestored={settings.adopt} notify={notify} />
           <h3>Documentation revisions</h3>
           <p className="settings-behavior">Connect files or Directory nodes to Assets directly or through Pool. Batch supplies individual files. Archive preserves folder paths. Select Include .forge to restore a canvas with File → Restore Documentation Revision. Forge checks the original locations and reconnects matching files. Right-click a marked node to locate missing files or a folder.</p>
-          <p className="settings-behavior">Use File → Archive for a full project ZIP with the assets included.</p>
+          <p className="settings-behavior">Use File → Archive for a full project ZIP with assets and .ssh, including private keys. Connect a Directory for .ssh to Documentation → Assets to include it in a revision.</p>
           <div className="backup-actions">
             <button type="button" disabled={!window.forge?.project} onClick={() => onOpenLogs(documentationLogQuery)}
               data-help="Show snapshot settings, revision exports, path conflicts, restores and file recovery.">View Documentation logs</button>

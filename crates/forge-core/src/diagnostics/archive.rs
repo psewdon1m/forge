@@ -162,7 +162,9 @@ impl Diagnostics {
         let mut rows = query.query([])?;
         let mut count = 0;
         while let Some(row) = rows.next()? {
-            let record = parse_record(&row.get::<_, String>(0)?)?;
+            let Some(record) = parse_record(&row.get::<_, String>(0)?)? else {
+                continue;
+            };
             if action(record.event())? {
                 count += 1;
             }
@@ -222,7 +224,10 @@ fn write_operational(
             // An interrupted last append never becomes part of a logical export.
             return Ok(count);
         }
-        let record = parse_record(std::str::from_utf8(&line).map_err(|_| unavailable())?)?;
+        let Some(record) = parse_record(std::str::from_utf8(&line).map_err(|_| unavailable())?)?
+        else {
+            continue;
+        };
         if !record.observation.action.operational() {
             return Err(unavailable());
         }

@@ -59,17 +59,17 @@ export function useTemplates(notify: Notify) {
     }
   }
 
-  function commands(canvas: TemplateCanvas, insert: (id: string, graph?: SchemeGraph, point?: ProjectPosition) => Promise<boolean>): Command[] {
+  function commands(canvas: TemplateCanvas, insert: (id: string, graph?: SchemeGraph, point?: ProjectPosition, impulse?: ProjectPosition) => Promise<boolean>): Command[] {
     return items.filter(item => item.canvas === canvas).map(({ id, name, preview }) => ({
       key: id, label: name, icon: <GraphPreview graph={preview} label="Template fit all" />,
       dragPreview: () => <GraphPreview graph={preview} atScale />,
       help: 'Insert a separate copy of the group with its nodes, settings and internal links.',
-      run: async point => {
+      run: async (point, impulse) => {
         try {
           const reply = await api!.loadTemplate({ id, canvas });
           if (!reply.ok) throw new Error(reply.error.message);
           const result = reply.value;
-          if (await insert(id, result.graph, point) && (result.inputs.length || result.missing.length)) {
+          if (await insert(id, result.graph, point, impulse) && (result.inputs.length || result.missing.length)) {
             setDialog({ kind: 'connections', result });
           }
         } catch (error) {

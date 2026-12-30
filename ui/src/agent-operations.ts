@@ -16,13 +16,23 @@ export function value<T>(reply: Reply<T>) {
 
 export async function profileAction(api: Api, request: AgentRequest) {
   const { name, args } = request;
-  if (name === 'get_settings') return value(await api.readSettings());
+  if (name === 'get_settings') {
+    const preferences = value(await api.readSettings());
+    if (args.includeAI !== true) return preferences;
+    const status = value(await api.ai({ op: 'connections' }));
+    return { ...preferences, ai: { initialProfile: status.initialProfile, runtime: status.runtime, managed: status.managed,
+      running: status.running, clients: status.clients.map((c: {id:string; enabled:boolean; models:unknown[]}) =>
+        ({ id: c.id, enabled: c.enabled, models: c.models.length })) } };
+  }
   if (name === 'set_settings') {
     if (!args.preferences || !Number.isSafeInteger(args.revision)) throw new Error('Read the current settings first.');
     return value(await api.saveSettings({ baseRevision: args.revision!, preferences: args.preferences }));
   }
   if (name === 'agent_logs') {
-    const page = value(await api.logsPage({ before: null, query: 'component:agents', limit: 50 }));
+    const query = args.component === 'ai' ? 'component:ai workspace'
+      : args.component === 'setup' ? 'component:project setup'
+      : args.component === 'research' ? 'component:research' : 'component:agents';
+    const page = value(await api.logsPage({ before: null, query, limit: 50 }));
     return { rows: page.rows, older: page.older };
   }
   if (name === 'components') {
@@ -46,9 +56,9 @@ export async function profileAction(api: Api, request: AgentRequest) {
   }
   if (name === 'check_link') {
     if (!request.projectId || !args.address) throw new Error('Open a project and supply the address.');
-    const report = value(await api.checkLink({ projectId: request.projectId, address: args.address }));
-    return { host: report.host, unicode: report.unicode, level: report.level, sensitive: report.sensitive,
-      findings: report.findings.map(item => ({ category: item.category, level: item.level, confidence: item.confidence })) };
+    const report = value(await api.checkLink({ projectId: request.projectId, address: args.address,
+      expected: args.expectedHost, expectedObject: args.expectedObject, agentRequestId: request.id }));
+    return { ...report, findings: report.detail?.findings ?? [] };
   }
 }
 
@@ -125,7 +135,7 @@ export async function fileOperation(api: Api, surface: AgentSurface, request: Ag
   }
 }
 
-export async function inspectData(api: Api, view: ProjectView, nodeId: string, kind: string) {
+export async function inspectData(api: Api, view: ProjectView, nodeId: string, kind: string, agentRequestId: string) {
   const projectId = view.space.projectId;
   const target = { projectId, targetId: nodeId };
   const node = view.space.nodes.find(item => item.id === nodeId)!;
@@ -151,7 +161,12 @@ export async function inspectData(api: Api, view: ProjectView, nodeId: string, k
   if (kind === 'converter') return value(await api.converterFormats(target));
   if (kind === 'metadataCleaner') return value(await api.metadataCleanerStatus(target));
   if (kind === 'contentRedaction') return value(await api.redactionInputs(target));
-  if (kind === 'linkInspection') return value(await api.linkInspection(target)).report;
+  if (kind === 'linkInspection' && node.content.kind === 'portal') {
+    const input = value(await api.linkInspection({ ...target, agentRequestId }));
+    const saved = JSON.parse(node.content.payload) as import('./project-api').LinkInspectionReport;
+    if (saved.sourceRevision === input.sourceRevision && saved.rows?.length) return saved.rows;
+    return input.report;
+  }
   if (node.content.kind === 'portal') {
     const data = JSON.parse(node.content.payload);
     if (kind === 'typingTrainer') return typingDocument(node.content.payload);
@@ -280,14 +295,16 @@ export async function analyze(api: Api, request: AgentRequest, kind: string) {
     }
   }
   if (kind === 'linkInspection') {
-    const input = value(await api.linkInspection({ ...target, address: args.address }));
-    if (args.operation !== 'deep') return { sourceRevision: input.sourceRevision, rows: input.report };
-    const rows = [];
-    for (const [index, address] of input.urls.entries()) {
-      const output = value(await api.inspectPage({ ...target, address, index, sourceRevision: input.sourceRevision, runId: run.operationId }));
-      rows.push(output.report);
+    if (args.operation && !['local', 'deep'].includes(args.operation)) throw new Error('Choose local for Link Inspection.');
+    const input = value(await api.linkInspection({ ...target, address: args.address, agentRequestId: request.id,
+      expected: args.expectedHost, expectedObject: args.expectedObject, deep: args.operation === 'deep' }));
+    if (args.operation === 'deep') {
+      const reply = await api.inspectPage({ ...target, context: input.context, operation: 'visit', agentRequestId: request.id,
+        address: input.urls[0] ?? '', index: 0, sourceRevision: input.sourceRevision, runId: run.operationId });
+      if (!reply.ok) throw new Error(reply.error.code + ' · ' + reply.error.message);
+      throw new Error('The agent request cannot authorize a page visit.');
     }
-    return { sourceRevision: input.sourceRevision, rows };
+    return { sourceRevision: input.sourceRevision, rows: input.report, historyWarning: input.historyWarning };
   }
   throw new Error('Choose Palette, Metadata Inspection, Comparison or Link Inspection.');
 }

@@ -199,7 +199,7 @@ export type SourceFile = AssetRef | DirectoryFile;
 export type LinkedFilePage = Omit<AssetPage, 'items'> & { items: SourceFile[]; unavailableCount?: number };
 export type FileFilterPort = { id: string; label: string; count: number };
 export type FileFilterPorts = Record<string, { outputs: FileFilterPort[]; revision: string; error?: string }>;
-export type DataType = 'FileCollection' | 'ImageCollection' | 'TextContent' | 'ColorPalette' | 'MetadataCollection' | 'ComparisonResult' | 'ChecklistCompletionRecords' | 'TabularData' | 'TableSource' | 'GraphData' | 'ResearchSources' | 'CalendarRecords' | 'CalendarTasks' | 'CalendarSchedules' | 'LinkCollection' | 'Signal' | 'ExportPath';
+export type DataType = 'EvidenceData' | 'ResearchContext' | 'FileCollection' | 'ImageCollection' | 'TextContent' | 'ColorPalette' | 'MetadataCollection' | 'ComparisonResult' | 'ChecklistCompletionRecords' | 'TabularData' | 'TableSource' | 'GraphData' | 'ResearchSources' | 'CalendarRecords' | 'CalendarTasks' | 'CalendarSchedules' | 'LinkCollection' | 'Signal' | 'ExportPath';
 export type LinkPort = { nodeId: string; portId: string };
 export type DataLink = { id: string; source: LinkPort; target: LinkPort; dataType: DataType; contractVersion: number; access: 'readOnly' };
 export type PaletteColors = 2 | 4 | 6 | 8 | 10 | 12 | 14 | 16 | 18 | 20;
@@ -240,41 +240,6 @@ export type RedactionPreview = { png: string; width: number; height: number; app
   draft: RedactionDraft;
   qrReview: { findings: { mask: RedactionRegion; requiresFullMask: boolean }[]; blocking: boolean; downsampled: boolean; limited: boolean } };
 type RedactionRequest = AnalysisTarget & { sourceVersion: string; page?: number };
-export type SemanticFactClass = 'document.processing_status' | 'document.receipt_confirmation';
-export type SemanticReportOrder = 'processing-first' | 'receipt-first';
-export type SemanticRecipient = 'private-team' | 'trusted-external' | 'public-unknown' | 'known-background-facts';
-export type SemanticBackground = 'unique-processing-event' | 'unique-receipt' | 'known-source-membership'
-  | 'unique-role-event' | 'known-linked-records';
-export type SemanticPolicy = {
-  policyId: string; audience: string; purpose: string;
-  allowedFacts: SemanticFactClass[]; forbiddenFacts: string[]; recipientKnowledgeModel: SemanticRecipient;
-  knownBackgroundFacts: SemanticBackground[]; outputLanguage: 'ru' | 'en';
-  reportOrder?: SemanticReportOrder;
-  placeholder: { token: string; lengthMode: string; scope: 'omit' | 'section-if-needed' };
-  [key: string]: unknown;
-};
-export type SemanticReview = {
-  policy: SemanticPolicy; coverage: string; inferenceRisk: string; counterfactual: string;
-  sources: { source: number; format: AssetFormat | null; coverage: string; issue: string | null;
-    version?: string;
-    pages?: { number: number; width: number; height: number; nativeTextDiffers: boolean; lineCount: number }[];
-    evidence: { line: number; excerpt: string; fact: { kind: 'processing' | 'processing-negated' | 'receipt'; value: string | boolean };
-      assertion?: { language: 'ru' | 'en'; antecedentLine?: number; antecedentVisual?: SemanticVisualLocation };
-      visual?: SemanticVisualLocation; table?: SemanticTableLocation }[] }[];
-  visualReviewRequired: { sourceVersion: string; page: number; viewed: boolean }[];
-  blocked: string | null; linkIndicators: number; rareRole: boolean;
-  linkAudit: {
-    findings: { kind: 'contact' | 'person' | 'competing-actors' | 'personnel-id' | 'event-reference' | 'unique-role'
-        | 'role-and-unit' | 'role-unit-and-age' | 'unit-and-date';
-      relation: 'observed' | 'observed-match' | 'hypothesis' | 'ambiguous';
-      evidence: { source: number; anchors: { line: number; field?: string; excerpt: string; visual?: SemanticVisualLocation; table?: SemanticTableLocation }[] }[] }[];
-    components: { sources: number[]; relatedFacts: SemanticFactClass[] }[];
-    omittedFindings: number; uncertainVisualClues: number; ambiguousActorRecords: number; blockReason: SemanticBackground | null;
-  };
-  png?: string; approved?: boolean; approvalToken?: string; canSuggestOrder?: boolean;
-};
-type SemanticVisualLocation = { page: number; box: [number, number, number, number]; confidence: number };
-export type SemanticTableLocation = { sheet?: number; row: number; column: number };
 export type AnalysisRun = AnalysisTarget & { operationId: string; baseRevision: number };
 export type EditorSelection = { linkId: string; sourceRevision: string; versionId: string };
 export type EditorOperation =
@@ -638,7 +603,7 @@ export type SettingsBackupInfo = {
   name: string; archiveBytes: number; createdAt: string; sourceVersion: string; schemaVersion: number; snapToGrid: boolean;
   desktop?: DesktopPreferences;
 };
-export type AgentGrant = { client: 'Codex' | 'Antigravity'; access: boolean; workflows: boolean; running: boolean };
+export type AgentGrant = { client: 'Codex' | 'Antigravity' | 'Local'; access: boolean; workflows: boolean; running: boolean };
 export type LogsCursor = { occurredAt: number; sequence: number };
 export type LogLevel = 'debug' | 'info' | 'warning' | 'error';
 export type LogStorage = { eventCount: number; bytes: number; retentionDays: number; maxEvents: number; maxBytes: number };
@@ -724,19 +689,42 @@ export type ModelReview = {
 export type ModelResult = { id: string; occurredAt: number; provider: ModelProvider; model: string; digest: string;
   responseSha256: string; text: string; materials: ModelManifestItem[] };
 export type LinkLevel = 'green' | 'yellow' | 'red';
+export type LinkOperation = 'visit' | 'catalog' | 'repository' | 'qr';
+export type LinkNetwork = {
+  id: number; request: number; hop: number; host: string; type: string; method: string; blocked: boolean; reason: string;
+  transport: string; status?: number; cached?: boolean; relation: string; source?: string; field?: string; match?: string;
+  elapsed: number; error?: string; initiator?: string;
+};
+export type LinkFinding = {
+  level: LinkLevel; category: string; confidence: string; message: string; code: string; events?: number[];
+};
 export type LinkReportRow = {
   host: string; level: LinkLevel; coverage: 'Local' | 'Page' | 'Incomplete'; checked: number; findings: string[];
+  detail?: { runId: string; finalHost: string; status: number; mime: string; findings: Omit<LinkFinding, 'message'>[];
+    network: LinkNetwork[]; coverage: LinkReport['steps']; redirects: LinkReport['redirects'] };
 };
-export type LinkInspectionReport = { sourceRevision: string; rows: LinkReportRow[] };
-export type LinkReport = Omit<LinkReportRow, 'findings'> & {
+export type LinkInspectionReport = { sourceRevision: string; rows: LinkReportRow[]; context?: string };
+export type LinkReport = Omit<LinkReportRow, 'findings' | 'detail'> & {
   approval?: string; unicode: string; address: string; scheme: string; port: string; targets: string[]; sensitive: boolean;
-  findings: { level: LinkLevel; category: string; confidence: string; message: string }[];
-  redirects?: { host: string; blocked: boolean }[]; network?: { host: string; type: string; blocked: boolean }[];
-  page?: { forms: number; fields: number; scripts: number; frames: number; links: number; passwords: number; codes: number; actionHosts: string[] };
+  expected?: string; fragment?: boolean; queryCount?: number; matches?: string[]; source?: string; runId?: string;
+  object?: { name: string; kind: string; ref?: string }; findings: LinkFinding[];
+  redirects?: { id: number; host: string; blocked: boolean; committed: boolean; kind: string; status: number }[];
+  network?: LinkNetwork[]; networkSummary?: { attempts: number; blocked: number; dropped: number };
+  steps?: { stage: string; state: string; count: number; omitted: number; reason: string }[];
+  page?: { forms: number; fields: number; scripts: number; frames: number; links: number; passwords: number; codes: number;
+    actionHosts: string[]; downloads: number; images: number; unique: number; hosts: number; documentation: boolean;
+    snapshots: { ms: number; forms: number; passwords: number; codes: number; links: number; frames: number; readFrames: number }[];
+    actions: { host: string; role: string; fileType?: string; target?: string; count: number; first: number; download: boolean }[] };
+  qr?: { hosts: string[]; sameObject: boolean; sameUrl: boolean; count: number };
+  catalog?: { version: string; fileId: number; publisher: string; matches: boolean; identityConflict: boolean;
+    permissions: string[]; hostPermissions: string[]; optional: string[]; declaredCollection: string[];
+    broadScope: boolean; publicObjectMatch?: boolean; size: number };
+  repository?: { name: string; revision: string; tree: string; partial: boolean; fork: boolean; archive: boolean;
+    hooks: number; commands: number; links: number; codeLinks: number; files: { path: string; client: string; hooks: string[]; commands: number; declared: boolean }[] };
   httpStatus?: number; mime?: string; finalHost?: string; image?: string;
 };
 export type LinkOrigin = { nodeId: string; sourceId?: string; sourceUrl?: string };
-export type LinkInspectionInput = { urls: string[]; sourceRevision: string; revision: number; rows: LinkReport[]; report: LinkReportRow[] };
+export type LinkInspectionInput = { historyWarning?: string; context: string; urls: string[]; sourceRevision: string; revision: number; rows: LinkReport[]; report: LinkReportRow[] };
 export type SiteBounds = { x: number; y: number; width: number; height: number };
 export type SiteAction = 'cinema-play' | 'cinema-pause' | 'back' | 'forward' | 'reload' | 'hard-reload' | 'mute' | 'disable-proxy' | 'login' | 'discard-login' | 'save-download' | 'cancel-download' | 'dismiss-download' | 'clear';
 export type SiteCommand = { action: 'link-decision'; id: string; open: boolean } | { action: 'go'; address: string } | { action: 'set-proxy'; link: string } |
@@ -783,6 +771,7 @@ declare global {
         saveAs(input: { projectId: string; baseRevision: number; title?: string }): Promise<Reply<ProjectView | null>>;
         merge(input: { projectId: string; baseRevision: number; agentRequestId?: string; directory?: string }): Promise<Reply<ProjectView | null>>;
         close(): Promise<Reply<null>>;
+        ai(input: Record<string, unknown>): Promise<Reply<any>>;
         resources(input: { projectId: string }): Promise<Reply<ProjectResourceUsage>>;
         view(options?: { renderEditorOutputs?: boolean }): Promise<Reply<ProjectView>>;
         archive(input: { projectId: string; baseRevision: number; agentRequestId?: string }): Promise<Reply<string>>;
@@ -807,6 +796,7 @@ declare global {
         exportLogs(): Promise<Reply<true | null>>;
         onLogsHealth(listener: (health: LogsHealth) => void): () => void;
         chooseExportPath(input: { projectId: string; folder: string }): Promise<Reply<string | null>>;
+        projectSetup(input: { projectId: string; nodeId: string; action: 'history' | 'readme' | 'agents' | 'ssh'; name?: string; agentRequestId?: string }): Promise<Reply<string>>;
         terminalSettings(): Promise<Reply<{ executable?: string }>>;
         stopTerminal(input: { projectId: string; nodeId: string }): Promise<Reply<boolean>>;
         runWorkflow(input: { projectId: string; nodeId: string; layoutExport?: LayoutExportRequest }): Promise<Reply<{ view: ProjectView; pulse: string; success: number; failed: number }>>;
@@ -893,9 +883,12 @@ declare global {
         blockedHosts(): Promise<Reply<string>>;
         saveBlockedHosts(text: string): Promise<Reply<string>>;
         checkLink(input: { projectId: string; address: string; sourceId?: string }): Promise<Reply<LinkReport>>;
-        linkInspection(input: AnalysisTarget & { address?: string; expected?: string }): Promise<Reply<LinkInspectionInput>>;
-        inspectPage(input: AnalysisTarget & { origin?: LinkOrigin; address: string; index: number; sourceRevision: string; runId: string }): Promise<Reply<{ row: LinkReport; report: LinkReportRow }>>;
+        checkLink(input: { projectId: string; address: string; expected?: string; expectedObject?: string; agentRequestId: string }):
+          Promise<Reply<LinkReportRow & { unicode: string; sensitive: boolean; historyWarning?: string }>>;
+        linkInspection(input: AnalysisTarget & { address?: string; expected?: string; expectedObject?: string; origin?: LinkOrigin; agentRequestId?: string; deep?: boolean }): Promise<Reply<LinkInspectionInput>>;
+        inspectPage(input: AnalysisTarget & { context: string; operation: LinkOperation; agentRequestId?: string; revision?: string; address: string; index: number; sourceRevision: string; runId: string }): Promise<Reply<{ row: LinkReport; report: LinkReportRow; historyWarning?: string }>>;
         cancelInspection(runId: string): Promise<Reply<boolean>>;
+        onInspectionPolicy(listener: () => void): () => void;
         onInspectionProgress(listener: (event: { runId: string; phase: string; fraction: number }) => void): () => void;
         sitePreview(input: { projectId: string; nodeId: string; loaded?: boolean }): Promise<Reply<{ image: string; playing?: boolean } | null>>;
         sourceGateStatus(input: { projectId: string; nodeId: string }): Promise<Reply<NonNullable<SiteState['proxy']>>>;
@@ -933,11 +926,6 @@ declare global {
         redactionCancelScan(input: AnalysisTarget & { operationId: string }): Promise<Reply<boolean>>;
         redactionThumbnails(input: AnalysisTarget & { sourceVersion: string; source: string; pages: number[]; operationId: string }): Promise<Reply<RedactionThumbnails>>;
         redactionCancelThumbnails(input: AnalysisTarget & { operationId: string }): Promise<Reply<boolean>>;
-        semanticReview(input: AnalysisTarget): Promise<Reply<SemanticReview>>;
-        semanticSuggestOrder(input: AnalysisTarget & { model: string }): Promise<Reply<{ order: SemanticReportOrder }>>;
-        semanticSourcePage(input: AnalysisTarget & { sourceVersion: string; page: number }): Promise<Reply<{ png: string; width: number; height: number }>>;
-        semanticApprove(input: AnalysisTarget & { approvalToken: string; riskAccepted: boolean }): Promise<Reply<{ approved: boolean }>>;
-        semanticRevoke(input: AnalysisTarget): Promise<Reply<object>>;
         redactionApprove(input: RedactionRequest & { regions: RedactionRegion[]; approvalToken: string; contextReviewed?: boolean }): Promise<Reply<object>>;
         redactionRevoke(input: RedactionRequest): Promise<Reply<{ warning?: string | null }>>;
         metadataHistory(input: AnalysisTarget & { before?: number }): Promise<Reply<AnalysisHistoryItem<MetadataSummary>[]>>;

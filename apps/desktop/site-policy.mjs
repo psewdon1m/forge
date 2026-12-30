@@ -61,20 +61,34 @@ export function denySitePermissions(profile, fullscreen) {
   profile.setDisplayMediaRequestHandler((_request, callback) => callback(null));
 }
 
-export function guardSiteNetwork(profile, route, requirePlaybackGesture = true, permits = () => true) {
+export function guardSiteNetwork(profile, route, requirePlaybackGesture = true, permits = () => true, onDecision = () => {}) {
   profile.webRequest.onBeforeRequest((details, respond) => {
     const expected = route();
-    if (expected === null) return respond({ cancel: true });
-    const finish = allowed => {
-      if (!allowed || route() !== expected) return respond({ cancel: true });
-      if (expected === undefined) return respond({ cancel: false });
-      void profile.resolveProxy(details.url).then(resolved => {
-        respond({ cancel: route() !== expected || resolved !== expected });
-      }, () => respond({ cancel: true }));
+    let finished = false;
+    const finishRequest = (cancel, reason = '') => {
+      if (finished) return;
+      finished = true;
+      try { onDecision(details, cancel, reason); }
+      catch { cancel = true; }
+      respond({ cancel });
     };
-    const allowed = permits(details);
-    if (typeof allowed === 'boolean') finish(allowed);
-    else void allowed.then(finish, () => respond({ cancel: true }));
+    if (expected === null) return finishRequest(true, 'route_unverified');
+    const finish = allowed => {
+      if (!allowed) return finishRequest(true, 'policy');
+      if (route() !== expected) return finishRequest(true, 'route_unverified');
+      if (expected === undefined) return finishRequest(false);
+      void profile.resolveProxy(details.url).then(resolved => {
+        const changed = route() !== expected || resolved !== expected;
+        finishRequest(changed, changed ? 'route_unverified' : '');
+      }, () => finishRequest(true, 'route_unverified'));
+    };
+    try {
+      const allowed = permits(details);
+      if (typeof allowed === 'boolean') finish(allowed);
+      else void allowed.then(finish, () => finishRequest(true, 'policy'));
+    } catch {
+      finishRequest(true, 'policy');
+    }
   });
   profile.webRequest.onHeadersReceived((details, respond) => {
     const proxied = route() !== undefined;

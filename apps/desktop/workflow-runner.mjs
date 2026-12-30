@@ -32,7 +32,6 @@ const converterType = 'forge.converter';
 const compressorType = 'forge.compressor';
 const cleanerType = 'forge.metadata-cleaner';
 const redactionType = 'forge.content-redaction';
-const semanticType = 'forge.semantic-deidentification';
 const datasetType = 'forge.dataset';
 const indicatorType = 'forge.indicator';
 const terminalType = 'forge.terminal';
@@ -46,8 +45,9 @@ const workflowLabel = node => {
   return node.label;
 };
 const historyEvents = new Map([
+  ['forge.development', 'development'],
   [cinemaType, 'cinema'], [documentsType, 'documentary'], [converterType, 'converter'], [compressorType, 'compressor'], ['forge.saver', 'saver'],
-  [cleanerType, 'metadata-cleaner'], [redactionType, 'content-redaction'], [semanticType, 'semantic-deidentification'], [indicatorType, 'indicator'], [terminalType, 'terminal'], [signalDelayType, 'signal-delay'], ['forge.layout', 'layout-export'],
+  [cleanerType, 'metadata-cleaner'], [redactionType, 'content-redaction'], [indicatorType, 'indicator'], [terminalType, 'terminal'], [signalDelayType, 'signal-delay'], ['forge.layout', 'layout-export'],
 ]);
 const layoutOperations = {
   layoutRenderFrames: 'Render frames',
@@ -106,7 +106,7 @@ const signalModes = new Map([
 ]);
 const legacySignal = 'forge.signal';
 const isSignal = type => type === legacySignal || signalModes.has(type);
-const runnable = new Set([cinemaType, documentsType, converterType, compressorType, cleanerType, redactionType, semanticType, datasetType, 'forge.saver',
+const runnable = new Set(['forge.development', cinemaType, documentsType, converterType, compressorType, cleanerType, redactionType, datasetType, 'forge.saver',
   'forge.layout', editorType, terminalType, signalDelayType, legacySignal, ...signalModes.keys()]);
 const filenameExt = value => path.extname(value).slice(1).toLowerCase();
 const nameOf = value => path.basename(value, path.extname(value));
@@ -574,7 +574,7 @@ export class WorkflowRunner {
     }, Math.max(5, Math.min(2147483647, next - Date.now())));
   }
 
-  async run(projectId, nodeId, cause = 'Manual', scheduledAt, editorVersion, layoutExport, expectedRevision, agent) {
+  async run(projectId, nodeId, cause = 'Manual', scheduledAt, editorVersion, layoutExport, expectedRevision, agent, resumePulse) {
     // Retain manual pulses while a script is running, including during the trust prompt.
     const queued = this.#activeRun?.projectId === projectId && this.#terminal?.running && cause === 'Manual';
     while (queued && this.#activeRun?.projectId === projectId) await this.#activeRun.done.promise;
@@ -590,9 +590,19 @@ export class WorkflowRunner {
     const importReady = Promise.withResolvers();
     const done = Promise.withResolvers();
     this.#activeRun = { projectId, cancel, importReady, done };
-    const pulse = randomUUID();
+    const pulse = resumePulse ?? randomUUID();
     const activatedBy = agent ? 'Agent (' + agent.client + ')' : cause === 'Manual' ? 'User' : 'User (scheduled)';
-    const record = (reason, node, status, occurredAt) => this.#history(root, reason, node, status, pulse, occurredAt, activatedBy);
+    const record = async (reason, node, status, occurredAt) => {
+      try {
+        await this.#history(root, reason, node, status, pulse, occurredAt, activatedBy);
+      } catch (error) {
+        if (node.content.typeId !== 'forge.development') throw error;
+        // A committed snapshot must still deliver its signal if the history folder is unavailable.
+        await this.aiWorkspace?.(projectId)?.ui.audit?.({
+          operation: 'aiHistory', nodeId: node.id, correlationId: pulse, outcome: 'error',
+        });
+      }
+    };
     const startedAt = Date.now();
     const useCore = limitWork(4);
     const request = (command, options) => useCore(async () => {
@@ -612,6 +622,7 @@ export class WorkflowRunner {
       }
       const start = initial.space.nodes.find(node => node.id === nodeId && runnable.has(node.content.typeId));
       if (!start) throw new Error('Choose a workflow object in the open project.');
+      if (start.content.typeId === 'forge.development' && !this.aiWorkspace?.(projectId)?.pendingPulse(nodeId, resumePulse)) throw new Error('Development needs an incoming signal.');
       if (start.content.typeId === terminalType) throw new Error('Connect an incoming signal to Terminal.');
       if (start.content.typeId === signalDelayType) throw new Error('Connect an incoming signal to Signal Delay.');
       if (layoutExport && start.content.typeId !== 'forge.layout') throw new Error('Choose a Framework node.');
@@ -641,7 +652,10 @@ export class WorkflowRunner {
       const trigger = agent ? 'agent' : cause === 'Scheduled date' ? 'scheduled-date' : timer ? (repeating ? 'timer-repeat' : 'timer-once')
         : mode === 'manual' ? 'signal-button' : 'manual';
       const nodes = new Map(initial.space.nodes.map(node => [node.id, node]));
-      const { order, dependencies, signals } = workflowPlan(nodeId, layoutExport?.mode === 'quick' ? [] : links, nodes);
+      const ai = this.aiWorkspace?.(projectId);
+      const activeLinks = links.filter(link => link.dataType !== 'Signal' ||
+        [link.source.nodeId, link.target.nodeId].every(id => nodes.get(id)?.content.typeId !== 'forge.development' || ai?.snapshot(id)));
+      const { order, dependencies, signals } = workflowPlan(nodeId, layoutExport?.mode === 'quick' ? [] : activeLinks, nodes);
       const arrivals = new Map();
       const runAction = limitWork(8);
       const recordIndicators = limitWork(8);
@@ -733,7 +747,9 @@ export class WorkflowRunner {
             releasePrivacyWork = await this.#acquirePrivacyWork(projectId, renderContext.background);
             report('running');
           }
-          if (type === terminalType) {
+          if (type === 'forge.development') {
+            detail = await ai.receive(initial, node, request, pulse, cancel.signal);
+          } else if (type === terminalType) {
             const link = links.find(item => item.target.nodeId === id && item.target.portId === 'files');
             terminal = { output: '', startedAt: Date.now() };
             report('running', 'Preparing Python…');
@@ -826,7 +842,7 @@ export class WorkflowRunner {
           const done = type === signalDelayType ? await delaySignal(id)
             : type === indicatorType || isSignal(type) ? await this.#withActiveWork(() => runNode(id))
               : await runAction(() => this.#withActiveWork(() => runNode(id)));
-          if (!done) return false;
+          if (!done || (type === 'forge.development' && !ai.claim(id, pulse))) return false;
           dispatch(id);
           return true;
         });
@@ -884,6 +900,10 @@ export class WorkflowRunner {
 
   async #history(root, reason, node, status, pulse, occurredAt, activatedBy) {
     const event = historyEvents.get(node.content.typeId);
+    if (event === 'development') {
+      return writeProjectHistory(root, { event, reason: 'Signal', label: 'Development · Snapshot',
+        result: status === 'Success' ? status : 'Failed', pulse, occurredAt, activatedBy });
+    }
     if (event) await writeProjectHistory(root, { event, reason, label: workflowLabel(node), result: status, pulse, occurredAt, activatedBy });
   }
 
@@ -940,7 +960,7 @@ export class WorkflowRunner {
         }
       }
     }
-    if (type === semanticType) throw workflowError('WORKFLOW_RETIRED', 'This workflow node is no longer available.');
+
     if (type === redactionType) {
       const started = performance.now();
       const runId = randomUUID();

@@ -1,4 +1,4 @@
-import { chromeCommand, operationNotice } from './chrome-command.mjs';
+import { addLegacyResearch, chromeCommand, operationNotice } from './chrome-command.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
@@ -131,7 +131,7 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Speech fixture');
   await button(page, 'Create project').click();
-  await chromeCommand(page, 'New node', 'Research');
+  await addLegacyResearch(page);
   await picker(app, [recording]);
   await button(page, 'Import files').click();
   await expect(operationNotice(page, 'Import', 'success')).toBeVisible();

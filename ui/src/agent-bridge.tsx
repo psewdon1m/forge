@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Preview } from './agent-viewport';
-import { buildPlan, describe, readGraph, type AgentEvent, type AgentPermission, type AgentPlan, type AgentRequest, type AgentSurface } from './agent-graph';
+import { visibleSpaceNode } from '../../apps/desktop/space-visibility.mjs';
+import { buildPlan, describe, projectSetupActions, readGraph, type AgentEvent, type AgentPermission, type AgentPlan, type AgentRequest, type AgentSurface } from './agent-graph';
 import type { ProjectView } from './project-api';
 import { analyze, arrowChange, canvasAction, copySelection, fileOperation, inspectData, profileAction, value } from './agent-operations';
 import { ProjectDialog } from './project-chrome';
@@ -74,14 +75,26 @@ export function AgentBridge({ context, preview, setPreview }: {
       const controller = new AbortController();
       pending.current = { id: event.id, plan, cancel: controller };
       const total = plan.nodes.length + plan.links.length;
+      const pause = (ms: number) => new Promise<void>(resolve => {
+        const finish = () => {
+          window.clearTimeout(timer);
+          controller.signal.removeEventListener('abort', finish);
+          resolve();
+        };
+        const timer = window.setTimeout(finish, ms);
+        controller.signal.addEventListener('abort', finish, { once: true });
+        if (controller.signal.aborted) finish();
+      });
+      const started = performance.now();
       try {
         for (let count = 1; count <= total; count++) {
           check(plan);
           if (controller.signal.aborted) throw new Error('The preview was canceled.');
           setPreview({ plan, count, client: event.client });
-          await new Promise(resolve => setTimeout(resolve, Math.min(320, Math.max(45, 5000 / total))));
+          await pause(Math.min(320, Math.max(45, 5000 / total)));
         }
-        await new Promise(resolve => setTimeout(resolve, 850));
+        // Keep even a one-item preview available long enough to review and stop.
+        await pause(Math.max(850, 2500 - (performance.now() - started)));
         check(plan);
         if (controller.signal.aborted) throw new Error('The preview was canceled.');
         pending.current = null;
@@ -181,6 +194,27 @@ export function AgentBridge({ context, preview, setPreview }: {
       if (name !== 'get_project' && name !== 'describe_nodes' && args.revision !== reply.value.revision) {
         throw new Error('The revision changed. Read the project again.');
       }
+      const hidden = new Set(reply.value.space.nodes.filter(node => !visibleSpaceNode(node)).map(node => node.id));
+      const action = args.action;
+      if (args.ids?.some(id => hidden.has(id)) || hidden.has(args.nodeId ?? '') || hidden.has(args.canvasId ?? '') ||
+          (action && 'id' in action && hidden.has(action.id ?? '')) ||
+          (action && 'ids' in action && Array.isArray(action.ids) && action.ids.some(id => hidden.has(id)))) {
+        throw new Error('Choose an available node.');
+      }
+      if (name === 'configure_ai' || (name === 'inspect_node' && reply.value.space.nodes.some(node =>
+        node.id === args.nodeId && node.content.kind === 'portal' &&
+        ['forge.development', 'forge.rag', 'forge.study', 'forge.agent', 'forge.project-settings'].includes(node.content.typeId)))) {
+        const data = value(await api!.ai({ op: name === 'inspect_node' ? 'agentInspect' : 'agentConfigure',
+          projectId: event.projectId, revision: args.revision, id: args.nodeId, agentRequestId: event.id,
+          setting: args.setting, value: args.value }));
+        return { id: args.nodeId, kind: (await current.surface(reply.value)).cards.get(args.nodeId ?? '')?.kind, data };
+      }
+      if (name === 'project_setup') {
+        const action = projectSetupActions.find(item => item === args.operation);
+        if (current.canvasId !== 'space' || !args.nodeId || !action) throw new Error('Choose a Project Setup document on Space.');
+        const result = await api!.projectSetup({ projectId: event.projectId, nodeId: args.nodeId, action, agentRequestId: event.id });
+        return { message: value(result), warning: result.ok ? result.warning : undefined };
+      }
       if (name === 'merge_project') {
         if (!args.directory) throw new Error('Choose a project folder.');
         const merged = value(await api!.merge({ projectId: event.projectId, baseRevision: reply.value.revision, directory: args.directory, agentRequestId: event.id }));
@@ -234,7 +268,7 @@ export function AgentBridge({ context, preview, setPreview }: {
         if (current.canvasId !== 'space' || !action || !['undo', 'redo', 'groupSelection', 'ungroup', 'renameGroup',
           'deleteSelection', 'disconnect', 'resizeNode', 'setSpaceColors', 'setPaletteColors', 'editChecklist', 'editCalendar', 'setMetadataData',
           'renameProject', 'setSpaceColor', 'insertTemplate', 'setDirectoryFolder', 'setDirectoryExclusion',
-          'editDataset', 'editResearch', 'editGallery', 'editSources', 'editTypingTrainer', 'editTranslationTrainer',
+          'editDataset', 'editResearch', 'editGallery', 'editSources', 'editTypingTrainer',
           'editWorkflow', 'restoreRevision', 'moveSelection', 'resizeGroup'].includes(action.kind)) {
           throw new Error('Choose a supported action on Space.');
         }
@@ -350,10 +384,7 @@ export function AgentBridge({ context, preview, setPreview }: {
         let result;
         try { result = await analyze(api!, event, kind); }
         finally { current.setBusy(false); }
-        if (kind === 'linkInspection' && !args.address && 'rows' in result && result.rows && 'sourceRevision' in result && result.sourceRevision) {
-          const report = { sourceRevision: result.sourceRevision, rows: result.rows };
-          if (!await current.action({ kind: 'editLinkInspection', id: args.nodeId!, report }, event.id)) throw new Error('Could not save the report.');
-        }
+
         return result;
       }
       if (name === 'read_text' || name === 'edit_text' || name === 'preview_image') {
@@ -465,9 +496,10 @@ export function AgentBridge({ context, preview, setPreview }: {
         if (!node) throw new Error('Choose a Space node.');
         const kind = surface.cards.get(node.id)?.kind;
         const status = current.status.get(node.id);
+        if (kind === 'projectSetup') return { id: node.id, kind, label: node.label, actions: projectSetupActions, tool: 'project_setup' };
         if (node.content.kind === 'asset') return { id: node.id, kind, label: node.label, data: node.content.asset };
         const document = surface.id === node.id ? surface.document : undefined;
-        const data = await inspectData(api!, reply.value, node.id, kind ?? '');
+        const data = await inspectData(api!, reply.value, node.id, kind ?? '', event.id);
         if (data !== undefined) return { id: node.id, kind, label: node.label, data, status };
         const inputs = [];
         if (node.content.kind === 'portal' && (kind === 'checklist' || kind === 'calendar')) {
@@ -579,8 +611,9 @@ export function AgentBridge({ context, preview, setPreview }: {
           <dt>Client</dt><dd>{permission.client}</dd>
           <dt>{permission.title === 'Home' ? 'Location' : 'Open project'}</dt><dd>{permission.title}</dd>
         </dl>
-        <p>Allow {permission.client} to read project files, change settings and edit canvases in <strong>any project you open</strong> in this Forge profile?</p>
-        <p>Access survives updates and restarts. Forge asks separately about workflows that can run scripts or write outside a project. Revoke access in File → Agents.</p>
+        <p>Allow {permission.client} to read project files, change settings, create Project Setup documents and edit canvases in <strong>any project you open</strong> in this Forge profile?</p>
+        {permission.client === 'Local' && <p>Local is shared by Agent chats in this profile. Each chat must also enable Forge MCP.</p>}
+        <p>Access survives updates and restarts. Forge asks separately about workflows that can run scripts or write outside a project. Link Inspection gives agents local checks and saved reports. Network approval stays in Forge. Revoke access in File → Agents.</p>
         <div className="dialog-actions">
           <button type="button" autoFocus onClick={() => respond(false)}>Deny</button>
           <button type="button" onClick={() => respond(true)}>Allow access</button>
@@ -592,6 +625,9 @@ export function AgentBridge({ context, preview, setPreview }: {
   return <aside className="agent-status" role="status">
       <span>{preview ? preview.client + ' · ' + preview.count + ' / ' + (preview.plan.nodes.length + preview.plan.links.length) : client + ' · Connected'}</span>
       {preview && <button type="button" onClick={() => pending.current?.cancel.abort()} data-help="Stop before saving the graph (Esc).">Stop</button>}
-      <button type="button" data-help="Revoke both clients’ permissions and cancel their requests. Use File → Agents for one client." onClick={() => void window.forge?.project.agentRevoke()}>Disconnect</button>
+      <button type="button" data-help="Revoke MCP access and cancel pending requests for all three clients. Use File → Agents for one client." onClick={() => {
+        pending.current?.cancel.abort();
+        void window.forge?.project.agentRevoke();
+      }}>Disconnect</button>
     </aside>;
 }

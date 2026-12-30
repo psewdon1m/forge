@@ -7,7 +7,7 @@ export type Command = {
   label: string;
   help?: string;
   key?: string;
-  run?: (point?: ProjectPosition) => void;
+  run?: (point?: ProjectPosition, impulse?: ProjectPosition) => void;
   dragPreview?: () => ReactNode;
   icon?: ReactNode;
   shortcut?: string;

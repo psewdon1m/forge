@@ -12,7 +12,7 @@ const tools = new Set([
   ...profileTools, 'project_history', 'check_link', 'analyze_node', 'add_reference', 'draw_arrow', 'canvas_action', 'copy_selection',
   'preview_image', 'read_text', 'edit_text', 'list_templates', 'save_template', 'archive_project', 'save_project',
   'list_projects', 'create_project', 'open_project', 'close_project', 'import_files',
-  'get_project', 'describe_nodes', 'inspect_node', 'open_canvas', 'fit_all', 'space_action',
+  'get_project', 'describe_nodes', 'inspect_node', 'project_setup', 'configure_ai', 'open_canvas', 'fit_all', 'space_action',
   'validate_graph', 'apply_graph', 'cancel_graph', 'edit_python', 'editor_action', 'run_workflow', 'stop_terminal', 'run_pipeline_batch',
 ]);
 const failure = message => ({ error: message });
@@ -56,7 +56,7 @@ export class AgentBridge {
     // An unreadable grant must never authorize a client.
     let grants;
     try { grants = JSON.parse(saved); } catch { grants = {}; }
-    for (const client of ['Codex', 'Antigravity']) {
+    for (const client of ['Codex', 'Antigravity', 'Local']) {
       if (/^[a-f0-9]{64}$/.test(grants?.[client])) {
         this.#grants.set(client, grants[client]);
         if (grants[client + 'Workflow'] === grants[client]) this.#grants.set(client + 'Workflow', grants[client]);
@@ -92,7 +92,7 @@ export class AgentBridge {
   }
 
   permissions() {
-    return ['Codex', 'Antigravity'].map(client => ({
+    return ['Codex', 'Antigravity', 'Local'].map(client => ({
       client, access: this.#grants.has(client), workflows: this.#grants.has(client + 'Workflow'),
       running: [...this.#requests.values()].some(request => request.client === client && request.name === 'run_workflow'),
     }));
@@ -106,7 +106,7 @@ export class AgentBridge {
       for (const item of granted) this.#audit(item.client, 'Revoke', 'success');
       return;
     }
-    if (!['Codex', 'Antigravity'].includes(client)) throw new Error('Unknown agent.');
+    if (!['Codex', 'Antigravity', 'Local'].includes(client)) throw new Error('Unknown agent.');
     const grants = new Map(this.#grants);
     grants.delete(client + 'Workflow');
     if (!workflowsOnly) {
@@ -214,7 +214,7 @@ export class AgentBridge {
   }
 
   async #dispatch(id, { client, name, args, session, key }, socket) {
-    if (!tools.has(name) || !/^[a-f0-9-]{36}$/.test(session) || !['Codex', 'Antigravity'].includes(client) ||
+    if (name === 'git' || !tools.has(name) || !/^[a-f0-9-]{36}$/.test(session) || !['Codex', 'Antigravity', 'Local'].includes(client) ||
         !args || typeof args !== 'object' || Array.isArray(args)) return failure('Invalid MCP request.');
     const project = this.#project;
     const opening = ['open_project', 'create_project'].includes(name);
@@ -249,7 +249,7 @@ export class AgentBridge {
     if (!global && !opening && args.projectId !== project) return failure('The active project changed. Read it again.');
     if (name === 'stop_terminal' && (this.#requests.get(this.#active)?.session !== session ||
         this.#requests.get(this.#active)?.name !== 'run_workflow')) return failure('No workflow from this session is active.');
-    const exclusive = [...projectSwitches, 'merge_project', 'export_node', 'directory_action', 'git', 'site_action', 'set_settings', 'remove_template', 'analyze_node', 'add_reference', 'draw_arrow', 'canvas_action', 'copy_selection', 'save_project', 'archive_project', 'save_template', 'edit_text', 'close_project', 'space_action', 'fit_all', 'open_project', 'edit_python', 'editor_action', 'create_project',
+    const exclusive = [...projectSwitches, 'project_setup', 'configure_ai', 'merge_project', 'export_node', 'directory_action', 'git', 'site_action', 'set_settings', 'remove_template', 'analyze_node', 'add_reference', 'draw_arrow', 'canvas_action', 'copy_selection', 'save_project', 'archive_project', 'save_template', 'edit_text', 'close_project', 'space_action', 'fit_all', 'open_project', 'edit_python', 'editor_action', 'create_project',
       'import_files', 'open_canvas', 'apply_graph', 'run_workflow', 'run_pipeline_batch'].includes(name);
     if (exclusive && this.#active) return failure('Another agent operation is running.');
     if (exclusive) this.#active = id;

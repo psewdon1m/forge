@@ -87,6 +87,17 @@ try {
     await page.mouse.up();
   }
 
+  await page.mouse.dblclick(bounds.x + 420, bounds.y + 140);
+  const menuItem = page.getByRole('menu', { name: 'New node' }).getByRole('menuitem', { name: 'Note', exact: true });
+  await menuItem.hover();
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 200, bounds.y + 490, { steps: 6 });
+  await expect(canvas.locator('.space-drag-surface')).toHaveCSS('animation-name', 'space-pick-up');
+  await page.mouse.move(bounds.x + 200, bounds.y - 10);
+  await page.mouse.up();
+  await page.keyboard.press('Escape');
+  await expect(nodes).toHaveCount(0);
+
   await button(page, 'Note').click();
   const note = canvas.getByRole('textbox', { name: 'Note text' });
   await expect(note).toBeFocused();
@@ -385,7 +396,8 @@ try {
   await apply({ kind: 'setSpaceColors', ids: [transferId], color: 'teal' });
   await chromeCommand(page, 'File', 'Revert to Saved Project…');
   const spaceNode = id => space.locator('.react-flow__node[data-id="' + id + '"]');
-  await expect(spaceNode(retired.id).getByText('Retired node')).toBeVisible();
+  await expect(spaceNode(retired.id)).toHaveCount(0);
+  assert(await page.evaluate(() => !('semanticReview' in window.forge.project)));
   await button(page, 'New node').click();
   await expect(page.getByRole('menuitem', { name: 'Semantic De-identification' })).toHaveCount(0);
   await page.keyboard.press('Escape');
@@ -401,7 +413,7 @@ try {
   await page.keyboard.press('Control+v');
   const transferred = async () => (await graph()).groups.find(group => group.label === 'Transfer group');
   await expect.poll(async () => (await transferred())?.members.length).toBe(5);
-  await expect(canvas.getByRole('alert')).toHaveText('One unsupported object or connection was skipped.');
+  await expect(canvas.getByRole('alert')).toHaveCount(0);
   const schematic = await graph();
   const group = await transferred();
   assert.equal(group.color, 'teal');

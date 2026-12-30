@@ -180,7 +180,7 @@ impl Workbook {
         );
     }
 
-    fn append_rows(
+    pub(super) fn append_rows(
         &mut self,
         name: &str,
         columns: impl IntoIterator<Item = (&'static str, ColumnKind)>,

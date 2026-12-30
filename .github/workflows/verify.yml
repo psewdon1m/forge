@@ -257,6 +257,9 @@ jobs:
       - name: Verify link preflight, isolated inspection, reports and blocked proxy routes
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
         run: node tests/site-desktop.mjs --link-inspection-only
+      - name: Verify Link Inspection columns, workbook exports and Signal
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
+        run: node tests/link-inspection-export-windows.mjs
       - name: Verify Site session persistence in a long Windows profile path
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
         run: node tests/site-desktop.mjs --long-profile
@@ -278,6 +281,10 @@ jobs:
       - name: Verify project export and restore in a clean desktop profile
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
         run: node tests/backup-desktop.mjs
+      - name: Verify Project Setup and SSH archive contents
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
+        timeout-minutes: 3
+        run: node tests/project-setup-desktop.mjs
       - name: Verify project Archive and Restore Archive
         if: ${{ !cancelled() && steps.runtime.outcome == 'success' && matrix.suite == 'windows-workspace' }}
         run: node tests/archive-restore-desktop.mjs

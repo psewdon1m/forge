@@ -24,12 +24,16 @@ const client = new Client({ name: 'Codex', version: '1.0.0' });
 let app;
 let page;
 async function launch() {
-  app = await _electron.launch({ executablePath: electron, args: [root], env: {
+  app = await _electron.launch({ executablePath: electron,
+    args: [root, '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling'], env: {
     ...process.env, FORGE_QUALIFICATION: '1', FORGE_QUALIFICATION_DATA: profile,
   } });
   page = await app.firstWindow();
   const window = await app.browserWindow(page);
-  await window.evaluate(current => current.showInactive());
+  await window.evaluate(current => {
+    current.webContents.setBackgroundThrottling(false);
+    current.showInactive();
+  });
   await window.dispose();
   await expect.poll(() => existsSync(path.join(profile, 'forge-mcp.json'))).toBe(true);
   await expect(page.getByRole('button', { name: 'File', exact: true })).toBeVisible();
@@ -102,7 +106,8 @@ try {
     await answer(2);
     const started = execute(ids.run, true).then(result => ({ result }), error => ({ error }));
     const previewText = page.locator('.react-flow__node[data-id="' + ids.shell + '"] .terminal-preview');
-    await expect(previewText).toContainText('Running', { timeout: 15000 });
+    await expect(previewText.locator('footer')).toHaveAttribute('data-state', 'running', { timeout: 15000 });
+    await expect(previewText.locator('pre')).toContainText('Running', { timeout: 15000 });
     console.log('Terminal started');
     await other('stop_terminal', { projectId, nodeId: ids.shell }, true);
     await chromeCommand(page, 'File', 'Agents');
@@ -123,10 +128,12 @@ try {
     await execute(ids.run, true);
     await answer(1);
     const once = execute(ids.run, true).then(result => ({ result }), error => ({ error }));
-    await expect(previewText).toContainText('Running', { timeout: 15000 });
+    await expect(previewText.locator('footer')).toHaveAttribute('data-state', 'running', { timeout: 15000 });
+    await expect(previewText.locator('pre')).toContainText('Running', { timeout: 15000 });
     await openSettings(page, 'Workspace');
     await button('Manage agents').click();
     await expect(codex).toContainText('Workflow in progress');
+    await expect(codex).toContainText('Local checks and saved reports');
     await codex.getByRole('button', { name: 'Cancel workflow' }).click();
     const canceled = await once;
     if (canceled.error) throw canceled.error;
@@ -143,6 +150,8 @@ try {
     await call('list_projects', {}, true);
     assert((await other('list_projects')).projects.some(item => item.id === projectId));
     await button('Back').click();
+    // The desktop only presents access requests while its window is visible.
+    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find(w => !w.getParentWindow()).showInactive());
     const canceledRequest = new AbortController();
     const abandoned = client.callTool({ name: 'get_project', arguments: {} }, undefined, { signal: canceledRequest.signal });
     await expect(access).toContainText('Codex');
@@ -157,6 +166,14 @@ try {
     const draft = await request('validate_graph', { canvasId: 'space', nodes: [{ key: 'temp', kind: 'note', text: 'Must not commit' }] });
     const preview = call('apply_graph', { projectId, planId: draft.planId }, true);
     await expect(page.locator('.agent-preview')).toBeVisible();
+    // Keyboard activation alone would miss a preview canvas covering the controls.
+    for (const label of ['Stop', 'Disconnect']) {
+      const control = page.locator('.agent-status').getByRole('button', { name: label, exact: true });
+      assert(await control.evaluate(element => {
+        const box = element.getBoundingClientRect();
+        return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      }), label + ' must receive mouse input during preview');
+    }
     await button('Disconnect').click();
     await preview;
     await expect(page.locator('.agent-preview')).toHaveCount(0);

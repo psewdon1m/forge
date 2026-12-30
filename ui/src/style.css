@@ -260,6 +260,11 @@ input.space-group-name:focus-visible { outline: none; }
   content-visibility: auto;
   contain-intrinsic-block-size: auto 16px;
 }
+.project-setup { display: grid; gap: 5px; min-width: 0; }
+.project-setup button { text-align: left; font-size: 12px; }
+.project-setup output { font: 11px/1.45 var(--mono); overflow-wrap: anywhere; }
+.project-setup output:empty { display: none; }
+.project-setup output[data-error=true] { color: #ad2929; }
 .card-body > span, .card-preview { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .card-preview ul { margin: 6px 0 0; padding-inline-start: 16px; white-space: pre-wrap; }
 .asset-card-preview { display: block; width: 100%; height: auto; margin-top: 6px; object-fit: contain; }
@@ -561,6 +566,31 @@ button.gallery-tile:focus-visible { outline-offset: -3px; z-index: 1; }
 .link-decision button + button { margin-left: 6px; }
 .link-inspection { display: flex; flex-direction: column; gap: 10px; }
 .link-inspection .metadata-result { flex: 1; }
+.link-inspection, .link-inspection * { scrollbar-width: none; border-radius: 0; }
+.link-inspection input, .link-inspection select {
+  min-width: 0; padding: 7px 0; background: transparent; color: inherit; font: inherit;
+  border: 0; border-bottom: 1px solid var(--line);
+}
+.link-inspection .metadata-hero { grid-template-columns: 46px minmax(0, 1fr); padding-bottom: 12px; margin-bottom: 12px; }
+.link-inspection .metadata-hero-media { aspect-ratio: 1; }
+.link-inspection .link-controls { gap: 10px; }
+.link-inspection .metadata-sidebar select { max-width: 100%; margin-bottom: 12px; }
+.link-inspection .metadata-inspector { overscroll-behavior: contain; }
+.link-caption { margin-top: 12px; color: var(--muted); font: 11px/1.5 var(--mono); }
+.link-inspection .link-details { gap: 0 18px; grid-template-columns: minmax(100px, 24%) minmax(0, 1fr); }
+.link-details dt, .link-details dd { padding: 10px 0; border-bottom: 1px solid var(--soft-line); }
+.link-inspection .link-finding { padding: 16px 0; }
+.link-inspection .link-finding p { margin: 9px 0; }
+.link-inspection .link-events li, .link-line {
+  display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; padding: 12px 0;
+  border-bottom: 1px solid var(--soft-line);
+}
+.link-inspection [data-selected="true"] { background: #eaeae5; }
+.link-page-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 20px; align-items: start; }
+.link-inspection summary { margin: 12px 0; cursor: pointer; }
+.link-inspection .link-controls input { min-width: 0; }
+.link-inspection .metadata-tabs { padding-block: 16px; }
+.link-inspection .metadata-sidebar button { min-height: 33px; }
 .link-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .link-controls input:first-child { flex: 1 1 280px; }
 .link-controls progress { width: min(280px, 100%); accent-color: var(--ink); }

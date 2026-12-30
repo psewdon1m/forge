@@ -130,6 +130,8 @@ try {
   await expect(page.getByRole('searchbox', { name: 'Search events' })).toHaveValue('component:web');
   await chromeCommand(page, 'File', 'Settings');
   await settingsSearch.fill('Translation Trainer');
+  await expect(page.getByRole('status').filter({ hasText: 'No settings match' })).toBeVisible();
+  await settingsSearch.fill('Typing Trainer');
   await settingsSearch.press('Enter');
   await expect(page.getByRole('heading', { name: 'Practice nodes', exact: true })).toBeVisible();
   const practiceLogs = page.getByRole('button', { name: 'View practice logs', exact: true });

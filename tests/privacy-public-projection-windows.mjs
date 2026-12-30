@@ -15,7 +15,7 @@ const run = await mkdtemp(path.join(qualification, 'privacy-host-projection-'));
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const captureBaseline = process.argv.includes('--capture-baseline');
 const extended = process.argv.includes('--extended') && !captureBaseline;
-const codes = ['PNG text', 'Metadata Cleaner', 'Content Redaction', 'Semantic De-identification', 'Forge', 'qa-username',
+const codes = ['PNG text', 'Metadata Cleaner', 'Content Redaction', 'Forge', 'qa-username',
   'HOST-TEST-123', '192.0.2.5', '2001:db8::7', 'proxy.test.invalid', '77f80363-f01a-430f-b0b2-a27d421f5cdf',
   'd822d4e39da38d33496eba08e05689ac77468743d819660a5239c12f24fbbcc6'];
 const palette = Buffer.from([11, 52, 90, 11, 52, 90, 11, 52, 90, 11, 52, 90]);

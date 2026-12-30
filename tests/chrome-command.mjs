@@ -21,6 +21,26 @@ export function isolateClipboard(app) {
   });
 }
 
+export async function addLegacyResearch(page) {
+  // Existing projects still open the original Research card. The menu now creates a study.
+  const result = await page.evaluate(async () => {
+    const api = window.forge.project;
+    const { value: current } = await api.view();
+    const node = {
+      id: crypto.randomUUID(), label: 'Research', position: { x: 660, y: 260 },
+      content: { kind: 'portal', typeId: 'forge.research', plainId: crypto.randomUUID(), schemaVersion: 1,
+        payload: '{"sources":[],"citations":[],"conclusions":[]}' },
+    };
+    const reply = await api.apply({ projectId: current.space.projectId, baseRevision: current.revision,
+      operationId: crypto.randomUUID(), change: { kind: 'add', node } });
+    return { ok: reply.ok, title: current.space.title, id: node.id };
+  });
+  expect(result.ok).toBe(true);
+  await page.reload();
+  await page.getByRole('region', { name: 'Recent projects' }).getByRole('button', { name: result.title, exact: true }).click();
+  await expect(page.locator('.react-flow__node[data-id="' + result.id + '"]')).toBeAttached();
+}
+
 export async function chromeCommand(page, menu, command) {
   if (menu === 'File' && command === 'Projects') [menu, command] = ['Edit', 'Project Settings…'];
   const trigger = page.getByRole('button', { name: menu, exact: true });
@@ -29,7 +49,7 @@ export async function chromeCommand(page, menu, command) {
   const item = popup.getByRole('menuitem', { name: command, exact: true });
   if (menu === 'New node') {
     await expect(popup).toBeVisible();
-    // Small windows paginate the node list. Search also handles a changed page after adding a recent node.
+    // Search also handles nodes outside the current menu viewport.
     if (!await item.isVisible()) await popup.getByRole('textbox', { name: 'Search objects' }).fill(command);
   }
   await item.click();

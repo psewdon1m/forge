@@ -51,7 +51,6 @@ struct ApprovalWalk {
 enum Producer {
     Cleaner(CleanerOptions),
     Redaction,
-    Semantic,
 }
 
 impl Project {
@@ -311,10 +310,6 @@ impl Project {
             .redaction_batch(producer, batch)
             .map(|outputs| (Producer::Redaction, outputs))
             .or_else(|| {
-                self.semantic_batch(producer, batch)
-                    .map(|outputs| (Producer::Semantic, outputs))
-            })
-            .or_else(|| {
                 self.complete_cleaner_batch(producer, batch)
                     .map(|(mode, outputs)| (Producer::Cleaner(mode), outputs))
             })
@@ -404,30 +399,6 @@ impl Project {
         receipts: &'a [Receipt],
     ) -> Result<Vec<(SourceFile, &'a str)>> {
         let (inputs, unavailable) = match kind {
-            Producer::Semantic => {
-                let [receipt] = receipts else {
-                    return Err(approval_changed());
-                };
-                if receipt.semantic_sources.first().is_none_or(|source| {
-                    source.version_id != receipt.source_version_id
-                        || source.sha256 != receipt.source_digest
-                }) {
-                    return Err(approval_changed());
-                }
-                let sources = self
-                    .semantic_release_inputs(
-                        space,
-                        producer,
-                        receipt.plan_digest.as_deref(),
-                        &receipt.semantic_sources,
-                    )
-                    .map_err(|_| approval_changed())?;
-                return Ok(sources
-                    .into_iter()
-                    .zip(&receipt.semantic_sources)
-                    .map(|(file, source)| (file, source.sha256.as_str()))
-                    .collect());
-            }
             Producer::Cleaner(approved_options) => {
                 let (inputs, unavailable, current_options) = self
                     .cleaner_input(space, producer)

@@ -251,10 +251,7 @@ impl Project {
         }
         match self.open_cleaner_asset(asset)? {
             Some(file) => Ok(Some(file)),
-            None => match self.open_redaction_asset(asset)? {
-                Some(file) => Ok(Some(file)),
-                None => self.open_semantic_asset(asset),
-            },
+            None => self.open_redaction_asset(asset),
         }
     }
 

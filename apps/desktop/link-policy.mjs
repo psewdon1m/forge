@@ -1,3 +1,5 @@
+import { linkAction, objectFor } from './link-evidence.mjs';
+
 const shorteners = new Set(['bit.ly', 't.co', 'tinyurl.com', 'is.gd', 'cutt.ly', 'shorturl.at', 'rebrand.ly', 'ow.ly']);
 const privateKey = /(?:token|pass|session|auth|secret|signature|^sig$|^code$|key|email|ticket|^sid$|^state$|^nonce$)/i;
 const redirectKey = /^(?:redirect(?:_uri)?|return(?:_to|url)?|next|target|url|dest(?:ination)?|continue)$/i;
@@ -42,18 +44,18 @@ export function parseBlockedHosts(text) {
 export function inspectLink(raw, { expected, fixture = false, unicode = value => value, blockedHosts = profileBlockedHosts } = {}) {
   const result = { level: 'green', host: '', unicode: '', address: '', scheme: '', port: '',
     targets: [], findings: [], sensitive: false };
-  const flag = (level, category, message, confidence = 'high') => {
-    result.findings.push({ level, category, message, confidence });
+  const flag = (level, category, message, confidence = 'high', code = category.toLowerCase()) => {
+    result.findings.push({ level, category, message, confidence, code });
     if (level === 'red' || result.level === 'green') result.level = level;
   };
   if (typeof raw !== 'string' || !raw || raw.length > 4096 || control.test(raw) || raw.trim() !== raw ||
       /%(?![a-f0-9]{2})/i.test(raw)) {
-    flag('red', 'Address', 'Invalid or ambiguous address. Check spaces, escapes and invisible characters.');
+    flag('red', 'Address', 'Invalid or ambiguous address. Check spaces, escapes and invisible characters.', 'high', 'invalid');
     return result;
   }
   let url;
   try { url = new URL(raw); } catch {
-    flag('red', 'Address', 'Enter a complete HTTPS address.');
+    flag('red', 'Address', 'Enter a complete HTTPS address.', 'high', 'invalid');
     return result;
   }
   result.host = url.hostname;
@@ -62,46 +64,61 @@ export function inspectLink(raw, { expected, fixture = false, unicode = value =>
   result.port = url.port || (url.protocol === 'https:' ? '443' : '');
   const authority = raw.split('://')[1]?.split(/[/?#]/)[0];
   if (!/^https:\/\/[^/\s]/i.test(raw) || url.protocol !== 'https:' || url.href.length > 4096) {
-    flag('red', 'Address', 'Only absolute HTTPS addresses are allowed.');
+    flag('red', 'Address', 'Only absolute HTTPS addresses are allowed.', 'high', 'scheme');
   }
   if (url.username || url.password || authority?.includes('@')) {
-    flag('red', 'Impersonation', 'Credentials or an @ sign before the host can hide the destination.');
+    flag('red', 'Impersonation', 'Credentials or an @ sign before the host can hide the destination.', 'high', 'credentials');
   }
   const host = url.hostname.replace(/\.$/, '');
   const localFixture = fixture && host === '127.0.0.1';
-  if (restrictedHost(host) && !localFixture) flag('red', 'Network', 'Local, private or reserved destination.');
-  if (blockedHosts.has(host)) flag('red', 'Reputation', 'This host is on the local blocklist.');
+  if (restrictedHost(host) && !localFixture) flag('red', 'Network', 'Local, private or reserved destination.', 'high', 'private_host');
+  if (blockedHosts.has(host)) flag('red', 'Reputation', 'This host is on the local blocklist.', 'high', 'blocklist');
+  result.object = objectFor(raw);
+  result.action = linkAction(raw);
+  result.fragment = !!url.hash;
+  result.queryCount = 0;
+  result.matches = [];
   if (expected) {
     let comparison;
     try { comparison = parseBlockedHosts(expected); } catch { comparison = undefined; }
-    if (comparison?.size !== 1 || !comparison.has(host)) flag('yellow', 'Impersonation', 'The host differs from the expected domain.');
+    result.expected = comparison?.size === 1 ? [...comparison][0] : '';
+    if (!result.expected || !comparison.has(host)) {
+      result.matches.push('input');
+      flag('yellow', 'Impersonation', 'The host differs from the expected domain.', 'high', 'expected_host');
+    }
   }
   if (!localFixture && (url.port || /^\d+\.\d+\.\d+\.\d+$|^\[/.test(host))) {
-    flag('yellow', 'Address', 'IP address or non-standard port. Check the destination.');
+    flag('yellow', 'Address', 'IP address or non-standard port. Check the destination.', 'high', 'port');
   }
-  if (shorteners.has(host)) flag('yellow', 'Redirect', 'Short link. The final destination is unknown.');
+  if (shorteners.has(host)) flag('yellow', 'Redirect', 'Short link. The final destination is unknown.', 'high', 'shortener');
   if (/(^|\.)xn--/.test(host)) {
     const mixed = result.unicode.split('.').some(label => /[a-z]/i.test(label) && /[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(label));
-    if (mixed || result.unicode === host) flag('yellow', 'Impersonation', 'Check the international domain for similar-looking characters.', 'medium');
+    if (mixed || result.unicode === host) flag('yellow', 'Impersonation', 'Check the international domain for similar-looking characters.', 'medium', 'idn');
   }
-  if (/%25[0-9a-f]{2}/i.test(raw)) flag('yellow', 'Address', 'The URL may contain nested encoding.', 'medium');
+  if (/%25[0-9a-f]{2}/i.test(raw)) flag('yellow', 'Address', 'The URL may contain nested encoding.', 'medium', 'nested_encoding');
   let decodedPath = url.pathname;
   try { decodedPath = decodeURIComponent(url.pathname); } catch {
-    flag('red', 'Address', 'Invalid encoding in the path.');
+    flag('red', 'Address', 'Invalid encoding in the path.', 'high', 'path_encoding');
   }
-  if (control.test(decodedPath)) flag('red', 'Address', 'The path contains encoded control characters.');
+  if (control.test(decodedPath)) flag('red', 'Address', 'The path contains encoded control characters.', 'high', 'control');
   result.privatePath = sensitivePath.test(decodedPath);
   if (result.privatePath || /(?:token|access|session|key|secret|code|auth)=/i.test(url.hash)) result.sensitive = true;
   let count = 0;
   for (const [key, value] of url.searchParams) {
     if (++count > 100) {
-      flag('red', 'Address', 'Too many parameters to inspect.');
+      flag('red', 'Address', 'Too many parameters to inspect.', 'high', 'parameters');
       break;
     }
     if (privateKey.test(key) || sensitivePath.test(value) && !/^(?:utm_|gclid|fbclid)/i.test(key)) result.sensitive = true;
-    if (redirectKey.test(key) || /^(?:https?:)?\/\//i.test(value)) {
+    result.queryCount = count;
+    const nested = /^(?:https?:)?(?:%2f|\/){2}/i.test(value);
+    if (redirectKey.test(key) || nested) {
+      if (result.targets.length >= 16) {
+        result.targetLimit = true;
+        continue;
+      }
       try {
-        const destination = new URL(value, url);
+        const destination = new URL(nested && !value.includes('//') ? decodeURIComponent(value) : value, url);
         if (destination.hostname && destination.hostname !== url.hostname && !result.targets.includes(destination.hostname)) {
           result.targets.push(destination.hostname);
           flag('yellow', 'Redirect', 'A parameter points to another host. The redirect is unconfirmed.', 'medium');
@@ -111,8 +128,15 @@ export function inspectLink(raw, { expected, fixture = false, unicode = value =>
       }
     }
   }
+  if (result.action.candidate) {
+    const candidateHost = new URL(result.action.candidate).hostname;
+    if (result.targets.length < 16 && !result.targets.includes(candidateHost)) result.targets.push(candidateHost);
+    flag('yellow', 'Redirect', 'A wrapper contains a possible destination. No navigation was confirmed.', 'medium', 'wrapped_target');
+  }
+  if (result.action.fileType) flag('yellow', 'Downloads', 'The address path suggests a file. Its content has not been verified.', 'low', 'file_candidate');
   if (result.sensitive) flag('yellow', 'Disclosure', 'Possible private link or access token. Opening it may disclose or activate it.', 'medium');
   if (result.level !== 'red') result.address = url.href;
+  if (result.level === 'red') result.object = undefined;
   return result;
 }
 

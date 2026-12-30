@@ -74,6 +74,18 @@ async function bundlePdfLib() {
   await writeJson(path.join(destination, 'package.json'), { name, version, main, type: 'commonjs' });
 }
 
+async function bundleDomainParser() {
+  const entry = 'node_modules/tldts';
+  const source = path.join(root, entry);
+  const destination = path.join(app, entry);
+  const { name, version } = await readJson(path.join(source, 'package.json'));
+  if (name !== 'tldts' || version !== lock.packages[entry].version) throw new Error('Domain parser version mismatch');
+  const main = 'dist/index.cjs.min.js';
+  await mkdir(path.join(destination, 'dist'), { recursive: true });
+  await cp(path.join(source, main), path.join(destination, main), { errorOnExist: true, force: false });
+  await writeJson(path.join(destination, 'package.json'), { name, version, main, type: 'commonjs' });
+}
+
 async function copyNpmNotices() {
   for (const [entry, item] of runtimeNpmPackages) {
     const installedPackage = path.join(root, entry);
@@ -190,9 +202,10 @@ try {
     cp(helper, path.join(staging, 'forge-update-helper.exe')),
     cp(path.join(root, 'docs', 'licenses', 'git'), path.join(staging, 'notices', 'git'), { recursive: true }),
     bundlePdfLib(),
+    bundleDomainParser(),
     cp(path.join(root, 'apps'), path.join(app, 'apps'), { recursive: true, filter: file => {
       const relative = path.relative(path.join(root, 'apps'), file);
-      return relative === '' || relative === 'desktop' || ['alembic-preview.py', 'pipeline-component-worker.py', 'pipeline-base-requirements.txt', 'pipeline-sam3-requirements.txt']
+      return relative === '' || relative === 'desktop' || ['ai-perception.py', 'alembic-preview.py', 'pipeline-component-worker.py', 'pipeline-base-requirements.txt', 'pipeline-sam3-requirements.txt']
           .some(file => relative === path.join('desktop', file))
         || (relative.startsWith('desktop' + path.sep) && /\.(?:mjs|cjs|png|ico)$/.test(relative));
     } }),
@@ -204,6 +217,10 @@ try {
       },
     }),
   ]);
+  await mkdir(path.join(app, 'scripts'), { recursive: true });
+  await cp(path.join(root, 'scripts', 'setup-ai.ps1'), path.join(app, 'scripts', 'setup-ai.ps1'));
+  await cp(path.join(root, 'scripts', 'forge-notebook.ipynb'), path.join(app, 'scripts', 'forge-notebook.ipynb'));
+  await cp(path.join(root, 'scripts', 'ai-mind'), path.join(app, 'scripts', 'ai-mind'), { recursive: true });
   await cp(path.join(root, 'scripts', 'windows', 'openusd-sitecustomize.py'), path.join(app, 'apps', 'desktop', 'openusd-sitecustomize.py'));
   await writeJson(path.join(app, 'package.json'), {
     name: 'forge-desktop', productName: 'Forge', version, type: 'module', main: 'apps/desktop/main.mjs', private: true,

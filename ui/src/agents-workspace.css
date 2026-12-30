@@ -14,12 +14,12 @@
 .agent-grants {
   display: grid;
   gap: 16px;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 322px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 248px), 1fr));
   margin-bottom: 16px;
 }
 .agent-grants article, .agents-snippet {
   min-width: 0;
-  padding: clamp(14px, 2vw, 22px);
+  padding: clamp(12px, 1.25vw, 18px);
   border: 1px solid var(--soft-line);
   background: var(--canvas);
 }
@@ -32,7 +32,7 @@
   margin: 16px 0 22px;
   font-size: 14px;
 }
-.agent-grants dt { color: var(--muted); }
+.agent-grants dt { color: var(--muted); overflow-wrap: anywhere; }
 .agent-grants dd { margin: 0; font: 12px/1.5 var(--mono); text-align: right; }
 .agent-grant-actions { margin-top: auto; }
 .agents-snippet header { justify-content: space-between; }

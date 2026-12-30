@@ -15,6 +15,7 @@ use crate::{
 };
 
 pub(crate) const TYPE_ID: &str = "forge.dataset";
+mod inspection;
 mod linked_sheets;
 pub(crate) mod viewer;
 mod workbook;
@@ -27,65 +28,6 @@ const MAX_CELL: usize = 4_096;
 const MAX_ROWS: usize = 2_000;
 const MAX_COLUMNS: usize = 256;
 const MAX_PAYLOAD: usize = 1024 * 1024;
-
-pub(crate) struct SourceTable {
-    pub(crate) sheet: Option<usize>,
-    pub(crate) rows: Vec<SourceRow>,
-    pub(crate) has_computed_ranges: bool,
-}
-
-pub(crate) struct SourceRow {
-    pub(crate) number: usize,
-    pub(crate) cells: Vec<SourceCell>,
-}
-
-pub(crate) struct SourceCell {
-    pub(crate) value: String,
-    pub(crate) formula: bool,
-}
-
-pub(crate) fn source_table_limit(format: AssetFormat) -> Option<u64> {
-    match format {
-        AssetFormat::Csv | AssetFormat::Tsv => Some(MAX_INPUT as u64),
-        AssetFormat::Xlsx => Some(xlsx::MAX_XLSX_BYTES),
-        _ => None,
-    }
-}
-
-pub(crate) fn delimited_source(text: &str, format: AssetFormat) -> Result<SourceTable> {
-    if text.len() > MAX_PAYLOAD {
-        return Err(Error::Limit);
-    }
-    let delimiter = if format == AssetFormat::Tsv {
-        '\t'
-    } else {
-        infer_delimiter(text.trim_start())
-    };
-    let records = read_records(text, delimiter, usize::MAX).map_err(|issue| issue.error())?;
-    let rows = records
-        .into_iter()
-        .map(|row| SourceRow {
-            number: row.line,
-            cells: row
-                .cells
-                .into_iter()
-                .map(|value| SourceCell {
-                    value,
-                    formula: false,
-                })
-                .collect(),
-        })
-        .collect();
-    Ok(SourceTable {
-        sheet: None,
-        rows,
-        has_computed_ranges: false,
-    })
-}
-
-pub(crate) fn workbook_sources(bytes: &[u8]) -> Result<Vec<SourceTable>> {
-    xlsx::source_tables(bytes)
-}
 
 pub(crate) fn infer_delimiter(input: &str) -> char {
     let mut counts = [0usize; 3];

@@ -27,7 +27,7 @@ export async function findRedactionMasks({ png, width, height, previewWidth = wi
     lines = ocr ? await ocr.recognize(png) : await recognizeVisiblePage(png, runtime, signal);
   } catch (error) {
     signal.throwIfAborted();
-    return { kind: request.kind, status: error.code === 'SEMANTIC_OCR_UNAVAILABLE' ? 'unavailable' : 'incomplete',
+    return { kind: request.kind, status: error.code === 'REDACTION_OCR_UNAVAILABLE' ? 'unavailable' : 'incomplete',
       suggestions: [], ...(compareNativeText && { alternativeText: 'unchecked' }) };
   }
   let status = lines.length ? 'complete' : 'incomplete';

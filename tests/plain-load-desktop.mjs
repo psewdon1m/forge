@@ -8,7 +8,7 @@ import { _electron, expect } from '@playwright/test';
 import { CoreClient } from '../apps/desktop/core-client.mjs';
 import { rendererPage } from '../apps/desktop/renderer-assets.mjs';
 import { stageDesktopRenderer } from '../scripts/desktop-renderer.mjs';
-import { chromeCommand } from './chrome-command.mjs';
+import { addLegacyResearch, chromeCommand } from './chrome-command.mjs';
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const parent = path.join(root, '.local', 'qualification');
@@ -41,10 +41,11 @@ try {
   await chromeCommand(page, 'File', 'Projects');
   await page.getByLabel('Project name').fill('Plain load qualification');
   await page.getByRole('button', { name: 'Create project', exact: true }).click();
-  for (const name of ['Schematic', 'Intelligent', 'Research', 'Dataset']) {
+  for (const name of ['Schematic', 'Intelligent', 'Dataset']) {
     await chromeCommand(page, 'New node', name);
     await expect(page.locator('.react-flow__node').filter({ hasText: name }).first()).toBeVisible();
   }
+  await addLegacyResearch(page);
   const view = await page.evaluate(() => window.forge.project.view());
   assert.equal(view.ok, true);
   const ids = Object.fromEntries(view.value.space.nodes.map(node => [node.label, node.id]));

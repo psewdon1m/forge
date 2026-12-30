@@ -28,92 +28,99 @@
   fill: var(--space-accent, var(--ink));
 }
 .canvas-item-preview .template-preview-header { stroke: var(--space-accent, var(--ink)); stroke-width: 1; }
-.canvas-item-preview > svg { display: block; }
-.space-command-menu[data-templates] {
-  display: grid;
-  width: min(720px, calc(100% - 16px));
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-  overflow: hidden;
+.canvas-item-preview svg { display: block; }
+@media (prefers-reduced-motion: no-preference) {
+  .space-drag-surface {
+    animation: space-pick-up 160ms ease-out both;
+    transition: translate 75ms ease-out, transform 110ms ease-out;
+  }
+  @keyframes space-pick-up {
+    from { filter: drop-shadow(0 0 0 #1110); }
+    to { filter: drop-shadow(0 8px 8px #1113); }
+  }
 }
-.space-command-menu[data-templates] .space-command-search { grid-column: 1 / -1; }
-.space-command-menu[data-templates] > :is(.command-group, .template-commands) {
-  align-content: start;
-}
-.space-command-menu[data-templates] > .command-group:empty { display: none; }
-.space-command-menu[data-templates] > .command-group:empty + .template-commands {
-  grid-column: 1 / -1;
-  border-left: 0;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr));
-}
+.workspace:has(.space-command-menu[data-nodes]) { z-index: 9; }
 .space-command-menu[data-nodes] {
+  display: grid;
+  width: min(480px, calc(100% - 16px));
+  height: min(648px, calc(100% - 16px));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
   overflow: clip;
 }
-.space-command-menu[data-nodes] > .command-group {
-  align-content: start;
-  min-height: 0;
+.space-command-menu[data-nodes]:has(> .recent-nodes) {
+  width: min(720px, calc(100% - 16px));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
-.space-command-menu[data-nodes] > .command-group > button {
-  min-height: 0;
-  padding-block: 0;
-  white-space: nowrap;
+.space-command-menu[data-nodes]:has(> .space-command-search:not([data-empty])) {
+  height: auto;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.space-command-menu[data-nodes] .space-command-search {
+  grid-column: 1 / -1;
 }
 .space-command-menu[data-nodes] .space-command-search:not([data-empty]) {
   height: 22px;
 }
-.recent-nodes {
+.space-command-menu[data-nodes] > .command-group:only-of-type,
+.space-command-menu[data-nodes] > .command-group:empty + .template-commands {
   grid-column: 1 / -1;
+  border-left: 0;
+}
+.space-command-menu[data-nodes] > .command-group:empty { display: none; }
+.space-command-menu[data-nodes] > :is(.command-group, .template-commands) {
+  min-width: 0;
+  min-height: 0;
+  align-content: start;
+  overflow: hidden auto;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+}
+.space-command-menu[data-nodes] > :is(.command-group, .template-commands)::-webkit-scrollbar {
+  display: none;
+}
+.space-command-menu[data-nodes] > .command-group > button {
+  height: 30px;
+  white-space: nowrap;
+}
+.recent-nodes {
   display: flex;
-  gap: 2px;
-  align-items: center;
-  height: 38px;
-  padding: 4px;
-  border-bottom: 1px solid var(--soft-line);
+  flex-direction: column;
+  padding: 0 4px 4px;
+  border-right: 1px solid var(--soft-line);
 }
 .recent-nodes button {
-  flex: 1;
+  justify-content: flex-start;
   min-width: 0;
   display: flex;
-  gap: 5px;
+  gap: 7px;
   padding: 0 5px;
   align-items: center;
   border: 0;
   text-align: left;
 }
+.recent-nodes button:focus-visible { outline-offset: -2px; }
 .recent-nodes button > svg { flex-shrink: 0; }
 .recent-nodes button > span {
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
 }
-.space-command-menu[data-nodes] > .node-pages { grid-column: 1 / -1; }
-.node-pages {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  font: 10px var(--mono);
-  height: 28px;
-}
-.space-command-menu .node-pages button {
-  display: grid;
-  place-items: center;
-  width: 26px;
-  min-height: 24px;
-  padding: 0;
-  border: 0;
-}
 .space-command-menu[data-nodes] .template-commands {
   padding: 0 8px 6px;
   gap: 6px;
-  align-self: stretch;
-  align-content: start;
 }
-.space-command-menu[data-nodes] .template-commands .command-group-title {
-  height: 30px;
-  padding: 0;
+.space-command-menu[data-nodes] .command-group-title {
+  height: 32px;
+  padding: 0 5px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+}
+.space-command-menu[data-nodes] .template-commands .command-group-title {
+  position: sticky;
+  top: 0;
+  padding: 0;
+  background: var(--paper);
 }
 .space-command-menu[data-nodes] .template-commands > button {
   height: 114px;
