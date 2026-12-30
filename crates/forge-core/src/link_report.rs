@@ -319,8 +319,8 @@ impl Detail {
         }) {
             return Err(invalid);
         }
-        if let Some(page) = &self.page {
-            if page.action_hosts.len() > 100
+        if self.page.as_ref().is_some_and(|page| {
+            page.action_hosts.len() > 100
                 || page.action_hosts.iter().any(|h| !valid_host(h))
                 || page.snapshots.len() > 4
                 || page.actions.len() > 256 || page.actions.iter().any(|a| {
@@ -331,9 +331,9 @@ impl Detail {
                         &a.file,
                         " xpi crx exe msi dmg pkg zip 7z tar gz apk pdf deb rpm bat ps1 sh jar iso",
                     )
-            }) {
-                return Err(invalid);
-            }
+            })
+        }) {
+            return Err(invalid);
         }
         Ok(())
     }

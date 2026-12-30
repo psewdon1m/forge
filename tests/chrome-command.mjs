@@ -23,6 +23,7 @@ export function isolateClipboard(app) {
 
 export async function addLegacyResearch(page) {
   // Existing projects still open the original Research card. The menu now creates a study.
+  await expect(page.getByRole('button', { name: 'Import files', exact: true })).toBeEnabled();
   const result = await page.evaluate(async () => {
     const api = window.forge.project;
     const { value: current } = await api.view();
@@ -33,9 +34,9 @@ export async function addLegacyResearch(page) {
     };
     const reply = await api.apply({ projectId: current.space.projectId, baseRevision: current.revision,
       operationId: crypto.randomUUID(), change: { kind: 'add', node } });
-    return { ok: reply.ok, title: current.space.title, id: node.id };
+    return { ok: reply.ok, error: reply.error, title: current.space.title, id: node.id };
   });
-  expect(result.ok).toBe(true);
+  expect(result.ok, JSON.stringify(result.error)).toBe(true);
   await page.reload();
   await page.getByRole('region', { name: 'Recent projects' }).getByRole('button', { name: result.title, exact: true }).click();
   await expect(page.locator('.react-flow__node[data-id="' + result.id + '"]')).toBeAttached();
